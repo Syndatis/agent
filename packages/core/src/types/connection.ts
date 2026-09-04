@@ -1,0 +1,138 @@
+/**
+ * Connection management system types and interfaces
+ * Provides comprehensive type definitions and runtime values for managing multiple AI provider connections
+ */
+
+/**
+ * Connection status enumeration
+ * Represents the current state of a connection
+ */
+export enum ConnectionStatus {
+  /** Connection is active and ready to use */
+  ACTIVE = 'active',
+  /** Connection is inactive but can be activated */
+  INACTIVE = 'inactive',
+  /** Connection is in the process of connecting */
+  CONNECTING = 'connecting',
+  /** Connection has encountered an error */
+  ERROR = 'error'
+}
+
+/**
+ * Retry policy configuration for connection attempts
+ * Defines how the system should handle connection failures
+ */
+export interface RetryPolicy {
+  /** Maximum number of retry attempts */
+  maxRetries: number;
+  /** Initial delay before first retry (in milliseconds) */
+  initialDelay: number;
+  /** Maximum delay between retries (in milliseconds) */
+  maxDelay: number;
+  /** Backoff multiplier for exponential backoff strategy */
+  backoffMultiplier: number;
+  /** Whether to use jitter in retry delays to avoid thundering herd */
+  useJitter?: boolean;
+}
+
+/**
+ * Connection strategy enumeration
+ * Defines how multiple connections should be used
+ */
+export type ConnectionStrategy =
+  /** Use only a single connection (default behavior) */
+  | 'single'
+  /** Use primary connection, fallback to secondary connections on failure */
+  | 'primary-failover'
+  /** Distribute requests across multiple connections for load balancing */
+  | 'load-balance';
+
+export type LLMProvider = 'openai' | 'lmstudio' | 'ollama' | 'mistral' | 'gemini' | 'anthropic' | 'openrouter' | 'openai-compatible' | 'chutes';
+export type SpeechProvider = 'openai-stt' | 'openai-tts' | 'google-stt' | 'google-tts' | 'gemini-stt' | 'gemini-tts' | 'faster-whisper';
+export type Provider = LLMProvider | SpeechProvider;
+
+export function isLLMProvider(provider: Provider) {
+  console.log("[isLLMProvider] checking " + provider);
+  return new Set(['openai', 'lmstudio', 'ollama',  'mistral', 'gemini', 'anthropic', 'openrouter', 'openai-compatible', 'chutes']).has(provider);
+}
+
+/**
+ * Configuration for an individual connection
+ * Defines all the necessary parameters to establish and manage a connection
+ */
+export interface ConnectionConfig {
+  /** Unique identifier for this connection */
+  id: string;
+  /** Human-readable name for the connection */
+  name: string;
+  /** Provider name (e.g., 'openai', 'lmstudio', 'ollama', 'openai-stt', 'google-tts', etc.) */
+  provider: LLMProvider | SpeechProvider;
+  /** Base URL for the API endpoint (optional, provider may have defaults) */
+  baseUrl?: string;
+  /** API key for authentication (optional, may not be required for all providers) */
+  apiKey?: string;
+  /** Model name to use with this connection */
+  model?: string;
+  /** Connection timeout in milliseconds */
+  timeout?: number;
+  /**
+   * Effective context window for this connection, in tokens. Overrides
+   * the hardcoded `TikTokenService.MODEL_CONTEXT_SIZES` lookup when set
+   * — useful for local providers (llama.cpp, lmstudio, ollama) whose
+   * model id won't match any built-in name and whose true window
+   * depends on how the server was launched (`-c <n>`). Leave unset to
+   * let the model-name lookup decide.
+   */
+  contextWindow?: number;
+  /**
+   * Maximum number of tokens the model may generate per response
+   * (the provider `max_tokens` / `max_completion_tokens`). Leave unset
+   * to use the executor's provider default (Anthropic & Mistral: 64000;
+   * OpenAI: the model maximum). Set this when a provider's default is
+   * either too low (the SDK-era Anthropic 4096 truncates large tool-call
+   * arguments mid-stream) or higher than you want to pay for.
+   */
+  maxCompletionTokens?: number;
+  /**
+   * Maximum number of elements a parallel-enabled Foreach loop may
+   * process concurrently on this connection (the batch width of the
+   * loop's grouped dispatch). Unset or 1 = sequential. Size it to what
+   * the backing server can actually serve in parallel (e.g. llama.cpp
+   * `--parallel <n>` slots, a remote provider's rate limits).
+   */
+  maxParallel?: number;
+  /** Retry policy for handling connection failures */
+  retryPolicy?: RetryPolicy;
+  /** Additional provider-specific settings and metadata */
+  metadata?: Record<string, unknown> & {
+    /** Default language code for speech processing (e.g., 'en-US', 'es-ES') */
+    defaultLanguage?: string;
+    /** Default voice for TTS providers */
+    defaultVoice?: string;
+    /** Path to local model files for local providers */
+    modelPath?: string;
+    /** Whether to filter profanity in transcriptions */
+    profanityFilter?: boolean;
+    /** Whether to include word-level timing information */
+    enableWordTimeOffsets?: boolean;
+    /** Whether to automatically add punctuation */
+    enableAutomaticPunctuation?: boolean;
+  };
+}
+
+/**
+ * Runtime connection object
+ * Represents an active or inactive connection with its current state
+ */
+export interface Connection {
+  /** Configuration used to create this connection */
+  config: ConnectionConfig;
+  /** Current status of the connection */
+  status: ConnectionStatus;
+  /** Timestamp of when the connection was last used */
+  lastUsed?: Date;
+  /** Error message if the connection is in error state */
+  errorMessage?: string;
+  /** Health check method to verify connection viability */
+  healthCheck(): Promise<boolean>;
+}

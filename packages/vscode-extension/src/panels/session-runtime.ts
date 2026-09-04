@@ -1,0 +1,275 @@
+/**
+ * Everything a session surface needs, independent of where it is rendered.
+ *
+ * A session can be shown in the side panel (a `WebviewView`, one at a time)
+ * or as an editor tab (a `WebviewPanel`, one per session). Those two host
+ * objects have different lifecycles but identical needs — fetch the
+ * snapshot, stream events, relay composer actions — so the behaviour lives
+ * here and each surface just binds a `Webview` to it.
+ *
+ * Division of labour is unchanged: the extension host owns every byte of
+ * network traffic, the webview owns rendering, and raw `SessionEvent`s cross
+ * `postMessage` untouched.
+ *
+ * The runtime keeps its own bounded copy of the event log, so a webview that
+ * is torn down and rebuilt — a hidden view, a window reload, a panel moved
+ * between surfaces — re-seeds without replaying from the server.
+ */
+import { sessionKindLabel } from '@syndatis-agent/session-view';
+import * as vscode from 'vscode';
+
+import type { SseSubscription } from '../api/sse';
+import type { SessionEvent, SessionSnapshot } from '../api/types';
+import { logInfo } from '../log';
+import type { ServerLink } from '../server-link';
+
+import { renderWebviewDocument } from './webview-document';
+
+/** Which surface a runtime is rendered on; drives surface-specific CSS. */
+export type SessionSurface = 'view' | 'panel';
+
+/** Beyond this the oldest events are dropped; the snapshot still seeds. */
+const MAX_BUFFERED_EVENTS = 2000;
+
+/** Events that can move a session between statuses. */
+const STATUS_EVENTS = new Set([
+  'done',
+  'error',
+  'workflow_started',
+  'workflow_completed',
+  'workflow_interrupted',
+  'workflow_failed',
+  'agent_response',
+  'human_input_required',
+  'human_input_received',
+  // Not a status change, but the Sessions view shows titles — nudge it to
+  // repaint when an auto/generated title lands mid-session.
+  'title_updated',
+]);
+
+export class SessionRuntime {
+  private subscription: SseSubscription | undefined;
+  private events: SessionEvent[] = [];
+  private snapshot: SessionSnapshot | undefined;
+
+  private webview: vscode.Webview | undefined;
+  private webviewReady = false;
+  private binding: vscode.Disposable | undefined;
+  private bootstrapped = false;
+
+  private readonly _onDidChangeStatus = new vscode.EventEmitter<void>();
+  /** Fires when the run's status may have changed, for the Sessions view. */
+  readonly onDidChangeStatus = this._onDidChangeStatus.event;
+
+  private readonly _onDidLoadSnapshot = new vscode.EventEmitter<SessionSnapshot>();
+  /** Fires once the snapshot arrives, so a host can set its title/icon. */
+  readonly onDidLoadSnapshot = this._onDidLoadSnapshot.event;
+
+  constructor(
+    private readonly link: ServerLink,
+    private readonly extensionUri: vscode.Uri,
+    readonly sessionId: string,
+  ) {}
+
+  get title(): string {
+    return this.snapshot ? sessionTitle(this.snapshot) : 'Syndatis Session';
+  }
+
+  /**
+   * Render into `webview` and start (or continue) streaming. Rebinding to a
+   * different webview moves the session between surfaces without dropping
+   * the SSE subscription or the buffered transcript.
+   */
+  bind(webview: vscode.Webview, surface: SessionSurface = 'panel'): void {
+    this.binding?.dispose();
+    this.webview = webview;
+    this.webviewReady = false;
+
+    webview.options = {
+      enableScripts: true,
+      localResourceRoots: [vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview')],
+    };
+    webview.html = this.render(webview, surface);
+    this.binding = webview.onDidReceiveMessage((msg) => void this.onWebviewMessage(msg));
+
+    if (!this.bootstrapped) {
+      this.bootstrapped = true;
+      void this.bootstrap();
+    }
+  }
+
+  /** Stop rendering, but keep streaming so nothing is missed while hidden. */
+  unbind(): void {
+    this.binding?.dispose();
+    this.binding = undefined;
+    this.webview = undefined;
+    this.webviewReady = false;
+  }
+
+  private async bootstrap(): Promise<void> {
+    const client = this.link.client;
+    if (!client) {
+      this.post({ type: 'fatal', message: 'Not connected to a Syndatis server.' });
+      return;
+    }
+
+    try {
+      this.snapshot = await client.getSession(this.sessionId);
+      this._onDidLoadSnapshot.fire(this.snapshot);
+      this.seed();
+    } catch (err) {
+      this.post({
+        type: 'fatal',
+        message: `Could not load session: ${err instanceof Error ? err.message : String(err)}`,
+      });
+      return;
+    }
+
+    this.subscription = client.subscribeSession(
+      this.sessionId,
+      (event) => this.onSessionEvent(event),
+      // A dropped stream is not shown to the user: the session is untouched and
+      // resumable, so a persistent bar was pure noise. Keep it in the log for
+      // when live updates genuinely stop arriving.
+      (err) =>
+        logInfo(
+          `Session ${this.sessionId} stream dropped: ${err instanceof Error ? err.message : String(err)}`,
+        ),
+    );
+  }
+
+  private onSessionEvent(event: SessionEvent): void {
+    this.events.push(event);
+    if (this.events.length > MAX_BUFFERED_EVENTS) {
+      this.events.splice(0, this.events.length - MAX_BUFFERED_EVENTS);
+    }
+    this.post({ type: 'event', event });
+    if (STATUS_EVENTS.has(event.type)) this._onDidChangeStatus.fire();
+  }
+
+  private seed(): void {
+    if (!this.webviewReady || !this.snapshot) return;
+    this.post({ type: 'seed', snapshot: this.snapshot, events: this.events });
+  }
+
+  private async onWebviewMessage(msg: unknown): Promise<void> {
+    if (typeof msg !== 'object' || msg === null || !('type' in msg)) return;
+    const message = msg as { type: string; [k: string]: unknown };
+    const client = this.link.client;
+
+    switch (message.type) {
+      case 'ready':
+        this.webviewReady = true;
+        this.seed();
+        return;
+
+      case 'send': {
+        const content = String(message.content ?? '');
+        if (!content.trim() || !client) return;
+        try {
+          await client.sendMessage(this.sessionId, content);
+        } catch (err) {
+          this.reportActionError('send message', err);
+        }
+        return;
+      }
+
+      case 'input': {
+        if (!client) return;
+        try {
+          await client.provideInput(
+            this.sessionId,
+            String(message.option ?? ''),
+            (message.params ?? undefined) as Record<string, unknown> | undefined,
+          );
+        } catch (err) {
+          this.reportActionError('submit input', err);
+        }
+        return;
+      }
+
+      case 'interrupt': {
+        if (!client) return;
+        try {
+          await client.interruptSession(this.sessionId, 'Interrupted from the editor');
+        } catch (err) {
+          this.reportActionError('interrupt the session', err);
+        }
+        return;
+      }
+
+      case 'compact': {
+        if (!client) return;
+        try {
+          const result = await client.compactSession(this.sessionId);
+          vscode.window.showInformationMessage(result.message);
+        } catch (err) {
+          this.reportActionError('compact the context', err);
+        }
+        return;
+      }
+
+      case 'copy':
+        await vscode.env.clipboard.writeText(String(message.text ?? ''));
+        vscode.window.setStatusBarMessage('Copied to clipboard', 2000);
+        return;
+
+      case 'open-file': {
+        const raw = String(message.path ?? '');
+        if (!raw) return;
+        try {
+          const uri = raw.startsWith('/') ? vscode.Uri.file(raw) : vscode.Uri.parse(raw);
+          await vscode.window.showTextDocument(uri, { preview: true });
+        } catch {
+          vscode.window.showWarningMessage(`Could not open ${raw}.`);
+        }
+        return;
+      }
+
+      case 'detach':
+        // The webview's "open in editor" affordance.
+        await vscode.commands.executeCommand('syndatis.openSessionInEditor', this.sessionId);
+        return;
+    }
+  }
+
+  private reportActionError(action: string, err: unknown): void {
+    const detail = err instanceof Error ? err.message : String(err);
+    // Re-enable the composer — the webview optimistically locked it.
+    this.post({ type: 'action-failed', message: detail });
+    vscode.window.showErrorMessage(`Syndatis: could not ${action} — ${detail}`);
+  }
+
+  private post(message: unknown): void {
+    void this.webview?.postMessage(message);
+  }
+
+  private render(webview: vscode.Webview, surface: SessionSurface): string {
+    const base = vscode.Uri.joinPath(this.extensionUri, 'dist', 'webview');
+    const script = webview.asWebviewUri(vscode.Uri.joinPath(base, 'session.js'));
+    const style = webview.asWebviewUri(vscode.Uri.joinPath(base, 'style.css'));
+    return renderWebviewDocument(webview, {
+      script,
+      style,
+      title: 'Syndatis Session',
+      bodyClass: `session surface-${surface}`,
+    });
+  }
+
+  dispose(): void {
+    this.subscription?.close();
+    this.subscription = undefined;
+    this.binding?.dispose();
+    this.binding = undefined;
+    this.webview = undefined;
+    this._onDidChangeStatus.dispose();
+    this._onDidLoadSnapshot.dispose();
+  }
+}
+
+export function sessionTitle(snapshot: SessionSnapshot): string {
+  if (snapshot.title?.trim()) return snapshot.title.trim();
+  const iterative =
+    (snapshot.metadata as { iterative?: boolean } | undefined)?.iterative === true;
+  return sessionKindLabel(snapshot.type, iterative);
+}

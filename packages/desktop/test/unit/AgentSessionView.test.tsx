@@ -1,0 +1,405 @@
+/**
+ * @vitest-environment jsdom
+ *
+ * Rendering test for AgentSessionView — mocks api.ts's session plumbing
+ * and asserts that:
+ *   - a `message_assistant` event streamed via subscribeSession lands
+ *     in the rendered transcript
+ *   - a `human_input_required` event reveals the human-input form
+ *   - clicking Send calls `sendSessionMessage(sessionId, content)`
+ *
+ * The @testing-library/react + jsdom dependencies are resolved via the
+ * monorepo root node_modules (they're already installed at the workspace
+ * root for other packages). If the test fails to import them, pnpm
+ * hoisting is off — in that case the core behavior is still exercised
+ * by sessionEventReducer.test.ts, which runs under node.
+ */
+import React from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest'; // eslint-disable-line import-x/order -- blank line below precedes deferred post-vi.mock() imports, not a real intra-group gap.
+
+// react-resizable-panels v4 requires ResizeObserver, which jsdom does not implement.
+if (typeof globalThis.ResizeObserver === 'undefined') {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  } as unknown as typeof ResizeObserver;
+}
+
+// Mock api.ts before importing the component so the stubs are captured.
+const sendSpy = vi.fn(async (..._args: unknown[]) => undefined);
+const provideSpy = vi.fn(async (..._args: unknown[]) => undefined);
+const interruptSpy = vi.fn(async (..._args: unknown[]) => undefined);
+const deleteSpy = vi.fn(async (..._args: unknown[]) => undefined);
+const getSpy = vi.fn((..._args: unknown[]) => undefined);
+let pushEvent: ((e: { type: string; data: unknown; timestamp?: string }) => void) | null = null;
+
+vi.mock('../../src/lib/api', () => ({
+  sendSessionMessage: (id: string, content: string, options?: Record<string, unknown>) =>
+    options === undefined ? sendSpy(id, content) : sendSpy(id, content, options),
+  provideSessionInput: (id: string, option: string, params?: Record<string, unknown>) =>
+    provideSpy(id, option, params),
+  interruptSession: (id: string, reason?: string) => interruptSpy(id, reason),
+  deleteAgentSession: (id: string) => deleteSpy(id),
+  getAgentSession: (id: string) => getSpy(id),
+  subscribeSession: vi.fn(
+    async (_id: string, onEvent: (e: { type: string; data: unknown }) => void) => {
+      pushEvent = onEvent;
+      return () => {
+        pushEvent = null;
+      };
+    },
+  ),
+}));
+
+/* eslint-disable import-x/order -- these imports are deliberately deferred until after vi.mock('../../src/lib/api') above so the component picks up the mocked api. */
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+
+import AgentSessionView from '../../src/components/AgentSessionView';
+/* eslint-enable import-x/order */
+
+afterEach(() => {
+  // Unmount between tests: without this the previous test's transcript is still
+  // in the document and `screen` queries match ITS nodes, so a later assertion
+  // silently reads the wrong render.
+  cleanup();
+  sendSpy.mockClear();
+  provideSpy.mockClear();
+  pushEvent = null;
+});
+
+describe('AgentSessionView', () => {
+  it('renders assistant messages streamed over SSE and calls sendSessionMessage on submit', async () => {
+    render(
+      <AgentSessionView
+        sessionId="sess-1"
+        session={{
+          id: 'sess-1',
+          type: 'chat',
+          status: 'idle',
+          createdAt: '2026-04-17T00:00:00.000Z',
+          updatedAt: '2026-04-17T00:00:00.000Z',
+          title: 'Test chat',
+          messages: [],
+        }}
+      />,
+    );
+
+    // Wait a tick for subscribeSession's promise to resolve.
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(pushEvent).not.toBeNull();
+
+    await act(async () => {
+      pushEvent!({
+        type: 'message_assistant',
+        data: { content: 'Hello from the agent' },
+        timestamp: '2026-04-17T00:00:01.000Z',
+      });
+    });
+
+    expect(screen.getByText(/Hello from the agent/)).toBeTruthy();
+
+    const input = screen.getByTestId('chat-input') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'ping' } });
+    const sendBtn = screen.getByTestId('send-button');
+    await act(async () => {
+      fireEvent.click(sendBtn);
+    });
+
+    expect(sendSpy).toHaveBeenCalledWith('sess-1', 'ping');
+  });
+
+  it('keeps rendering as events arrive in SEPARATE ticks, not just batched', async () => {
+    // The tests below (and the ones this file shipped with) push every event
+    // inside ONE act(), which React batches into a single render — so they all
+    // passed while the live transcript froze at its first entry. Real SSE
+    // delivers one event per tick, which is what this reproduces: the shared
+    // reducer mutates and returns the same object, so without a fresh identity
+    // per dispatch React skips the re-render entirely.
+    render(
+      <AgentSessionView
+        sessionId="sess-5"
+        session={{
+          id: 'sess-5',
+          type: 'chat',
+          status: 'running',
+          createdAt: '2026-04-17T00:00:00.000Z',
+          updatedAt: '2026-04-17T00:00:00.000Z',
+          title: 'Streaming chat',
+          messages: [],
+        }}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // One event per tick, exactly as EventSource delivers them.
+    for (const [i, content] of ['FIRST-MSG', 'SECOND-MSG', 'THIRD-MSG'].entries()) {
+      await act(async () => {
+        pushEvent!({
+          type: 'message_assistant',
+          data: { content },
+          timestamp: `2026-04-17T00:00:0${i + 1}.000Z`,
+        });
+      });
+    }
+    expect(screen.getByText(/FIRST-MSG/)).toBeTruthy();
+    expect(screen.getByText(/SECOND-MSG/)).toBeTruthy();
+    expect(screen.getByText(/THIRD-MSG/)).toBeTruthy();
+  });
+
+  it('keeps a streaming bubble growing as token deltas land in separate ticks', async () => {
+    // The entry object is mutated in place (`bubble.content += delta`), so a
+    // React.memo on it could never invalidate and the bubble froze on its
+    // first delta.
+    render(
+      <AgentSessionView
+        sessionId="sess-6"
+        session={{
+          id: 'sess-6',
+          type: 'chat',
+          status: 'running',
+          createdAt: '2026-04-17T00:00:00.000Z',
+          updatedAt: '2026-04-17T00:00:00.000Z',
+          title: 'Token stream',
+          messages: [],
+        }}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    for (const delta of ['AAA-', 'BBB-', 'CCC']) {
+      await act(async () => {
+        pushEvent!({ type: 'token', data: { delta }, timestamp: '2026-04-17T00:00:01.000Z' });
+      });
+    }
+    expect(screen.getByText(/AAA-BBB-CCC/)).toBeTruthy();
+  });
+
+  it('shows the user\u2019s message immediately, before the server echoes it', async () => {
+    render(
+      <React.StrictMode>
+        <AgentSessionView
+          sessionId="sess-7"
+          session={{
+            id: 'sess-7',
+            type: 'chat',
+            status: 'idle',
+            createdAt: '2026-04-17T00:00:00.000Z',
+            updatedAt: '2026-04-17T00:00:00.000Z',
+            title: 'Echo chat',
+            messages: [],
+          }}
+        />
+      </React.StrictMode>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const input = screen.getByTestId('chat-input') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'my question' } });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('send-button'));
+    });
+    // No message_user event has come back from the server yet.
+    expect(screen.getAllByText(/my question/)).toHaveLength(1);
+  });
+
+  it('removes a pending optimistic message when the send request fails', async () => {
+    sendSpy.mockRejectedValueOnce(new Error('network unavailable'));
+    render(
+      <AgentSessionView
+        sessionId="sess-failed-send"
+        session={{
+          id: 'sess-failed-send',
+          type: 'chat',
+          status: 'idle',
+          createdAt: '2026-04-17T00:00:00.000Z',
+          updatedAt: '2026-04-17T00:00:00.000Z',
+          title: 'Failed send',
+          messages: [],
+        }}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    fireEvent.change(screen.getByTestId('chat-input'), {
+      target: { value: 'message that never reached the server' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('send-button'));
+    });
+
+    expect(screen.queryByText(/message that never reached the server/)).toBeNull();
+    expect(screen.getByRole('alert').textContent).toContain('network unavailable');
+  });
+
+  it('renders a failed tool call\u2019s error text', async () => {
+    // The shared model puts failures in `error`; ToolCallPanel reads `result`.
+    render(
+      <AgentSessionView
+        sessionId="sess-8"
+        session={{
+          id: 'sess-8',
+          type: 'chat',
+          status: 'running',
+          createdAt: '2026-04-17T00:00:00.000Z',
+          updatedAt: '2026-04-17T00:00:00.000Z',
+          title: 'Failing tool',
+          messages: [],
+        }}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      pushEvent!({ type: 'tool_call', data: { id: 't1', name: 'fs_write' } });
+    });
+    await act(async () => {
+      pushEvent!({
+        type: 'tool_result',
+        data: { id: 't1', name: 'fs_write', error: 'EACCES: permission denied' },
+      });
+    });
+    // Ordinary tool panels render collapsed; open it the way a user would.
+    await act(async () => {
+      fireEvent.click(screen.getByText(/fs_write/));
+    });
+    expect(screen.getByText(/EACCES: permission denied/)).toBeTruthy();
+  });
+
+  it('renders each delegation to the same persona as its own group box', async () => {
+    // End-to-end proof that the desktop transcript runs on the SHARED model:
+    // per-run subagent boxes are a `session-view` behaviour, and before the
+    // desktop was wired onto it this component could not render subagent
+    // activity at all — its local reducer had no `subagent_*` handling.
+    render(
+      <AgentSessionView
+        sessionId="sess-3"
+        session={{
+          id: 'sess-3',
+          type: 'chat',
+          status: 'running',
+          createdAt: '2026-04-17T00:00:00.000Z',
+          updatedAt: '2026-04-17T00:00:00.000Z',
+          title: 'Delegating chat',
+          messages: [],
+        }}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const push = (type: string, data: unknown) =>
+      pushEvent!({ type, data, timestamp: '2026-04-17T00:00:01.000Z' });
+
+    await act(async () => {
+      // First delegation, which finishes.
+      push('subagent_started', { personaId: 'researcher', personaName: 'Researcher' });
+      push('subagent_tool_call', { personaId: 'researcher', id: 'a1', name: 'fetch_content' });
+      push('subagent_finished', { personaId: 'researcher', ok: true, report: 'one' });
+      // The orchestrator speaks, then delegates to the SAME persona again.
+      push('message_assistant', { content: 'now the code study' });
+      push('subagent_started', { personaId: 'researcher', personaName: 'Researcher' });
+      push('subagent_tool_call', { personaId: 'researcher', id: 'b1', name: 'fs_read' });
+    });
+
+    const boxes = screen.getAllByTestId('group-box');
+    expect(boxes.map((b) => b.getAttribute('data-group'))).toEqual([
+      'researcher',
+      'researcher~2',
+    ]);
+    // The second run's work is in the SECOND box, not folded into the first.
+    expect(boxes[1].textContent).toContain('fs_read');
+    expect(boxes[0].textContent).not.toContain('fs_read');
+  });
+
+  it('nests a sub-workflow\u2019s work in its own box via the group path', async () => {
+    // The desktop used to thread sub-workflow detail into its triggering tool
+    // call by hand (SubworkflowPanel). On the shared model the nesting rides on
+    // each entry's group path instead, so this pins that the detail is still
+    // reachable rather than silently dropped by the swap.
+    render(
+      <AgentSessionView
+        sessionId="sess-4"
+        session={{
+          id: 'sess-4',
+          type: 'chat',
+          status: 'running',
+          createdAt: '2026-04-17T00:00:00.000Z',
+          updatedAt: '2026-04-17T00:00:00.000Z',
+          title: 'Chat delegating to a workflow',
+          messages: [],
+        }}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      pushEvent!({ type: 'tool_call', data: { id: 'w1', name: 'run_review_workflow' } });
+      pushEvent!({ type: 'subworkflow_started', data: { workflowId: 'wf' } });
+      pushEvent!({
+        type: 'subworkflow_transition',
+        data: { fromState: 'plan', toState: 'code' },
+      });
+      pushEvent!({
+        type: 'subworkflow_agent_message',
+        data: { source: 'coder', content: 'patching the file' },
+      });
+    });
+
+    const boxes = screen.getAllByTestId('group-box');
+    const keys = boxes.map((b) => b.getAttribute('data-group'));
+    expect(keys).toContain('subworkflow');
+    expect(keys).toContain('subworkflow/code');
+    expect(screen.getByText(/patching the file/)).toBeTruthy();
+  });
+
+  it('shows the human-input form when a human_input_required event arrives on a workflow session', async () => {
+    render(
+      <AgentSessionView
+        sessionId="sess-wf"
+        session={{
+          id: 'sess-wf',
+          type: 'workflow',
+          status: 'running',
+          createdAt: '2026-04-17T00:00:00.000Z',
+          updatedAt: '2026-04-17T00:00:00.000Z',
+          title: 'Test workflow',
+          messages: [],
+        }}
+      />,
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(pushEvent).not.toBeNull();
+
+    await act(async () => {
+      pushEvent!({
+        type: 'human_input_required',
+        data: {
+          prompt: 'Approve the plan?',
+          options: [
+            { name: 'approve', label: 'Approve' },
+            { name: 'reject', label: 'Reject' },
+          ],
+        },
+      });
+    });
+
+    expect(screen.getAllByText('Approve the plan?')).toHaveLength(2);
+    expect(screen.getByText('Approve')).toBeTruthy();
+    expect(screen.getByText('Reject')).toBeTruthy();
+  });
+});

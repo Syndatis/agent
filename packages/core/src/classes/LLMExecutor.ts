@@ -1,0 +1,316 @@
+import type { Instrumentation } from '../lib/instrumentation.js';
+import { ContextCondensationResult, ContextLimitCheck, TokenTrackingStatus } from '../lib/token-counting/types.js';
+import type { RetryPolicy } from '../types/connection.js';
+import { TokenUsage } from '../types/tokenUsage.js';
+
+export type ToolParameter = {
+    name: string;
+    type: string; // e.g., "string", "integer", "boolean", "number", "array", "object"
+    description?: string;
+    required: boolean;
+    longForm?: boolean; // For CLI tools, indicates if the param is like --param or -p
+    [key: string]: any; // Allow additional JSON Schema properties (items, properties, additionalProperties, etc.)
+};
+
+/**
+ * An image a tool surfaced to the model (e.g. a Playwright screenshot
+ * returned by browser_take_screenshot). Carried as base64 bytes + a MIME
+ * type so each provider can render it in its own vision format
+ * (OpenAI `image_url` data URI, Anthropic `image` block, Gemini
+ * `inlineData`). NOT a `data:` URL — just the raw base64 payload.
+ */
+export type MessageImage = {
+    /** base64-encoded image bytes (no `data:<mime>;base64,` prefix). */
+    data: string;
+    /** e.g. "image/png", "image/jpeg". */
+    mimeType: string;
+}
+
+/**
+ * Structured tool result. A tool executor may return a plain string
+ * (the overwhelmingly common case) or this richer shape when it also
+ * produced image(s) the model should actually SEE. The executor splits
+ * the two: `content` flows into the normal tool-result message (and is
+ * subject to truncation); `images` are threaded to the provider as
+ * vision content. Tools that don't deal in images keep returning a
+ * string and nothing changes for them.
+ */
+export type ToolExecutionResult = {
+    content: string;
+    images?: MessageImage[];
+}
+
+export type Tool = {
+    name: string;
+    description?: string;
+    parameters: ToolParameter[];
+    executor: (params: Record<string, unknown>) => Promise<string | ToolExecutionResult>;
+    cleanup?: () => Promise<void>;
+}
+
+export type NormalMessage = {
+    role: string,
+    content: string,
+    /**
+     * Images attached to this message (only meaningful on a `user`
+     * message). Set when a tool returned image content and the provider
+     * renders tool-result images as a follow-up user turn (OpenAI /
+     * Mistral), or when the alternate-tool-provider path injects a tool
+     * result as a user message. Rendered into the provider's vision
+     * content blocks at conversion time.
+     */
+    images?: MessageImage[],
+    /**
+     * Reasoning text that accompanied this message. Round-tripped to
+     * providers that support interleaved thinking (e.g. Kimi K2.5,
+     * DeepSeek R1) as `reasoning_content` so the next turn can build
+     * on the prior reasoning trace.
+     */
+    thinking?: string,
+    /**
+     * Provider-specific cryptographic signature for the thinking block.
+     * Currently only Anthropic uses this — extended-thinking responses
+     * include a signature that must be echoed back verbatim or the
+     * API rejects the round-trip. Empty for other providers.
+     */
+    thinkingSignature?: string
+}
+
+export type ToolCallMessage = {
+    role: "assistant",
+    tool_calls: ToolCall[],
+    /** Text emitted alongside the tool call, when the provider supplied it. */
+    content?: string,
+    /** See NormalMessage.thinking. */
+    thinking?: string,
+    /** See NormalMessage.thinkingSignature. */
+    thinkingSignature?: string
+}
+
+export type ToolMessage = {
+    role: "tool",
+    tool_call_id: string,
+    content: string,
+    /**
+     * Images returned by the tool call. Providers whose tool-result
+     * format supports images (Anthropic `tool_result`, Gemini
+     * `functionResponse`) embed them inline; providers whose tool role
+     * is text-only (OpenAI, Mistral) emit a follow-up `user` message
+     * carrying them right after the tool-result run.
+     */
+    images?: MessageImage[]
+}
+
+export type AgentRequestMessage = {
+    role: "agentrequest";
+    command: string;
+    instruction: string;
+    content: string; // Formatted: /command instruction
+};
+
+export type AgentResultMessage = {
+    role: "agentresult";
+    command: string;
+    content: string; // Result from agent execution
+};
+
+export type Message = NormalMessage | ToolCallMessage | ToolMessage | AgentRequestMessage | AgentResultMessage;
+
+export type LLMParams = {
+    model?: string,
+    temperature?: number,
+    max_completion_tokens?: number,
+    top_p?: number,
+    top_k?: number,
+    min_p?: number,
+    frequency_penalty?: number,
+    presence_penalty?: number,
+    repeat_penalty?: number
+}
+
+export type ToolCall = {
+    id?: string;
+    name: string;
+    arguments: Record<string, unknown>;
+}
+
+export type ToolFilterResponse = {
+    allowUse: boolean;
+    response?: string;
+};
+
+export type Response = {
+    thinking?: string,
+    /** See NormalMessage.thinkingSignature. */
+    thinkingSignature?: string,
+    content: string;
+    tool_calls?: ToolCall[];
+    /**
+     * The provider's raw chat-completion payload, used by
+     * `BaseLLMExecutor.updateUsageFromHistory` to recover the real
+     * `usage.prompt_tokens` and feed the token-calibration store.
+     * Carried as `unknown` because each provider shapes this object
+     * differently; consumers use `extractSegmentTokenHint` to read
+     * it. Optional so providers that don't surface usage simply
+     * default to `undefined`.
+     */
+    rawApiResponse?: unknown;
+    /**
+     * Set when automatic tool execution stopped before dispatching the next
+     * tool round because the caller-configured round budget was exhausted.
+     * Callers such as the persona-subagent runner use this to terminate the
+     * outer loop instead of immediately starting a fresh, unbounded execute.
+     */
+    autoToolRoundLimitReached?: boolean;
+}
+
+export type StreamingChunk = {
+    delta: string;
+    reasoning_delta?: string;
+    finishReason?: string | null;
+};
+
+export type AutoToolRoundState = {
+    limit: number | null;
+    count: number;
+};
+
+export interface AlternateToolProvider {
+    /**
+     * Converts the tool definitions to instructions to be appended to the system prompt.
+     * @param tools Array of Tool definitions
+     * @returns String to append to the system prompt
+     */
+    toolsToPromptInstructions(tools: Tool[]): string;
+
+    /**
+     * Extracts tool calls from a normal chat message.
+     * @param message The chat message content
+     * @param tools Array of Tool definitions
+     * @returns [messageWithoutToolCalls, toolCalls]
+     */
+    extractToolCalls(message: string, tools: Tool[]): Promise<[string, ToolCall[]]>;
+}
+
+export interface LLMExecutor {
+    getName(): string;
+    setName(name: string): void; 
+    canUseTools(): boolean;
+    addTool(tool: Tool): void;
+    getTool(name: string): Tool | undefined;
+    listTools(): Tool[];
+    clearTools(): void;
+    setAutoPerformTool(perform: boolean): void;
+    getAutoPerformTool?(): boolean;
+    setAutoToolRoundLimit?(limit: number | null): void;
+    getAutoToolRoundCount?(): number;
+    getAutoToolRoundState?(): AutoToolRoundState;
+    restoreAutoToolRoundState?(state: AutoToolRoundState): void;
+    setToolUseFilter(filter: (toolCall: ToolCall) => ToolFilterResponse): void;
+    setModel(model: string): void;
+    getModel(): string | null;
+    setParams(params: LLMParams): void;
+    getParams(): LLMParams | null;
+    getSystemPrompt(): string | null;
+    setSystemPrompt(prompt: string): void;
+    setStructuredOutput(schema: Record<string, unknown>): void;
+    setThinking(parameters: { hasThinking: boolean, thoughtTag: string }): void;
+    addMessage(message: Message): void;
+    getMessages(): Message[];
+    clearMessages(): void;
+    execute(prompt: string): Promise<Response>;
+    registerToolResponse(tool_call_id: string, toolResponse: string): Promise<Response>;
+    setAlternateToolProvider(provider: AlternateToolProvider): void;
+    setInstrumentation(instrumentation: Instrumentation | null): void;
+    getInstrumentation?(): Instrumentation | null;
+    setRetryPolicy?(policy: RetryPolicy): void;
+    /**
+     * Executes the prompt with streaming, calling chunkHandler for each chunk.
+     * Reconstructs the full response and returns it as a Promise<Response>.
+     * @param prompt The prompt to send to the LLM.
+     * @param chunkHandler Callback for each streaming chunk.
+     */
+    executeStreaming(
+        prompt: string,
+        chunkHandler: (chunk: StreamingChunk) => void
+    ): Promise<Response>;
+
+    /**
+     * Interrupt the current execution
+     * @param reason Optional reason for the interruption
+     */
+    interrupt(reason?: string): void;
+    /**
+     * Clear the interrupt flag
+     */
+    clearInterrupt(): void;
+    /**
+     * Check if execution has been interrupted
+     */
+    isExecutionInterrupted(): boolean;
+    /**
+     * Get the reason for interruption
+     */
+    getInterruptReason(): string | null;
+    /**
+     * Check if execution should be interrupted and throw if so
+     * This can be called periodically during long operations
+     */
+    checkForInterruption(): void;
+
+    // File operations
+    addFile(fileName: string, content: string | Buffer): Promise<void>;
+    removeFile(fileName: string): void;
+    listFiles(): string[];
+    setFiles(files: Record<string, string>): void;
+    clearFiles(): void;
+    // Real-time token monitoring methods
+    getCurrentTokenUsage(): TokenUsage | null;
+    getTokenUsagePercentage(): number;
+    estimatePromptTokens(prompt: string): Promise<number>;
+    estimateTokensForMessages(messages: Message[]): Promise<number>;
+    
+    // Context management methods
+    setMaxContextSize(size: number | null): void;
+    getMaxContextSize(): number | null;
+    checkContextLimit(prompt?: string): Promise<ContextLimitCheck>;
+    /**
+     * Condense the message history so the next dispatch fits within
+     * the budget. Without options, fires only when the projected token
+     * count would exceed `maxContextSize` (reactive mode). Pass
+     * `targetTokenLimit` to force condensation against a smaller
+     * effective budget — used by `StateMachineAgent.maybeCompactBeforeSend`
+     * to compact pre-emptively at 75% of the real window with a target
+     * around 50% so there's headroom for the LLM's reply.
+     */
+    condenseContextIfNeeded(
+        prompt: string,
+        options?: { targetTokenLimit?: number },
+    ): Promise<ContextCondensationResult>;
+    /**
+     * Aggressive, template-safe history compaction: replaces the
+     * executor's `messages` with a single `user`-role message that
+     * renders the entire prior conversation as plaintext. The genuine
+     * system prompt (held outside `messages`) stays at the beginning
+     * on the next dispatch. See implementation in BaseLLMExecutor
+     * for the rationale (avoids tripping the "System message must be
+     * at the beginning" template guards in llama.cpp-server etc.).
+     */
+    collapseHistoryToSingleUserMessage(
+        label?: string,
+        options?: { maxChars?: number },
+    ): Promise<{
+        originalCount: number;
+        collapsedCount: number;
+        originalChars: number;
+        collapsedChars: number;
+        persistedTo?: string;
+    }>;
+    
+    // Configuration methods
+    setTokenTrackingEnabled(enabled: boolean): void;
+    getTokenTrackingStatus(): TokenTrackingStatus;
+
+    // Tool response control
+    setToolResponseLimit(tokens: number): void;
+}

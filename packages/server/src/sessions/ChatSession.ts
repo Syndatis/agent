@@ -1,0 +1,939 @@
+import * as path from 'path';
+
+import type { LLMExecutor } from '@syndatis-agent/core/classes/LLMExecutor';
+import type { MCPClientWrapper } from '@syndatis-agent/core/classes/MCPClientWrapper';
+import { CompoundInstrumentation, FileInstrumentation } from '@syndatis-agent/core/lib';
+import {
+  InstrumentationEventType,
+  type Instrumentation,
+  type InstrumentationEvent,
+} from '@syndatis-agent/core/lib/instrumentation';
+import {
+  runWithSubagentHost,
+  type SubagentEvent,
+  type SubagentHost,
+} from '@syndatis-agent/core/lib/subagent-host';
+import { ToolCallEventCorrelator } from '@syndatis-agent/core/lib/ToolCallEventCorrelator';
+import { runWithWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
+import { appendProjectContext } from '@syndatis-agent/core/plugins/builtin/project-notes/index';
+import { FileService } from '@syndatis-agent/core/services';
+
+import { encodeEventLog, isEphemeralEvent } from '../instrumentation/event-log.js';
+import type { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
+import { generateChatTitle } from '../services/chat-title.js';
+import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
+
+import { Session } from './Session.js';
+import type { MessageSegment, SessionEvent, SessionMessage, SessionSnapshot } from './types.js';
+
+function optionalString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value : undefined;
+}
+
+export interface ChatSessionOptions {
+  title?: string;
+  systemPrompt?: string;
+  /** When provided, messages are persisted to this store. */
+  historyStore?: ChatHistoryStore;
+  /** Metadata stored on first write so listRecent can surface it. */
+  agentConfig?: Record<string, unknown>;
+  modelName?: string;
+  endpoint?: string;
+  /**
+   * Absolute project directory this chat operates within. Every executor
+   * turn runs inside `runWithWorkingDirectory(this.workingDirectory)` so
+   * native file/shell tools resolve relative paths against it. Undefined
+   * falls back to the server process cwd.
+   */
+  workingDirectory?: string;
+  /**
+   * Optional MCP client wrapper whose tools were registered on the
+   * executor. Owned by the session so `shutdown()` can close it.
+   */
+  mcpClient?: MCPClientWrapper;
+  /**
+   * Pre-existing messages to seed `this.messages` with. Set when the
+   * session is being resumed from `ChatHistoryStore` so the snapshot
+   * already reflects the past conversation. When provided, the
+   * constructor does NOT push the systemPrompt as the first message
+   * (the seed already contains the original system entry, if any).
+   */
+  seedMessages?: SessionMessage[];
+  /**
+   * A trailing user message stripped during resume (the assistant turn
+   * for it never happened). Surfaced in the snapshot metadata so the UI
+   * can pre-fill the composer instead of rendering it as history.
+   */
+  pendingUserMessage?: string;
+  /**
+   * Tells the session that a row for this id already exists in the
+   * history store, so `persist()` should go straight to the UPDATE
+   * path instead of attempting an INSERT-with-agentConfig on the
+   * first write. Set when resuming.
+   */
+  resumed?: boolean;
+  /**
+   * Called when the session is interrupted (Stop). Used to cancel any
+   * attached-workflow tool run in flight — interrupting the chat executor
+   * alone doesn't unblock the tool call, which is awaiting the sub-workflow.
+   */
+  onInterrupt?: (reason?: string) => void;
+  /** Persona this chat runs as, when it was started from one. */
+  personaId?: string;
+  /** Explicit delegation allow-list resolved from the stored persona. */
+  allowedSubagents?: string[];
+}
+
+/** Auto-title a chat once this many user/assistant/tool-call segments exist. */
+const AUTO_TITLE_SEGMENTS = 10;
+
+/**
+ * Free-form conversation with an LLM. Wraps a single LLMExecutor and
+ * keeps its own message history; streaming tokens will be added once
+ * the executor layer exposes a stable streaming hook. For now each
+ * sendMessage resolves with a single assistant turn.
+ */
+export class ChatSession extends Session {
+  private readonly executor: LLMExecutor;
+  private readonly messages: SessionMessage[] = [];
+  private readonly title?: string;
+  private readonly historyStore?: ChatHistoryStore;
+  private readonly mcpClient?: MCPClientWrapper;
+  private readonly workingDirectory?: string;
+  private readonly pendingUserMessage?: string;
+  private readonly onInterrupt?: (reason?: string) => void;
+  private readonly personaId?: string;
+  private readonly allowedSubagents: string[];
+  /** Cancellers for subagents currently running inside a tool call. */
+  private readonly subagentCancels = new Set<() => void>();
+  private readonly historyMeta: {
+    agentConfig?: Record<string, unknown>;
+    modelName?: string;
+    endpoint?: string;
+    systemPrompt?: string;
+  };
+  private currentTitle?: string;
+  private historyInitialized = false;
+  /** Total user/assistant/tool-call segments seen; drives auto-titling. */
+  private segmentCount = 0;
+  /** Guards the one-shot auto-title so concurrent segments don't re-fire it. */
+  private autoTitleStarted = false;
+  /** True once the user names the chat by hand — auto-titling then backs off. */
+  private titlePinned = false;
+  /**
+   * Tool calls (with results) observed during the current assistant turn,
+   * keyed by tool-call id. Populated by `relayToolEvent` and snapshotted
+   * onto the assistant `SessionMessage` in `sendMessage` so the transcript
+   * survives a resume. Reset at the start of each turn.
+   */
+  private turnToolCalls = new Map<string, {
+    id?: string;
+    name?: string;
+    arguments?: unknown;
+    result?: unknown;
+    error?: unknown;
+  }>();
+  private readonly toolEvents: ToolCallEventCorrelator;
+  /**
+   * Ordered thinking/tool segments for the current assistant turn.
+   * Reasoning deltas append to (or open) a trailing thinking segment;
+   * each tool-call request appends its id to (or opens) a trailing
+   * tools segment — preserving the model's think → call → think → call
+   * chronology for the transcript. Reset per turn alongside
+   * `turnToolCalls`.
+   */
+  private turnSegments: MessageSegment[] = [];
+
+  private appendTurnThinking(delta: string): void {
+    const last = this.turnSegments[this.turnSegments.length - 1];
+    if (last && last.kind === 'thinking') last.text += delta;
+    else this.turnSegments.push({ kind: 'thinking', text: delta });
+  }
+
+  private appendTurnToolId(id: string): void {
+    const last = this.turnSegments[this.turnSegments.length - 1];
+    if (last && last.kind === 'tools') last.ids.push(id);
+    else this.turnSegments.push({ kind: 'tools', ids: [id] });
+  }
+
+  private appendTurnText(delta: string): void {
+    const last = this.turnSegments[this.turnSegments.length - 1];
+    if (last && last.kind === 'text') last.text += delta;
+    else this.turnSegments.push({ kind: 'text', text: delta });
+  }
+
+  /**
+   * Assistant content streamed so far in the CURRENT turn. Accumulated
+   * from chunk deltas purely for durability: a turn that dies mid-flight
+   * (interrupt, executor error, server restart) persists this partial
+   * instead of losing the whole turn — previously only a cleanly
+   * completed turn ever wrote its assistant message, so a long council
+   * run killed at minute 40 restored as just the user's message.
+   */
+  private turnContent = '';
+  /** Wall clock of the last provisional persist (throttle). */
+  private lastProvisionalPersist = 0;
+
+  /**
+   * Snapshot the in-flight turn as an assistant SessionMessage, or null
+   * when the turn hasn't produced anything durable yet.
+   */
+  private buildPartialAssistant(): SessionMessage | null {
+    const turnTools = [...this.turnToolCalls.values()];
+    const segments = this.turnSegments.length > 1 ? [...this.turnSegments] : undefined;
+    const thinking = this.turnSegments
+      .filter((s): s is Extract<MessageSegment, { kind: 'thinking' }> => s.kind === 'thinking')
+      .map((s) => s.text)
+      .join('');
+    if (!this.turnContent && !thinking && turnTools.length === 0) return null;
+    return {
+      role: 'assistant',
+      content: this.turnContent,
+      timestamp: new Date().toISOString(),
+      ...(thinking ? { thinking } : {}),
+      ...(turnTools.length > 0 ? { toolCalls: turnTools } : {}),
+      ...(segments ? { segments } : {}),
+    };
+  }
+
+  /**
+   * Persist the transcript INCLUDING a provisional snapshot of the
+   * in-flight assistant turn. Throttled (unless forced) so token streams
+   * don't hammer the store; tool results force a checkpoint since each
+   * one is meaningful progress.
+   */
+  private maybePersistProvisional(force = false): void {
+    const now = Date.now();
+    if (!force && now - this.lastProvisionalPersist < 3000) return;
+    this.lastProvisionalPersist = now;
+    const partial = this.buildPartialAssistant();
+    if (partial) void this.persist(partial);
+  }
+
+  constructor(
+    id: string,
+    executor: LLMExecutor,
+    sseInstrumentation: SSEStreamInstrumentation,
+    options: ChatSessionOptions = {},
+  ) {
+    super(id, 'chat', sseInstrumentation);
+    this.toolEvents = new ToolCallEventCorrelator(`chat:${id}`);
+    this.executor = executor;
+    this.title = options.title;
+    this.currentTitle = options.title;
+    this.historyStore = options.historyStore;
+    this.mcpClient = options.mcpClient;
+    this.workingDirectory = options.workingDirectory;
+    this.pendingUserMessage = options.pendingUserMessage;
+    this.onInterrupt = options.onInterrupt;
+    this.personaId = options.personaId;
+    this.allowedSubagents = [...(options.allowedSubagents ?? [])];
+    this.historyMeta = {
+      agentConfig: options.agentConfig,
+      modelName: options.modelName,
+      endpoint: options.endpoint,
+      systemPrompt: options.systemPrompt,
+    };
+
+    if (options.systemPrompt) {
+      this.executor.setSystemPrompt(options.systemPrompt);
+    }
+    // Snapshot the executor's BASE prompt (configured or built-in default)
+    // so per-turn project-context injection can compose against it without
+    // stacking.
+    try {
+      this.baseSystemPrompt = this.executor.getSystemPrompt();
+    } catch {
+      this.baseSystemPrompt = options.systemPrompt ?? null;
+    }
+    if (options.seedMessages && options.seedMessages.length > 0) {
+      this.messages.push(...options.seedMessages);
+    } else if (options.systemPrompt) {
+      this.messages.push({
+        role: 'system',
+        content: options.systemPrompt,
+        timestamp: new Date().toISOString(),
+      });
+    }
+    if (options.resumed) {
+      this.historyInitialized = true;
+    }
+
+    // Hook the executor's instrumentation to translate
+    // ToolCallRequested / ToolCallFinished into the unified SSE
+    // taxonomy (`tool_call` / `tool_result`) the session-view reducer
+    // already understands. Other instrumentation events are dropped
+    // here on purpose — chat sessions only surface tool activity to
+    // the client.
+    const bridge: Instrumentation = {
+      emit: (event: InstrumentationEvent) => this.relayToolEvent(event),
+    };
+    // Also append the full event stream (prompts, completions, tool
+    // calls/results) to ~/.synagent/logs/<sessionId>/transcript.jsonl so a
+    // stuck or misbehaving chat can be diagnosed after the fact — the same
+    // per-run transcript workflows get. Streaming token deltas are excluded
+    // (they bypass the Instrumentation interface by design).
+    let sink: Instrumentation | undefined;
+    try {
+      sink = new FileInstrumentation(
+        path.join(FileService.getSynagentDir(), 'logs', id),
+        'transcript.jsonl',
+      );
+    } catch (err) {
+      console.warn(`[ChatSession ${id}] transcript logging disabled:`, err);
+    }
+    this.executor.setInstrumentation(
+      sink ? new CompoundInstrumentation([bridge, sink]) : bridge,
+    );
+  }
+
+  private relayToolEvent(event: InstrumentationEvent): void {
+    if (event.type === InstrumentationEventType.ToolCallRequested) {
+      const tc: any = event.data ?? {};
+      const nested: any = tc.toolCall ?? {};
+      const name = tc.name ?? tc.toolName ?? nested.name ?? 'tool';
+      const rawId = optionalString(tc.id ?? tc.toolCallId ?? nested.id);
+      const id = this.toolEvents.request(rawId, String(name), event.emitter);
+      const args = tc.arguments ?? tc.args ?? tc.params ?? nested.arguments;
+      this.turnToolCalls.set(id, { id, name, arguments: args });
+      this.appendTurnToolId(id);
+      this.countSegment();
+      this.emit({ type: 'tool_call', data: { id, name, arguments: args } });
+      return;
+    }
+    if (event.type === InstrumentationEventType.ToolCallFinished) {
+      const d: any = event.data ?? {};
+      const tc: any = d.toolCall ?? {};
+      const name = tc.name ?? tc.toolName ?? d.name ?? d.toolName ?? 'tool';
+      const rawId = optionalString(tc.id ?? d.id ?? d.toolCallId);
+      const id = this.toolEvents.result(rawId, String(name), event.emitter);
+      const prev = this.turnToolCalls.get(id) ?? { id, name };
+      this.turnToolCalls.set(id, { ...prev, id, name, result: d.result, error: d.error });
+      this.emit({ type: 'tool_result', data: { id, name, result: d.result, error: d.error } });
+      // Every completed tool call is meaningful progress — checkpoint the
+      // in-flight turn unconditionally (a council run's report survives
+      // even if the turn later dies).
+      this.maybePersistProvisional(true);
+      return;
+    }
+    // Forward LLM-lifecycle events as `progress` so the UI shows where
+    // we are in the loop (post-tool the executor re-queries the model;
+    // without these the user has no idea whether the second round is
+    // running, hanging, or silently failed). The session-view reducer
+    // already handles `progress` events as info-log entries.
+    if (event.type === InstrumentationEventType.PromptExecutionStarted) {
+      const d: any = event.data ?? {};
+      this.emit({
+        type: 'progress',
+        data: { message: 'LLM call started', streaming: !!d.streaming },
+      });
+      return;
+    }
+    if (event.type === InstrumentationEventType.PromptExecutionFinished) {
+      const d: any = event.data ?? {};
+      if (d.error) {
+        const errMsg = d.error instanceof Error ? d.error.message : String(d.error);
+        console.warn(`[ChatSession ${this.id}] PromptExecutionFinished with error:`, errMsg);
+        this.emit({ type: 'progress', data: { message: `LLM call errored: ${errMsg}` } });
+      } else {
+        this.emit({ type: 'progress', data: { message: 'LLM call finished' } });
+      }
+      return;
+    }
+    if (event.type === InstrumentationEventType.PromptExecutionError) {
+      const d: any = event.data;
+      const errMsg = typeof d === 'string' ? d : d?.error ?? d?.message ?? JSON.stringify(d);
+      console.warn(`[ChatSession ${this.id}] PromptExecutionError:`, errMsg);
+      this.emit({ type: 'progress', data: { message: `LLM error: ${errMsg}` } });
+      return;
+    }
+    // Context-usage badge: BaseLLMExecutor emits TokenUsageUpdated after
+    // every response in exactly the shape the desktop reducer's
+    // `token_usage_updated` case consumes — pass it through verbatim.
+    if (event.type === InstrumentationEventType.TokenUsageUpdated) {
+      this.emit({ type: 'token_usage_updated', data: event.data });
+      return;
+    }
+    // Compaction visibility: without this the transcript silently loses
+    // detail and the user has no idea why (or that a 400-overflow retry
+    // is in progress rather than a hang). Structured event: the client
+    // renders it as a persistent marker row IN the chat transcript (and
+    // an exec-log line), covering every trigger — the toolbar button,
+    // the 75% preflight, and the overflow retry.
+    if (event.type === InstrumentationEventType.ContextCondensed) {
+      const d: any = event.data ?? {};
+      this.emit({
+        type: 'context_compacted',
+        data: {
+          originalTokens: d.originalTokens ?? null,
+          condensedTokens: d.condensedTokens ?? null,
+          strategy: d.strategy ?? 'auto',
+        },
+      });
+      return;
+    }
+    // Streaming liveness heartbeat (~every 30s mid-generation): lets the
+    // user tell a long-running generation apart from a hung request.
+    if (event.type === InstrumentationEventType.StreamingProgress) {
+      const d: any = event.data ?? {};
+      const secs = Math.round((d.elapsedMs ?? 0) / 1000);
+      const chars = (d.contentChars ?? 0) + (d.thinkingChars ?? 0);
+      this.emit({
+        type: 'progress',
+        data: { message: `LLM still generating… ${chars} chars after ${secs}s` },
+      });
+      return;
+    }
+  }
+
+  /**
+   * Serializes persists: provisional mid-turn checkpoints and the final
+   * turn write must not interleave (each write replaces the whole
+   * message array, so out-of-order completion could clobber the final
+   * state with a stale provisional).
+   */
+  private persistChain: Promise<void> = Promise.resolve();
+
+  /**
+   * Persist the transcript. When `provisional` is supplied it is
+   * appended AFTER the committed messages — a snapshot of the in-flight
+   * assistant turn — without being added to `this.messages` (the next
+   * checkpoint or the final write supersedes it).
+   */
+  private persist(provisional?: SessionMessage): Promise<void> {
+    this.persistChain = this.persistChain.then(() => this.doPersist(provisional));
+    return this.persistChain;
+  }
+
+  private async doPersist(provisional?: SessionMessage): Promise<void> {
+    if (!this.historyStore) return;
+    const messages = provisional ? [...this.messages, provisional] : this.messages;
+    // The full renderable event log travels with every write so the persisted
+    // transcript tree stays in lockstep with the messages, and a resume can
+    // replay it deterministically. Token deltas are never buffered, so this is
+    // just the tree, not the streamed text.
+    // Execution errors are shown live, in the flow, where they happened — but
+    // they are a property of THAT run, not of the conversation. Persisting them
+    // would resurrect an old failure every time the chat is reopened, long after
+    // the retry succeeded or the user moved on. Live clients still receive them;
+    // only the stored transcript drops them.
+    let eventLog: string;
+    try {
+      eventLog = encodeEventLog(
+        this.sseInstrumentation.exportLog().filter((e) => !isEphemeralEvent(e.event)),
+      );
+    } catch (err) {
+      // Encoding sits OUTSIDE the write's try below, so a single throw here
+      // (a plugin returning a circular object as a tool result, say) used to
+      // reject `persistChain` for good: every later persist chains onto the
+      // rejected promise, so the session silently stops persisting and each
+      // `void this.persist(...)` becomes an unhandled rejection. Losing one
+      // checkpoint is recoverable; losing all of them is not.
+      console.warn(`[ChatSession ${this.id}] could not encode the event log:`, err);
+      return;
+    }
+    try {
+      if (!this.historyInitialized) {
+        await this.historyStore.write({
+          sessionId: this.id,
+          modelName: this.historyMeta.modelName,
+          endpoint: this.historyMeta.endpoint,
+          systemPrompt: this.historyMeta.systemPrompt,
+          title: this.currentTitle,
+          agentConfig: this.historyMeta.agentConfig ?? {},
+          messages: messages as unknown as Array<Record<string, unknown>>,
+          eventLog,
+        });
+        this.historyInitialized = true;
+      } else {
+        await this.historyStore.write({
+          sessionId: this.id,
+          messages: messages as unknown as Array<Record<string, unknown>>,
+          eventLog,
+        });
+      }
+    } catch (err) {
+      console.warn(`[ChatSession ${this.id}] history persist failed:`, err);
+    }
+  }
+
+  /**
+   * Update the live session's title. Persisted via setTitle() on the
+   * history store so the change is durable without rewriting the
+   * full message history.
+   */
+  async setTitle(title: string): Promise<void> {
+    // A hand-set title pins the name, so the automatic titler leaves it alone.
+    this.titlePinned = true;
+    await this.applyTitle(title);
+  }
+
+  /** Set the current title and persist it, without pinning it. */
+  private async applyTitle(title: string): Promise<void> {
+    this.currentTitle = title;
+    // Push the new name onto the stream so an open chat and the sessions list
+    // update live, instead of only after a manual refresh or reopen.
+    this.emit({ type: 'title_updated', data: { title } });
+    if (this.historyStore) {
+      try {
+        await this.historyStore.setTitle(this.id, title);
+      } catch (err) {
+        console.warn(`[ChatSession ${this.id}] setTitle persist failed:`, err);
+      }
+    }
+  }
+
+  /**
+   * Count one produced segment — a user message, an assistant message, or a
+   * tool call — and, once the session has enough to summarise, kick off a
+   * one-time automatic title on the session's own connection. The generated
+   * name shows up in the sessions list on its next refresh.
+   */
+  private countSegment(): void {
+    this.segmentCount += 1;
+    if (this.segmentCount >= AUTO_TITLE_SEGMENTS) void this.maybeAutoTitle();
+  }
+
+  private async maybeAutoTitle(): Promise<void> {
+    if (this.autoTitleStarted || this.titlePinned) return;
+    this.autoTitleStarted = true;
+    try {
+      const title = await generateChatTitle(
+        this.getConnectionId(),
+        this.getMessages() as unknown as Array<Record<string, unknown>>,
+      );
+      // Bail if the user named it by hand while we were generating.
+      if (title && !this.titlePinned) await this.applyTitle(title);
+    } catch (err) {
+      console.warn(`[ChatSession ${this.id}] auto-title failed:`, err);
+    }
+  }
+
+  /**
+   * Emit an out-of-band event on this session's SSE stream. Used by the
+   * ChatWorkflowRunner to mirror a sub-workflow's progress (`subworkflow_*`
+   * events) into the chat while a workflow tool is running.
+   */
+  pushEvent(event: SessionEvent): void {
+    this.emit(event);
+  }
+
+  /**
+   * Host handed to the `subagents` plugin for the duration of a turn.
+   *
+   * A native plugin tool gets only its params, so this is how `run_subagent`
+   * reaches the session: to stream the child's progress out as `subagent_*`
+   * events, and to register a canceller, since interrupting this session's
+   * executor does not unblock a tool call that is awaiting a child agent.
+   */
+  private subagentHost(): SubagentHost {
+    return {
+      emit: (event: SubagentEvent) => {
+        try {
+          this.emit({ type: `subagent_${event.kind}`, data: event });
+          // A delegated assignment can run for tens of minutes inside a SINGLE
+          // parent tool call, and the parent's own `ToolCallFinished` — the
+          // only other checkpoint — does not fire until the child is done. So
+          // without this, a long subagent run existed nowhere but the SSE
+          // replay buffer, and a restart mid-run lost every minute of it.
+          //
+          // Only the child's BOUNDARIES checkpoint, not its every event. Each
+          // write re-encodes the whole message list plus the whole event log,
+          // which the child is itself growing — so persisting per event made
+          // the cost quadratic in a long run while writing a byte-identical
+          // partial assistant every time (a subagent's events never touch
+          // `turnContent`/`turnToolCalls`). Boundaries carry the information;
+          // the events in between do not.
+          if (event.kind === 'started' || event.kind === 'finished' || event.kind === 'transition') {
+            // Start/end are one-shot run boundaries and must survive even when
+            // a token checkpoint just consumed the throttle window. Repeated
+            // transition events remain throttled to bound full-log rewrites.
+            this.maybePersistProvisional(event.kind === 'started' || event.kind === 'finished');
+          } else if (
+            event.kind === 'tool_result' ||
+            event.kind === 'message' ||
+            event.kind === 'progress'
+          ) {
+            // Bound crash loss during a long direct subagent run without
+            // rewriting the full event log for every tool call.
+            this.maybePersistProvisional();
+          }
+        } catch {
+          /* a broken SSE client must not fail the subagent */
+        }
+      },
+      // Keeps this agent out of its own catalogue, so an orchestrator
+      // cannot delegate a task straight back to itself.
+      selfPersonaId: this.personaId,
+      // Fail closed. Loading the plugin in a custom chat is not enough to
+      // grant access to every configured persona; the host persona must name
+      // the delegation targets explicitly.
+      allowed: this.allowedSubagents,
+      registerCancel: (cancel: () => void) => {
+        this.subagentCancels.add(cancel);
+        return () => this.subagentCancels.delete(cancel);
+      },
+    };
+  }
+
+  getMessages(): SessionMessage[] {
+    return this.messages;
+  }
+
+  getConnectionId(): string | undefined {
+    const cfg = this.historyMeta.agentConfig;
+    return cfg && typeof cfg.connectionId === 'string' ? cfg.connectionId : undefined;
+  }
+
+  /**
+   * The in-flight turn's promise. Tracked so a message sent after an
+   * interrupt can wait for the interrupted turn to finish unwinding
+   * (the executor's interrupt flag must stay set while it drains its
+   * tool loop) before clearing the flag for the new turn.
+   */
+  private activeTurn: Promise<void> | null = null;
+
+  async sendMessage(content: string): Promise<void> {
+    if (this._status === 'running') {
+      throw new Error('Chat session is already processing a message.');
+    }
+    if (!content || typeof content !== 'string') {
+      throw new Error('Message content must be a non-empty string.');
+    }
+    // An interrupt (Stop) leaves the executor's interrupt flag SET so the
+    // aborted turn's tool loop drains with [INTERRUPTED] sentinels — but it
+    // must not outlive that turn: checkInterruptionAtStart() would then
+    // reject every future message ("Execution interrupted by user") and the
+    // chat would be dead. Wait for the old turn to settle, then clear.
+    if (this.activeTurn) {
+      await this.activeTurn.catch(() => {});
+    }
+    try {
+      this.executor.clearInterrupt();
+    } catch {
+      // Some executors may not implement clearInterrupt cleanly; swallow.
+    }
+
+    const turn = this.runTurn(content);
+    this.activeTurn = turn;
+    try {
+      await turn;
+    } finally {
+      if (this.activeTurn === turn) this.activeTurn = null;
+    }
+  }
+
+  private async runTurn(content: string): Promise<void> {
+    const userMsg: SessionMessage = {
+      role: 'user',
+      content,
+      timestamp: new Date().toISOString(),
+    };
+    this.messages.push(userMsg);
+    this.countSegment();
+    this.emit({ type: 'message_user', data: userMsg });
+    this.touch('running');
+    // Persist as soon as the user speaks so the chat shows up in Recent
+    // Chats immediately — before the (possibly long) assistant turn, and so
+    // it survives even if that turn is interrupted or the server restarts.
+    await this.persist();
+    // Fresh tool-call + segment + content buffers for this turn;
+    // relayToolEvent and the chunk handler fill them.
+    this.turnToolCalls = new Map();
+    this.toolEvents.reset();
+    this.turnSegments = [];
+    this.turnContent = '';
+    this.lastProvisionalPersist = 0;
+
+    // Persistent project context (notes + AGENTS.md) rides the SYSTEM prompt,
+    // so it survives every context condensation by construction (condensation
+    // only touches the message history). Refreshed per turn to pick up edits
+    // made by tools, sub-workflows, or the user directly on disk.
+    this.refreshProjectContextInSystemPrompt();
+
+    // Proactive compaction: workflows get this from StateMachineAgent's
+    // preflight, but chats call the executor directly — without it a long
+    // chat only ever discovers the window when the provider 400s. The
+    // reactive compact-and-retry inside the executor still backstops
+    // overshoot (and providers with no configured contextSize).
+    await this.maybeCompactBeforeSend(content);
+
+    try {
+      // Streaming chat: the executor invokes our chunk handler for every
+      // delta and resolves once the turn (including any auto-performed
+      // tool calls) is complete. We forward each non-empty content delta
+      // as a `token` SSE event; the session-view reducer accretes them
+      // into a streaming assistant bubble. The final message_assistant
+      // emission below finalises that bubble (replacing its content with
+      // the full server-side text and clearing the streaming flag).
+      const response = await runWithWorkingDirectory(this.workingDirectory, () =>
+        runWithSubagentHost(this.subagentHost(), () =>
+        this.executor.executeStreaming(content, (chunk) => {
+          if (chunk.reasoning_delta) {
+            this.appendTurnThinking(chunk.reasoning_delta);
+            this.emit({ type: 'reasoning_token', data: { delta: chunk.reasoning_delta } });
+          }
+          if (chunk.delta) {
+            this.turnContent += chunk.delta;
+            this.appendTurnText(chunk.delta);
+            this.emit({ type: 'token', data: { delta: chunk.delta } });
+          }
+          // Durability checkpoint (throttled): a mid-turn crash restores
+          // everything streamed up to the last checkpoint.
+          this.maybePersistProvisional();
+        }),
+        ),
+      );
+      const turnTools = [...this.turnToolCalls.values()];
+      // Persist ordered segments only when they add information over the
+      // flat view — i.e. the turn actually interleaved (>1 segment). A
+      // plain thinking-then-answer turn stays on the legacy fields.
+      const segments = this.turnSegments.length > 1 ? this.turnSegments : undefined;
+      const assistantMsg: SessionMessage = {
+        role: 'assistant',
+        content: response.content ?? '',
+        timestamp: new Date().toISOString(),
+        ...(response.thinking ? { thinking: response.thinking } : {}),
+        ...(turnTools.length > 0 ? { toolCalls: turnTools } : {}),
+        ...(segments ? { segments } : {}),
+      };
+      this.messages.push(assistantMsg);
+      this.countSegment();
+      this.emit({
+        type: 'message_assistant',
+        data: {
+          content: assistantMsg.content,
+          thinking: response.thinking,
+          tool_calls: response.tool_calls,
+        },
+      });
+      this.touch('idle');
+      await this.persist();
+      this.emit({ type: 'done', data: { status: this._status } });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      // COMMIT the partial turn before reporting the failure: whatever
+      // streamed / whichever tools completed is real work the user saw
+      // live — an interrupt or executor error must not erase it from the
+      // restored transcript (and the next turn's executor context).
+      const partial = this.buildPartialAssistant();
+      if (partial) {
+        this.messages.push(partial);
+        await this.persist();
+      }
+      this.touch('error');
+      this.emit({ type: 'error', data: { error: message } });
+      throw err;
+    }
+  }
+
+  /** The executor's system prompt WITHOUT the injected project-context block. */
+  private baseSystemPrompt: string | null = null;
+  /** Whether the current executor prompt carries an injected notes block. */
+  private notesInjected = false;
+  /** Whether the current executor prompt carries an injected AGENTS.md block. */
+  private agentsMdInjected = false;
+
+  /** Notes larger than this are truncated in the prompt (file stays full). */
+  private static readonly NOTES_PROMPT_CAP = 24_000;
+
+  /**
+   * AGENTS.md larger than this is truncated in the prompt (the file stays
+   * whole, and the model can read it). Unlike notes, this file is written by
+   * the project rather than by us, so its size is not ours to control — real
+   * ones run to 10–17 KB, and it is re-injected into the SYSTEM prompt on every
+   * turn, where it is charged against the context window each time and cannot
+   * be reclaimed by condensation.
+   */
+  private static readonly AGENTS_PROMPT_CAP = 24_000;
+
+  /**
+   * Compose the executor's system prompt as base + the project's
+   * persistent notes (.synagent/notes.md) + AGENTS.md (when present in
+   * the project directory). Both ride the SYSTEM prompt, so they survive
+   * condensation by construction — the audiogen postmortem's core amnesia
+   * failure (user constraints and verified findings wiped by 98–99.6%-loss
+   * condensations) is structurally impossible for anything recorded there.
+   * AGENTS.md carries the project's own conventions, commands and
+   * architecture guidance and is appended whenever the file exists.
+   * Best-effort: any failure leaves the base prompt in place.
+   */
+  private refreshProjectContextInSystemPrompt(): void {
+    if (!this.workingDirectory) return;
+    try {
+      const base = this.baseSystemPrompt ?? '';
+      const context = appendProjectContext(base, this.workingDirectory, {
+        notesCap: ChatSession.NOTES_PROMPT_CAP,
+        agentsMdCap: ChatSession.AGENTS_PROMPT_CAP,
+      });
+
+      if (!context.hasNotes && !context.hasAgentsMd) {
+        if (this.notesInjected || this.agentsMdInjected) {
+          this.executor.setSystemPrompt(base);
+          this.notesInjected = false;
+          this.agentsMdInjected = false;
+        }
+        return;
+      }
+      this.notesInjected = context.hasNotes;
+      this.agentsMdInjected = context.hasAgentsMd;
+      this.executor.setSystemPrompt(context.prompt);
+    } catch (err) {
+      console.warn(`[ChatSession ${this.id}] project context injection failed:`, err);
+    }
+  }
+
+  /**
+   * Compact the executor history before dispatch when the projected
+   * prompt crosses 75% of the configured context budget (target: half
+   * the window, leaving runway for the reply + tool rounds). Mirrors
+   * StateMachineAgent.maybeCompactBeforeSend. Never throws — a preflight
+   * failure falls through to the executor's reactive overflow handling.
+   * Silent no-op when the connection declares no contextSize.
+   */
+  private async maybeCompactBeforeSend(prompt: string): Promise<void> {
+    try {
+      const budget = this.executor.getMaxContextSize?.();
+      if (!budget || budget <= 0) return;
+      const check = await this.executor.checkContextLimit(prompt);
+      if (!check.maxContextSize || check.maxContextSize <= 0) return;
+      const ratio = check.estimatedTokens / check.maxContextSize;
+      if (ratio < 0.75) return;
+
+      this.emit({
+        type: 'progress',
+        data: {
+          message: `Context at ${Math.round(ratio * 100)}% of ${check.maxContextSize} tokens — compacting history…`,
+        },
+      });
+      const targetTokenLimit = Math.max(1024, Math.floor(check.maxContextSize * 0.5));
+      await this.executor.condenseContextIfNeeded(prompt, { targetTokenLimit });
+    } catch (err) {
+      console.warn(`[ChatSession ${this.id}] preflight compaction failed:`, err);
+    }
+  }
+
+  /**
+   * User-triggered compaction (the toolbar's compact icon). Same
+   * machinery as the automatic paths, but unconditional: targets half
+   * the configured budget, or half the CURRENT estimate when the
+   * connection declares no contextSize. Refuses mid-turn — compaction
+   * mutates the executor history a running turn is appending to.
+   */
+  async compactNow(): Promise<{ ok: boolean; message: string }> {
+    if (this._status === 'running') {
+      return { ok: false, message: 'A turn is in flight — wait for it to finish first.' };
+    }
+    try {
+      const budget = this.executor.getMaxContextSize?.() ?? null;
+      let targetTokenLimit: number;
+      if (budget && budget > 0) {
+        targetTokenLimit = Math.max(1024, Math.floor(budget * 0.5));
+      } else {
+        const est = await this.executor.estimateTokensForMessages(this.executor.getMessages());
+        targetTokenLimit = Math.max(1024, Math.floor(est / 2));
+      }
+      this.emit({ type: 'progress', data: { message: 'Compacting context…' } });
+      const result = await this.executor.condenseContextIfNeeded('', { targetTokenLimit });
+      if (!result.condensingApplied) {
+        const message = 'Nothing to compact — the history already fits the target.';
+        this.emit({ type: 'progress', data: { message } });
+        return { ok: true, message };
+      }
+      // The ContextCondensed relay already narrated the shrink; also
+      // refresh the badge so the header reflects the new footprint
+      // immediately instead of after the next turn.
+      await this.emitTokenBadgeRefresh();
+      return { ok: true, message: 'compacted' };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.emit({ type: 'progress', data: { message: `Compaction failed: ${message}` } });
+      return { ok: false, message };
+    }
+  }
+
+  /** Re-estimate the current history and push a badge update. */
+  private async emitTokenBadgeRefresh(): Promise<void> {
+    try {
+      const est = await this.executor.estimateTokensForMessages(this.executor.getMessages());
+      const max = this.executor.getMaxContextSize?.() ?? null;
+      this.emit({
+        type: 'token_usage_updated',
+        data: {
+          kind: 'usage_update',
+          usage: { inputTokens: est, outputTokens: 0, totalTokens: est },
+          maxContextSize: max,
+          usagePercent: max && max > 0 ? Math.min(100, (est / max) * 100) : null,
+        },
+      });
+    } catch {
+      /* best-effort — the next turn's TokenUsageUpdated corrects it */
+    }
+  }
+
+  interrupt(reason?: string): void {
+    try {
+      this.executor.interrupt(reason);
+    } catch {
+      // Some executors may not implement interrupt cleanly; swallow.
+    }
+    // Also cancel any attached-workflow tool run in flight — the executor
+    // interrupt above doesn't reach the sub-workflow the tool call awaits.
+    try {
+      this.onInterrupt?.(reason);
+    } catch {
+      /* best-effort */
+    }
+    // Same problem for a subagent: the tool call is awaiting a child agent
+    // with its own executor, which our interrupt above never reaches.
+    for (const cancel of [...this.subagentCancels]) {
+      try {
+        cancel();
+      } catch {
+        /* best-effort */
+      }
+    }
+    this.touch('idle');
+    this.emit({ type: 'progress', data: { interrupted: true, reason } });
+  }
+
+  async shutdown(): Promise<void> {
+    this.sseInstrumentation.closeAll();
+    if (this.mcpClient) {
+      try {
+        await this.mcpClient.close();
+      } catch (err) {
+        console.warn(`[ChatSession ${this.id}] mcpClient.close failed:`, err);
+      }
+    }
+  }
+
+  getSnapshot(): SessionSnapshot {
+    // While a turn is in flight, expose it as a provisional assistant
+    // message: a client (re-)entering the session then sees everything
+    // streamed so far — including the pending run_* tool call an attached
+    // workflow's sub-window anchors to. Without this, re-entering a LIVE
+    // session showed a transcript ending at the user's message and the
+    // running sub-workflow had nothing to attach to.
+    const provisional = this._status === 'running' ? this.buildPartialAssistant() : null;
+    return {
+      id: this.id,
+      type: this.type,
+      status: this._status,
+      createdAt: this.createdAt.toISOString(),
+      updatedAt: this._updatedAt.toISOString(),
+      title: this.currentTitle,
+      messages: provisional ? [...this.messages, provisional] : [...this.messages],
+      // `hasEventLog` tells the client the SSE replay carries the full ordered
+      // transcript tree, so it should rebuild from the stream rather than
+      // seeding (and mis-ordering) from these `messages`. Absent/false for a
+      // legacy session with no persisted log, where `messages` are the only
+      // source. A live session has a log the moment it emits anything.
+      metadata: {
+        hasEventLog: this.sseInstrumentation.exportLog().length > 0,
+        ...(this.workingDirectory ? { projectDirectory: this.workingDirectory } : {}),
+        ...(this.pendingUserMessage ? { pendingUserMessage: this.pendingUserMessage } : {}),
+      },
+    };
+  }
+}

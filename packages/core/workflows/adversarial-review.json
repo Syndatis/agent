@@ -1,0 +1,243 @@
+{
+  "name": "adversarial-review",
+  "description": "A read-only adversarial code review. A lead reads the code and the modifications and picks several distinct angles of attack; each angle gets its own review, then a prover/skeptic debate — the prover argues each candidate issue is real (with a concrete failure scenario, verified against the code and, where relevant, the actual library behaviour online), the skeptic tries to refute it, and they iterate until they agree or hit a round cap. The surviving issues from every angle are merged into one review. Nothing is modified. Has internet access to check patterns and library contracts against real docs.",
+  "version": "1.0.0",
+  "initialState": "planAngles",
+  "descriptiveModeDefault": true,
+  "defaultHistoryMode": "clear",
+  "maxIterations": 2000,
+  "allowTrustedExpressions": true,
+  "inputParameters": [
+    {
+      "name": "projectFolder",
+      "type": "projectDirectory",
+      "label": "Project directory",
+      "description": "Absolute path to the project under review (read-only).",
+      "required": true
+    },
+    {
+      "name": "query",
+      "type": "string",
+      "label": "What to review",
+      "description": "What to review and, if applicable, what changed — a description of the modifications, a diff, the files or area in scope, and anything the review should pay particular attention to.",
+      "required": true,
+      "multiline": true
+    },
+    {
+      "name": "mainConnection",
+      "type": "connection",
+      "label": "Main (lead / prover) connection",
+      "description": "Connection id for the lead model — it picks the angles, argues the prover side, and merges the final review.",
+      "required": true
+    },
+    {
+      "name": "secondaryConnection",
+      "type": "connection",
+      "label": "Skeptic connection",
+      "description": "Connection id for the skeptic model that tries to refute the prover. A different model here makes the debate genuinely adversarial; leave equal to the main connection to run both roles on one model.",
+      "required": true
+    },
+    {
+      "name": "maxDebateRounds",
+      "type": "number",
+      "label": "Max prover/skeptic rounds per angle",
+      "description": "How many prover/skeptic exchanges an angle may take before its issues are settled by force.",
+      "required": false,
+      "defaultValue": 3
+    }
+  ],
+  "outputParameters": [
+    {
+      "name": "review",
+      "type": "string",
+      "description": "The merged adversarial review: the issues that survived the debate across every angle, plus what was examined and cleared."
+    }
+  ],
+  "states": [
+    {
+      "type": "SimpleTask",
+      "name": "planAngles",
+      "description": "The lead reads the code and the modifications and chooses the angles of attack.",
+      "connectionId": "${mainConnection}",
+      "abilities": [
+        "file:read",
+        "file:search",
+        "file:list",
+        "file:structured_read",
+        "internet:search",
+        "internet:fetch",
+        "memory:write"
+      ],
+      "prompt": "You are the lead of an adversarial code review. Project directory: ${projectFolder}\n\nWhat to review:\n${query}\n\nRead the code and the modifications supplied in the request using the read-only file tools. Then decide the ANGLES OF ATTACK — the distinct, non-overlapping perspectives from which this code is most likely to fail and is therefore worth reviewing. Pick as many as the code warrants, between 2 and 6. Choose angles that actually fit THIS code rather than a generic list; examples of the kind of thing an angle is: concurrency & data races, error/failure handling, input validation & untrusted data, resource lifecycle & leaks, API/contract misuse, security, correctness of the core algorithm, backwards compatibility.\n\nWhen you have chosen:\n1. Call `memory_set(\"angles\", ...)` with a JSON array of angle objects, each `{ \"name\": \"<short angle name>\", \"focus\": \"<one sentence on what to scrutinise from this angle in THIS code>\" }`.\n2. Call `memory_set(\"changeSummary\", ...)` with a short plain-text summary of what the modifications actually change, so each angle's reviewer does not have to re-derive it.\n\nThen take the `angles_ready` transition. This review is READ-ONLY — do not modify anything.",
+      "transitions": [
+        {
+          "name": "angles_ready",
+          "target": "reviewAngles",
+          "description": "Angles chosen and written to memory."
+        }
+      ]
+    },
+    {
+      "type": "Foreach",
+      "name": "reviewAngles",
+      "description": "Review the code once per chosen angle, each with its own prover/skeptic debate. Sequential so the prover and skeptic roles keep their per-angle connections and the debate state threads cleanly; each angle writes its settled findings to memory under finding_<index>.",
+      "collectionProvider": {
+        "type": "expression",
+        "expression": "JSON.parse(memory['angles'] || '[]')",
+        "trusted": true
+      },
+      "iteratorParam": "angle",
+      "indexParam": "angleIndex",
+      "repeatTransition": "angleReview",
+      "finishTransition": "merge"
+    },
+    {
+      "type": "Operation",
+      "name": "angleReview",
+      "description": "Review the code from one angle and list candidate issues.",
+      "connectionId": "${mainConnection}",
+      "abilities": [
+        "file:read",
+        "file:search",
+        "file:list",
+        "file:structured_read",
+        "internet:search",
+        "internet:fetch"
+      ],
+      "prompt": "You are reviewing code from ONE angle. Project directory: ${projectFolder}\n\nAngle: ${angle}\n\nWhat changed:\n${changeSummary}\n\nOriginal review request (for scope):\n${query}\n\nRead the relevant files and modifications and, FROM THIS ANGLE ONLY, find candidate issues — bugs, risks, or violations that this angle is meant to catch. Be concrete: for each, give the file and line, what is wrong, and under what conditions it goes wrong. Do not water them down; this is the phase where you cast a wide net — the debate that follows will keep only the ones that hold up. This is READ-ONLY: do not modify anything.\n\nCall `submit_candidates` with `candidates` = your list of candidate issues (empty is a legitimate answer if this angle genuinely finds nothing).",
+      "requiredTransition": "submit_candidates",
+      "requiredParams": [
+        {
+          "name": "candidates",
+          "type": "string",
+          "description": "Candidate issues found from this angle, each with file:line and the condition under which it fails. May state that none were found.",
+          "required": true
+        }
+      ],
+      "targetState": "prove"
+    },
+    {
+      "type": "Operation",
+      "name": "prove",
+      "description": "The prover argues each candidate issue is real, with evidence.",
+      "connectionId": "${mainConnection}",
+      "abilities": [
+        "file:read",
+        "file:search",
+        "file:list",
+        "file:structured_read",
+        "internet:search",
+        "internet:fetch"
+      ],
+      "prompt": "You are the PROVER in an adversarial review of ${projectFolder}, working the angle: ${angle}\n\nCandidate issues raised by the review:\n${candidates}\n\nThe skeptic's rebuttal from the previous round (empty on the first round — answer it if present):\n${skepticCase || '(none yet)'}\n\nFor each candidate you still believe is a REAL issue, PROVE it: cite the exact code, construct a concrete failure scenario (specific inputs or state → the wrong outcome), and where the issue depends on how a library, API, or language feature actually behaves, VERIFY that behaviour against real documentation on the internet rather than assuming it. Drop any candidate you can no longer defend, and say you dropped it. If the skeptic refuted something and you now agree, concede it explicitly.\n\nCall `submit_proof` with `proverCase` = the issues you still assert, each with its proof and failure scenario, plus a short note of anything you conceded.",
+      "requiredTransition": "submit_proof",
+      "requiredParams": [
+        {
+          "name": "proverCase",
+          "type": "string",
+          "description": "The issues still asserted, each with a concrete proof/failure scenario, plus anything conceded.",
+          "required": true
+        }
+      ],
+      "targetState": "skeptic"
+    },
+    {
+      "type": "Operation",
+      "name": "skeptic",
+      "description": "The skeptic tries to refute the prover's issues.",
+      "connectionId": "${secondaryConnection}",
+      "abilities": [
+        "file:read",
+        "file:search",
+        "file:list",
+        "file:structured_read",
+        "internet:search",
+        "internet:fetch"
+      ],
+      "prompt": "You are the SKEPTIC in an adversarial review of ${projectFolder}, working the angle: ${angle}\n\nThe prover asserts these issues are real:\n${proverCase}\n\nTry to REFUTE each one. An issue does not survive if: the dangerous input cannot actually reach the code, it is already guarded elsewhere, the prover misread the control flow or the types, the behaviour is intended and correct, or the prover's claim about a library/API is wrong. Read the actual code to check, and where the claim rests on how a library or API behaves, verify that behaviour against real documentation on the internet — do not refute or concede from memory. Concede the ones that genuinely hold.\n\nCall `submit_rebuttal` with:\n- `skepticCase` = your rebuttal of each asserted issue (refuted, or conceded and why).\n- `agreed` = true ONLY when you and the prover now agree on the exact set of real issues — including agreeing that there are none.",
+      "requiredTransition": "submit_rebuttal",
+      "requiredParams": [
+        {
+          "name": "skepticCase",
+          "type": "string",
+          "description": "Rebuttal of each asserted issue: refuted with reasoning, or conceded.",
+          "required": true
+        },
+        {
+          "name": "agreed",
+          "type": "boolean",
+          "description": "True only if prover and skeptic now agree on the exact set of real issues (an empty set counts).",
+          "required": true
+        }
+      ],
+      "targetState": "debateDecision"
+    },
+    {
+      "type": "Decision",
+      "name": "debateDecision",
+      "description": "Settle the angle when prover and skeptic agree or the round cap is reached; otherwise run another prover/skeptic round.",
+      "mode": "auto",
+      "transitions": [
+        {
+          "name": "settle",
+          "target": "recordAngle",
+          "description": "The two sides agree, or the round cap was hit — settle this angle.",
+          "condition": "params.get('agreed') === true || (params.get('debateRound') || 1) >= (params.get('maxDebateRounds') || 3)"
+        },
+        {
+          "name": "another_round",
+          "target": "prove",
+          "description": "Not yet agreed — run another prover/skeptic round.",
+          "parameterMappings": {
+            "debateRound": "(params.get('debateRound') || 1) + 1"
+          }
+        }
+      ]
+    },
+    {
+      "type": "SimpleTask",
+      "name": "recordAngle",
+      "description": "Record this angle's settled findings to memory, keyed by the angle index.",
+      "connectionId": "${mainConnection}",
+      "abilities": ["memory:write"],
+      "prompt": "Record the settled outcome of the adversarial debate for one angle.\n\nAngle (index ${angleIndex}): ${angle}\n\nAgreement reached: ${agreed}\nProver's final case:\n${proverCase}\n\nSkeptic's final rebuttal:\n${skepticCase}\n\nWrite the SETTLED findings for this angle: the issues BOTH sides accept as real — each with file:line, the concrete failure scenario, and a severity (critical / high / medium / low) — and, briefly, the candidates that were refuted, so a later phase does not resurrect them. If the debate ended by hitting the round cap without agreement, say so and mark the still-contested issues as unresolved rather than confirmed.\n\nCall `memory_set(\"finding_${angleIndex}\", ...)` with that written up as the value (include the angle name so the merge can attribute it). Then take the `next` transition.",
+      "transitions": [
+        {
+          "name": "next",
+          "target": "reviewAngles",
+          "description": "Angle settled and recorded; advance to the next angle."
+        }
+      ]
+    },
+    {
+      "type": "Operation",
+      "name": "merge",
+      "description": "The lead merges every angle's settled findings into one review.",
+      "connectionId": "${mainConnection}",
+      "abilities": [
+        "file:read",
+        "file:structured_read",
+        "internet:search",
+        "internet:fetch"
+      ],
+      "prompt": "You are the lead, closing out the adversarial review of ${projectFolder}.\n\nOriginal review request:\n${query}\n\nEvery angle recorded its settled findings to memory. All memory:\n$memory()\n\nMerge the per-angle findings (the `finding_0`, `finding_1`, … keys) into ONE coherent review:\n- De-duplicate issues that more than one angle found; keep the clearest statement of each.\n- Order by severity, worst first.\n- For each surviving issue: the file:line, the concrete failure scenario the debate established, the severity, and the direction of the fix (not a full patch — this review is read-only).\n- Separate any issues that ended UNRESOLVED (round cap hit without agreement) into their own section, marked as needing a human call.\n- Close with what was examined: the angles covered, and which of them found nothing — a clean angle is a result worth stating.\n\nWrite that review as your answer, AND call `submit_review` with `review` set to the same text so it can be returned to the caller. Modify nothing.",
+      "requiredTransition": "submit_review",
+      "requiredParams": [
+        {
+          "name": "review",
+          "type": "string",
+          "description": "The merged adversarial review across all angles.",
+          "required": true
+        }
+      ],
+      "targetState": "end"
+    },
+    {
+      "type": "End",
+      "name": "end",
+      "description": "Terminal. Emits the merged adversarial review.",
+      "outputParams": ["review"],
+      "successMessage": "Adversarial review complete — findings merged across all angles (no files changed)."
+    }
+  ]
+}

@@ -1,0 +1,951 @@
+/**
+ * HTTP + SSE client for the @syndatis-agent/server backend.
+ *
+ * Method names mirror the legacy window.electronAPI surface so React
+ * components can port from electron-app with minimal edits — the call
+ * sites should only need to swap the import.
+ *
+ * Server URL resolution:
+ *   - In Tauri, calls `invoke('get_server_url')` to read the sidecar port
+ *   - Outside Tauri (webapp/Android), falls back to `localStorage.serverUrl`
+ *     or a build-time `VITE_SERVER_URL`
+ *
+ * Auth: the API key is kept in memory and added as `x-api-key` on the
+ * initial `POST /api/sessions` login call; thereafter the express-session
+ * cookie carries credentials. Browsers honour `credentials: 'include'`.
+ */
+
+// ---- types ----
+
+// The server speaks the same connection/persona/mcp shapes as
+// @syndatis-agent/core — reuse those so leaf components don't need to
+// cross the structural/nominal boundary. (The core types are the source
+// of truth; the electron-app did the same.)
+import {
+  ApiError,
+  SyndatisClient as SharedSyndatisClient,
+  type RequestOptions,
+} from '@syndatis-agent/api-client';
+import type { PersonaConfig } from '@syndatis-agent/core/services/PersonaService';
+import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
+import type { StateGraphConfig } from '@syndatis-agent/core/types/state-machine';
+import type { SessionEvent, SessionSnapshot } from '@syndatis-agent/session-view';
+
+export type { ConnectionConfig, PersonaConfig, StateGraphConfig };
+export { ApiError } from '@syndatis-agent/api-client';
+
+export type McpServerConfig = {
+  name: string;
+  command: string;
+  type?: 'stdio';
+  args?: string[];
+  env?: Record<string, string>;
+  capabilities?: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+};
+
+export type ModelId = { id: string };
+
+export type {
+  SessionEvent,
+  SessionMessage,
+  SessionSnapshot,
+  SessionStatus,
+  SessionType,
+} from '@syndatis-agent/session-view';
+
+// ---- server URL resolution ----
+
+let cachedServerUrl: string | null = null;
+
+async function resolveServerUrl(): Promise<string> {
+  if (cachedServerUrl) return cachedServerUrl;
+
+  // Tauri environment: ask the Rust shell where the sidecar lives.
+  // On desktop this returns `http://127.0.0.1:<port>` pointing at the
+  // spawned Node sidecar. On mobile (Android/iOS) there is no sidecar,
+  // so the Rust side returns an empty string and we fall through to
+  // the webapp branch below (localStorage → VITE_SERVER_URL → prompt).
+  const tauriInternals = (globalThis as any).__TAURI_INTERNALS__;
+  if (tauriInternals) {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const url = await invoke<string>('get_server_url');
+      if (url) {
+        cachedServerUrl = url;
+        return url;
+      }
+      // Empty string = mobile; fall through to webapp resolution below.
+    } catch (err) {
+      console.warn('[api] Tauri invoke(get_server_url) failed, falling back:', err);
+    }
+  }
+
+  // Webapp / Android / dev override
+  const stored =
+    (typeof localStorage !== 'undefined' && localStorage.getItem('syndatis.serverUrl')) || '';
+  const fromEnv = (import.meta as any).env?.VITE_SERVER_URL ?? '';
+  const url = stored || fromEnv || `${window.location.protocol}//${window.location.host}`;
+  cachedServerUrl = url;
+  return url;
+}
+
+export function setServerUrl(url: string): void {
+  cachedServerUrl = url;
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem('syndatis.serverUrl', url);
+  }
+}
+
+/**
+ * Is this runtime the Tauri shell at all (desktop OR mobile)? The IPC
+ * bridge is present in both. Useful when callers want to know if
+ * `invoke()` is available.
+ */
+export function isTauriRuntime(): boolean {
+  return Boolean((globalThis as any).__TAURI_INTERNALS__);
+}
+
+/**
+ * Is this runtime specifically the **desktop** Tauri shell? Only on
+ * desktop can we assume a Node sidecar is up and reachable via
+ * `get_server_url`, so only on desktop does FirstRunSetup auto-skip.
+ * On Android/iOS the webview runs but the sidecar doesn't, so the app
+ * needs the user to supply a remote server URL via FirstRunSetup.
+ *
+ * Detection: Tauri mobile populates `__TAURI_INTERNALS__.metadata` with
+ * a `currentWindow.label` / platform hint, and the navigator user-agent
+ * contains "Android" / "iPhone" / "iPad". Using UA here keeps us
+ * independent of Tauri's internal shape — the API shape of
+ * `__TAURI_INTERNALS__` is not a public contract.
+ */
+export function isTauriDesktop(): boolean {
+  if (!isTauriRuntime()) return false;
+  if (typeof navigator === 'undefined') return true;
+  const ua = navigator.userAgent || '';
+  if (/android/i.test(ua)) return false;
+  if (/iphone|ipad|ipod/i.test(ua)) return false;
+  return true;
+}
+
+/**
+ * Has the user already configured a server URL via FirstRunSetup?
+ * Separate from resolveServerUrl() which has a fallback chain — this one
+ * only tells you whether an explicit choice exists.
+ */
+export function hasStoredServerUrl(): boolean {
+  return typeof localStorage !== 'undefined' && !!localStorage.getItem('syndatis.serverUrl');
+}
+
+/**
+ * In the Tauri desktop shell the Rust side mints a per-launch random
+ * token, hands it to the Node sidecar via env var, and surfaces it
+ * here via `invoke('get_api_key')`. The server treats that token as
+ * a valid api key in POST /api/sessions, so the desktop app can boot
+ * without seeding `api_keys.sqlite` or showing FirstRunSetup.
+ *
+ * Returns null when not in Tauri or when the IPC call fails.
+ */
+async function fetchSidecarApiKey(): Promise<string | null> {
+  const tauriInternals = (globalThis as any).__TAURI_INTERNALS__;
+  if (!tauriInternals) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const key = await invoke<string>('get_api_key');
+    return key && key.length > 0 ? key : null;
+  } catch (err) {
+    console.warn('[api] invoke(get_api_key) failed:', err);
+    return null;
+  }
+}
+
+/**
+ * Establish an authenticated session against the resolved server.
+ * Tries the Tauri sidecar token first, then a stored key from
+ * FirstRunSetup. Returns true if a session was created.
+ */
+export async function ensureLoggedIn(): Promise<boolean> {
+  let key: string | null = await fetchSidecarApiKey();
+  if (!key && typeof localStorage !== 'undefined') {
+    key = localStorage.getItem('syndatis.apiKey');
+  }
+  // Web dev fallback: `pnpm dev:web` bakes a shared dev token into the
+  // vite build (VITE_SYNDATIS_API_KEY) and hands the server the same
+  // value via SIDECAR_AUTH_TOKEN, so the browser-served bundle can
+  // auto-authenticate on boot without a Tauri sidecar or a hand-entered
+  // key. Never set in production web builds (leave the env var unset).
+  if (!key) {
+    const envKey = (import.meta as any).env?.DEV
+      ? ((import.meta as any).env?.VITE_SYNDATIS_API_KEY ?? '')
+      : '';
+    if (typeof envKey === 'string' && envKey.length > 0) key = envKey;
+  }
+  if (!key) return false;
+  try {
+    setApiKey(key);
+    await login(key);
+    return true;
+  } catch (err) {
+    console.warn('[api] auto-login failed:', err);
+    return false;
+  }
+}
+
+/**
+ * Quick liveness probe: can we reach `base/api/agents`? Used by
+ * FirstRunSetup to decide whether same-origin serves a real Syndatis
+ * backend before bothering the user. A 200/401 both count as "up" —
+ * we're only checking connectivity, not auth.
+ */
+export async function probeServer(base?: string, timeoutMs = 2000): Promise<boolean> {
+  const target =
+    base ??
+    (typeof window !== 'undefined'
+      ? `${window.location.protocol}//${window.location.host}`
+      : '');
+  if (!target) return false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${target}/api/agents`, {
+      method: 'GET',
+      signal: controller.signal,
+      credentials: 'include',
+    });
+    // 2xx or 401 both mean "server responded". 404 would only happen if
+    // /api/agents were missing — treat as not-a-Syndatis-backend.
+    return res.ok || res.status === 401;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ---- low-level fetch helper ----
+
+let apiKey: string | null = null;
+
+export function setApiKey(key: string): void {
+  apiKey = key;
+}
+
+const sharedClient = new SharedSyndatisClient(transport);
+
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  opts: RequestOptions = {},
+): Promise<T> {
+  return sharedClient.request<T>(path, init, opts);
+}
+
+async function transport(
+  path: string,
+  init: RequestInit = {},
+  opts: RequestOptions = {},
+): Promise<Response> {
+  const send = async (): Promise<Response> => {
+    const base = await resolveServerUrl();
+    const headers = new Headers(init.headers ?? {});
+    if (!(init.body instanceof FormData) && init.body != null && !headers.has('content-type')) {
+      headers.set('content-type', 'application/json');
+    }
+    if (apiKey) headers.set('x-api-key', apiKey);
+    if (opts.providerApiKey) headers.set('x-provider-api-key', opts.providerApiKey);
+    try {
+      return await fetch(`${base}${path}`, {
+        ...init,
+        headers,
+        credentials: 'include',
+      });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new ApiError(`Failed to reach server at ${base}: ${detail}`, 0, { cause: detail });
+    }
+  };
+
+  let res = await send();
+
+  // One-shot auto-relogin on 401: the server may have restarted, which
+  // wipes its in-memory express-session store and (in Tauri) mints a
+  // fresh per-launch SIDECAR_AUTH_TOKEN. The desktop is still holding
+  // the previous token in `apiKey`, so the very next protected POST
+  // (Interrupt, delete, etc.) gets rejected with "Authentication
+  // required." Re-fetch the current token via ensureLoggedIn (Tauri
+  // invoke / localStorage) and retry once. Skip the retry on the
+  // /api/sessions login itself to avoid infinite recursion.
+  if (res.status === 401 && path !== '/api/sessions') {
+    const reauthed = await ensureLoggedIn();
+    if (reauthed) res = await send();
+  }
+  return res;
+}
+
+// ---- auth ----
+
+export async function login(key: string): Promise<{ sessionId: string }> {
+  setApiKey(key);
+  return request('/api/sessions', { method: 'POST' });
+}
+
+// ---- connections ----
+
+export async function getConnections(): Promise<ConnectionConfig[]> {
+  const r = await request<{ connections: ConnectionConfig[] }>('/api/connections');
+  return r.connections;
+}
+export async function getConnection(id: string): Promise<ConnectionConfig> {
+  const r = await request<{ connection: ConnectionConfig }>(
+    `/api/connections/${encodeURIComponent(id)}`,
+  );
+  return r.connection;
+}
+export async function saveConnection(config: ConnectionConfig): Promise<ConnectionConfig> {
+  const r = await request<{ connection: ConnectionConfig }>('/api/connections', {
+    method: 'POST',
+    body: JSON.stringify(config),
+  });
+  return r.connection;
+}
+export async function updateConnection(
+  id: string,
+  updates: Partial<ConnectionConfig>,
+): Promise<ConnectionConfig> {
+  const r = await request<{ connection: ConnectionConfig }>(
+    `/api/connections/${encodeURIComponent(id)}`,
+    { method: 'PUT', body: JSON.stringify(updates) },
+  );
+  return r.connection;
+}
+export async function deleteConnection(id: string): Promise<void> {
+  await request(`/api/connections/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+export async function duplicateConnection(
+  id: string,
+  newName?: string,
+): Promise<ConnectionConfig> {
+  const r = await request<{ connection: ConnectionConfig }>(
+    `/api/connections/${encodeURIComponent(id)}/duplicate`,
+    { method: 'POST', body: JSON.stringify({ newName }) },
+  );
+  return r.connection;
+}
+export async function testConnection(
+  config: ConnectionConfig,
+): Promise<{ success: boolean; error?: string; response?: string }> {
+  return request('/api/connections/test', {
+    method: 'POST',
+    body: JSON.stringify(config),
+  });
+}
+/** The connection id starred as the server default (null if none). */
+export async function getDefaultConnectionId(): Promise<string | null> {
+  const r = await request<{ id: string | null }>('/api/connections/default');
+  return r.id;
+}
+/** Star a connection as the server default, or pass null to clear it. */
+export async function setDefaultConnectionId(id: string | null): Promise<string | null> {
+  const r = await request<{ id: string | null }>('/api/connections/default', {
+    method: 'PUT',
+    body: JSON.stringify({ id }),
+  });
+  return r.id;
+}
+export async function exportConnection(id: string): Promise<string> {
+  const r = await request<{ json: string }>(`/api/connections/${encodeURIComponent(id)}/export`);
+  return r.json;
+}
+export async function importConnection(json: string): Promise<ConnectionConfig> {
+  const r = await request<{ connection: ConnectionConfig }>('/api/connections/import', {
+    method: 'POST',
+    body: JSON.stringify({ json }),
+  });
+  return r.connection;
+}
+
+// ---- personas ----
+
+export async function getPersonas(): Promise<PersonaConfig[]> {
+  const r = await request<{ personas: PersonaConfig[] }>('/api/personas');
+  return r.personas;
+}
+export async function getPersona(id: string): Promise<PersonaConfig> {
+  const r = await request<{ persona: PersonaConfig }>(`/api/personas/${encodeURIComponent(id)}`);
+  return r.persona;
+}
+export async function getPersonaPrompt(id: string): Promise<string> {
+  const r = await request<{ prompt: string }>(
+    `/api/personas/${encodeURIComponent(id)}/prompt`,
+  );
+  return r.prompt;
+}
+export async function savePersona(config: PersonaConfig): Promise<PersonaConfig> {
+  const r = await request<{ persona: PersonaConfig }>('/api/personas', {
+    method: 'POST',
+    body: JSON.stringify(config),
+  });
+  return r.persona;
+}
+export async function updatePersona(
+  id: string,
+  updates: Partial<PersonaConfig>,
+): Promise<PersonaConfig> {
+  const r = await request<{ persona: PersonaConfig }>(
+    `/api/personas/${encodeURIComponent(id)}`,
+    { method: 'PUT', body: JSON.stringify(updates) },
+  );
+  return r.persona;
+}
+export async function deletePersona(id: string): Promise<void> {
+  await request(`/api/personas/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+export async function duplicatePersona(id: string, newName?: string): Promise<PersonaConfig> {
+  const r = await request<{ persona: PersonaConfig }>(
+    `/api/personas/${encodeURIComponent(id)}/duplicate`,
+    { method: 'POST', body: JSON.stringify({ newName }) },
+  );
+  return r.persona;
+}
+export async function exportPersona(id: string): Promise<string> {
+  const r = await request<{ json: string }>(`/api/personas/${encodeURIComponent(id)}/export`);
+  return r.json;
+}
+export async function importPersona(json: string): Promise<PersonaConfig> {
+  const r = await request<{ persona: PersonaConfig }>('/api/personas/import', {
+    method: 'POST',
+    body: JSON.stringify({ json }),
+  });
+  return r.persona;
+}
+export async function getPersonasUsingConnection(connectionId: string): Promise<string[]> {
+  const r = await request<{ personaIds: string[] }>(
+    `/api/personas?usingConnection=${encodeURIComponent(connectionId)}`,
+  );
+  return r.personaIds;
+}
+
+// ---- MCP servers ----
+
+export async function getMcpServers(): Promise<McpServerConfig[]> {
+  const r = await request<{ servers: McpServerConfig[] }>('/api/mcp-servers');
+  return r.servers;
+}
+export async function getMcpServer(name: string): Promise<McpServerConfig> {
+  const r = await request<{ server: McpServerConfig }>(
+    `/api/mcp-servers/${encodeURIComponent(name)}`,
+  );
+  return r.server;
+}
+export async function saveMcpServer(config: McpServerConfig): Promise<McpServerConfig> {
+  const r = await request<{ server: McpServerConfig }>('/api/mcp-servers', {
+    method: 'POST',
+    body: JSON.stringify(config),
+  });
+  return r.server;
+}
+export async function updateMcpServer(
+  name: string,
+  updates: Partial<McpServerConfig>,
+): Promise<McpServerConfig> {
+  const r = await request<{ server: McpServerConfig }>(
+    `/api/mcp-servers/${encodeURIComponent(name)}`,
+    { method: 'PUT', body: JSON.stringify(updates) },
+  );
+  return r.server;
+}
+export async function deleteMcpServer(name: string): Promise<void> {
+  await request(`/api/mcp-servers/${encodeURIComponent(name)}`, { method: 'DELETE' });
+}
+export async function duplicateMcpServer(
+  name: string,
+  newName?: string,
+): Promise<McpServerConfig> {
+  const r = await request<{ server: McpServerConfig }>(
+    `/api/mcp-servers/${encodeURIComponent(name)}/duplicate`,
+    { method: 'POST', body: JSON.stringify({ newName }) },
+  );
+  return r.server;
+}
+export async function testMcpServer(config: McpServerConfig): Promise<{ ok: boolean }> {
+  return request('/api/mcp-servers/test', { method: 'POST', body: JSON.stringify(config) });
+}
+
+// ---- models ----
+
+export async function fetchModels(
+  provider:
+    | 'openai'
+    | 'anthropic'
+    | 'mistral'
+    | 'gemini'
+    | 'lmstudio'
+    | 'ollama'
+    | 'openai-compatible',
+  opts: { providerApiKey?: string; baseUrl?: string } = {},
+): Promise<ModelId[]> {
+  const qs = opts.baseUrl ? `?baseUrl=${encodeURIComponent(opts.baseUrl)}` : '';
+  const r = await request<{ models: ModelId[] }>(
+    `/api/models/${provider}${qs}`,
+    { method: 'GET' },
+    { providerApiKey: opts.providerApiKey },
+  );
+  return r.models;
+}
+
+// ---- prompt / state-machine generators ----
+
+export async function generateSystemPrompt(
+  query: string,
+  connectionId: string,
+  mcpServers?: string[],
+): Promise<string> {
+  const r = await request<{ prompt: string }>('/api/prompts/generate', {
+    method: 'POST',
+    body: JSON.stringify({ query, connectionId, mcpServers }),
+  });
+  return r.prompt;
+}
+// ---- workflow registry ----
+
+export interface WorkflowRegistryEntry {
+  id: string;
+  config: StateGraphConfig;
+}
+
+export async function listWorkflows(): Promise<WorkflowRegistryEntry[]> {
+  const r = await request<{ workflows: WorkflowRegistryEntry[] }>('/api/workflows');
+  return r.workflows;
+}
+
+export async function getWorkflow(id: string): Promise<WorkflowRegistryEntry> {
+  return request(`/api/workflows/${encodeURIComponent(id)}`);
+}
+
+export async function saveWorkflow(
+  id: string | null,
+  config: StateGraphConfig,
+): Promise<WorkflowRegistryEntry> {
+  const path = id ? `/api/workflows/${encodeURIComponent(id)}` : '/api/workflows';
+  const method = id ? 'PUT' : 'POST';
+  return request(path, { method, body: JSON.stringify({ id, config }) });
+}
+
+export async function deleteWorkflow(id: string): Promise<void> {
+  await request(`/api/workflows/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function duplicateWorkflow(id: string, newName?: string): Promise<WorkflowRegistryEntry> {
+  return request(`/api/workflows/${encodeURIComponent(id)}/duplicate`, {
+    method: 'POST',
+    body: JSON.stringify({ newName }),
+  });
+}
+
+export async function exportWorkflow(id: string): Promise<string> {
+  const r = await request<{ json: string }>(`/api/workflows/${encodeURIComponent(id)}/export`);
+  return r.json;
+}
+
+export async function importWorkflow(json: string): Promise<WorkflowRegistryEntry> {
+  return request('/api/workflows/import', {
+    method: 'POST',
+    body: JSON.stringify({ json }),
+  });
+}
+
+// ---- workflow editor (LLM-driven) ----
+
+export interface WorkflowEditorMessage {
+  role: 'user' | 'assistant' | 'system' | 'tool';
+  content: string;
+  timestamp: string;
+}
+
+export interface WorkflowEditorSnapshot {
+  id: string;
+  status: 'idle' | 'running' | 'error';
+  createdAt: string;
+  updatedAt: string;
+  draft: StateGraphConfig;
+  baseWorkflowId?: string;
+  connectionId: string;
+  messages: WorkflowEditorMessage[];
+  validation: { isValid: boolean; issues: string[] };
+}
+
+export async function createWorkflowEditor(params: {
+  connectionId: string;
+  baseWorkflowId?: string;
+  draftName?: string;
+}): Promise<{ id: string; snapshot: WorkflowEditorSnapshot }> {
+  return request('/api/workflow-editor', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function sendWorkflowEditorMessage(id: string, content: string): Promise<void> {
+  await request(`/api/workflow-editor/${encodeURIComponent(id)}/messages`, {
+    method: 'POST',
+    body: JSON.stringify({ content }),
+  });
+}
+
+export async function applyWorkflowEdit(
+  id: string,
+  tool: string,
+  args: Record<string, unknown>,
+): Promise<{ success: boolean; config: StateGraphConfig; message?: string; error?: string; validation: { isValid: boolean; issues: string[] } }> {
+  return request(`/api/workflow-editor/${encodeURIComponent(id)}/edits`, {
+    method: 'POST',
+    body: JSON.stringify({ tool, args }),
+  });
+}
+
+export async function setWorkflowEditorDraft(
+  id: string,
+  config: StateGraphConfig,
+): Promise<{ snapshot: WorkflowEditorSnapshot }> {
+  return request(`/api/workflow-editor/${encodeURIComponent(id)}/draft`, {
+    method: 'POST',
+    body: JSON.stringify({ config }),
+  });
+}
+
+export async function saveWorkflowEditor(
+  id: string,
+  workflowId?: string,
+): Promise<{ id: string; path: string; snapshot: WorkflowEditorSnapshot }> {
+  return request(`/api/workflow-editor/${encodeURIComponent(id)}/save`, {
+    method: 'POST',
+    body: JSON.stringify({ id: workflowId }),
+  });
+}
+
+export async function testRunWorkflowEditor(
+  id: string,
+  payload: { params?: Record<string, unknown>; title?: string; connectionId?: string },
+): Promise<{ sessionId: string }> {
+  return request(`/api/workflow-editor/${encodeURIComponent(id)}/test-run`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteWorkflowEditor(id: string): Promise<void> {
+  await request(`/api/workflow-editor/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export async function subscribeWorkflowEditor(
+  id: string,
+  onEvent: (event: SessionEvent) => void,
+  onError?: (err: Event) => void,
+): Promise<() => void> {
+  return subscribeEventStream(
+    `/api/workflow-editor/${encodeURIComponent(id)}/stream`,
+    onEvent,
+    onError,
+  );
+}
+
+// ---- agent sessions (unified chat/workflow) ----
+
+/** One workflow attached to a chat as an inline tool (mirrors server type). */
+export interface ChatWorkflowToolSpec {
+  workflowId: string;
+  pinnedParams?: Record<string, unknown>;
+}
+
+export type CreateSessionParams =
+  | {
+      type: 'chat';
+      connectionId: string;
+      /** Persona this chat runs as; delegation policy is resolved server-side. */
+      personaId?: string;
+      systemPrompt?: string;
+      title?: string;
+      mcpServers?: string[];
+      nativePlugins?: string[];
+      /** Absolute project directory this chat operates within. */
+      projectDirectory?: string;
+      /** Workflows to expose to the chat as inline tools. */
+      workflows?: ChatWorkflowToolSpec[];
+    }
+  | {
+      type: 'workflow';
+      workflowId?: string;
+      workflowPath?: string;
+      params?: Record<string, unknown>;
+      title?: string;
+      /** See server CreateWorkflowSessionParams — runtime-only flag. */
+      connectionId?: string;
+      descriptiveMode?: boolean;
+      /** Opt-in: append the full run transcript to ~/.synagent/logs/<executionId>/transcript.jsonl. */
+      logToFile?: boolean;
+      /** Iterative workflow: drive it from the chat composer, one message per iteration. */
+      iterative?: boolean;
+    };
+
+export interface NativePluginManifest {
+  name: string;
+  version?: string;
+  description?: string;
+  abilities: string[];
+  tools: Array<{ name: string; description?: string }>;
+}
+
+export async function getNativePlugins(): Promise<NativePluginManifest[]> {
+  const r = await request<{ plugins: NativePluginManifest[] }>('/api/plugins');
+  return r.plugins;
+}
+
+export async function createAgentSession(params: CreateSessionParams): Promise<string> {
+  const r = await request<{ sessionId: string }>('/api/agent-sessions', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+  return r.sessionId;
+}
+
+export async function getAgentSession(id: string): Promise<SessionSnapshot> {
+  const r = await request<{ session: SessionSnapshot }>(
+    `/api/agent-sessions/${encodeURIComponent(id)}`,
+  );
+  return r.session;
+}
+
+export async function sendSessionMessage(
+  id: string,
+  content: string,
+  options?: Record<string, unknown>,
+): Promise<void> {
+  await request(`/api/agent-sessions/${encodeURIComponent(id)}/messages`, {
+    method: 'POST',
+    body: JSON.stringify({ content, options }),
+  });
+}
+
+export async function provideSessionInput(
+  id: string,
+  option: string,
+  params?: Record<string, unknown>,
+): Promise<void> {
+  await request(`/api/agent-sessions/${encodeURIComponent(id)}/input`, {
+    method: 'POST',
+    body: JSON.stringify({ option, params }),
+  });
+}
+
+/** Trigger an on-demand context compaction on a chat session. */
+export async function compactSession(id: string): Promise<{ ok: boolean; message: string }> {
+  return request<{ ok: boolean; message: string }>(
+    `/api/agent-sessions/${encodeURIComponent(id)}/compact`,
+    { method: 'POST' },
+  );
+}
+
+export async function interruptSession(id: string, reason?: string): Promise<void> {
+  await request(`/api/agent-sessions/${encodeURIComponent(id)}/interrupt`, {
+    method: 'POST',
+    body: JSON.stringify({ reason }),
+  });
+}
+
+export async function deleteAgentSession(id: string): Promise<void> {
+  await request(`/api/agent-sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+/**
+ * Subscribe to a session's SSE event stream. Returns an unsubscribe
+ * function that closes the EventSource.
+ *
+ * EventSource cannot attach custom headers, so the client first obtains a
+ * short-lived ticket scoped to this exact stream path. The long-lived API key
+ * never appears in the URL or in reverse-proxy access logs.
+ */
+export async function subscribeSession(
+  id: string,
+  onEvent: (event: SessionEvent) => void,
+  onError?: (err: Event) => void,
+): Promise<() => void> {
+  return subscribeEventStream(
+    `/api/agent-sessions/${encodeURIComponent(id)}/stream`,
+    onEvent,
+    onError,
+  );
+}
+
+async function subscribeEventStream(
+  streamPath: string,
+  onEvent: (event: SessionEvent) => void,
+  onError?: (err: Event) => void,
+): Promise<() => void> {
+  const base = await resolveServerUrl();
+  let stopped = false;
+  let current: EventSource | null = null;
+  let retryTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastEventId = '';
+
+  const scheduleReconnect = () => {
+    if (stopped || retryTimer) return;
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      void connect().catch((err) => {
+        console.warn('[api] Failed to renew SSE stream ticket:', err);
+        scheduleReconnect();
+      });
+    }, 1000);
+  };
+
+  const connect = async (): Promise<void> => {
+    const { ticket } = await request<{ ticket: string; expiresAt: string }>(
+      '/api/stream-tickets',
+      { method: 'POST', body: JSON.stringify({ path: streamPath }) },
+    );
+    if (stopped) return;
+    const params = new URLSearchParams({ stream_ticket: ticket });
+    if (lastEventId) params.set('last_event_id', lastEventId);
+    const es = new EventSource(`${base}${streamPath}?${params.toString()}`, {
+      withCredentials: true,
+    });
+    current = es;
+    es.onmessage = (event) => {
+      if (event.lastEventId) lastEventId = event.lastEventId;
+      try {
+        const parsed = JSON.parse(event.data) as SessionEvent;
+        if (parsed.seq === undefined && /^\d+$/.test(event.lastEventId)) {
+          parsed.seq = Number(event.lastEventId);
+        }
+        onEvent(parsed);
+      } catch (err) {
+        console.warn('[api] Failed to parse SSE payload:', err, event.data);
+      }
+    };
+    es.onerror = (event) => {
+      if (stopped || current !== es) return;
+      onError?.(event);
+      es.close();
+      current = null;
+      scheduleReconnect();
+    };
+  };
+
+  await connect();
+  return () => {
+    stopped = true;
+    if (retryTimer) clearTimeout(retryTimer);
+    current?.close();
+    current = null;
+  };
+}
+
+// ---- project files (directory picker + project folder view) ----
+
+export interface ProjectFileEntry {
+  name: string;
+  path: string;
+  type: 'dir' | 'file';
+  size?: number;
+}
+
+export interface ProjectListResult {
+  path: string;
+  parent: string;
+  entries: ProjectFileEntry[];
+}
+
+export type ProjectReadResult =
+  | { kind: 'text'; content: string; language: string }
+  | { kind: 'image'; mime: string; dataUrl: string }
+  | { kind: 'unsupported'; reason: 'binary' | 'too-large'; size: number };
+
+/** List a directory. Omit `path` to list the user's home directory. */
+export async function listProjectFiles(path?: string, sessionId?: string): Promise<ProjectListResult> {
+  const params = new URLSearchParams();
+  if (path) params.set('path', path);
+  if (sessionId) params.set('sessionId', sessionId);
+  const qs = params.size > 0 ? `?${params.toString()}` : '';
+  return request<ProjectListResult>(`/api/project-files/list${qs}`);
+}
+
+/**
+ * Read a single file inside a chat session's server-owned project root.
+ */
+export async function readProjectFile(path: string, sessionId: string): Promise<ProjectReadResult> {
+  const params = new URLSearchParams({ path, sessionId });
+  return request<ProjectReadResult>(`/api/project-files/read?${params.toString()}`);
+}
+
+/** Read the global default project directory (PROJECT_ROOT). */
+export async function getProjectRoot(): Promise<string | null> {
+  const r = await request<{ path: string | null }>('/api/project-files/root');
+  return r.path;
+}
+
+/** Set (or clear with null) the global default project directory. */
+export async function setProjectRoot(path: string | null): Promise<string | null> {
+  const r = await request<{ path: string | null }>('/api/project-files/root', {
+    method: 'PUT',
+    body: JSON.stringify({ path }),
+  });
+  return r.path;
+}
+
+// ---- chat history (persisted past sessions) ----
+
+export interface RecentChatSummary {
+  sessionId: string;
+  modelName?: string;
+  systemPrompt?: string;
+  title?: string;
+  createdAt: string;
+}
+
+export async function getRecentChats(limit: number = 10): Promise<RecentChatSummary[]> {
+  const r = await request<{ sessions: RecentChatSummary[] }>(
+    `/api/chat-history/sessions?limit=${limit}`,
+  );
+  return r.sessions;
+}
+
+export async function generateChatTitle(sessionId: string): Promise<string> {
+  const r = await request<{ sessionId: string; title: string }>(
+    `/api/chat-history/sessions/${encodeURIComponent(sessionId)}/title`,
+    { method: 'POST' },
+  );
+  return r.title;
+}
+
+// ---- workflow history (persisted past workflow runs) ----
+
+export interface RecentWorkflowSummary {
+  executionId: string;
+  workflowPath: string;
+  status: 'running' | 'paused' | 'completed' | 'error' | 'interrupted';
+  title?: string | null;
+  currentState?: string | null;
+  startTime: string;
+  updatedAt?: string | null;
+}
+
+export async function getRecentWorkflows(limit: number = 50): Promise<RecentWorkflowSummary[]> {
+  const r = await request<{ sessions: RecentWorkflowSummary[] }>(
+    `/api/workflow-history/sessions?limit=${limit}`,
+  );
+  return r.sessions;
+}
+
+export async function deleteWorkflowHistory(executionId: string): Promise<void> {
+  await request(`/api/workflow-history/sessions/${encodeURIComponent(executionId)}`, {
+    method: 'DELETE',
+  });
+}
+
+/** Resume an interrupted workflow run from its persisted snapshot. */
+export async function resumeSession(sessionId: string): Promise<void> {
+  await request(`/api/agent-sessions/${encodeURIComponent(sessionId)}/resume`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}

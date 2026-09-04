@@ -1,0 +1,193 @@
+.apiKeyManager {
+  background-color: var(--bg-secondary, var(--bg-secondary));
+  border-radius: 8px;
+  padding: 20px;
+  border: 1px solid var(--border-color, var(--border-color));
+}
+
+.apiKeyManager h3 {
+  margin: 0 0 20px 0;
+  color: var(--text-primary, #ffffff);
+  font-size: 1.25rem;
+  font-weight: 600;
+}
+
+.alert {
+  padding: 12px 16px;
+  border-radius: 6px;
+  margin-bottom: 16px;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.alertDanger {
+  background-color: rgba(248, 113, 113, 0.1);
+  color: var(--error-text);
+  border: 1px solid rgba(248, 113, 113, 0.3);
+}
+
+.alertSuccess {
+  background-color: rgba(74, 222, 128, 0.1);
+  color: var(--success-text);
+  border: 1px solid rgba(74, 222, 128, 0.3);
+}
+
+.formGroup {
+  margin-bottom: 20px;
+}
+
+.formGroup label {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--text-secondary, var(--text-secondary));
+  font-weight: 500;
+  font-size: 0.875rem;
+}
+
+.formControl {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--border-color, var(--border-color));
+  border-radius: 6px;
+  background-color: var(--bg-primary, var(--bg-primary));
+  color: var(--text-primary, #ffffff);
+  font-size: 0.875rem;
+  font-family: 'Courier New', monospace;
+  resize: vertical;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.formControl:focus {
+  outline: none;
+  border-color: var(--primary, #fd7d24);
+  box-shadow: 0 0 0 3px rgba(253, 125, 36, 0.1);
+}
+
+.formControl:disabled {
+  background-color: var(--bg-disabled, var(--bg-tertiary));
+  color: var(--text-disabled, var(--text-secondary));
+  cursor: not-allowed;
+}
+
+.buttonGroup {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 20px;
+}
+
+.btn {
+  padding: 10px 16px;
+  border: none;
+  border-radius: 6px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  white-space: nowrap;
+}
+
+.btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.btnPrimary {
+  background-color: var(--primary, #fd7d24);
+  color: var(--text-inverse, #ffffff);
+}
+
+.btnPrimary:hover:not(:disabled) {
+  background-color: var(--primary-light, #e06d1f);
+}
+
+.btnSecondary {
+  background-color: var(--secondary, var(--bg-sidebar-raised));
+  color: var(--text-inverse, #ffffff);
+}
+
+.btnSecondary:hover:not(:disabled) {
+  background-color: var(--secondary-light, var(--bg-sidebar-raised));
+}
+
+.btnInfo {
+  background-color: var(--info, var(--primary-hover));
+  color: var(--text-inverse, #ffffff);
+}
+
+.btnInfo:hover:not(:disabled) {
+  background-color: var(--info-light, var(--secondary-light));
+}
+
+.btnWarning {
+  background-color: var(--warning, var(--warning));
+  color: var(--text-inverse, #ffffff);
+}
+
+.btnWarning:hover:not(:disabled) {
+  background-color: var(--warning-light, var(--warning));
+}
+
+.btnDanger {
+  background-color: var(--danger, var(--danger));
+  color: var(--text-inverse, #ffffff);
+}
+
+.btnDanger:hover:not(:disabled) {
+  background-color: var(--danger-light, var(--danger));
+}
+
+.storedKeyInfo {
+  margin-top: 16px;
+  padding: 12px;
+  background-color: rgba(253, 125, 36, 0.1);
+  border: 1px solid rgba(253, 125, 36, 0.3);
+  border-radius: 6px;
+}
+
+.storedKeyText {
+  color: var(--text-secondary, var(--text-secondary));
+  font-size: 0.75rem;
+  margin: 0;
+}
+
+/* Light theme adjustments */
+
+
+/* Responsive design */
+@media (max-width: 640px) {
+  .apiKeyManager {
+    padding: 16px;
+  }
+  
+  .buttonGroup {
+    flex-direction: column;
+  }
+  
+  .btn {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+/* Loading state */
+.loading {
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+/* Animation for alerts */
+@keyframes slideIn {
+  from {
+    opacity: 0;
+    transform: translateY(-10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.alert {
+  animation: slideIn 0.3s ease-out;
+}

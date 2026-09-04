@@ -1,0 +1,46 @@
+{
+  "name": "@syndatis-agent/api-client",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Environment-neutral REST and SSE client primitives for Syndatis Agent surfaces",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "check-types": "tsc -p tsconfig.test.json --noEmit",
+    "lint": "eslint -c ../../eslint.config.cjs src test",
+    "test": "vitest run --passWithNoTests",
+    "test:unit": "vitest run test/unit --passWithNoTests",
+    "clean": "rm -rf dist tsconfig.tsbuildinfo"
+  },
+  "dependencies": {
+    "@syndatis-agent/session-view": "workspace:*"
+  },
+  "devDependencies": {
+    "eslint": "^10.6.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.9"
+  },
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/syndatis/agent.git",
+    "directory": "packages/api-client"
+  },
+  "homepage": "https://github.com/syndatis/agent/tree/main/packages/api-client#readme",
+  "bugs": "https://github.com/syndatis/agent/issues",
+  "files": [
+    "dist",
+    "!**/*.map",
+    "!**/*.tsbuildinfo"
+  ]
+}

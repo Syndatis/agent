@@ -1,0 +1,18 @@
+{
+  "id": "simplecoder",
+  "name": "SimpleCoder",
+  "description": "Focused coding agent for one well-defined change: edit, build, test, report. No councils, no delegation.",
+  "mcpServers": [],
+  "fileSizeLimit": 10485760,
+  "allowedFileTypes": [],
+  "connectionId": "",
+  "metadata": {},
+  "promptFile": "simplecoder.txt",
+  "nativePlugins": [
+    "file-system",
+    "shell-exec",
+    "code-structure",
+    "project-notes"
+  ],
+  "workflows": []
+}

@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+#
+# Post-process `tauri android init` output with Syndatis-specific overrides.
+#
+# Tauri's Android generator owns `src-tauri/gen/android/` and produces a
+# Gradle project each time it's run. That directory is gitignored (it
+# contains absolute host paths and a Gradle wrapper jar). This script
+# copies our committed overrides from `src-tauri/android-overrides/`
+# into the generated tree and patches `AndroidManifest.xml` to reference
+# the network security config.
+#
+# Typical workflow on a fresh clone:
+#
+#   export ANDROID_HOME=$HOME/Android/Sdk
+#   export NDK_HOME=$HOME/Android/Sdk/ndk/26.3.11579264
+#   rustup target add aarch64-linux-android armv7-linux-androideabi \
+#                     i686-linux-android x86_64-linux-android
+#   cd packages/desktop
+#   pnpm tauri android init
+#   ./scripts/android-init.sh           # apply overrides
+#   pnpm android:build                  # build debug APK
+#
+# Idempotent: running it twice produces the same result.
+
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+pkg_root="$(cd "$here/.." && pwd)"
+gen_dir="$pkg_root/src-tauri/gen/android"
+overrides_dir="$pkg_root/src-tauri/android-overrides"
+
+if [ ! -d "$gen_dir" ]; then
+    echo "error: $gen_dir does not exist" >&2
+    echo "       Run 'pnpm tauri android init' first." >&2
+    exit 1
+fi
+
+manifest="$gen_dir/app/src/main/AndroidManifest.xml"
+if [ ! -f "$manifest" ]; then
+    echo "error: $manifest not found (expected tauri android init to create it)" >&2
+    exit 1
+fi
+
+# 1. Copy release-safe main config and the separate debug source-set override.
+echo "[android-init] copying main and debug network_security_config.xml variants"
+mkdir -p "$gen_dir/app/src/main/res/xml"
+cp "$overrides_dir/app/src/main/res/xml/network_security_config.xml" \
+   "$gen_dir/app/src/main/res/xml/network_security_config.xml"
+mkdir -p "$gen_dir/app/src/debug/res/xml"
+cp "$overrides_dir/app/src/debug/res/xml/network_security_config.xml" \
+   "$gen_dir/app/src/debug/res/xml/network_security_config.xml"
+
+# 2. Patch AndroidManifest.xml to reference the network security config.
+#    We look for the <application ... > tag and inject the attribute if
+#    it isn't already present. This keeps the rest of Tauri's manifest
+#    (activities, intent-filters, `tools:replace` for theme) untouched.
+if grep -q 'android:networkSecurityConfig' "$manifest"; then
+    echo "[android-init] AndroidManifest.xml already references networkSecurityConfig, skipping"
+else
+    echo "[android-init] patching AndroidManifest.xml to reference network_security_config"
+    # Insert `android:networkSecurityConfig="@xml/network_security_config"`
+    # right after the opening of the <application ...> tag. The tauri
+    # generator emits a multi-line <application ...> block, so match the
+    # first `<application` we see and append the attribute on that line.
+    python3 - "$manifest" <<'PY'
+import re
+import sys
+
+path = sys.argv[1]
+with open(path, 'r', encoding='utf-8') as f:
+    src = f.read()
+
+new = re.sub(
+    r'(<application\b)',
+    r'\1\n        android:networkSecurityConfig="@xml/network_security_config"',
+    src,
+    count=1,
+)
+if new == src:
+    print('error: could not locate <application> tag in AndroidManifest.xml', file=sys.stderr)
+    sys.exit(1)
+
+with open(path, 'w', encoding='utf-8') as f:
+    f.write(new)
+PY
+fi
+
+# 3. Double-check that INTERNET permission is declared. Tauri includes it
+#    by default, but warn if it's ever missing.
+if ! grep -q 'android.permission.INTERNET' "$manifest"; then
+    echo "[android-init] WARNING: AndroidManifest.xml is missing android.permission.INTERNET" >&2
+    echo "               The WebView will not be able to reach the Syndatis server." >&2
+fi
+
+echo "[android-init] done. Next: pnpm android:build"

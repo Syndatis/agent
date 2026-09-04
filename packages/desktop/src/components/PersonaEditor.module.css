@@ -1,0 +1,145 @@
+@reference "tailwindcss";
+.editorContainer {
+  background-color: var(--bg-primary);
+  @apply rounded-lg;
+  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  @apply p-6;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.backButton {
+  @apply p-2;
+  color: var(--text-secondary);
+  border: none;
+  @apply rounded;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.backButton:hover {
+  @apply text-[var(--text-primary)];
+  @apply bg-[var(--bg-primary)];
+}
+
+.title {
+  font-size: 1.5rem;
+  @apply font-bold;
+  @apply text-[var(--text-primary)];
+  flex: 1;
+}
+
+.generatorToggle {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  @apply p-2 px-4;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-color);
+  @apply rounded;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.generatorToggle:hover {
+  @apply text-[var(--text-primary)];
+  @apply bg-[var(--bg-primary)];
+}
+
+.generatorToggle.active {
+  @apply bg-[var(--primary)];
+  @apply text-[var(--text-primary)];
+  border-color: var(--primary);
+}
+
+.toggleText {
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.errorBanner {
+  background-color: var(--error-bg);
+  border: 1px solid var(--error-border);
+  color: var(--error-text);
+  @apply p-4;
+  @apply rounded;
+  margin: 0 1.5rem 1rem 1.5rem;
+}
+
+.content {
+  flex: 1;
+  overflow: hidden;
+}
+
+.editorContent {
+  height: 100%;
+  display: flex;
+}
+
+/* Form section layouts */
+.formSection {
+  height: 100%;
+  overflow-y: auto;
+}
+
+.formFull {
+  width: 100%;
+}
+
+.formWithGenerator {
+  width: 50%;
+  border-right: 1px solid var(--border-color);
+}
+
+.generatorSection {
+  width: 50%;
+  @apply p-4;
+  overflow-y: auto;
+}
+
+/* Responsive adjustments */
+@media (max-width: 1200px) {
+  .editorContent {
+    flex-direction: column;
+  }
+
+  .formWithGenerator {
+    width: 100%;
+    border-right: none;
+    border-bottom: 1px solid var(--border-color);
+  }
+
+  .generatorSection {
+    width: 100%;
+  }
+}
+
+/* Custom scrollbar for sections */
+.formSection::-webkit-scrollbar,
+.generatorSection::-webkit-scrollbar {
+  width: 8px;
+}
+
+.formSection::-webkit-scrollbar-track,
+.generatorSection::-webkit-scrollbar-track {
+  background-color: #1f2937;
+}
+
+.formSection::-webkit-scrollbar-thumb,
+.generatorSection::-webkit-scrollbar-thumb {
+  @apply bg-[var(--bg-secondary)];
+  @apply rounded;
+}
+
+.formSection::-webkit-scrollbar-thumb:hover,
+.generatorSection::-webkit-scrollbar-thumb:hover {
+  @apply bg-[var(--bg-primary)];
+}

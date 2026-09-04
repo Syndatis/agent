@@ -1,0 +1,507 @@
+{
+  "name": "syndatis-vscode",
+  "displayName": "Syndatis Agent",
+  "description": "Run Syndatis chats, workflows and iterated workflows, and manage connections, personas and MCP servers, from inside VS Code / Theia.",
+  "version": "0.0.1",
+  "publisher": "syndatis",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/syndatis/agent.git",
+    "directory": "packages/vscode-extension"
+  },
+  "homepage": "https://github.com/syndatis/agent/tree/main/packages/vscode-extension#readme",
+  "bugs": "https://github.com/syndatis/agent/issues",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "syndatisAgent",
+          "title": "Syndatis Agent",
+          "icon": "media/syndatis.svg"
+        }
+      ]
+    },
+    "views": {
+      "syndatisAgent": [
+        {
+          "id": "syndatis.chatPane",
+          "name": "Session",
+          "type": "webview",
+          "when": "syndatis.mode == session"
+        },
+        {
+          "id": "syndatis.sessions",
+          "name": "Sessions",
+          "when": "syndatis.mode != session"
+        },
+        {
+          "id": "syndatis.connections",
+          "name": "Connections",
+          "when": "syndatis.mode != session"
+        },
+        {
+          "id": "syndatis.personas",
+          "name": "Personas",
+          "when": "syndatis.mode != session"
+        },
+        {
+          "id": "syndatis.mcpServers",
+          "name": "MCP Servers",
+          "when": "syndatis.mode != session"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "syndatis.sessions",
+        "contents": "Not connected to a Syndatis server.\n[Configure server](command:syndatis.configureServer)",
+        "when": "!syndatis.connected"
+      },
+      {
+        "view": "syndatis.sessions",
+        "contents": "No active sessions.\n[New Chat](command:syndatis.newChat)\n[Run Workflow](command:syndatis.runWorkflow)\n[Run Iterated Workflow](command:syndatis.runIteratedWorkflow)",
+        "when": "syndatis.connected"
+      }
+    ],
+    "commands": [
+      {
+        "command": "syndatis.showConfig",
+        "title": "Configuration",
+        "category": "Syndatis",
+        "icon": "$(settings-gear)"
+      },
+      {
+        "command": "syndatis.showSession",
+        "title": "Session",
+        "category": "Syndatis",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "syndatis.newChat",
+        "title": "New Chat",
+        "category": "Syndatis",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "syndatis.runWorkflow",
+        "title": "Run Workflow",
+        "category": "Syndatis",
+        "icon": "$(play)"
+      },
+      {
+        "command": "syndatis.runIteratedWorkflow",
+        "title": "Run Iterated Workflow",
+        "category": "Syndatis",
+        "icon": "$(sync)"
+      },
+      {
+        "command": "syndatis.configureServer",
+        "title": "Configure Server Connection",
+        "category": "Syndatis"
+      },
+      {
+        "command": "syndatis.setApiKey",
+        "title": "Set API Key",
+        "category": "Syndatis"
+      },
+      {
+        "command": "syndatis.refresh",
+        "title": "Refresh",
+        "category": "Syndatis",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "syndatis.openSession",
+        "title": "Open Session",
+        "category": "Syndatis"
+      },
+      {
+        "command": "syndatis.openSessionInEditor",
+        "title": "Open Session in Editor",
+        "category": "Syndatis",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "syndatis.interruptSession",
+        "title": "Interrupt Session",
+        "category": "Syndatis",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "syndatis.renameSession",
+        "title": "Rename Session",
+        "category": "Syndatis",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "syndatis.generateSessionTitle",
+        "title": "Generate Title from Transcript",
+        "category": "Syndatis",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "syndatis.deleteSession",
+        "title": "Delete Session",
+        "category": "Syndatis",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "syndatis.connection.create",
+        "title": "New Connection",
+        "category": "Syndatis",
+        "icon": "$(add)"
+      },
+      {
+        "command": "syndatis.connection.edit",
+        "title": "Edit Connection",
+        "category": "Syndatis",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "syndatis.connection.duplicate",
+        "title": "Duplicate Connection",
+        "category": "Syndatis"
+      },
+      {
+        "command": "syndatis.connection.delete",
+        "title": "Delete Connection",
+        "category": "Syndatis",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "syndatis.connection.setDefault",
+        "title": "Set as Default Connection",
+        "category": "Syndatis",
+        "icon": "$(star-empty)"
+      },
+      {
+        "command": "syndatis.persona.create",
+        "title": "New Persona",
+        "category": "Syndatis",
+        "icon": "$(add)"
+      },
+      {
+        "command": "syndatis.persona.edit",
+        "title": "Edit Persona",
+        "category": "Syndatis",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "syndatis.persona.duplicate",
+        "title": "Duplicate Persona",
+        "category": "Syndatis"
+      },
+      {
+        "command": "syndatis.persona.delete",
+        "title": "Delete Persona",
+        "category": "Syndatis",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "syndatis.mcpServer.create",
+        "title": "New MCP Server",
+        "category": "Syndatis",
+        "icon": "$(add)"
+      },
+      {
+        "command": "syndatis.mcpServer.edit",
+        "title": "Edit MCP Server",
+        "category": "Syndatis",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "syndatis.mcpServer.duplicate",
+        "title": "Duplicate MCP Server",
+        "category": "Syndatis"
+      },
+      {
+        "command": "syndatis.mcpServer.delete",
+        "title": "Delete MCP Server",
+        "category": "Syndatis",
+        "icon": "$(trash)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "syndatis.newChat",
+          "when": "view == syndatis.sessions",
+          "group": "navigation@1"
+        },
+        {
+          "command": "syndatis.runWorkflow",
+          "when": "view == syndatis.sessions",
+          "group": "navigation@2"
+        },
+        {
+          "command": "syndatis.runIteratedWorkflow",
+          "when": "view == syndatis.sessions",
+          "group": "navigation@3"
+        },
+        {
+          "command": "syndatis.refresh",
+          "when": "view == syndatis.sessions",
+          "group": "navigation@9"
+        },
+        {
+          "command": "syndatis.connection.create",
+          "when": "view == syndatis.connections",
+          "group": "navigation@1"
+        },
+        {
+          "command": "syndatis.refresh",
+          "when": "view == syndatis.connections",
+          "group": "navigation@9"
+        },
+        {
+          "command": "syndatis.persona.create",
+          "when": "view == syndatis.personas",
+          "group": "navigation@1"
+        },
+        {
+          "command": "syndatis.refresh",
+          "when": "view == syndatis.personas",
+          "group": "navigation@9"
+        },
+        {
+          "command": "syndatis.mcpServer.create",
+          "when": "view == syndatis.mcpServers",
+          "group": "navigation@1"
+        },
+        {
+          "command": "syndatis.refresh",
+          "when": "view == syndatis.mcpServers",
+          "group": "navigation@9"
+        },
+        {
+          "command": "syndatis.openSessionInEditor",
+          "when": "view == syndatis.chatPane && syndatis.sessionInView",
+          "group": "navigation@8"
+        },
+        {
+          "command": "syndatis.showConfig",
+          "when": "view == syndatis.chatPane",
+          "group": "navigation@0"
+        },
+        {
+          "command": "syndatis.showSession",
+          "when": "view == syndatis.sessions",
+          "group": "navigation@0"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "syndatis.interruptSession",
+          "when": "view == syndatis.sessions && viewItem =~ /^session\\b.*\\brunning\\b/",
+          "group": "inline@1"
+        },
+        {
+          "command": "syndatis.openSessionInEditor",
+          "when": "view == syndatis.sessions && viewItem =~ /^session\\b/",
+          "group": "0_open@1"
+        },
+        {
+          "command": "syndatis.renameSession",
+          "when": "view == syndatis.sessions && viewItem =~ /^session\\b/",
+          "group": "inline@0"
+        },
+        {
+          "command": "syndatis.generateSessionTitle",
+          "when": "view == syndatis.sessions && viewItem =~ /^session\\b/",
+          "group": "1_modify@1"
+        },
+        {
+          "command": "syndatis.deleteSession",
+          "when": "view == syndatis.sessions && viewItem =~ /^session\\b/",
+          "group": "inline@2"
+        },
+        {
+          "command": "syndatis.connection.edit",
+          "when": "view == syndatis.connections",
+          "group": "inline@1"
+        },
+        {
+          "command": "syndatis.connection.setDefault",
+          "when": "view == syndatis.connections && viewItem =~ /\\bnotdefault\\b/",
+          "group": "1_modify@1"
+        },
+        {
+          "command": "syndatis.connection.duplicate",
+          "when": "view == syndatis.connections",
+          "group": "1_modify@2"
+        },
+        {
+          "command": "syndatis.connection.delete",
+          "when": "view == syndatis.connections",
+          "group": "9_delete@1"
+        },
+        {
+          "command": "syndatis.persona.edit",
+          "when": "view == syndatis.personas",
+          "group": "inline@1"
+        },
+        {
+          "command": "syndatis.persona.duplicate",
+          "when": "view == syndatis.personas",
+          "group": "1_modify@1"
+        },
+        {
+          "command": "syndatis.persona.delete",
+          "when": "view == syndatis.personas",
+          "group": "9_delete@1"
+        },
+        {
+          "command": "syndatis.mcpServer.edit",
+          "when": "view == syndatis.mcpServers",
+          "group": "inline@1"
+        },
+        {
+          "command": "syndatis.mcpServer.duplicate",
+          "when": "view == syndatis.mcpServers",
+          "group": "1_modify@1"
+        },
+        {
+          "command": "syndatis.mcpServer.delete",
+          "when": "view == syndatis.mcpServers",
+          "group": "9_delete@1"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "syndatis.openSession",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.connection.edit",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.connection.duplicate",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.connection.delete",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.connection.setDefault",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.persona.edit",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.persona.duplicate",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.persona.delete",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.mcpServer.edit",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.mcpServer.duplicate",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.mcpServer.delete",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.renameSession",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.generateSessionTitle",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Syndatis Agent",
+      "properties": {
+        "syndatis.serverUrl": {
+          "type": "string",
+          "scope": "machine",
+          "default": "http://127.0.0.1:4040",
+          "description": "Base URL of the @syndatis-agent/server instance (e.g. http://127.0.0.1:4040)."
+        },
+        "syndatis.projectDirectory": {
+          "type": "string",
+          "default": "",
+          "description": "Project directory handed to new chats and workflows. Empty means the first workspace folder."
+        },
+        "syndatis.apiKeyFile": {
+          "type": "string",
+          "scope": "machine",
+          "default": "",
+          "description": "Fallback: path to a file whose contents are the API key, used only when no key is stored via the UI (SecretStorage) and the SYNDATIS_API_KEY env var is unset. '~' expands to your home directory. Precedence: SecretStorage > SYNDATIS_API_KEY > this file. Useful when SecretStorage is RAM-only (no OS keyring) and would otherwise drop the key on every backend restart."
+        },
+        "syndatis.logToFile": {
+          "type": "boolean",
+          "default": false,
+          "description": "Append workflow run transcripts to ~/.synagent/logs/<executionId>/transcript.jsonl."
+        },
+        "syndatis.openSessionsIn": {
+          "type": "string",
+          "enum": [
+            "sidebar",
+            "editor"
+          ],
+          "enumDescriptions": [
+            "Open sessions in the Syndatis side panel \u2014 one at a time.",
+            "Open sessions as editor tabs \u2014 several at once, and draggable into their own window."
+          ],
+          "default": "sidebar",
+          "description": "Where opening a session puts it. Sidebar mode shows one session at a time; editor mode supports several draggable tabs."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs --production",
+    "watch": "node esbuild.mjs --watch",
+    "check-types": "tsc --noEmit",
+    "lint": "eslint -c ../../eslint.config.cjs src test",
+    "package": "node esbuild.mjs --production && vsce package --no-dependencies --out dist/syndatis-vscode-0.0.1.vsix",
+    "deploy:theia": "node scripts/deploy-theia.mjs",
+    "test": "vitest run --passWithNoTests",
+    "test:run": "vitest run --passWithNoTests",
+    "test:unit": "vitest run test/unit --passWithNoTests",
+    "test:integration": "vitest run test/integration --passWithNoTests",
+    "clean": "rm -rf dist tsconfig.tsbuildinfo"
+  },
+  "devDependencies": {
+    "@syndatis-agent/api-client": "workspace:*",
+    "@types/node": "^26.1.0",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^3.6.0",
+    "esbuild": "^0.28.2",
+    "eslint": "^10.6.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.9",
+    "@syndatis-agent/session-view": "workspace:*"
+  },
+  "files": [
+    "dist",
+    "media",
+    "README.md",
+    "!**/*.map",
+    "!**/*.tsbuildinfo"
+  ]
+}

@@ -1,0 +1,150 @@
+/**
+ * Per-session host context for the `subagents` plugin.
+ *
+ * A native plugin tool receives only its `params` — no session, no
+ * instrumentation, no notion of who called it — and the plugin loader is a
+ * process singleton, so closure state would leak between concurrent
+ * sessions. `run_subagent` nevertheless needs three things from whoever is
+ * hosting it: somewhere to forward the child's progress, a policy for which
+ * personas may be spawned, and a way for the session's Stop button to reach
+ * a running child.
+ *
+ * Rather than thread those through every tool signature, the host publishes
+ * them via an AsyncLocalStorage scoped to a single turn — exactly the
+ * arrangement {@link ../lib/working-directory} already uses for the cwd.
+ * AsyncLocalStorage scopes the value to one async call tree, so two chats
+ * running concurrently in the same process never see each other's host.
+ *
+ * When no host is established (CLI use, tests, direct tool invocation) the
+ * plugin still works: it simply runs the subagent without streaming its
+ * progress anywhere.
+ */
+
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+/**
+ * A progress signal from a running subagent, for the parent's UI.
+ *
+ * `source`, where present, names the sub-agent WITHIN the subagent that
+ * produced the event — a workflow state or council role (e.g. "primary",
+ * "reviewSecondary") when the subagent is running a workflow. It lets the UI
+ * attribute a council's hundreds of internal steps to the right role instead
+ * of collapsing them into one opaque "subagent" line. `thinking` carries the
+ * reasoning trace so it is no longer stripped below the top-level agent.
+ */
+export type SubagentEvent =
+  | { kind: 'started'; runId: string; personaId: string; personaName: string; instruction: string }
+  | { kind: 'message'; runId: string; personaId: string; content: string; thinking?: string; source?: string }
+  | {
+      kind: 'tool_call';
+      runId: string;
+      personaId: string;
+      id: string;
+      name: string;
+      arguments: unknown;
+      source?: string;
+    }
+  | {
+      kind: 'tool_result';
+      runId: string;
+      personaId: string;
+      id: string;
+      name: string;
+      result?: unknown;
+      error?: unknown;
+      source?: string;
+    }
+  | {
+      kind: 'transition';
+      runId: string;
+      personaId: string;
+      from?: string;
+      to: string;
+      name?: string;
+      source?: string;
+    }
+  | {
+      kind: 'progress';
+      runId: string;
+      personaId: string;
+      phase: 'streaming' | 'retry' | 'limit';
+      message: string;
+      elapsedMs?: number;
+      source?: string;
+    }
+  | { kind: 'finished'; runId: string; personaId: string; ok: boolean; report?: string; error?: string };
+
+export interface SubagentHost {
+  /**
+   * Forward a child's progress to the surrounding session. Must never
+   * throw — a broken UI channel is not a reason to fail the subagent.
+   */
+  emit(event: SubagentEvent): void;
+
+  /**
+   * Persona ids that may be spawned from here. Undefined means "any
+   * persona"; an empty array disables spawning entirely.
+   */
+  allowed?: string[];
+
+  /**
+   * The persona doing the spawning, if known. Excluded from its own
+   * catalogue so an agent cannot trivially recurse into itself.
+   */
+  selfPersonaId?: string;
+
+  /**
+   * How deep we already are. A subagent may itself be given the
+   * `subagents` plugin, so this is what stops an unbounded chain.
+   */
+  depth?: number;
+
+  /**
+   * Register a cancel callback for the duration of a child run, returning
+   * an unregister function. Lets the session's interrupt reach a child that
+   * the parent executor knows nothing about.
+   */
+  registerCancel?(cancel: () => void): () => void;
+}
+
+/** Hard ceiling on nesting, independent of any host policy. */
+export const MAX_SUBAGENT_DEPTH = 3;
+
+const store = new AsyncLocalStorage<SubagentHost>();
+
+/**
+ * Run `fn` with `host` as the subagent host for anything it invokes. A
+ * nullish host runs `fn` unchanged, inheriting any outer context.
+ */
+export function runWithSubagentHost<T>(host: SubagentHost | undefined | null, fn: () => T): T {
+  if (!host) return fn();
+  return store.run(host, fn);
+}
+
+/** The host for the current async context, or undefined outside one. */
+export function getSubagentHost(): SubagentHost | undefined {
+  return store.getStore();
+}
+
+/**
+ * Derive the host a child should see: one level deeper, attributed to the
+ * child persona, and sharing the parent's event sink so a grandchild's
+ * progress still reaches the same session.
+ */
+export function childHost(
+  parent: SubagentHost | undefined,
+  personaId: string,
+  childAllowed: string[] | undefined,
+): SubagentHost {
+  const childPolicy = childAllowed ?? [];
+  const allowed = parent?.allowed === undefined
+    ? childPolicy
+    : parent.allowed.filter((id) => childPolicy.includes(id));
+  return {
+    emit: (event) => parent?.emit(event),
+    allowed,
+    selfPersonaId: personaId,
+    depth: (parent?.depth ?? 0) + 1,
+    registerCancel: parent?.registerCancel?.bind(parent),
+  };
+}

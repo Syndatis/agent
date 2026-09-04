@@ -1,0 +1,209 @@
+{
+  "$schema": "../../core/src/state-machine.schema.json",
+  "name": "CppPerfOptimizationWorkflow",
+  "description": "A workflow for iteratively optimizing C++ code performance using perf profiling and benchmarking",
+  "version": "1.0.0",
+  "initialState": "analyze",
+  "defaultHistoryMode": "retain",
+  "maxIterations": 30,
+  "allowTrustedExpressions": true,
+  "tags": ["cpp", "performance", "optimization", "perf", "iterative"],
+  "metadata": {
+    "author": "syndatis-agent",
+    "category": "performance-optimization"
+  },
+  "states": [
+    {
+      "type": "SimpleTask",
+      "name": "analyze",
+      "description": "Analyze the C++ codebase and understand the performance requirements",
+      "prompt": "You are tasked with optimizing C++ code for performance.\n\nProject folder: ${projectFolder}\nTarget file: ${targetFile}\nBenchmark command: ${benchmarkCommand}\n\n${retryMessage}\n\nYour first task is to:\n1. Read and understand the target file (${targetFile})\n2. If OPTIMIZATION.md exists in the project folder, READ the 'Further Notes' section — it carries one-paragraph hints from prior unattended runs (kernels worth attacking, ideas that already failed, environmental quirks). Treat that paragraph as load-bearing context for choosing the FIRST optimization hypothesis.\n3. Understand the benchmark command and what it measures\n4. Identify potential performance bottlenecks\n5. Create a PERFORMANCE_ANALYSIS.md file in the project folder documenting:\n   - Overview of the code being optimized\n   - Key functions and their purposes\n   - Initial hypotheses about bottlenecks (informed by Further Notes if present)\n   - Optimization strategies to explore\n   - Success criteria (what metric are we improving?)\n\nWhen you've completed the analysis and written the file, call the 'finished' transition.",
+      "abilities": ["file:read", "file:write", "shell:exec"],
+      "historyMode": "retain",
+      "transitions": [
+        {
+          "name": "finished",
+          "target": "baseline",
+          "llmVisible": true,
+          "description": "Call when analysis is complete"
+        }
+      ]
+    },
+    {
+      "type": "SimpleTask",
+      "name": "baseline",
+      "description": "Establish a performance baseline using perf",
+      "prompt": "Now establish a performance baseline before any optimizations.\n\nProject folder: ${projectFolder}\nTarget file: ${targetFile}\nBenchmark command: ${benchmarkCommand}\n\nTasks:\n1. Build the project if needed (use 'execute_shell_command' to run the build, e.g., 'make' or 'cmake --build build')\n2. Run the benchmark command to get baseline performance metrics\n3. Run perf to profile the code and identify hot paths:\n   - Use 'perf record' to collect profiling data\n   - Use 'perf report' or 'perf script' to analyze hotspots\n   - Focus on the target file functions\n4. Save the baseline results to BASELINE_RESULTS.md including:\n   - Benchmark metrics (time, ops/sec, etc.)\n   - Top 10 hottest functions from perf\n   - Call graph showing performance-critical paths\n   - Initial optimization targets\n\nWhen baseline is established, call the 'finished' transition.",
+      "abilities": ["shell:exec", "file:read", "file:write"],
+      "historyMode": "retain",
+      "transitions": [
+        {
+          "name": "finished",
+          "target": "optimize",
+          "llmVisible": true,
+          "description": "Call when baseline is established",
+          "parameterMappings": {
+            "iterationCount": "0"
+          }
+        }
+      ]
+    },
+    {
+      "type": "SimpleTask",
+      "name": "optimize",
+      "description": "Implement performance optimizations",
+      "prompt": "Implement performance optimizations based on the profiling data.\n\nProject folder: ${projectFolder}\nTarget file: ${targetFile}\nCurrent iteration: ${iterationCount}\nPrevious conclusion: ${previousConclusion}\n\n${optimizeInstructions}\n\nIMPORTANT: You must save your conclusions to a file called ITERATION_${iterationCount}_CONCLUSION.md before calling finished.\n\nThe conclusion file must include:\n1. Optimization hypothesis: What you're trying and why\n2. Changes made: Specific code changes with line numbers\n3. Expected impact: What performance improvement you expect\n4. Risks: Any potential issues (correctness, portability, etc.)\n\nTasks:\n1. Review the profiling data and previous conclusions\n2. Identify the most promising optimization opportunity\n3. Implement the optimization in the target file\n4. Document your reasoning and changes in the conclusion file\n5. Ensure the code still compiles\n\nFocus on ONE optimization at a time. Common C++ optimizations:\n- Loop optimization (unrolling, fusion, vectorization)\n- Memory access patterns (cache locality, prefetching)\n- Algorithm improvements\n- Reducing allocations\n- SIMD intrinsics\n- Branch prediction hints\n- Function inlining\n\nWhen you've made your changes and saved the conclusion, call the 'finished' transition.",
+      "abilities": ["file:read", "file:write", "file:edit"],
+      "historyMode": "clear",
+      "transitions": [
+        {
+          "name": "finished",
+          "target": "verify_build",
+          "llmVisible": true,
+          "description": "Call when optimization is complete"
+        }
+      ]
+    },
+    {
+      "type": "Decision",
+      "name": "verify_build",
+      "description": "Verify the code still builds after optimization",
+      "mode": "auto",
+      "decisionProvider": {
+        "type": "executable",
+        "command": "cd \"${projectFolder}\" && ${buildCommand:-make} 2>&1 | tee /tmp/build_output.txt && echo '{\"success\": true}' || echo '{\"success\": false, \"error\": \"Build failed\"}'",
+        "outputParser": "json",
+        "timeout": 120000
+      },
+      "transitions": [
+        {
+          "name": "success",
+          "target": "measure",
+          "condition": "result.success === true"
+        },
+        {
+          "name": "failure",
+          "target": "optimize",
+          "condition": "result.success !== true",
+          "parameterMappings": {
+            "optimizeInstructions": "\"The build failed. Review the error and fix the compilation issues. The build command is: ${buildCommand:-make}\""
+          }
+        }
+      ]
+    },
+    {
+      "type": "SimpleTask",
+      "name": "measure",
+      "description": "Measure performance after optimization using perf and benchmark",
+      "prompt": "Measure the performance impact of your optimization.\n\nProject folder: ${projectFolder}\nTarget file: ${targetFile}\nBenchmark command: ${benchmarkCommand}\nIteration: ${iterationCount}\n\nTasks:\n1. Run the benchmark command and capture the results\n2. Run perf record to collect new profiling data\n3. Compare with baseline:\n   - Is the target function faster?\n   - Did you introduce new hotspots?\n   - Did you fix the bottleneck?\n4. Save results to ITERATION_${iterationCount}_RESULTS.md including:\n   - Benchmark metrics comparison (before vs after)\n   - New perf profile\n   - Analysis of what changed\n   - Whether the optimization was successful\n5. **Update the 'Further Notes' section of OPTIMIZATION.md** (in the project folder, if it exists) with a dense one-paragraph hint for the next unattended run: what was tried this iteration, what numbers it moved (or didn't), and what direction the next iteration should consider. REPLACE the existing 'Further Notes' text (the section is intentionally short and high-signal — treat it as a rolling 'last useful learning' note, NOT a changelog). If OPTIMIZATION.md doesn't exist, skip this step silently.\n\nWhen measurement is complete, call the 'finished' transition with your analysis.",
+      "abilities": ["shell:exec", "file:read", "file:write"],
+      "historyMode": "clear",
+      "transitions": [
+        {
+          "name": "finished",
+          "target": "reflect",
+          "llmVisible": true,
+          "description": "Call when measurement is complete"
+        }
+      ]
+    },
+    {
+      "type": "Decision",
+      "name": "reflect",
+      "description": "Reflect on results and decide next action",
+      "mode": "manual",
+      "decisionPrompt": "Reflect on the optimization results and decide what to do next.\n\nBased on your measurements:\n1. Did the optimization improve performance?\n2. Is the improvement significant (>1%)?\n3. Are there remaining bottlenecks to address?\n4. Is the code still correct (no regressions)?\n\nDecide whether to:\n- 'continue_improving': Apply another optimization\n- 'revert_and_try_different': Revert this change and try a different approach\n- 'proceed_to_summary': Performance is good enough, create summary",
+      "abilities": ["file:read", "shell:exec"],
+      "historyMode": "clear",
+      "transitions": [
+        {
+          "name": "continue_improving",
+          "target": "check_iteration_limit",
+          "llmVisible": true,
+          "description": "Continue with another optimization"
+        },
+        {
+          "name": "revert_and_try_different",
+          "target": "revert",
+          "llmVisible": true,
+          "description": "Revert and try a different approach"
+        },
+        {
+          "name": "proceed_to_summary",
+          "target": "summarize",
+          "llmVisible": true,
+          "description": "Performance is good enough"
+        }
+      ]
+    },
+    {
+      "type": "SimpleTask",
+      "name": "revert",
+      "description": "Revert unsuccessful optimization and prepare for new attempt",
+      "prompt": "Revert the unsuccessful optimization and prepare for a new approach.\n\nProject folder: ${projectFolder}\nTarget file: ${targetFile}\nIteration: ${iterationCount}\n\nTasks:\n1. Revert the changes in the target file (use git or manual revert)\n2. Document in ITERATION_${iterationCount}_REVERTED.md:\n   - What was tried\n   - Why it didn't work\n   - What to try instead\n3. Review the profiling data for new optimization opportunities\n4. **Update the 'Further Notes' section of OPTIMIZATION.md** (in the project folder, if it exists) so the NEXT unattended run does not repeat this dead end. REPLACE the existing 'Further Notes' text with a dense one-paragraph note naming: the approach that just failed, the *specific* reason it failed (build error / correctness regression / no measurable improvement / slowed things down), and what direction is worth trying instead. Keep it short and high-signal. If OPTIMIZATION.md doesn't exist, skip this step silently.\n\nWhen reverted, call the 'finished' transition.",
+      "abilities": ["file:read", "file:write", "shell:exec"],
+      "historyMode": "clear",
+      "transitions": [
+        {
+          "name": "finished",
+          "target": "check_iteration_limit",
+          "llmVisible": true,
+          "description": "Call when reverted"
+        }
+      ]
+    },
+    {
+      "type": "Decision",
+      "name": "check_iteration_limit",
+      "description": "Check if iteration limit reached",
+      "mode": "auto",
+      "decisionProvider": {
+        "type": "expression",
+        "expression": "{ 'hasMoreIterations': (parseInt(params.get('iterationCount') || '0')) < 10 }"
+      },
+      "transitions": [
+        {
+          "name": "continue",
+          "target": "optimize",
+          "condition": "result.hasMoreIterations === true",
+          "parameterMappings": {
+            "iterationCount": "parseInt(params.get('iterationCount') || '0') + 1",
+            "previousConclusion": "params.get('lastConclusion') || 'No previous conclusion'"
+          }
+        },
+        {
+          "name": "limit_reached",
+          "target": "summarize",
+          "condition": "result.hasMoreIterations !== true",
+          "parameterMappings": {
+            "iterationCount": "parseInt(params.get('iterationCount') || '0') + 1"
+          }
+        }
+      ]
+    },
+    {
+      "type": "Operation",
+      "name": "summarize",
+      "description": "Create comprehensive summary of optimization work",
+      "prompt": "Create a comprehensive summary of all optimization work performed.\n\nProject folder: ${projectFolder}\nTarget file: ${targetFile}\nTotal iterations: ${iterationCount}\n\nInclude in your summary:\n1. Executive summary: Overall performance improvement achieved\n2. Baseline performance metrics\n3. Final performance metrics\n4. All optimizations attempted (successful and unsuccessful)\n5. For each optimization:\n   - Description of the change\n   - Performance impact\n   - Why it worked or didn't work\n6. Final perf profile comparison\n7. Key learnings about the code's performance characteristics\n8. Recommendations for future optimizations\n9. Files modified and iteration artifacts\n10. **Update the 'Further Notes' section of OPTIMIZATION.md** (in the project folder, if it exists) with a dense one-paragraph digest for the NEXT unattended run, distilled from this entire run: which kernels/files turned out to be the real bottlenecks, which approaches paid off, which approaches looked promising but didn't, and one concrete suggestion for where the next run should start. REPLACE the existing 'Further Notes' text — it is intentionally short. If OPTIMIZATION.md doesn't exist, skip this step silently.\n\nCall the 'summary' transition with your comprehensive summary text.",
+      "abilities": ["file:read", "shell:exec"],
+      "requiredTransition": "summary",
+      "requiredParams": [
+        {
+          "name": "summaryText",
+          "type": "string",
+          "description": "Comprehensive summary of optimization work",
+          "required": true
+        }
+      ],
+      "targetState": "finish"
+    },
+    {
+      "type": "End",
+      "name": "finish",
+      "description": "Workflow complete",
+      "outputParams": ["summaryText", "projectFolder", "targetFile", "iterationCount"],
+      "successMessage": "C++ performance optimization workflow complete!\n\nIterations: ${iterationCount}\nTarget file: ${targetFile}\n\nSummary:\n${summaryText}\n\nAll iteration artifacts saved in project folder."
+    }
+  ]
+}

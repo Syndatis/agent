@@ -1,0 +1,103 @@
+@reference "tailwindcss";
+
+.formContainer {
+  @apply bg-[var(--bg-primary)] rounded-lg p-6 max-h-full overflow-y-auto;
+}
+
+.title {
+  @apply text-2xl font-bold text-[var(--text-primary)] mb-6;
+}
+
+.form {
+  @apply space-y-6;
+}
+
+.formGroup {
+  @apply flex flex-col;
+}
+
+.formRow {
+  @apply grid grid-cols-2 gap-4;
+}
+
+.label {
+  @apply text-[var(--text-primary)] font-medium mb-2 text-sm;
+}
+
+.input,
+.select {
+  @apply bg-[var(--bg-secondary)] border border-[var(--border-color)] rounded-md px-3 py-2 text-[var(--text-primary)] placeholder-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent;
+}
+
+.inputError {
+  @apply border-[var(--error-border)] focus:ring-red-500;
+}
+
+.error {
+  @apply text-[var(--error-text)] text-sm mt-1;
+}
+
+.formSection {
+  @apply border-t border-[var(--border-color)] pt-6;
+}
+
+.sectionTitle {
+  @apply text-lg font-semibold text-[var(--text-primary)] mb-4;
+}
+
+.errorBanner {
+  @apply bg-[var(--error-bg)] border border-[var(--error-border)] text-[var(--error-text)] px-4 py-3 rounded-md mb-4;
+}
+
+.testResult {
+  @apply px-4 py-3 rounded-md mb-4 font-medium;
+}
+
+.testSuccess {
+  @apply bg-[var(--success-bg)] border border-[var(--success-border)] text-[var(--success-text)];
+}
+
+.testError {
+  @apply bg-[var(--error-bg)] border border-[var(--error-border)] text-[var(--error-text)];
+}
+
+.buttonGroup {
+  @apply flex justify-between items-center pt-6 border-t border-[var(--border-color)];
+}
+
+.primaryActions {
+  @apply flex gap-3;
+}
+
+.button {
+  @apply px-4 py-2 rounded-md font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed;
+}
+
+.testButton {
+  @apply bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white;
+}
+
+.cancelButton {
+  @apply bg-[var(--bg-tertiary)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)];
+}
+
+.saveButton {
+  @apply bg-[var(--success-text)] hover:bg-[var(--success-text)] text-white;
+}
+
+/* Custom scrollbar for the form container */
+.formContainer::-webkit-scrollbar {
+  @apply w-2;
+}
+
+.formContainer::-webkit-scrollbar-track {
+  @apply bg-[var(--bg-secondary)];
+}
+
+.formContainer::-webkit-scrollbar-thumb {
+  @apply bg-[var(--bg-tertiary)] rounded;
+}
+
+.formContainer::-webkit-scrollbar-thumb:hover {
+  @apply bg-[var(--bg-tertiary)];
+}

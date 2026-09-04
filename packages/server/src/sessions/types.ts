@@ -1,0 +1,113 @@
+/**
+ * Shared types for the unified Session abstraction.
+ *
+ * A Session is a single long-running interaction with an LLM/agent.
+ * Chat and workflow sessions expose the same lifecycle so clients can render
+ * them through one UI and drive them through one REST contract.
+ */
+
+export type {
+  MessageSegment,
+  SessionEvent,
+  SessionMessage,
+  SessionSnapshot,
+  SessionStatus,
+  SessionType,
+} from '@syndatis-agent/session-view';
+
+/**
+ * One workflow attached to a chat as an inline tool. `workflowId` is a
+ * registry id (file under ~/.synagent/workflows/<id>.json). `pinnedParams`
+ * are fixed input values merged into every invocation and hidden from the
+ * LLM's tool schema.
+ */
+export interface ChatWorkflowToolSpec {
+  workflowId: string;
+  pinnedParams?: Record<string, unknown>;
+}
+
+export interface CreateChatSessionParams {
+  /**
+   * Connection backing this chat. Optional: when omitted the server falls
+   * back to the starred default (`DEFAULT_CONNECTION_ID`), which lets a
+   * persona track that default instead of pinning a copy that goes stale.
+   */
+  connectionId?: string;
+  /**
+   * Persona this chat was started from, when it was started from one. Used
+   * to keep an agent out of its own subagent catalogue — an Orchestrator
+   * delegating to itself is a expensive way to achieve nothing.
+   */
+  personaId?: string;
+  systemPrompt?: string;
+  title?: string;
+  /**
+   * Absolute path to the project directory this chat operates within.
+   * Native file/shell tools resolve relative paths against it (via
+   * `runWithWorkingDirectory`), and any attached workflow tools auto-fill
+   * their `projectDirectory` param from it. Required in the UI; falls back
+   * to the server process cwd when omitted.
+   */
+  projectDirectory?: string;
+  /**
+   * Workflows to expose to this chat as inline tools. Each is loaded from
+   * the workflow registry and registered as a `run_<workflowId>` tool that
+   * runs the workflow synchronously on the chat's executor. `pinnedParams`
+   * are merged in as fixed defaults (hidden from the LLM); the chat's
+   * `projectDirectory` auto-fills any `projectDirectory`-typed param.
+   */
+  workflows?: ChatWorkflowToolSpec[];
+  /**
+   * Names of MCP servers (matching `~/.synagent/mcp.json`) whose tools
+   * should be registered with the executor for this session. Empty or
+   * undefined means no MCP tools.
+   */
+  mcpServers?: string[];
+  /**
+   * Names of in-process native plugins (see `@syndatis-agent/core/plugins`)
+   * whose tools should be registered with the executor for this session.
+   * Empty or undefined means no plugin tools.
+   */
+  nativePlugins?: string[];
+}
+
+export interface CreateWorkflowSessionParams {
+  /** Filesystem path to a workflow JSON. One of workflowPath or workflowId is required. */
+  workflowPath?: string;
+  /** Registry id (file under ~/.synagent/workflows/<id>.json). Resolved by WorkflowManager. */
+  workflowId?: string;
+  params?: Record<string, unknown>;
+  title?: string;
+  /**
+   * Optional override: run this execution against the named connection
+   * instead of the WorkflowManager's default. Useful for the editor's
+   * test-run flow where the user wants to try a draft against a
+   * different model than the editor's chat connection.
+   */
+  connectionId?: string;
+  /**
+   * When true, every tool the LLM is offered for this execution is
+   * wrapped to require a `wfDescription` string parameter — a short
+   * natural-language sentence describing what the call is for. The UI
+   * then displays the description in the action log in place of the
+   * raw tool name. Runtime only; never persisted into the workflow
+   * config. Defaults to false.
+   */
+  descriptiveMode?: boolean;
+  /**
+   * Opt-in full transcript logging: when true the execution appends
+   * every instrumentation event (prompts, completions, tool calls and
+   * results, state transitions) as JSON Lines to
+   * ~/.synagent/logs/<executionId>/transcript.jsonl. Persisted with the execution
+   * so a resume keeps appending to the same file. Defaults to false.
+   */
+  logToFile?: boolean;
+  /**
+   * Marks this as an ITERATIVE workflow session: it is driven from the
+   * chat composer (each `sendMessage` is one iteration) rather than only
+   * via the structured `/input` endpoint. The session translates each
+   * message into the awaited HumanInTheLoop answer. Usually inferred from
+   * the workflow config's `iterative` flag; may be forced here.
+   */
+  iterative?: boolean;
+}

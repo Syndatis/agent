@@ -1,0 +1,156 @@
+import { describe, expect, test, vi } from 'vitest';
+
+import { SSEStreamInstrumentation } from '../../src/instrumentation/SSEStreamInstrumentation.js';
+
+/**
+ * SSE replay buffer semantics. The sub-workflow sub-window has no
+ * persistence other than this buffer — a re-entered session rebuilds it
+ * entirely from the replay, so the buffer must hold the replay-worthy
+ * events (and NOT be flooded out by token deltas), and reconnects must
+ * resume from Last-Event-ID instead of duplicating.
+ */
+
+function ev(type: string, data: unknown = {}) {
+  return { type, data } as any;
+}
+
+function fakeRes() {
+  const writes: string[] = [];
+  return {
+    writes,
+    write: (s: string) => {
+      writes.push(s);
+      return true;
+    },
+  };
+}
+
+/** Parse `id: N\ndata: {...}\n\n` frames back into {id, event} pairs. */
+function parseFrames(writes: string[]): Array<{ id: number; type: string }> {
+  return writes.map((w) => {
+    const id = Number(/id: (\d+)/.exec(w)?.[1]);
+    const data = JSON.parse(/data: (.*)\n\n$/s.exec(w)![1]);
+    return { id, type: data.type };
+  });
+}
+
+describe('SSEStreamInstrumentation replay buffer', () => {
+  test('events carry monotonic ids; token deltas consume ids but are not buffered', () => {
+    const sse = new SSEStreamInstrumentation();
+    const res = fakeRes();
+    sse.registerClient('s1', res);
+
+    sse.emitToClient('s1', ev('subworkflow_started', { workflowId: 'council' }));
+    sse.emitToClient('s1', ev('token', { delta: 'a' }));
+    sse.emitToClient('s1', ev('token', { delta: 'b' }));
+    sse.emitToClient('s1', ev('subworkflow_tool_call', { id: 't1' }));
+
+    const frames = parseFrames(res.writes);
+    expect(frames.map((f) => f.id)).toEqual([1, 2, 3, 4]); // live delivery includes tokens
+    // The buffer holds only the replay-worthy events.
+    const buffered = sse.getRecentEvents(10).map((e: any) => e.type);
+    expect(buffered).toEqual(['subworkflow_started', 'subworkflow_tool_call']);
+  });
+
+  test('a fresh client replays the whole buffer with original ids', () => {
+    const sse = new SSEStreamInstrumentation();
+    sse.emitToClient('s1', ev('subworkflow_started', { workflowId: 'council' })); // no client yet
+    sse.emitToClient('s1', ev('token', { delta: 'x' }));
+    sse.emitToClient('s1', ev('subworkflow_tool_call', { id: 't1' }));
+
+    const res = fakeRes();
+    sse.registerClient('s1', res, { replaySince: 0, replayFilter: () => true });
+
+    const frames = parseFrames(res.writes);
+    expect(frames).toEqual([
+      { id: 1, type: 'subworkflow_started' },
+      { id: 3, type: 'subworkflow_tool_call' },
+    ]);
+  });
+
+  test('a reconnecting client (Last-Event-ID) only replays what it missed', () => {
+    const sse = new SSEStreamInstrumentation();
+    sse.emitToClient('s1', ev('subworkflow_started', {}));
+    sse.emitToClient('s1', ev('subworkflow_tool_call', { id: 't1' }));
+    sse.emitToClient('s1', ev('subworkflow_tool_result', { id: 't1' }));
+
+    const res = fakeRes();
+    sse.registerClient('s1', res, { replaySince: 2, replayFilter: () => true });
+
+    expect(parseFrames(res.writes)).toEqual([{ id: 3, type: 'subworkflow_tool_result' }]);
+  });
+
+  test('replay honours the filter', () => {
+    const sse = new SSEStreamInstrumentation();
+    sse.emitToClient('s1', ev('progress', { message: 'noise' }));
+    sse.emitToClient('s1', ev('subworkflow_tool_call', { id: 't1' }));
+
+    const res = fakeRes();
+    sse.registerClient('s1', res, {
+      replaySince: 0,
+      replayFilter: (e: any) => String(e.type).startsWith('subworkflow'),
+    });
+
+    expect(parseFrames(res.writes)).toEqual([{ id: 2, type: 'subworkflow_tool_call' }]);
+  });
+
+  test('emitToAll records the event once, not once per client', () => {
+    const sse = new SSEStreamInstrumentation();
+    const a = fakeRes();
+    const b = fakeRes();
+    sse.registerClient('a', a);
+    sse.registerClient('b', b);
+    const cb = vi.fn();
+    sse.setOnEventCallback(cb);
+
+    sse.emitToAll(ev('state_changed', { to: 'x' }));
+
+    expect(a.writes).toHaveLength(1);
+    expect(b.writes).toHaveLength(1);
+    expect(cb).toHaveBeenCalledTimes(1);
+    expect(sse.getRecentEvents(10)).toHaveLength(1);
+    // Both clients received the SAME id.
+    expect(parseFrames(a.writes)[0].id).toBe(parseFrames(b.writes)[0].id);
+  });
+
+  test('multiple clients on the SAME session all receive events (no silent replacement)', () => {
+    const sse = new SSEStreamInstrumentation();
+    const tab1 = fakeRes();
+    const tab2 = fakeRes();
+    sse.registerClient('sess_1', tab1);
+    // A second viewer (another tab, a diagnostic browser) must NOT
+    // replace the first — that froze the first tab's stream silently.
+    sse.registerClient('sess_1', tab2);
+
+    sse.emitToClient('sess_1', ev('subworkflow_tool_call', { id: 't1' }));
+
+    expect(tab1.writes).toHaveLength(1);
+    expect(tab2.writes).toHaveLength(1);
+  });
+
+  test('closing one connection unregisters only that connection', () => {
+    const sse = new SSEStreamInstrumentation();
+    const tab1 = fakeRes();
+    const tab2 = fakeRes();
+    sse.registerClient('sess_1', tab1);
+    sse.registerClient('sess_1', tab2);
+
+    sse.unregisterClient('sess_1', tab1);
+    sse.emitToClient('sess_1', ev('subworkflow_tool_call', { id: 't1' }));
+
+    expect(tab1.writes).toHaveLength(0);
+    expect(tab2.writes).toHaveLength(1);
+
+    // Without res: teardown removes everyone.
+    sse.unregisterClient('sess_1');
+    sse.emitToClient('sess_1', ev('subworkflow_tool_call', { id: 't2' }));
+    expect(tab2.writes).toHaveLength(1);
+  });
+
+  test('the buffer is bounded', () => {
+    const sse = new SSEStreamInstrumentation(5);
+    for (let i = 0; i < 12; i++) sse.emitToClient('s1', ev('subworkflow_tool_call', { id: `t${i}` }));
+    const buffered = sse.getRecentEvents(100).map((e: any) => e.data.id);
+    expect(buffered).toEqual(['t7', 't8', 't9', 't10', 't11']);
+  });
+});

@@ -1,0 +1,1521 @@
+/**
+ * Transcript model for a session — shared by every surface.
+ *
+ * A pure reducer over the server's SSE events: it turns the raw stream into an
+ * ordered `Entry[]` plus the step grouping that nests a sub-workflow's or
+ * subagent's work. It holds no DOM and no Node APIs, so the desktop GUI, the
+ * VS Code plugin and the CLI TUI all consume the SAME model and differ only in
+ * how they render it.
+ *
+ * The event vocabulary is split across two producers that mean the same things
+ * by different names — chat sessions emit `message_assistant` / `tool_call` /
+ * `tool_result` / `done`, while workflow sessions forward the core agent's raw
+ * instrumentation as `agent_message` / `tool_call_requested` /
+ * `tool_call_finished` / `agent_response`. Both are normalised here.
+ */
+
+import type { MessageSegment, SessionEvent, SessionSnapshot, SessionType } from './session-wire.js';
+
+export interface ToolCallEntry {
+  id: string;
+  name: string;
+  /** Event emitter used only to prevent cross-agent result pairing. */
+  source?: string;
+  args: unknown;
+  status: 'pending' | 'done' | 'error';
+  result?: unknown;
+  error?: unknown;
+}
+
+/**
+ * One ordered slice of an assistant turn: a reasoning block, a run of response
+ * text, or a group of tool calls (referenced by id into the entry's `tools`).
+ * Appended in event order so reasoning/answer text interleaves between and
+ * after the tool calls it accompanied, instead of collapsing into one block
+ * rendered next to all the tools.
+ */
+export type Segment = MessageSegment;
+
+/**
+ * The chain of group keys, root-first, an entry nests under. `[]` (or absent)
+ * is the top-level transcript; `['coder']` is inside the "coder" subagent box;
+ * `['coder', 'coder/primary']` is inside that subagent's "primary" role box.
+ * The renderer turns these into nested collapsible boxes.
+ */
+export type GroupPath = string[];
+
+export type Entry =
+  | { kind: 'user'; id: string; ts: string; content: string; pending?: boolean }
+  | {
+      kind: 'assistant';
+      id: string;
+      ts: string;
+      source?: string;
+      content: string;
+      thinking: string;
+      streaming: boolean;
+      tools: ToolCallEntry[];
+      /** Ordered reasoning/text/tool slices; empty for restored/legacy turns. */
+      segments: Segment[];
+      path?: GroupPath;
+    }
+  | {
+      kind: 'transition';
+      id: string;
+      ts: string;
+      from: string;
+      to: string;
+      transition: string;
+      emitter?: string;
+      path?: GroupPath;
+    }
+  | { kind: 'narration'; id: string; ts: string; content: string }
+  | {
+      kind: 'compaction';
+      id: string;
+      ts: string;
+      before: number | null;
+      after: number | null;
+      strategy: string;
+    }
+  | {
+      kind: 'notice';
+      id: string;
+      ts: string;
+      level: 'info' | 'error';
+      content: string;
+      path?: GroupPath;
+      /**
+       * A notice reporting that a run stopped — an abort, interrupt, or
+       * failure. These are the ones that read as stale once the user starts
+       * a new turn, so they auto-clear on the next send and carry a dismiss X.
+       */
+      transient?: boolean;
+    };
+
+export interface HumanInputOption {
+  name: string;
+  label: string;
+  description?: string;
+  requiredParams?: Array<{ name: string; type?: string; label?: string; required?: boolean }>;
+}
+
+export interface HumanInputRequest {
+  prompt: string;
+  options: HumanInputOption[];
+  executionId: string;
+}
+
+export interface TokenUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  maxContextSize?: number | null;
+  usagePercent?: number | null;
+}
+
+export type LiveStatus =
+  | 'idle'
+  | 'running'
+  | 'waiting-input'
+  | 'completed'
+  | 'interrupted'
+  | 'error';
+
+export interface ViewState {
+  sessionId: string;
+  sessionType: SessionType;
+  iterative: boolean;
+  title: string;
+  status: LiveStatus;
+  entries: Entry[];
+  awaitingInput?: HumanInputRequest;
+  /** Composer is locked between a send and the run's next resting point. */
+  sending: boolean;
+  error?: string;
+  currentState?: string;
+  /** Emitter name of the root agent; anything else is a delegated child. */
+  rootEmitter?: string;
+  usage?: TokenUsage;
+  workflowOutput?: string;
+  fatal?: string;
+  /** The banner message the user dismissed with the X; hidden until it changes. */
+  bannerDismissed?: string;
+  /** Keys of transcript messages already materialised, for replay dedupe. */
+  seen: Set<string>;
+  /**
+   * Sequence ids of events already applied. The server stamps every event
+   * with a monotonic `seq`; guarding on it makes the reducer idempotent, so a
+   * from-#0 backlog replay (a reconnect, a second surface) is a no-op rather
+   * than a duplicated, mis-ordered transcript.
+   */
+  appliedSeqs: Set<number>;
+  /** Ids of notices the user dismissed with the X; filtered out on render. */
+  dismissed: Set<string>;
+  /**
+   * Display label for a group key (a subagent persona, a workflow role). The
+   * renderer titles each collapsible box from this, falling back to the key.
+   */
+  groupLabels: Record<string, string>;
+  /**
+   * The step currently running inside each container — a directly-run
+   * sub-workflow (`subworkflow`) or a subagent persona (its id). A step's
+   * reasoning, tool calls and content all nest under it, rather than transitions
+   * piling into one box while the content scatters by role. Keyed by container so
+   * concurrent subagents keep their own steps.
+   */
+  steps: Record<string, GroupPath>;
+  /**
+   * One record per step group, keyed by its group key. Re-entering a state folds
+   * into the SAME step and adds an iteration rather than stacking a new box, so
+   * a 49-source sweep is one box showing "12 of 49" instead of 49 boxes. See
+   * {@link StepInfo}.
+   */
+  stepInfo: Record<string, StepInfo>;
+  /**
+   * The container key of each persona's CURRENT delegation, and how many it has
+   * had. A turn may delegate to the same persona more than once; keying the box
+   * by the bare persona id folded the second run into the FIRST run's box, which
+   * renders at the first run's position — above everything the orchestrator has
+   * said since — so a live second subagent looked like it had stopped streaming.
+   * Each `subagent_started` opens a new key, so every delegation is its own box
+   * in its own place. See {@link openSubagentRun}.
+   */
+  subagentRuns: Record<string, { key: string; count: number; open: number }>;
+  /** Stable run id → transcript container, carried by every modern subagent event. */
+  subagentRunKeys: Record<string, string>;
+  /** Run ids whose started event has not yet been matched by a finish. */
+  activeSubagentRunIds: Set<string>;
+}
+
+/**
+ * A workflow state the run passed through, and how far through it is.
+ *
+ * A step is keyed by its state name inside its container, so every visit to that
+ * state lands in one group; each visit is an `iteration` (its own sub-group, so
+ * a renderer can tab or fold them). `completed`/`total` come from the engine's
+ * `foreach_progress`, which is authoritative about collection size — the
+ * iteration count only reflects what has been *seen* so far.
+ */
+export interface StepInfo {
+  /** Group key, which is also this step's path segment. */
+  key: string;
+  /** The workflow state name. */
+  state: string;
+  /** How many times the state has been entered. */
+  iterations: number;
+  /** Elements finished, when the engine reports foreach progress. */
+  completed?: number;
+  /** Collection size, when known. */
+  total?: number;
+}
+
+export function initialState(): ViewState {
+  return {
+    sessionId: '',
+    sessionType: 'chat',
+    iterative: false,
+    title: '',
+    status: 'idle',
+    entries: [],
+    sending: false,
+    seen: new Set(),
+    appliedSeqs: new Set(),
+    dismissed: new Set(),
+    groupLabels: {},
+    steps: {},
+    stepInfo: {},
+    subagentRuns: {},
+    subagentRunKeys: {},
+    activeSubagentRunIds: new Set(),
+  };
+}
+
+/**
+ * Drop the "run stopped" banner and mark every transient stop-notice
+ * dismissed. Called when the user starts a new turn: an abort or interrupt
+ * from the previous run is stale the moment they send again, and leaving it
+ * on screen was the whole complaint.
+ */
+export function clearStaleNotices(state: ViewState): void {
+  state.error = undefined;
+  for (const entry of state.entries) {
+    if (entry.kind === 'notice' && entry.transient) state.dismissed.add(entry.id);
+  }
+}
+
+/** Remove a dismissed notice from the transcript for good. */
+export function dismissNotice(state: ViewState, id: string): void {
+  state.dismissed.add(id);
+  const idx = state.entries.findIndex((e) => e.id === id);
+  if (idx !== -1) state.entries.splice(idx, 1);
+}
+
+/** Entries the transcript should actually show. */
+export function visibleEntries(state: ViewState): Entry[] {
+  if (state.dismissed.size === 0) return state.entries;
+  return state.entries.filter((e) => !state.dismissed.has(e.id));
+}
+
+let counter = 0;
+function nextId(): string {
+  counter += 1;
+  return `e${counter}`;
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+// ---- seeding ----
+
+export type SessionSnapshotLike = Omit<SessionSnapshot, 'createdAt' | 'updatedAt'> &
+  Partial<Pick<SessionSnapshot, 'createdAt' | 'updatedAt'>>;
+
+export function seedFromSnapshot(snapshot: SessionSnapshotLike): ViewState {
+  const state = initialState();
+  state.sessionId = snapshot.id;
+  state.sessionType = snapshot.type;
+  state.iterative = (snapshot.metadata as { iterative?: boolean } | undefined)?.iterative === true;
+  state.title = snapshot.title ?? '';
+  state.status = normaliseStatus(snapshot.status);
+  state.currentState = snapshot.currentState;
+  state.error = snapshot.error;
+  // Reconcile the composer lock with the authoritative status, so a re-seed
+  // (reconnect, surface move) can never leave it stuck on "Sending" after the
+  // run has already finished, nor unlocked while a turn is still in flight.
+  state.sending = state.status === 'running';
+
+  // When the server has a persisted event log, the SSE replay carries the full
+  // ordered transcript tree — subagent subtrees included — so we rebuild from
+  // that stream and must NOT also seed these finalized messages, or the two
+  // sources double up and the granular events land after the seeded answer.
+  // Only legacy sessions (no log) fall back to seeding from `messages`.
+  const hasEventLog =
+    (snapshot.metadata as { hasEventLog?: boolean } | undefined)?.hasEventLog === true;
+  if (hasEventLog) return state;
+
+  for (const msg of snapshot.messages ?? []) {
+    const key = transcriptKey(msg.role, msg.content, msg.timestamp);
+    if (state.seen.has(key)) continue;
+    state.seen.add(key);
+    if (msg.role === 'user') {
+      state.entries.push({
+        kind: 'user',
+        id: nextId(),
+        ts: msg.timestamp,
+        content: msg.content,
+      });
+    } else if (msg.role === 'assistant') {
+      // Restore the full turn, not just the final text: reasoning, the tool
+      // calls (already run), and the ordered segments that interleave them.
+      const tools: ToolCallEntry[] = (msg.toolCalls ?? []).map((tc, i) => ({
+        id: String(tc.id ?? `restored-${i}`),
+        name: String(tc.name ?? 'tool'),
+        args: tc.arguments,
+        status: tc.error !== undefined && tc.error !== null ? 'error' : 'done',
+        result: tc.result,
+        error: tc.error,
+      }));
+      state.entries.push({
+        kind: 'assistant',
+        id: nextId(),
+        ts: msg.timestamp,
+        content: msg.content,
+        thinking: msg.thinking ?? '',
+        streaming: false,
+        tools,
+        segments: Array.isArray(msg.segments) ? msg.segments : [],
+      });
+    }
+  }
+  return state;
+}
+
+function normaliseStatus(raw: string): LiveStatus {
+  switch (raw) {
+    case 'running':
+    case 'waiting-input':
+    case 'completed':
+    case 'error':
+    case 'idle':
+      return raw;
+    case 'interrupted':
+      return 'interrupted';
+    default:
+      return 'idle';
+  }
+}
+
+/**
+ * Replay dedupe key. The server's clock and ours disagree, so the timestamp
+ * is deliberately truncated to the second and the body to its first 60
+ * characters — enough to identify a message, loose enough to survive the
+ * round trip.
+ */
+function transcriptKey(role: string, content: string, ts: string): string {
+  return `${role}:${ts.slice(0, 19)}:${content.slice(0, 60)}`;
+}
+
+// ---- reducer ----
+
+export type SessionEventLike = SessionEvent;
+
+export function applyEvent(state: ViewState, event: SessionEventLike): ViewState {
+  // Idempotency gate: a replayed backlog re-delivers events we've already
+  // folded in (same seq). Skip them so replay converges on one deterministic
+  // tree instead of stacking duplicates. Events without a seq (legacy, or the
+  // optimistic local echo) fall through to the per-type dedupe below.
+  if (typeof event.seq === 'number') {
+    if (state.appliedSeqs.has(event.seq)) return state;
+    state.appliedSeqs.add(event.seq);
+  }
+
+  const data = (event.data ?? {}) as Record<string, unknown>;
+  const ts = event.timestamp ?? nowIso();
+
+  switch (event.type) {
+    case 'title_updated': {
+      const title = str(data.title);
+      if (title) state.title = title;
+      return state;
+    }
+
+    // ---- transcript ----
+
+    case 'message_user': {
+      // A fresh user turn (from here or another surface) makes the previous
+      // run's stop-notice stale.
+      clearStaleNotices(state);
+      const content = str(data.content);
+      const stamp = str(data.timestamp) || ts;
+      const key = transcriptKey('user', content, stamp);
+      // Settle the optimistic echo we appended when the user hit send.
+      const optimistic = lastIndexWhere(
+        state.entries,
+        (e) => e.kind === 'user' && e.pending === true && e.content === content,
+      );
+      if (optimistic !== -1) {
+        const entry = state.entries[optimistic] as Extract<Entry, { kind: 'user' }>;
+        entry.pending = false;
+        entry.ts = stamp;
+        state.seen.add(key);
+        return state;
+      }
+      if (state.seen.has(key)) return state;
+      state.seen.add(key);
+      state.entries.push({ kind: 'user', id: nextId(), ts: stamp, content });
+      return state;
+    }
+
+    case 'token':
+    case 'reasoning_token': {
+      const delta = typeof event.data === 'string' ? event.data : str(data.delta);
+      if (!delta) return state;
+      const source = optStr(data.source);
+      const bubble = streamingBubble(state, source);
+      if (event.type === 'token') {
+        bubble.content += delta;
+        appendTextSegment(bubble, delta);
+      } else {
+        bubble.thinking += delta;
+        appendThinkingSegment(bubble, delta);
+      }
+      state.status = 'running';
+      return state;
+    }
+
+    case 'message_assistant': {
+      finaliseAssistant(state, {
+        content: str(data.content),
+        thinking: optStr(data.thinking),
+        source: undefined,
+        ts,
+      });
+      state.sending = false;
+      return state;
+    }
+
+    case 'agent_message': {
+      finaliseAssistant(state, {
+        content: str(data.content),
+        thinking: optStr(data.thinking),
+        source: optStr(data.source),
+        ts,
+      });
+      state.sending = false;
+      return state;
+    }
+
+    case 'progress_narration': {
+      state.entries.push({
+        kind: 'narration',
+        id: nextId(),
+        ts: str(data.timestamp) || ts,
+        content: str(data.content),
+      });
+      return state;
+    }
+
+    case 'context_compacted': {
+      const marker: Extract<Entry, { kind: 'compaction' }> = {
+        kind: 'compaction',
+        id: nextId(),
+        ts,
+        before: num(data.originalTokens),
+        after: num(data.condensedTokens),
+        strategy: str(data.strategy),
+      };
+      // Compaction can happen inside a provider's streaming retry. Keep the
+      // active assistant bubble last so subsequent deltas and the final
+      // message continue the same turn; placing the marker after it used to
+      // split one answer into two bubbles and duplicate the final text.
+      const last = state.entries[state.entries.length - 1];
+      if (last?.kind === 'assistant' && last.streaming) {
+        state.entries.splice(state.entries.length - 1, 0, marker);
+      } else {
+        state.entries.push(marker);
+      }
+      return state;
+    }
+
+    // ---- tools ----
+
+    case 'tool_call':
+    case 'tool_call_requested': {
+      const call = normaliseToolCall(data, optStr(data.source) ?? event.emitter);
+      if (!call) return state;
+      const target = lastAssistant(state, undefined);
+      if (!addToolCall(target, call, event.seq)) return state;
+      appendToolSegment(target, call.id);
+      return state;
+    }
+
+    case 'tool_result':
+    case 'tool_call_finished': {
+      const nested = (data.toolCall ?? {}) as Record<string, unknown>;
+      const id = optStr(data.id) ?? optStr(data.toolCallId) ?? optStr(nested.id);
+      const name = optStr(data.name) ?? optStr(data.toolName) ?? optStr(nested.name);
+      const call = findToolCall(state, id, name, null, optStr(data.source) ?? event.emitter);
+      if (!call) return state;
+      const failed = data.error != null && data.error !== '';
+      call.status = failed ? 'error' : 'done';
+      if (failed) call.error = data.error;
+      else call.result = data.result;
+      return state;
+    }
+
+    // ---- workflow lifecycle ----
+
+    case 'agent_progress':
+    case 'state_changed': {
+      const to = optStr(data.toState) ?? optStr(data.state);
+      // `agent_progress` doubles as a catch-all channel for pseudo-events
+      // (context condensation, stuck recovery, foreach progress). Only the
+      // ones carrying a target state are real transitions.
+      if (!to) return state;
+
+      if (!state.rootEmitter && event.emitter) state.rootEmitter = event.emitter;
+      const delegated = Boolean(
+        event.emitter && state.rootEmitter && event.emitter !== state.rootEmitter,
+      );
+
+      if (!delegated) state.currentState = to;
+      state.entries.push({
+        kind: 'transition',
+        id: nextId(),
+        ts,
+        from: optStr(data.fromState) ?? '',
+        to,
+        transition: optStr(data.transition) ?? '',
+        emitter: delegated ? prettyEmitter(event.emitter!) : undefined,
+      });
+      state.status = 'running';
+      return state;
+    }
+
+    case 'workflow_started': {
+      state.status = 'running';
+      return state;
+    }
+
+    case 'workflow_completed': {
+      state.status = 'completed';
+      state.sending = false;
+      clearStreaming(state);
+      state.workflowOutput = extractOutput(data.result);
+      return state;
+    }
+
+    case 'workflow_interrupted': {
+      state.status = 'interrupted';
+      state.sending = false;
+      clearStreaming(state);
+      state.entries.push({
+        kind: 'notice',
+        id: nextId(),
+        ts,
+        level: 'info',
+        content: `Interrupted${data.reason ? `: ${str(data.reason)}` : ''}`,
+        transient: true,
+      });
+      return state;
+    }
+
+    case 'agent_response': {
+      // A delegated child finishing must not end the parent run.
+      if (event.emitter && state.rootEmitter && event.emitter !== state.rootEmitter) {
+        return state;
+      }
+      state.sending = false;
+      clearStreaming(state);
+      const embedded = embeddedError(str(data.output));
+      if (embedded) {
+        state.status = 'error';
+        state.error = embedded;
+      } else if (state.status === 'running') {
+        state.status = 'completed';
+      }
+      return state;
+    }
+
+    case 'done': {
+      state.status = normaliseStatus(str((data as { status?: string }).status) || 'completed');
+      state.sending = false;
+      clearStreaming(state);
+      return state;
+    }
+
+    case 'error':
+    case 'workflow_failed': {
+      const message = optStr(data.error) ?? optStr(data.message) ?? 'Unknown error';
+      state.status = 'error';
+      state.sending = false;
+      clearStreaming(state);
+      // Deliberately NOT `state.error` (the top banner): a failure during a run
+      // belongs at the point in the transcript where it happened, so WHEN it
+      // happened is legible — after which tool call, inside which step. The
+      // banner is reserved for conditions that are not part of the flow at all
+      // (can't reach the server, can't load the session).
+      //
+      // A genuine fault is a permanent fact about the run and must not evaporate
+      // when the next turn starts — that is the whole point of placing it in the
+      // flow. A user-initiated stop is the opposite: it goes stale the moment
+      // they resume, which is why it stays transient. Both remain dismissible.
+      state.entries.push({
+        kind: 'notice',
+        id: nextId(),
+        ts,
+        level: 'error',
+        content: message,
+        transient: isUserStop(message),
+        path: currentPath(state),
+      });
+      return state;
+    }
+
+    // ---- human input ----
+
+    case 'human_input_required': {
+      state.awaitingInput = {
+        prompt: str(data.prompt),
+        options: Array.isArray(data.options) ? (data.options as HumanInputOption[]) : [],
+        executionId: str(data.executionId),
+      };
+      state.status = 'waiting-input';
+      state.sending = false;
+      clearStreaming(state);
+      return state;
+    }
+
+    case 'human_input_received': {
+      state.awaitingInput = undefined;
+      state.status = 'running';
+      return state;
+    }
+
+    // ---- sub-workflows (a chat invoking a workflow as a tool) ----
+    //
+    // These arrive on the chat's own stream, remapped by ChatWorkflowRunner
+    // and tagged with `data.source` rather than `emitter`. Rendering them
+    // flat — attributed, but not nested — keeps a delegating chat legible
+    // without building a whole sub-transcript.
+
+    case 'subworkflow_started': {
+      const wf = optStr(data.workflowId);
+      // Establish the container box; its steps and their content nest under it.
+      // No entry is pushed — the box appears with the first step's content.
+      state.groupLabels['subworkflow'] = wf ? `Sub-workflow: ${wf}` : 'Sub-workflow';
+      closeSteps(state, 'subworkflow');
+      return state;
+    }
+
+    case 'subworkflow_transition': {
+      const to = optStr(data.toState);
+      // `__foreach_<state>_done` is bookkeeping, not a state the user cares
+      // about.
+      if (!to || to.startsWith('__foreach_')) return state;
+      openStep(state, 'subworkflow', optStr(data.fromState), to);
+      return state;
+    }
+
+    case 'subworkflow_foreach': {
+      // The engine's authoritative X-of-Y for a Foreach worker state, which is
+      // what lets a 49-element sweep render as one metered box.
+      const worker = optStr(data.state);
+      if (worker) {
+        noteForeachProgress(
+          state,
+          'subworkflow',
+          worker,
+          num(data.completed) ?? undefined,
+          num(data.total) ?? undefined,
+        );
+      }
+      return state;
+    }
+
+    case 'subworkflow_agent_message': {
+      finaliseAssistant(state, {
+        content: str(data.content),
+        thinking: optStr(data.thinking),
+        source: optStr(data.source) ?? 'sub-workflow',
+        ts,
+        path: currentStep(state, 'subworkflow'),
+      });
+      return state;
+    }
+
+    case 'subworkflow_tool_call': {
+      const call = normaliseToolCall(data, optStr(data.source));
+      if (!call) return state;
+      // Attach to the current step's bubble AND record it as an ordered segment
+      // so it interleaves with the reasoning/text instead of vanishing.
+      const target = stepAssistant(state, currentStep(state, 'subworkflow'), optStr(data.source));
+      if (!addToolCall(target, call, event.seq)) return state;
+      appendToolSegment(target, call.id);
+      return state;
+    }
+
+    case 'subworkflow_tool_result': {
+      const call = findToolCall(
+        state,
+        optStr(data.id),
+        optStr(data.name),
+        'subworkflow',
+        optStr(data.source),
+      );
+      if (!call) return state;
+      const failed = data.error != null && data.error !== '';
+      call.status = failed ? 'error' : 'done';
+      if (failed) call.error = data.error;
+      else call.result = data.result;
+      return state;
+    }
+
+    case 'subworkflow_completed': {
+      const failure = optStr(data.error);
+      state.entries.push({
+        kind: 'notice',
+        id: nextId(),
+        ts,
+        level: failure ? 'error' : 'info',
+        content: failure
+          ? `Sub-workflow failed: ${failure}`
+          : `Sub-workflow finished${data.report ? `: ${str(data.report)}` : ''}`,
+        path: ['subworkflow'],
+      });
+      closeSteps(state, 'subworkflow');
+      return state;
+    }
+
+    // ---- subagents (a chat delegating to another persona) ----
+    //
+    // Emitted by the `subagents` plugin through the session host. Rendered as
+    // a collapsible box per persona, with a nested box per delegated-workflow
+    // role — so a council's hundreds of steps nest under their role, under the
+    // subagent, instead of flooding the top-level transcript.
+
+    case 'subagent_started': {
+      const persona = openSubagentRun(state, data);
+      // The instruction is the subagent's brief — it belongs to the persona box,
+      // above whatever steps its delegated workflow then opens.
+      state.entries.push({
+        kind: 'transition',
+        id: nextId(),
+        ts,
+        from: '',
+        to: optStr(data.personaName) ?? str(data.personaId),
+        transition: shorten(str(data.instruction), 100),
+        emitter: 'subagent',
+        path: persona ? [persona] : undefined,
+      });
+      if (persona) closeSteps(state, persona);
+      return state;
+    }
+
+    case 'subagent_message': {
+      const persona = subagentContainer(state, data);
+      finaliseAssistant(state, {
+        content: str(data.content),
+        thinking: optStr(data.thinking),
+        source: subagentSource(data),
+        ts,
+        path: persona ? currentStep(state, persona) : undefined,
+      });
+      return state;
+    }
+
+    case 'subagent_transition': {
+      // A delegated workflow's internal state change (council roles, review
+      // phases). `__foreach_*` targets are bookkeeping, not user-facing states.
+      const to = optStr(data.to) ?? optStr(data.toState);
+      if (!to || to.startsWith('__foreach_')) return state;
+      // Same treatment as a directly-run sub-workflow: each transition opens its
+      // own collapsible step under the persona, and the step's reasoning, tool
+      // calls and content nest inside it.
+      const persona = subagentContainer(state, data);
+      if (persona) openStep(state, persona, optStr(data.from) ?? optStr(data.fromState), to);
+      return state;
+    }
+
+    case 'subagent_tool_call': {
+      const call = normaliseToolCall(data, optStr(data.source));
+      if (!call) return state;
+      const persona = subagentContainer(state, data);
+      const target = stepAssistant(
+        state,
+        persona ? currentStep(state, persona) : undefined,
+        subagentSource(data),
+      );
+      if (!addToolCall(target, call, event.seq)) return state;
+      appendToolSegment(target, call.id);
+      return state;
+    }
+
+    case 'subagent_tool_result': {
+      const persona = subagentContainer(state, data);
+      const call = findToolCall(
+        state,
+        optStr(data.id),
+        optStr(data.name),
+        persona,
+        optStr(data.source),
+      );
+      if (!call) return state;
+      const failed = data.error != null && data.error !== '';
+      call.status = failed ? 'error' : 'done';
+      if (failed) call.error = data.error;
+      else call.result = data.result;
+      return state;
+    }
+
+    case 'subagent_progress': {
+      const persona = subagentContainer(state, data);
+      const phase = optStr(data.phase);
+      const message = optStr(data.message);
+      if (!message) return state;
+      const path = persona ? [persona] : undefined;
+
+      if (phase === 'streaming') {
+        const marker = `Subagent ${str(data.personaId)} is still generating`;
+        const existing = [...state.entries].reverse().find(
+          (entry): entry is Extract<Entry, { kind: 'notice' }> =>
+            entry.kind === 'notice' &&
+            entry.content.startsWith(marker) &&
+            entry.path?.[0] === persona,
+        );
+        const content = `${marker}: ${message}`;
+        if (existing) {
+          existing.content = content;
+          existing.ts = ts;
+        } else {
+          state.entries.push({ kind: 'notice', id: nextId(), ts, level: 'info', content, path });
+        }
+        return state;
+      }
+
+      state.entries.push({
+        kind: 'notice',
+        id: nextId(),
+        ts,
+        level: phase === 'limit' ? 'error' : 'info',
+        content: `Subagent ${str(data.personaId)}: ${message}`,
+        path,
+      });
+      return state;
+    }
+
+    case 'subagent_finished': {
+      const ok = data.ok === true;
+      // Resolve through the run map, so the notice lands in the box of the run
+      // that actually finished rather than the persona's first one.
+      const persona = subagentContainer(state, data);
+      closeSubagentRun(state, data);
+      state.entries = state.entries.filter(
+        (entry) =>
+          entry.kind !== 'notice' ||
+          !entry.content.startsWith(`Subagent ${str(data.personaId)} is still generating`) ||
+          entry.path?.[0] !== persona,
+      );
+      state.entries.push({
+        kind: 'notice',
+        id: nextId(),
+        ts,
+        level: ok ? 'info' : 'error',
+        content: ok
+          ? `Subagent ${str(data.personaId)} finished${
+              data.report ? ` — reported ${String(data.report).length} chars` : ''
+            }`
+          : `Subagent ${str(data.personaId)} failed: ${optStr(data.error) ?? 'unknown error'}`,
+        path: persona ? [persona] : undefined,
+      });
+      if (persona) closeSteps(state, persona);
+      return state;
+    }
+
+    // ---- telemetry ----
+
+    case 'token_usage_updated': {
+      if (str(data.kind) === 'calibration_sample') return state;
+      const usage = (data.usage ?? {}) as Record<string, unknown>;
+      state.usage = {
+        inputTokens: num(usage.inputTokens) ?? undefined,
+        outputTokens: num(usage.outputTokens) ?? undefined,
+        totalTokens: num(usage.totalTokens) ?? undefined,
+        maxContextSize: num(data.maxContextSize),
+        usagePercent: num(data.usagePercent),
+      };
+      return state;
+    }
+
+    default:
+      return state;
+  }
+}
+
+// ---- helpers ----
+
+/** The trailing streaming bubble for `source`, opening one if needed. */
+function streamingBubble(
+  state: ViewState,
+  source: string | undefined,
+  path?: GroupPath,
+): Extract<Entry, { kind: 'assistant' }> {
+  const last = state.entries[state.entries.length - 1];
+  if (
+    last?.kind === 'assistant' &&
+    last.streaming &&
+    last.source === source &&
+    samePath(last.path, path)
+  ) {
+    return last;
+  }
+  const created: Extract<Entry, { kind: 'assistant' }> = {
+    kind: 'assistant',
+    id: nextId(),
+    ts: nowIso(),
+    source,
+    content: '',
+    thinking: '',
+    streaming: true,
+    tools: [],
+    segments: [],
+    path,
+  };
+  state.entries.push(created);
+  return created;
+}
+
+type Assistant = Extract<Entry, { kind: 'assistant' }>;
+
+/** Append streamed reasoning to the trailing thinking segment, or open one. */
+function appendThinkingSegment(entry: Assistant, delta: string): void {
+  const last = entry.segments[entry.segments.length - 1];
+  if (last?.kind === 'thinking') last.text += delta;
+  else entry.segments.push({ kind: 'thinking', text: delta });
+}
+
+/** Append streamed response text to the trailing text segment, or open one. */
+function appendTextSegment(entry: Assistant, delta: string): void {
+  const last = entry.segments[entry.segments.length - 1];
+  if (last?.kind === 'text') last.text += delta;
+  else entry.segments.push({ kind: 'text', text: delta });
+}
+
+/** Add a tool call to the trailing tools segment, or open a new one. */
+function appendToolSegment(entry: Assistant, id: string): void {
+  const last = entry.segments[entry.segments.length - 1];
+  if (last?.kind === 'tools') {
+    if (!last.ids.includes(id)) last.ids.push(id);
+  } else {
+    entry.segments.push({ kind: 'tools', ids: [id] });
+  }
+}
+
+/**
+ * Ensure a finalised turn's reasoning/answer show up as segments even when
+ * nothing streamed (a workflow agent that emits only a final agent_message
+ * after its tool calls). The text lands AFTER any tools already collected —
+ * the order those calls actually ran in.
+ */
+function foldFinalIntoSegments(
+  entry: Assistant,
+  final: { content: string; thinking?: string },
+): void {
+  if (final.thinking) {
+    const streamedThinking = entry.segments
+      .filter((segment): segment is Extract<Segment, { kind: 'thinking' }> => segment.kind === 'thinking')
+      .map((segment) => segment.text)
+      .join('');
+    if (!streamedThinking) {
+      entry.segments.push({ kind: 'thinking', text: final.thinking });
+    } else if (streamedThinking !== final.thinking) {
+      entry.segments = entry.segments.filter((segment) => segment.kind !== 'thinking');
+      entry.segments.unshift({ kind: 'thinking', text: final.thinking });
+    }
+  }
+  if (final.content) {
+    const streamedContent = entry.segments
+      .filter((segment): segment is Extract<Segment, { kind: 'text' }> => segment.kind === 'text')
+      .map((segment) => segment.text)
+      .join('');
+    if (!streamedContent) {
+      entry.segments.push({ kind: 'text', text: final.content });
+    } else if (streamedContent !== final.content) {
+      entry.segments = entry.segments.filter((segment) => segment.kind !== 'text');
+      entry.segments.push({ kind: 'text', text: final.content });
+    }
+  }
+}
+
+/** The bubble tool calls attach to, opening one if the turn had no text. */
+function lastAssistant(
+  state: ViewState,
+  source: string | undefined,
+): Extract<Entry, { kind: 'assistant' }> {
+  for (let i = state.entries.length - 1; i >= 0; i--) {
+    const entry = state.entries[i];
+    if (entry.kind === 'assistant' && !entry.path?.length) return entry;
+    // Don't reach back past a turn boundary.
+    if (entry.kind === 'user' || entry.kind === 'transition') break;
+  }
+  return streamingBubble(state, source);
+}
+
+/**
+ * Open a new step inside `container` and make it current. Every transition gets
+ * its own box — numbered, so a state revisited in a loop stays distinct — and
+ * the step's own reasoning / tool calls / content then nest under it.
+ */
+function openStep(
+  state: ViewState,
+  container: string,
+  from: string | undefined,
+  to: string,
+): GroupPath {
+  const stepKey = stepKeyOf(container, to);
+  const info = (state.stepInfo[stepKey] ??= { key: stepKey, state: to, iterations: 0 });
+  info.iterations += 1;
+  // First visit reads best as "where we came from"; once a state is looping, the
+  // arrow is noise and the state name alone titles the folded box.
+  state.groupLabels[stepKey] = info.iterations > 1 ? to : from ? `${from} → ${to}` : to;
+  // Each visit gets its own sub-group so a renderer can tab or fold iterations
+  // rather than run them together.
+  const iterKey = iterationKeyOf(stepKey, info.iterations);
+  state.groupLabels[iterKey] = String(info.iterations);
+  const path: GroupPath = [container, stepKey, iterKey];
+  state.steps[container] = path;
+  return path;
+}
+
+/** The step group key for a state inside a container. Stable, so visits fold. */
+function stepKeyOf(container: string, stateName: string): string {
+  return `${container}/${stateName}`;
+}
+
+function iterationKeyOf(stepKey: string, iteration: number): string {
+  return `${stepKey}#${iteration}`;
+}
+
+/**
+ * Record engine-reported foreach progress for a state. Arrives independently of
+ * the transitions (and can precede the first one), so the step record is created
+ * on demand.
+ */
+function noteForeachProgress(
+  state: ViewState,
+  container: string,
+  stateName: string,
+  completed: number | undefined,
+  total: number | undefined,
+): void {
+  const stepKey = stepKeyOf(container, stateName);
+  const info = (state.stepInfo[stepKey] ??= { key: stepKey, state: stateName, iterations: 0 });
+  if (completed !== undefined) info.completed = completed;
+  if (total !== undefined) info.total = total;
+  if (!state.groupLabels[stepKey]) state.groupLabels[stepKey] = stateName;
+}
+
+/** The step record for a group key, if that key names a step. */
+export function stepOf(state: ViewState, key: string): StepInfo | undefined {
+  return state.stepInfo[key];
+}
+
+/**
+ * Progress to show on a step's box: how many iterations have been seen, plus the
+ * authoritative X-of-Y when the engine reported it. `undefined` when the key is
+ * not a step, or the step has nothing worth metering (a single plain visit).
+ */
+export function stepMeter(
+  state: ViewState,
+  key: string,
+): { completed: number; total?: number } | undefined {
+  const info = state.stepInfo[key];
+  if (!info) return undefined;
+  if (info.total === undefined && info.iterations <= 1) return undefined;
+  return { completed: info.completed ?? info.iterations, total: info.total };
+}
+
+/**
+ * Whether a group deserves a box of its own. A lone iteration is a wrapper with
+ * nothing to distinguish it, so renderers hide it and show its contents directly
+ * under the step — the reason iterations are always their own group is so that a
+ * SECOND visit can be told apart, not to add a level of chrome.
+ */
+export function isGroupVisible(state: ViewState, key: string): boolean {
+  const hash = key.lastIndexOf('#');
+  if (hash === -1) return true;
+  const parent = state.stepInfo[key.slice(0, hash)];
+  return parent ? parent.iterations > 1 || parent.total !== undefined : true;
+}
+
+/**
+ * Whether an `error` event is really the user stopping the run rather than
+ * something going wrong. Aborts arrive down the same channel as faults, but they
+ * are stale as soon as the user resumes, whereas a fault is a lasting record of
+ * what happened and when.
+ */
+function isUserStop(message: string): boolean {
+  return /\b(abort|interrupt|cancel)/i.test(message);
+}
+
+/**
+ * Where the transcript currently is: the group path of the most recent entry
+ * that has one. An error raised mid-run belongs in the box the run was in, so
+ * the failure sits with the work that provoked it rather than at the root.
+ */
+function currentPath(state: ViewState): GroupPath | undefined {
+  for (let i = state.entries.length - 1; i >= 0; i--) {
+    const path = (state.entries[i] as { path?: GroupPath }).path;
+    if (path && path.length) return path;
+    // A root-level entry means the run has come back out of any nested box.
+    if (state.entries[i].kind === 'user') return undefined;
+  }
+  return undefined;
+}
+
+/** The step currently running in `container`, or the container itself. */
+function currentStep(state: ViewState, container: string): GroupPath {
+  return state.steps[container] ?? [container];
+}
+
+/**
+ * Forget a container's step state once it finishes. The step RECORDS are kept —
+ * the transcript still shows those boxes and their meters — only the "what is
+ * current" pointer is cleared, so a later run starts a fresh step.
+ */
+function closeSteps(state: ViewState, container: string): void {
+  delete state.steps[container];
+}
+
+function samePath(a: GroupPath | undefined, b: GroupPath | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  return a.every((v, i) => v === b[i]);
+}
+
+/**
+ * The bubble a sub-workflow step's tools/text attach to. Reuses the most recent
+ * assistant when it belongs to the SAME step; otherwise opens a fresh bubble
+ * scoped to `path`, so a new step never grafts its tools onto the previous
+ * step's turn.
+ */
+function stepAssistant(
+  state: ViewState,
+  path: GroupPath | undefined,
+  source: string | undefined,
+): Assistant {
+  for (let i = state.entries.length - 1; i >= 0; i--) {
+    const entry = state.entries[i];
+    if (entry.kind === 'assistant') {
+      if (samePath(entry.path, path)) return entry;
+      break;
+    }
+    if (entry.kind === 'user') break;
+  }
+  return streamingBubble(state, source, path);
+}
+
+function finaliseAssistant(
+  state: ViewState,
+  final: { content: string; thinking?: string; source?: string; ts: string; path?: GroupPath },
+): void {
+  // Prefer folding into the bubble the deltas were streaming into.
+  for (let i = state.entries.length - 1; i >= 0; i--) {
+    const entry = state.entries[i];
+    if (entry.kind !== 'assistant') continue;
+    if (!entry.streaming) break;
+    if (entry.source !== final.source) break;
+    entry.content = final.content || entry.content;
+    if (final.thinking) entry.thinking = final.thinking;
+    if (final.path) entry.path = final.path;
+    entry.streaming = false;
+    entry.ts = final.ts;
+    foldFinalIntoSegments(entry, final);
+    return;
+  }
+
+  // Nothing streamed (or a different source) — append a fresh bubble, but
+  // don't duplicate an identical one we already hold.
+  const key = transcriptKey('assistant', final.content, final.ts);
+  if (state.seen.has(key)) return;
+  state.seen.add(key);
+  const segments: Segment[] = [];
+  if (final.thinking) segments.push({ kind: 'thinking', text: final.thinking });
+  if (final.content) segments.push({ kind: 'text', text: final.content });
+  state.entries.push({
+    kind: 'assistant',
+    id: nextId(),
+    ts: final.ts,
+    source: final.source,
+    content: final.content,
+    thinking: final.thinking ?? '',
+    streaming: false,
+    tools: [],
+    segments,
+    path: final.path,
+  });
+}
+
+function clearStreaming(state: ViewState): void {
+  for (const entry of state.entries) {
+    if (entry.kind === 'assistant') entry.streaming = false;
+  }
+}
+
+function normaliseToolCall(
+  data: Record<string, unknown>,
+  source?: string,
+): ToolCallEntry | undefined {
+  const nested = (data.toolCall ?? {}) as Record<string, unknown>;
+  const name = optStr(data.name) ?? optStr(data.toolName) ?? optStr(nested.name);
+  if (!name) return undefined;
+  const id =
+    optStr(data.id) ??
+    optStr(data.toolCallId) ??
+    optStr(nested.id) ??
+    `${name}-${nextId()}`;
+  const args = data.arguments ?? data.args ?? nested.arguments ?? undefined;
+  return { id, name, source, args, status: 'pending' };
+}
+
+/**
+ * A provider id is useful for replay compatibility, but it is not guaranteed
+ * unique. Modern SSE events have a sequence number, so a second live request
+ * with the same id gets its own local row; an unsequenced exact repeat remains
+ * the legacy reconnect-dedupe path.
+ */
+function addToolCall(
+  target: Extract<Entry, { kind: 'assistant' }>,
+  call: ToolCallEntry,
+  eventSeq: number | undefined,
+): boolean {
+  if (target.tools.some((tool) => tool.id === call.id)) {
+    if (eventSeq === undefined) return false;
+    const base = `${call.id}:event:${eventSeq}`;
+    call.id = base;
+    let suffix = 1;
+    while (target.tools.some((tool) => tool.id === call.id)) {
+      call.id = `${base}:${++suffix}`;
+    }
+  }
+  target.tools.push(call);
+  return true;
+}
+
+function findToolCall(
+  state: ViewState,
+  id: string | undefined,
+  name: string | undefined,
+  container: string | null | undefined,
+  source: string | undefined,
+): ToolCallEntry | undefined {
+  const inContainer = (entry: Extract<Entry, { kind: 'assistant' }>): boolean => {
+    if (container === null) return !entry.path?.length;
+    if (typeof container === 'string') return entry.path?.[0] === container;
+    return true;
+  };
+
+  // A usable event id is the strongest hint, but only among pending calls in
+  // the same transcript container and (when known) with the same tool name.
+  for (let i = state.entries.length - 1; i >= 0; i--) {
+    const entry = state.entries[i];
+    if (entry.kind !== 'assistant') continue;
+    if (!inContainer(entry)) continue;
+    if (id) {
+      const byId = entry.tools.find(
+        (tool) =>
+          tool.id === id &&
+          tool.status === 'pending' &&
+          (!name || tool.name === name) &&
+          (!source || tool.source === source),
+      );
+      if (byId) return byId;
+    }
+  }
+
+  // Missing/duplicate ids fall back to FIFO within the same container. This
+  // is deterministic and mirrors the producer-side correlator's policy.
+  if (name) {
+    for (const entry of state.entries) {
+      if (entry.kind !== 'assistant' || !inContainer(entry)) continue;
+      const byName = entry.tools.find(
+        (tool) =>
+          tool.name === name &&
+          tool.status === 'pending' &&
+          (!source || tool.source === source),
+      );
+      if (byName) return byName;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Workflow terminators carry `output` as a JSON blob of the final state
+ * params; a failed run buries its message in one of a few conventional keys.
+ */
+function embeddedError(output: string): string | undefined {
+  if (!output) return undefined;
+  try {
+    const parsed = JSON.parse(output) as Record<string, unknown>;
+    const err = parsed.__error ?? parsed.errorMessage ?? parsed.errorSummary;
+    return typeof err === 'string' && err ? err : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function extractOutput(result: unknown): string | undefined {
+  if (result == null) return undefined;
+  if (typeof result === 'string') return result;
+  if (typeof result === 'object' && 'content' in result) {
+    const content = (result as { content?: unknown }).content;
+    if (typeof content === 'string') return content;
+  }
+  try {
+    return JSON.stringify(result, null, 2);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Parallel subagents are emitted as `<state>__<label>`; show the label. */
+function prettyEmitter(emitter: string): string {
+  const idx = emitter.lastIndexOf('__');
+  return idx === -1 ? emitter : emitter.slice(idx + 2);
+}
+
+/**
+ * Attribution for a subagent event. A bare subagent turn is labelled by its
+ * persona; an event from INSIDE a delegated workflow (a council role, a review
+ * phase) carries a `source`, and is labelled `persona › role` so its steps
+ * group under their own role instead of collapsing into one subagent line.
+ */
+function subagentSource(data: Record<string, unknown>): string {
+  const source = optStr(data.source);
+  const persona = optStr(data.personaId);
+  if (source && persona) return `${persona} › ${prettyEmitter(source)}`;
+  return source ? prettyEmitter(source) : persona ?? 'subagent';
+}
+
+/**
+ * Separator between a persona id and its run number. Deliberately neither `/`
+ * (which separates a container from its step) nor `#` (which separates a step
+ * from its iteration, and which {@link isGroupVisible} parses), so a run key
+ * cannot be mistaken for either.
+ */
+const SUBAGENT_RUN_SEP = '~';
+
+/** Title a subagent's box, preferring the friendly name when one arrives. */
+function labelSubagentRun(state: ViewState, key: string, data: Record<string, unknown>): void {
+  const name = optStr(data.personaName);
+  // The name only rides on the `started` event; otherwise keep whatever we
+  // have, or fall back to the id.
+  if (name || !state.groupLabels[key]) state.groupLabels[key] = name ?? optStr(data.personaId) ?? key;
+}
+
+/**
+ * Open a container for a NEW delegation to a persona and return its key. The
+ * first run keeps the bare persona id, so existing logs and their group keys are
+ * unchanged; each subsequent run gets its own suffixed key rather than folding
+ * into the box of the run before it. Called only from `subagent_started`, which
+ * the reducer's seq guard already makes idempotent under replay.
+ *
+ * A `started` while the persona's previous run is still OPEN is a concurrent
+ * sibling, not a second delegation — `run_subagent` blocks, so this only
+ * happens where several children are deliberately run at once. Those share a
+ * box, as they always have: they interleave, so splitting them by arrival order
+ * would scatter one child's steps across both boxes.
+ */
+function openSubagentRun(state: ViewState, data: Record<string, unknown>): string | undefined {
+  const persona = optStr(data.personaId);
+  if (!persona) return undefined;
+  const runId = optStr(data.runId);
+  if (runId && state.subagentRunKeys[runId]) {
+    const existing = state.subagentRunKeys[runId];
+    labelSubagentRun(state, existing, data);
+    return existing;
+  }
+  const run = (state.subagentRuns[persona] ??= { key: persona, count: 0, open: 0 });
+  // A child that is killed, crashes, or is interrupted never emits
+  // `subagent_finished`, so its refcount never drops and every later
+  // delegation would fold back into the dead box. The signal that it is gone:
+  // `run_subagent` BLOCKS, so the orchestrator cannot emit at the root while a
+  // child of its own is running. A root-level entry as the most recent thing
+  // in the transcript therefore means the parent has control again and nothing
+  // is in flight — whatever the refcount still says.
+  if (run.open > 0 && lastEntryIsRootLevel(state)) run.open = 0;
+  if (run.open === 0) {
+    run.count += 1;
+    run.key = run.count === 1 ? persona : `${persona}${SUBAGENT_RUN_SEP}${run.count}`;
+  }
+  // A COUNT, not a flag: with concurrent siblings the first `finished` used to
+  // release the shared box, so a sibling still streaming had its remaining
+  // events resolve into the NEXT delegation's box — the precise scattering the
+  // shared box exists to prevent. The box reopens only once every sibling is
+  // done.
+  run.open += 1;
+  if (runId) {
+    state.subagentRunKeys[runId] = run.key;
+    state.activeSubagentRunIds.add(runId);
+  }
+  labelSubagentRun(state, run.key, data);
+  return run.key;
+}
+
+/**
+ * Whether the newest entry sits at the root rather than inside a box — i.e. the
+ * orchestrator itself produced it. Only the newest matters: it says who was
+ * speaking most recently.
+ */
+function lastEntryIsRootLevel(state: ViewState): boolean {
+  const last = state.entries[state.entries.length - 1] as { path?: GroupPath } | undefined;
+  if (!last) return false;
+  return !last.path || last.path.length === 0;
+}
+
+/** One child of `persona` finished; the next `started` opens a new box once all have. */
+function closeSubagentRun(state: ViewState, data: Record<string, unknown>): void {
+  const persona = optStr(data.personaId);
+  const run = persona ? state.subagentRuns[persona] : undefined;
+  const runId = optStr(data.runId);
+  if (runId) {
+    // A duplicate/late finish is idempotent and can only close the container
+    // that this exact child opened — never whichever run happens to be current.
+    if (!state.activeSubagentRunIds.delete(runId)) return;
+    const key = state.subagentRunKeys[runId];
+    if (run && run.key === key) run.open = Math.max(0, run.open - 1);
+    return;
+  }
+  // Legacy logs had no run id. Preserve their best-effort refcount behaviour.
+  if (run) run.open = Math.max(0, run.open - 1);
+}
+
+/**
+ * The nesting path for a subagent event, registering each group's display
+ * label as a side effect. A bare subagent turn nests one level under its
+ * persona box; a delegated-workflow event nests a second level under its role
+ * box, so a council's steps sit inside their role, inside the subagent.
+ */
+function subagentContainer(state: ViewState, data: Record<string, unknown>): string | undefined {
+  const persona = optStr(data.personaId);
+  if (!persona) return undefined;
+  const runId = optStr(data.runId);
+  const knownKey = runId ? state.subagentRunKeys[runId] : undefined;
+  if (knownKey) {
+    labelSubagentRun(state, knownKey, data);
+    return knownKey;
+  }
+  // Every event after `started` carries only the persona id, so resolve it to
+  // whichever run is currently open. A stream that begins mid-run (a reconnect
+  // replaying from a Last-Event-ID past the `started`) never opened one, so
+  // default to the bare id — exactly the old behaviour.
+  // Enter as an IN-FLIGHT run, not an empty slot. Seeding `count: 0` meant the
+  // next genuine `subagent_started` took the `count === 1` branch and re-issued
+  // the bare persona id these entries had already written into, folding two
+  // runs back into one box — the very bug the run keys fix. It is in flight
+  // because events are arriving for it.
+  const run = (state.subagentRuns[persona] ??= { key: persona, count: 1, open: 1 });
+  if (runId) {
+    state.subagentRunKeys[runId] = run.key;
+    state.activeSubagentRunIds.add(runId);
+  }
+  labelSubagentRun(state, run.key, data);
+  return run.key;
+}
+
+function lastIndexWhere(entries: Entry[], predicate: (e: Entry) => boolean): number {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (predicate(entries[i])) return i;
+  }
+  return -1;
+}
+
+function str(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function shorten(text: string, max: number): string {
+  const oneLine = text.replace(/\s+/g, ' ').trim();
+  return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
+}
+
+function optStr(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function num(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/** Append the optimistic user echo shown the instant Send is pressed. */
+export function pushOptimisticUser(state: ViewState, content: string): string {
+  // A new turn makes the previous run's abort/interrupt/error notice stale.
+  clearStaleNotices(state);
+  const id = nextId();
+  state.entries.push({
+    kind: 'user',
+    id,
+    ts: nowIso(),
+    content,
+    pending: true,
+  });
+  state.sending = true;
+  state.awaitingInput = undefined;
+  return id;
+}
+
+/** Remove an unconfirmed optimistic echo after the HTTP send itself fails. */
+export function removeOptimisticUser(state: ViewState, id: string): boolean {
+  const index = state.entries.findIndex(
+    (entry) => entry.kind === 'user' && entry.id === id && entry.pending === true,
+  );
+  if (index < 0) return false;
+  state.entries.splice(index, 1);
+  state.sending = state.entries.some(
+    (entry) => entry.kind === 'user' && entry.pending === true,
+  );
+  return true;
+}

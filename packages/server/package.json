@@ -1,0 +1,81 @@
+{
+  "name": "@syndatis-agent/server",
+  "version": "1.0.0",
+  "description": "Express REST and SSE API server for Syndatis Agent surfaces",
+  "main": "./dist/src/server/main.js",
+  "types": "./dist/src/server/main.d.ts",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/src/server/main.d.ts",
+      "import": "./dist/src/server/main.js"
+    },
+    "./handlers": {
+      "types": "./dist/src/handlers/index.d.ts",
+      "import": "./dist/src/handlers/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc --build",
+    "check-types": "tsc -p tsconfig.test.json --noEmit",
+    "start": "node ./dist/src/server/main.js",
+    "dev": "tsx src/server/main.ts",
+    "lint": "eslint -c ../../eslint.config.cjs src test",
+    "test": "vitest",
+    "test:run": "vitest run",
+    "test:unit": "vitest run test/unit --passWithNoTests",
+    "test:integration": "vitest run test/integration --passWithNoTests",
+    "test:watch": "vitest --watch",
+    "test:ui": "vitest --ui",
+    "clean": "rm -rf dist public tsconfig.tsbuildinfo"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.199",
+    "@anthropic-ai/sdk": "^0.110.0",
+    "@opencode-ai/sdk": "^1.17.13",
+    "@syndatis-agent/core": "workspace:*",
+    "@syndatis-agent/harness": "workspace:*",
+    "@syndatis-agent/session-view": "workspace:*",
+    "cors": "^2.8.6",
+    "dotenv": "^17.4.2",
+    "express": "^5.2.1",
+    "express-session": "^1.19.0",
+    "@mistralai/mistralai": "^2.4.0",
+    "openai": "^6.45.0",
+    "sqlite": "^5.1.1",
+    "sqlite3": "^6.0.1"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.19",
+    "@types/express": "^5.0.6",
+    "@types/express-session": "^1.19.0",
+    "@types/node": "^26.1.0",
+    "@types/supertest": "^7.2.0",
+    "@vitest/ui": "^4.1.9",
+    "eslint": "^10.6.0",
+    "supertest": "^7.2.2",
+    "ts-node": "^10.9.2",
+    "tsx": "^4.22.5",
+    "tsc-alias": "^1.8.17",
+    "tsconfig-paths": "^4.2.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.9"
+  },
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/syndatis/agent.git",
+    "directory": "packages/server"
+  },
+  "homepage": "https://github.com/syndatis/agent/tree/main/packages/server#readme",
+  "bugs": "https://github.com/syndatis/agent/issues",
+  "files": [
+    "dist",
+    "public",
+    "!**/*.map",
+    "!**/*.tsbuildinfo"
+  ]
+}

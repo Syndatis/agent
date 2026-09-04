@@ -1,0 +1,122 @@
+# Syndatis Agent — VS Code / Theia extension
+
+Runs Syndatis chats, workflows and iterated workflows, and manages
+connections, personas and MCP servers, from inside the editor. It talks to a
+running `@syndatis-agent/server` over its REST + SSE API — the same surface
+the desktop app uses — so anything started here shows up there and vice
+versa.
+
+## What it gives you
+
+**Sessions**
+
+- **New Chat** — start from a persona (its connection, system prompt and MCP
+  servers are applied) or straight from a connection.
+- **Run Workflow** — pick a registered workflow; declared `inputParameters`
+  are collected step by step, honouring `type`, `enum`, `required`,
+  `defaultValue` and the workflow's saved `defaultParams`. `connection` and
+  `projectDirectory` params get a picker rather than a text box.
+- **Run Iterated Workflow** — the same, restricted to workflows marked
+  `"iterative": true`, driven turn by turn from the chat composer.
+
+Each session opens with a live transcript: streaming tokens, collapsible
+reasoning, tool calls with their results, workflow state transitions,
+delegated sub-agent and subagent attribution, human-in-the-loop prompts, and
+an interrupt button.
+
+The extension contributes one activity-bar tab, **Syndatis Agent**, with two
+states: the Sessions/Connections/Personas/MCP lists, and the live transcript.
+An icon on the title bar switches between them, and picking a session from the
+Sessions list switches to the transcript automatically.
+
+They are two states of one container rather than two containers because only
+one container can be shown in the side bar at a time — so revealing the
+transcript used to evict the list it had just been picked from.
+
+The transcript shows one session at a time. **Detach** (in the transcript
+header, the title bar, or a session's context menu) moves one into its own
+editor tab, where several can sit side by side and can be dragged into a
+separate window. `syndatis.openSessionsIn` flips the default to `editor`;
+an existing tab always wins over the setting, so a detached session stays
+detached.
+
+**Configuration** — tree views for Connections, Personas and MCP Servers with
+create / edit / duplicate / delete, a form editor for each, live model
+listing for providers that support it, and connection / MCP test buttons.
+
+## Setup
+
+1. Have a Syndatis server running (`pnpm server:dev`, or the desktop app's
+   sidecar).
+2. Run **Syndatis: Configure Server Connection** and give it the base URL
+   (default `http://127.0.0.1:4040`) and an API key.
+
+The API key is stored in the editor's `SecretStorage`, never in settings.
+A valid key is either a row in `~/.synagent/api_keys.sqlite` or the server's
+`SIDECAR_AUTH_TOKEN`.
+
+### API key fallbacks (headless / no OS keyring)
+
+Theia's `SecretStorage` is RAM-only when it can't reach an OS keyring (or when
+two providers contend for `org.freedesktop.secrets`, e.g. gnome-keyring vs KDE
+ksecretd). There, a backend restart drops the stored key and every view goes
+empty until you re-enter it. To make the credential persist, the key is
+resolved in this order:
+
+1. **SecretStorage** — what you enter via *Configure Server Connection* (wins).
+2. **`SYNDATIS_API_KEY`** env var — e.g. `Environment=SYNDATIS_API_KEY=…` (or an
+   `EnvironmentFile=`) on the `theia-server` systemd unit.
+3. **`syndatis.apiKeyFile`** setting — a path to a file whose contents are the
+   key (`~` is expanded). Keep it `chmod 600`.
+
+Use 2 or 3 for an unattended/networked server so restarts stop wiping the key.
+
+### Settings
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `syndatis.serverUrl` | `http://127.0.0.1:4040` | Base URL of the server |
+| `syndatis.projectDirectory` | *(empty)* | Project dir for new sessions; empty means the first workspace folder |
+| `syndatis.logToFile` | `false` | Append workflow transcripts to `~/.synagent/logs/<executionId>/transcript.jsonl` |
+| `syndatis.openSessionsIn` | `sidebar` | Where opening a session puts it: the side panel, or an editor tab |
+
+## Building
+
+```bash
+pnpm --filter syndatis-vscode build        # bundle into dist/
+pnpm --filter syndatis-vscode check-types  # tsc --noEmit
+pnpm --filter syndatis-vscode package      # produce a .vsix
+```
+
+## Installing into a local Theia
+
+```bash
+pnpm --filter syndatis-vscode build
+pnpm --filter syndatis-vscode deploy:theia   # → ~/.theia/deployedPlugins/
+systemctl --user restart theia-server
+```
+
+`deploy:theia` writes an unpacked plugin directory, which Theia accepts
+directly. That sidesteps the `DuplicateExtensionError` you hit when
+reinstalling the same version of a `.vsix`, so you can rebuild and redeploy
+without bumping the version.
+
+### Webviews on a networked Theia
+
+Theia serves webviews from `{{uuid}}.webview.{{hostname}}` by default, which
+cannot resolve when the IDE is reached at a bare IP (and would not survive a
+reverse proxy that rewrites `Host` anyway). The session panel and the config
+forms are webviews, so a networked Theia needs same-origin webviews:
+
+```ini
+# ~/.config/systemd/user/theia-server.service, under [Service]
+Environment=THEIA_WEBVIEW_EXTERNAL_ENDPOINT={{hostname}}
+```
+
+```bash
+systemctl --user daemon-reload && systemctl --user restart theia-server
+journalctl --user -u theia-server | grep 'accept webviews'   # expect '^.+$'
+```
+
+The trade-off is that webviews no longer get an isolated origin — the usual
+arrangement for a single-user remote IDE, and what code-server does.

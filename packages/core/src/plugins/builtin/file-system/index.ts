@@ -1,0 +1,573 @@
+import * as fsSync from 'fs';
+import * as fs from 'fs/promises';
+import * as path from 'path';
+import { createInterface } from 'readline';
+
+import type { Tool } from '../../../classes/LLMExecutor.js';
+import { getEffectiveWorkingDirectory } from '../../../lib/working-directory.js';
+import type { NativePlugin } from '../../types.js';
+import { toolFailure as fail, toolSuccess as succeed } from '../tool-response.js';
+
+/**
+ * Default full-file read cap. Files larger than this must be read in
+ * line-range mode (`start_line`/`end_line`) — otherwise the tool
+ * returns a refusal that names the line count so the LLM can ask for
+ * a sensible window. 30K bytes ≈ 7.5K TikToken tokens ≈ 13K real
+ * tokens on a Llama-class tokeniser (after the 1.8× calibration
+ * ratio); a handful of those still fits inside a 130K window. Larger
+ * single reads were the load-bearing reason workflow runs kept
+ * overshooting the budget.
+ */
+const DEFAULT_MAX_READ_BYTES = 30 * 1024; // 30 KB
+const MAX_LINE_RANGE_LINES = 5000;
+const DEFAULT_MAX_GLOB_RESULTS = 1000;
+/** How many regex-match contexts fs_search returns by default. */
+const DEFAULT_MAX_SEARCH_MATCHES = 50;
+/** Default surrounding-context lines per fs_search hit. */
+const DEFAULT_SEARCH_CONTEXT_LINES = 3;
+
+async function scanLines(
+  file: string,
+  range?: { start: number; end: number },
+): Promise<{ totalLines: number; selected: string[] }> {
+  const reader = createInterface({
+    input: fsSync.createReadStream(file, { encoding: 'utf-8' }),
+    crlfDelay: Infinity,
+  });
+  const selected: string[] = [];
+  let totalLines = 0;
+  for await (const line of reader) {
+    totalLines++;
+    if (range && totalLines >= range.start && totalLines <= range.end) {
+      selected.push(line);
+    }
+  }
+  return { totalLines, selected };
+}
+
+function resolvePath(p: string): string {
+  // Relative paths resolve against the agent's working directory for the
+  // current run (set by StateMachineAgent via runWithWorkingDirectory),
+  // NOT the server process cwd — otherwise a workflow auditing
+  // /some/project would read files from the server's own directory.
+  // Falls back to process.cwd() outside any agent run.
+  const configuredRoot = path.resolve(getEffectiveWorkingDirectory());
+  const root = fsSync.existsSync(configuredRoot)
+    ? fsSync.realpathSync(configuredRoot)
+    : configuredRoot;
+  const candidate = path.resolve(root, p);
+  const relative = path.relative(root, candidate);
+  if (relative.startsWith('..') || path.isAbsolute(relative)) {
+    throw new Error(`Path is outside the project working directory: ${p}`);
+  }
+
+  // Resolve the nearest existing ancestor as well. A lexical prefix check on
+  // its own can be escaped through a symlink inside the project.
+  let ancestor = candidate;
+  while (!fsSync.existsSync(ancestor)) {
+    const parent = path.dirname(ancestor);
+    if (parent === ancestor) break;
+    ancestor = parent;
+  }
+  if (fsSync.existsSync(ancestor)) {
+    const realAncestor = fsSync.realpathSync(ancestor);
+    const realRelative = path.relative(root, realAncestor);
+    if (realRelative.startsWith('..') || path.isAbsolute(realRelative)) {
+      throw new Error(`Path escapes the project working directory through a symlink: ${p}`);
+    }
+  }
+  return candidate;
+}
+
+/**
+ * How many of a path's parent directories do not exist yet.
+ *
+ * A write that has to invent several nested directories is usually a mistyped
+ * path, not a deliberate new tree. The motivating case wrote
+ * `.devel/tools/llama.cpp/...` meaning `/home/dev/llama.cpp/...`: the
+ * leading dot made it relative, so it resolved five levels deep INSIDE the
+ * working directory, reported `ok: true`, and the agent then could not find the
+ * file it had just "written" — and rewrote it another eleven times.
+ */
+async function missingParentDepth(resolved: string): Promise<number> {
+  let dir = path.dirname(resolved);
+  let missing = 0;
+  while (dir !== path.dirname(dir)) {
+    try {
+      await fs.access(dir);
+      return missing;
+    } catch {
+      missing++;
+      dir = path.dirname(dir);
+    }
+  }
+  return missing;
+}
+
+function createReadTool(): Tool {
+  return {
+    name: 'fs_read',
+    description:
+      `Read a file from disk. Two modes:\n` +
+      `  • Full-file: omit start_line/end_line. The whole file is returned but only up to ${DEFAULT_MAX_READ_BYTES} bytes; files larger than that fail with the total line count so you can ask for a window.\n` +
+      `  • Line-range: pass start_line and end_line (1-indexed, inclusive). Always works regardless of file size — use this for big files.\n` +
+      `To find content within a file use fs_search; to find files by name use fs_glob. Reading a 50K-line file end-to-end is almost never the right tool.`,
+    parameters: [
+      { name: 'path', type: 'string', description: 'Absolute or working-directory-relative file path', required: true },
+      {
+        name: 'start_line',
+        type: 'number',
+        description:
+          '1-indexed first line to include (inclusive). Use together with end_line for the line-range mode.',
+        required: false,
+      },
+      {
+        name: 'end_line',
+        type: 'number',
+        description:
+          '1-indexed last line to include (inclusive). Use together with start_line for the line-range mode.',
+        required: false,
+      },
+      {
+        name: 'max_bytes',
+        type: 'number',
+        description: `Cap for the full-file mode (default ${DEFAULT_MAX_READ_BYTES}). Ignored in line-range mode.`,
+        required: false,
+      },
+      {
+        name: 'encoding',
+        type: 'string',
+        description: 'Text encoding (default utf-8). Use "base64" for binary files.',
+        required: false,
+      },
+    ],
+    executor: async (args: Record<string, unknown>) => {
+      const target = String(args.path ?? '').trim();
+      if (!target) return fail('"path" is required');
+      const startLine = typeof args.start_line === 'number' && args.start_line > 0
+        ? Math.floor(args.start_line)
+        : undefined;
+      const endLine = typeof args.end_line === 'number' && args.end_line > 0
+        ? Math.floor(args.end_line)
+        : undefined;
+      const maxBytes =
+        typeof args.max_bytes === 'number' && args.max_bytes > 0
+          ? Math.min(args.max_bytes, DEFAULT_MAX_READ_BYTES)
+          : DEFAULT_MAX_READ_BYTES;
+      const encoding = (typeof args.encoding === 'string' ? args.encoding : 'utf-8') as BufferEncoding;
+
+      try {
+        const resolved = resolvePath(target);
+        const stat = await fs.stat(resolved);
+        if (!stat.isFile()) return fail(`Not a regular file: ${resolved}`);
+
+        // Line-range mode wins when *either* bound is set so a single
+        // misspelled param still lands the LLM in the safer code path.
+        if (startLine !== undefined || endLine !== undefined) {
+          if (startLine === undefined || endLine === undefined) {
+            return fail('Both start_line and end_line are required for line-range reads.');
+          }
+          if (endLine < startLine) {
+            return fail(`end_line (${endLine}) must be >= start_line (${startLine}).`);
+          }
+          if (endLine - startLine + 1 > MAX_LINE_RANGE_LINES) {
+            return fail(
+              `Line ranges are capped at ${MAX_LINE_RANGE_LINES.toLocaleString()} lines; request a smaller window.`,
+            );
+          }
+          const { totalLines, selected } = await scanLines(resolved, {
+            start: startLine,
+            end: endLine,
+          });
+          const lo = totalLines === 0 ? startLine : Math.min(startLine, totalLines);
+          const hi = totalLines === 0 ? startLine - 1 : Math.min(endLine, totalLines);
+          return succeed({
+            path: resolved,
+            size: stat.size,
+            total_lines: totalLines,
+            start_line: lo,
+            end_line: hi,
+            line_count: selected.length,
+            content: selected.join('\n'),
+            mode: 'line_range',
+          });
+        }
+
+        // Full-file mode: refuse big files outright so the LLM has to
+        // either pass a line range or fall back to fs_search.
+        if (stat.size > maxBytes) {
+          const { totalLines } = await scanLines(resolved);
+          return fail(
+            `File is too large for a full read (${stat.size.toLocaleString()} bytes > ${maxBytes.toLocaleString()} byte cap). ` +
+            `Re-call with start_line / end_line (file has ${totalLines.toLocaleString()} lines), ` +
+            `or use fs_search to find the section you need.`,
+            {
+              path: resolved,
+              size: stat.size,
+              total_lines: totalLines,
+              max_bytes: maxBytes,
+            },
+          );
+        }
+
+        const fh = await fs.open(resolved, 'r');
+        try {
+          const size = stat.size;
+          const readSize = Math.min(size, maxBytes);
+          const buffer = Buffer.alloc(readSize);
+          await fh.read(buffer, 0, readSize, 0);
+          const content =
+            encoding === 'base64' ? buffer.toString('base64') : buffer.toString(encoding);
+          return succeed({
+            path: resolved,
+            size,
+            bytes_read: readSize,
+            encoding,
+            content,
+            mode: 'full',
+          });
+        } finally {
+          await fh.close();
+        }
+      } catch (err) {
+        return fail(err instanceof Error ? err.message : String(err));
+      }
+    },
+  };
+}
+
+function createWriteTool(): Tool {
+  return {
+    name: 'fs_write',
+    description:
+      'Create a new file or fully overwrite an existing one at the given path. Parent directories are NOT created unless create_dirs=true. Returns the bytes written. ' +
+      'To change only PART of an existing file, use fs_edit instead of rewriting it.',
+    parameters: [
+      { name: 'path', type: 'string', description: 'Absolute or working-directory-relative file path', required: true },
+      { name: 'content', type: 'string', description: 'File contents to write', required: true },
+      {
+        name: 'create_dirs',
+        type: 'boolean',
+        description:
+          'Explicitly create missing parent directories (default false). Set this only after checking that the full path is intended.',
+        required: false,
+      },
+    ],
+    executor: async (args: Record<string, unknown>) => {
+      const target = String(args.path ?? '').trim();
+      if (!target) return fail('"path" is required');
+      const content = typeof args.content === 'string' ? args.content : String(args.content ?? '');
+      const createDirs = args.create_dirs === true;
+      try {
+        const resolved = resolvePath(target);
+        // Measured BEFORE mkdir, since that is what makes them exist.
+        const invented = createDirs ? await missingParentDepth(resolved) : 0;
+        if (!createDirs) {
+          try {
+            await fs.access(path.dirname(resolved));
+          } catch {
+            return fail(
+              `Parent directory does not exist for '${resolved}'. Re-check the path; if it is intentional, re-call fs_write with create_dirs=true.`,
+              { path: resolved },
+            );
+          }
+        }
+        if (createDirs) {
+          await fs.mkdir(path.dirname(resolved), { recursive: true });
+        }
+        await fs.writeFile(resolved, content, 'utf-8');
+        return succeed({
+          path: resolved,
+          bytes_written: Buffer.byteLength(content, 'utf-8'),
+          // Explicit opt-in prevents the accidental write in the usual case.
+          // Keep a diagnostic for opt-in writes so the resolved target is
+          // still prominent in the model's context.
+          ...(invented >= 1
+            ? {
+                warning:
+                  `This write created ${invented} new nested directories, which usually means ` +
+                  `the path is not the one you intended. It was written to '${resolved}'` +
+                  (path.isAbsolute(target)
+                    ? '.'
+                    : `, resolved from the relative path '${target}' against the working ` +
+                      `directory '${getEffectiveWorkingDirectory()}'. If you meant an absolute ` +
+                      `path, pass one beginning with '/'.`),
+              }
+            : {}),
+        });
+      } catch (err) {
+        return fail(err instanceof Error ? err.message : String(err));
+      }
+    },
+  };
+}
+
+function createEditTool(): Tool {
+  return {
+    name: 'fs_edit',
+    description:
+      'Replace an exact substring in an existing file (partial edit). By default old_string must occur exactly once; set replace_all=true to replace every occurrence. Returns the number of replacements made. ' +
+      'To create or fully rewrite a file use fs_write.',
+    parameters: [
+      { name: 'path', type: 'string', description: 'Absolute or working-directory-relative file path', required: true },
+      { name: 'old_string', type: 'string', description: 'Exact substring to replace', required: true },
+      { name: 'new_string', type: 'string', description: 'Replacement substring', required: true },
+      {
+        name: 'replace_all',
+        type: 'boolean',
+        description: 'Replace every occurrence instead of failing when there are multiple matches (default false).',
+        required: false,
+      },
+    ],
+    executor: async (args: Record<string, unknown>) => {
+      const target = String(args.path ?? '').trim();
+      if (!target) return fail('"path" is required');
+      const oldString = typeof args.old_string === 'string' ? args.old_string : '';
+      const newString = typeof args.new_string === 'string' ? args.new_string : '';
+      const replaceAll = args.replace_all === true;
+      if (oldString.length === 0) return fail('"old_string" must be a non-empty string');
+      try {
+        const resolved = resolvePath(target);
+        const original = await fs.readFile(resolved, 'utf-8');
+        let replaced = original;
+        let count = 0;
+        if (replaceAll) {
+          // Use split/join to avoid regex-escape concerns
+          const parts = original.split(oldString);
+          count = parts.length - 1;
+          if (count === 0) return fail(`"old_string" not found in ${resolved}`);
+          replaced = parts.join(newString);
+        } else {
+          const first = original.indexOf(oldString);
+          if (first === -1) return fail(`"old_string" not found in ${resolved}`);
+          const second = original.indexOf(oldString, first + oldString.length);
+          if (second !== -1) {
+            return fail(
+              `"old_string" matches ${original.split(oldString).length - 1} times in ${resolved} — pass more surrounding context, or set replace_all=true.`,
+            );
+          }
+          replaced = original.slice(0, first) + newString + original.slice(first + oldString.length);
+          count = 1;
+        }
+        await fs.writeFile(resolved, replaced, 'utf-8');
+        return succeed({ path: resolved, replacements: count });
+      } catch (err) {
+        return fail(err instanceof Error ? err.message : String(err));
+      }
+    },
+  };
+}
+
+/**
+ * Anchor-aware regex parse. `pattern` may be either a bare regex body
+ * or a `/.../flags` literal. Always uses 'g' so we can walk all matches,
+ * and 'm' so `^`/`$` apply per line — the common case for file search.
+ */
+function compileSearchPattern(pattern: string): RegExp {
+  const literal = /^\/(.+)\/([gimsuy]*)$/s.exec(pattern);
+  let body: string;
+  let flags: string;
+  if (literal) {
+    body = literal[1];
+    flags = literal[2];
+  } else {
+    body = pattern;
+    flags = '';
+  }
+  if (!flags.includes('g')) flags += 'g';
+  if (!flags.includes('m')) flags += 'm';
+  return new RegExp(body, flags);
+}
+
+function createSearchTool(): Tool {
+  return {
+    name: 'fs_search',
+    description:
+      `Search for a regex INSIDE ONE file's contents and return each match with surrounding context lines (like grep on a single file). ` +
+      `\`path\` MUST be a specific file — this does NOT list directories or find files by name (use fs_glob for that). ` +
+      `Pattern can be a bare regex body (e.g. "rows_per_cuda_block\\\\s*=") or a /.../flags literal. ` +
+      `Default ${DEFAULT_SEARCH_CONTEXT_LINES} lines of context on each side, capped at ${DEFAULT_MAX_SEARCH_MATCHES} matches. ` +
+      `Use this to find a definition / call site / config value within a known file instead of reading the whole file.`,
+    parameters: [
+      { name: 'path', type: 'string', description: 'Absolute or working-directory-relative file path', required: true },
+      { name: 'pattern', type: 'string', description: 'Regex body, or /pattern/flags literal', required: true },
+      {
+        name: 'context_lines',
+        type: 'number',
+        description: `Lines of context on each side of every match (default ${DEFAULT_SEARCH_CONTEXT_LINES}).`,
+        required: false,
+      },
+      {
+        name: 'max_matches',
+        type: 'number',
+        description: `Cap on returned matches (default ${DEFAULT_MAX_SEARCH_MATCHES}, hard cap 500).`,
+        required: false,
+      },
+    ],
+    executor: async (args: Record<string, unknown>) => {
+      const target = String(args.path ?? '').trim();
+      if (!target) return fail('"path" is required');
+      const patternArg = String(args.pattern ?? '').trim();
+      if (!patternArg) return fail('"pattern" is required');
+      const contextLines =
+        typeof args.context_lines === 'number' && args.context_lines >= 0
+          ? Math.min(Math.floor(args.context_lines), 50)
+          : DEFAULT_SEARCH_CONTEXT_LINES;
+      const maxMatches =
+        typeof args.max_matches === 'number' && args.max_matches > 0
+          ? Math.min(Math.floor(args.max_matches), 500)
+          : DEFAULT_MAX_SEARCH_MATCHES;
+
+      let re: RegExp;
+      try {
+        re = compileSearchPattern(patternArg);
+      } catch (err) {
+        return fail(`Invalid regex: ${err instanceof Error ? err.message : String(err)}`);
+      }
+
+      try {
+        const resolved = resolvePath(target);
+        const stat = await fs.stat(resolved);
+        if (!stat.isFile()) return fail(`Not a regular file: ${resolved}`);
+        const text = await fs.readFile(resolved, 'utf-8');
+        const lines = text.split('\n');
+        const totalLines = lines.length;
+
+        type Match = {
+          line: number;
+          column: number;
+          match: string;
+          before: string[];
+          after: string[];
+        };
+        const matches: Match[] = [];
+
+        // Walk by line so the result naturally includes line numbers,
+        // and so a single multi-line file is bounded by line count
+        // rather than character offset.
+        for (let i = 0; i < totalLines; i++) {
+          re.lastIndex = 0;
+          let m: RegExpExecArray | null;
+          while ((m = re.exec(lines[i])) !== null) {
+            const before = lines.slice(Math.max(0, i - contextLines), i);
+            const after = lines.slice(i + 1, Math.min(totalLines, i + 1 + contextLines));
+            matches.push({
+              line: i + 1, // 1-indexed for human / LLM consumption
+              column: m.index + 1,
+              match: m[0],
+              before,
+              after,
+            });
+            if (matches.length > maxMatches) break;
+            // Guard against zero-length matches advancing the cursor.
+            if (m.index === re.lastIndex) re.lastIndex++;
+          }
+          if (matches.length > maxMatches) break;
+        }
+
+        const truncated = matches.length > maxMatches;
+        if (truncated) matches.length = maxMatches;
+
+        return succeed({
+          path: resolved,
+          total_lines: totalLines,
+          pattern: patternArg,
+          match_count: matches.length,
+          truncated,
+          matches,
+        });
+      } catch (err) {
+        return fail(err instanceof Error ? err.message : String(err));
+      }
+    },
+  };
+}
+
+function createGlobTool(): Tool {
+  return {
+    name: 'fs_glob',
+    description:
+      'Find files and directories by name or path pattern — THE tool for exploring the project layout and locating files (think `ls` / `find`). ' +
+      'Use it to list a directory (pattern `src/*`), find files by extension (`src/**/*.ts`), or locate a file whose exact path you do not know (`**/*BuildTool*`). ' +
+      'Patterns support `*` (one segment), `**` (any depth), `?`, and `[abc]`. Returns a flat list of matching paths (capped). ' +
+      'Do NOT use fs_search to browse directories or find files — fs_search greps INSIDE a single file. Flow: fs_glob to find files → fs_read / fs_search on the results.',
+    parameters: [
+      {
+        name: 'pattern',
+        type: 'string',
+        description: 'Project-relative glob pattern, e.g. "src/**/*.ts"',
+        required: true,
+      },
+      {
+        name: 'cwd',
+        type: 'string',
+        description: 'Project-relative directory the pattern is interpreted against. Default: project root.',
+        required: false,
+      },
+      {
+        name: 'max_results',
+        type: 'number',
+        description: `Maximum number of matches to return (default ${DEFAULT_MAX_GLOB_RESULTS}, capped at 10000).`,
+        required: false,
+      },
+    ],
+    executor: async (args: Record<string, unknown>) => {
+      const pattern = String(args.pattern ?? '').trim();
+      if (!pattern) return fail('"pattern" is required');
+      if (path.isAbsolute(pattern) || pattern.split(/[\\/]+/).includes('..')) {
+        return fail('Glob patterns must stay inside the project working directory.');
+      }
+      const cwd = typeof args.cwd === 'string' && args.cwd.length > 0 ? resolvePath(args.cwd) : resolvePath('.');
+      const maxResults =
+        typeof args.max_results === 'number' && args.max_results > 0
+          ? Math.min(args.max_results, 10000)
+          : DEFAULT_MAX_GLOB_RESULTS;
+      try {
+        // Node 22 ships fs.promises.glob as an async iterable.
+        type GlobFn = (pattern: string, options: { cwd: string }) => AsyncIterable<string>;
+        const globFn = (fs as unknown as { glob?: GlobFn }).glob;
+        if (typeof globFn !== 'function') {
+          return fail('fs.promises.glob is not available on this Node runtime (requires Node >= 22).');
+        }
+        const matches: string[] = [];
+        let truncated = false;
+        for await (const m of globFn(pattern, { cwd })) {
+          matches.push(m);
+          if (matches.length > maxResults) {
+            truncated = true;
+            matches.length = maxResults;
+            break;
+          }
+        }
+        return succeed({ cwd, pattern, count: matches.length, truncated, matches });
+      } catch (err) {
+        return fail(err instanceof Error ? err.message : String(err));
+      }
+    },
+  };
+}
+
+export function createFileSystemPlugin(): NativePlugin {
+  const tools = [
+    createReadTool(),
+    createSearchTool(),
+    createWriteTool(),
+    createEditTool(),
+    createGlobTool(),
+  ];
+  return {
+    name: 'file-system',
+    version: '0.3.0',
+    description:
+      'Lightweight, in-process file system tools (read / search / write / edit / glob). ' +
+      'Provides file:read, file:search, file:write, file:edit and file:list abilities without an MCP server.',
+    abilities: {
+      'file:read': ['fs_read', 'fs_search', 'fs_glob'],
+      'file:search': ['fs_search', 'fs_glob'],
+      'file:write': ['fs_write'],
+      'file:edit': ['fs_edit'],
+      'file:list': ['fs_glob'],
+    },
+    tools,
+  };
+}

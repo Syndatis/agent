@@ -1,0 +1,9 @@
+@reference "tailwindcss";
+
+.container {
+  @apply w-full h-full bg-[var(--bg-secondary)];
+}
+
+.container > * {
+  @apply h-full;
+}

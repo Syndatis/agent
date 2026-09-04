@@ -1,0 +1,138 @@
+import type { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
+import type { WorkflowManager } from '../services/WorkflowManager.js';
+
+import { Session } from './Session.js';
+import type { SessionSnapshot, SessionStatus } from './types.js';
+
+export interface WorkflowSessionOptions {
+  title?: string;
+  /**
+   * Iterative workflow: accept free-text chat messages via sendMessage and
+   * translate each into the awaited HumanInTheLoop answer (each message is
+   * one iteration). Non-iterative workflows keep rejecting sendMessage.
+   */
+  iterative?: boolean;
+}
+
+/**
+ * Adapter over an existing WorkflowManager execution. The underlying
+ * WorkflowManager owns the StateMachineAgent, SSE stream, and human-
+ * input handler — WorkflowSession just exposes them through the
+ * unified Session contract.
+ */
+export class WorkflowSession extends Session {
+  private readonly manager: WorkflowManager;
+  public readonly executionId: string;
+  private readonly workflowPath: string;
+  private readonly title?: string;
+  public readonly iterative: boolean;
+
+  constructor(
+    id: string,
+    manager: WorkflowManager,
+    executionId: string,
+    workflowPath: string,
+    sseInstrumentation: SSEStreamInstrumentation,
+    options: WorkflowSessionOptions = {},
+  ) {
+    super(id, 'workflow', sseInstrumentation);
+    this.manager = manager;
+    this.executionId = executionId;
+    this.workflowPath = workflowPath;
+    this.title = options.title;
+    this.iterative = options.iterative === true;
+    this.touch('running');
+  }
+
+  async sendMessage(content: string): Promise<void> {
+    if (!this.iterative) {
+      throw new Error(
+        'WorkflowSession does not accept free-form messages. Use POST /api/agent-sessions/:id/input with { option, params? }.',
+      );
+    }
+    // Iterative workflow: deliver the message as the awaited HumanInTheLoop
+    // answer. Route to the currently-pending option and its first required
+    // param (falling back to the 'ask'/'query' convention used by iterative
+    // workflows like the coding council).
+    const options = this.manager.getPendingInputOptions(this.executionId);
+    if (!options || options.length === 0) {
+      throw new Error('Iterative workflow is not awaiting input right now — please wait for the current turn to finish.');
+    }
+    const option = options[0];
+    const paramName = option.requiredParams?.[0]?.name ?? 'query';
+    const ok = this.manager.provideHumanInput(this.executionId, option.name, { [paramName]: content });
+    if (!ok) {
+      throw new Error('Failed to deliver message to the iterative workflow.');
+    }
+    this.touch('running');
+  }
+
+  provideInput(option: string, params?: Record<string, unknown>): boolean {
+    const ok = this.manager.provideHumanInput(this.executionId, option, params);
+    if (ok) this.touch('running');
+    return ok;
+  }
+
+  interrupt(reason?: string): void {
+    this.manager.cancelWorkflow(this.executionId, reason);
+    this.touch('interrupted');
+  }
+
+  async shutdown(): Promise<void> {
+    // Do not close the SSE stream owned by WorkflowManager — it handles
+    // its own lifecycle. Just stop tracking on our side.
+  }
+
+  getSnapshot(): SessionSnapshot {
+    const exec = this.manager.getExecutionStatus(this.executionId);
+    const awaitingInput = this.manager.isAwaitingInput(this.executionId);
+    return {
+      id: this.id,
+      type: this.type,
+      status: this.mapExecutionStatus(exec?.status, awaitingInput),
+      createdAt: this.createdAt.toISOString(),
+      updatedAt: this._updatedAt.toISOString(),
+      title: this.title,
+      currentState: exec?.currentState,
+      awaitingInput,
+      result: exec?.result,
+      error: exec?.error,
+      metadata: {
+        executionId: this.executionId,
+        workflowPath: this.workflowPath,
+        // Lets the UI show the chat composer (each message = one iteration)
+        // for iterative workflows, and route sends to sendMessage.
+        iterative: this.iterative,
+        // Ship the full workflow definition back to the UI so
+        // WorkflowGraphView has nodes + edges to render. Without this
+        // the desktop side panel showed an empty graph because it reads
+        // `session.metadata.workflowConfig`.
+        workflowConfig: (exec as { workflowConfig?: unknown } | null)?.workflowConfig ?? null,
+      },
+    };
+  }
+
+  private mapExecutionStatus(
+    status: string | undefined,
+    awaiting: boolean,
+  ): SessionStatus {
+    // Interrupt wins over awaiting-input: a cancelled workflow that
+    // was sitting at a HITL prompt should show 'interrupted', not
+    // 'waiting-input' (otherwise the UI keeps offering the input
+    // form for a session that's no longer running).
+    if (status === 'interrupted') return 'interrupted';
+    if (awaiting) return 'waiting-input';
+    switch (status) {
+      case 'running':
+        return 'running';
+      case 'paused':
+        return 'waiting-input';
+      case 'completed':
+        return 'completed';
+      case 'error':
+        return 'error';
+      default:
+        return 'idle';
+    }
+  }
+}

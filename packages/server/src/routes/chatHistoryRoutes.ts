@@ -1,0 +1,155 @@
+import { Router } from 'express';
+
+import { generateChatTitle } from '../services/chat-title.js';
+import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
+import { ChatSession } from '../sessions/ChatSession.js';
+import type { SessionManager } from '../sessions/SessionManager.js';
+
+import { requireAuth } from './auth.js';
+
+/**
+ * Chat history endpoints. Mounted at /api/chat-history.
+ *
+ * Reads from the same sqlite table that electron-app's chatHistory.ts
+ * wrote to, so existing ~/.synagent/chat_history.db files are served
+ * unchanged. The title-generation endpoint also consults the live
+ * SessionManager so a chat that hasn't been persisted yet (e.g. a
+ * brand-new session with no successful turn yet) can still be
+ * titled.
+ */
+export function createChatHistoryRouter(
+  store: ChatHistoryStore,
+  sessionManager: SessionManager,
+): Router {
+  const router = Router();
+  router.use(requireAuth);
+
+  router.get('/sessions', async (req, res, next) => {
+    try {
+      const raw = Number.parseInt(String(req.query.limit ?? '10'), 10);
+      const limit = Number.isFinite(raw) && raw > 0 ? raw : 10;
+      const sessions = await store.listRecent(limit);
+      res.status(200).json({ sessions });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/sessions/:id', async (req, res, next) => {
+    try {
+      const history = await store.getHistory(req.params.id);
+      res.status(200).json(history);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Set a chat's title by hand. Distinct from the POST below, which asks
+  // an LLM to invent one: this needs no connection and no transcript, so
+  // it works on a session that has never run and on one whose connection
+  // has since been deleted.
+  router.put('/sessions/:id/title', async (req, res, next) => {
+    try {
+      const { title } = req.body ?? {};
+      if (typeof title !== 'string' || !title.trim()) {
+        res.status(400).json({ error: 'title must be a non-empty string.' });
+        return;
+      }
+      const trimmed = title.trim();
+      const id = req.params.id;
+
+      // Update the live session when there is one, so its snapshot (and
+      // anything watching the stream) reflects the new name immediately;
+      // ChatSession.setTitle persists to the same store. Otherwise write
+      // straight through to history.
+      const live = sessionManager.getSession(id);
+      if (live instanceof ChatSession) {
+        await live.setTitle(trimmed);
+      } else {
+        await store.setTitle(id, trimmed);
+      }
+      res.status(200).json({ sessionId: id, title: trimmed });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Generate (or regenerate) a short human-friendly title for a chat.
+  // Source preference: live in-memory ChatSession (most up-to-date)
+  // → persisted history row → 400. Sampling falls back to whatever
+  // signal exists (full transcript → first user msg → system prompt)
+  // so even a freshly-created session can be titled.
+  router.post('/sessions/:id/title', async (req, res, next) => {
+    try {
+      const id = req.params.id;
+
+      type Source = {
+        messages: Array<Record<string, unknown>>;
+        connectionId?: string;
+        systemPrompt?: string;
+      };
+
+      let source: Source | null = null;
+
+      const live = sessionManager.getSession(id);
+      if (live instanceof ChatSession) {
+        source = {
+          messages: live.getMessages() as unknown as Array<Record<string, unknown>>,
+          connectionId: live.getConnectionId(),
+          systemPrompt: undefined,
+        };
+      }
+
+      if (!source || source.messages.length === 0 || !source.connectionId) {
+        const history = await store.getHistory(id);
+        const cfg = (history.agentConfig ?? {}) as Record<string, unknown>;
+        const persisted: Source = {
+          messages: history.messages ?? [],
+          connectionId: typeof cfg.connectionId === 'string' ? cfg.connectionId : undefined,
+          systemPrompt: typeof cfg.systemPrompt === 'string' ? cfg.systemPrompt : undefined,
+        };
+        // Prefer the source with the most signal: more messages wins;
+        // fall back to whichever has a connectionId.
+        if (!source) {
+          source = persisted;
+        } else if (persisted.messages.length > source.messages.length) {
+          source = { ...persisted, connectionId: source.connectionId ?? persisted.connectionId };
+        } else if (!source.connectionId) {
+          source.connectionId = persisted.connectionId;
+        }
+        if (!source.systemPrompt) source.systemPrompt = persisted.systemPrompt;
+      }
+
+      if (!source.connectionId) {
+        res
+          .status(400)
+          .json({ error: 'Session has no connectionId; cannot generate a title.' });
+        return;
+      }
+      const title = await generateChatTitle(
+        source.connectionId,
+        source.messages,
+        source.systemPrompt,
+      );
+      if (!title) {
+        res.status(502).json({
+          error:
+            'Could not generate a title (connection unavailable, nothing to summarise, or empty reply).',
+        });
+        return;
+      }
+      // Persist via setTitle if a row exists, otherwise the title
+      // will land on the next persist() of the live session via
+      // ChatSession.setTitle below.
+      await store.setTitle(id, title);
+      if (live instanceof ChatSession) {
+        await live.setTitle(title);
+      }
+      res.status(200).json({ sessionId: id, title });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  return router;
+}

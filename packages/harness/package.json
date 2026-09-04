@@ -1,0 +1,70 @@
+{
+  "name": "@syndatis-agent/harness",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "A set of parametrizable tools for development workflows - architecture detection, build, lint, file operations, HTTP requests",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "check-types": "tsc -p tsconfig.test.json --noEmit",
+    "lint": "eslint -c ../../eslint.config.cjs src test",
+    "test": "vitest",
+    "test:run": "vitest run",
+    "test:unit": "vitest run test/unit --passWithNoTests",
+    "test:integration": "vitest run test/integration --passWithNoTests",
+    "test:watch": "vitest --watch",
+    "test:ui": "vitest --ui",
+    "clean": "rm -rf dist tsconfig.tsbuildinfo"
+  },
+  "dependencies": {
+    "@syndatis-agent/core": "workspace:*",
+    "fast-glob": "^3.3.3"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.0",
+    "eslint": "^10.6.0",
+    "ts-node": "^10.9.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.9"
+  },
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    },
+    "./tools": {
+      "import": "./dist/tools/index.js",
+      "types": "./dist/tools/index.d.ts"
+    },
+    "./tools/*": {
+      "import": "./dist/tools/*.js",
+      "types": "./dist/tools/*.d.ts"
+    },
+    "./lib/*": {
+      "import": "./dist/lib/*.js",
+      "types": "./dist/lib/*.d.ts"
+    },
+    "./types": {
+      "import": "./dist/types/index.js",
+      "types": "./dist/types/index.d.ts"
+    }
+  },
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/syndatis/agent.git",
+    "directory": "packages/harness"
+  },
+  "homepage": "https://github.com/syndatis/agent/tree/main/packages/harness#readme",
+  "bugs": "https://github.com/syndatis/agent/issues",
+  "files": [
+    "dist",
+    "README.md",
+    "!**/*.map",
+    "!**/*.tsbuildinfo"
+  ]
+}

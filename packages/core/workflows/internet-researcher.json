@@ -1,0 +1,255 @@
+{
+  "name": "internet-researcher",
+  "description": "Research a topic on the open internet using search, direct fetch, and a real browser when needed. Builds the knowledge base in two passes: first locate authoritative 'core nodes' (Wikipedia, primary sites, official docs, news aggregators, project repos), then sweep secondary material (linked articles, forum threads, mailing lists, GitHub issues / PRs / discussions). The combined catalogue is then deduplicated so that different URL variants of the same underlying source (archive/original, proxy/canonical, syndication mirrors, tracking-param noise) collapse to one entry — preventing the per-source extraction loop from spending iterations on near-identical material. Each surviving source is then visited and its relevant content is extracted, with credibility classification and explicit marking of contested claims. Final output is a summary plus a long-form article sized by the `length` parameter (overview / detailed / thorough), with inline references back to the sources that were judged credible.",
+  "version": "1.0.0",
+  "initialState": "discover_primary",
+  "inputParameters": [
+    {
+      "name": "query",
+      "type": "string",
+      "description": "The topic / research question to investigate. Free-form. Be specific — 'Vulkan compute shader timing on AMD RDNA3' produces a better sweep than 'GPU performance'.",
+      "required": true,
+      "multiline": true
+    },
+    {
+      "name": "length",
+      "type": "string",
+      "description": "Output length tier. 'overview' = ≤ 2 standard pages (≈3600 chars). 'detailed' = ≤ 15 standard pages (≈27000 chars). 'thorough' = no length cap, write as much as the material supports.",
+      "required": true,
+      "defaultValue": "detailed",
+      "enum": [
+        "overview",
+        "detailed",
+        "thorough"
+      ]
+    },
+    {
+      "name": "recommendedSources",
+      "type": "string",
+      "description": "Optional list of URLs / domains the user already trusts and wants prioritised — one per line, or comma-separated. These are seeded into the source catalogue at the highest priority and are NOT subject to the LLM-blogspam heuristic. Leave blank to skip.",
+      "required": false,
+      "defaultValue": "",
+      "multiline": true
+    }
+  ],
+  "outputParameters": [
+    {
+      "name": "summary",
+      "type": "string",
+      "description": "Short executive summary of the topic, regardless of `length` tier."
+    },
+    {
+      "name": "report",
+      "type": "string",
+      "description": "Full-length article in Markdown, sized per `length` tier. Includes inline references."
+    },
+    {
+      "name": "sources",
+      "type": "string",
+      "description": "Markdown bullet list of every source that contributed to the report, with its credibility classification and a one-line note."
+    }
+  ],
+  "states": [
+    {
+      "name": "discover_primary",
+      "type": "SimpleTask",
+      "description": "Phase 1 — locate the authoritative 'core nodes' of information for the query. These are the sources that themselves link out to most of the rest of the topic.",
+      "prompt": "You are starting an internet research sweep on:\n\n**Query:** ${query}\n\n**Goal of this phase:** locate the AUTHORITATIVE core nodes of information on the topic. A core node is a source that (a) is itself trusted / primary, and (b) tends to link out to the rest of the relevant material. Examples:\n- A Wikipedia article on the topic.\n- The official website of the project / organisation / standard.\n- Primary documentation (RFCs, IEEE / ISO standards, ECMA specs, language references, API docs).\n- Established news outlets' topic pages — **but match the outlet to the topic domain:** legal / regulatory news from law-focused outlets (Reuters Legal, Law360, Ars Technica's Policy section, official gazettes); tech news from tech outlets (Ars Technica, The Register, LWN, Phoronix); sports from sports outlets (BBC Sport, ESPN, L'Équipe); financial from FT / WSJ / Bloomberg; scientific from Nature News / Science Magazine / journal press rooms. A tech site's take on a legal ruling is rarely better than the legal outlet's, and vice versa.\n- Academic survey papers / arXiv with citations.\n- Official project repositories (GitHub / GitLab) when the topic is code-related.\n- Government / regulator pages when the topic is legal or policy.\n\n**What to AVOID:**\n- Sites with heavy AI-generated writing tells: identical 4-bullet 'top 5' lists, padding sentences like 'in today's fast-paced world', conclusion paragraphs that just restate the intro, no author bio, no date.\n- Recently-registered blog domains with no track record.\n- Content farms (the kind of site that has an article on every topic).\n- Pinterest / Quora-style answer dumps unless they cite primary sources.\n- **Outdated URL variants.** `old.reddit.com` is increasingly blocked / triggers anti-bot checks; always use `www.reddit.com` (or a Reddit aggregator — see phase 2). Same with `m.facebook.com`, `mobile.twitter.com`, deprecated `medium.com/@username` formats, etc. When you can rewrite a URL to its current canonical form, do.\n\n**How to run the sweep:**\n1. **Use every available search ability complementarily.** If both `internet:search` (general web search) and any specialised search tools are registered, run the query through each — they index different corners of the web and each has its own ranking biases. Treat the union of their top results as the candidate pool. Don't stop at the first search tool just because it gave plausible hits.\n2. Run the query and a few reformulations (e.g. add `site:wikipedia.org`, `site:github.com`, the word 'specification' / 'official documentation' / 'whitepaper', the relevant year). For topical news, append `site:<thematically-matched-outlet>` rather than searching on a generic news aggregator.\n3. **Recommended sources from the user (HIGHEST priority — do NOT filter these out):**\n   ```\n   ${recommendedSources}\n   ```\n   If non-empty, seed each one into the source list with `priority: \"recommended\"` and `credibility: \"high\"`. They bypass the blogspam heuristic.\n4. If a search returns nothing useful or a known authoritative site (e.g. a vendor's docs site) is unreachable via fetch, escalate to the browser — many sites Cloudflare-block fetch but render fine in a real browser. If the page is *gone* (404 / paywall / removed), try `https://web.archive.org/web/*/​<url>` or `https://archive.today/<url>` before discarding. Completeness over speed.\n5. Aim for 5–15 core nodes. Fewer is fine if the topic is narrow.\n\n**Search budget — do NOT loop.** Vary every query and NEVER re-run a search you have already run: identical queries return identical results and burn turns without adding anything. A solid sweep is on the order of 5–12 *distinct* searches; once your latest searches stop surfacing genuinely new sources, you already have enough — go straight to the Output step below. If you catch yourself about to repeat a query, or you are unsure what to do next, that is the signal to STOP searching and produce the output, not to search again.\n\n**Output:** save the JSON array to memory under `core_nodes`. Each entry must have:\n```\n{\n  \"url\": \"...\",\n  \"title\": \"...\",\n  \"type\": \"primary\" | \"reference\" | \"news\" | \"docs\" | \"repo\" | \"academic\" | \"regulator\",\n  \"credibility\": \"high\" | \"medium\",\n  \"priority\": \"recommended\" | \"core\",\n  \"reason\": \"one sentence why this is a core node\"\n}\n```\nThen call `memory_set(\"core_nodes\", JSON.stringify([...]))` and `memory_set(\"core_count\", \"<n>\")` and call the `next` transition.",
+      "abilities": [
+        "internet:search",
+        "internet:fetch",
+        "internet:browse",
+        "memory:write"
+      ],
+      "transitions": [
+        {
+          "name": "next",
+          "target": "gather_secondary",
+          "description": "Core nodes catalogued — sweep secondary material next."
+        }
+      ]
+    },
+    {
+      "name": "gather_secondary",
+      "type": "SimpleTask",
+      "description": "Phase 2 — sweep secondary material reachable from the core nodes plus topic-specific community discussion.",
+      "prompt": "Phase 2 of the research sweep.\n\n**Query:** ${query}\n\n**Core nodes you already found:**\n$memory(\"core_nodes\")\n\n**Goal of this phase:** broaden the catalogue with secondary material that the core nodes link to, plus community discussion of the topic, plus social-media chatter where relevant. Completeness matters more than speed — when fetch is blocked, use the browser; do not skip a relevant page just because it's awkward to reach.\n\n**Search tool usage:**\nUse every available search ability complementarily. Different search engines / specialised search tools surface different corners of the web — running the query through each and unioning the top hits is much higher-recall than treating one as authoritative. Reformulate the query for each tool's strengths (e.g. add `site:<community>` for forum-aware searchers, plain-English questions for general web search, jargon-dense formulations for specialised indexes).\n\n**Domain-matched news searching:**\nWhen the topic has a news / current-events dimension, search **on outlets thematically matched to the topic**, not on a one-size-fits-all news aggregator:\n- Legal / regulatory news → law-focused outlets (Reuters Legal, Law360, official gazettes, JURIST), not general tech press.\n- Sports → BBC Sport, ESPN, L'Équipe, sport-specific outlets — not general lifestyle press.\n- Tech / software → Ars Technica, The Register, LWN, Phoronix, vendor blogs.\n- Finance / business → FT, WSJ, Bloomberg, Reuters Business.\n- Scientific → Nature News, Science Magazine, journal press rooms, university PR.\n- Medical → BMJ, NEJM, Lancet press releases, CDC / WHO / EMA bulletins.\nA tech site's secondary take on a court ruling is rarely better than reading the legal outlet directly, and vice versa.\n\n**What to gather:**\n1. **Linked / cited material from the core nodes.** Open the Wikipedia article's References section, the spec's bibliography, the project's README links. Anything cited by a core node is a candidate.\n2. **Forum / community discussion** of the topic:\n   - Reddit — search via the search tool and visit threads at `https://www.reddit.com/...`. **Do NOT use `old.reddit.com` URLs** — they increasingly trigger anti-bot checks. If the search engine returned an `old.reddit.com` link, rewrite the host to `www.reddit.com` before fetching, or use a Reddit aggregator (e.g. `redlib.<instance>`, `libreddit.<instance>`) when the canonical site walls you out.\n   - Hacker News threads (search `hn.algolia.com`).\n   - Stack Exchange / Stack Overflow for technical topics.\n   - Topic-specific mailing list archives (LKML, IETF mail-archive, gmane mirrors).\n   - Discord / Slack public logs when indexed.\n3. **Social-media discussion** (for topics where this matters — breaking events, individual opinion, ongoing controversies). Most major social-media sites now require a login for fetch / browse to see full content. **Use proxy / aggregation front-ends to bypass the login wall:**\n   - Twitter / X → `nitter.<instance>` (find a working public Nitter instance; the official list rotates), or read the post via an `archive.today` capture.\n   - Instagram / Facebook → `picuki.com`, `bibliogram` (Instagram), or archive-of-the-page approaches; specific posts can often be screenshot via Google Image cache.\n   - YouTube comments / transcripts → `invidious.<instance>` or `yewtu.be` for comment threads without sign-in.\n   - TikTok / Threads → `archive.today` captures, plus the Wayback Machine when available.\n   When even the proxy is unreachable, fall back to an archive (`web.archive.org` or `archive.today`) of the original URL.\n4. **If the topic is code-related:** GitHub / GitLab issues, pull requests, discussions on the relevant repos. Tagged-release notes. Linked design docs.\n5. **Long-form analysis** from individuals with a track record on the topic (recognisable researchers, maintainers, journalists) — check bylines, publication dates, links out.\n\n**URL hygiene rule (applies to all gathered URLs):**\nNormalise to the current canonical form before saving:\n- `old.reddit.com` → `www.reddit.com`.\n- `m.<domain>` / `mobile.<domain>` → `www.<domain>` where the desktop site exists.\n- `medium.com/@user/slug-<id>` deprecated formats → the canonical equivalent.\nA URL that triggers an anti-bot challenge in phase 3 wastes a slot in the catalogue and costs a browser session to recover.\n\n**Archive fallback:**\nIf a primary URL is gone (404, paywalled hard, hosted on a domain that lapsed), DON'T discard the source — try its capture at `https://web.archive.org/web/*/<url>` or `https://archive.today/<url>` and save the archive URL instead. Note in `reason` that this is the archive copy.\n\n**Filtering rule:** at this stage you may include sources of MEDIUM credibility (forum posts, individual blog posts from named experts, social-media threads from accounts with a track record) — but flag them. Any source that looks LLM-generated or content-farm-y stays excluded.\n\n**Search budget — do NOT loop.** Vary every query and NEVER re-run a search you have already run: identical queries return identical results and burn turns without adding anything. A solid sweep is on the order of 5–12 *distinct* searches; once your latest searches stop surfacing genuinely new sources, you already have enough — go straight to the Output step below. If you catch yourself about to repeat a query, or you are unsure what to do next, that is the signal to STOP searching and produce the output, not to search again.\n\n**Output:** compile EVERY source from both phases into a single combined catalogue. Each entry MUST have:\n```\n{\n  \"url\": \"...\",\n  \"title\": \"...\",\n  \"type\": \"primary\" | \"reference\" | \"news\" | \"docs\" | \"repo\" | \"academic\" | \"regulator\" | \"forum\" | \"blog\" | \"discussion\" | \"issue\" | \"pr\" | \"social\" | \"archive\",\n  \"credibility\": \"high\" | \"medium\" | \"low\",\n  \"priority\": \"recommended\" | \"core\" | \"secondary\",\n  \"reason\": \"one sentence why this source is worth including\"\n}\n```\n\nWhen done:\n- Call `memory_set(\"sources\", JSON.stringify([...all sources from both phases combined...]))`.\n- Call `memory_set(\"source_count\", \"<total>\")`.\n- Call the `next` transition. The next phase iterates over every source and extracts relevant content.",
+      "abilities": [
+        "internet:search",
+        "internet:fetch",
+        "internet:browse",
+        "memory:write"
+      ],
+      "transitions": [
+        {
+          "name": "next",
+          "target": "deduplicate_sources",
+          "description": "Catalogue assembled — deduplicate before per-source extraction."
+        }
+      ]
+    },
+    {
+      "name": "deduplicate_sources",
+      "type": "SimpleTask",
+      "description": "Collapse the combined catalogue so each underlying source appears exactly once. Different URL variants pointing at the same content (canonical vs archive, original vs proxy, syndicated copies, mirror sites, query-param duplicates) waste a `process_source` iteration each — fetch the same material, write near-identical findings — and pollute the final report with redundant references. This state runs BEFORE the foreach loop so the expensive per-source extraction only sees distinct sources.",
+      "prompt": "**Deduplication phase.**\n\n**Query:** ${query}\n\n**Combined source catalogue from phases 1 + 2:**\n$memory(\"sources\")\n\n**Your task:** identify entries that are *different URL variants of the same underlying source* and collapse each group down to a single best representative. Different sources that merely cover the same topic from independent perspectives are NOT duplicates — those stay separate. What you're looking for is the same author / same content / same page reachable through more than one URL.\n\n**What counts as a duplicate (same underlying source):**\n1. **URL-normalisation duplicates** — same canonical page reached via different hosts, schemes, or query params:\n   - `http://` vs `https://`, `www.` vs bare, trailing slash differences.\n   - Tracking params (`?utm_*`, `?ref=`, `?fbclid=`, `?gclid=`) that don't change the content.\n   - Fragment-only differences (`#section-1` vs `#section-3` on the same article).\n   - Mobile / desktop variants (`m.<host>` / `mobile.<host>` vs `www.<host>`).\n   - Legacy aliases (`old.reddit.com/r/X/comments/abc` vs `www.reddit.com/r/X/comments/abc`).\n2. **Archive vs original** — the canonical URL and an `archive.today` / `web.archive.org` capture of THAT SAME URL. (Two different archive snapshots of the same original are also duplicates of each other.)\n3. **Proxy / aggregator front-ends pointing at the same upstream item:**\n   - Nitter / Twitter (any `nitter.*` instance ↔ `twitter.com` / `x.com`) — same status ID = same tweet.\n   - Invidious / YouTube (any `invidious.*` / `yewtu.be` ↔ `youtube.com`) — same video ID = same video.\n   - Redlib / Libreddit / Teddit / `old.reddit.com` / `www.reddit.com` — same thread ID = same thread.\n   - Picuki / Bibliogram / Instagram — same post.\n4. **Syndication / wire-service mirrors** — the same Reuters / AP / press-release text republished verbatim on multiple outlets. If outlet B is just running outlet A's wire copy unchanged, they're duplicates of the same source; pick the originator. (Independent reporting on the same event by different journalists is NOT this — those stay separate.)\n5. **Same repo / spec / doc reached via different mirrors** — a GitHub repo and its `git.sr.ht` mirror, an RFC at `rfc-editor.org` and at `datatracker.ietf.org`, a PDF on a vendor site and a re-host on a mirror.\n6. **Same Wikipedia article via redirects / language variants** — `en.wikipedia.org/wiki/Foo` and `en.wikipedia.org/wiki/Foo_(disambiguation)` redirecting to the same target; pick one. Different language editions of the same article are duplicates only if the English (or the user's primary-language) one is in the set — keep that one.\n\n**What is NOT a duplicate (keep both):**\n- Two independent articles covering the same news event by different outlets writing their own copy.\n- The Wikipedia article on a topic AND the official site of the same topic — completely different content even though they're about the same thing.\n- A spec document AND a tutorial about that spec — different content even though both are 'authoritative on X'.\n- A GitHub issue AND the PR that fixes it — related but distinct material.\n- A Reddit thread AND the article it links to — different content (the thread is *discussion of* the article).\n- A YouTube video AND its transcript on a separate site — borderline; keep both unless the transcript is on the same domain as the video.\n\n**Picking the survivor from each duplicate group:**\nApply these rules in order — first one that breaks the tie wins:\n1. **Higher `priority` wins:** `recommended` > `core` > `secondary`.\n2. **Higher `credibility` wins:** `high` > `medium` > `low`.\n3. **Canonical / primary URL beats archive or proxy.** If the original is reachable, keep it; the archive can always be re-tried later. Exception: if every URL in the group is from an archive (the original is already gone in the catalogue), keep the most recent capture.\n4. **`www.` canonical form beats legacy hosts** (`old.reddit.com`, `m.<host>`, deprecated Medium paths).\n5. **Shorter / cleaner URL wins** when everything else is tied (fewer query params, no tracking junk).\n\n**Merge — don't just discard:**\nWhen you collapse a group, the survivor inherits the union of useful metadata:\n- `credibility`: take the HIGHEST of the group.\n- `priority`: take the HIGHEST of the group.\n- `reason`: keep the survivor's reason. If a duplicate added a non-redundant note (e.g. 'this archive captures the original before it was edited'), append it as ` (also: <note>)`.\n- `type`: keep the survivor's, unless a duplicate had a more specific type (e.g. `primary` beats `news` for the originating outlet of a wire story).\n\n**Output rules:**\n- Preserve all sources that have NO duplicates — they pass through untouched.\n- If the catalogue is already clean, the output equals the input. That's fine; say so in your trace.\n- Sort the deduplicated list: `recommended` first, then `core`, then `secondary`. Within each tier, keep stable order from the input.\n- The shape of each entry MUST match what `process_source` expects (`url`, `title`, `type`, `credibility`, `priority`, `reason`).\n\n**When done:**\n- `memory_set(\"sources\", JSON.stringify([...deduplicated list...]))` — overwrite the previous catalogue.\n- `memory_set(\"source_count\", \"<new total>\")` — update the count.\n- `memory_set(\"dedup_report\", JSON.stringify({original_count: <n>, deduplicated_count: <m>, groups_collapsed: [{ kept: \"<url>\", absorbed: [\"<url>\", ...], reason: \"<one sentence>\"}, ...]}))` — leave a short audit trail so a human can see what got merged.\n- Call the `next` transition.",
+      "abilities": [
+        "memory:write"
+      ],
+      "transitions": [
+        {
+          "name": "next",
+          "target": "scan_sources",
+          "description": "Catalogue deduplicated — begin per-source extraction over the slimmed list."
+        }
+      ]
+    },
+    {
+      "name": "scan_sources",
+      "type": "Foreach",
+      "description": "Gateway for the per-source extraction loop. Advances the iterator and dispatches to `process_source` for each entry in the sources catalogue, or to `route_length` once exhausted. No prompt — the per-item work lives in `process_source`. Parallel-enabled: when the run's connection declares maxParallel > 1, sources are processed in concurrent batches of that width (each on its own child agent, findings land in shared workflow memory keyed by `finding_<source_index>`).",
+      "parallel": true,
+      "collectionProvider": {
+        "type": "expression",
+        "expression": "JSON.parse(memory['sources'] || '[]')",
+        "trusted": true
+      },
+      "iteratorParam": "source",
+      "indexParam": "source_index",
+      "repeatTransition": "process_source",
+      "finishTransition": "route_length"
+    },
+    {
+      "name": "process_source",
+      "type": "SimpleTask",
+      "description": "Per-source worker. Reads `${source}` (the current catalogue entry), fetches its content, extracts everything relevant to the query, classifies credibility, and writes a finding to memory under `finding_<index>`.",
+      "prompt": "You are processing source #${source_index} of the research sweep.\n\n**Query:** ${query}\n\n**Source to process:**\n${source}\n\n**Your task:**\n\n1. **Retrieve the page.** Cascade:\n   a. **Canonicalise the URL first** if it's a known stale variant. Rewrite `old.reddit.com` → `www.reddit.com`; `m.<host>` / `mobile.<host>` → `www.<host>`; deprecated Medium paths to their current form. A normalised URL is far less likely to trip anti-bot checks.\n   b. **Fetch** (`internet:fetch`). If the response is non-empty and looks like real content, you're done.\n   c. **Browser** (`internet:browse`) if fetch returns empty / 403 / Cloudflare challenge / login wall / clearly truncated. Navigate, wait for content, snapshot. The browser handles JS-heavy sites and most anti-bot walls.\n   d. **Login-walled social media:** route through the appropriate proxy front-end (Nitter for X/Twitter, Invidious / yewtu.be for YouTube comments, Picuki for Instagram, etc.). If the proxy is also down, try `archive.today/<original-url>`.\n   e. **Archive fallback:** if the page is gone / hard-paywalled / unreachable through all of the above, try `https://web.archive.org/web/*/​<original-url>` (pick the most recent capture that has the content you need) or `https://archive.today/<url>`. Treat the archived copy as a legitimate source — note in your finding that it's the archive version.\n   f. Only AFTER all of (a)–(e) fail, mark the source unreachable.\n   **Completeness matters here — do not skip a source because retrieval was awkward.**\n\n   **⛔ Retrieval loop guard — HARD stops, obey these OVER 'completeness':**\n   - **Never nest a proxy/reader/archive inside itself.** Do NOT build URLs like `https://r.jina.ai/http://r.jina.ai/...`, `web.archive.org/.../web.archive.org/...`, `nitter.x/nitter.x/...` or any host wrapped in front of a URL that already contains that same host. If the URL you are about to fetch ALREADY contains a reader/proxy/archive host as a substring (`r.jina.ai`, `web.archive.org`, `archive.today`, `nitter.`, `invidious.`, `yewtu.be`, `redlib.`, `libreddit.`, `12ft.io`), fetch it AS-IS — never prepend another proxy in front of it.\n   - **Do not re-fetch a URL you have already requested in this step.** If a fetch returns an empty body, the same content as a previous attempt, or a response that is essentially just an echo of the URL you asked for (e.g. `{\"url\": \"...\"}` with no real page text), that strategy has FAILED. Do NOT retry it with a longer or wrapped URL — advance to the next *distinct* strategy in the cascade instead.\n   - **Hard cap: at most 4 retrieval tool calls for this single source.** Each must target a materially different URL or tool (canonical → fetch → browser → archive). The moment you have spent 4 attempts — OR you notice the URL you are about to request exceeds ~300 characters, or contains the same host segment twice — STOP immediately: write the finding with `final_credibility: \"unreachable\"`, `contributes: false`, and a one-line `summary` explaining retrieval failed, then call `next`. A single broken source must NEVER consume the loop.\n\n2. **Extract content relevant to the query.** Skim, then pull:\n   - Specific claims / facts / numbers with their context (a number without context is useless).\n   - Quotes that capture the source's specific argument or finding.\n   - Citations / links the source itself relies on (so a later state can decide whether to follow them).\n   - Dates, authors, version numbers where they affect how the content should be weighted.\n   Ignore navigation chrome, cookie banners, related-articles widgets.\n\n3. **Re-judge credibility now that you've actually read the page:**\n   - The pre-screening (in `discover_primary` / `gather_secondary`) was based on URL / title alone. The actual content can promote or demote.\n   - **Demotion triggers:** AI-writing tells you couldn't see from the URL (formulaic paragraphs, no concrete details, exaggerated claims with no citations, author byline that doesn't match any real person you can find). Mark these `credibility: \"low\"` and consider whether to use the source at all.\n   - **Promotion triggers:** the source cites primary documents you can verify, has datestamped corrections / errata, has a real author with a track record, or is itself a primary source you mistakenly catalogued as secondary.\n   - **Contested claims:** when a source makes a strong claim that contradicts the prevailing view of the core nodes, mark the *specific claim* as `\"contested\": true` in the relevant `extracted` entry — don't blanket-discredit the source.\n\n4. **Write the finding to memory.** Use `memory_set(\"finding_${source_index}\", JSON.stringify({...}))` with this shape:\n```\n{\n  \"index\": ${source_index},\n  \"url\": \"...\",                       // copy from the source entry\n  \"title\": \"...\",\n  \"final_credibility\": \"high\" | \"medium\" | \"low\" | \"unreachable\",\n  \"contributes\": true | false,         // false if low / unreachable / off-topic; we skip it in compose\n  \"summary\": \"2-4 sentences of what this source contributes to the question\",\n  \"extracted\": [\n    {\n      \"claim\": \"...\",\n      \"context\": \"...\",\n      \"quote_or_paraphrase\": \"...\",\n      \"contested\": true | false,\n      \"corroborated_by\": [\"<index of another source if applicable>\"]\n    }\n  ],\n  \"references_to_follow\": [\"...\"]      // URLs the source itself cited that might be worth a later look — don't follow them now\n}\n```\n5. When the finding is saved, call the `next` transition. The Foreach gateway will advance to the next source or exit to the compose phase once the list is exhausted.\n\n**Reminder:** if the source is unreachable even after the browser attempt, write `final_credibility: \"unreachable\"`, `contributes: false`, and a one-line `summary` saying why — then transition normally. Don't get stuck on a single broken source.",
+      "abilities": [
+        "internet:fetch",
+        "internet:browse",
+        "memory:write"
+      ],
+      "transitions": [
+        {
+          "name": "next",
+          "target": "scan_sources",
+          "description": "Finding written — return to the gateway to advance the iterator."
+        }
+      ]
+    },
+    {
+      "name": "route_length",
+      "type": "Decision",
+      "description": "Branch on the requested `length` tier. Routes to whichever composer matches.",
+      "mode": "auto",
+      "decisionProvider": {
+        "type": "expression",
+        "expression": "String(params.get('length') || 'detailed').toLowerCase()",
+        "trusted": true
+      },
+      "transitions": [
+        {
+          "name": "to_overview",
+          "target": "compose_overview",
+          "condition": "result === 'overview'",
+          "description": "≤ 2 standard pages."
+        },
+        {
+          "name": "to_thorough",
+          "target": "compose_thorough",
+          "condition": "result === 'thorough'",
+          "description": "No length cap."
+        },
+        {
+          "name": "to_detailed",
+          "target": "compose_detailed",
+          "condition": "result === 'detailed' || result === '' || result == null",
+          "description": "≤ 15 standard pages (default)."
+        }
+      ]
+    },
+    {
+      "name": "compose_overview",
+      "type": "SimpleTask",
+      "description": "Compose the OVERVIEW-tier output: short summary plus a tight article capped at ≈ 3600 chars (2 standard pages, 1 page = 1800 chars).",
+      "prompt": "Compose the OVERVIEW-tier research output.\n\n**Query:** ${query}\n\n**All accumulated findings and metadata:**\n$memory()\n\n**Task:**\n1. Synthesise every `finding_*` entry in memory into a coherent narrative. Skip findings with `contributes: false`. Treat findings flagged `contested: true` honestly — present the disagreement, don't pick a side without evidence.\n2. Write the `summary` — 3–5 sentences plain prose, no bullets. What does the user need to know in 30 seconds?\n3. Write the `report` (Markdown). HARD CAP: ≈ 3600 characters (2 standard pages of 1800 chars each). Structure:\n   - One-paragraph framing of the topic.\n   - 3–6 short sections (`##` headings), one per major aspect.\n   - Inline references like `[1]`, `[2]` etc., linking to entries in the sources list below the article. Use the source's `index` from the `finding_<index>` keys as the reference number.\n4. Write the `sources` list (Markdown bullets). Include EVERY source that has `contributes: true`. Format:\n   `- [<n>] <title> — <url> — <credibility>; <one-line note>`\n   Where `<credibility>` is the `final_credibility` from the finding. Recommended + core go first, then secondary, then contested.\n\n**When ready:** call the `done` transition with `summary`, `report`, and `sources` set.",
+      "abilities": [
+        "memory:write"
+      ],
+      "transitions": [
+        {
+          "name": "done",
+          "target": "end",
+          "description": "Emit and terminate.",
+          "parameterMappings": {
+            "summary": "params.get('summary')",
+            "report": "params.get('report')",
+            "sources": "params.get('sources')"
+          }
+        }
+      ]
+    },
+    {
+      "name": "compose_detailed",
+      "type": "SimpleTask",
+      "description": "Compose the DETAILED-tier output: ≤ 15 standard pages (≈ 27000 chars).",
+      "prompt": "Compose the DETAILED-tier research output.\n\n**Query:** ${query}\n\n**All accumulated findings and metadata:**\n$memory()\n\n**Task:**\n1. Synthesise every `finding_*` entry in memory into a coherent narrative. Skip findings with `contributes: false`. Findings flagged `contested: true` MUST be presented as contested — name both positions and which sources back each.\n2. Write the `summary` — 1 paragraph, 5–8 sentences. Higher-density than the overview tier; should stand alone as a brief.\n3. Write the `report` (Markdown). HARD CAP: ≈ 27000 characters (15 standard pages of 1800 chars). Structure:\n   - Lead section: framing, scope, why the question matters.\n   - 6–12 major sections (`##`), each with subsections (`###`) as the material warrants.\n   - A 'Contested claims' subsection collecting the disputed material in one place, with the sources on each side.\n   - Inline references `[1]`, `[2]` keyed to the sources list. Cite every non-trivial claim — readers should be able to verify by clicking.\n4. Write the `sources` list (Markdown bullets). Include every source with `contributes: true`. Format:\n   `- [<n>] <title> — <url> — <credibility>; <one-line note>`\n   Group by priority: recommended → core → secondary → contested.\n\n**When ready:** call `done` with `summary`, `report`, `sources` set.",
+      "abilities": [
+        "memory:write"
+      ],
+      "transitions": [
+        {
+          "name": "done",
+          "target": "end",
+          "description": "Emit and terminate.",
+          "parameterMappings": {
+            "summary": "params.get('summary')",
+            "report": "params.get('report')",
+            "sources": "params.get('sources')"
+          }
+        }
+      ]
+    },
+    {
+      "name": "compose_thorough",
+      "type": "SimpleTask",
+      "description": "Compose the THOROUGH-tier output: no length cap.",
+      "prompt": "Compose the THOROUGH-tier research output.\n\n**Query:** ${query}\n\n**All accumulated findings and metadata:**\n$memory()\n\n**Task:**\n1. Synthesise every `finding_*` entry in memory into a coherent long-form article. NO length cap — let the material decide. Skip findings with `contributes: false`. Treat `contested: true` claims rigorously: present both positions, name the sources on each side, and where possible note WHY they disagree (different data, different methodology, different definitions).\n2. Write the `summary` — 1–2 paragraphs. This must still be brief and standalone; the report itself is where length goes.\n3. Write the `report` (Markdown). No length limit, but quality beats word count — don't pad. Structure:\n   - Lead: framing, scope, current state of the question.\n   - Background / history section as deep as the sources support.\n   - Detailed treatment of each major aspect (`##` sections, `###` subsections, further nesting as needed).\n   - A dedicated 'Contested claims' major section.\n   - An 'Open questions' section: what the sources don't settle, and where the research would need to go next.\n   - Inline references throughout. Every non-trivial claim cited.\n4. Write the `sources` list (Markdown bullets) covering every source with `contributes: true`. Format and ordering as in the other tiers.\n\n**When ready:** call `done` with `summary`, `report`, `sources` set.",
+      "abilities": [
+        "memory:write"
+      ],
+      "transitions": [
+        {
+          "name": "done",
+          "target": "end",
+          "description": "Emit and terminate.",
+          "parameterMappings": {
+            "summary": "params.get('summary')",
+            "report": "params.get('report')",
+            "sources": "params.get('sources')"
+          }
+        }
+      ]
+    },
+    {
+      "name": "end",
+      "type": "End",
+      "description": "Terminal. Emits `summary`, `report`, `sources`.",
+      "outputParams": [
+        "summary",
+        "report",
+        "sources"
+      ],
+      "successMessage": "Internet research complete."
+    }
+  ],
+  "defaultHistoryMode": "clear",
+  "maxIterations": 300,
+  "tags": [
+    "research",
+    "internet",
+    "search",
+    "browse"
+  ],
+  "allowTrustedExpressions": true
+}

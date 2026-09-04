@@ -1,0 +1,173 @@
+import { ConnectionService } from '@syndatis-agent/core/services';
+import express, { type RequestHandler } from 'express';
+import request from 'supertest';
+
+
+import { createConnectionsRouter } from '../../../src/routes/connectionsRoutes.js';
+
+vi.mock('@syndatis-agent/core/services', () => ({
+  ConnectionService: {
+    listConnections: vi.fn(),
+    getConnection: vi.fn(),
+    createConnection: vi.fn(),
+    updateConnection: vi.fn(),
+    deleteConnection: vi.fn(),
+    duplicateConnection: vi.fn(),
+    testConnection: vi.fn(),
+    exportConnection: vi.fn(),
+    importConnection: vi.fn(),
+  },
+}));
+
+const Mocked = ConnectionService as unknown as Record<string, ReturnType<typeof vi.fn>>;
+
+function buildApp(authenticated = true): express.Application {
+  const app = express();
+  app.use(express.json());
+  const stubSession: RequestHandler = (req, _res, next) => {
+    (req as any).session = authenticated ? { apiKey: 'k' } : {};
+    next();
+  };
+  app.use(stubSession);
+  app.use('/api/connections', createConnectionsRouter());
+  return app;
+}
+
+describe('connectionsRoutes', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  test('unauthenticated requests get 401', async () => {
+    const res = await request(buildApp(false)).get('/api/connections');
+    expect(res.status).toBe(401);
+  });
+
+  describe('GET /', () => {
+    test('returns list', async () => {
+      Mocked.listConnections.mockResolvedValue([{ id: 'a' }]);
+      const res = await request(buildApp()).get('/api/connections');
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ connections: [{ id: 'a' }] });
+    });
+  });
+
+  describe('GET /:id', () => {
+    test('returns 404 when missing', async () => {
+      Mocked.getConnection.mockResolvedValue(null);
+      const res = await request(buildApp()).get('/api/connections/x');
+      expect(res.status).toBe(404);
+    });
+    test('returns connection', async () => {
+      Mocked.getConnection.mockResolvedValue({ id: 'x' });
+      const res = await request(buildApp()).get('/api/connections/x');
+      expect(res.status).toBe(200);
+      expect(res.body.connection).toEqual({ id: 'x' });
+    });
+  });
+
+  describe('POST /', () => {
+    test('creates a connection', async () => {
+      Mocked.createConnection.mockResolvedValue({ id: 'new' });
+      const res = await request(buildApp())
+        .post('/api/connections')
+        .send({ id: 'new', name: 'N', provider: 'openai' });
+      expect(res.status).toBe(201);
+      expect(Mocked.createConnection).toHaveBeenCalledWith({ id: 'new', name: 'N', provider: 'openai' });
+      expect(res.body.connection).toEqual({ id: 'new' });
+    });
+    test('rejects non-object body', async () => {
+      const res = await request(buildApp()).post('/api/connections').send('not-an-object');
+      expect(res.status).toBe(400);
+    });
+    test('propagates service error via 500', async () => {
+      Mocked.createConnection.mockRejectedValue(new Error('dup'));
+      const res = await request(buildApp()).post('/api/connections').send({ id: 'a' });
+      expect(res.status).toBe(500);
+    });
+  });
+
+  describe('PUT /:id', () => {
+    test('updates and returns connection', async () => {
+      Mocked.updateConnection.mockResolvedValue({ id: 'x', name: 'new' });
+      const res = await request(buildApp()).put('/api/connections/x').send({ name: 'new' });
+      expect(res.status).toBe(200);
+      expect(Mocked.updateConnection).toHaveBeenCalledWith('x', { name: 'new' });
+    });
+    test('404 when missing', async () => {
+      Mocked.updateConnection.mockResolvedValue(null);
+      const res = await request(buildApp()).put('/api/connections/x').send({ name: 'x' });
+      expect(res.status).toBe(404);
+    });
+  });
+
+  describe('DELETE /:id', () => {
+    test('204 on success', async () => {
+      Mocked.deleteConnection.mockResolvedValue(true);
+      const res = await request(buildApp()).delete('/api/connections/x');
+      expect(res.status).toBe(204);
+    });
+    test('404 when missing', async () => {
+      Mocked.deleteConnection.mockResolvedValue(false);
+      const res = await request(buildApp()).delete('/api/connections/x');
+      expect(res.status).toBe(404);
+    });
+  });
+
+  describe('POST /:id/duplicate', () => {
+    test('201 with copy', async () => {
+      Mocked.duplicateConnection.mockResolvedValue({ id: 'x-copy' });
+      const res = await request(buildApp())
+        .post('/api/connections/x/duplicate')
+        .send({ newName: 'Copy of X' });
+      expect(res.status).toBe(201);
+      expect(Mocked.duplicateConnection).toHaveBeenCalledWith('x', 'Copy of X');
+      expect(res.body.connection.id).toBe('x-copy');
+    });
+    test('404 when source missing', async () => {
+      Mocked.duplicateConnection.mockResolvedValue(null);
+      const res = await request(buildApp()).post('/api/connections/x/duplicate').send({});
+      expect(res.status).toBe(404);
+    });
+  });
+
+  describe('POST /test', () => {
+    test('passes config through and returns result', async () => {
+      Mocked.testConnection.mockResolvedValue({ success: true });
+      const res = await request(buildApp())
+        .post('/api/connections/test')
+        .send({ id: 'a', name: 'A', provider: 'openai' });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ success: true });
+      expect(Mocked.testConnection).toHaveBeenCalledWith({ id: 'a', name: 'A', provider: 'openai' });
+    });
+    test('route resolves before /:id/* — test is not treated as an id', async () => {
+      Mocked.testConnection.mockResolvedValue({ success: true });
+      const res = await request(buildApp()).post('/api/connections/test').send({ id: 'a' });
+      expect(res.status).toBe(200);
+      expect(Mocked.duplicateConnection).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('GET /:id/export', () => {
+    test('returns exported JSON string', async () => {
+      Mocked.exportConnection.mockResolvedValue('{"id":"x"}');
+      const res = await request(buildApp()).get('/api/connections/x/export');
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ json: '{"id":"x"}' });
+    });
+  });
+
+  describe('POST /import', () => {
+    test('imports from JSON body', async () => {
+      Mocked.importConnection.mockResolvedValue({ id: 'imp' });
+      const res = await request(buildApp())
+        .post('/api/connections/import')
+        .send({ json: '{"id":"imp","name":"I","provider":"openai"}' });
+      expect(res.status).toBe(201);
+      expect(Mocked.importConnection).toHaveBeenCalledWith('{"id":"imp","name":"I","provider":"openai"}');
+    });
+    test('rejects missing json field', async () => {
+      const res = await request(buildApp()).post('/api/connections/import').send({});
+      expect(res.status).toBe(400);
+    });
+  });
+});

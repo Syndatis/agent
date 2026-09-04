@@ -1,0 +1,676 @@
+/**
+ * Session panel UI.
+ *
+ * Rendering is incremental and keyed by entry id: each transcript entry owns
+ * one DOM node whose HTML is recomputed only when that entry changes. A full
+ * re-render per token delta would be both janky and, on a long run, slow.
+ */
+import {
+  applyEvent,
+  dismissNotice,
+  isGroupVisible,
+  stepMeter,
+  initialState,
+  pushOptimisticUser,
+  seedFromSnapshot,
+  visibleEntries,
+  type Entry,
+  type Segment,
+  type SessionEventLike,
+  type SessionSnapshotLike,
+  type ToolCallEntry,
+  type ViewState,
+  sessionKindLabel,
+} from '@syndatis-agent/session-view';
+
+import { escapeHtml, renderMarkdown } from '../markdown';
+import { getVsCodeApi } from '../vscode-api';
+
+
+const vscode = getVsCodeApi();
+
+let state: ViewState = initialState();
+/** Last HTML rendered per entry id, so unchanged entries are left alone. */
+const rendered = new Map<string, string>();
+/** Live group-box element per group key, for nested subagent/workflow boxes. */
+const groupBoxes = new Map<string, HTMLElement>();
+/** Group keys the user collapsed; persists across renders. */
+const collapsedGroups = new Set<string>();
+let frame: number | undefined;
+
+// ---- shell ----
+
+const root = document.getElementById('root')!;
+root.innerHTML = `
+  <header class="session-header">
+    <div class="header-main">
+      <span class="session-title" id="title">Session</span>
+      <span class="status-pill" id="status">idle</span>
+      <span class="state-chip" id="state" hidden></span>
+    </div>
+    <div class="header-side">
+      <span class="usage" id="usage" hidden></span>
+      <button class="icon-button" id="detach" title="Open this session in its own editor tab">Detach</button>
+      <button class="icon-button" id="compact" title="Compact context" hidden>Compact</button>
+      <button class="icon-button danger" id="interrupt" title="Interrupt run" hidden>Stop</button>
+    </div>
+  </header>
+  <div class="banner" id="banner" hidden></div>
+  <main class="transcript" id="transcript" tabindex="0"></main>
+  <section class="human-input" id="humanInput" hidden></section>
+  <footer class="composer" id="composer" hidden>
+    <textarea id="input" rows="1" placeholder="Send a message…"></textarea>
+    <button id="send" class="send-button">Send</button>
+  </footer>
+`;
+
+const els = {
+  title: document.getElementById('title')!,
+  status: document.getElementById('status')!,
+  state: document.getElementById('state')!,
+  usage: document.getElementById('usage')!,
+  compact: document.getElementById('compact') as HTMLButtonElement,
+  detach: document.getElementById('detach') as HTMLButtonElement,
+  interrupt: document.getElementById('interrupt') as HTMLButtonElement,
+  banner: document.getElementById('banner')!,
+  transcript: document.getElementById('transcript')!,
+  humanInput: document.getElementById('humanInput')!,
+  composer: document.getElementById('composer')!,
+  input: document.getElementById('input') as HTMLTextAreaElement,
+  send: document.getElementById('send') as HTMLButtonElement,
+};
+
+// ---- host messages ----
+
+window.addEventListener('message', (event: MessageEvent) => {
+  const msg = event.data as { type: string; [k: string]: unknown };
+  switch (msg.type) {
+    case 'seed': {
+      state = seedFromSnapshot(msg.snapshot as SessionSnapshotLike);
+      for (const e of (msg.events ?? []) as SessionEventLike[]) {
+        state = applyEvent(state, e);
+      }
+      vscode.setState({ sessionId: state.sessionId });
+      rendered.clear();
+      groupBoxes.clear();
+      els.transcript.innerHTML = '';
+      scheduleRender();
+      return;
+    }
+    case 'event': {
+      state = applyEvent(state, msg.event as SessionEventLike);
+      scheduleRender();
+      return;
+    }
+    case 'action-failed': {
+      state.sending = false;
+      scheduleRender();
+      return;
+    }
+    case 'fatal': {
+      state.fatal = String(msg.message ?? '');
+      scheduleRender();
+      return;
+    }
+  }
+});
+
+// ---- input handling ----
+
+els.input.addEventListener('input', autoGrow);
+els.input.addEventListener('keydown', (e: KeyboardEvent) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault();
+    submitMessage();
+  }
+});
+els.send.addEventListener('click', submitMessage);
+els.interrupt.addEventListener('click', () => vscode.postMessage({ type: 'interrupt' }));
+els.compact.addEventListener('click', () => vscode.postMessage({ type: 'compact' }));
+els.detach.addEventListener('click', () => vscode.postMessage({ type: 'detach' }));
+
+els.banner.addEventListener('click', (e) => {
+  if (!(e.target as HTMLElement).closest('.banner-dismiss')) return;
+  // Remember the exact text so the same problem stays hidden, but a different
+  // one still surfaces.
+  state.bannerDismissed = state.fatal ?? state.error;
+  scheduleRender();
+});
+
+els.transcript.addEventListener('click', (e: MouseEvent) => {
+  const target = e.target as HTMLElement;
+
+  const copy = target.closest('.copy-code') as HTMLElement | null;
+  if (copy) {
+    vscode.postMessage({ type: 'copy', text: decodeURIComponent(copy.dataset.code ?? '') });
+    return;
+  }
+
+  const dismiss = target.closest('.notice-dismiss') as HTMLElement | null;
+  if (dismiss) {
+    dismissNotice(state, dismiss.dataset.dismiss ?? '');
+    scheduleRender();
+    return;
+  }
+
+  const groupHeader = target.closest('.group-header') as HTMLElement | null;
+  if (groupHeader) {
+    const key = groupHeader.dataset.groupKey ?? '';
+    const box = groupHeader.parentElement;
+    const collapsed = !box?.classList.contains('collapsed');
+    box?.classList.toggle('collapsed', collapsed);
+    if (collapsed) collapsedGroups.add(key);
+    else collapsedGroups.delete(key);
+    refreshGroupHeaders();
+    return;
+  }
+
+  const toggle = target.closest('.disclosure') as HTMLElement | null;
+  if (toggle) {
+    const body = toggle.nextElementSibling as HTMLElement | null;
+    if (body) {
+      const open = body.hasAttribute('hidden');
+      if (open) body.removeAttribute('hidden');
+      else body.setAttribute('hidden', '');
+      toggle.classList.toggle('open', open);
+    }
+  }
+});
+
+function submitMessage(): void {
+  const content = els.input.value.trim();
+  if (!content || state.sending) return;
+  els.input.value = '';
+  autoGrow();
+  pushOptimisticUser(state, content);
+  vscode.postMessage({ type: 'send', content });
+  scheduleRender();
+}
+
+function autoGrow(): void {
+  els.input.style.height = 'auto';
+  els.input.style.height = `${Math.min(els.input.scrollHeight, 220)}px`;
+}
+
+// ---- rendering ----
+
+function scheduleRender(): void {
+  if (frame !== undefined) return;
+  frame = requestAnimationFrame(() => {
+    frame = undefined;
+    render();
+  });
+}
+
+function render(): void {
+  const pinned = isScrolledToBottom();
+
+  renderHeader();
+  renderBanner();
+  renderTranscript();
+  renderHumanInput();
+  renderComposer();
+
+  if (pinned) els.transcript.scrollTop = els.transcript.scrollHeight;
+}
+
+function renderHeader(): void {
+  els.title.textContent = state.title || describeSession();
+  els.status.textContent = state.status;
+  els.status.className = `status-pill status-${state.status}`;
+
+  if (state.currentState) {
+    els.state.textContent = state.currentState;
+    els.state.removeAttribute('hidden');
+  } else {
+    els.state.setAttribute('hidden', '');
+  }
+
+  const usage = state.usage;
+  if (usage?.totalTokens != null) {
+    const pct =
+      usage.usagePercent != null
+        ? ` · ${Math.round(usage.usagePercent)}%`
+        : usage.maxContextSize
+          ? ` / ${formatCount(usage.maxContextSize)}`
+          : '';
+    els.usage.textContent = `${formatCount(usage.totalTokens)} tok${pct}`;
+    els.usage.removeAttribute('hidden');
+  } else {
+    els.usage.setAttribute('hidden', '');
+  }
+
+  toggle(els.interrupt, state.status === 'running');
+  toggle(els.compact, state.sessionType === 'chat');
+}
+
+function renderBanner(): void {
+  // A dropped SSE stream is deliberately NOT surfaced here (the host just logs
+  // it): it says nothing actionable — the session is untouched and always
+  // resumable — and, with no "recovered" counterpart, the bar only ever stuck
+  // around as noise. Genuine problems (can't connect / can't load) still show
+  // via `fatal`, and real run errors via `error`.
+  const message = state.fatal ?? state.error;
+  if (!message) {
+    // Reset the dismissal when the banner clears, so a later, unrelated problem
+    // is shown again rather than silently suppressed.
+    state.bannerDismissed = undefined;
+    els.banner.setAttribute('hidden', '');
+    return;
+  }
+  if (message === state.bannerDismissed) {
+    els.banner.setAttribute('hidden', '');
+    return;
+  }
+  els.banner.className = 'banner error';
+  els.banner.innerHTML =
+    `<span class="banner-text">${escapeHtml(message)}</span>` +
+    `<button class="banner-dismiss" title="Dismiss" aria-label="Dismiss">✕</button>`;
+  els.banner.removeAttribute('hidden');
+}
+
+function renderTranscript(): void {
+  const live = new Set<string>();
+  const entries = visibleEntries(state);
+
+  // The empty-state placeholder must never linger above real entries. Remove
+  // just the node (rather than wiping the transcript), so already-rendered
+  // entries are left untouched — which also self-heals a render where the
+  // placeholder and entries wrongly ended up coexisting.
+  if (entries.length > 0) els.transcript.querySelector('.empty')?.remove();
+
+  for (const entry of entries) {
+    live.add(entry.id);
+    let node = document.getElementById(`entry-${entry.id}`);
+    if (!node) {
+      node = document.createElement('div');
+      node.id = `entry-${entry.id}`;
+      node.className = `entry entry-${entry.kind}`;
+      // Nest the entry inside its group boxes (subagent → workflow role); a
+      // root entry (no path) goes straight into the transcript.
+      ensureGroupBody((entry as { path?: string[] }).path ?? []).appendChild(node);
+    }
+    const html = entryHtml(entry);
+    if (rendered.get(entry.id) !== html) {
+      rendered.set(entry.id, html);
+      node.innerHTML = html;
+    }
+  }
+
+  for (const id of [...rendered.keys()]) {
+    if (live.has(id)) continue;
+    rendered.delete(id);
+    document.getElementById(`entry-${id}`)?.remove();
+  }
+
+  pruneEmptyGroups();
+  refreshGroupHeaders();
+
+  if (entries.length === 0) {
+    els.transcript.innerHTML = `<div class="empty">No messages yet.</div>`;
+    rendered.clear();
+    groupBoxes.clear();
+  }
+}
+
+/**
+ * Resolve (creating as needed) the body element an entry with `path` nests in.
+ * Boxes are created the first time a group is seen, in transcript order, and a
+ * group's entries are contiguous (a subagent blocks while it runs), so plain
+ * append keeps everything chronological.
+ */
+function ensureGroupBody(path: string[]): HTMLElement {
+  let parent: HTMLElement = els.transcript;
+  for (const key of path) {
+    // A single-iteration wrapper is chrome with nothing to distinguish it: its
+    // contents belong directly under the step. Once the state loops, the model
+    // flips it visible and each iteration gets its own box.
+    if (!isGroupVisible(state, key)) continue;
+    let box = groupBoxes.get(key);
+    if (!box || !box.isConnected) {
+      box = createGroupBox(key);
+      parent.appendChild(box);
+      groupBoxes.set(key, box);
+    }
+    parent = box.querySelector('.group-body') as HTMLElement;
+  }
+  return parent;
+}
+
+function createGroupBox(key: string): HTMLElement {
+  const box = document.createElement('div');
+  box.className = 'group';
+  box.dataset.key = key;
+  if (collapsedGroups.has(key)) box.classList.add('collapsed');
+  const header = document.createElement('div');
+  header.className = 'group-header';
+  header.dataset.groupKey = key;
+  const body = document.createElement('div');
+  body.className = 'group-body';
+  box.append(header, body);
+  return box;
+}
+
+/** A group with an emptied body (all its entries dismissed) is removed. */
+function pruneEmptyGroups(): void {
+  for (const [key, box] of [...groupBoxes]) {
+    const body = box.querySelector('.group-body');
+    if (!box.isConnected || (body && body.children.length === 0)) {
+      box.remove();
+      groupBoxes.delete(key);
+    }
+  }
+}
+
+/** Redraw each box header: caret (from collapse state), label, and item count. */
+function refreshGroupHeaders(): void {
+  for (const [key, box] of groupBoxes) {
+    const header = box.querySelector('.group-header') as HTMLElement;
+    const body = box.querySelector('.group-body') as HTMLElement;
+    const count = body.querySelectorAll(':scope > .entry, :scope > .group').length;
+    const collapsed = box.classList.contains('collapsed');
+    const label = state.groupLabels[key] ?? deriveGroupLabel(key);
+    // A looped state carries an X-of-Y meter instead of a bare child count, so a
+    // 49-source sweep reads as "12 / 49" on one box rather than 49 boxes.
+    const meter = stepMeter(state, key);
+    const tally = meter
+      ? `<span class="group-meter" title="${meter.total !== undefined ? 'elements completed' : 'iterations seen'}">${
+          meter.total !== undefined ? `${meter.completed} / ${meter.total}` : `×${meter.completed}`
+        }</span>`
+      : `<span class="group-count">${count}</span>`;
+    header.innerHTML =
+      `<span class="group-caret">${collapsed ? '▸' : '▾'}</span>` +
+      `<span class="group-label">${escapeHtml(label)}</span>` +
+      tally;
+  }
+}
+
+/** Fallback label for a group key with no registered display name. */
+function deriveGroupLabel(key: string): string {
+  const slash = key.lastIndexOf('/');
+  return slash === -1 ? key : key.slice(slash + 1);
+}
+
+function entryHtml(entry: Entry): string {
+  switch (entry.kind) {
+    case 'user':
+      return `
+        <div class="bubble user${entry.pending ? ' pending' : ''}">
+          <div class="role">you</div>
+          <div class="body">${renderMarkdown(entry.content)}</div>
+        </div>`;
+
+    case 'assistant': {
+      const label = entry.source ? escapeHtml(entry.source) : 'assistant';
+      const streaming = entry.streaming
+        ? '<span class="streaming" title="streaming"></span>'
+        : '';
+      // Ordered segments interleave reasoning / answer text between and after
+      // the tool calls; fall back to the flat fields for restored turns that
+      // carry no segments.
+      const body = entry.segments.length
+        ? entry.segments.map((seg) => segmentHtml(seg, entry.tools)).join('')
+        : legacyAssistantBody(entry);
+      return `
+        <div class="bubble assistant">
+          <div class="role">${label}${streaming}</div>
+          ${body}
+        </div>`;
+    }
+
+    case 'transition': {
+      const from = entry.from ? `${escapeHtml(entry.from)} → ` : '';
+      const via = entry.transition ? ` <span class="via">via ${escapeHtml(entry.transition)}</span>` : '';
+      const who = entry.emitter ? `<span class="emitter">${escapeHtml(entry.emitter)}</span> ` : '';
+      return `<div class="marker">${who}${from}<strong>${escapeHtml(entry.to)}</strong>${via}</div>`;
+    }
+
+    case 'narration':
+      return `<div class="narration">${renderMarkdown(entry.content)}</div>`;
+
+    case 'compaction': {
+      const detail =
+        entry.before != null && entry.after != null
+          ? `${formatCount(entry.before)} → ${formatCount(entry.after)} tokens`
+          : entry.strategy;
+      return `<div class="divider"><span>context compacted · ${escapeHtml(detail)}</span></div>`;
+    }
+
+    case 'notice':
+      return (
+        `<div class="notice ${entry.level}">` +
+        // A failure gets a marker so it reads as an error box in the flow, not
+        // just another grey line — the position is the point, so it has to be
+        // findable when scrolling a long run.
+        (entry.level === 'error' ? '<span class="notice-icon" aria-hidden="true">✗</span>' : '') +
+        `<span class="notice-text">${escapeHtml(entry.content)}</span>` +
+        `<button class="notice-dismiss" data-dismiss="${entry.id}" title="Dismiss" aria-label="Dismiss">✕</button>` +
+        `</div>`
+      );
+  }
+}
+
+/** Render one ordered slice of an assistant turn. */
+function segmentHtml(seg: Segment, tools: ToolCallEntry[]): string {
+  switch (seg.kind) {
+    case 'thinking':
+      return seg.text
+        ? `<div class="disclosure">Reasoning</div>
+           <div class="thinking" hidden>${renderMarkdown(seg.text)}</div>`
+        : '';
+    case 'text':
+      return seg.text ? `<div class="body">${renderMarkdown(seg.text)}</div>` : '';
+    case 'tools': {
+      const html = seg.ids
+        .map((id) => tools.find((t) => t.id === id))
+        .filter((t): t is ToolCallEntry => t !== undefined)
+        .map(toolHtml)
+        .join('');
+      return html ? `<div class="tools">${html}</div>` : '';
+    }
+  }
+}
+
+/** Flat rendering for turns without segments (restored/legacy transcripts). */
+function legacyAssistantBody(entry: Extract<Entry, { kind: 'assistant' }>): string {
+  const thinking = entry.thinking
+    ? `<div class="disclosure">Reasoning</div>
+       <div class="thinking" hidden>${renderMarkdown(entry.thinking)}</div>`
+    : '';
+  const tools = entry.tools.map(toolHtml).join('');
+  return `${thinking}
+    <div class="body">${renderMarkdown(entry.content)}</div>
+    ${tools ? `<div class="tools">${tools}</div>` : ''}`;
+}
+
+function toolHtml(tool: ToolCallEntry): string {
+  const icon = tool.status === 'pending' ? '⋯' : tool.status === 'error' ? '✕' : '✓';
+  const detail = tool.status === 'error' ? tool.error : tool.result;
+
+  // Descriptive-mode workflows inject a `wfDescription` arg — the LLM's own
+  // one-line summary of the call. Prefer it over the raw tool name as the label.
+  const wfDesc = readWfDescription(tool.args);
+  const label = wfDesc ?? tool.name;
+
+  // Keep the head to a single label so it no longer wraps against inline args.
+  // Everything else goes behind a hover (ⓘ): the real tool name — only worth
+  // revealing when a wfDescription has hidden it — and the call's arguments.
+  const argsText = stringifyArgs(tool.args);
+  const info = [wfDesc ? tool.name : '', argsText].filter((s) => s.trim()).join('\n\n');
+
+  const body =
+    detail === undefined || detail === null
+      ? ''
+      : `<div class="disclosure">Result</div>
+         <pre class="tool-result" hidden>${escapeHtml(stringify(detail))}</pre>`;
+  return `
+    <div class="tool tool-${tool.status}">
+      <div class="tool-head">
+        <span class="tool-status">${icon}</span>
+        <span class="${wfDesc ? 'tool-desc' : 'tool-name'}">${escapeHtml(label)}</span>
+        ${
+          info
+            ? `<span class="tool-info" title="${escapeHtml(info)}" aria-label="Tool call details" role="img">ⓘ</span>`
+            : ''
+        }
+      </div>
+      ${body}
+    </div>`;
+}
+
+/**
+ * The LLM's one-line description of a call, injected as a `wfDescription` arg by
+ * descriptive-mode workflows (StateMachineAgent.wrapToolForDescriptive). Shown
+ * in place of the raw tool name when present.
+ */
+function readWfDescription(args: unknown): string | undefined {
+  if (!args || typeof args !== 'object') return undefined;
+  const v = (args as Record<string, unknown>).wfDescription;
+  if (typeof v !== 'string') return undefined;
+  const trimmed = v.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+/** Pretty-print a call's arguments for the hover tooltip, minus wfDescription. */
+function stringifyArgs(args: unknown): string {
+  if (args == null) return '';
+  if (typeof args !== 'object') return stringify(args);
+  const rest = { ...(args as Record<string, unknown>) };
+  delete rest.wfDescription;
+  return Object.keys(rest).length === 0 ? '' : stringify(rest);
+}
+
+function renderHumanInput(): void {
+  const request = state.awaitingInput;
+  // Iterative workflows answer their HumanInTheLoop through the composer,
+  // one message per iteration — a button form would be redundant there.
+  if (!request || state.iterative) {
+    els.humanInput.setAttribute('hidden', '');
+    els.humanInput.innerHTML = '';
+    return;
+  }
+
+  const key = JSON.stringify(request);
+  if (els.humanInput.dataset.key === key) return;
+  els.humanInput.dataset.key = key;
+
+  els.humanInput.innerHTML = `
+    <div class="prompt">${renderMarkdown(request.prompt)}</div>
+    <div class="options"></div>
+  `;
+  const options = els.humanInput.querySelector('.options')!;
+
+  for (const option of request.options) {
+    const wrap = document.createElement('div');
+    wrap.className = 'option';
+
+    const button = document.createElement('button');
+    button.className = 'option-button';
+    button.textContent = option.label || option.name;
+    if (option.description) button.title = option.description;
+
+    const params = option.requiredParams ?? [];
+    const fields: Array<{ name: string; type?: string; el: HTMLInputElement | HTMLTextAreaElement }> = [];
+
+    if (params.length > 0) {
+      const form = document.createElement('div');
+      form.className = 'option-params';
+      for (const param of params) {
+        const label = document.createElement('label');
+        label.textContent = param.label || param.name;
+        const control =
+          param.type === 'text' || param.type === 'string'
+            ? document.createElement('textarea')
+            : document.createElement('input');
+        if (control instanceof HTMLInputElement) {
+          control.type = param.type === 'number' ? 'number' : 'text';
+        } else {
+          control.rows = 3;
+        }
+        label.appendChild(control);
+        form.appendChild(label);
+        fields.push({ name: param.name, type: param.type, el: control });
+      }
+      wrap.appendChild(form);
+    }
+
+    button.addEventListener('click', () => {
+      const payload: Record<string, unknown> = {};
+      for (const field of fields) {
+        const raw = field.el.value;
+        payload[field.name] =
+          field.type === 'number'
+            ? Number(raw)
+            : field.type === 'boolean'
+              ? raw === 'true'
+              : raw;
+      }
+      vscode.postMessage({
+        type: 'input',
+        option: option.name,
+        params: fields.length > 0 ? payload : undefined,
+      });
+      state.awaitingInput = undefined;
+      state.sending = true;
+      scheduleRender();
+    });
+
+    wrap.appendChild(button);
+    options.appendChild(wrap);
+  }
+
+  els.humanInput.removeAttribute('hidden');
+}
+
+function renderComposer(): void {
+  // Chats always take input. Iterative workflows only accept it while parked
+  // at their HumanInTheLoop state — that pause *is* the iteration boundary.
+  const enabled =
+    state.sessionType === 'chat' || (state.iterative && state.awaitingInput !== undefined);
+  toggle(els.composer, enabled);
+  if (!enabled) return;
+
+  // Lock on the optimistic send flag OR a genuinely running turn, so a
+  // restored in-flight run reads as busy — and, conversely, a finished run
+  // always unlocks even if the local `sending` flag was somehow left set.
+  const locked = state.sending || state.status === 'running';
+  els.input.disabled = locked;
+  els.send.disabled = locked;
+  els.send.textContent = locked ? 'Sending…' : 'Send';
+  els.input.placeholder = state.iterative
+    ? 'Describe the next iteration…'
+    : 'Send a message…';
+}
+
+// ---- helpers ----
+
+function describeSession(): string {
+  return sessionKindLabel(state.sessionType, state.iterative);
+}
+
+function isScrolledToBottom(): boolean {
+  const el = els.transcript;
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 60;
+}
+
+function toggle(el: HTMLElement, visible: boolean): void {
+  if (visible) el.removeAttribute('hidden');
+  else el.setAttribute('hidden', '');
+}
+
+function stringify(value: unknown): string {
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value, null, 2) ?? String(value);
+  } catch {
+    return String(value);
+  }
+}
+
+function formatCount(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
+vscode.postMessage({ type: 'ready' });

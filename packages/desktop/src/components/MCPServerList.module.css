@@ -1,0 +1,371 @@
+/* MCP Server List Styles */
+.container {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-height: 100%;
+  padding: 20px;
+  padding-top: 60px; /* Space for close button */
+  background-color: var(--bg-primary, #ffffff);
+  color: var(--text-primary, var(--text-primary));
+  overflow-y: auto;
+}
+
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 24px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--border-color, var(--border-color));
+}
+
+.title {
+  font-size: 24px;
+  font-weight: 600;
+  margin: 0;
+  color: var(--text-primary, var(--text-primary));
+}
+
+.createButton {
+  background-color: var(--primary-color, var(--primary));
+  color: white;
+  border: none;
+  padding: 8px 16px;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.2s ease;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.createButton:hover:not(:disabled) {
+  background-color: var(--primary-hover, var(--primary-hover));
+}
+
+.createButton:disabled {
+  background-color: var(--disabled-color, var(--bg-disabled));
+  cursor: not-allowed;
+}
+
+.loading {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 200px;
+  font-size: 16px;
+  color: var(--text-secondary, var(--text-muted));
+}
+
+.error {
+  background-color: var(--error-bg, #fee);
+  color: var(--error-text, #c33);
+  padding: 16px;
+  border-radius: 6px;
+  border: 1px solid var(--error-border, #fcc);
+  margin: 16px 0;
+}
+
+/* Empty State */
+.emptyState {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 60px 20px;
+  text-align: center;
+  background-color: var(--bg-secondary, var(--bg-secondary));
+  border-radius: 12px;
+  border: 2px dashed var(--border-color, var(--border-color));
+}
+
+.emptyStateIcon {
+  font-size: 48px;
+  margin-bottom: 16px;
+  opacity: 0.6;
+}
+
+.emptyStateTitle {
+  font-size: 20px;
+  font-weight: 600;
+  margin: 0 0 8px 0;
+  color: var(--text-primary, var(--text-primary));
+}
+
+.emptyStateDescription {
+  font-size: 14px;
+  color: var(--text-secondary, var(--text-muted));
+  margin: 0 0 24px 0;
+  max-width: 400px;
+  line-height: 1.5;
+}
+
+.emptyStateButton {
+  background-color: var(--primary-color, var(--primary));
+  color: white;
+  border: none;
+  padding: 12px 24px;
+  border-radius: 6px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.2s ease;
+}
+
+.emptyStateButton:hover {
+  background-color: var(--primary-hover, var(--primary-hover));
+}
+
+/* Server List */
+.serverList {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.serverList::-webkit-scrollbar {
+  width: 8px;
+}
+
+.serverList::-webkit-scrollbar-track {
+  background: var(--bg-secondary, var(--bg-secondary));
+  border-radius: 4px;
+}
+
+.serverList::-webkit-scrollbar-thumb {
+  background: var(--border-color, var(--bg-disabled));
+  border-radius: 4px;
+}
+
+.serverList::-webkit-scrollbar-thumb:hover {
+  background: var(--text-secondary, var(--bg-disabled));
+}
+
+.serverCard {
+  background-color: var(--bg-secondary, var(--bg-secondary));
+  border: 1px solid var(--border-color, var(--border-color));
+  border-radius: 8px;
+  padding: 20px;
+  transition: box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.serverCard:hover {
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+  border-color: var(--border-hover, var(--primary));
+}
+
+.serverHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-bottom: 12px;
+}
+
+.serverInfo {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+}
+
+.serverDetails {
+  flex: 1;
+  min-width: 0;
+}
+
+.serverName {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 0 0 6px 0;
+  color: var(--text-primary, var(--text-primary));
+  word-break: break-word;
+}
+
+.serverMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.typeBadge {
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.serverTypeStdio {
+  background-color: var(--badge-bg-info, var(--info-light));
+  color: var(--badge-text-info, #1565c0);
+}
+
+.serverTypeDefault {
+  background-color: var(--badge-bg-default, var(--bg-secondary));
+  color: var(--badge-text-default, var(--text-muted));
+}
+
+.capabilitiesInfo {
+  font-size: 12px;
+  color: var(--text-secondary, var(--text-muted));
+  background-color: var(--bg-tertiary, var(--bg-secondary));
+  padding: 2px 6px;
+  border-radius: 3px;
+}
+
+.serverActions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.actionButton {
+  background: none;
+  border: 1px solid var(--border-color, var(--border-color));
+  padding: 6px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  height: 32px;
+  color: var(--text-secondary, var(--text-muted));
+}
+
+.actionButton:hover:not(:disabled) {
+  background-color: var(--bg-hover, var(--bg-secondary));
+  border-color: var(--border-hover, var(--primary));
+}
+
+.actionButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.deleteButton:hover:not(:disabled) {
+  background-color: var(--error-bg, var(--error-bg));
+  border-color: var(--error-border, var(--error-border));
+  color: var(--error-text, var(--error-text));
+}
+
+.testResult {
+  padding: 8px 12px;
+  border-radius: 4px;
+  font-size: 14px;
+  font-weight: 500;
+  margin-bottom: 12px;
+}
+
+.testSuccess {
+  background-color: var(--success-bg, var(--success-bg));
+  color: var(--success-text, var(--success-text));
+  border: 1px solid var(--success-border, var(--success-border));
+}
+
+.testError {
+  background-color: var(--error-bg, var(--error-bg));
+  color: var(--error-text, #c33);
+  border: 1px solid var(--error-border, var(--error-border));
+}
+
+.serverFooter {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-light, var(--border-color));
+  gap: 16px;
+}
+
+.serverCommand {
+  flex: 1;
+  min-width: 0;
+}
+
+.serverCommand span {
+  font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
+  font-size: 13px;
+  color: var(--text-secondary, var(--text-muted));
+  background-color: var(--bg-tertiary, var(--bg-secondary));
+  padding: 2px 4px;
+  border-radius: 3px;
+  word-break: break-all;
+}
+
+.serverMetadata {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.envInfo {
+  font-size: 11px;
+  color: var(--text-secondary, var(--text-muted));
+  background-color: var(--bg-tertiary, var(--bg-secondary));
+  padding: 2px 6px;
+  border-radius: 3px;
+}
+
+.descriptionInfo {
+  font-size: 11px;
+  color: var(--text-secondary, var(--text-muted));
+  font-style: italic;
+}
+
+/* Status Icons */
+.statusIconInactive {
+  color: var(--text-disabled, var(--text-muted));
+  font-size: 16px;
+}
+
+.statusIconSuccess {
+  color: var(--success-text, var(--success-text));
+  font-size: 16px;
+  font-weight: bold;
+}
+
+.statusIconError {
+  color: var(--error-text, var(--error-text));
+  font-size: 16px;
+  font-weight: bold;
+}
+
+/* Responsive Design */
+@media (max-width: 768px) {
+  .container {
+    padding: 16px;
+  }
+
+  .serverHeader {
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .serverActions {
+    align-self: flex-end;
+  }
+
+  .serverFooter {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .serverMetadata {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+}
+
+/* Dark theme support */

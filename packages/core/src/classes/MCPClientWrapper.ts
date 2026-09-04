@@ -1,0 +1,599 @@
+import * as fs from 'fs'; // Added for synchronous file operations
+import * as fsPromises from 'fs/promises';
+import * as os from 'os';
+import * as _path from 'path';
+
+import { Client as MCPClient } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { LoggingMessageNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
+
+import { getAbilityRegistry } from '../abilities/AbilityRegistry.js';
+import { startPythonSandboxIPCProxy } from '../lib/mcp_extra_ipc.js';
+import { FileService } from '../services/FileService.js';
+import type { AbilityMapping } from '../types/ability.js';
+
+import { Tool, ToolExecutionResult, MessageImage } from './LLMExecutor.js';
+
+/**
+ * Convert a raw MCP `CallToolResult` into the value a tool executor
+ * hands back. The result's `content` is a heterogeneous block array —
+ * `{type:'text',text}` and `{type:'image',data,mimeType}` (base64). When
+ * it carries image blocks (e.g. a Playwright screenshot), return the
+ * structured {@link ToolExecutionResult} so the executor can forward the
+ * images to the model as real vision content instead of a useless
+ * base64 string. Text-only / non-content results keep the prior
+ * behaviour exactly (the whole result is JSON-stringified) so nothing
+ * changes for the hundreds of text-returning MCP tools.
+ */
+export function mcpResultToToolOutput(result: unknown): string | ToolExecutionResult {
+  const content = (result as { content?: unknown })?.content;
+  if (Array.isArray(content)) {
+    const images: MessageImage[] = [];
+    for (const block of content) {
+      if (block && typeof block === 'object' && (block as { type?: unknown }).type === 'image') {
+        const data = (block as { data?: unknown }).data;
+        if (typeof data === 'string' && data.length > 0) {
+          const mime = (block as { mimeType?: unknown }).mimeType;
+          images.push({ data, mimeType: typeof mime === 'string' && mime ? mime : 'image/png' });
+        }
+      }
+    }
+    if (images.length > 0) {
+      const text = content
+        .filter((b): b is { type: 'text'; text: string } =>
+          !!b && typeof b === 'object' && (b as { type?: unknown }).type === 'text' && typeof (b as { text?: unknown }).text === 'string')
+        .map(b => b.text)
+        .join('\n');
+      return { content: text || `[${images.length} image(s) returned by the tool]`, images };
+    }
+  }
+  return JSON.stringify(result);
+}
+
+/**
+ * Diagnostic logger. Stays silent unless `SYNDATIS_DEBUG_MCP=1` so
+ * day-to-day workflow runs don't drown the user's terminal in MCP
+ * connection / tool-listing noise. `console.error` / `console.warn`
+ * call sites are left intact — those signal real problems.
+ */
+function mcpDebug(...args: unknown[]): void {
+  if (process.env.SYNDATIS_DEBUG_MCP === '1') {
+    console.log(...args);
+  }
+}
+
+/** Minimal parent environment inherited by stdio children. Secrets must be opted in per server. */
+function safeInheritedEnvironment(): Record<string, string> {
+  const names = [
+    'HOME', 'LOGNAME', 'PATH', 'SHELL', 'TERM', 'USER',
+    'SystemRoot', 'ComSpec', 'PATHEXT', 'WINDIR', 'TEMP', 'TMP',
+  ];
+  const env: Record<string, string> = {};
+  for (const name of names) {
+    const value = process.env[name];
+    if (value !== undefined) env[name] = value;
+  }
+  return env;
+}
+
+/**
+ * Match a tool name against one of the entries in an ability's
+ * tool-name list (the value array in mcp.json's `abilities` map).
+ *
+ * A `*` in the pattern matches any sequence (including empty). All
+ * other characters are matched literally — the pattern is NOT a full
+ * regex, just `*` as a wildcard, which is what every other tool /
+ * shell glob convention does. Implemented by escaping non-`*`
+ * characters before splicing in `.*`, so a `(`, `+`, or `.` in a
+ * tool name doesn't accidentally turn into a regex metachar.
+ *
+ * Exported for unit tests; the runtime use site is `buildToolMap`.
+ */
+export function toolMatchesPattern(toolName: string, pattern: string): boolean {
+  if (pattern === '*') return true;
+  if (!pattern.includes('*')) return pattern === toolName;
+  // Translate glob → regex: escape regex metachars except `*`, then
+  // replace `*` with `.*`. Anchored on both sides so `"foo_*"`
+  // doesn't accidentally match `prefix_foo_bar`.
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+  return new RegExp(`^${escaped}$`).test(toolName);
+}
+
+/**
+ * Returns true when the tool name matches any entry in the pattern
+ * list, OR when the list is empty (legacy "all tools" sentinel). The
+ * union semantics let workflows write things like
+ * `["clear", "browser_*"]` to grant the ability to the special-case
+ * tool plus the entire prefix family.
+ */
+export function toolMatchesAnyPattern(toolName: string, patterns: string[]): boolean {
+  if (patterns.length === 0) return true;
+  return patterns.some((p) => toolMatchesPattern(toolName, p));
+}
+
+export interface MCPServerConfig {
+  name: string;
+  type: 'stdio'; // Assuming only stdio for now based on prompt
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+  abilities?: Record<string, string[]>; // Abilities provided by this server: { "ability:name": ["tool1", "tool2"] }
+}
+
+export interface MCPConfig {
+  servers: MCPServerConfig[];
+}
+
+export class MCPClientWrapper {
+  private clients: Map<string, MCPClient> = new Map();
+  private toolMap: Map<string, Tool[]> = new Map();
+  private pythonSandboxProxyTools = new Set<string>();
+  private serverNamesFilter: string[] | undefined;
+
+  constructor(serverNamesFilter?: string[]) {
+    this.serverNamesFilter = serverNamesFilter;
+  }
+
+  /**
+   * Initializes MCP clients based on the mcp.json config file in
+   * `~/.synagent`. If the file is missing or fails to parse, the
+   * wrapper ends up with no clients (prior behaviour).
+   */
+  public async initializeClients(
+    additionalEnv?: Record<string, string>,
+    additionalEnvByServer?: Record<string, Record<string, string>>,
+  ): Promise<void> {
+    const configPathToUse = _path.join(FileService.getSynagentDir(), 'mcp.json');
+
+    let config: MCPConfig;
+    try {
+      const configFileContent = fs.readFileSync(configPathToUse, 'utf-8');
+      config = JSON.parse(configFileContent);
+    } catch (error) {
+      console.error(`Error reading or parsing mcp.json at ${configPathToUse}:`, error);
+      return;
+    }
+
+    await this.initializeClientsFromConfig(config, additionalEnv, additionalEnvByServer);
+  }
+
+  /**
+   * Initialize MCP clients directly from an inline `MCPConfig` object,
+   * bypassing `~/.synagent/mcp.json`. Designed for tests that need a
+   * self-contained MCP setup — pass only the servers the test requires
+   * so it does not depend on whatever happens to be in the user's
+   * global mcp.json.
+   *
+   * The server-names filter passed to the constructor is still
+   * honoured; pass `undefined` to that to let all inline servers
+   * through.
+   */
+  public async initializeClientsFromConfig(
+    config: MCPConfig,
+    additionalEnv?: Record<string, string>,
+    additionalEnvByServer?: Record<string, Record<string, string>>,
+  ): Promise<void> {
+    for (const serverConfig of config.servers) {
+      if (this.serverNamesFilter !== undefined && !this.serverNamesFilter.includes(serverConfig.name)) {
+        continue;
+      }
+      await this.connectServer(serverConfig, {
+        ...additionalEnv,
+        ...additionalEnvByServer?.[serverConfig.name],
+      });
+    }
+  }
+
+  /**
+   * Connect and register a single MCP server. Used by both
+   * file-based and inline initialization paths.
+   */
+  private async connectServer(
+    serverConfig: MCPServerConfig,
+    additionalEnv?: Record<string, string>,
+  ): Promise<void> {
+    const finalEnv: Record<string, string> = safeInheritedEnvironment();
+
+    if (serverConfig.env) {
+      Object.assign(finalEnv, serverConfig.env);
+    }
+    if (additionalEnv) {
+      Object.assign(finalEnv, additionalEnv);
+    }
+
+    if ((serverConfig.type ?? 'stdio') !== 'stdio') {
+      throw new Error(`Unsupported MCP transport '${serverConfig.type}' for server '${serverConfig.name}'`);
+    }
+
+    try {
+      const resolvedCommand = serverConfig.command;
+      const resolvedArgs = [...(serverConfig.args || [])];
+
+      Object.keys(finalEnv).forEach(key => {
+        if (finalEnv[key] === undefined) {
+          delete finalEnv[key];
+        }
+      });
+
+      // `stderr: 'pipe'` keeps the child's diagnostic output OUT of the
+      // parent's terminal (the default `'inherit'` floods our TUI with
+      // every MCP server's startup banner / log lines). We attach our
+      // own listener below so the output is still available — gated by
+      // SYNDATIS_DEBUG_MCP=1 — for actual debugging.
+      const transport = new StdioClientTransport({
+        command: resolvedCommand,
+        args: resolvedArgs,
+        env: finalEnv,
+        stderr: 'pipe',
+      });
+      // Forward each line to the gated debug logger so users opting into
+      // SYNDATIS_DEBUG_MCP can still see what every server is saying.
+      const stderrStream = (transport as unknown as { stderr?: NodeJS.ReadableStream }).stderr;
+      if (stderrStream) {
+        let leftover = '';
+        stderrStream.on('data', (chunk: Buffer | string) => {
+          const text = leftover + (typeof chunk === 'string' ? chunk : chunk.toString('utf8'));
+          const lines = text.split('\n');
+          leftover = lines.pop() ?? '';
+          for (const line of lines) {
+            if (line.length > 0) mcpDebug(`[${serverConfig.name} stderr]`, line);
+          }
+        });
+        stderrStream.on('end', () => {
+          if (leftover.length > 0) mcpDebug(`[${serverConfig.name} stderr]`, leftover);
+        });
+      }
+
+      const client = new MCPClient({
+        name: 'mcp-client-wrapper',
+        version: '1.0.0',
+      });
+
+      client.onerror = (err) => {
+        console.error(`Client error for ${serverConfig.name}:`, err);
+      };
+
+      client.setNotificationHandler(LoggingMessageNotificationSchema, (notification) => {
+        mcpDebug(`[${serverConfig.name} log]:`, notification.params.data);
+      });
+
+      try {
+        mcpDebug('Awaiting client connect for ' + serverConfig.name);
+        await client.connect(transport);
+        mcpDebug('Client connected, setting map');
+        this.clients.set(serverConfig.name, client);
+
+        try {
+          mcpDebug('Listing tools...');
+          const toolsList = await client.listTools();
+          this.buildToolMap(serverConfig.name, toolsList.tools as unknown as Tool[], serverConfig.abilities || {});
+        } catch (toolsError) {
+          console.error(`Error fetching tools for server ${serverConfig.name}:`, toolsError);
+          this.clients.delete(serverConfig.name);
+          try {
+            await client.close();
+          } catch (closeError) {
+            console.error(`Error closing failed client for ${serverConfig.name}:`, closeError);
+          }
+          return;
+        }
+      } catch (connectError) {
+        console.error(
+          `Failed to connect to ${serverConfig.name}:`,
+          connectError instanceof Error ? connectError.message : String(connectError),
+        );
+        return;
+      }
+    } catch (error) {
+      console.error(`Error initializing client for server ${serverConfig.name}:`, error);
+    }
+  }
+
+ /**
+   * Builds the tool map from the list of tools and registers abilities.
+   * @param serverName The name of the server.
+   * @param toolsList The list of tools from client.listTools().
+   * @param abilitiesMap The abilities configuration from mcp.json: { "ability:name": ["tool1", "tool2"] }
+   */
+  private buildToolMap(serverName: string, toolsList: Tool[], abilitiesMap: Record<string, string[]>): void {
+    const tools: Tool[] = [];
+    const registry = getAbilityRegistry();
+
+    // Convert abilities map to AbilityMapping[] format for registration
+    const abilityMappings: AbilityMapping[] = [];
+    for (const [ability, toolNames] of Object.entries(abilitiesMap)) {
+      abilityMappings.push({
+        ability,
+        tools: toolNames,
+      });
+    }
+
+    // Register server-level abilities with the registry
+    registry.registerServerAbilities(serverName, abilityMappings);
+
+    // Iterate directly over the toolsList array
+    for (const toolInfo of toolsList) {
+      const parameters: Tool['parameters'] = [];
+
+      // Access inputSchema and properties based on user provided structure
+      if ((toolInfo as any).inputSchema && (toolInfo as any).inputSchema.properties) {
+        const requiredParams = (toolInfo as any).inputSchema.required || [];
+
+        for (const propName in (toolInfo as any).inputSchema.properties) {
+          if (Object.prototype.hasOwnProperty.call((toolInfo as any).inputSchema.properties, propName)) {
+            const prop = (toolInfo as any).inputSchema.properties[propName];
+            parameters.push({
+              name: propName,
+              type: prop.type,
+              description: prop.description,
+              required: requiredParams.includes(propName),
+            });
+          }
+        }
+      }
+
+      const executor = async (params: Record<string, unknown>): Promise<string | ToolExecutionResult> => {
+        const result = await this.executeTool(serverName, toolInfo.name, params);
+        // Preserve image blocks (e.g. Playwright screenshots) as vision
+        // content instead of stringifying them into an unreadable base64
+        // blob; text-only results are JSON-stringified exactly as before.
+        return mcpResultToToolOutput(result);
+      };
+
+      const tool: Tool = {
+        name: toolInfo.name,
+        description: toolInfo.description,
+        parameters: parameters,
+        executor: executor,
+      };
+
+      tools.push(tool);
+
+      // Determine which abilities this specific tool has.
+      //
+      // Matching rules for the `abilities` map in mcp.json:
+      //   • `[]` (empty array)           → every tool on this server
+      //                                    has the ability (legacy
+      //                                    "all" sentinel, kept for
+      //                                    back-compat).
+      //   • `["*"]`                      → also matches every tool;
+      //                                    explicit alias for the
+      //                                    empty-list shorthand.
+      //   • `["foo", "bar"]`             → exact-name match.
+      //   • `["browser_*"]`              → glob prefix match (`*`
+      //                                    matches any sequence,
+      //                                    including empty). Useful
+      //                                    for verbose servers
+      //                                    (Playwright, smartsheet,
+      //                                    etc.) where naming a
+      //                                    common prefix is much
+      //                                    less effort than
+      //                                    enumerating every tool.
+      //   • Mixed entries — `["click", "browser_*"]` — work as the
+      //     union of every entry's match.
+      const toolAbilities: string[] = [];
+      for (const [ability, toolNames] of Object.entries(abilitiesMap)) {
+        if (toolMatchesAnyPattern(toolInfo.name, toolNames)) {
+          toolAbilities.push(ability);
+        }
+      }
+
+      // Register the tool with its abilities
+      registry.registerTool(tool, serverName, toolAbilities);
+    }
+
+    this.toolMap.set(serverName, tools);
+    mcpDebug(`Tool map built for server: ${serverName} with ${tools.length} tools.`);
+    mcpDebug(`Registered abilities for server: ${JSON.stringify(abilityMappings)}`);
+  }
+
+  /**
+   * Gets the tool map for a specific server.
+   * @param serverName The name of the server.
+   * @returns An array of Tools for the server, or undefined if the server is not found.
+   */
+  public getToolsForServer(serverName: string): Tool[] | undefined {
+    return this.toolMap.get(serverName);
+  }
+
+  /**
+   * Gets all initialized MCP clients.
+   * @returns A Map of server names to MCPClient instances.
+   */
+  public getClients(): Map<string, MCPClient> {
+    return this.clients;
+  }
+
+  /** Exact server/tool pairs written into the sandbox's generated tool manifest. */
+  public canProxyToolToPythonSandbox(serverName: string, toolName: string): boolean {
+    return this.pythonSandboxProxyTools.has(JSON.stringify([serverName, toolName]));
+  }
+
+  // Method to execute a tool using the new SDK's callTool method.
+  //
+  // The MCP SDK's default request timeout is 60s. Tools that drive a
+  // language server (e.g. Serena's `find_symbol`/`read_file` while
+  // clangd is indexing a large project) or an LLM probe can exceed that
+  // on first use, so we bump the per-call timeout to 5 minutes and let
+  // progress notifications reset the clock. Callers can override
+  // `SYNDATIS_MCP_TIMEOUT_MS` for slower environments.
+  public async executeTool(serverName: string, toolName: string, args: Record<string, unknown>): Promise<unknown> {
+    const client = this.clients.get(serverName);
+    if (!client) {
+      throw new Error(`Client not found for server: ${serverName}`);
+    }
+
+    const envTimeout = Number.parseInt(process.env.SYNDATIS_MCP_TIMEOUT_MS ?? '', 10);
+    const timeout = Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : 300_000;
+
+    try {
+      const result = await client.callTool(
+        { name: toolName, arguments: args },
+        undefined,
+        { timeout, resetTimeoutOnProgress: true },
+      );
+      return result;
+    } catch (error) {
+      console.error(`Error executing tool "${toolName}" on server "${serverName}":`, error);
+      throw error; // Re-throw the error after logging
+    }
+  } // End of executeTool method
+
+  /**
+   * Prepares the environment for the Python Sandbox IPC proxy.
+   * Creates a temporary directory, an empty external_tools.json,
+   * and starts the IPC proxy.
+   * @returns A promise that resolves to an object containing the IPC port,
+   *          the path to external_tools.json, a function to stop the IPC proxy,
+   *          and a function to clean up temporary resources.
+   */
+  public async preparePythonSandboxProxyEnvironment(): Promise<{
+    ipcPort: number;
+    ipcToken: string;
+    externalToolsJsonPath: string;
+    stopIPCProxy: () => Promise<void>;
+    cleanupTemporaryResources: () => Promise<void>;
+  }> {
+    // Create a unique temporary directory
+    const uniqueSuffix = `${Date.now()}-${Math.random().toString(36).substring(2, 15)}`;
+    const tempDirPath = _path.join(os.tmpdir(), `python-sandbox-ipc-${uniqueSuffix}`);
+    await fsPromises.mkdir(tempDirPath, { recursive: true });
+
+    // Define the path for external_tools.json
+    const externalToolsJsonPath = _path.join(tempDirPath, 'external_tools.json');
+
+    // Asynchronously write an empty JSON array to external_tools.json
+    await fsPromises.writeFile(externalToolsJsonPath, JSON.stringify([]));
+
+    // Start the Python Sandbox IPC Proxy
+    const { ipcPort, ipcToken, stop: stopIPCProxy } = await startPythonSandboxIPCProxy(this);
+
+    // Define an asynchronous cleanup function
+    const cleanupTemporaryResources = async (): Promise<void> => {
+      try {
+        await fsPromises.unlink(externalToolsJsonPath);
+      } catch (error) {
+        console.error(`Error deleting external_tools.json at ${externalToolsJsonPath}:`, error);
+        // Continue to attempt to remove the directory
+      }
+      try {
+        await fsPromises.rm(tempDirPath, { recursive: true, force: true });
+      } catch (error) {
+        console.error(`Error deleting temporary directory ${tempDirPath}:`, error);
+      }
+    };
+
+    return {
+      ipcPort,
+      ipcToken,
+      externalToolsJsonPath,
+      stopIPCProxy,
+      cleanupTemporaryResources,
+    };
+  }
+
+/**
+   * Finalizes the external tools configuration for the Python Sandbox.
+   * It gathers tool definitions from specified MCP servers and writes them
+   * to a JSON file.
+   * @param externalToolsJsonPath The path to the external_tools.json file.
+   * @param targetServerNames An array of server names whose tools should be included.
+   * @returns A promise that resolves when the operation is complete.
+   */
+  public async finalizeExternalToolsConfigForPythonSandbox(
+    externalToolsJsonPath: string,
+    targetServerNames: string[],
+    allowedToolNames?: string[] // New optional parameter
+  ): Promise<void> {
+    mcpDebug(`[MCPClientWrapper.finalizeExternalToolsConfigForPythonSandbox] Called with:`);
+    mcpDebug(`  externalToolsJsonPath: ${externalToolsJsonPath}`);
+    mcpDebug(`  targetServerNames: ${JSON.stringify(targetServerNames)}`);
+    mcpDebug(`  allowedToolNames: ${JSON.stringify(allowedToolNames)}`);
+
+    const finalToolDefinitions: Partial<Tool>[] = [];
+    const proxyTools = new Set<string>();
+
+    for (const serverName of targetServerNames) {
+      mcpDebug(`[MCPClientWrapper.finalizeExternalToolsConfigForPythonSandbox] Processing server: ${serverName}`);
+      const initialToolsForServer = this.getToolsForServer(serverName);
+      mcpDebug(`  Initial tools from getToolsForServer('${serverName}'): ${initialToolsForServer ? initialToolsForServer.length : 'undefined'} tools`);
+      if (initialToolsForServer) {
+        mcpDebug(`    Tool names: ${initialToolsForServer.map(t => t.name).join(', ')}`);
+      }
+
+      let toolsForThisServer = initialToolsForServer;
+
+      if (toolsForThisServer) {
+        // Filter tools if allowedToolNames is provided and has entries
+        if (allowedToolNames && allowedToolNames.length > 0) {
+          mcpDebug(`  Applying allowedToolNames filter: ${JSON.stringify(allowedToolNames)}`);
+          toolsForThisServer = toolsForThisServer.filter(tool => allowedToolNames.includes(tool.name));
+          mcpDebug(`    Tools after filtering: ${toolsForThisServer.length} tools`);
+          if (toolsForThisServer.length > 0) {
+            mcpDebug(`      Filtered tool names: ${toolsForThisServer.map(t => t.name).join(', ')}`);
+          }
+        } else {
+          mcpDebug(`  No allowedToolNames filter applied or allowedToolNames is empty.`);
+        }
+
+        const formattedTools = toolsForThisServer.map(tool => ({
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.parameters, // Assuming parameters is already in the desired format
+          serverName: serverName, // Include serverName for context in the JSON
+        }));
+        mcpDebug(`    Formatted ${formattedTools.length} tools for server ${serverName}.`);
+        finalToolDefinitions.push(...formattedTools);
+        for (const tool of toolsForThisServer) {
+          proxyTools.add(JSON.stringify([serverName, tool.name]));
+        }
+      } else {
+        mcpDebug(`  No tools found or returned for server: ${serverName}`);
+      }
+    }
+    mcpDebug(`[MCPClientWrapper.finalizeExternalToolsConfigForPythonSandbox] finalToolDefinitions before stringify: ${JSON.stringify(finalToolDefinitions, null, 2)}`);
+
+    try {
+      const jsonData = JSON.stringify(finalToolDefinitions, null, 2);
+      await fsPromises.writeFile(externalToolsJsonPath, jsonData);
+      this.pythonSandboxProxyTools = proxyTools;
+      mcpDebug(`Final tool definitions written to ${externalToolsJsonPath}:`);
+      mcpDebug(jsonData);
+    } catch (error) {
+      console.error(`Error writing final tool definitions to ${externalToolsJsonPath}:`, error);
+      throw error; // Re-throw the error to indicate failure
+    }
+  }
+  public async close(): Promise<void> {
+    for (const [serverName, client] of this.clients.entries()) {
+      try {
+        const transport = client.transport as StdioClientTransport;
+        await client.close();
+
+        const proc = (transport as any)._childProcess ?? (transport as any)._process;
+        if (proc && !proc.killed) {
+          proc.kill("SIGINT");
+
+          const startTime = Date.now();
+          while (!proc.killed && Date.now() - startTime < 2000) {
+            await new Promise(r => setTimeout(r, 100));
+          }
+
+          if (!proc.killed) {
+            proc.kill("SIGKILL");
+          }
+
+          proc.stdout?.destroy();
+          proc.stderr?.destroy();
+          proc.stdin?.end();
+        }
+      } catch (error) {
+        console.error(`Error closing client for server ${serverName}:`, error);
+      }
+    }
+
+    this.clients.clear();
+    this.toolMap.clear();
+    this.pythonSandboxProxyTools.clear();
+  }
+}

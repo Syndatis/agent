@@ -1,0 +1,138 @@
+{
+  "name": "research-council",
+  "description": "A read-only research council: two or three models explore a project in parallel, then the lead reconciles their independent findings into ONE concrete, code-level analysis and implementation plan — without editing anything. Run it standalone for pure code analysis (no writes), or as the research phase of a larger workflow (the coding council delegates its research phase to it).",
+  "version": "1.0.0",
+  "initialState": "explore",
+  "descriptiveModeDefault": true,
+  "defaultHistoryMode": "clear",
+  "maxIterations": 1000,
+  "inputParameters": [
+    {
+      "name": "projectFolder",
+      "type": "projectDirectory",
+      "label": "Project directory",
+      "description": "Absolute path to the project the council analyzes (read-only).",
+      "required": true
+    },
+    {
+      "name": "query",
+      "type": "string",
+      "label": "Your request",
+      "description": "What the council should analyze — the question or task to investigate. No files are modified.",
+      "required": true,
+      "multiline": true
+    },
+    {
+      "name": "mainConnection",
+      "type": "connection",
+      "label": "Main (primary) connection",
+      "description": "Connection id for the primary model — it explores and synthesizes the final analysis.",
+      "required": true
+    },
+    {
+      "name": "secondaryConnection",
+      "type": "connection",
+      "label": "Secondary connection",
+      "description": "Connection id for the secondary explorer model.",
+      "required": true
+    },
+    {
+      "name": "tertiaryConnection",
+      "type": "connection",
+      "label": "Tertiary connection (optional)",
+      "description": "Connection id for the tertiary explorer model. Leave empty to run a two-model council — the third explorer is skipped.",
+      "required": false
+    }
+  ],
+  "outputParameters": [
+    {
+      "name": "plan",
+      "type": "string",
+      "description": "The reconciled, code-level analysis and implementation plan produced from the explorers' findings."
+    }
+  ],
+  "states": [
+    {
+      "type": "ParallelSubagents",
+      "name": "explore",
+      "description": "Three models explore the project in parallel, read-only.",
+      "agents": [
+        {
+          "label": "primary",
+          "connectionId": "${mainConnection}",
+          "abilities": [
+            "file:read",
+            "file:search",
+            "file:list",
+            "file:structured_read",
+            "internet:search",
+            "internet:fetch"
+          ],
+          "outputKey": "findingsPrimary",
+          "prompt": "You are the PRIMARY explorer on a research council. Project directory: ${projectFolder}\n\nUser request: ${query}\n\nExplore the project READ-ONLY to understand what is relevant to the request. Prefer the structural navigation tools (show_structure, list_symbols, find_symbol) and read only the files you need. You must NOT modify anything.\n\nThis is the INVESTIGATION phase only. Do NOT attempt to produce the final deliverable — do not write files, generate documents, or run code — even if the user's request asks for one (e.g. \"write a doc\", \"implement X\"). You have no write or execution tools in this phase, and trying to work around that is wasted effort. The reconciliation happens in a LATER phase, performed by the lead using your findings. Your ONLY output here is the `report` call.\n\nWhen done, call `report` with `findings` = a concise but specific summary of what you found that matters for this request: key files and symbols, current behaviour, constraints, and risks. If the request is to author a document or plan, describe what it should contain — do NOT write the document itself."
+        },
+        {
+          "label": "secondary",
+          "connectionId": "${secondaryConnection}",
+          "abilities": [
+            "file:read",
+            "file:search",
+            "file:list",
+            "file:structured_read",
+            "internet:search",
+            "internet:fetch"
+          ],
+          "outputKey": "findingsSecondary",
+          "prompt": "You are the SECONDARY explorer on a research council. Project directory: ${projectFolder}\n\nUser request: ${query}\n\nIndependently explore the project READ-ONLY. Do NOT modify anything.\n\nThis is the INVESTIGATION phase only. Do NOT attempt to produce the final deliverable — do not write files, generate documents, or run code — even if the user's request asks for one (e.g. \"write a doc\", \"implement X\"). You have no write or execution tools in this phase, and trying to work around that is wasted effort. The reconciliation happens in a LATER phase, performed by the lead using your findings. Your ONLY output here is the `report` call.\n\nWhen done, call `report` with `findings` = your independent summary of what matters for this request (key files/symbols, constraints, risks). If the request is to author a document or plan, describe what it should contain — do NOT write the document itself."
+        },
+        {
+          "label": "tertiary",
+          "connectionId": "${tertiaryConnection}",
+          "optional": true,
+          "abilities": [
+            "file:read",
+            "file:search",
+            "file:list",
+            "file:structured_read",
+            "internet:search",
+            "internet:fetch"
+          ],
+          "outputKey": "findingsTertiary",
+          "prompt": "You are the TERTIARY explorer on a research council. Project directory: ${projectFolder}\n\nUser request: ${query}\n\nIndependently explore the project READ-ONLY. Do NOT modify anything.\n\nThis is the INVESTIGATION phase only. Do NOT attempt to produce the final deliverable — do not write files, generate documents, or run code — even if the user's request asks for one (e.g. \"write a doc\", \"implement X\"). You have no write or execution tools in this phase, and trying to work around that is wasted effort. The reconciliation happens in a LATER phase, performed by the lead using your findings. Your ONLY output here is the `report` call.\n\nWhen done, call `report` with `findings` = your independent summary of what matters for this request (key files/symbols, constraints, risks). If the request is to author a document or plan, describe what it should contain — do NOT write the document itself."
+        }
+      ],
+      "targetState": "synthesize"
+    },
+    {
+      "type": "Operation",
+      "name": "synthesize",
+      "description": "The main model reconciles the explorations into one code-level analysis and plan.",
+      "connectionId": "${mainConnection}",
+      "abilities": [
+        "file:read",
+        "file:structured_read",
+        "internet:search",
+        "internet:fetch",
+        "internet:browse"
+      ],
+      "prompt": "You are the LEAD of a research council. User request: ${query}\n\nProject directory: ${projectFolder}\n\nThree explorers reported independently:\n\n[PRIMARY]\n${findingsPrimary}\n\n[SECONDARY]\n${findingsSecondary}\n\n[TERTIARY]\n${findingsTertiary}\n\nReconcile these into ONE concrete, code-level analysis and implementation plan for the request: what is going on, and — if the request implies a change — exactly what to change, in which files, and in what order. This is a READ-ONLY council: do NOT modify anything; produce the analysis/plan only.\n\nWrite your reconciled analysis as your answer to the user, AND call `submit_plan` with `plan` set to that same analysis/plan text (so it can be consumed downstream).",
+      "requiredTransition": "submit_plan",
+      "requiredParams": [
+        {
+          "name": "plan",
+          "type": "string",
+          "description": "The reconciled code-level analysis and implementation plan.",
+          "required": true
+        }
+      ],
+      "targetState": "end"
+    },
+    {
+      "type": "End",
+      "name": "end",
+      "description": "Terminal. Emits the reconciled analysis/plan.",
+      "outputParams": ["plan"],
+      "successMessage": "Research complete — reconciled analysis and plan produced (no files changed)."
+    }
+  ]
+}

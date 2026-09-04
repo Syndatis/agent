@@ -1,0 +1,9 @@
+{
+  "handlers": [
+    {
+      "agentId": "testAgent",
+      "path": "./src/handlers/TestAgentHandler",
+      "config": {}
+    }
+  ]
+}

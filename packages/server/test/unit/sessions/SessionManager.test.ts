@@ -1,0 +1,249 @@
+import { ConnectionService } from '@syndatis-agent/core/services';
+
+import { SessionManager } from '../../../src/sessions/SessionManager.js';
+
+vi.mock('@syndatis-agent/core/services', () => ({
+  ConnectionService: {
+    getConnection: vi.fn(),
+    createExecutor: vi.fn(),
+    getDefaultConnectionId: vi.fn(),
+  },
+}));
+
+const MockedConn = ConnectionService as unknown as Record<string, ReturnType<typeof vi.fn>>;
+
+function fakeExecutor() {
+  return {
+    execute: vi.fn().mockResolvedValue({ content: '' }),
+    executeStreaming: vi.fn().mockResolvedValue({ content: '' }),
+    setSystemPrompt: vi.fn(),
+    interrupt: vi.fn(),
+    setInstrumentation: vi.fn(),
+    addTool: vi.fn(),
+    setAutoPerformTool: vi.fn(),
+  } as any;
+}
+
+function fakeWorkflowManager(overrides: Partial<{
+  startWorkflow: (path: string, params: any) => Promise<string>;
+  getExecutionStatus: (id: string) => any;
+}> = {}) {
+  return {
+    startWorkflow: overrides.startWorkflow ?? vi.fn().mockResolvedValue('exec-1'),
+    getExecutionStatus:
+      overrides.getExecutionStatus ??
+      vi.fn(() => ({ status: 'running', sseInstrumentation: { emitToClient: vi.fn() } })),
+    provideHumanInput: vi.fn(() => true),
+    cancelWorkflow: vi.fn(() => true),
+    isAwaitingInput: vi.fn(() => false),
+  } as any;
+}
+
+describe('SessionManager', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  describe('createChatSession', () => {
+    test('throws when connection missing', async () => {
+      MockedConn.getConnection.mockResolvedValue(null);
+      const sm = new SessionManager(fakeWorkflowManager());
+      await expect(sm.createChatSession({ connectionId: 'missing' })).rejects.toThrow(/not found/);
+    });
+
+    test('falls back to the starred default when no connection is named', async () => {
+      MockedConn.getDefaultConnectionId.mockReturnValue('starred');
+      MockedConn.getConnection.mockResolvedValue({ id: 'starred', provider: 'openai' });
+      MockedConn.createExecutor.mockResolvedValue(fakeExecutor());
+      const sm = new SessionManager(fakeWorkflowManager());
+
+      const id = await sm.createChatSession({});
+      expect(id).toMatch(/^sess_/);
+      expect(MockedConn.getConnection).toHaveBeenCalledWith('starred');
+    });
+
+    test('treats an empty connectionId as absent, not as a lookup for \'\'', async () => {
+      // The checked-in persona definitions in packages/core/personas use
+      // `connectionId: ""` to mean "unset"; `??` alone would sail past the
+      // fallback and then fail looking up the empty string.
+      MockedConn.getDefaultConnectionId.mockReturnValue('starred');
+      MockedConn.getConnection.mockResolvedValue({ id: 'starred', provider: 'openai' });
+      MockedConn.createExecutor.mockResolvedValue(fakeExecutor());
+      const sm = new SessionManager(fakeWorkflowManager());
+
+      await sm.createChatSession({ connectionId: '   ' });
+      expect(MockedConn.getConnection).toHaveBeenCalledWith('starred');
+    });
+
+    test('explains itself when there is no connection and no default', async () => {
+      MockedConn.getDefaultConnectionId.mockReturnValue(undefined);
+      const sm = new SessionManager(fakeWorkflowManager());
+      await expect(sm.createChatSession({})).rejects.toThrow(/no default connection is configured/);
+    });
+
+    test('returns an id and stores the session', async () => {
+      MockedConn.getConnection.mockResolvedValue({ id: 'c', provider: 'openai' });
+      MockedConn.createExecutor.mockResolvedValue(fakeExecutor());
+      const sm = new SessionManager(fakeWorkflowManager());
+      const id = await sm.createChatSession({ connectionId: 'c', title: 'T' });
+      expect(id).toMatch(/^sess_/);
+      const session = sm.getSession(id);
+      expect(session).not.toBeNull();
+      expect(session?.type).toBe('chat');
+    });
+  });
+
+  describe('createWorkflowSession', () => {
+    test('calls startWorkflow and stores session', async () => {
+      const manager = fakeWorkflowManager();
+      const sm = new SessionManager(manager);
+      const id = await sm.createWorkflowSession({ workflowPath: 'wf.json' });
+      // Third arg is an options bag (connectionOverride, descriptiveMode); empty when
+      // neither is supplied by the caller.
+      expect(manager.startWorkflow).toHaveBeenCalledWith('wf.json', {}, expect.objectContaining({}));
+      const session = sm.getSession(id);
+      expect(session?.type).toBe('workflow');
+    });
+
+    test('throws if manager loses the execution immediately', async () => {
+      const manager = fakeWorkflowManager({
+        startWorkflow: vi.fn().mockResolvedValue('exec-x'),
+        getExecutionStatus: vi.fn(() => null),
+      });
+      const sm = new SessionManager(manager);
+      await expect(sm.createWorkflowSession({ workflowPath: 'wf.json' })).rejects.toThrow(/could not be located/);
+    });
+  });
+
+  describe('listSessions / deleteSession', () => {
+    test('lists all active sessions', async () => {
+      MockedConn.getConnection.mockResolvedValue({ id: 'c', provider: 'openai' });
+      MockedConn.createExecutor.mockResolvedValue(fakeExecutor());
+      const sm = new SessionManager(fakeWorkflowManager());
+      await sm.createChatSession({ connectionId: 'c' });
+      await sm.createChatSession({ connectionId: 'c' });
+      expect(sm.listSessions()).toHaveLength(2);
+    });
+
+    test('deleteSession removes the entry and returns true', async () => {
+      MockedConn.getConnection.mockResolvedValue({ id: 'c', provider: 'openai' });
+      MockedConn.createExecutor.mockResolvedValue(fakeExecutor());
+      const sm = new SessionManager(fakeWorkflowManager());
+      const id = await sm.createChatSession({ connectionId: 'c' });
+      expect(await sm.deleteSession(id)).toBe(true);
+      expect(sm.getSession(id)).toBeNull();
+    });
+
+    test('deleteSession returns false for unknown id', async () => {
+      const sm = new SessionManager(fakeWorkflowManager());
+      expect(await sm.deleteSession('nope')).toBe(false);
+    });
+  });
+
+  describe('resumeChatSession — executor history seeding', () => {
+    test('rebuilds tool calls in the executor wire shape (tool_calls + tool messages)', async () => {
+      const exMsgs: any[] = [];
+      const executor = fakeExecutor();
+      executor.getMessages = vi.fn(() => exMsgs);
+      MockedConn.getConnection.mockResolvedValue({
+        id: 'c',
+        provider: 'openai',
+        model: 'm',
+        baseUrl: 'http://x',
+      });
+      MockedConn.createExecutor.mockResolvedValue(executor);
+      const wm = fakeWorkflowManager();
+      wm.hydrateExecutionFromRow = vi.fn().mockResolvedValue(null);
+      const store = {
+        getHistory: vi.fn().mockResolvedValue({
+          agentConfig: { connectionId: 'c' },
+          messages: [
+            { role: 'system', content: 'sys' },
+            { role: 'user', content: 'read foo.ts' },
+            {
+              role: 'assistant',
+              content: '',
+              thinking: 'let me look',
+              // SESSION-message shape: camelCase toolCalls with embedded results
+              toolCalls: [
+                {
+                  id: 'call_1',
+                  name: 'fs_read',
+                  arguments: { path: 'foo.ts' },
+                  result: 'const x = 1;',
+                },
+                { name: 'fs_glob', arguments: { pattern: '*.ts' }, error: 'denied' },
+              ],
+            },
+            { role: 'assistant', content: 'foo.ts defines x.' },
+          ],
+        }),
+        write: vi.fn().mockResolvedValue(undefined),
+      } as any;
+
+      const sm = new SessionManager(wm, store);
+      const session = await sm.getOrResumeSession('sess_x');
+      expect(session).not.toBeNull();
+
+      expect(exMsgs).toEqual([
+        expect.objectContaining({ role: 'user', content: 'read foo.ts' }),
+        expect.objectContaining({
+          role: 'assistant',
+          content: '',
+          thinking: 'let me look',
+          tool_calls: [
+            expect.objectContaining({
+              id: 'call_1',
+              name: 'fs_read',
+              arguments: { path: 'foo.ts' },
+            }),
+            // id was missing on the persisted row → synthesised, still pairs up
+            expect.objectContaining({ name: 'fs_glob', id: expect.stringMatching(/^restored_/) }),
+          ],
+        }),
+        expect.objectContaining({ role: 'tool', tool_call_id: 'call_1', content: 'const x = 1;' }),
+        expect.objectContaining({
+          role: 'tool',
+          tool_call_id: expect.stringMatching(/^restored_/),
+          content: '[ERROR] denied',
+        }),
+        expect.objectContaining({ role: 'assistant', content: 'foo.ts defines x.' }),
+      ]);
+      // The synthesised ids on the assistant turn and its tool results must match.
+      const assistant = exMsgs[1];
+      const orphanTool = exMsgs[3];
+      expect(orphanTool.tool_call_id).toBe(assistant.tool_calls[1].id);
+      // System message is never replayed into the executor history.
+      expect(exMsgs.some((m) => m.role === 'system')).toBe(false);
+    });
+
+    test('caps oversized persisted tool results on resume', async () => {
+      const exMsgs: any[] = [];
+      const executor = fakeExecutor();
+      executor.getMessages = vi.fn(() => exMsgs);
+      MockedConn.getConnection.mockResolvedValue({ id: 'c', provider: 'openai', model: 'm' });
+      MockedConn.createExecutor.mockResolvedValue(executor);
+      const wm = fakeWorkflowManager();
+      wm.hydrateExecutionFromRow = vi.fn().mockResolvedValue(null);
+      const store = {
+        getHistory: vi.fn().mockResolvedValue({
+          agentConfig: { connectionId: 'c' },
+          messages: [
+            { role: 'user', content: 'q' },
+            {
+              role: 'assistant',
+              content: '',
+              toolCalls: [{ id: 't1', name: 'big', arguments: {}, result: 'x'.repeat(50_000) }],
+            },
+          ],
+        }),
+        write: vi.fn().mockResolvedValue(undefined),
+      } as any;
+
+      const sm = new SessionManager(wm, store);
+      await sm.getOrResumeSession('sess_big');
+
+      const tool = exMsgs.find((m) => m.role === 'tool');
+      expect(tool.content.length).toBeLessThan(9_000);
+      expect(tool.content).toContain('[truncated on resume');
+    });
+  });
+});

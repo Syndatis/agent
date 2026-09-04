@@ -1,0 +1,103 @@
+/**
+ * Tests for mcp.json's tool-name pattern matching.
+ *
+ * mcp.json's `abilities` map lets a server declare which of its tools
+ * provide which ability. Each value is an array of patterns; the
+ * matcher supports `*` as a wildcard so a verbose server (Playwright,
+ * smartsheet, etc.) can map a whole prefix family to one ability
+ * without enumerating every tool by hand.
+ */
+
+import { describe, test, expect } from 'vitest';
+
+import {
+  MCPClientWrapper,
+  toolMatchesPattern,
+  toolMatchesAnyPattern,
+} from '../../src/classes/MCPClientWrapper';
+
+describe('toolMatchesPattern', () => {
+  test('exact match', () => {
+    expect(toolMatchesPattern('foo', 'foo')).toBe(true);
+    expect(toolMatchesPattern('foo', 'bar')).toBe(false);
+  });
+
+  test('lone "*" matches every name', () => {
+    expect(toolMatchesPattern('browser_click', '*')).toBe(true);
+    expect(toolMatchesPattern('', '*')).toBe(true);
+    expect(toolMatchesPattern('any.thing-here', '*')).toBe(true);
+  });
+
+  test('prefix glob', () => {
+    expect(toolMatchesPattern('browser_click', 'browser_*')).toBe(true);
+    expect(toolMatchesPattern('browser_', 'browser_*')).toBe(true); // empty tail allowed
+    expect(toolMatchesPattern('Browser_click', 'browser_*')).toBe(false); // case-sensitive
+    expect(toolMatchesPattern('foo_browser_click', 'browser_*')).toBe(false); // anchored to start
+  });
+
+  test('suffix glob', () => {
+    expect(toolMatchesPattern('click_browser', '*_browser')).toBe(true);
+    expect(toolMatchesPattern('browser', '*_browser')).toBe(false); // requires the underscore
+  });
+
+  test('middle glob', () => {
+    expect(toolMatchesPattern('browser_click_v2', 'browser_*_v2')).toBe(true);
+    expect(toolMatchesPattern('browser_v2', 'browser_*_v2')).toBe(false); // `*` requires non-empty for this shape (no — empty IS allowed) — actually IS allowed
+  });
+
+  test('empty `*` segments still match (zero-length wildcard)', () => {
+    // `*` matches the empty string too — same convention as shells.
+    expect(toolMatchesPattern('browser_v2', 'browser_*v2')).toBe(true);
+  });
+
+  test('regex metacharacters in tool names are matched literally', () => {
+    // A tool literally named `foo.bar` must NOT be matched by the
+    // pattern `foo.bar` if `.` were interpreted as regex — and a
+    // pattern like `foo(*)` should not interpret the parens as a
+    // capture group.
+    expect(toolMatchesPattern('fooXbar', 'foo.bar')).toBe(false);
+    expect(toolMatchesPattern('foo.bar', 'foo.bar')).toBe(true);
+    expect(toolMatchesPattern('foo(123)', 'foo(*)')).toBe(true);
+  });
+});
+
+describe('toolMatchesAnyPattern', () => {
+  test('empty pattern list = match anything (legacy shorthand)', () => {
+    expect(toolMatchesAnyPattern('anything', [])).toBe(true);
+  });
+
+  test('single-element ["*"] matches anything', () => {
+    // The case from the user's actual mcp.json — Playwright server
+    // with `["*"]` should grant the ability to every browser_* tool
+    // it exposes.
+    expect(toolMatchesAnyPattern('browser_click', ['*'])).toBe(true);
+    expect(toolMatchesAnyPattern('browser_take_screenshot', ['*'])).toBe(true);
+  });
+
+  test('mixed exact + glob entries are unioned', () => {
+    const patterns = ['clear_cache', 'browser_*'];
+    expect(toolMatchesAnyPattern('clear_cache', patterns)).toBe(true);
+    expect(toolMatchesAnyPattern('browser_navigate', patterns)).toBe(true);
+    expect(toolMatchesAnyPattern('unrelated', patterns)).toBe(false);
+  });
+
+  test('multiple globs', () => {
+    const patterns = ['browser_*', 'page_*'];
+    expect(toolMatchesAnyPattern('browser_click', patterns)).toBe(true);
+    expect(toolMatchesAnyPattern('page_navigate', patterns)).toBe(true);
+    expect(toolMatchesAnyPattern('frame_evaluate', patterns)).toBe(false);
+  });
+});
+
+describe('MCP transport validation', () => {
+  test('unsupported transports fail loudly before any child process is started', async () => {
+    const wrapper = new MCPClientWrapper();
+    await expect(wrapper.initializeClientsFromConfig({
+      servers: [{
+        name: 'remote-server',
+        type: 'sse',
+        command: 'must-not-run',
+      } as never],
+    })).rejects.toThrow("Unsupported MCP transport 'sse' for server 'remote-server'");
+  });
+});

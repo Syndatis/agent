@@ -1,0 +1,199 @@
+.App {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.ContentContainer {
+  display: flex;
+  flex: 1;
+  overflow: hidden;
+}
+
+.SidebarContainer {
+  width: 250px;
+  min-width: 250px;
+  background-color: var(--bg-primary);
+  border-right: 1px solid var(--border-color);
+}
+
+.MainContentContainer {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  background-color: var(--bg-app);
+}
+
+/* Centre the launcher panel inside the otherwise-empty main content area
+ * so it doesn't float top-left in a sea of background. The session view
+ * (which fills the panel itself) opts out via :has(.fill). */
+.MainContentContainer > :first-child {
+  margin: auto;
+}
+
+.state-editor-modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background-color: var(--bg-secondary);
+  padding: 20px;
+  border-radius: var(--radius-lg);
+  z-index: 1000;
+  width: 80%;
+  height: 80%;
+  overflow: auto;
+  box-shadow: var(--shadow-lg);
+}
+
+.state-editor-close-button {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  padding: 5px 10px;
+  background-color: var(--danger);
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  z-index: 10;
+  font-size: 14px;
+  transition: background-color 0.2s ease;
+}
+
+.state-editor-close-button:hover {
+  background-color: var(--danger);
+}
+
+.state-editor-close-button:active {
+  background-color: var(--danger);
+}
+
+.connection-editor-modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background-color: var(--bg-secondary);
+  padding: 20px;
+  border-radius: var(--radius-lg);
+  z-index: 1000;
+  width: 90%;
+  height: 90%;
+  overflow: auto;
+  box-shadow: var(--shadow-lg);
+}
+
+.persona-editor-modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background-color: var(--bg-secondary);
+  padding: 20px;
+  border-radius: var(--radius-lg);
+  z-index: 1000;
+  width: 90%;
+  height: 90%;
+  overflow: auto;
+  box-shadow: var(--shadow-lg);
+}
+
+.mcp-editor-modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background-color: var(--bg-secondary);
+  padding: 20px;
+  border-radius: var(--radius-lg);
+  z-index: 1000;
+  width: 90%;
+  max-width: 1200px;
+  height: 90%;
+  max-height: 800px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  box-shadow: var(--shadow-lg);
+}
+
+.editor-close-button {
+  position: absolute;
+  top: 15px;
+  right: 15px;
+  width: 30px;
+  height: 30px;
+  background-color: var(--danger);
+  color: white;
+  border: none;
+  border-radius: 50%;
+  cursor: pointer;
+  z-index: 10;
+  font-size: 16px;
+  font-weight: bold;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.2s ease;
+  padding: 0;
+}
+
+.editor-close-button:hover {
+  background-color: var(--danger);
+}
+
+.editor-close-button:active {
+  background-color: var(--danger);
+}
+
+.prompt-generator-modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background-color: var(--bg-secondary);
+  padding: 20px;
+  border-radius: var(--radius-lg);
+  z-index: 1000;
+  width: 90%;
+  max-width: 800px;
+  height: 90%;
+  max-height: 600px;
+  overflow: auto;
+  box-shadow: var(--shadow-lg);
+}
+
+.modal-backdrop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: rgba(29, 50, 62, 0.45);
+  z-index: 999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.workflow-runner-modal {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background-color: var(--bg-primary);
+  border-radius: var(--radius-lg);
+  z-index: 1000;
+  width: 95%;
+  max-width: 1400px;
+  height: 90%;
+  max-height: 900px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: var(--shadow-lg);
+}

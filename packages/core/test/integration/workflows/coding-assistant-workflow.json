@@ -1,0 +1,289 @@
+{
+  "$schema": "../../../src/state-machine.schema.json",
+  "name": "CodingAssistantWorkflow",
+  "description": "A workflow for implementing a prototype game according to a specification",
+  "version": "1.0.0",
+  "initialState": "specification",
+  "defaultHistoryMode": "retain",
+  "maxIterations": 100,
+  "allowTrustedExpressions": true,
+  "tags": ["coding", "game-development", "prototype"],
+  "metadata": {
+    "author": "syndatis-agent",
+    "category": "development"
+  },
+  "states": [
+    {
+      "type": "SimpleTask",
+      "name": "specification",
+      "description": "Create a design specification for the game",
+      "prompt": "You are tasked with creating a prototype game. First, create a detailed design specification.\n\nProject folder: ${projectFolder}\nGame concept: ${gameConcept}\nTarget language: ${targetLanguage}\n\n${retryMessage}\n\nCreate a markdown file called 'SPECIFICATION.md' in the project folder with:\n1. Technology stack and tooling\n2. Game mechanics and rules\n3. Project structure\n4. Implementation plan\n\nWhen you've written the specification file, call the 'finished' transition.",
+      "abilities": ["file:read", "file:write", "internet:search", "internet:scrape"],
+      "historyMode": "retain",
+      "transitions": [
+        {
+          "name": "finished",
+          "target": "verify_specification",
+          "llmVisible": true,
+          "description": "Call when specification file is complete"
+        }
+      ]
+    },
+    {
+      "type": "Decision",
+      "name": "verify_specification",
+      "description": "Verify the specification file exists",
+      "mode": "auto",
+      "decisionProvider": {
+        "type": "executable",
+        "command": "test -f \"${projectFolder}/SPECIFICATION.md\" && echo '{\"ready\": true}' || echo '{\"ready\": false}'",
+        "parseAs": "json"
+      },
+      "transitions": [
+        {
+          "name": "ready",
+          "target": "preparation",
+          "condition": "result.ready === true"
+        },
+        {
+          "name": "not_ready",
+          "target": "specification",
+          "condition": "result.ready !== true",
+          "parameterMappings": {
+            "retryMessage": "\"IMPORTANT: You must write the SPECIFICATION.md file before calling finished. The file was not found.\""
+          }
+        }
+      ]
+    },
+    {
+      "type": "SimpleTask",
+      "name": "preparation",
+      "description": "Set up the project directory and initial files",
+      "prompt": "Now set up the project based on your specification.\n\nProject folder: ${projectFolder}\n\n${prepRetryMessage}\n\nTasks:\n1. Create the project directory structure\n2. Initialize any package managers or build tools\n3. Create stub/skeleton files for the main components\n4. Ensure the project can be built/run (even if it does nothing yet)\n\nWhen the project skeleton is ready and can be executed, call the 'finished' transition.",
+      "abilities": ["file:read", "file:write", "shell:exec"],
+      "historyMode": "retain",
+      "transitions": [
+        {
+          "name": "finished",
+          "target": "verify_preparation",
+          "llmVisible": true,
+          "description": "Call when project setup is complete and runnable"
+        }
+      ]
+    },
+    {
+      "type": "Decision",
+      "name": "verify_preparation",
+      "description": "Verify the project can be built/run",
+      "mode": "auto",
+      "decisionProvider": {
+        "type": "executable",
+        "command": "cd \"${projectFolder}\" && ${buildCommand} 2>&1",
+        "parseAs": "json",
+        "successTemplate": "{\"ready\": true}",
+        "errorTemplate": "{\"ready\": false, \"error\": \"${stderr}\"}"
+      },
+      "transitions": [
+        {
+          "name": "ready",
+          "target": "implementation",
+          "condition": "result.ready === true"
+        },
+        {
+          "name": "not_ready",
+          "target": "preparation",
+          "condition": "result.ready !== true",
+          "parameterMappings": {
+            "prepRetryMessage": "`Build/run failed with error: ${result.error}. Please fix the issue before proceeding.`"
+          }
+        }
+      ]
+    },
+    {
+      "type": "SimpleTask",
+      "name": "implementation",
+      "description": "Implement the game according to the specification",
+      "prompt": "Now implement the game according to your specification.\n\nProject folder: ${projectFolder}\nSpecification: Read SPECIFICATION.md for details\n\n${amendInstructions}\n\nImplement all game features, mechanics, and logic. Make sure to:\n1. Follow the structure outlined in your specification\n2. Write clean, well-organized code\n3. Handle edge cases appropriately\n\nWhen implementation is complete, call the 'finished' transition.",
+      "abilities": ["file:read", "file:write", "file:edit", "semantic:search", "semantic:refactor"],
+      "historyMode": "retain",
+      "transitions": [
+        {
+          "name": "finished",
+          "target": "check_correctness",
+          "llmVisible": true,
+          "description": "Call when implementation is complete"
+        }
+      ]
+    },
+    {
+      "type": "Decision",
+      "name": "check_correctness",
+      "description": "Run linter/compiler/checker against source files",
+      "mode": "auto",
+      "decisionProvider": {
+        "type": "executable",
+        "command": "cd \"${projectFolder}\" && ${lintCommand} 2>&1",
+        "parseAs": "json"
+      },
+      "transitions": [
+        {
+          "name": "correct",
+          "target": "documentation",
+          "condition": "!result.errors || result.errors.length === 0"
+        },
+        {
+          "name": "has_errors",
+          "target": "correction_loop",
+          "condition": "result.errors && result.errors.length > 0",
+          "parameterMappings": {
+            "errorFiles": "result.errors"
+          }
+        }
+      ]
+    },
+    {
+      "type": "Foreach",
+      "name": "correction_loop",
+      "description": "Iterate through files with errors to correct them",
+      "collectionProvider": {
+        "type": "expression",
+        "expression": "params.get('errorFiles') || []"
+      },
+      "iteratorParam": "currentErrorFile",
+      "indexParam": "correctionIndex",
+      "repeatTransition": "correct_file",
+      "finishTransition": "check_correctness"
+    },
+    {
+      "type": "SimpleTask",
+      "name": "correct_file",
+      "description": "Correct errors in a specific file",
+      "prompt": "Fix the errors in the following file:\n\nFile: ${currentErrorFile.file}\nErrors:\n${currentErrorFile.errors}\n\nRead the file, understand the errors, and fix them. When the file is corrected, call the 'fixed' transition.",
+      "abilities": ["file:read", "file:write", "file:edit"],
+      "historyMode": "clear",
+      "transitions": [
+        {
+          "name": "fixed",
+          "target": "verify_file_fix",
+          "llmVisible": true,
+          "description": "Call when you have fixed the errors in this file"
+        }
+      ]
+    },
+    {
+      "type": "Decision",
+      "name": "verify_file_fix",
+      "description": "Verify the file no longer has errors",
+      "mode": "auto",
+      "decisionProvider": {
+        "type": "executable",
+        "command": "${lintFileCommand} \"${currentErrorFile.file}\" 2>&1",
+        "parseAs": "json"
+      },
+      "transitions": [
+        {
+          "name": "fixed",
+          "target": "correction_loop",
+          "condition": "!result.errors || result.errors.length === 0"
+        },
+        {
+          "name": "still_errors",
+          "target": "correct_file",
+          "condition": "result.errors && result.errors.length > 0",
+          "parameterMappings": {
+            "currentErrorFile": "{ file: params.get('currentErrorFile').file, errors: result.errors }"
+          }
+        }
+      ]
+    },
+    {
+      "type": "SimpleTask",
+      "name": "documentation",
+      "description": "Create documentation for the completed project",
+      "prompt": "Create documentation for the completed game project.\n\nProject folder: ${projectFolder}\n\n${docRetryMessage}\n\nCreate a README.md file with:\n1. Project overview and description\n2. How to install/build the project\n3. How to run/play the game\n4. Controls and gameplay instructions\n5. Project structure overview\n\nWhen documentation is complete, call the 'finished' transition.",
+      "abilities": ["file:read", "file:write"],
+      "historyMode": "clear",
+      "transitions": [
+        {
+          "name": "finished",
+          "target": "verify_documentation",
+          "llmVisible": true,
+          "description": "Call when documentation is complete"
+        }
+      ]
+    },
+    {
+      "type": "Decision",
+      "name": "verify_documentation",
+      "description": "Verify documentation file exists",
+      "mode": "auto",
+      "decisionProvider": {
+        "type": "executable",
+        "command": "test -f \"${projectFolder}/README.md\" && echo '{\"ready\": true}' || echo '{\"ready\": false}'",
+        "parseAs": "json"
+      },
+      "transitions": [
+        {
+          "name": "ready",
+          "target": "feedback",
+          "condition": "result.ready === true"
+        },
+        {
+          "name": "not_ready",
+          "target": "documentation",
+          "condition": "result.ready !== true",
+          "parameterMappings": {
+            "docRetryMessage": "\"IMPORTANT: You must write the README.md file before calling finished.\""
+          }
+        }
+      ]
+    },
+    {
+      "type": "HumanInTheLoop",
+      "name": "feedback",
+      "description": "Human reviews the implementation and provides feedback",
+      "prompt": "The game implementation is complete. Please review and provide feedback.",
+      "displayMessage": "Game implementation complete. Please review the project at ${projectFolder} and provide feedback.",
+      "options": [
+        {
+          "name": "amend",
+          "description": "Request changes or additional features",
+          "target": "implementation",
+          "requiresInput": true,
+          "inputPrompt": "What changes or additions would you like?",
+          "inputParam": "amendInstructions"
+        },
+        {
+          "name": "approve",
+          "description": "Approve the implementation and proceed to summary",
+          "target": "summarize"
+        }
+      ],
+      "timeout": 3600000
+    },
+    {
+      "type": "Operation",
+      "name": "summarize",
+      "description": "Create a summary of the programming actions performed",
+      "prompt": "Create a summary of all the programming work you performed during this session.\n\nInclude:\n1. Technologies and tools used\n2. Key implementation decisions\n3. Challenges encountered and how they were resolved\n4. Files created/modified\n5. Any recommendations for future improvements\n\nCall the 'summary' transition with your summary text.",
+      "abilities": ["file:read"],
+      "requiredTransition": "summary",
+      "requiredParams": [
+        {
+          "name": "summaryText",
+          "type": "string",
+          "description": "A comprehensive summary of the programming work performed",
+          "required": true
+        }
+      ],
+      "targetState": "finish"
+    },
+    {
+      "type": "End",
+      "name": "finish",
+      "description": "Workflow complete",
+      "outputParams": ["summaryText", "projectFolder"],
+      "successMessage": "Game prototype implementation complete! Summary: ${summaryText}"
+    }
+  ]
+}

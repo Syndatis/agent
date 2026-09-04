@@ -1,0 +1,53 @@
+import type { Application } from 'express';
+
+import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
+import type { SessionStore } from '../services/SessionStore.js';
+import type { SessionManager } from '../sessions/SessionManager.js';
+
+import { createChatHistoryRouter } from './chatHistoryRoutes.js';
+import { createConnectionsRouter } from './connectionsRoutes.js';
+import { createMcpServersRouter } from './mcpServersRoutes.js';
+import { createModelRouter } from './modelRoutes.js';
+import { createPersonasRouter } from './personasRoutes.js';
+import { createPluginsRouter } from './pluginsRoutes.js';
+import { createProjectFilesRouter } from './projectFilesRoutes.js';
+import { createPromptsRouter } from './promptsRoutes.js';
+import { createSessionsRouter } from './sessionsRoutes.js';
+import { createStateMachinesRouter } from './stateMachinesRoutes.js';
+import { createStreamTicketsRouter } from './streamTickets.js';
+import { createWorkflowEditorRouter } from './workflowEditorRoutes.js';
+import { createWorkflowHistoryRouter } from './workflowHistoryRoutes.js';
+import { createWorkflowsRouter } from './workflowsRoutes.js';
+
+export interface MountRoutesOptions {
+  sessionManager: SessionManager;
+  chatHistoryStore: ChatHistoryStore;
+  sessionStore: SessionStore;
+}
+
+/**
+ * Attach the HTTP routes that replace electron-app IPC handlers.
+ *
+ * Each domain router is mounted under its own prefix. Stateless routers
+ * are constructed here; stateful ones (e.g. sessions) receive their
+ * dependencies through `options`.
+ */
+export function mountRoutes(app: Application, options: MountRoutesOptions): void {
+  app.use('/api/connections', createConnectionsRouter());
+  app.use('/api/personas', createPersonasRouter());
+  app.use('/api/mcp-servers', createMcpServersRouter());
+  app.use('/api/plugins', createPluginsRouter());
+  app.use('/api/project-files', createProjectFilesRouter(options.sessionManager));
+  app.use('/api/stream-tickets', createStreamTicketsRouter());
+  app.use('/api/models', createModelRouter());
+  app.use('/api/prompts', createPromptsRouter());
+  app.use('/api/state-machines', createStateMachinesRouter());
+  app.use('/api/workflows', createWorkflowsRouter());
+  app.use('/api/workflow-editor', createWorkflowEditorRouter(options.sessionManager));
+  app.use('/api/agent-sessions', createSessionsRouter(options.sessionManager));
+  app.use(
+    '/api/chat-history',
+    createChatHistoryRouter(options.chatHistoryStore, options.sessionManager),
+  );
+  app.use('/api/workflow-history', createWorkflowHistoryRouter(options.sessionStore));
+}

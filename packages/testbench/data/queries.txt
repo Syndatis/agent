@@ -1,0 +1,100 @@
+file_read|What are the contents of document.txt?
+file_read|Read the file named report.docx.
+file_read|Can you open data.json and tell me what's inside?
+file_read|Show me the text from notes.md.
+file_read|I need to see the source code in script.py.
+file_read|Get the content of config.yml.
+file_read|Display the log file app.log.
+file_read|Please read the instructions from README.txt.
+file_read|What is written in the file 'draft.txt'?
+file_read|Open 'chapter1.txt' and give me a summary.
+file_read|Fetch the data from 'userdata.csv'.
+file_read|Can you access 'archive.zip' and list its contents?
+file_read|Read the first 10 lines of 'large_log_file.log'.
+file_read|What does 'error_log.txt' say?
+file_read|Show me the contents of the 'index.html' file.
+file_read|Read the file 'styles.css'.
+file_read|Open 'main.js' and find the main function.
+file_read|What are the dependencies listed in 'package.json'?
+file_read|Read the configuration from 'settings.ini'.
+file_read|Get the text from 'article.txt'.
+file_read|Display the content of 'image.jpg' as text.
+file_read|Read the file 'audio.mp3' metadata.
+file_read|What is in the 'video.mp4' description file?
+file_read|Open the file 'presentation.pptx' and extract the text.
+file_read|Read the content of 'spreadsheet.xlsx'.
+file_read|Show me the data in 'backup.sql'.
+file_read|What are the contents of the file 'license.txt'?
+file_read|Read 'version.txt' to get the current version.
+file_read|Open 'changelog.md' and list the recent changes.
+file_read|Get the content of 'test_data.xml'.
+file_read|Display the file 'sample.txt'.
+file_read|Read the file 'email_template.html'.
+file_read|What is inside 'user_profile.json'?
+file_read|Open 'system_config.xml' and find the port number.
+file_read|Read the content of 'input.txt'.
+file_read|Show me what is in 'output.txt'.
+file_read|Get the text from 'story.txt'.
+file_read|Read the file 'poem.txt'.
+file_read|What are the contents of 'recipe.txt'?
+file_read|Open 'shopping_list.txt'.
+file_read|Read the file 'contacts.csv'.
+file_read|What is in 'bookmarks.html'?
+file_read|Show me the content of 'history.log'.
+file_read|Read the file 'notes_2024.txt'.
+file_read|Open 'important_document.pdf' and read the text.
+file_read|What are the contents of 'file_A.txt'?
+file_read|Read 'file_B.txt'.
+file_read|Show me the text in 'file_C.txt'.
+file_read|Get the content of 'file_D.txt'.
+file_read|Fetch the contents of 'source.py'
+database_query|Find all users from the 'users' table.
+database_query|Query the database for products with a price greater than 100.
+database_query|Select the names of all employees in the 'sales' department.
+database_query|Get the latest orders from the 'orders' database.
+database_query|What is the total number of customers in the customer database?
+database_query|Find all products in the 'electronics' category from the products table.
+database_query|Query the database to get the email addresses of all subscribers.
+database_query|Select all articles published in the last month from the 'articles' table.
+database_query|Get the top 5 most expensive products from the database.
+database_query|What is the average salary of employees in the 'engineering' department?
+database_query|Find all users who signed up in the last week from the user database.
+database_query|Query the database for all available books by 'Author X'.
+database_query|Select the order details for order ID '12345'.
+database_query|Get the number of comments for each post from the 'posts' table.
+database_query|What is the total revenue from the 'sales' table?
+database_query|Find all active users in the database.
+database_query|Query the database for all tasks assigned to 'John Doe'.
+database_query|Select all flights from 'New York' to 'London' from the flights database.
+database_query|Get the list of all students enrolled in the 'Computer Science' course.
+database_query|What is the most recent transaction from the 'transactions' table?
+database_query|Find all employees who have been with the company for more than 5 years.
+database_query|Query the database for the inventory of 'Product Y'.
+database_query|Select all customer reviews with a rating of 5 stars.
+database_query|Get the contact information for 'Supplier Z'.
+database_query|What is the current stock level of 'Item A' in the warehouse database?
+database_query|Find all patients with appointments today from the medical database.
+database_query|Query the database for all songs by 'Artist B'.
+database_query|Select the shipping status of all pending orders.
+database_query|Get the list of all cities where our company has offices.
+database_query|What is the total number of blog posts in the database?
+database_query|Find all projects that are due this week from the projects table.
+database_query|Query the database for the most popular product category.
+database_query|Select all users from 'Canada'.
+database_query|Get the details of the employee with ID 'E9876'.
+database_query|What is the total number of items in the 'cart' table?
+database_query|Find all comments made by 'User123'.
+database_query|Query the database for all open support tickets.
+database_query|Select all properties in the 'downtown' area from the real estate database.
+database_query|Get the list of all ingredients for 'Recipe C'.
+database_query|What is the last login date for 'User456'?
+database_query|Find all movies directed by 'Director D'.
+database_query|Query the database for all financial records from the last quarter.
+database_query|Select all cars of the brand 'Toyota'.
+database_query|Get the attendance record for 'Student S'.
+database_query|What is the total number of likes for 'Photo P'?
+database_query|Find all events happening in 'Paris' next month.
+database_query|Query the database for all unread messages for 'User789'.
+database_query|Select all books in the 'fantasy' genre.
+database_query|Get the weather forecast for 'Berlin' from the weather database.
+database_query|What is the capital of 'France' according to the geography database?

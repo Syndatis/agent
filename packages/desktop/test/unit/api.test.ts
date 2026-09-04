@@ -1,0 +1,136 @@
+/** @vitest-environment jsdom */
+
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+
+import type { SessionEvent } from '../../src/lib/api.js';
+
+class FakeEventSource {
+  static instances: FakeEventSource[] = [];
+  onmessage: ((event: MessageEvent<string>) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  closed = false;
+
+  constructor(
+    readonly url: string,
+    readonly options?: EventSourceInit,
+  ) {
+    FakeEventSource.instances.push(this);
+  }
+
+  close(): void {
+    this.closed = true;
+  }
+}
+
+function memoryStorage(): Storage {
+  const values = new Map<string, string>();
+  return {
+    get length() { return values.size; },
+    clear: () => values.clear(),
+    getItem: (key) => values.get(key) ?? null,
+    key: (index) => [...values.keys()][index] ?? null,
+    removeItem: (key) => { values.delete(key); },
+    setItem: (key, value) => { values.set(key, String(value)); },
+  };
+}
+
+describe('desktop API client', () => {
+  beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    vi.stubGlobal('localStorage', memoryStorage());
+    FakeEventSource.instances = [];
+    delete (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+    vi.stubGlobal('EventSource', FakeEventSource);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  test('uses the configured server and sends the API key as a header', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(JSON.stringify({ connections: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const api = await import('../../src/lib/api.js');
+    api.setServerUrl('http://127.0.0.1:4040');
+    api.setApiKey('secret-header');
+
+    await expect(api.getConnections()).resolves.toEqual([]);
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toBe('http://127.0.0.1:4040/api/connections');
+    expect((init?.headers as Headers).get('x-api-key')).toBe('secret-header');
+    expect(init?.credentials).toBe('include');
+  });
+
+  test('performs one re-login and retries a protected request after 401', async () => {
+    localStorage.setItem('syndatis.apiKey', 'fresh-key');
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'expired' }), { status: 401 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ sessionId: 'new-session' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ connections: [{ id: 'c' }] }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const api = await import('../../src/lib/api.js');
+    api.setServerUrl('http://server');
+    api.setApiKey('stale-key');
+
+    await expect(api.getConnections()).resolves.toEqual([{ id: 'c' }]);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual([
+      'http://server/api/connections',
+      'http://server/api/sessions',
+      'http://server/api/connections',
+    ]);
+    expect((fetchMock.mock.calls[2]?.[1]?.headers as Headers).get('x-api-key')).toBe('fresh-key');
+  });
+
+  test('wraps network failures in an ApiError with status zero', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('connection refused'); }));
+    const api = await import('../../src/lib/api.js');
+    api.setServerUrl('http://offline');
+
+    await expect(api.getConnections()).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 0,
+      message: expect.stringContaining('connection refused'),
+    });
+  });
+
+  test('uses short-lived stream tickets and resumes from the last SSE id', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ticket: 'ticket-1', expiresAt: 'later' }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ticket: 'ticket-2', expiresAt: 'later' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const api = await import('../../src/lib/api.js');
+    api.setServerUrl('https://example.test');
+    api.setApiKey('must-not-enter-url');
+    const events: SessionEvent[] = [];
+
+    const unsubscribe = await api.subscribeSession('session/one', (event) => events.push(event));
+    const first = FakeEventSource.instances[0];
+    expect(first.url).toContain('/api/agent-sessions/session%2Fone/stream?stream_ticket=ticket-1');
+    expect(first.url).not.toContain('must-not-enter-url');
+    expect(first.options).toEqual({ withCredentials: true });
+
+    first.onmessage?.({ data: JSON.stringify({ type: 'message_assistant', data: { content: 'ok' } }), lastEventId: '42' } as MessageEvent<string>);
+    expect(events[0]).toMatchObject({ type: 'message_assistant', seq: 42 });
+
+    first.onerror?.(new Event('error'));
+    expect(first.closed).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(2));
+    expect(FakeEventSource.instances[1].url).toContain('stream_ticket=ticket-2');
+    expect(FakeEventSource.instances[1].url).toContain('last_event_id=42');
+
+    unsubscribe();
+    expect(FakeEventSource.instances[1].closed).toBe(true);
+  });
+});

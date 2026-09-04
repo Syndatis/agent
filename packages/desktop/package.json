@@ -1,0 +1,81 @@
+{
+  "name": "@syndatis-agent/desktop",
+  "version": "0.0.1",
+  "description": "Syndatis Agent desktop UI. Ships two first-class build targets: Tauri shell (`build`) and a standalone webapp served by @syndatis-agent/server (`build:web`, emits to ../server/public).",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:web": "vite --config vite.web.config.ts",
+    "build": "vite build",
+    "clean": "rm -rf dist tsconfig.tsbuildinfo",
+    "check-types": "tsc -p tsconfig.test.json --noEmit",
+    "lint": "eslint -c ../../eslint.config.cjs src test",
+    "build:web": "vite build --config vite.web.config.ts",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "android:init": "tauri android init && bash scripts/android-init.sh",
+    "android:overrides": "bash scripts/android-init.sh",
+    "android:dev": "tauri android dev",
+    "android:build": "tauri android build --apk",
+    "android:build:debug": "tauri android build --debug --apk",
+    "test": "vitest run",
+    "test:run": "vitest run",
+    "test:integration": "vitest run test/integration --passWithNoTests",
+    "test:unit": "vitest run test/unit --passWithNoTests",
+    "spike:test": "node scripts/spike-sidecar-check.mjs"
+  },
+  "dependencies": {
+    "@syndatis-agent/api-client": "workspace:*",
+    "@emotion/react": "^11.14.0",
+    "@emotion/styled": "^11.14.1",
+    "@fontsource/lato": "^5.2.7",
+    "@fontsource/montserrat": "^5.2.8",
+    "@mui/icons-material": "^9.1.1",
+    "@mui/material": "^9.1.2",
+    "@syndatis-agent/core": "workspace:*",
+    "@syndatis-agent/session-view": "workspace:*",
+    "@tailwindcss/vite": "^4.3.2",
+    "@tauri-apps/api": "^2.11.1",
+    "ajv": "^8.20.0",
+    "prismjs": "^1.30.0",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7",
+    "react-markdown": "^10.1.0",
+    "react-resizable-panels": "^4.12.0",
+    "reactflow": "^11.11.4",
+    "rehype-prism-plus": "^2.0.2",
+    "remark-breaks": "^4.0.0",
+    "remark-gfm": "^4.0.1",
+    "tailwindcss": "^4.3.2"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.11.4",
+    "@testing-library/react": "^16.3.2",
+    "@types/node": "^26.1.0",
+    "@types/prismjs": "^1.26.6",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.3",
+    "jsdom": "^29.1.1",
+    "typescript": "^6.0.3",
+    "vite": "^8.1.3",
+    "vitest": "^4.1.9"
+  },
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/syndatis/agent.git",
+    "directory": "packages/desktop"
+  },
+  "homepage": "https://github.com/syndatis/agent/tree/main/packages/desktop#readme",
+  "bugs": "https://github.com/syndatis/agent/issues",
+  "files": [
+    "dist",
+    "index.html",
+    "!**/*.map",
+    "!**/*.tsbuildinfo"
+  ]
+}

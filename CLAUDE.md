@@ -1,0 +1,404 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project Overview
+
+This is a TypeScript monorepo containing an LLM Agentic System with 10 packages:
+
+1. **@syndatis-agent/core** - Core agent framework (agents, executors, tools, LLM integrations)
+2. **@syndatis-agent/desktop** - Tauri 2 + React client. Single codebase ships as native desktop (Rust shell + Node sidecar), webapp (bundle served by `@syndatis-agent/server`), and Android APK.
+3. **@syndatis-agent/server** - Express.js REST API server
+4. **@syndatis-agent/api-client** - Environment-neutral HTTP/SSE primitives and shared wire types used by all clients
+5. **@syndatis-agent/session-view** - Shared transcript/session projection model used by desktop, CLI and VS Code surfaces
+6. **@syndatis-agent/syndatis** - Private, unlicensed Syndatis integrations and customer-specific workflows
+7. **@syndatis-agent/testbench** - Testing and benchmarking tools
+8. **@syndatis-agent/cli** - Terminal client for running and observing workflows
+9. **@syndatis-agent/harness** - Parametrizable development tools (build, lint, file ops, HTTP) for use in workflows
+10. **syndatis-vscode** (`packages/vscode-extension`) - VS Code / Theia extension. Runs chats, workflows and iterated workflows and manages connections/personas/MCP servers against a running `@syndatis-agent/server`, over the same REST + SSE API the desktop app uses.
+
+### Important: Harness vs MCP Tools
+
+The **harness** tools (`@syndatis-agent/harness`) are **NOT** for the LLM to call directly. They are programmatic utilities used within workflow definitions for automation (e.g., in entry/exit actions, transition conditions, or custom state handlers). The LLM executes tools via **MCP (Model Context Protocol) servers** that provide abilities. Workflow states declare required `abilities` (e.g., `"file:read"`, `"internet:fetch"`), and the system automatically loads matching tools from configured MCP servers. See `mcp.json` for server configurations and ability mappings.
+
+## Common Commands
+
+### Package Manager
+
+- Uses **pnpm** (version 11.9.0)
+
+### Root-level Commands (Turbo)
+
+```bash
+# Build all packages
+pnpm build
+
+# Lint all packages
+pnpm lint
+
+# Clean all build artifacts
+pnpm clean
+
+# Run all tests
+pnpm test
+
+# Enforce package boundaries and inspect publishable artifacts
+pnpm check:boundaries
+pnpm check:publish
+```
+
+### Individual Package Commands
+
+#### Core Package
+
+```bash
+cd packages/core
+
+# Build
+pnpm build  # or npm run build
+
+# Lint
+pnpm lint
+
+# Test (single test file)
+pnpm test filename.test.ts
+
+# Test with UI
+pnpm test:ui
+
+# Watch mode
+pnpm test:watch
+
+# Provision the shipped personas/workflows into ~/.synagent.
+# Runs automatically on `pnpm install` (core's `install` script).
+node scripts/install.js
+
+# Replace already-installed copies with the shipped ones. Without this,
+# anything already in ~/.synagent is left untouched, since it may have
+# local edits (pinned connection ids, tweaked prompts).
+node scripts/install.js --force-overwrite
+```
+
+Personas live in `packages/core/personas` as `<id>.json` plus a sibling
+`<id>.txt` prompt. The id MUST match the filename — `PersonaService.getPersona`
+resolves `personas/<id>.json`, so a mismatch makes the persona unloadable while
+still listing normally. Prompts install to `~/.synagent/prompts/`, not next to
+the JSON, because that is where `promptFile` is resolved from. Both invariants
+are enforced by `test/unit/shippedPersonas.test.ts`.
+
+#### Desktop (Tauri)
+
+```bash
+cd packages/desktop
+
+# Native desktop dev (Rust shell spawns the Node sidecar)
+pnpm tauri dev
+
+# Bundle the web target into packages/server/public/
+pnpm build:web
+
+# Android (first-time only)
+export ANDROID_HOME=$HOME/Android/Sdk
+export NDK_HOME=$HOME/Android/Sdk/ndk/26.3.11579264
+rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+pnpm android:init       # tauri android init + post-processes manifest/network config
+pnpm android:build      # produces a debug APK under src-tauri/gen/android/app/build/outputs/apk/
+
+# Unit tests (vitest; jsdom env for component tests)
+pnpm test:unit
+```
+
+#### VS Code / Theia extension
+
+```bash
+cd packages/vscode-extension
+
+# Bundle extension host + webviews into dist/ (esbuild)
+pnpm build
+pnpm watch
+
+pnpm check-types   # tsc --noEmit
+pnpm package       # emit a .vsix
+
+# Install into the local Theia as an unpacked plugin directory, then restart.
+# Unpacked avoids the DuplicateExtensionError you hit reinstalling the same
+# .vsix version, so you can redeploy without bumping the version.
+pnpm deploy:theia && systemctl --user restart theia-server
+```
+
+Webviews on a networked Theia need `THEIA_WEBVIEW_EXTERNAL_ENDPOINT={{hostname}}`
+on the backend — the default `{{uuid}}.webview.{{hostname}}` pattern cannot
+resolve behind a bare IP or a Host-rewriting proxy. See the package README.
+
+#### Server
+
+```bash
+cd packages/server
+
+# Development
+pnpm dev  # uses tsx for hot reload
+
+# Build
+pnpm build
+
+# Start production
+pnpm start
+```
+
+#### Testbench
+
+```bash
+cd packages/testbench
+
+# Build
+pnpm build
+
+# Run non-tool verification
+pnpm nontool
+
+# Run tool verification
+pnpm tool
+```
+
+#### CLI
+
+```bash
+cd packages/cli
+
+# Build
+pnpm build
+
+# Run after building
+node dist/index.js
+# or: alias syndatis-cli='node /home/dev/syndatis-agent/packages/cli/dist/index.js'
+
+# List available workflows
+syndatis-cli list
+
+# Run a workflow (prompts for connection if not specified)
+syndatis-cli run <workflow-name> [--project-folder <path>] [--observe] [--verbose]
+```
+
+Workflows are stored in `packages/cli/workflows/`. Connections are stored under `~/.synagent/connections/` (managed via the desktop app's Connection Editor, or directly on disk).
+
+### Testing Configuration
+
+- **Framework**: Vitest
+- **Environment**: Node.js
+- **Execution**: Sequential (singleThread: true) to avoid overwhelming LLM servers
+- **Type checking**: Separate package-level `check-types` scripts cover source and test configs; Vitest runs assertions only
+
+## Architecture
+
+### Core Classes
+
+#### LLMExecutor Interface
+
+- **Location**: `packages/core/src/classes/LLMExecutor.ts`
+- **Purpose**: Unified interface for interacting with LLM providers
+- **Key Features**:
+  - Tool management (add, list, execute tools)
+  - Message history management
+  - Streaming support
+  - Interrupt handling
+  - Token counting and context management
+  - File operations
+
+#### LLMAgent Abstract Class
+
+- **Location**: `packages/core/src/classes/LLMAgent.ts`
+- **Purpose**: Base agent class with higher-level capabilities
+- **Features**:
+  - Rate limiting
+  - State management
+  - Looping execution (`performUntilTrue`)
+
+#### StateMachineAgent
+
+- **Location**: `packages/core/src/agents/StateMachineAgent.ts`
+- **Purpose**: Complex multi-step agent workflows
+- **Concepts**:
+  - States with tools, prompts, and actions
+  - Transitions (condition-based, LLM-driven, or error-driven)
+  - State parameters for inter-state communication
+  - Configurable autonomy levels
+
+### Key Systems
+
+#### Tool System
+
+- Tools are defined with name, description, parameters, and executor function
+- Managed by LLMExecutor
+- Can be filtered via `ToolFilterResponse`
+
+#### Harness Tools
+
+- **Package**: `packages/harness/src/tools/`
+- Reusable development tools plugged into workflows via `getAllTools()` from `@syndatis-agent/harness`
+- Available tools: `report_architecture`, `build`, `lint`, `find_files`, `curl`, `run_and_report`
+- Auto-detect project language and build system (TypeScript/JS/Python/C++/Java; npm/pnpm/bun/cmake/gradle/etc.)
+
+#### Connection Management
+
+- **File**: `packages/core/src/services/ConnectionService.ts`
+- Manages LLM provider connection configs stored in `~/.synagent/connections.json`
+- `ConnectionService.createExecutor(config)` creates the appropriate `LLMExecutor` for a provider
+- Used by CLI, server, and desktop app to bootstrap agents
+
+#### Connection Adapters (provider quirks)
+
+- **File**: `packages/core/src/services/ConnectionAdapters.ts`
+- Endpoints that need a non-standard tweak (an extra header, a pinned session
+  id) are handled by small adapter objects, **not** by an executor subclass per
+  provider. Adding a vendor quirk should mean adding one object here, or calling
+  `registerConnectionAdapter()` from outside core.
+- An adapter declares `matches(config)` plus either `headers()` (collected
+  before the SDK client is built, since clients take default headers at
+  construction) or `apply(executor, ...)` (afterwards, via the executor's own
+  setters).
+- `AdapterContext.sessionId` is stable per executor and regenerated per
+  conversation. Callers rebuilding an executor for a **resumed** run should pass
+  their persisted id: `createExecutor(config, { sessionId })`. A connection can
+  also pin one via `metadata.sessionId`.
+- A quirk that is only a static header needs no code: put it in the connection's
+  `metadata.headers` and `metadataHeadersAdapter` carries it. It is registered
+  last, so it also overrides a computed value on the same key.
+- Shipped adapter: `opencode` sends `x-opencode-session`, matched on the base
+  URL host (these connections are configured as generic `openai-compatible`, so
+  the provider field does not identify them).
+
+#### MCP Integration
+
+- **File**: `packages/core/src/classes/MCPClientWrapper.ts`
+- Connects to multiple MCP servers (configured in `mcp.json`)
+- Auto-discovers and executes tools from MCP servers
+- Includes Python sandbox support
+
+#### Token Counting & Context Management
+
+- Real-time token usage monitoring
+- Context limit checking
+- Context condensation capabilities
+- Model-specific token estimation
+
+#### Instrumentation
+
+- **File**: `packages/core/src/lib/instrumentation.ts`
+- Event-based monitoring system
+- Event types: `PromptExecutionStarted`, `ToolCallFinished`, `AgentResponse`, etc.
+- Supports multiple handlers via `CompoundInstrumentation`
+
+### LLM Provider Support
+
+The system supports multiple LLM providers via their official SDKs:
+
+- OpenAI (`openai`)
+- Anthropic (`@anthropic-ai/sdk`)
+- Mistral (`@mistralai/mistralai`)
+- Google (`@google/generative-ai`, `@google/genai`)
+- LMStudio (`@lmstudio/sdk`)
+- Ollama (`ollama`)
+- HuggingFace Transformers (`@huggingface/transformers`)
+
+### Path Aliases
+
+The project uses TypeScript path aliases for clean imports:
+
+- `@syndatis-agent/core/*` → `packages/core/src/*`
+- `@syndatis-agent/desktop/*` → `packages/desktop/src/*`
+- `@syndatis-agent/server/*` → `packages/server/src/*`
+
+`packages/syndatis` is a private extension package, not a root path alias. Open packages must not depend on it. Proprietary handlers consume the stable `@syndatis-agent/server/handlers` export rather than server source paths; run `pnpm check:boundaries` to enforce both directions.
+
+Cross-package runtime imports such as `@syndatis-agent/api-client` and `@syndatis-agent/session-view` use declared workspace dependencies and each package's public exports; do not add source-tree aliases for them.
+
+### Desktop Client Structure
+
+- **Rust shell** (`src-tauri/src/lib.rs`): picks a free port, spawns `node packages/server/dist/src/server/main.js` as a sidecar on desktop (`cfg(desktop)`), reaps on exit. Mobile (`cfg(mobile)`) skips the sidecar — the frontend falls through to `FirstRunSetup` and talks to a remote server.
+- **Frontend entry**: `src/App.tsx` routes between `AgentSessionLauncher` (session-creation wizard), `AgentSessionView` (unified chat/workflow/task UI driven by the SSE event stream from `/api/agent-sessions/:id/stream`), plus modal editors for connections/personas/MCP servers/state machines/API keys.
+- **Server URL resolution**: `src/lib/api.ts` probes Tauri's `invoke('get_server_url')` first (empty → fall through), then `localStorage.syndatis.serverUrl`, `VITE_SERVER_URL`, and finally same-origin.
+- **Client → server contract**: `/api/agent-sessions`, `/api/chat-history`, `/api/connections`, `/api/personas`, `/api/mcp-servers`, `/api/models/*`, `/api/prompts/*`, `/api/state-machines/*`. All mounted from `packages/server/src/routes/index.ts`.
+
+### Persona System (Core Package)
+
+- Pre-configured agent personalities defined in JSON
+- `PersonaExecutorFactory` converts personas to `AgentConfig`
+- Tests: `packages/core/test/unit/PersonaExecutorFactory.test.ts`
+
+### File Management
+
+- **FileService**: Centralized file management
+- **Location**: `packages/core/src/services/FileService.ts`
+- Stores files in `~/.synagent` directory
+- Handles provisioning of config and persona files
+
+## Configuration Files
+
+### TypeScript
+
+- **Root**: `tsconfig.json` - Base config with path aliases
+- **Package-specific**: Each package has its own `tsconfig.json`
+- **Tests**: Packages with TypeScript tests use their own `tsconfig.test.json`
+
+### Testing
+
+- **Root pattern**: `**/*.{test,spec}.{ts,js}`
+- **Excluded**: `node_modules`, `dist`, `*.d.ts`
+- Each package has `vitest.config.ts`
+
+### Build System
+
+- **Turbo**: `turbo.json` - Monorepo task orchestration
+- **Babel**: `.babelrc` and `babel.config.cjs` for transpilation
+
+### ESLint
+
+- **Config**: `eslint.config.cjs` at root
+- Used by all packages
+
+## Important Implementation Notes
+
+1. **ESM Modules**: All code uses ES modules (`"type": "module"` in package.json)
+2. **Sequential Tests**: Tests run one at a time (see `vitest.config.ts`)
+3. **Real-time Token Tracking**: Built into LLMExecutor for monitoring usage
+4. **Interrupt Support**: Agents can be interrupted during execution
+5. **Tool Filtering**: Tools can be dynamically allowed/denied via filters
+6. **State Machines**: Powerful but complex - see `StateBasedAgentFactory.ts` for patterns
+7. **MCP Integration**: Automatically discovers tools from configured servers
+8. **Persona System**: JSON-based agent configuration in core, with optional private extensions in the Syndatis package
+
+## Development Tips
+
+- Use `pnpm test:watch` during development for quick feedback
+- `pnpm dev` in server package enables hot reload
+- Token counting is automatic - check `getCurrentTokenUsage()` for monitoring
+- Tools are async - always await tool execution
+- State machines can be persisted - check state schema in `state-machine.schema.json`
+- Use instrumentation for debugging agent behavior
+
+## Key Files to Reference
+
+- Core agent interface: `packages/core/src/classes/LLMExecutor.ts`
+- Base agent class: `packages/core/src/classes/LLMAgent.ts`
+- State machine agent: `packages/core/src/agents/StateMachineAgent.ts`
+- Token counting: `packages/core/src/lib/token-counting/`
+- State schema: `packages/core/src/state-machine.schema.json`
+- Persona factory: `packages/core/src/classes/PersonaExecutorFactory.ts`
+- Shared HTTP/SSE client: `packages/api-client/src/`
+- Shared session projection: `packages/session-view/src/transcript.ts`
+- Tauri shell: `packages/desktop/src-tauri/src/lib.rs`
+- Desktop app entry: `packages/desktop/src/App.tsx`
+- Typed client: `packages/desktop/src/lib/api.ts`
+- Unified session view: `packages/desktop/src/components/AgentSessionView.tsx`
+- Session abstraction (server): `packages/server/src/sessions/`
+- Server entry: `packages/server/src/server/main.ts`
+- CLI entry: `packages/cli/src/index.ts`
+- Harness tools: `packages/harness/src/tools/`
+- Connection service: `packages/core/src/services/ConnectionService.ts`
+
+## Further Reading
+
+- README.md for architectural overview
+- Design documents in `docs/` directory
+- State machine updates: `packages/core/src/state-machine.schema.updates.md`
+- State-based patterns: `packages/core/src/agents/StateBasedAgentFactory.updates.md`

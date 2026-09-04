@@ -1,0 +1,169 @@
+{
+  "name": "@syndatis-agent/core",
+  "version": "1.0.0",
+  "description": "Core agent framework: agents, executors, tools and LLM provider integrations",
+  "main": "dist/src/index.js",
+  "types": "dist/src/index.d.ts",
+  "type": "module",
+  "scripts": {
+    "build": "npx tsc",
+    "check-types": "tsc -p tsconfig.test.json --noEmit",
+    "lint": "eslint -c ../../eslint.config.cjs src test",
+    "test": "vitest",
+    "test:run": "vitest run",
+    "test:unit": "vitest run test/unit --passWithNoTests",
+    "test:integration": "vitest run test/integration --passWithNoTests",
+    "test:watch": "vitest --watch",
+    "test:ui": "vitest --ui",
+    "install": "node scripts/install.js",
+    "clean": "rm -rf dist tsconfig.tsbuildinfo"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.110.0",
+    "@google-cloud/speech": "^7.5.0",
+    "@google-cloud/text-to-speech": "^6.4.1",
+    "@google/genai": "^2.10.0",
+    "@google/generative-ai": "^0.24.1",
+    "@langfuse/client": "^5.9.1",
+    "@langfuse/otel": "^5.9.1",
+    "@langfuse/tracing": "^5.9.1",
+    "@mistralai/mistralai": "^2.4.0",
+    "@opendocsg/pdf2md": "^0.2.7",
+    "@opentelemetry/sdk-node": "^0.219.0",
+    "@xmldom/xmldom": "^0.9.12",
+    "ajv": "^8.20.0",
+    "dockerode": "^5.0.1",
+    "dotenv": "^17.4.2",
+    "fastmcp": "^4.3.2",
+    "js-tiktoken": "^1.0.21",
+    "openai": "^6.45.0",
+    "python-shell": "^5.0.0",
+    "shelljs": "^0.10.0",
+    "tree-sitter": "^0.25.0",
+    "tree-sitter-c": "^0.24.1",
+    "tree-sitter-cpp": "^0.23.4",
+    "tree-sitter-javascript": "^0.25.0",
+    "tree-sitter-java": "^0.23.5",
+    "tree-sitter-python": "^0.25.0",
+    "tree-sitter-typescript": "^0.23.2",
+    "ws": "^8.21.0",
+    "zod": "^4.4.3"
+  },
+  "devDependencies": {
+    "@babel/preset-env": "^8.0.2",
+    "@babel/preset-typescript": "^8.0.1",
+    "@types/jsdom": "^28.0.3",
+    "@types/dockerode": "^4.0.1",
+    "@types/node": "^26.1.0",
+    "@types/shelljs": "^0.10.0",
+    "@vitest/ui": "^4.1.9",
+    "ts-node": "^10.9.2",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.9"
+  },
+  "exports": {
+    ".": {
+      "import": "./dist/src/index.js",
+      "types": "./dist/src/index.d.ts"
+    },
+    "./agents": {
+      "import": "./dist/src/agents/index.js",
+      "types": "./dist/src/agents/index.d.ts"
+    },
+    "./agents/*": {
+      "import": "./dist/src/agents/*.js",
+      "types": "./dist/src/agents/*.d.ts"
+    },
+    "./apps": {
+      "import": "./dist/src/apps/index.js",
+      "types": "./dist/src/apps/index.d.ts"
+    },
+    "./apps/*": {
+      "import": "./dist/src/apps/*.js",
+      "types": "./dist/src/apps/*.d.ts"
+    },
+    "./classes": {
+      "import": "./dist/src/classes/index.js",
+      "types": "./dist/src/classes/index.d.ts"
+    },
+    "./classes/*": {
+      "import": "./dist/src/classes/*.js",
+      "types": "./dist/src/classes/*.d.ts"
+    },
+    "./lib": {
+      "import": "./dist/src/lib/index.js",
+      "types": "./dist/src/lib/index.d.ts"
+    },
+    "./lib/*": {
+      "import": "./dist/src/lib/*.js",
+      "types": "./dist/src/lib/*.d.ts"
+    },
+    "./lib/instrumentation": {
+      "import": "./dist/src/lib/instrumentation.js",
+      "types": "./dist/src/lib/instrumentation.d.ts"
+    },
+    "./services": {
+      "import": "./dist/src/services/index.js",
+      "types": "./dist/src/services/index.d.ts"
+    },
+    "./services/*": {
+      "import": "./dist/src/services/*.js",
+      "types": "./dist/src/services/*.d.ts"
+    },
+    "./tools": {
+      "import": "./dist/src/tools/index.js",
+      "types": "./dist/src/tools/index.d.ts"
+    },
+    "./tools/*": {
+      "import": "./dist/src/tools/*.js",
+      "types": "./dist/src/tools/*.d.ts"
+    },
+    "./plugins": {
+      "import": "./dist/src/plugins/index.js",
+      "types": "./dist/src/plugins/index.d.ts"
+    },
+    "./plugins/*": {
+      "import": "./dist/src/plugins/*.js",
+      "types": "./dist/src/plugins/*.d.ts"
+    },
+    "./providers": {
+      "import": "./dist/src/providers/index.js",
+      "types": "./dist/src/providers/index.d.ts"
+    },
+    "./providers/*": {
+      "import": "./dist/src/providers/*.js",
+      "types": "./dist/src/providers/*.d.ts"
+    },
+    "./types": {
+      "import": "./dist/src/types/index.js",
+      "types": "./dist/src/types/index.d.ts"
+    },
+    "./types/*": {
+      "import": "./dist/src/types/*.js",
+      "types": "./dist/src/types/*.d.ts"
+    },
+    "./state-machine.schema.json": {
+      "import": "./dist/src/state-machine.schema.json"
+    }
+  },
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/syndatis/agent.git",
+    "directory": "packages/core"
+  },
+  "homepage": "https://github.com/syndatis/agent/tree/main/packages/core#readme",
+  "bugs": "https://github.com/syndatis/agent/issues",
+  "files": [
+    "dist",
+    "scripts/install.js",
+    "scripts/provision.js",
+    "personas",
+    "workflows",
+    "!**/*.map",
+    "!**/*.tsbuildinfo"
+  ]
+}

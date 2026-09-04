@@ -1,0 +1,51 @@
+{
+  "validConfig": {
+    "states": [
+      {
+        "name": "autoState",
+        "description": "Automatic state example",
+        "type": "auto",
+        "class": "AutomaticDecisionState",
+        "config": {}
+      },
+      {
+        "name": "semiAutoState",
+        "description": "Semi-automatic state example",
+        "type": "semi-auto",
+        "class": "DecisionState",
+        "config": {
+          "decisionParameter": "choice"
+        },
+        "errorRecoveryTransition": "errorState"
+      }
+    ],
+    "transitions": [
+      {
+        "source": "autoState",
+        "target": "semiAutoState"
+      }
+    ]
+  },
+  "invalidConfig": {
+    "states": [
+      {
+        "name": "invalidState",
+        "description": "Invalid state missing type property",
+        "class": "DecisionState",
+        "config": {
+          "decisionParameter": "choice"
+        }
+      },
+      {
+        "name": "missingErrorRecovery",
+        "description": "Non-automatic state without error recovery",
+        "type": "semi-auto",
+        "class": "DecisionState",
+        "config": {
+          "decisionParameter": "choice"
+        }
+      }
+    ],
+    "transitions": []
+  }
+}

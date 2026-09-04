@@ -1,0 +1,309 @@
+@reference "tailwindcss";
+.formContainer {
+  @apply bg-[var(--bg-primary)];
+  @apply rounded-lg;
+  @apply p-6;
+  max-height: 100%;
+  overflow-y: auto;
+}
+
+.title {
+  font-size: 1.5rem;
+  @apply font-bold;
+  @apply text-[var(--text-primary)];
+  @apply mb-6;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.formGroup {
+  display: flex;
+  flex-direction: column;
+}
+
+.formRow {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1rem;
+}
+
+.label {
+  @apply text-[var(--text-primary)];
+  font-weight: 500;
+  @apply p-2;
+  font-size: 0.875rem;
+}
+
+.input,
+.select,
+.textarea {
+  @apply bg-[var(--bg-secondary)];
+  border: 1px solid var(--border-color);
+  @apply rounded-[6px];
+  @apply p-2;
+  @apply text-[var(--text-primary)];
+  outline: none;
+}
+
+.input:focus,
+.select:focus,
+.textarea:focus {
+  box-shadow: 0 0 0 2px var(--primary);
+  border-color: transparent;
+}
+
+.input::placeholder,
+.textarea::placeholder {
+  color: var(--text-secondary);
+}
+
+.inputError {
+  border-color: var(--error-border);
+}
+
+.inputError:focus {
+  box-shadow: 0 0 0 2px var(--error-border);
+}
+
+.error {
+  color: var(--error-text);
+  font-size: 0.875rem;
+  margin-top: 0.25rem;
+}
+
+.textarea {
+  resize: vertical;
+  min-height: 80px;
+}
+
+.largeTextarea {
+  min-height: 200px;
+}
+
+.formSection {
+  border-top: 1px solid var(--border-color);
+  padding-top: 1.5rem;
+}
+
+.sectionTitle {
+  font-size: 1.125rem;
+  font-weight: 600;
+  @apply text-[var(--text-primary)];
+  @apply mb-4;
+}
+
+.errorBanner {
+  background-color: var(--error-bg);
+  border: 1px solid var(--error-border);
+  color: var(--error-text);
+  @apply p-4;
+  @apply rounded-[6px];
+  @apply mb-4;
+}
+
+.buttonGroup {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-top: 1.5rem;
+  border-top: 1px solid var(--border-color);
+}
+
+.primaryActions {
+  display: flex;
+  gap: 0.75rem;
+}
+
+.button {
+  @apply p-4;
+  @apply rounded-[6px];
+  font-weight: 500;
+  transition: all 0.2s;
+  border: none;
+  cursor: pointer;
+}
+
+.button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.cancelButton {
+  @apply bg-[var(--bg-secondary)];
+  @apply text-[var(--text-primary)];
+}
+
+.cancelButton:hover:not(:disabled) {
+  @apply bg-[var(--bg-primary)];
+}
+
+.saveButton {
+  @apply bg-[var(--success-text)];
+  @apply text-[var(--text-primary)];
+}
+
+.saveButton:hover:not(:disabled) {
+  background-color: var(--success-text);
+}
+
+/* Radio buttons */
+.radioGroup {
+  display: flex;
+  gap: 1.5rem;
+}
+
+.radioLabel {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  @apply text-[var(--text-primary)];
+  cursor: pointer;
+}
+
+.radioLabel input[type="radio"] {
+  width: 1rem;
+  height: 1rem;
+  color: var(--primary-dark);
+  @apply bg-[var(--bg-secondary)];
+  border: 1px solid var(--border-color);
+}
+
+.radioLabel input[type="radio"]:focus {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* Connection info display */
+.connectionInfo {
+  @apply bg-[var(--bg-secondary)];
+  @apply rounded-[6px];
+  @apply p-[0.75rem];
+  margin-top: 0.5rem;
+}
+
+.connectionDetail {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  @apply p-[0.25rem];
+}
+
+.connectionLabel {
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+}
+
+.connectionValue {
+  @apply text-[var(--text-primary)];
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+/* Help text */
+.helpText {
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  margin-top: 0.25rem;
+}
+
+/* MCP server loading and status text */
+.loadingText {
+  @apply text-[var(--text-muted)];
+  @apply italic;
+  padding: 0.5rem;
+  text-align: center;
+}
+
+.noServersText {
+  @apply text-[var(--warning)];
+  background-color: rgba(34, 197, 94, 0.1);
+  border: 1px solid rgba(34, 197, 94, 0.3);
+  @apply rounded-[6px];
+  @apply p-3;
+  font-size: 0.875rem;
+  line-height: 1.4;
+}
+
+/* Multi-select dropdown for MCP servers */
+.multiSelect {
+  min-height: 80px;
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.multiSelect option {
+  padding: 0.25rem;
+  @apply bg-[var(--bg-secondary)];
+  @apply text-[var(--text-primary)];
+}
+
+.multiSelect option:checked {
+  background-color: rgba(59, 130, 246, 0.3);
+}
+
+/* Custom scrollbar for the form container */
+.formContainer::-webkit-scrollbar {
+  width: 8px;
+}
+
+.formContainer::-webkit-scrollbar-track {
+  @apply bg-[var(--bg-secondary)];
+}
+
+.formContainer::-webkit-scrollbar-thumb {
+  background-color: var(--bg-tertiary);
+  @apply rounded;
+}
+
+.formContainer::-webkit-scrollbar-thumb:hover {
+  @apply bg-[var(--bg-secondary)];
+}
+
+/* Prompt header with label and button */
+.promptHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 0.5rem;
+}
+
+/* Generate prompt button */
+.generateButton {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  @apply bg-[var(--primary)];
+  @apply text-[var(--text-primary)];
+  @apply px-3;
+  @apply py-2;
+  @apply rounded-[6px];
+  font-size: 0.875rem;
+  font-weight: 500;
+  transition: all 0.2s;
+  border: none;
+  cursor: pointer;
+}
+
+.generateButton:hover:not(.disabled) {
+  @apply bg-[var(--primary-dark)];
+  transform: translateY(-1px);
+}
+
+.generateButton.disabled {
+  @apply bg-[var(--bg-tertiary)];
+  opacity: 0.6;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.buttonIcon {
+  font-size: 1rem;
+}
+
+.buttonText {
+  white-space: nowrap;
+}

@@ -1,0 +1,901 @@
+.container {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  overflow: hidden;
+}
+
+.topBar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 16px;
+  border-bottom: 1px solid var(--border-color);
+  background-color: var(--bg-primary);
+  flex-shrink: 0;
+}
+
+.title {
+  font-weight: 600;
+  font-size: 14px;
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.badge {
+  padding: 2px 8px;
+  border-radius: 12px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.badgeChat {
+  background-color: var(--secondary-light);
+  color: #ffffff;
+}
+
+.badgeWorkflow {
+  background-color: var(--secondary-light);
+  color: #ffffff;
+}
+
+.statusBadge {
+  padding: 2px 8px;
+  border-radius: 12px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.statusIdle {
+  background-color: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.statusRunning {
+  background-color: var(--success-text);
+  color: #ffffff;
+}
+
+.statusWaitingInput {
+  background-color: var(--warning);
+  color: #ffffff;
+}
+
+.statusCompleted {
+  background-color: var(--secondary-light);
+  color: #ffffff;
+}
+
+.statusError {
+  background-color: var(--danger);
+  color: #ffffff;
+}
+
+.statusInterrupted {
+  background-color: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.tokenBadge {
+  padding: 2px 8px;
+  border-radius: 12px;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  /* tabular-nums keeps the digits from jittering as the count
+   * grows — important since this updates after every LLM response. */
+}
+
+.tokenBadgeNeutral {
+  background-color: var(--bg-secondary);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-color);
+}
+
+.tokenBadgeWarn {
+  background-color: var(--warning-light);
+  color: var(--warning);
+  border: 1px solid var(--warning);
+}
+
+.tokenBadgeDanger {
+  background-color: var(--error-bg);
+  color: var(--error-text);
+  border: 1px solid var(--error-border);
+}
+
+.barButton {
+  padding: 4px 10px;
+  background-color: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.barButton:hover {
+  background-color: var(--bg-tertiary);
+}
+
+.barButtonDanger {
+  background-color: var(--error-bg);
+  border-color: var(--error-border);
+}
+
+.barButtonDanger:hover {
+  background-color: var(--danger);
+}
+
+/* Icon-only trigger for on-demand context compaction, sitting flush
+ * against the token badge in the top bar. Same visual family as
+ * barButton, square footprint for the glyph. */
+.compactButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  background-color: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.compactButton:hover:not(:disabled) {
+  background-color: var(--bg-tertiary);
+  color: var(--primary);
+}
+
+.compactButton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Compaction in flight (an LLM summarisation call — takes seconds): the
+   toolbar icon pulses so the click visibly "took". */
+.compactButtonBusy svg {
+  animation: compactPulse 1s ease-in-out infinite;
+}
+@keyframes compactPulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(0.72);
+    opacity: 0.55;
+  }
+}
+
+/* Context-compaction divider inside the chat transcript. */
+.compaction {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.compaction::before,
+.compaction::after {
+  content: '';
+  flex: 1;
+  border-top: 1px dashed var(--border-color);
+}
+.compactionIcon {
+  display: inline-flex;
+  color: var(--text-secondary);
+}
+
+.body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  /* Anchor for the floating scroll-to-bottom button. */
+  position: relative;
+}
+
+/* "Load earlier messages" banner atop a truncated transcript. Full-width
+ * so it reads as a section boundary, subdued so it doesn't compete with
+ * the conversation. */
+.loadEarlier {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  background-color: var(--bg-secondary);
+  border: 1px dashed var(--border-color);
+  border-radius: 6px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+  text-align: center;
+}
+
+.loadEarlier:hover {
+  background-color: var(--bg-tertiary);
+  color: var(--primary);
+}
+
+/* Floating scroll-to-bottom chip, bottom-right above the composer. */
+.scrollToBottom {
+  position: absolute;
+  right: 24px;
+  bottom: 96px;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border-radius: 50%;
+  background-color: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  z-index: 5;
+}
+
+.scrollToBottom:hover {
+  color: var(--primary);
+  background-color: var(--bg-secondary);
+}
+
+.errorBanner {
+  background-color: var(--error-bg);
+  border-bottom: 1px solid var(--error-border);
+  color: var(--error-text);
+  padding: 8px 16px;
+  font-size: 13px;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.errorBanner button {
+  background: transparent;
+  border: none;
+  color: var(--error-text);
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.completionBanner {
+  background-color: var(--success-bg);
+  border-top: 1px solid var(--success-border);
+  color: var(--success-text);
+  padding: 10px 16px;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.completionBannerIcon {
+  font-weight: 700;
+  font-size: 16px;
+  color: var(--success-text);
+}
+
+.completionBannerText {
+  flex: 1;
+  white-space: pre-wrap;
+}
+
+.completionBannerButton {
+  background-color: var(--success-text);
+  color: #ffffff;
+  border: 1px solid var(--success-border);
+  border-radius: 4px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.completionBannerButton:hover {
+  background-color: var(--success-text);
+}
+
+.transcript {
+  flex: 1;
+  overflow-y: auto;
+  /* Centre the conversation in a readable column: side padding grows
+     with the viewport so content is capped at ~880px. */
+  padding: 16px max(16px, calc((100% - 880px) / 2)) 24px;
+}
+
+.emptyTranscript {
+  color: var(--text-muted);
+  font-style: italic;
+  text-align: center;
+  margin-top: 40px;
+}
+
+.toolPanel {
+  background-color: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  margin: 5px 0;
+  font-size: 12px;
+}
+
+.toolPanelHeader {
+  padding: 3px 8px;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  cursor: pointer;
+  user-select: none;
+}
+
+.toolPanelHeader:hover {
+  background-color: var(--bg-hover);
+}
+
+.toolPanelName {
+  font-weight: 600;
+  color: var(--primary-dark);
+}
+
+.toolPanelStatus {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.toolPanelBody {
+  padding: 5px 8px;
+  border-top: 1px solid var(--border-color);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 300px;
+  overflow-y: auto;
+}
+
+.toolPanelLabel {
+  color: var(--text-secondary);
+  font-weight: 600;
+  margin-top: 6px;
+  display: block;
+}
+
+.subError {
+  color: var(--error-text);
+  font-size: 12px;
+  padding: 4px 2px;
+}
+
+.inputArea {
+  border-top: 1px solid var(--border-color);
+  padding: 10px max(16px, calc((100% - 880px) / 2)) 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+  background-color: var(--bg-primary);
+}
+
+/* Activity feed shown in an iterative (chat) session: bounded + scrollable
+   so the composer stays visible while the council works. */
+.iterativeActivity {
+  flex-shrink: 0;
+  max-height: 45%;
+  overflow-y: auto;
+  border-top: 1px solid var(--border-color);
+  background-color: var(--bg-secondary);
+}
+
+/* Live progress-narration bubble — subdued, distinct from real answers. */
+.narration {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 5px 0;
+  padding: 5px 10px;
+  border-left: 2px solid var(--border-color);
+  background-color: var(--bg-secondary);
+  border-radius: 4px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+.narrationLabel {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+.narrationText {
+  font-style: italic;
+}
+
+/* Source/role chip above an attributed agent message (e.g. "primary"). */
+.sourceChip {
+  display: inline-block;
+  margin: 4px 0 2px;
+  padding: 1px 8px;
+  border-radius: 10px;
+  background-color: rgba(253, 125, 36, 0.12);
+  color: var(--primary-dark);
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+/* Inline workflow state-transition marker in the chat transcript. */
+.transition {
+  margin: 6px 0;
+  padding: 4px 10px;
+  border-left: 2px solid var(--success-border);
+  background-color: var(--success-bg);
+  border-radius: 4px;
+  font-size: 13px;
+  color: var(--success-text);
+}
+.transitionHeader {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.transitionArrow {
+  color: var(--success-text);
+  font-weight: 700;
+}
+.transitionState {
+  font-weight: 600;
+  color: var(--success-text);
+}
+.transitionName {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-mono, monospace);
+}
+.transitionDetails {
+  margin-top: 4px;
+  font-size: 12px;
+}
+.transitionDetails summary {
+  cursor: pointer;
+  color: var(--text-muted);
+  user-select: none;
+}
+.transitionDetails pre {
+  margin: 5px 0 2px;
+  padding: 6px 8px;
+  font-size: var(--fs-code);
+  max-height: 320px;
+  overflow: auto;
+  background-color: var(--bg-primary);
+  border-radius: 4px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text-secondary);
+}
+
+.textarea {
+  width: 100%;
+  min-height: 52px;
+  max-height: 240px;
+  padding: 8px 10px;
+  background-color: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  border-radius: var(--radius-md);
+  font-family: inherit;
+  font-size: var(--fs-md);
+  resize: vertical;
+  box-sizing: border-box;
+}
+
+.textarea:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(253, 125, 36, 0.15);
+}
+
+.inputRow {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.sendButton {
+  padding: 6px 16px;
+  background-color: var(--primary);
+  border: none;
+  color: white;
+  font-weight: 700;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.sendButton:disabled {
+  background-color: var(--bg-tertiary);
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.sendButton:hover:not(:disabled) {
+  background-color: var(--secondary-light);
+}
+
+/* While the model is working, the send button becomes a stop button that
+   carries a live spinner and interrupts the turn on click. */
+.stopButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background-color: var(--danger);
+}
+
+.stopButton:hover:not(:disabled) {
+  background-color: var(--danger);
+}
+
+.spinner {
+  width: 12px;
+  height: 12px;
+  border: 2px solid rgba(255, 255, 255, 0.4);
+  border-top-color: var(--text-primary);
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.humanInputForm {
+  padding: 12px 16px;
+  background-color: var(--bg-secondary);
+  border-top: 1px solid var(--border-color);
+  flex-shrink: 0;
+}
+
+.humanInputPrompt {
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.humanInputOptions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.optionButton {
+  padding: 8px 12px;
+  background-color: var(--primary);
+  border: none;
+  color: white;
+  font-weight: 700;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 120px;
+}
+
+.optionButton:hover {
+  background-color: var(--secondary-light);
+}
+
+.optionButton strong {
+  font-size: 14px;
+}
+
+.optionButton span {
+  font-size: 11px;
+  color: var(--secondary-light);
+  font-weight: normal;
+  margin-top: 2px;
+}
+
+.loadingContainer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--text-secondary);
+}
+
+.paramInputForm {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.paramInputField {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.paramInputField label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.paramInputField input,
+.paramInputField textarea {
+  background-color: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  padding: 4px 6px;
+  border-radius: 3px;
+  font-size: 13px;
+  font-family: inherit;
+}
+
+.paramInputActions {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.paramInputActions button {
+  padding: 4px 10px;
+  border: none;
+  border-radius: 3px;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.paramInputSubmit {
+  background-color: var(--primary-hover);
+  color: white;
+}
+
+.paramInputCancel {
+  background-color: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+/*
+ * Workflow session layout (replaces the old transcript + side panel):
+ *   ┌─────────────────────────────────────────────────────────────────┐
+ *   │ Graph (large, flex 2)                                           │
+ *   ├─────────────────────────────────────────────────────────────────┤
+ *   │ Execution log (scrollable, flex 1)                              │
+ *   ├─────────────────────────────────────────────────────────────────┤
+ *   │ Current-state inspector (one-liner; details collapsible)        │
+ *   └─────────────────────────────────────────────────────────────────┘
+ * Tools and state transitions stream into the log, and the active
+ * graph node animates in sync — so a workflow run feels live without
+ * needing a side panel competing for screen space.
+ */
+/* (.workflowMain — see the multi-column block lower in this file.) */
+
+.workflowGraphArea {
+  flex: 1;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.workflowLogArea {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.workflowLogArea > * {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.workflowInputArea {
+  flex-shrink: 0;
+  border-top: 1px solid var(--border-color);
+  background-color: var(--bg-secondary);
+  padding: 8px 12px;
+  max-height: 50%;
+  overflow-y: auto;
+}
+
+/*
+ * Updated workflow layout: 3 resizable columns driven by
+ * react-resizable-panels. Left = graph (top-to-bottom topo layout),
+ * middle = execution log + HITL form, right = inspector cards
+ * (current state / workflow memory / state params). Splits are
+ * persisted per `autoSaveId="syndatis.workflowMain"` so the user's
+ * sizing survives reload.
+ */
+.workflowMain {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The panel content must fill the panel; otherwise the graph and log
+ * collapse to their min-content and leave huge gaps. */
+.workflowPanel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.workflowMiddleColumn {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Resize handle styled as a thin draggable bar between columns. The
+ * library renders a div we can target — gives a hairline by default
+ * that widens to a cyan glow on hover/drag so the affordance is
+ * visible without dominating the layout. */
+.workflowResizeHandle {
+  width: 4px;
+  background-color: var(--bg-secondary);
+  cursor: col-resize;
+  transition: background-color 120ms ease;
+  flex-shrink: 0;
+}
+
+.workflowResizeHandle:hover,
+.workflowResizeHandle[data-resize-handle-active] {
+  background-color: var(--primary);
+}
+
+.workflowInspector {
+  flex: 1;
+  border-left: 1px solid var(--border-color);
+  background-color: var(--bg-secondary);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.workflowInspectorSection {
+  border-bottom: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+}
+
+.workflowInspectorHeader {
+  padding: 6px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+  background-color: var(--bg-primary);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.workflowInspectorCount {
+  background-color: var(--bg-secondary);
+  color: var(--text-secondary);
+  border-radius: 9999px;
+  padding: 1px 8px;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+
+.workflowInspectorBody {
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.workflowInspectorBody code {
+  color: var(--success-text);
+  font-weight: 600;
+}
+
+.workflowInspectorTokenRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.workflowInspectorTokenLabel {
+  color: var(--text-secondary);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.workflowInspectorEmpty {
+  color: var(--text-muted);
+  font-style: italic;
+  font-size: 11px;
+}
+
+.workflowKvList {
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.workflowKvList dt {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  word-break: break-word;
+}
+
+.workflowKvList dd {
+  margin: 0 0 4px 0;
+  font-size: 11px;
+}
+
+.workflowKvList details summary {
+  cursor: pointer;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  word-break: break-word;
+  color: var(--text-secondary);
+}
+
+.workflowKvList details summary:hover {
+  color: var(--text-primary);
+}
+
+.workflowKvList details pre {
+  margin: 4px 0 0 0;
+  padding: 6px 8px;
+  background-color: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  color: var(--text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 11px;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

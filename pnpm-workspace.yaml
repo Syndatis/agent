@@ -1,0 +1,101 @@
+packages:
+  - packages/*
+
+auditConfig:
+  # Temporary upstream exception. google-gax 5.0.7 declares rimraf as a
+  # runtime dependency but does not import it; the vulnerable expansion code
+  # is therefore unreachable from the application. The patched versions named
+  # by GHSA-rgw5-rvv9-x895 are not yet available from the install endpoint.
+  # Remove this entry as soon as brace-expansion 5.0.9 (or Google speech 8.x
+  # with its complete dependency chain) is published.
+  ignoreGhsas:
+    - GHSA-rgw5-rvv9-x895
+
+# These packages have not widened their peer ranges for the versions they
+# already work with here. Keep every exception scoped to the declaring
+# package; the structural-parser compatibility is covered by
+# fileStructuredTools.test.ts across every registered grammar.
+peerDependencyRules:
+  allowedVersions:
+    'eslint-plugin-import>eslint': '10'
+    'tsconfck>typescript': '6'
+    'tree-sitter-c>tree-sitter': '0.25'
+    'tree-sitter-cpp>tree-sitter': '0.25'
+    'tree-sitter-java>tree-sitter': '0.25'
+    'tree-sitter-javascript>tree-sitter': '0.25'
+    'tree-sitter-typescript>tree-sitter': '0.25'
+
+allowBuilds:
+  '@google/genai': true
+  # Transitive tooling packages; this repo does not execute their native
+  # installers during dependency installation.
+  '@swc/core': false
+  # Pulled in by @vscode/vsce (vscode-extension). Neither native build is
+  # needed to package a .vsix locally — signing and the keychain login are
+  # only used when publishing to the marketplace.
+  '@vscode/vsce-sign': false
+  bufferutil: true
+  canvas: true
+  cpu-features: true
+  esbuild: true
+  keytar: false
+  node: false
+  protobufjs: true
+  sqlite3: true
+  ssh2: true
+  tldjs: true
+  tree-sitter: true
+  tree-sitter-c: true
+  tree-sitter-cpp: true
+  tree-sitter-java: true
+  tree-sitter-javascript: true
+  tree-sitter-python: true
+  tree-sitter-typescript: true
+  unrs-resolver: true
+  utf-8-validate: true
+
+overrides:
+  '@hono/node-server@<1.19.15': 1.19.15
+  '@opentelemetry/propagator-jaeger@<2.9.0': 2.9.0
+  'body-parser@>=2.0.0 <2.3.0': 2.3.0
+  # The registry has not yet published the fully patched 5.0.9 release named
+  # by GHSA-rgw5-rvv9-x895. This reduces the affected chain to that single
+  # advisory until the fixed release is installable.
+  'brace-expansion@>=2.0.0 <5.0.7': 5.0.8
+  # 3.1.5 was itself later found vulnerable (SSRF + host confusion via
+  # skipped IDN, GHSA-5jgf-p345-68v8 / f65p-4m7j-42xc / fph4-wmhf-6fwf /
+  # jqff-g426-hqxp); 3.1.6 is the first release clear of all four.
+  'fast-uri@>=3.0.0 <3.1.6': 3.1.6
+  'hono@<4.12.34': 4.12.34
+  'ip-address@<=10.3.0': 10.3.1
+  # GHSA-x5fp-wj9c-mxmx (array-limit bypass) and GHSA-4mjr-xmp4-gh2g
+  # (DoS via attacker-controlled isBuffer); 6.16.0 clears both. Reached
+  # transitively through express / body-parser under the MCP SDK.
+  'qs@<6.16.0': 6.16.0
+  'nanoid@<3.3.18': 3.3.18
+  'postcss@<=8.5.22': 8.5.23
+  'protobufjs@>=7.5.0 <=7.6.4': 7.6.5
+  'tar@<=7.5.20': 7.5.21
+  'undici@<6.28.0': 6.28.0
+  'undici@>=7.0.0 <7.29.0': 7.29.0
+
+onlyBuiltDependencies:
+  - '@tailwindcss/oxide'
+  - bufferutil
+  - canvas
+  - cpu-features
+  - esbuild
+  - protobufjs
+  - sharp
+  - sqlite3
+  - ssh2
+  - tldjs
+  - tree-sitter
+  - tree-sitter-c
+  - tree-sitter-cpp
+  - tree-sitter-java
+  - tree-sitter-javascript
+  - tree-sitter-python
+  - tree-sitter-typescript
+  - unrs-resolver
+  - utf-8-validate

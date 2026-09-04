@@ -1,0 +1,270 @@
+{
+  "name": "coding-council",
+  "description": "An iterative coding council: three models explore a project in parallel (read-only), synthesize a shared plan, then edit and review in a round-robin until they reach consensus or a round cap. Runs from chat; each message is one request. Persists findings and decisions across requests and sessions.",
+  "version": "1.0.0",
+  "initialState": "awaitQuery",
+  "iterative": true,
+  "descriptiveModeDefault": true,
+  "persistentMemory": {
+    "scope": "workflow+project"
+  },
+  "defaultHistoryMode": "retain",
+  "maxIterations": 1000000,
+  "inputParameters": [
+    {
+      "name": "projectFolder",
+      "type": "projectDirectory",
+      "label": "Project directory",
+      "description": "Absolute path to the project the council works on.",
+      "required": true
+    },
+    {
+      "name": "mainConnection",
+      "type": "connection",
+      "label": "Main (primary) connection",
+      "description": "Connection id for the primary model — it synthesizes, edits, and finalizes.",
+      "required": true
+    },
+    {
+      "name": "secondaryConnection",
+      "type": "connection",
+      "label": "Secondary connection",
+      "description": "Connection id for the secondary reviewer model.",
+      "required": true
+    },
+    {
+      "name": "tertiaryConnection",
+      "type": "connection",
+      "label": "Tertiary connection (optional)",
+      "description": "Connection id for the tertiary reviewer model. Leave empty to run a two-model council — the third explorer and its review are skipped.",
+      "required": false
+    },
+    {
+      "name": "maxTurns",
+      "type": "number",
+      "label": "Max review rounds",
+      "description": "Maximum edit/review rounds before finalizing.",
+      "required": false,
+      "defaultValue": 10
+    }
+  ],
+  "states": [
+    {
+      "type": "HumanInTheLoop",
+      "name": "awaitQuery",
+      "description": "Wait for the user's next request.",
+      "prompt": "What would you like the coding council to work on?",
+      "mode": "form",
+      "conversationId": "council",
+      "options": [
+        {
+          "name": "ask",
+          "label": "Submit request",
+          "transition": "research",
+          "requiredParams": [
+            {
+              "name": "query",
+              "type": "text",
+              "label": "Your request",
+              "required": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "Subagent",
+      "name": "research",
+      "description": "Delegate the read-only research phase to the standalone `research-council` workflow: it explores the project in parallel and reconciles the findings into one plan. Runs on this council's own connections; returns the plan.",
+      "workflowId": "research-council",
+      "inputMappings": {
+        "projectFolder": "params.get('projectFolder')",
+        "query": "params.get('query')",
+        "mainConnection": "params.get('mainConnection')",
+        "secondaryConnection": "params.get('secondaryConnection')",
+        "tertiaryConnection": "params.get('tertiaryConnection')"
+      },
+      "returnParams": ["plan"],
+      "targetState": "edit"
+    },
+    {
+      "type": "Operation",
+      "name": "edit",
+      "description": "The primary model applies the edits.",
+      "connectionId": "${mainConnection}",
+      "historyMode": "clear",
+      "abilities": [
+        "file:read",
+        "file:search",
+        "file:list",
+        "file:structured_read",
+        "file:structured_write",
+        "file:write",
+        "file:edit",
+        "shell:exec",
+        "internet:search",
+        "internet:fetch",
+        "internet:browse"
+      ],
+      "prompt": "You are the PRIMARY implementer. Project directory: ${projectFolder}\n\nUser request: ${query}\n\nAgreed plan:\n${plan}\n\nReviewer feedback from the previous round (empty on the first round — address it if present):\n- Secondary reviewer: ${reviewNotes || '(none yet)'}\n- Tertiary reviewer: ${reviewNotes2 || '(none yet)'}\n\nYou start THIS round with a FRESH context: work from the agreed plan, the reviewer feedback above, and the CURRENT state of the files on disk (read them as needed) — do not assume you remember earlier turns. Apply the changes to the project NOW using the file-write / file-edit / shell tools. Make the edits real — do not just describe them. When you have finished THIS round, call `submit_edit` with:\n- `changeSummary` = what you changed this round.\n- `primarySatisfied` = true ONLY if you believe no further changes are needed at all.",
+      "requiredTransition": "submit_edit",
+      "requiredParams": [
+        {
+          "name": "changeSummary",
+          "type": "string",
+          "description": "Summary of the edits made this round.",
+          "required": true
+        },
+        {
+          "name": "primarySatisfied",
+          "type": "boolean",
+          "description": "True only if no further changes are needed.",
+          "required": true
+        }
+      ],
+      "targetState": "reviewSecondary"
+    },
+    {
+      "type": "Operation",
+      "name": "reviewSecondary",
+      "description": "The secondary model reviews and corrects the primary's work.",
+      "connectionId": "${secondaryConnection}",
+      "abilities": [
+        "file:read",
+        "file:search",
+        "file:list",
+        "file:structured_read",
+        "file:structured_write",
+        "file:write",
+        "file:edit",
+        "shell:exec",
+        "internet:search",
+        "internet:fetch",
+        "internet:browse"
+      ],
+      "prompt": "You are the SECONDARY reviewer on a coding council. Project directory: ${projectFolder}\n\nUser request: ${query}\n\nThe primary just reported: ${changeSummary}\n\nReview what was actually done in the project. If you find bugs, omissions, or deviations from the request, CORRECT them directly using the file-edit / shell tools. When done, call `submit_review` with:\n- `reviewNotes` = what you checked and any corrections you made.\n- `secondarySatisfied` = true ONLY if the work is now correct and complete.",
+      "requiredTransition": "submit_review",
+      "requiredParams": [
+        {
+          "name": "reviewNotes",
+          "type": "string",
+          "description": "Review notes and corrections made.",
+          "required": true
+        },
+        {
+          "name": "secondarySatisfied",
+          "type": "boolean",
+          "description": "True only if the work is correct and complete.",
+          "required": true
+        }
+      ],
+      "targetState": "maybeReviewTertiary"
+    },
+    {
+      "type": "Decision",
+      "name": "maybeReviewTertiary",
+      "description": "Run the tertiary review only when a tertiary connection is configured; otherwise skip it (two-model council) and count the tertiary as satisfied.",
+      "mode": "auto",
+      "transitions": [
+        {
+          "name": "review_tertiary",
+          "target": "reviewTertiary",
+          "description": "A tertiary connection is set — run its review.",
+          "condition": "(params.get('tertiaryConnection') || '') !== ''"
+        },
+        {
+          "name": "skip_tertiary",
+          "target": "checkConsensus",
+          "description": "No tertiary connection — skip the tertiary review and treat it as satisfied.",
+          "parameterMappings": {
+            "tertiarySatisfied": "true",
+            "reviewNotes2": "'(no tertiary reviewer — two-model council)'"
+          }
+        }
+      ]
+    },
+    {
+      "type": "Operation",
+      "name": "reviewTertiary",
+      "description": "The tertiary model reviews and corrects.",
+      "connectionId": "${tertiaryConnection}",
+      "abilities": [
+        "file:read",
+        "file:search",
+        "file:list",
+        "file:structured_read",
+        "file:structured_write",
+        "file:write",
+        "file:edit",
+        "shell:exec",
+        "internet:search",
+        "internet:fetch",
+        "internet:browse"
+      ],
+      "prompt": "You are the TERTIARY reviewer on a coding council. Project directory: ${projectFolder}\n\nUser request: ${query}\n\nPrimary changes: ${changeSummary}\nSecondary review: ${reviewNotes}\n\nReview the CURRENT state of the project. If you find issues, CORRECT them directly using the file-edit / shell tools. When done, call `submit_review` with:\n- `reviewNotes2` = what you checked and any corrections you made.\n- `tertiarySatisfied` = true ONLY if the work is now correct and complete.",
+      "requiredTransition": "submit_review",
+      "requiredParams": [
+        {
+          "name": "reviewNotes2",
+          "type": "string",
+          "description": "Review notes and corrections made.",
+          "required": true
+        },
+        {
+          "name": "tertiarySatisfied",
+          "type": "boolean",
+          "description": "True only if the work is correct and complete.",
+          "required": true
+        }
+      ],
+      "targetState": "checkConsensus"
+    },
+    {
+      "type": "Decision",
+      "name": "checkConsensus",
+      "description": "Finalize when all three are satisfied or the round cap is reached; otherwise run another round.",
+      "mode": "auto",
+      "transitions": [
+        {
+          "name": "finalize",
+          "target": "finalize",
+          "description": "Consensus reached, or the round cap was hit.",
+          "condition": "(params.get('primarySatisfied') === true && params.get('secondarySatisfied') === true && params.get('tertiarySatisfied') === true) || (params.get('round') || 1) >= (params.get('maxTurns') || 10)"
+        },
+        {
+          "name": "another_round",
+          "target": "edit",
+          "description": "Not yet content — run another edit/review round.",
+          "parameterMappings": {
+            "round": "(params.get('round') || 1) + 1",
+            "primarySatisfied": "false",
+            "secondarySatisfied": "false",
+            "tertiarySatisfied": "false"
+          }
+        }
+      ]
+    },
+    {
+      "type": "SimpleTask",
+      "name": "finalize",
+      "description": "The main model records durable findings to persistent memory and answers the user.",
+      "connectionId": "${mainConnection}",
+      "abilities": [
+        "file:read",
+        "file:structured_read",
+        "memory:write",
+        "internet:search",
+        "internet:fetch",
+        "internet:browse"
+      ],
+      "prompt": "You are the LEAD of the coding council, wrapping up this request.\n\nUser request: ${query}\n\nWhat happened this run:\n- Plan: ${plan}\n- Primary changes: ${changeSummary}\n- Secondary review: ${reviewNotes}\n- Tertiary review: ${reviewNotes2}\n\nExisting durable council memory:\n$memory()\n\nFirst, PERSIST durable conclusions for future requests: call `memory_set` for each important, reusable finding or decision (use clear keys like `decision:<topic>` or `finding:<area>`). Keep memory concise and avoid duplicating what is already there.\n\nThen write your FINAL ANSWER to the user: a clear summary of what the council changed and why, and anything they should verify. After your answer, call the `done` transition to wait for the next request.",
+      "transitions": [
+        {
+          "name": "done",
+          "target": "awaitQuery",
+          "description": "Answer delivered; wait for the next request."
+        }
+      ]
+    }
+  ]
+}

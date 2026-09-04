@@ -1,0 +1,214 @@
+/* Brand slate rail (syndatis.com dark block color) — the one deliberately
+   dark surface in the light app. All text inside is light-on-slate. */
+.sidebar {
+  width: 100%;
+  height: 100%;
+  /* `min-width: 0` so the sidebar can shrink below its content's
+     intrinsic width when the parent grid/flex layout asks it to.
+     Without this a long chat title cascades up the tree and forces
+     the entire left column to grow. */
+  min-width: 0;
+  background-color: var(--bg-sidebar);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 12px;
+  overflow: hidden;
+  color: #cfd9df;
+}
+
+.newChatBtn {
+  width: calc(100% - 24px);
+  padding: 8px 12px;
+  margin: 8px 0 12px;
+  background-color: var(--primary);
+  color: #ffffff;
+  border: none;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  font-size: var(--fs-base);
+  font-weight: 700;
+  text-align: center;
+  transition: background-color 0.15s ease;
+}
+
+.newChatBtn:hover {
+  background-color: var(--primary-dark);
+}
+
+.newChatBtn:active {
+  background-color: var(--primary-dark);
+  transform: translateY(1px);
+}
+
+.actionBar {
+  display: flex;
+  justify-content: space-around;
+  padding: 6px;
+  background: var(--bg-sidebar-raised);
+  border-radius: var(--radius-md);
+}
+
+.actionButton {
+  background: transparent;
+  border: none;
+  color: #b8c6ce;
+  cursor: pointer;
+  padding: 5px;
+  border-radius: var(--radius-sm);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.actionButton:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+/* ---- Recent chats section ----------------------------------------- */
+
+/* Constraining wrapper: child <ul> shouldn't make the sidebar wider
+   than its parent column when chat titles exceed the visible width.
+   `min-width: 0` is the load-bearing rule — without it a flex child
+   defaults to its content's intrinsic width, which is what stretched
+   the whole left column. */
+.historySection {
+  width: 100%;
+  min-width: 0;
+  margin-top: 10px;
+  padding: 0 12px;
+  box-sizing: border-box;
+}
+
+.historyHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: #8fa1ab;
+  font-weight: 700;
+  font-size: var(--fs-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin-bottom: 4px;
+}
+
+.historyHeader h3 {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  color: inherit;
+}
+
+.historyToggle {
+  background: transparent;
+  border: none;
+  color: #8fa1ab;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  padding: 0;
+}
+
+.historyToggle:hover {
+  color: #ffffff;
+}
+
+.historyEmpty {
+  color: #8fa1ab;
+  font-style: italic;
+  font-size: var(--fs-sm);
+}
+
+.historyError {
+  color: #f2b1a8;
+  font-style: italic;
+  font-size: var(--fs-sm);
+}
+
+.historyList {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  width: 100%;
+}
+
+.historyRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px;
+  border-radius: var(--radius-sm);
+  /* Critical for truncation inside flex: the row's flex child has to
+     be allowed to shrink below its intrinsic content width. */
+  min-width: 0;
+}
+
+.historyRow:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.historyRowButton {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  padding: 0;
+  color: #e4ebef;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  font-size: var(--fs-base);
+}
+
+.historyRowButton:hover .historyTitle {
+  color: #ffffff;
+}
+
+.historyTitle {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.historySubtitle {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: #8fa1ab;
+  margin-top: 1px;
+}
+
+.historyAction {
+  flex: 0 0 auto;
+  background: transparent;
+  border: none;
+  color: #8fa1ab;
+  cursor: pointer;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+}
+
+.historyAction:hover {
+  color: var(--primary);
+}
+
+.historyAction:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.historyTitlingPulse {
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}

@@ -1,0 +1,21 @@
+{
+  "id": "google-stt-example",
+  "name": "Google Speech-to-Text Example",
+  "provider": "google-stt",
+  "apiKey": "YOUR_GOOGLE_CLOUD_API_KEY_HERE",
+  "baseUrl": "https://speech.googleapis.com/v1",
+  "timeout": 30000,
+  "retryPolicy": {
+    "maxRetries": 3,
+    "initialDelay": 1000,
+    "maxDelay": 10000,
+    "backoffMultiplier": 2,
+    "useJitter": true
+  },
+  "metadata": {
+    "defaultLanguage": "en-US",
+    "profanityFilter": false,
+    "enableWordTimeOffsets": true,
+    "enableAutomaticPunctuation": true
+  }
+}

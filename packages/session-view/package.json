@@ -1,0 +1,45 @@
+{
+  "name": "@syndatis-agent/session-view",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Shared transcript model for a session: a pure reducer over the server's SSE events, plus the entry/step model every surface (desktop GUI, VS Code plugin, CLI TUI) renders in its own way",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "lint": "eslint -c ../../eslint.config.cjs src test",
+    "test": "vitest run --passWithNoTests",
+    "test:unit": "vitest run test/unit --passWithNoTests",
+    "test:watch": "vitest --watch",
+    "check-types": "tsc -p tsconfig.test.json --noEmit",
+    "clean": "rm -rf dist tsconfig.tsbuildinfo"
+  },
+  "devDependencies": {
+    "@types/node": "^26.1.0",
+    "eslint": "^10.6.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.9"
+  },
+  "exports": {
+    ".": {
+      "import": "./dist/index.js",
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/syndatis/agent.git",
+    "directory": "packages/session-view"
+  },
+  "homepage": "https://github.com/syndatis/agent/tree/main/packages/session-view#readme",
+  "bugs": "https://github.com/syndatis/agent/issues",
+  "files": [
+    "dist",
+    "!**/*.map",
+    "!**/*.tsbuildinfo"
+  ]
+}

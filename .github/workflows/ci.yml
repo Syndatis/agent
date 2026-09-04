@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # No `version:` here on purpose. pnpm/action-setup errors out when the
+      # version is given both here and in package.json's `packageManager`,
+      # which is what broke the first CI run. `packageManager` stays the
+      # single source of truth (it also pins the integrity hash).
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      # pnpm-workspace.yaml allowlists the native installers this project
+      # actually needs (notably sqlite3). Disabling every lifecycle script
+      # leaves those packages installed but unusable on a clean runner.
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @syndatis-agent/server exec node -e "require('sqlite3')"
+      - run: pnpm audit:prod
+      - run: pnpm check:boundaries
+      - run: pnpm check-types
+      - run: pnpm lint
+      - run: pnpm build
+      - run: pnpm test:unit
+      - run: pnpm test:integration
+      - run: pnpm check:publish

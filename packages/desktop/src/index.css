@@ -1,0 +1,182 @@
+@import "tailwindcss";
+@import "@fontsource/lato/400.css";
+@import "@fontsource/lato/700.css";
+@import "@fontsource/montserrat/600.css";
+@import "@fontsource/montserrat/700.css";
+
+/* ------------------------------------------------------------------ *
+ * Syndatis design tokens — single source of truth for the app's look.
+ *
+ * Palette lifted from syndatis.com: white / blue-tinted off-white
+ * surfaces, near-black text, the brand orange (#fd7d24) as THE accent,
+ * and the dark slate (#1d323e) for contrast blocks (sidebar, top bars).
+ * Light theme, flat, compact type (13px base UI, Lato).
+ *
+ * Every name below is REFERENCED somewhere in the component modules —
+ * many were historically undefined and only worked through their
+ * var(--x, #fallback) fallbacks. Defining them here is what re-themes
+ * those components, so do not remove names that look unused.
+ * ------------------------------------------------------------------ */
+:root {
+  /* Brand */
+  --primary: #fd7d24;
+  --primary-light: #ffe7d3;
+  --primary-dark: #d8620f;
+  --primary-color: var(--primary);
+  --primary-hover: var(--primary-dark);
+  --secondary: #1d323e;
+  --secondary-light: #34586f;
+  --secondary-dark: #12222b;
+  --secondary-color: var(--secondary);
+  --secondary-hover: #2a4557;
+  --accent-color: var(--primary);
+  --accent-hover: var(--primary-dark);
+
+  /* Surfaces */
+  --bg-app: #eef1f5;          /* page behind panels */
+  --bg-primary: #ffffff;      /* cards / panels */
+  --bg-secondary: #f4f6f9;    /* nested panels, headers */
+  --bg-tertiary: #eaf1f5;     /* insets, code chips */
+  --bg-hover: #f0f4f8;
+  --bg-disabled: #eceff3;
+  --bg-sidebar: #1d323e;      /* brand slate rail */
+  --bg-sidebar-raised: #27414f;
+
+  /* Text */
+  --text: #212121;
+  --text-primary: #212121;
+  --text-secondary: #52616b;
+  --text-muted: #84949c;
+  --text-placeholder: #a5b1ba;
+  --text-disabled: #a5b1ba;
+  --text-inverse: #ffffff;
+
+  /* Borders */
+  --border-color: #e2e2e8;
+  --border-light: #edf0f3;
+  --border-hover: #c8cfd6;
+
+  /* Semantic */
+  --error: #c0392b;
+  --error-text: #b03a2e;
+  --error-bg: #fdf0ee;
+  --error-border: #f2c4bd;
+  --danger: #c0392b;
+  --danger-light: #fdf0ee;
+  --success-text: #256d43;
+  --success-bg: #ecf7f0;
+  --success-border: #bfe3cd;
+  --warning: #b7791f;
+  --warning-light: #fdf4e3;
+  --info: #34586f;
+  --info-light: #eaf1f5;
+
+  /* Badges */
+  --badge-bg-default: #eaf1f5;
+  --badge-text-default: #34586f;
+  --badge-bg-info: #eaf1f5;
+  --badge-text-info: #34586f;
+
+  /* Disabled aliases used by a few modules */
+  --disabled-bg: var(--bg-disabled);
+  --disabled-text: var(--text-disabled);
+  --disabled-color: var(--text-disabled);
+
+  /* Legacy neutral aliases */
+  --neutral-light: #f4f6f9;
+  --neutral: #e2e2e8;
+  --neutral-dark: #c8cfd6;
+
+  /* "-dark" alias names some modules reference inside their (now
+     removed) prefers-color-scheme blocks; keep them resolvable and
+     LIGHT so any stragglers don't flip a component dark. */
+  --bg-primary-dark: var(--bg-primary);
+  --bg-secondary-dark: var(--bg-secondary);
+  --bg-tertiary-dark: var(--bg-tertiary);
+  --bg-hover-dark: var(--bg-hover);
+  --text-primary-dark: var(--text-primary);
+  --text-secondary-dark: var(--text-secondary);
+  --border-color-dark: var(--border-color);
+  --border-hover-dark: var(--border-hover);
+  --error-bg-dark: var(--error-bg);
+  --disabled-bg-dark: var(--bg-disabled);
+  --disabled-text-dark: var(--text-disabled);
+
+  /* Typography */
+  --font-ui: "Lato", system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+  --font-heading: "Montserrat", var(--font-ui);
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Code", "JetBrains Mono",
+    Menlo, Consolas, monospace;
+  --fs-xs: 11px;
+  --fs-sm: 12px;
+  --fs-base: 13px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 18px;
+  --fs-code: 12px;
+
+  /* Chat bubbles: the user bubble needs a surface CLEARLY distinct from
+     the page background (bg-tertiary is nearly identical to bg-app). */
+  --bg-user-bubble: #dce9f2;
+  --border-user-bubble: #c3d8e5;
+
+  /* Shape */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --shadow-sm: 0 1px 2px rgba(29, 50, 62, 0.06);
+  --shadow-md: 0 2px 8px rgba(29, 50, 62, 0.1);
+  --shadow-lg: 0 8px 28px rgba(29, 50, 62, 0.16);
+
+  color-scheme: light;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+}
+
+body {
+  font-family: var(--font-ui);
+  font-size: var(--fs-base);
+  line-height: 1.5;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4 {
+  font-family: var(--font-heading);
+  color: var(--text-primary);
+}
+
+button {
+  font-family: var(--font-ui);
+}
+
+input,
+textarea,
+select {
+  font-family: var(--font-ui);
+}
+
+/* Slim, unobtrusive scrollbars everywhere */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #c8cfd6 transparent;
+}
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: #c8cfd6;
+  border-radius: 4px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}

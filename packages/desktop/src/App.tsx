@@ -1,0 +1,397 @@
+
+import type { PersonaConfig } from '@syndatis-agent/core/services/PersonaService';
+import type { ConnectionConfig } from '@syndatis-agent/core/types';
+import React, { useCallback, useEffect, useState } from 'react';
+
+import './App.css';
+import AgentSessionLauncher, { type LauncherMode } from './components/AgentSessionLauncher';
+import AgentSessionView from './components/AgentSessionView';
+import ApiKeyManager from './components/ApiKeyManager';
+import ConnectionEditor from './components/ConnectionEditor';
+import FirstRunSetup from './components/FirstRunSetup';
+import MCPServerEditor from './components/MCPServerEditor';
+import PersonaEditor from './components/PersonaEditor';
+import Sidebar from './components/Sidebar';
+import SystemPromptGenerator from './components/SystemPromptGenerator';
+import WorkflowEditor from './components/WorkflowEditor';
+import {
+  deletePersona,
+  duplicatePersona,
+  ensureLoggedIn,
+  getConnections,
+  getPersonas,
+  hasStoredServerUrl,
+  isTauriDesktop,
+  probeServer,
+  savePersona,
+  updatePersona,
+} from './lib/api';
+
+// ViewMode: which root view the main panel is showing. 'session' is
+// the unified AgentSessionView (Phase 3d); 'launcher' is the creation
+// wizard. The pre-3d AgentSelector → ServerClientInterface flow was
+// retired during Phase 5 when electron-app was deleted.
+type ViewMode = 'launcher' | 'session';
+
+interface PersonaEditorWrapperProps {
+  onClose: () => void;
+  onPromptReceived?: (prompt: string) => void;
+}
+
+const PersonaEditorWrapper: React.FC<PersonaEditorWrapperProps> = ({ onClose, onPromptReceived }) => {
+  const [personas, setPersonas] = useState<PersonaConfig[]>([]);
+  const [connections, setConnections] = useState<ConnectionConfig[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [showPromptGenerator, setShowPromptGenerator] = useState(false);
+  const [selectedMcpServersForGeneration, setSelectedMcpServersForGeneration] = useState<string[]>(
+    [],
+  );
+  const [generatedPrompt, setGeneratedPrompt] = useState<string | null>(null);
+
+  const loadData = useCallback(async () => {
+    setIsLoading(true);
+    setError(null);
+    try {
+      const [personaList, connectionList] = await Promise.all([getPersonas(), getConnections()]);
+      setPersonas(personaList);
+      setConnections(connectionList);
+    } catch (err) {
+      console.error('Error loading data:', err);
+      setError('Failed to load personas and connections');
+    } finally {
+      setIsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const generatePersonaId = (name: string): string => {
+    if (!name || name.trim() === '') {
+      throw new Error('Persona name is required for ID generation');
+    }
+    const baseId = name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '');
+    const hash = Math.random().toString(36).substring(2, 8);
+    return `${baseId}-${hash}`;
+  };
+
+  const handleSavePersona = async (persona: PersonaConfig) => {
+    const personaToSave: PersonaConfig = { ...persona };
+    if (!personaToSave.id) {
+      personaToSave.id = generatePersonaId(persona.name || 'persona');
+    }
+
+    if (personas.find((p) => p.id === personaToSave.id)) {
+      await updatePersona(personaToSave.id, personaToSave);
+    } else {
+      await savePersona(personaToSave);
+    }
+
+    await loadData();
+    setGeneratedPrompt(null);
+    window.dispatchEvent(new CustomEvent('personasUpdated'));
+  };
+
+  const handleDeletePersona = async (personaId: string) => {
+    await deletePersona(personaId);
+    await loadData();
+    window.dispatchEvent(new CustomEvent('personasUpdated'));
+  };
+
+  const handleDuplicatePersona = async (personaId: string) => {
+    await duplicatePersona(personaId);
+    await loadData();
+    window.dispatchEvent(new CustomEvent('personasUpdated'));
+  };
+
+  const handleGeneratePrompt = (mcpServers: string[]) => {
+    setSelectedMcpServersForGeneration(mcpServers);
+    setShowPromptGenerator(true);
+  };
+
+  const handlePromptGenerated = (prompt: string) => {
+    setGeneratedPrompt(prompt);
+    setShowPromptGenerator(false);
+  };
+
+  return (
+    <>
+      <PersonaEditor
+        personas={personas}
+        connections={connections}
+        onSavePersona={handleSavePersona}
+        onDeletePersona={handleDeletePersona}
+        onDuplicatePersona={handleDuplicatePersona}
+        onClose={onClose}
+        isLoading={isLoading}
+        error={error}
+        onGeneratePrompt={handleGeneratePrompt}
+        onPromptReceived={onPromptReceived}
+        generatedPrompt={generatedPrompt}
+      />
+
+      {showPromptGenerator && (
+        <div className="modal-backdrop" onClick={() => setShowPromptGenerator(false)}>
+          <div className="prompt-generator-modal" onClick={(e) => e.stopPropagation()}>
+            <SystemPromptGenerator
+              connections={connections}
+              selectedMcpServers={selectedMcpServersForGeneration}
+              onPromptGenerated={(prompt) => {
+                handlePromptGenerated(prompt);
+              }}
+              isLoading={isLoading}
+            />
+            <button
+              className="editor-close-button"
+              onClick={() => setShowPromptGenerator(false)}
+              title="Close"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+};
+
+// FirstRunState describes whether the webapp still needs the user to
+// provide a server URL. 'checking' is the brief async probe window;
+// 'needed' shows FirstRunSetup; 'ready' unlocks the main shell. In
+// the Tauri **desktop** shell the state skips straight to 'ready' on
+// mount because the sidecar is always reachable. In the Tauri Android
+// shell (no sidecar) the normal probe/FirstRunSetup path runs.
+type FirstRunState = 'checking' | 'needed' | 'ready';
+
+export function App() {
+  const [firstRun, setFirstRun] = useState<FirstRunState>(() =>
+    isTauriDesktop() || hasStoredServerUrl() ? 'ready' : 'checking',
+  );
+  // Auth handshake gate. The Tauri desktop shell skips FirstRunSetup
+  // (no human URL/key needed — it owns the sidecar), but the server
+  // still requires POST /api/sessions before any other call. We block
+  // the main shell until that round-trip completes so the first
+  // request out of every component is already authenticated.
+  const [authReady, setAuthReady] = useState(false);
+  const [viewMode, setViewMode] = useState<ViewMode>('launcher');
+  const [launcherMode, setLauncherMode] = useState<LauncherMode>('chat');
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [showWorkflowEditor, setShowWorkflowEditor] = useState(false);
+  const [showConnectionEditor, setShowConnectionEditor] = useState(false);
+  const [showPersonaEditor, setShowPersonaEditor] = useState(false);
+  const [showMcpEditor, setShowMcpEditor] = useState(false);
+  const [showApiKeyManager, setShowApiKeyManager] = useState(false);
+  const [chatListVersion, setChatListVersion] = useState(0);
+  // Bumped when the Connection Editor closes so the (persistently mounted)
+  // launcher re-loads its connection list instead of showing a stale one.
+  const [connectionsVersion, setConnectionsVersion] = useState(0);
+
+  // Probe same-origin on first render when we don't already know where
+  // the server lives. If the probe succeeds, we skip FirstRunSetup —
+  // most common path when Express is serving this bundle itself.
+  useEffect(() => {
+    if (firstRun !== 'checking') return;
+    let cancelled = false;
+    (async () => {
+      const ok = await probeServer();
+      if (cancelled) return;
+      setFirstRun(ok ? 'ready' : 'needed');
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [firstRun]);
+
+  // Once the URL is settled, run the auth handshake. On Tauri desktop
+  // this picks up the per-launch sidecar token; on webapp it picks up
+  // the key the user typed into FirstRunSetup. Either way, paint the
+  // main shell only after the cookie is set.
+  useEffect(() => {
+    if (firstRun !== 'ready') return;
+    let cancelled = false;
+    (async () => {
+      const ok = await ensureLoggedIn();
+      if (cancelled) return;
+      if (ok) {
+        setAuthReady(true);
+      } else {
+        // No usable credential (no sidecar token, no stored key, no dev
+        // env token). The same-origin probe hit a *public* route so it
+        // can't tell an authed server from an anonymous one — falling
+        // through here would paint a shell that 401s on every protected
+        // call. Route to FirstRunSetup so the user supplies a key.
+        setFirstRun('needed');
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [firstRun]);
+
+  const handleOpenSession = useCallback((sessionId: string) => {
+    setActiveSessionId(sessionId);
+    setViewMode('session');
+  }, []);
+
+  const handleSessionClosed = useCallback(
+    (sessionId: string) => {
+      if (activeSessionId === sessionId) {
+        setActiveSessionId(null);
+        setViewMode('launcher');
+      }
+      // Force the sidebar to refresh its recent-chats list.
+      setChatListVersion((v) => v + 1);
+    },
+    [activeSessionId],
+  );
+
+  const openLauncher = useCallback((mode: LauncherMode) => {
+    setLauncherMode(mode);
+    setActiveSessionId(null);
+    setViewMode('launcher');
+  }, []);
+
+  // Closing the Connection Editor may have added/edited/removed connections;
+  // bump the version so the launcher (mounted behind the modal) re-fetches.
+  const closeConnectionEditor = useCallback(() => {
+    setShowConnectionEditor(false);
+    setConnectionsVersion((v) => v + 1);
+  }, []);
+
+  // Before the main shell paints, settle the server-URL question. In
+  // Tauri this resolves synchronously to 'ready' so nothing below runs.
+  if (firstRun === 'checking') {
+    return <div className="App" />;
+  }
+  if (firstRun === 'needed') {
+    const defaultUrl =
+      typeof window !== 'undefined'
+        ? `${window.location.protocol}//${window.location.host}`
+        : '';
+    return <FirstRunSetup defaultUrl={defaultUrl} onComplete={() => setFirstRun('ready')} />;
+  }
+  if (!authReady) {
+    return <div className="App" />;
+  }
+
+  return (
+    <div className="App">
+      <div className="ContentContainer">
+        <div className="SidebarContainer">
+          <Sidebar
+            onNewChat={() => openLauncher('chat')}
+            onLoadChat={handleOpenSession}
+            onLoadWorkflow={handleOpenSession}
+            onOpenWorkflowEditor={() => setShowWorkflowEditor(true)}
+            onOpenConnectionEditor={() => setShowConnectionEditor(true)}
+            onOpenPersonaEditor={() => setShowPersonaEditor(true)}
+            onOpenMcpEditor={() => setShowMcpEditor(true)}
+            onOpenApiKeyManager={() => setShowApiKeyManager(true)}
+            onOpenWorkflowRunner={() => openLauncher('workflow')}
+            chatListVersion={chatListVersion}
+            workflowListVersion={chatListVersion}
+          />
+        </div>
+        <div className="MainContentContainer">
+          {viewMode === 'launcher' && (
+            <AgentSessionLauncher
+              initialMode={launcherMode}
+              connectionsVersion={connectionsVersion}
+              onCreated={(sid) => {
+                setChatListVersion((v) => v + 1);
+                handleOpenSession(sid);
+              }}
+            />
+          )}
+          {viewMode === 'session' && activeSessionId && (
+            <AgentSessionView
+              key={activeSessionId}
+              sessionId={activeSessionId}
+              onClosed={handleSessionClosed}
+            />
+          )}
+
+          {showWorkflowEditor && (
+            <div className="modal-backdrop" onClick={() => setShowWorkflowEditor(false)}>
+              <div
+                className="state-editor-modal"
+                onClick={(e) => e.stopPropagation()}
+                style={{ width: '90vw', height: '85vh', display: 'flex', flexDirection: 'column' }}
+              >
+                <WorkflowEditor onClose={() => setShowWorkflowEditor(false)} />
+              </div>
+            </div>
+          )}
+
+          {showConnectionEditor && (
+            <div className="modal-backdrop" onClick={closeConnectionEditor}>
+              <div className="connection-editor-modal" onClick={(e) => e.stopPropagation()}>
+                <ConnectionEditor
+                  onClose={closeConnectionEditor}
+                  initialMode="list"
+                />
+                <button
+                  className="editor-close-button"
+                  onClick={closeConnectionEditor}
+                  title="Close"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          )}
+
+          {showPersonaEditor && (
+            <div className="modal-backdrop" onClick={() => setShowPersonaEditor(false)}>
+              <div className="persona-editor-modal" onClick={(e) => e.stopPropagation()}>
+                <PersonaEditorWrapper onClose={() => setShowPersonaEditor(false)} />
+                <button
+                  className="editor-close-button"
+                  onClick={() => setShowPersonaEditor(false)}
+                  title="Close"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          )}
+
+          {showMcpEditor && (
+            <div className="modal-backdrop" onClick={() => setShowMcpEditor(false)}>
+              <div className="mcp-editor-modal" onClick={(e) => e.stopPropagation()}>
+                <MCPServerEditor onClose={() => setShowMcpEditor(false)} initialMode="list" />
+                <button
+                  className="editor-close-button"
+                  onClick={() => setShowMcpEditor(false)}
+                  title="Close"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          )}
+
+          {showApiKeyManager && (
+            <div className="modal-backdrop" onClick={() => setShowApiKeyManager(false)}>
+              <div className="connection-editor-modal" onClick={(e) => e.stopPropagation()}>
+                <ApiKeyManager />
+                <button
+                  className="editor-close-button"
+                  onClick={() => setShowApiKeyManager(false)}
+                  title="Close"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

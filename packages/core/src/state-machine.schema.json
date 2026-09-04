@@ -1,0 +1,747 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "State Machine Configuration",
+  "description": "JSON schema for defining state machine workflows with 6 state types: SimpleTask, Foreach, Decision, HumanInTheLoop, Operation, End.",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "description": "Workflow name"
+    },
+    "description": {
+      "type": "string",
+      "description": "Optional workflow description"
+    },
+    "version": {
+      "type": "string",
+      "description": "Configuration version (semver format recommended)"
+    },
+    "initialState": {
+      "type": "string",
+      "description": "Name of the initial state"
+    },
+    "states": {
+      "type": "array",
+      "description": "State definitions",
+      "items": {
+        "$ref": "#/definitions/StateConfig"
+      }
+    },
+    "allowTrustedExpressions": {
+      "type": "boolean",
+      "description": "Allow trusted expressions with full Node.js access (security risk)",
+      "default": false
+    },
+    "defaultHistoryMode": {
+      "$ref": "#/definitions/HistoryMode",
+      "description": "Default history mode for all states"
+    },
+    "maxIterations": {
+      "type": "integer",
+      "description": "Maximum iterations before timeout",
+      "default": 100
+    },
+    "timeout": {
+      "type": "integer",
+      "description": "Global timeout in milliseconds"
+    },
+    "tags": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Tags for categorization"
+    },
+    "inputParameters": {
+      "type": "array",
+      "description": "Declared input parameters — the workflow's external contract. When present, runners (test-run form, CLI, subagent host) render forms strictly from this list instead of grepping prompts for ${...} references. Anything used in templates that is NOT declared here is treated as an internal working variable.",
+      "items": { "$ref": "#/definitions/WorkflowParameter" }
+    },
+    "outputParameters": {
+      "type": "array",
+      "description": "Declared output parameters — what the workflow promises to populate before reaching an End state. End states still pick a subset to actually emit via their per-state outputParams filter.",
+      "items": { "$ref": "#/definitions/WorkflowParameter" }
+    },
+    "delegates": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Whitelist of child workflow ids (filename stems in ~/.synagent/workflows/) that the LLM may invoke via the built-in `delegate` tool. The tool is only registered for states that include the `skill:delegate` ability. The tool's description enumerates each delegate with its declared inputParameters / outputParameters so the LLM sees every contract inline."
+    },
+    "metadata": {
+      "type": "object",
+      "description": "Additional metadata"
+    },
+    "iterative": {
+      "type": "boolean",
+      "description": "Marks this as an ITERATIVE workflow: driven turn-by-turn from the chat surface (each user message is one iteration) rather than run once from the launcher. Iterative workflows persist memory across runs and default to descriptive mode on."
+    },
+    "descriptiveModeDefault": {
+      "type": "boolean",
+      "description": "When true, runs default to descriptive mode on. Iterative workflows set this by convention; callers may still override per run."
+    },
+    "persistentMemory": {
+      "type": "object",
+      "description": "Cross-run persistent memory: seeds/flushes workflowMemory from a durable store instead of clearing it each run.",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": ["workflow", "workflow+project"],
+          "description": "workflow: one memory per workflow id; workflow+project: additionally partition by the run's projectFolder."
+        }
+      },
+      "required": ["scope"]
+    },
+    "defaultParams": {
+      "type": "object",
+      "description": "Saved first-run defaults for this workflow's inputParameters, keyed by parameter name."
+    }
+  },
+  "required": ["name", "version", "initialState", "states"],
+  "definitions": {
+    "HistoryMode": {
+      "type": "string",
+      "enum": ["clear", "retain", "spawn"],
+      "description": "History management mode: clear (fresh start), retain (keep history), spawn (isolated subagent)"
+    },
+    "StateType": {
+      "type": "string",
+      "enum": ["SimpleTask", "Foreach", "Decision", "HumanInTheLoop", "Operation", "Subagent", "ParallelSubagents", "End"],
+      "description": "Available state types"
+    },
+    "AbilityIdentifier": {
+      "type": "string",
+      "description": "Hierarchical ability identifier (e.g., 'file:read', 'shell:exec', 'file:*'). Built-in workflow-memory abilities: 'memory:write' grants the memory_set(key, value) tool; 'memory:remove' grants memory_remove(key) and memory_clear() tools. Memory reads use the $memory() / $memory(\"key\") template syntax in prompts and need no ability. The 'skill:delegate' ability unlocks the built-in `delegate(workflow, inputs)` tool, restricted to the workflow's top-level `delegates` whitelist. The 'file:structured_read' ability unlocks tree-sitter–backed structural NAVIGATION tools: show_structure, list_symbols, find_symbol, referencing_symbols, symbol_contents — for navigating code by symbols instead of raw text. 'file:structured_write' unlocks structural EDITING: replace_symbol (rewrite a whole declaration in place); grant it only on states allowed to modify files. The legacy 'file:structured' still grants the read-only set (plus replace_symbol when combined with file:edit/file:write)."
+    },
+    "WorkflowParameter": {
+      "type": "object",
+      "description": "Declarative parameter contract entry. Used in StateGraphConfig.inputParameters / outputParameters.",
+      "properties": {
+        "name": { "type": "string", "description": "Param name as it appears in stateParams and ${...} templates" },
+        "type": {
+          "type": "string",
+          "enum": ["string", "number", "boolean", "object", "array", "connection", "projectDirectory"],
+          "description": "Primitive shape — drives form widgets and validation. 'connection' and 'projectDirectory' are strings underneath with dedicated pickers."
+        },
+        "description": { "type": "string", "description": "Human-readable description shown in the UI" },
+        "required": { "type": "boolean", "description": "Whether the runner must collect a value before starting" },
+        "defaultValue": { "description": "Default applied when the caller omits the param" },
+        "multiline": { "type": "boolean", "description": "For type:'string' — render as multi-line textarea" },
+        "label": { "type": "string", "description": "Optional UI label (defaults to name)" },
+        "placeholder": { "type": "string", "description": "Placeholder text for input widgets" }
+      },
+      "required": ["name", "type"]
+    },
+    "TransitionConfig": {
+      "type": "object",
+      "description": "Transition configuration",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Unique name for the transition (used as tool name if LLM visible)"
+        },
+        "target": {
+          "type": "string",
+          "description": "Target state name"
+        },
+        "description": {
+          "type": "string",
+          "description": "Description shown to LLM"
+        },
+        "llmVisible": {
+          "type": "boolean",
+          "description": "Whether this transition is visible to the LLM as a tool",
+          "default": true
+        },
+        "condition": {
+          "type": "string",
+          "description": "JavaScript condition expression (for auto-decision mode)"
+        },
+        "parameterMappings": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Parameter mappings from source to target state"
+        },
+        "record": {
+          "type": "object",
+          "description": "Capture interaction history on this transition. Preserves conversation context across history: 'clear' transitions.",
+          "properties": {
+            "conversationId": {
+              "type": "string",
+              "description": "Key for grouping related messages into a conversation bucket"
+            },
+            "role": {
+              "type": "string",
+              "enum": ["user", "agent"],
+              "description": "Which side to capture. If omitted, both user and agent are captured."
+            }
+          },
+          "required": ["conversationId"]
+        }
+      },
+      "required": ["name", "target"]
+    },
+    "SpawnConfig": {
+      "type": "object",
+      "description": "Spawn configuration for isolated subagent execution",
+      "properties": {
+        "inheritParams": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Parameters to inherit from parent"
+        },
+        "returnParams": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Parameters to return to parent"
+        },
+        "maxIterations": {
+          "type": "integer",
+          "description": "Maximum iterations for spawned agent"
+        }
+      }
+    },
+    "Provider": {
+      "oneOf": [
+        { "$ref": "#/definitions/RestApiProvider" },
+        { "$ref": "#/definitions/ExecutableProvider" },
+        { "$ref": "#/definitions/ExpressionProvider" },
+        { "$ref": "#/definitions/HarnessProvider" }
+      ]
+    },
+    "RestApiProvider": {
+      "type": "object",
+      "description": "REST API provider for making HTTP requests",
+      "properties": {
+        "type": { "const": "rest" },
+        "url": {
+          "type": "string",
+          "description": "URL with ${paramName} substitution support"
+        },
+        "method": {
+          "type": "string",
+          "enum": ["GET", "POST", "PUT", "DELETE", "PATCH"],
+          "default": "GET"
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "HTTP headers (values support ${paramName} substitution)"
+        },
+        "body": {
+          "description": "Request body"
+        },
+        "responseMapping": {
+          "type": "string",
+          "description": "Simple dot/index path for extracting data from the response (NOT full JSONPath). Leading $./$ is stripped, then split on . [ ]; numeric parts index arrays, others read object keys. E.g. '$.data.items[0].id'. No wildcards, filters, or recursive descent."
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Request timeout in milliseconds"
+        }
+      },
+      "required": ["type", "url", "method"]
+    },
+    "ExecutableProvider": {
+      "type": "object",
+      "description": "Executable provider for running commands/scripts",
+      "properties": {
+        "type": { "const": "executable" },
+        "command": {
+          "type": "string",
+          "description": "Command to execute (supports ${paramName} substitution)"
+        },
+        "args": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Command arguments (each supports ${paramName} substitution)"
+        },
+        "workingDirectory": {
+          "type": "string",
+          "description": "Working directory for command execution"
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Environment variables"
+        },
+        "outputParser": {
+          "type": "string",
+          "enum": ["json", "lines", "text"],
+          "description": "How to parse command output"
+        },
+        "successTemplate": {
+          "type": "string",
+          "description": "Template for the result on success; supports ${stdout}, ${stderr}, ${exitCode} substitution."
+        },
+        "errorTemplate": {
+          "type": "string",
+          "description": "Template for the result on failure; supports ${stdout}, ${stderr}, ${exitCode}. Setting this converts a non-zero exit into a graceful (success:true) result carrying the rendered message — the canonical way to feed a command failure into a downstream recovery state instead of throwing."
+        },
+        "outputCharLimit": {
+          "type": "integer",
+          "description": "Max chars of stdout/stderr kept in the result (default ~60000). When exceeded, the full output is written to ~/.synagent/logs/<id>.log and the result keeps a head+tail extract naming that file — prevents a huge build/test log from blowing out the next state's context window."
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Execution timeout in milliseconds (default 60000)"
+        }
+      },
+      "required": ["type", "command"]
+    },
+    "ExpressionProvider": {
+      "type": "object",
+      "description": "Expression provider for JavaScript evaluation",
+      "properties": {
+        "type": { "const": "expression" },
+        "expression": {
+          "type": "string",
+          "description": "JavaScript expression with access to params object"
+        },
+        "trusted": {
+          "type": "boolean",
+          "description": "If true, runs with full Node.js access (dangerous)",
+          "default": false
+        }
+      },
+      "required": ["type", "expression"]
+    },
+    "HarnessProvider": {
+      "type": "object",
+      "description": "Invokes a workflow-side service node from @syndatis-agent/harness (build, lint, find_files, curl, …)",
+      "properties": {
+        "type": { "const": "harness" },
+        "tool": {
+          "type": "string",
+          "description": "Name of the harness tool to invoke (e.g. 'build', 'lint', 'find_files', 'curl', 'report_architecture', 'run_and_report')"
+        },
+        "args": {
+          "type": "object",
+          "description": "Arguments object passed to the tool. String values support ${paramName} substitution against state params."
+        },
+        "outputParser": {
+          "type": "string",
+          "enum": ["json", "text"],
+          "description": "How to interpret the tool's stringified result; defaults to 'json' when output looks like JSON."
+        }
+      },
+      "required": ["type", "tool"]
+    },
+    "HumanInputParam": {
+      "type": "object",
+      "description": "Human input parameter definition",
+      "properties": {
+        "name": { "type": "string" },
+        "type": {
+          "type": "string",
+          "enum": ["string", "number", "boolean", "text"]
+        },
+        "label": { "type": "string" },
+        "placeholder": { "type": "string" },
+        "required": { "type": "boolean", "default": false },
+        "defaultValue": {}
+      },
+      "required": ["name", "type", "label"]
+    },
+    "HumanOption": {
+      "type": "object",
+      "description": "Human option configuration",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Unique option identifier"
+        },
+        "label": {
+          "type": "string",
+          "description": "Display label"
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional description"
+        },
+        "transition": {
+          "type": "string",
+          "description": "Target state when selected"
+        },
+        "requiredParams": {
+            "type": "array",
+            "items": { "$ref": "#/definitions/HumanInputParam" },
+            "description": "Parameters required from user"
+          },
+          "parameterMappings": {
+            "type": "object",
+            "additionalProperties": { "type": "string" },
+            "description": "Parameter mappings to apply when transitioning to the target state"
+          }
+        },
+        "required": ["name", "label", "transition"]
+      },
+    "OperationParam": {
+      "type": "object",
+      "description": "Operation parameter definition",
+      "properties": {
+        "name": { "type": "string" },
+        "type": {
+          "type": "string",
+          "enum": ["string", "number", "boolean", "array", "object"]
+        },
+        "description": { "type": "string" },
+        "required": { "type": "boolean" },
+        "validation": {
+          "type": "string",
+          "description": "JavaScript validation expression"
+        },
+        "items": {
+          "type": "object",
+          "description": "JSON Schema for array elements when type is 'array' (e.g. { \"type\": \"string\" })"
+        }
+      },
+      "required": ["name", "type", "description", "required"]
+    },
+    "BaseStateConfig": {
+      "type": "object",
+      "description": "Base state configuration shared by all state types",
+      "properties": {
+        "type": { "$ref": "#/definitions/StateType" },
+        "name": {
+          "type": "string",
+          "description": "Unique state name"
+        },
+        "description": {
+          "type": "string",
+          "description": "Human-readable description"
+        },
+        "historyMode": { "$ref": "#/definitions/HistoryMode" },
+        "errorTransition": {
+          "type": "string",
+          "description": "Error transition state name"
+        },
+        "maxRetries": {
+          "type": "integer",
+          "description": "Maximum retries on error"
+        },
+        "timeout": {
+          "type": "integer",
+          "description": "Timeout in milliseconds"
+        },
+        "spawnConfig": { "$ref": "#/definitions/SpawnConfig" }
+      },
+      "required": ["type", "name", "description"]
+    },
+    "StateConfig": {
+      "oneOf": [
+        { "$ref": "#/definitions/SimpleTaskStateConfig" },
+        { "$ref": "#/definitions/ForeachStateConfig" },
+        { "$ref": "#/definitions/DecisionStateConfig" },
+        { "$ref": "#/definitions/HumanInTheLoopStateConfig" },
+        { "$ref": "#/definitions/OperationStateConfig" },
+        { "$ref": "#/definitions/SubagentStateConfig" },
+        { "$ref": "#/definitions/ParallelSubagentsStateConfig" },
+        { "$ref": "#/definitions/EndStateConfig" }
+      ]
+    },
+    "SimpleTaskStateConfig": {
+      "allOf": [
+        { "$ref": "#/definitions/BaseStateConfig" },
+        {
+          "type": "object",
+          "description": "SimpleTask state - LLM performs a task with specific abilities",
+          "properties": {
+            "type": { "const": "SimpleTask" },
+            "prompt": {
+              "type": "string",
+              "description": "Prompt with ${paramName} substitution"
+            },
+            "abilities": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/AbilityIdentifier" },
+              "description": "Required abilities for tool filtering"
+            },
+            "transitions": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/TransitionConfig" },
+              "description": "Available transitions"
+            },
+            "connectionId": {
+              "type": "string",
+              "description": "Optional per-state connection override. A connection id, or a ${param} reference (e.g. ${mainConnection}) resolved against run parameters. Runs this state's LLM calls on a different model than the workflow default."
+            }
+          },
+          "required": ["type", "prompt", "abilities", "transitions"]
+        }
+      ]
+    },
+    "ForeachStateConfig": {
+      "allOf": [
+        { "$ref": "#/definitions/BaseStateConfig" },
+        {
+          "type": "object",
+          "description": "Foreach state - Iterates over a collection",
+          "properties": {
+            "type": { "const": "Foreach" },
+            "collectionProvider": {
+              "$ref": "#/definitions/Provider",
+              "description": "Provider that returns the collection"
+            },
+            "iteratorParam": {
+              "type": "string",
+              "description": "Parameter name for current item"
+            },
+            "indexParam": {
+              "type": "string",
+              "description": "Parameter name for current index"
+            },
+            "repeatTransition": {
+              "type": "string",
+              "description": "State to transition to for each item"
+            },
+            "finishTransition": {
+              "type": "string",
+              "description": "State to transition to when done"
+            },
+            "parallel": {
+              "type": "boolean",
+              "description": "Opt in to grouped concurrent processing: elements run in barrier-synchronised batches of the effective parallelism width, each on its own child agent/executor sharing the parent's workflow memory. Parallel workers must write results to workflow memory keyed by the index param, not to stateParams. Default false = sequential."
+            },
+            "connectionId": {
+              "type": "string",
+              "description": "Connection to read maxParallel from and run per-element child executors on (id or ${param} reference). Omit to use the workflow's default connection."
+            },
+            "maxParallel": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Optional state-level cap on the batch width. Effective width = min(state.maxParallel, connection.maxParallel); 1 or less degrades to sequential."
+            }
+          },
+          "required": ["type", "collectionProvider", "iteratorParam", "repeatTransition", "finishTransition"]
+        }
+      ]
+    },
+    "DecisionStateConfig": {
+      "allOf": [
+        { "$ref": "#/definitions/BaseStateConfig" },
+        {
+          "type": "object",
+          "description": "Decision state - Branches based on conditions or LLM choice",
+          "properties": {
+            "type": { "const": "Decision" },
+            "mode": {
+              "type": "string",
+              "enum": ["auto", "manual"],
+              "description": "auto: condition-based, manual: LLM choice"
+            },
+            "decisionProvider": {
+              "$ref": "#/definitions/Provider",
+              "description": "Provider for auto-decision (returns value to match conditions)"
+            },
+            "decisionPrompt": {
+              "type": "string",
+              "description": "Prompt for manual decision"
+            },
+            "abilities": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/AbilityIdentifier" },
+              "description": "Abilities for gathering information (manual mode)"
+            },
+            "transitions": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/TransitionConfig" },
+              "description": "Available transitions with conditions"
+            },
+            "connectionId": {
+              "type": "string",
+              "description": "Optional per-state connection override (manual mode). A connection id, or a ${param} reference resolved against run parameters."
+            }
+          },
+          "required": ["type", "mode", "transitions"]
+        }
+      ]
+    },
+    "HumanInTheLoopStateConfig": {
+      "allOf": [
+        { "$ref": "#/definitions/BaseStateConfig" },
+        {
+          "type": "object",
+          "description": "HumanInTheLoop state - Pauses for human interaction",
+          "properties": {
+            "type": { "const": "HumanInTheLoop" },
+            "prompt": {
+              "type": "string",
+              "description": "Message shown to user"
+            },
+            "options": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/HumanOption" },
+              "description": "Available options"
+            },
+            "defaultOption": {
+              "type": "string",
+              "description": "Default option on timeout"
+            },
+            "notifications": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Notification channels"
+            },
+            "conversationId": {
+              "type": "string",
+              "description": "When set, all option transitions record the user's selection under this conversationId for interaction history preservation across history: 'clear' boundaries"
+            },
+            "mode": {
+              "enum": ["select", "form"],
+              "description": "UI hint: 'select' renders options as buttons; 'form' signals that the prompt expects a free-text answer. Runtime auto-collapses to a single text input when all options share a target, regardless of this hint."
+            },
+            "cacheResponses": {
+              "anyOf": [
+                { "type": "boolean" },
+                { "type": "integer", "minimum": 1 }
+              ],
+              "description": "Remember the user's recent answers (scoped by workflow initialParams). `true` = enable with default capacity (5), `<n>` = keep N most recent. The UI can offer them as a 'recent responses' picker."
+            }
+          },
+          "required": ["type", "prompt", "options"]
+        }
+      ]
+    },
+    "OperationStateConfig": {
+      "allOf": [
+        { "$ref": "#/definitions/BaseStateConfig" },
+        {
+          "type": "object",
+          "description": "Operation state - LLM must call a specific transition with parameters",
+          "properties": {
+            "type": { "const": "Operation" },
+            "prompt": {
+              "type": "string",
+              "description": "Task prompt"
+            },
+            "abilities": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/AbilityIdentifier" },
+              "description": "Available abilities"
+            },
+            "requiredTransition": {
+              "type": "string",
+              "description": "Required transition name (tool name)"
+            },
+            "requiredParams": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/OperationParam" },
+              "description": "Required parameters for the transition"
+            },
+            "targetState": {
+              "type": "string",
+              "description": "Target state after operation completes"
+            },
+            "connectionId": {
+              "type": "string",
+              "description": "Optional per-state connection override. A connection id, or a ${param} reference resolved against run parameters."
+            }
+          },
+          "required": ["type", "prompt", "requiredTransition", "requiredParams", "targetState"]
+        }
+      ]
+    },
+    "SubagentStateConfig": {
+      "allOf": [
+        { "$ref": "#/definitions/BaseStateConfig" },
+        {
+          "type": "object",
+          "description": "Subagent state - Launches another workflow as a child agent and returns its output",
+          "properties": {
+            "type": { "const": "Subagent" },
+            "workflowId": {
+              "type": "string",
+              "description": "ID of the workflow to launch (resolved via WorkflowService)"
+            },
+            "connectionId": {
+              "type": "string",
+              "description": "Optional connection ID override. If absent, the parent executor is inherited."
+            },
+            "inputMappings": {
+              "type": "object",
+              "additionalProperties": { "type": "string" },
+              "description": "childParamName -> expression evaluated against parent's params (literal if not a valid expression)"
+            },
+            "returnParams": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Names of child stateParams to copy back into parent on completion"
+            },
+            "outputMappings": {
+              "type": "object",
+              "additionalProperties": { "type": "string" },
+              "description": "Optional rename: childParamName -> parentParamName. Wins over returnParams."
+            },
+            "targetState": {
+              "type": "string",
+              "description": "State to transition to when the child completes successfully"
+            }
+          },
+          "required": ["type", "workflowId", "targetState"]
+        }
+      ]
+    },
+    "ParallelSubagentsStateConfig": {
+      "allOf": [
+        { "$ref": "#/definitions/BaseStateConfig" },
+        {
+          "type": "object",
+          "description": "ParallelSubagents state - runs several child agents concurrently, each on its own connection with its own abilities, writing each one's findings back into the parent's stateParams under its outputKey.",
+          "properties": {
+            "type": { "const": "ParallelSubagents" },
+            "agents": {
+              "type": "array",
+              "minItems": 1,
+              "description": "The agents to run concurrently.",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "label": { "type": "string", "description": "Short label used in progress output." },
+                  "connectionId": { "type": "string", "description": "Connection id or ${param} reference resolved against parent params." },
+                  "abilities": {
+                    "type": "array",
+                    "items": { "$ref": "#/definitions/AbilityIdentifier" },
+                    "description": "Abilities granted to this agent. For a read-only phase, declare only read abilities."
+                  },
+                  "prompt": { "type": "string", "description": "Prompt with ${paramName} substitution driving this agent's work." },
+                  "outputKey": { "type": "string", "description": "Parent stateParams key to write this agent's findings under." }
+                },
+                "required": ["label", "connectionId", "prompt", "outputKey"]
+              }
+            },
+            "targetState": {
+              "type": "string",
+              "description": "State to transition to once all agents complete."
+            },
+            "maxChildIterations": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Per-child iteration cap (default 30)."
+            }
+          },
+          "required": ["type", "agents", "targetState"]
+        }
+      ]
+    },
+    "EndStateConfig": {
+      "allOf": [
+        { "$ref": "#/definitions/BaseStateConfig" },
+        {
+          "type": "object",
+          "description": "End state - Terminal state that finalizes the workflow",
+          "properties": {
+            "type": { "const": "End" },
+            "outputParams": {
+              "type": "array",
+              "items": { "type": "string" },
+              "description": "Parameters to include in output"
+            },
+            "successMessage": {
+              "type": "string",
+              "description": "Success message"
+            }
+          },
+          "required": ["type"]
+        }
+      ]
+    }
+  }
+}

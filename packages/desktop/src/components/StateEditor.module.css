@@ -1,0 +1,1222 @@
+.editorContainer {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-primary);
+}
+
+.toolbar {
+  display: flex;
+  padding: 10px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-color);
+  z-index: 1;
+}
+
+.toolbarButton {
+  background: var(--primary);
+  color: white;
+  border: none;
+  border-radius: 4px;
+  padding: 8px 16px;
+  margin-right: 10px;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+.toolbarButton:hover {
+  background: var(--primary-hover);
+}
+
+.container {
+  flex: 1;
+  position: relative;
+}
+
+.errorContainer {
+  color: var(--error-text);
+  margin-left: 20px;
+  padding: 5px 10px;
+  background: rgba(229, 62, 62, 0.1);
+  border-radius: 4px;
+}
+
+.stateNode {
+  background: var(--bg-secondary);
+  border: 2px solid var(--primary);
+  border-radius: 8px;
+  padding: 10px;
+  width: 220px;
+  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+}
+
+.stateNode.selected {
+  border-color: var(--warning);
+}
+
+.nodeHeader {
+  font-weight: bold;
+  color: var(--accent-color);
+  margin-bottom: 5px;
+  text-align: center;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.nodeContent {
+  color: var(--text-secondary);
+  font-size: 0.9em;
+}
+
+.typeBadge {
+  font-size: 0.7em;
+  padding: 2px 6px;
+  border-radius: 10px;
+  color: var(--text-primary);
+  font-weight: bold;
+  text-transform: uppercase;
+}
+
+.initialBadge {
+  font-size: 0.7em;
+  padding: 2px 6px;
+  border-radius: 10px;
+  color: white;
+  font-weight: bold;
+  background: var(--success-text);
+  margin-left: 6px;
+}
+
+.errorRecovery {
+  margin-top: 5px;
+  font-size: 0.8em;
+  color: var(--primary-dark);
+  display: flex;
+}
+
+.errorLabel {
+  font-weight: bold;
+  margin-right: 5px;
+}
+
+.transitionNode {
+  background: var(--bg-secondary);
+  border: 2px solid var(--primary);
+  border-radius: 8px;
+  padding: 10px;
+  width: 150px;
+  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+}
+
+.transitionNode.selected {
+  border-color: var(--warning);
+}
+
+.react-flow__edge-path {
+  stroke: var(--primary-dark); /* Different color than states */
+  stroke-width: 4; /* Thicker lines */
+  stroke-dasharray: none; /* Solid lines */
+}
+
+.react-flow__edge.selected .react-flow__edge-path {
+  stroke: var(--warning);
+}
+
+/* Hide React Flow logo */
+.react-flow__attribution {
+  display: none !important;
+}
+
+.nodePort {
+  width: 12px;
+  height: 12px;
+  background: var(--primary);
+  border-radius: 50%;
+  z-index: 10;
+}
+
+/* Modal styles */
+.modalBackdrop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: rgba(0, 0, 0, 0.5);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  z-index: 10000;
+}
+
+.stateModal {
+  background: var(--bg-secondary);
+  padding: 2rem;
+  border-radius: 8px;
+  box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+  width: 400px;
+  max-width: 90%;
+  position: relative;
+  border: 2px solid var(--primary);
+}
+
+.modalClose {
+  position: absolute;
+  top: 1rem;
+  right: 1rem;
+  background: none;
+  border: none;
+  font-size: 1.5rem;
+  cursor: pointer;
+  color: var(--text-secondary);
+  padding: 0 0.5rem;
+  z-index: 10001;
+}
+
+.modalClose:hover {
+  color: var(--text-primary);
+}
+
+.stateModal h3 {
+  margin-top: 0;
+  margin-bottom: 1.5rem;
+  font-size: 1.25rem;
+  color: var(--accent-color);
+}
+
+.stateModal label {
+  display: block;
+  margin-bottom: 1rem;
+  color: var(--text-secondary);
+}
+
+.stateModal input,
+.stateModal textarea {
+  width: 100%;
+  padding: 0.5rem;
+  margin-top: 0.25rem;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  font-size: 1rem;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+.stateModal textarea {
+  resize: vertical;
+  min-height: 80px;
+}
+
+.modalActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 1.5rem;
+}
+
+.modalActions button {
+  padding: 0.5rem 1rem;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.modalActions button:first-child {
+  background-color: var(--primary);
+  color: white;
+}
+
+.modalActions button:first-child:hover {
+  background-color: var(--primary-hover);
+}
+
+.modalActions button:last-child {
+  background-color: var(--danger);
+  color: white;
+}
+
+.modalActions button:last-child:hover {
+  background-color: var(--danger);
+}
+
+.edgeEditor {
+  position: absolute;
+  top: 20px;
+  right: 20px;
+  background: white;
+  padding: 15px;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+  z-index: 10000;
+}
+
+.contextMenu {
+  position: absolute;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.3);
+  z-index: 10001;
+  min-width: 150px;
+}
+
+.contextMenuItem {
+  display: block;
+  width: 100%;
+  padding: 8px 16px;
+  text-align: left;
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+}
+
+.contextMenuItem:hover {
+  background: var(--bg-tertiary);
+}
+
+.edgeLabel {
+  pointer-events: all;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.edgeLabel:hover {
+  background: var(--bg-secondary) !important;
+  border-color: var(--primary) !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+}
+
+/* StateMachineEditor styles */
+.tabContainer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0 10px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.tabs {
+  display: flex;
+}
+
+.tab {
+  background: none;
+  border: none;
+  padding: 10px 20px;
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-weight: 500;
+  border-bottom: 2px solid transparent;
+  transition: all 0.2s;
+}
+
+.tab:hover {
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.tab.activeTab {
+  color: var(--accent-color);
+  border-bottom: 2px solid var(--primary);
+}
+
+.tabActions {
+  display: flex;
+  gap: 10px;
+}
+
+.actionButton {
+  background: none;
+  border: none;
+  color: var(--text-secondary);
+  font-size: 1.2rem;
+  cursor: pointer;
+  padding: 5px;
+  border-radius: 4px;
+  transition: all 0.2s;
+}
+
+.actionButton:hover {
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.tabContent {
+  flex: 1;
+  position: relative;
+  overflow: hidden;
+}
+
+.errorBanner {
+  background: var(--danger);
+  color: white;
+  padding: 10px;
+  text-align: center;
+  font-weight: 500;
+}
+
+/* Additional StateModal styles */
+.classDescription {
+  background: rgba(6, 153, 25, 0.1);
+  border: 1px solid var(--primary);
+  border-radius: 4px;
+  padding: 8px;
+  margin: 8px 0;
+  font-size: 0.9em;
+  color: var(--text-secondary);
+}
+
+.advancedToggle {
+  background: none;
+  border: none;
+  color: var(--accent-color);
+  cursor: pointer;
+  padding: 5px 0;
+  font-size: 0.9em;
+  text-align: left;
+  margin: 10px 0;
+}
+
+.advancedToggle:hover {
+  text-decoration: underline;
+}
+
+.nodeClass {
+  font-size: 0.85em;
+  color: var(--text-secondary);
+  margin-bottom: 5px;
+  padding: 2px 4px;
+  background: rgba(0, 0, 0, 0.2);
+  border-radius: 3px;
+}
+
+/* ============================================
+   WORKFLOW EDITOR COMPONENTS (v2) STYLES
+   ============================================ */
+
+/* Workflow State Modal */
+.workflowStateModal {
+  background: var(--bg-secondary);
+  padding: 1.5rem;
+  border-radius: 8px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
+  width: 600px;
+  max-width: 95%;
+  max-height: 90vh;
+  overflow-y: auto;
+  position: relative;
+  border: 2px solid var(--primary);
+}
+
+.modalTabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 1rem;
+  border-bottom: 1px solid var(--border-color);
+  padding-bottom: 8px;
+}
+
+.modalTab {
+  background: none;
+  border: none;
+  padding: 8px 16px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  border-radius: 4px 4px 0 0;
+  font-weight: 500;
+  transition: all 0.2s;
+}
+
+.modalTab:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-secondary);
+}
+
+.modalTab.active {
+  background: var(--primary);
+  color: white;
+}
+
+.modalTabContent {
+  padding: 1rem 0;
+}
+
+.validationErrors {
+  background: rgba(229, 62, 62, 0.1);
+  border: 1px solid var(--error-border);
+  border-radius: 4px;
+  padding: 8px;
+  margin-bottom: 1rem;
+}
+
+.validationError {
+  color: var(--error-text);
+  font-size: 0.9em;
+  margin: 4px 0;
+}
+
+.typeDescription {
+  background: rgba(253, 125, 36, 0.1);
+  border: 1px solid var(--primary);
+  border-radius: 4px;
+  padding: 8px;
+  margin: 8px 0;
+  font-size: 0.9em;
+  color: var(--text-secondary);
+}
+
+.primaryButton {
+  background-color: var(--primary) !important;
+  color: white !important;
+}
+
+.primaryButton:hover {
+  background-color: var(--primary-hover) !important;
+}
+
+/* Ability Selector */
+.abilitySelector {
+  margin-bottom: 1rem;
+}
+
+.abilitySelectorLabel {
+  display: block;
+  color: var(--text-secondary);
+  font-weight: 500;
+  margin-bottom: 8px;
+}
+
+.selectedAbilities {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 32px;
+  padding: 8px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  margin-bottom: 8px;
+}
+
+.noAbilities {
+  color: var(--text-secondary);
+  font-style: italic;
+  font-size: 0.9em;
+}
+
+.abilityTag {
+  display: inline-flex;
+  align-items: center;
+  background: var(--primary);
+  color: white;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 0.85em;
+  gap: 6px;
+}
+
+.removeAbility {
+  background: none;
+  border: none;
+  color: var(--text-primary);
+  cursor: pointer;
+  padding: 0;
+  font-size: 1.1em;
+  line-height: 1;
+  opacity: 0.7;
+}
+
+.removeAbility:hover {
+  opacity: 1;
+}
+
+.customAbilityInput {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.customAbilityInput input {
+  flex: 1;
+  padding: 6px 10px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  color: var(--text-primary);
+}
+
+.customAbilityInput button {
+  padding: 6px 12px;
+  background: var(--primary);
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.customAbilityInput button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.abilityCategories {
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.abilityCategory {
+  border-bottom: 1px solid var(--border-color);
+}
+
+.abilityCategory:last-child {
+  border-bottom: none;
+}
+
+.categoryHeader {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 8px 12px;
+  background: var(--bg-secondary);
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  text-align: left;
+}
+
+.categoryHeader:hover {
+  background: var(--bg-tertiary);
+}
+
+.categoryToggle {
+  margin-right: 8px;
+  font-size: 0.8em;
+}
+
+.categoryName {
+  font-weight: 500;
+}
+
+.categoryAbilities {
+  background: var(--bg-primary);
+  padding: 8px;
+}
+
+.abilityOption {
+  display: flex;
+  align-items: center;
+  padding: 6px 8px;
+  margin: 2px 0;
+  border-radius: 4px;
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+
+.abilityOption:hover {
+  background: rgba(253, 125, 36, 0.1);
+}
+
+.abilityOption.selected {
+  background: rgba(253, 125, 36, 0.2);
+}
+
+.abilityOption input {
+  margin-right: 8px;
+  width: auto;
+}
+
+.abilityPattern {
+  font-family: monospace;
+  color: var(--success-text);
+  margin-right: 12px;
+}
+
+.abilityDescription {
+  color: var(--text-secondary);
+  font-size: 0.85em;
+}
+
+/* Provider Editor */
+.providerEditor {
+  margin-bottom: 1rem;
+}
+
+.providerLabel {
+  display: block;
+  color: var(--text-secondary);
+  font-weight: 500;
+  margin-bottom: 8px;
+}
+
+.providerTypeSelector {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 12px;
+}
+
+.typeButton {
+  flex: 1;
+  padding: 8px 12px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.typeButton:first-child {
+  border-radius: 4px 0 0 4px;
+}
+
+.typeButton:last-child {
+  border-radius: 0 4px 4px 0;
+}
+
+.typeButton.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: white;
+}
+
+.typeButton:hover:not(.active) {
+  background: var(--bg-secondary);
+}
+
+.expressionProvider,
+.executableProvider,
+.restProvider {
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  padding: 12px;
+}
+
+.expressionProvider label,
+.executableProvider label,
+.restProvider label {
+  display: block;
+  margin-bottom: 12px;
+  color: var(--text-secondary);
+  font-size: 0.9em;
+}
+
+.expressionProvider input,
+.expressionProvider textarea,
+.expressionProvider select,
+.executableProvider input,
+.executableProvider textarea,
+.executableProvider select,
+.restProvider input,
+.restProvider textarea,
+.restProvider select {
+  width: 100%;
+  padding: 8px;
+  margin-top: 4px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  color: var(--text-primary);
+  font-size: 0.9em;
+}
+
+.helpText {
+  font-size: 0.8em;
+  color: var(--text-secondary);
+  margin-top: 4px;
+}
+
+.helpText code {
+  background: rgba(0, 0, 0, 0.3);
+  padding: 2px 4px;
+  border-radius: 3px;
+  font-family: monospace;
+  color: var(--success-text);
+}
+
+.checkboxLabel {
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+}
+
+.checkboxLabel input {
+  width: auto !important;
+  margin: 0;
+}
+
+.collapsibleSection {
+  margin-top: 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+}
+
+.collapseToggle {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 8px 12px;
+  background: var(--bg-secondary);
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  text-align: left;
+  font-size: 0.9em;
+}
+
+.collapseToggle:hover {
+  background: var(--bg-tertiary);
+}
+
+.badge {
+  background: var(--primary);
+  color: white;
+  padding: 2px 6px;
+  border-radius: 10px;
+  font-size: 0.75em;
+  margin-left: 8px;
+}
+
+.keyValueSection {
+  padding: 12px;
+  background: var(--bg-primary);
+}
+
+.keyValueRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--bg-secondary);
+  border-radius: 4px;
+  margin-bottom: 6px;
+}
+
+.key {
+  font-family: monospace;
+  color: var(--success-text);
+  min-width: 100px;
+}
+
+.value {
+  flex: 1;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.addKeyValue {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.addKeyValue input {
+  flex: 1;
+  padding: 6px 8px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  color: var(--text-primary);
+}
+
+.addKeyValue button {
+  padding: 6px 12px;
+  background: var(--primary);
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.addKeyValue button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Transition Editor */
+.transitionEditor {
+  margin-bottom: 1rem;
+}
+
+.transitionEditorLabel {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--text-secondary);
+  font-weight: 500;
+  margin-bottom: 8px;
+}
+
+.addButton {
+  padding: 4px 10px;
+  background: var(--success-text);
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 0.85em;
+}
+
+.addButton:hover {
+  background: var(--success-text);
+}
+
+.addButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.noItems {
+  color: var(--text-secondary);
+  font-style: italic;
+  font-size: 0.9em;
+  padding: 12px;
+  text-align: center;
+  background: var(--bg-primary);
+  border: 1px dashed var(--border-color);
+  border-radius: 4px;
+}
+
+.transitionList,
+.optionList,
+.paramList {
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.transitionItem,
+.optionItem,
+.paramItem {
+  border-bottom: 1px solid var(--border-color);
+}
+
+.transitionItem:last-child,
+.optionItem:last-child,
+.paramItem:last-child {
+  border-bottom: none;
+}
+
+.transitionHeader,
+.optionHeader,
+.paramHeader {
+  display: flex;
+  align-items: center;
+  padding: 10px 12px;
+  background: var(--bg-secondary);
+  cursor: pointer;
+  gap: 8px;
+}
+
+.transitionHeader:hover,
+.optionHeader:hover,
+.paramHeader:hover {
+  background: var(--bg-tertiary);
+}
+
+.expandToggle {
+  font-size: 0.8em;
+  color: var(--text-secondary);
+  width: 16px;
+}
+
+.transitionName,
+.optionLabel,
+.paramName {
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.transitionArrow,
+.optionArrow {
+  color: var(--text-secondary);
+}
+
+.transitionTarget,
+.optionTransition {
+  color: var(--success-text);
+  font-family: monospace;
+}
+
+.llmBadge {
+  background: #805ad5;
+  color: var(--text-primary);
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 0.7em;
+  font-weight: 500;
+}
+
+.paramBadge {
+  background: var(--primary);
+  color: white;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 0.7em;
+}
+
+.paramTypeBadge {
+  background: #38b2ac;
+  color: var(--text-primary);
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 0.7em;
+  font-family: monospace;
+}
+
+.requiredBadge {
+  background: var(--danger);
+  color: white;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 0.7em;
+}
+
+.removeButton {
+  background: none;
+  border: none;
+  color: var(--error-text);
+  cursor: pointer;
+  font-size: 1.2em;
+  padding: 0 4px;
+  margin-left: auto;
+  opacity: 0.7;
+}
+
+.removeButton:hover {
+  opacity: 1;
+}
+
+.removeButton:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.transitionDetails,
+.optionDetails,
+.paramDetails {
+  padding: 12px;
+  background: var(--bg-primary);
+}
+
+.transitionDetails label,
+.optionDetails label,
+.paramDetails label {
+  display: block;
+  margin-bottom: 10px;
+  color: var(--text-secondary);
+  font-size: 0.9em;
+}
+
+.transitionDetails input,
+.transitionDetails textarea,
+.transitionDetails select,
+.optionDetails input,
+.optionDetails textarea,
+.optionDetails select,
+.paramDetails input,
+.paramDetails textarea,
+.paramDetails select {
+  width: 100%;
+  padding: 8px;
+  margin-top: 4px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  color: var(--text-primary);
+  font-size: 0.9em;
+}
+
+.parameterMappings {
+  margin-top: 12px;
+}
+
+.mappingsContent {
+  padding: 12px;
+  background: var(--bg-primary);
+}
+
+.mappingRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--bg-secondary);
+  border-radius: 4px;
+  margin-bottom: 6px;
+}
+
+.mappingSource {
+  font-family: monospace;
+  color: var(--success-text);
+}
+
+.mappingArrow {
+  color: var(--text-secondary);
+}
+
+.mappingTarget {
+  font-family: monospace;
+  color: var(--primary-dark);
+}
+
+.addMapping {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+  align-items: center;
+}
+
+.addMapping input {
+  flex: 1;
+  padding: 6px 8px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  color: var(--text-primary);
+}
+
+.addMapping button {
+  padding: 6px 12px;
+  background: var(--primary);
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.addMapping button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Human Option Editor */
+.humanOptionEditor {
+  margin-bottom: 1rem;
+}
+
+.optionEditorLabel,
+.paramEditorLabel {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--text-secondary);
+  font-weight: 500;
+  margin-bottom: 8px;
+}
+
+.requiredParams {
+  margin-top: 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.requiredParamsHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 0.9em;
+}
+
+.paramRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  background: var(--bg-primary);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.paramRow:last-child {
+  border-bottom: none;
+}
+
+.paramRow input,
+.paramRow select {
+  padding: 6px 8px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  color: var(--text-primary);
+  font-size: 0.85em;
+}
+
+.paramRow .paramName {
+  flex: 1;
+}
+
+.paramRow .paramType {
+  width: 100px;
+}
+
+.paramRow .paramLabel {
+  flex: 1;
+}
+
+.paramRow .paramRequired {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.85em;
+  color: var(--text-secondary);
+}
+
+.paramRow .paramRequired input {
+  width: auto;
+}
+
+/* Operation Param Editor */
+.operationParamEditor {
+  margin-bottom: 1rem;
+}
+
+.paramActions {
+  display: flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.moveButton {
+  background: none;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  padding: 2px 6px;
+  font-size: 0.9em;
+}
+
+.moveButton:hover:not(:disabled) {
+  color: var(--accent-color);
+}
+
+.moveButton:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.paramSummary {
+  margin-top: 12px;
+  padding: 8px 12px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  font-size: 0.9em;
+  color: var(--text-secondary);
+}
+
+.paramSummary code {
+  font-family: monospace;
+  color: var(--success-text);
+}

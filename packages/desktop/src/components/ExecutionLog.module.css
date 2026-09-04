@@ -1,0 +1,194 @@
+.container {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background-color: var(--bg-primary);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.title {
+  font-weight: 600;
+  flex: 1;
+}
+
+.filter {
+  /* Wide enough for the longest option label ("Tool Results"); without
+   * an explicit min-width the inner <Select> (width: 100%) collapses
+   * to the narrowest current value, hiding the rest of the labels. */
+  min-width: 160px;
+  flex-shrink: 0;
+}
+
+.messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0;
+  font-family: monospace;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.empty {
+  color: var(--text-muted);
+  font-style: italic;
+  text-align: center;
+  padding: 12px;
+}
+
+/* Tabular layout: one row per tool call (or one row per legacy
+ * event). 4 columns — timestamp / label / args-icon / result-icon —
+ * with the legacy event row spanning the last three. */
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.table tr {
+  border-bottom: 1px solid rgba(45, 55, 72, 0.3);
+}
+
+.table td {
+  vertical-align: middle;
+  padding: 3px 6px;
+}
+
+.timestampCell {
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 10px;
+  white-space: nowrap;
+  text-align: right;
+  padding-left: 8px !important;
+}
+
+.labelCell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  word-break: break-word;
+}
+
+.iconCell {
+  text-align: center;
+}
+
+.description {
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.toolNameChip {
+  margin-left: 6px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 10px;
+  opacity: 0.85;
+}
+
+/* Sub-agent attribution chip (e.g. a parallel explorer). Sits at the
+   start of the label so interleaved parallel steps are scannable. */
+.agentChip {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 6px;
+  border-radius: 8px;
+  background: rgba(159, 122, 234, 0.18);
+  color: #b794f4;
+  border: 1px solid rgba(159, 122, 234, 0.4);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 10px;
+  font-weight: 600;
+  vertical-align: baseline;
+}
+
+.toolNameMain {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-weight: 600;
+}
+
+.argsPreview {
+  margin-left: 8px;
+  color: var(--text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 10px;
+  opacity: 0.85;
+}
+
+/* Icon buttons — borderless dot/X, tap target is the whole cell. */
+.payloadIcon {
+  background: transparent;
+  border: none;
+  color: var(--accent-color);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 4px 6px;
+  border-radius: 4px;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.payloadIcon:hover {
+  background-color: rgba(253, 125, 36, 0.15);
+  color: var(--accent-color);
+}
+
+.payloadIconError {
+  color: var(--error-text);
+}
+
+.payloadIconError:hover {
+  background-color: rgba(252, 129, 129, 0.15);
+  color: var(--error-text);
+}
+
+.iconEmpty {
+  color: var(--text-secondary);
+}
+
+/* Spinner: simple animated ring char. Could be a CSS keyframe rotation
+ * on a border element, but the unicode dotted-circle + opacity pulse
+ * reads well at 11px without bringing in extra DOM. */
+.spinner {
+  color: var(--text-secondary);
+  font-size: 14px;
+  animation: spinPulse 1.1s ease-in-out infinite alternate;
+  display: inline-block;
+}
+
+@keyframes spinPulse {
+  from { opacity: 0.3; transform: rotate(0deg); }
+  to { opacity: 1; transform: rotate(180deg); }
+}
+
+/* Legacy non-tool rows (state changes, errors, info, hitl) span the
+ * last three columns so the icon column stays present-but-empty,
+ * which keeps tool rows visually aligned across the table. */
+.eventRow td {
+  border-bottom: 1px solid rgba(45, 55, 72, 0.3);
+}
+
+.eventCell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.icon {
+  flex-shrink: 0;
+}
+
+.content {
+  word-break: break-word;
+  white-space: pre-wrap;
+  color: var(--text-primary);
+}

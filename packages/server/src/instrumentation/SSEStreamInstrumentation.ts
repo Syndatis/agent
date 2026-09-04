@@ -1,0 +1,243 @@
+import { Instrumentation, InstrumentationEvent } from '@syndatis-agent/core/lib/instrumentation';
+
+import type { BufferedEvent, SessionWireEvent } from './event-log.js';
+
+interface SSEClient {
+  executionId: string;
+  res: any; // express.Response
+}
+
+/** Options for replaying buffered events to a (re)connecting client. */
+export interface RegisterClientOptions {
+  /**
+   * Replay buffered events with seq greater than this (0 = everything
+   * still in the buffer). Wire the browser's `Last-Event-ID` reconnect
+   * header here so a dropped connection resumes where it left off.
+   */
+  replaySince?: number;
+  /** Only events passing this predicate are replayed. No filter = no replay. */
+  replayFilter?: (event: SessionWireEvent) => boolean;
+}
+
+/**
+ * Instrumentation that streams events to clients via Server-Sent Events (SSE).
+ * Each workflow execution gets its own SSE connection and event history.
+ *
+ * Every event is written with an `id: <seq>` line (monotonic per instance),
+ * and a bounded history of recent events is kept so a client that (re)opens
+ * the stream can be caught up on what it missed — the sub-workflow
+ * sub-window has no other persistence, so without replay a re-entered
+ * session rendered its attached run as an empty box that only grew from
+ * that moment on. Token deltas are excluded from the buffer: they arrive
+ * thousands per turn and would evict everything replay-worthy.
+ */
+export class SSEStreamInstrumentation implements Instrumentation {
+  /**
+   * ALL live clients per executionId. Previously a single slot per id —
+   * any new subscriber silently REPLACED the existing one, so opening a
+   * session in a second tab (or a diagnostic browser) froze the first
+   * tab's stream without any error. Every registered client receives
+   * every event now.
+   */
+  private clients: Map<string, Set<SSEClient>> = new Map();
+  private eventHistory: BufferedEvent[] = [];
+  private maxHistory: number;
+  private seq = 0;
+  private onEventCallback?: (event: InstrumentationEvent) => void;
+
+  constructor(maxHistory: number = 500) {
+    this.maxHistory = maxHistory;
+  }
+
+  /**
+   * Set a callback to be invoked on every emitted event.
+   * Useful for tracking state changes.
+   */
+  public setOnEventCallback(callback: (event: InstrumentationEvent) => void): void {
+    this.onEventCallback = callback;
+  }
+
+  /**
+   * Get recent events from the history.
+   * @param limit Maximum number of events to return (default 100)
+   */
+  public getRecentEvents(limit: number = 100): SessionWireEvent[] {
+    const start = Math.max(0, this.eventHistory.length - limit);
+    return this.eventHistory.slice(start).map((b) => b.event);
+  }
+
+  /**
+   * Snapshot the full buffered event log (seq + event), for persistence.
+   * Token deltas are never buffered, so this is exactly the renderable
+   * transcript — the single source of truth a client rebuilds the tree from.
+   */
+  public exportLog(): BufferedEvent[] {
+    return this.eventHistory.map((b) => ({ seq: b.seq, event: b.event }));
+  }
+
+  /**
+   * Restore a previously-persisted event log, replacing the buffer and moving
+   * the sequence counter past the highest restored id so newly emitted events
+   * keep climbing. Used on resume so `/stream` replays the full historical
+   * tree with its original ids — making replay deterministic across restarts.
+   */
+  public importLog(entries: BufferedEvent[]): void {
+    this.eventHistory = entries.map((b) => ({ seq: b.seq, event: b.event }));
+    for (const { seq } of entries) {
+      if (seq > this.seq) this.seq = seq;
+    }
+  }
+
+  /**
+   * Register a client for a specific executionId. When `opts.replayFilter`
+   * is provided, buffered events newer than `opts.replaySince` that pass
+   * the filter are written to the client immediately (with their original
+   * ids), before any live events.
+   */
+  public registerClient(executionId: string, res: any, opts?: RegisterClientOptions): void {
+    const client: SSEClient = { executionId, res };
+    let set = this.clients.get(executionId);
+    if (!set) {
+      set = new Set();
+      this.clients.set(executionId, set);
+    }
+    set.add(client);
+    if (!opts?.replayFilter) return;
+    const since = opts.replaySince ?? 0;
+    let replayed = 0;
+    for (const buffered of this.eventHistory) {
+      if (buffered.seq <= since) continue;
+      if (!opts.replayFilter(buffered.event)) continue;
+      try {
+        res.write(`id: ${buffered.seq}\ndata: ${JSON.stringify(buffered.event)}\n\n`);
+        replayed++;
+      } catch {
+        set.delete(client);
+        return;
+      }
+    }
+    if (replayed > 0) {
+      console.log(`[SSE→client ${executionId}] replayed ${replayed} buffered event(s) (since #${since})`);
+    }
+  }
+
+  /**
+   * Unregister a client. With `res` supplied, removes ONLY that
+   * connection (a tab closing must not tear down other viewers);
+   * without it, removes every client for the id (workflow teardown).
+   */
+  public unregisterClient(executionId: string, res?: any): void {
+    if (res === undefined) {
+      this.clients.delete(executionId);
+      return;
+    }
+    const set = this.clients.get(executionId);
+    if (!set) return;
+    for (const client of set) {
+      if (client.res === res) set.delete(client);
+    }
+    if (set.size === 0) this.clients.delete(executionId);
+  }
+
+  /**
+   * Emit an event to a specific client (by executionId).
+   * If the client connection is broken, it will be automatically unregistered.
+   */
+  public emitToClient(executionId: string, event: SessionWireEvent): void {
+    // Surface targeted SSE events in the server log. These bypass the
+    // ConsoleInstrumentation (which only sees `instrumentation.emit`), so
+    // without this, important lifecycle events — most notably
+    // `human_input_required` when a workflow pauses at a HumanInTheLoop
+    // state — were completely invisible in the console. Skip the
+    // high-frequency streaming deltas (`token` / `reasoning_token`) so the
+    // log stays readable; everything else (state_changed, snapshots,
+    // workflow_*, human_input_*, error) is worth a one-liner.
+    const evType = (event as unknown as { type?: string })?.type;
+    if (evType && evType !== 'token' && evType !== 'reasoning_token') {
+      console.log(`[SSE→client ${executionId}] ${evType}`);
+    }
+
+    const seq = this.recordEvent(event);
+    const set = this.clients.get(executionId);
+    if (!set || set.size === 0) {
+      return;
+    }
+    for (const client of set) {
+      this.writeToClient(client, seq, event);
+    }
+  }
+
+  /**
+   * Emit to all registered clients (useful for global events).
+   */
+  public emitToAll(event: SessionWireEvent): void {
+    // Record event once (not per client)
+    const seq = this.recordEvent(event);
+    for (const [, set] of this.clients) {
+      for (const client of set) {
+        this.writeToClient(client, seq, event);
+      }
+    }
+  }
+
+  /** Write one framed SSE event; unregister the client on a broken pipe. */
+  private writeToClient(client: SSEClient, seq: number, event: SessionWireEvent): void {
+    try {
+      client.res.write(`id: ${seq}\ndata: ${JSON.stringify(event)}\n\n`);
+    } catch (error) {
+      // Connection likely closed — unregister ONLY this client.
+      console.log(`SSE connection closed for execution ${client.executionId}:`, error);
+      this.unregisterClient(client.executionId, client.res);
+    }
+  }
+
+  /**
+   * Record an event in the history buffer and return its sequence id.
+   * Token deltas get an id (the counter is monotone across ALL events)
+   * but are not buffered — see class doc.
+   */
+  private recordEvent(event: SessionWireEvent): number {
+    const seq = ++this.seq;
+    const evType = (event as unknown as { type?: string })?.type;
+    if (evType !== 'token' && evType !== 'reasoning_token') {
+      this.eventHistory.push({ seq, event });
+      if (this.eventHistory.length > this.maxHistory) {
+        this.eventHistory = this.eventHistory.slice(-this.maxHistory);
+      }
+    }
+    // Invoke callback if set
+    if (this.onEventCallback) {
+      try {
+        this.onEventCallback(event as InstrumentationEvent);
+      } catch (err) {
+        console.error('Error in onEvent callback:', err);
+      }
+    }
+    return seq;
+  }
+
+  /**
+   * Implement the Instrumentation interface.
+   * This emits to all clients (use emitToClient for targeted delivery).
+   */
+  emit(event: InstrumentationEvent): void {
+    // By default, broadcast to all clients
+    this.emitToAll(event);
+  }
+
+  /**
+   * Close all client connections and cleanup.
+   */
+  public closeAll(): void {
+    for (const [, set] of this.clients) {
+      for (const client of set) {
+        try {
+          client.res.end();
+        } catch {
+          // Ignore errors during cleanup
+        }
+      }
+    }
+    this.clients.clear();
+  }
+}

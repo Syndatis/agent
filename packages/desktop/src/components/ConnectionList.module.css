@@ -1,0 +1,261 @@
+@reference "tailwindcss";
+
+.container {
+  @apply bg-[var(--bg-primary)] rounded-lg p-6 h-full flex flex-col;
+}
+
+.header {
+  @apply flex justify-between items-center mb-6;
+}
+
+.title {
+  @apply text-2xl font-bold text-[var(--text-primary)];
+}
+
+.createButton {
+  @apply bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white px-4 py-2 rounded-md font-medium transition-colors disabled:opacity-50;
+}
+
+.loading {
+  @apply text-[var(--text-muted)] text-center py-8;
+}
+
+.error {
+  @apply bg-[var(--error-bg)] border border-[var(--error-border)] text-[var(--error-text)] px-4 py-3 rounded-md mb-4;
+}
+
+.emptyState {
+  @apply flex flex-col items-center justify-center py-12 text-center;
+}
+
+.emptyStateIcon {
+  @apply text-6xl mb-4;
+}
+
+.emptyStateTitle {
+  @apply text-xl font-semibold text-[var(--text-primary)] mb-2;
+}
+
+.emptyStateDescription {
+  @apply text-[var(--text-muted)] mb-6 max-w-md;
+}
+
+.emptyStateButton {
+  @apply bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white px-6 py-3 rounded-md font-medium transition-colors;
+}
+
+.connectionList {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.connectionCard {
+  background-color: var(--bg-tertiary);
+  border-radius: 8px;
+  padding: 1rem;
+  border: 1px solid var(--border-color);
+  transition: all 0.2s;
+}
+
+.connectionCard:hover {
+  border-color: var(--border-color);
+}
+
+.connectionHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-bottom: 0.75rem;
+}
+
+.connectionInfo {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  flex: 1;
+}
+
+.statusIcon {
+  width: 1.25rem;
+  height: 1.25rem;
+  margin-top: 0.125rem;
+}
+
+.statusIconActive {
+  color: var(--success-text);
+}
+
+.statusIconInactive {
+  color: var(--text-secondary);
+}
+
+.statusIconConnecting {
+  color: var(--warning);
+}
+
+.statusIconError {
+  color: var(--error-text);
+}
+
+.statusIconSuccess {
+  color: var(--success-text);
+}
+
+.connectionDetails {
+  flex: 1;
+}
+
+.connectionName {
+  font-size: 1.125rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: 0.25rem;
+}
+
+.connectionMeta {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.providerBadge {
+  padding: 0.25rem 0.5rem;
+  border-radius: 4px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  text-transform: uppercase;
+}
+
+.providerOpenAI {
+  background-color: var(--success-bg);
+  color: var(--success-text);
+}
+
+.providerAnthropic {
+  background-color: var(--secondary-light);
+  color: var(--info);
+}
+
+.providerLMStudio {
+  background-color: var(--secondary-light);
+  color: var(--accent-color);
+}
+
+.providerOllama {
+  background-color: #7c2d12;
+  color: var(--warning);
+}
+
+.providerDefault {
+  background-color: var(--bg-primary);
+  color: var(--text-secondary);
+}
+
+.modelInfo {
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+}
+
+.connectionActions {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.actionButton {
+  padding: 0.5rem;
+  color: var(--text-secondary);
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.actionButton:hover:not(:disabled) {
+  color: var(--text-primary);
+  background-color: var(--bg-tertiary);
+}
+
+.actionButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.deleteButton:hover:not(:disabled) {
+  color: var(--error-text);
+  background-color: var(--error-bg);
+}
+
+/* Active "default connection" star. */
+.starActive {
+  color: var(--warning);
+}
+.starActive:hover:not(:disabled) {
+  color: var(--warning);
+  background-color: #78350f;
+}
+
+.connectionFooter {
+  border-top: 1px solid var(--border-color);
+  padding-top: 0.75rem;
+  margin-top: 0.75rem;
+  font-size: 0.875rem;
+}
+
+.connectionUrl {
+  color: var(--text-secondary);
+  margin-bottom: 0.25rem;
+}
+
+.noUrl {
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+.connectionId {
+  color: var(--text-secondary);
+  font-family: monospace;
+  font-size: 0.75rem;
+}
+
+.testResult {
+  padding: 0.5rem 0.75rem;
+  border-radius: 6px;
+  margin-bottom: 0.75rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.testSuccess {
+  background-color: var(--success-bg);
+  border: 1px solid #16a34a;
+  color: var(--success-text);
+}
+
+.testError {
+  background-color: var(--error-bg);
+  border: 1px solid var(--error-border);
+  color: var(--error-text);
+}
+
+/* Custom scrollbar for connection list */
+.connectionList::-webkit-scrollbar {
+  width: 8px;
+}
+
+.connectionList::-webkit-scrollbar-track {
+  background-color: var(--bg-tertiary);
+}
+
+.connectionList::-webkit-scrollbar-thumb {
+  background-color: var(--bg-tertiary);
+  border-radius: 4px;
+}
+
+.connectionList::-webkit-scrollbar-thumb:hover {
+  background-color: var(--bg-tertiary);
+}

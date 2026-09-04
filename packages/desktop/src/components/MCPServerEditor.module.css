@@ -1,0 +1,12 @@
+/* MCP Server Editor Container */
+.container {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  max-height: 100%;
+  background-color: var(--bg-primary, #ffffff);
+  overflow: hidden;
+  flex: 1;
+}
+
+/* Dark theme support */

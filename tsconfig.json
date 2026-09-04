@@ -1,0 +1,47 @@
+{
+  "compilerOptions": {
+    "target": "ESNext",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "resolveJsonModule": true,
+    "lib": ["ESNext", "DOM"],
+    "strict": true,
+    "jsx": "react-jsx",
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "sourceMap": true,
+    "allowJs": true,
+    "composite": true,
+    "outDir": "dist",
+    "noImplicitAny": false,
+    "types": ["node", "vitest/globals"],
+    "ignoreDeprecations": "6.0",
+    "baseUrl": ".",
+    "paths": {
+      "@syndatis-agent/core/*": ["packages/core/src/*"],
+      "@syndatis-agent/desktop/*": ["packages/desktop/src/*"],
+      "@syndatis-agent/server/*": ["packages/server/src/*"],
+      "@syndatis-agent/harness/*": ["packages/harness/src/*"],
+      "@syndatis-agent/cli/*": ["packages/cli/src/*"]
+    }
+  },
+  "ts-node": {
+    "transpileOnly": true,
+    "esm": true,
+    "swc": true,
+    "require": ["tsconfig-paths/register"]
+  },
+  "references": [
+    { "path": "packages/core" },
+    { "path": "packages/server" },
+    { "path": "packages/session-view" },
+    { "path": "packages/api-client" },
+    { "path": "packages/testbench" },
+    { "path": "packages/harness" },
+    { "path": "packages/cli" }
+  ],
+  "files": [],
+  "exclude": ["node_modules", "dist", "packages/*/dist/**"]
+}

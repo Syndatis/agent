@@ -1,0 +1,277 @@
+/* New-session launcher — a WIDE two-column card that actually uses the
+   horizontal space (the old version was a 520px strip lost in the page).
+   Fields flow into a 2-col grid; the type selector, long-text sections
+   (system prompt), pickers with wide rows and the action row span both
+   columns via :has() so the reading order stays sensible. */
+.container {
+  width: min(1080px, calc(100vw - 340px));
+  max-width: 1080px;
+  background-color: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  padding: 24px 28px;
+  color: var(--text-primary);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 28px;
+  row-gap: 14px;
+  align-items: start;
+  margin: 24px 0;
+}
+
+@media (max-width: 1100px) {
+  .container {
+    grid-template-columns: 1fr;
+    width: min(640px, calc(100vw - 300px));
+  }
+}
+
+.title {
+  grid-column: 1 / -1;
+  margin: 0 0 2px;
+  font-size: var(--fs-xl);
+  font-weight: 700;
+}
+
+.typeRow {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 10px;
+}
+
+.typeOption {
+  flex: 1;
+  padding: 10px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-primary);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  font-size: var(--fs-base);
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.typeOption:hover {
+  border-color: var(--border-hover);
+  background-color: var(--bg-hover);
+}
+
+.typeOption.selected {
+  border-color: var(--primary);
+  background-color: var(--primary-light);
+  color: var(--text-primary);
+}
+
+.typeOption.disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.typeLabel {
+  font-weight: 700;
+}
+
+.typeHint {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+/* Long-form sections read better full-width. */
+.field:has(.fieldTextarea) {
+  grid-column: 1 / -1;
+}
+
+.fieldLabel {
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+  font-weight: 700;
+}
+
+.fieldInput,
+.fieldSelect,
+.fieldTextarea {
+  padding: 6px 9px;
+  background-color: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-base);
+  font-family: inherit;
+  color-scheme: light;
+}
+
+.fieldSelect option {
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+}
+
+.fieldInput:focus,
+.fieldSelect:focus,
+.fieldTextarea:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(253, 125, 36, 0.15);
+}
+
+.fieldTextarea {
+  min-height: 64px;
+  resize: vertical;
+}
+
+.errorBanner {
+  grid-column: 1 / -1;
+  background-color: var(--error-bg);
+  border: 1px solid var(--error-border);
+  color: var(--error-text);
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-base);
+}
+
+.actions {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+  margin-top: 4px;
+}
+
+.buttonPrimary {
+  padding: 8px 20px;
+  background-color: var(--primary);
+  border: none;
+  color: white;
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  font-weight: 700;
+  font-size: var(--fs-base);
+}
+
+.buttonPrimary:hover:not(:disabled) {
+  background-color: var(--primary-dark);
+}
+
+.buttonPrimary:disabled {
+  background-color: var(--bg-disabled);
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+
+.buttonSecondary {
+  padding: 8px 16px;
+  background-color: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  color: var(--text-primary);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-base);
+  cursor: pointer;
+}
+
+.buttonSecondary:hover {
+  background-color: var(--bg-hover);
+}
+
+.mcpList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 9px;
+  background-color: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.mcpRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-base);
+  cursor: pointer;
+}
+
+.mcpRow input[type='checkbox'] {
+  accent-color: var(--primary);
+}
+
+.workflowToolRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pinModalBackdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(29, 50, 62, 0.45);
+  z-index: 1100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pinModal {
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  width: 90%;
+  max-width: 560px;
+  max-height: 80vh;
+  display: flex;
+  flex-direction: column;
+  box-shadow: var(--shadow-lg);
+}
+
+.pinModalHeader {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.pinModalTitle {
+  color: var(--text-primary);
+  font-weight: 700;
+  font-size: var(--fs-md);
+}
+
+.pinModalBody {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.pinModalFooter {
+  padding: 12px 16px;
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.linkButton {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--primary-dark);
+  font-size: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.linkButton:hover {
+  color: var(--primary);
+}

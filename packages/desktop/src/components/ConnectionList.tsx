@@ -1,0 +1,320 @@
+import CheckCircle from '@mui/icons-material/CheckCircle';
+import ContentCopy from '@mui/icons-material/ContentCopy';
+import Delete from '@mui/icons-material/Delete';
+import Edit from '@mui/icons-material/Edit';
+import Error from '@mui/icons-material/Error';
+import PlayArrow from '@mui/icons-material/PlayArrow';
+import RadioButtonUnchecked from '@mui/icons-material/RadioButtonUnchecked';
+import Star from '@mui/icons-material/Star';
+import StarBorder from '@mui/icons-material/StarBorder';
+import { ConnectionConfig, ConnectionStatus, isLLMProvider } from '@syndatis-agent/core/types/connection';
+import React, { useState, useEffect } from 'react';
+
+
+import styles from './ConnectionList.module.css';
+
+export interface ConnectionListProps {
+  connections: ConnectionConfig[];
+  onEdit: (connection: ConnectionConfig) => void;
+  onDelete: (connectionId: string) => Promise<void>;
+  onDuplicate: (connectionId: string) => Promise<void>;
+  onTest?: (connection: ConnectionConfig) => Promise<{ success: boolean; error?: string; response?: string }>;
+  onCreateNew: () => void;
+  isLoading?: boolean;
+  error?: string | null;
+  /** Id of the connection currently starred as the server default (or null). */
+  defaultConnectionId?: string | null;
+  /** Star/unstar a connection as the server default. */
+  onSetDefault?: (id: string | null) => void | Promise<void>;
+}
+
+interface ConnectionWithStatus extends ConnectionConfig {
+  status: ConnectionStatus;
+  testResult?: { success: boolean; error?: string; response?: string };
+}
+
+const ConnectionList: React.FC<ConnectionListProps> = ({
+  connections,
+  onEdit,
+  onDelete,
+  onDuplicate,
+  onTest,
+  onCreateNew,
+  isLoading = false,
+  error = null,
+  defaultConnectionId = null,
+  onSetDefault,
+}) => {
+  const [connectionsWithStatus, setConnectionsWithStatus] = useState<ConnectionWithStatus[]>([]);
+  const [testingConnections, setTestingConnections] = useState<Set<string>>(new Set());
+  const [deletingConnections, setDeletingConnections] = useState<Set<string>>(new Set());
+  const [duplicatingConnections, setDuplicatingConnections] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    const filtered = connections
+      .map((conn) => ({ ...conn, status: ConnectionStatus.INACTIVE as ConnectionStatus }))
+      .filter((v) => isLLMProvider(v.provider));
+    setConnectionsWithStatus(filtered);
+  }, [connections]);
+
+  const handleTestConnection = async (connection: ConnectionConfig) => {
+    if (!onTest || testingConnections.has(connection.id)) return;
+
+    setTestingConnections((prev) => new Set(prev).add(connection.id));
+
+    try {
+      const result = await onTest(connection);
+      setConnectionsWithStatus((prev) =>
+        prev.map((conn) => (conn.id === connection.id ? { ...conn, testResult: result } : conn)),
+      );
+    } catch {
+      setConnectionsWithStatus((prev) =>
+        prev.map((conn) =>
+          conn.id === connection.id
+            ? { ...conn, testResult: { success: false, error: 'Test failed' } }
+            : conn,
+        ),
+      );
+    } finally {
+      setTestingConnections((prev) => {
+        const newSet = new Set(prev);
+        newSet.delete(connection.id);
+        return newSet;
+      });
+    }
+  };
+
+  const handleDeleteConnection = async (connectionId: string) => {
+    if (deletingConnections.has(connectionId)) return;
+
+    const connection = connections.find((c) => c.id === connectionId);
+    if (!connection) return;
+
+    const confirmDelete = window.confirm(
+      `Are you sure you want to delete "${connection.name}"? This action cannot be undone.`,
+    );
+    if (!confirmDelete) return;
+
+    setDeletingConnections((prev) => new Set(prev).add(connectionId));
+    try {
+      await onDelete(connectionId);
+    } catch (err) {
+      console.error('Failed to delete connection:', err);
+      alert('Failed to delete connection. Please try again.');
+    } finally {
+      setDeletingConnections((prev) => {
+        const newSet = new Set(prev);
+        newSet.delete(connectionId);
+        return newSet;
+      });
+    }
+  };
+
+  const handleDuplicateConnection = async (connectionId: string) => {
+    if (duplicatingConnections.has(connectionId)) return;
+
+    setDuplicatingConnections((prev) => new Set(prev).add(connectionId));
+    try {
+      await onDuplicate(connectionId);
+    } catch (err) {
+      console.error('Failed to duplicate connection:', err);
+      alert('Failed to duplicate connection. Please try again.');
+    } finally {
+      setDuplicatingConnections((prev) => {
+        const newSet = new Set(prev);
+        newSet.delete(connectionId);
+        return newSet;
+      });
+    }
+  };
+
+  const getStatusIcon = (connection: ConnectionWithStatus) => {
+    if (connection.testResult) {
+      return connection.testResult.success ? (
+        <CheckCircle className={styles.statusIconSuccess} />
+      ) : (
+        <Error className={styles.statusIconError} />
+      );
+    }
+
+    switch (connection.status) {
+      case ConnectionStatus.ACTIVE:
+        return <CheckCircle className={styles.statusIconActive} />;
+      case ConnectionStatus.CONNECTING:
+        return <PlayArrow className={styles.statusIconConnecting} />;
+      case ConnectionStatus.ERROR:
+        return <Error className={styles.statusIconError} />;
+      default:
+        return <RadioButtonUnchecked className={styles.statusIconInactive} />;
+    }
+  };
+
+  const getProviderColor = (provider: string) => {
+    switch (provider.toLowerCase()) {
+      case 'openai':
+        return styles.providerOpenAI;
+      case 'anthropic':
+        return styles.providerAnthropic;
+      case 'lmstudio':
+        return styles.providerLMStudio;
+      case 'ollama':
+        return styles.providerOllama;
+      default:
+        return styles.providerDefault;
+    }
+  };
+
+  if (isLoading) {
+    return (
+      <div className={styles.container}>
+        <div className={styles.loading}>Loading connections...</div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className={styles.container}>
+        <div className={styles.error}>{error}</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={styles.container}>
+      <div className={styles.header}>
+        <h2 className={styles.title}>Connections</h2>
+        <button onClick={onCreateNew} className={styles.createButton} disabled={isLoading}>
+          + New Connection
+        </button>
+      </div>
+
+      {connectionsWithStatus.length === 0 ? (
+        <div className={styles.emptyState}>
+          <div className={styles.emptyStateIcon}>🔌</div>
+          <h3 className={styles.emptyStateTitle}>No connections yet</h3>
+          <p className={styles.emptyStateDescription}>
+            Create your first connection to get started with AI providers.
+          </p>
+          <button onClick={onCreateNew} className={styles.emptyStateButton}>
+            Create Connection
+          </button>
+        </div>
+      ) : (
+        <div className={styles.connectionList}>
+          {connectionsWithStatus.map((connection) => (
+            <div key={connection.id} className={styles.connectionCard}>
+              <div className={styles.connectionHeader}>
+                <div className={styles.connectionInfo}>
+                  {getStatusIcon(connection)}
+                  <div className={styles.connectionDetails}>
+                    <h3 className={styles.connectionName}>{connection.name}</h3>
+                    <div className={styles.connectionMeta}>
+                      <span
+                        className={`${styles.providerBadge} ${getProviderColor(connection.provider)}`}
+                      >
+                        {connection.provider}
+                      </span>
+                      {connection.model && (
+                        <span className={styles.modelInfo}>{connection.model}</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className={styles.connectionActions}>
+                  {onSetDefault && (
+                    <button
+                      onClick={() =>
+                        onSetDefault(defaultConnectionId === connection.id ? null : connection.id)
+                      }
+                      className={`${styles.actionButton} ${
+                        defaultConnectionId === connection.id ? styles.starActive : ''
+                      }`}
+                      title={
+                        defaultConnectionId === connection.id
+                          ? 'Default server connection (used for titles & progress updates). Click to unset.'
+                          : 'Set as the default server connection'
+                      }
+                      aria-pressed={defaultConnectionId === connection.id}
+                    >
+                      {defaultConnectionId === connection.id ? (
+                        <Star fontSize="small" />
+                      ) : (
+                        <StarBorder fontSize="small" />
+                      )}
+                    </button>
+                  )}
+                  {onTest && (
+                    <button
+                      onClick={() => handleTestConnection(connection)}
+                      disabled={testingConnections.has(connection.id)}
+                      className={styles.actionButton}
+                      title="Test connection"
+                    >
+                      {testingConnections.has(connection.id) ? '...' : 'Test'}
+                    </button>
+                  )}
+                  <button
+                    onClick={() => onEdit(connection)}
+                    className={styles.actionButton}
+                    title="Edit connection"
+                  >
+                    <Edit fontSize="small" />
+                  </button>
+                  <button
+                    onClick={() => handleDuplicateConnection(connection.id)}
+                    disabled={duplicatingConnections.has(connection.id)}
+                    className={styles.actionButton}
+                    title="Duplicate connection"
+                  >
+                    {duplicatingConnections.has(connection.id) ? '...' : <ContentCopy fontSize="small" />}
+                  </button>
+                  <button
+                    onClick={() => handleDeleteConnection(connection.id)}
+                    disabled={deletingConnections.has(connection.id)}
+                    className={`${styles.actionButton} ${styles.deleteButton}`}
+                    title="Delete connection"
+                  >
+                    {deletingConnections.has(connection.id) ? '...' : <Delete fontSize="small" />}
+                  </button>
+                </div>
+              </div>
+
+              {connection.testResult && (
+                <div
+                  className={`${styles.testResult} ${connection.testResult.success ? styles.testSuccess : styles.testError}`}
+                >
+                  {connection.testResult.success
+                    ? `✓ Model replied${
+                        connection.testResult.response ? `: “${connection.testResult.response}”` : ''
+                      }`
+                    : `✗ ${connection.testResult.error}`}
+                </div>
+              )}
+
+              <div className={styles.connectionFooter}>
+                <div className={styles.connectionUrl}>
+                  {connection.baseUrl ? (
+                    <span title={connection.baseUrl}>
+                      {connection.baseUrl.length > 50
+                        ? `${connection.baseUrl.substring(0, 47)}...`
+                        : connection.baseUrl}
+                    </span>
+                  ) : (
+                    <span className={styles.noUrl}>No URL configured</span>
+                  )}
+                </div>
+                <div className={styles.connectionId} title={connection.id}>
+                  ID:{' '}
+                  {connection.id.length > 20 ? `${connection.id.substring(0, 17)}...` : connection.id}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default ConnectionList;

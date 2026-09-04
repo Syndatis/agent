@@ -1,0 +1,244 @@
+/* Chat message bubbles — light theme.
+   user:   compact right-aligned bubble on slate-tinted surface.
+   agent:  white card with a hairline border, left-aligned, wide.
+   Orange stays an ACCENT (focus, actions), never a message background. */
+
+.messageContainer {
+  padding: 7px 11px;
+  margin: 6px 0;
+  border-radius: var(--radius-lg);
+  max-width: 100%;
+  box-sizing: border-box;
+  font-size: var(--fs-md);
+  line-height: 1.55;
+}
+
+.user {
+  background-color: var(--bg-user-bubble);
+  border: 1px solid var(--border-user-bubble);
+  color: var(--text-primary);
+  text-align: left;
+  margin-left: auto;
+  width: fit-content;
+  max-width: 78%;
+  border-bottom-right-radius: var(--radius-sm);
+}
+
+.agent {
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
+  text-align: left;
+  border: 1px solid var(--border-light);
+  box-shadow: var(--shadow-sm);
+  border-bottom-left-radius: var(--radius-sm);
+}
+
+.system {
+  background-color: transparent;
+  color: var(--text-muted);
+  text-align: center;
+  font-size: var(--fs-sm);
+}
+
+.error {
+  background-color: var(--error-bg);
+  color: var(--error-text);
+  border: 1px solid var(--error-border);
+  text-align: left;
+  font-weight: 600;
+}
+
+.messageText {
+  /* Keep markdown layout neutral; no heavy theming */
+  max-width: 100%;
+  box-sizing: border-box;
+  word-break: break-word;
+}
+
+.messageText > :first-child {
+  margin-top: 0;
+}
+.messageText > :last-child {
+  margin-bottom: 0;
+}
+
+.messageText code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-code);
+  background: var(--bg-tertiary);
+  border-radius: 3px;
+  padding: 0.1em 0.35em;
+}
+
+.messageText pre {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  padding: 6px 9px;
+  font-size: var(--fs-code);
+  line-height: 1.45;
+  overflow-x: auto;
+}
+
+.messageText pre code {
+  background: transparent;
+  padding: 0;
+}
+
+/* Markdown table styling: padding, headers, striping, subtle borders */
+.messageText table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 8px 0;
+  font-size: 0.92em;
+}
+
+.messageText th,
+.messageText td {
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border-light);
+  border-right: 1px solid var(--border-light);
+}
+
+.messageText th:last-child,
+.messageText td:last-child {
+  border-right: none;
+}
+
+.messageText th {
+  font-weight: 700;
+  background-color: var(--bg-secondary);
+  text-align: left;
+}
+
+.messageText tr:nth-child(even) td {
+  background-color: var(--bg-secondary);
+}
+
+/* Wrapper for Markdown tables to allow horizontal scroll without inline styles */
+.tableWrapper {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.actionsContainer {
+  margin-top: 10px;
+  display: flex;
+  gap: 8px;
+}
+
+.actionButton {
+  padding: 5px 12px;
+  border: none;
+  background-color: var(--primary);
+  color: #ffffff;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-base);
+  cursor: pointer;
+}
+
+.actionButton:hover {
+  background-color: var(--primary-dark);
+}
+
+/* Thinking block — quiet, collapsible reasoning trace */
+.thinkingContainer {
+  margin: 4px 0 8px;
+  border: 1px solid var(--border-light);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  max-width: 100%;
+  box-sizing: border-box;
+  background: var(--bg-secondary);
+}
+
+.thinkingHeader {
+  padding: 3px 9px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  transition: background-color 0.15s ease;
+}
+
+.thinkingIcon {
+  font-size: 0.85em;
+  opacity: 0.8;
+}
+
+.thinkingLabel {
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.thinkingHeader:hover {
+  background-color: var(--bg-hover);
+}
+
+.thinkingHeader:focus {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.thinkingText {
+  padding: 6px 10px;
+  border-top: 1px solid var(--border-light);
+  color: var(--text-secondary);
+  font-size: var(--fs-base);
+  word-break: break-word;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-x: auto;
+  line-height: 1.5;
+}
+
+.thinkingText p {
+  margin: 0 0 8px 0;
+}
+
+.thinkingText p:last-child {
+  margin-bottom: 0;
+}
+
+/* Responsive design improvements */
+@media (max-width: 768px) {
+  .messageContainer {
+    padding: 8px 10px;
+    margin: 6px 0;
+  }
+
+  .user {
+    max-width: 92%;
+  }
+}
+
+/* Accessibility improvements */
+.thinkingHeader:focus,
+.actionButton:focus {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+/* High contrast mode support */
+@media (prefers-contrast: high) {
+  .messageContainer {
+    border: 1px solid;
+  }
+}
+
+/* Reduced motion support */
+@media (prefers-reduced-motion: reduce) {
+  .thinkingHeader {
+    transition: none;
+  }
+}
+
+/* Print styles */
+@media print {
+  .thinkingContainer {
+    border: 1px solid #000;
+  }
+}

@@ -1,0 +1,2092 @@
+import path from 'node:path';
+
+import { extractFromTag } from "../lib/extract.js";
+import { convertToMarkdown } from '../lib/fileConverter.js';
+import type { Instrumentation } from '../lib/instrumentation.js';
+import { InstrumentationEventType } from '../lib/instrumentation.js';
+import { TikTokenService } from "../lib/token-counting/TikTokenService.js";
+import {
+    TokenCalibrationStore,
+    getSharedTokenCalibrationStore,
+} from "../lib/token-counting/TokenCalibrationStore.js";
+import type { TokenUsage, ContextLimitCheck, ContextCondensationResult, TokenTrackingStatus } from "../lib/token-counting/types.js";
+import { getExplicitWorkingDirectory } from '../lib/working-directory.js';
+import type { RetryPolicy } from '../types/connection.js';
+import type {
+    SegmentTokenHint,
+    HistoryTokenComputationInput,
+    TokenMergeConfig
+} from "../types/tokenUsage.js";
+import {
+    DEFAULT_MERGE_CONFIG
+} from "../types/tokenUsage.js";
+
+import type { AlternateToolProvider, AutoToolRoundState, LLMExecutor, LLMParams, Message, MessageImage, Response, Tool, ToolCall, ToolExecutionResult, ToolFilterResponse, StreamingChunk } from "./LLMExecutor.js";
+
+/**
+ * Shared compaction prompts. Providers that override `summarizeMessages`
+ * use these so the summary style is consistent across the codebase.
+ *
+ * The compaction LLM call is intentionally a SEPARATE, ONE-SHOT
+ * request (no system prompt, no tools, no parent history) so it
+ * cannot re-enter the executor's compaction path and feedback-loop
+ * itself into another overflow.
+ */
+export const COMPACTION_SYSTEM_PROMPT =
+    "You are a context-compaction summariser for an autonomous LLM agent. " +
+    "You will receive a transcript of an in-progress agent conversation " +
+    "(user turns, assistant turns, tool calls, tool results). Produce a " +
+    "DENSE FACTUAL SUMMARY of what has happened so far that the same agent " +
+    "could read on its next turn and continue working without losing the " +
+    "thread. Preserve:\n" +
+    "  - The current goal / task the user asked for.\n" +
+    "  - Decisions, hypotheses, and answers the agent has already produced.\n" +
+    "  - Tool calls that were made, the inputs that mattered, and the key " +
+    "outputs (paths, identifiers, error messages, line numbers).\n" +
+    "  - Open questions, blockers, or follow-ups the agent flagged for itself.\n" +
+    "Drop verbose tool dumps, redundant chitchat, and exploratory dead-ends " +
+    "the agent already ruled out. Stay under 1500 tokens. Reply with the " +
+    "summary text only — no preamble, no headings, no markdown formatting " +
+    "unless it carries information.";
+
+export const COMPACTION_USER_PROMPT_PREFIX =
+    "TRANSCRIPT TO SUMMARISE (oldest first). Write the dense summary now:\n\n";
+
+/**
+ * How many times a completion may come back empty before the run is failed.
+ * An occasional empty completion is a provider hiccup worth retrying; a run of
+ * them is a real fault the user has to see rather than a silently-ended turn.
+ */
+export const EMPTY_RESPONSE_ATTEMPTS = 3;
+
+/** Raised once a provider has returned nothing `EMPTY_RESPONSE_ATTEMPTS` times. */
+export class EmptyResponseError extends Error {
+    constructor(readonly attempts: number) {
+        super(`Provider returned an empty response ${attempts} times`);
+        this.name = 'EmptyResponseError';
+    }
+}
+
+export default abstract class BaseLLMExecutor implements LLMExecutor {
+    protected messages: Message[] = [];
+
+    /**
+     * Return `this.messages` with any role:'system' entries removed,
+     * for splatting into a dispatch payload. The system prompt lives
+     * exclusively on `this.systemPrompt` (prepended once at index 0
+     * of the wire payload). Stray role:'system' entries inside
+     * `messages` would land mid-list and trip the Jinja "System
+     * message must be at the beginning" guard.
+     *
+     * Belt-and-suspenders alongside the condensation-time scrub —
+     * even if some future code path adds a system message to
+     * `messages`, dispatch stays safe. Warns once per scrub so the
+     * upstream regression is visible in logs.
+     */
+    protected getDispatchableMessages(): Message[] {
+        const stray = this.messages.filter((m) => m.role === 'system').length;
+        if (stray > 0) {
+            console.warn(
+                `[BaseLLMExecutor] Stripped ${stray} stray system message(s) from dispatch payload (system prompt belongs on systemPrompt, not in messages).`,
+            );
+            return this.messages.filter((m) => m.role !== 'system');
+        }
+        return this.messages;
+    }
+    protected name: string = "LLM Executor";
+    protected params: LLMParams = {};
+    protected tools: Tool[] = [];
+    protected autoPerformTool = false;
+    private autoToolRoundLimit: number | null = null;
+    private autoToolRoundCount = 0;
+    protected systemPrompt: string | null = `The current date is ${new Date().toDateString()}. You are an LLM agent that will be tasked with performing a variety of coding, analysis, classification and other tasks.
+       You will be given a set of instructions to follow. Respond to all queries as precisely as possible and follow all instructions given.
+       Pay attention to your entire context and don't forget it. Plan your responses before you write them. If the user specifies an output format,
+       follow the format exactly and do not deviate from it under any circumstances.`;
+    protected structuredOutput: Record<string, unknown> | null = null;
+    protected alternateToolProvider: AlternateToolProvider | null = null;
+    protected thinking?: {
+        hasThinking: boolean,
+        thoughtTag: string
+    };
+    protected toolUseFilter: (toolCall: ToolCall) => ToolFilterResponse = (_toolCall: ToolCall) => {
+        // Check if execution has been interrupted
+        if (this.isInterrupted) {
+            // Return a filter response that blocks tool use but doesn't trigger new LLM calls
+            return {
+                allowUse: false,
+                response: undefined, // Don't provide a response to avoid new LLM calls
+            };
+        }
+        return {
+            allowUse: true,
+        };
+    };
+    protected instrumentation: Instrumentation | null = null;
+    protected files: Record<string, string> = {};
+
+    /** Monotonic counter for synthesising tool-call ids (see ensureToolCallId). */
+    private autoToolCallIdCounter = 0;
+    /** Instrumentation ids are ours, never provider-controlled. */
+    private toolEventIdCounter = 0;
+
+    /**
+     * Return a usable, GLOBALLY-UNIQUE tool-call id. Some models / local
+     * OpenAI-compatible servers omit the id on tool calls. The old fallback
+     * (the per-turn buffer index "0"/"1"/…) is NOT unique across turns: turn
+     * 2's first tool call reuses id "0" from turn 1, so anything that keys by
+     * id — the desktop Execution Log, and the assistant↔tool message pairing —
+     * collapses successive calls onto the first one. Synthesise a
+     * process-unique id instead. Must be called ONCE per tool call at parse
+     * time so the assistant message and its tool result share the same id.
+     */
+    protected ensureToolCallId(id: unknown): string {
+        if (typeof id === 'string' && id.trim().length > 0) return id;
+        this.autoToolCallIdCounter += 1;
+        return `call_auto_${Date.now().toString(36)}_${this.autoToolCallIdCounter}_${Math.random().toString(36).slice(2, 8)}`;
+    }
+    protected isInterrupted = false;
+    protected interruptReason: string | null = null;
+    protected abortController: AbortController | null = null;
+
+    // Token tracking properties.
+    //
+    // Default is `true`: the executor counts tokens after every LLM
+    // response and emits TokenUsageUpdated for the UI's context-usage
+    // badge. Historically this was opt-in (`false`) and never enabled
+    // by any production caller — which silently left the desktop's
+    // token-usage badge `null` for the entire session on every
+    // provider. Defaulting on means the badge works out of the box;
+    // workflows / tests that genuinely want it off can flip it via
+    // `setTokenTrackingEnabled(false)`.
+    protected tokenTrackingEnabled = true;
+    protected maxContextSize: number | null = null;
+    protected tokenService: TikTokenService;
+    protected currentUsage: TokenUsage | null = null;
+    protected trackingStartTime: Date | null = null;
+
+    // Tool response truncation — cap is per individual call. Anything
+    // larger gets persisted to ~/.synagent/logs/ (see
+    // persistOrTruncateToolResponse) and the inline payload becomes a
+    // head + tail + marker extract. 4 000 tokens × 3 chars/token ≈
+    // 12 000 chars inline; on a 130K-window model with calibration ≈
+    // 1.6×, that's about 5% of the budget per tool call. Multiple
+    // tool calls per state therefore still leave room for prior
+    // history. Previously 15 000 — that produced ~24K real tokens per
+    // call, a quarter of the window, which was the load-bearing reason
+    // workflow runs kept overshooting after one fat tool result.
+    protected maxToolResponseTokens: number = 4000;
+    private providerRetryPolicy: RetryPolicy | null = null;
+
+    /**
+     * Calibration: maps our TikToken estimate to the provider's
+     * actual prompt token count. Necessary because most non-OpenAI
+     * models (Llama / Qwen / Mistral / Syndatis ...) use tokenisers
+     * TikToken can't reproduce, and the raw estimate undershoots by
+     * 1.2× – 1.8× — exactly the gap that lets the 75% compaction
+     * trigger fire too late. The shared store persists across
+     * processes via ~/.synagent/token-calibration.json.
+     */
+    protected calibrationStore: TokenCalibrationStore = getSharedTokenCalibrationStore();
+    /**
+     * Last pre-send prompt estimate, captured by `checkContextLimit`
+     * (or the executor's own send path). Paired with the provider's
+     * `usage.prompt_tokens` on the next response to update the
+     * calibration ratio.
+     */
+    protected lastPromptEstimateTokens: number | null = null;
+
+    constructor() {
+        this.tokenService = new TikTokenService();
+        // Fire-and-forget: a missing/malformed file just leaves the
+        // store empty and the ratio defaults to 1.0 until samples
+        // accumulate.
+        this.calibrationStore.load().catch(() => {});
+    }
+
+    // File management methods
+    async addFile(name: string, content: string | Buffer): Promise<void> {
+        if (name.endsWith('.docx') || name.endsWith('.pdf') || name.endsWith('.xlsx')) {
+            const bufferContent = typeof content === 'string' ? Buffer.from(content) : content;
+            const textContent = await convertToMarkdown(name, bufferContent);
+            this.files[name] = textContent;
+        } else {
+            this.files[name] = content.toString();
+        }
+        this.instrumentation?.emit({ 
+            type: InstrumentationEventType.FileAdded, 
+            data: { name, length: content.length }, emitter: this.getName()
+        });
+    }
+
+    removeFile(name: string): void {
+        delete this.files[name];
+        this.instrumentation?.emit({ 
+            type: InstrumentationEventType.FileRemoved, 
+            data: { name }, emitter: this.getName()
+        });
+    }
+
+    listFiles(): string[] {
+        return Object.keys(this.files);
+    }
+
+    setFiles(files: Record<string, string>): void {
+        this.files = { ...files };
+        this.instrumentation?.emit({ 
+            type: InstrumentationEventType.FilesReplaced, 
+            data: Object.entries(files).map(([key, value]) => { 
+                return { name: key, length: value.length }
+            }),
+            emitter: this.getName()
+        });
+    }
+
+    clearFiles(): void {
+        this.files = {};
+    }
+
+    setToolUseFilter(filter: (toolCall: ToolCall) => ToolFilterResponse): void {
+        this.toolUseFilter = filter;
+    }
+
+    /**
+     * Interrupt the current execution
+     * @param reason Optional reason for the interruption
+     */
+    interrupt(reason?: string): void {
+        this.isInterrupted = true;
+        this.interruptReason = reason || "Execution interrupted by user";
+        
+        // Abort any in-flight requests
+        if (this.abortController) {
+            this.abortController.abort();
+            this.abortController = null;
+        }
+        
+        this.instrumentation?.emit({
+            type: InstrumentationEventType.PromptExecutionError,
+            data: { error: this.interruptReason },
+            emitter: this.getName()
+        });
+    }
+
+    /**
+     * Clear the interrupt flag and reason
+     */
+    clearInterrupt(): void {
+        this.isInterrupted = false;
+        this.interruptReason = null;
+        // Create a new abort controller for future requests
+        this.abortController = new AbortController();
+    }
+
+    /**
+     * Check if execution has been interrupted
+     * @returns true if interrupted, false otherwise
+     */
+    isExecutionInterrupted(): boolean {
+        return this.isInterrupted;
+    }
+
+    /**
+     * Get the reason for interruption
+     * @returns the interrupt reason or null
+     */
+    getInterruptReason(): string | null {
+        return this.interruptReason;
+    }
+
+    /**
+     * Check if execution should be interrupted and throw if so
+     * This can be called periodically during long operations
+     */
+    checkForInterruption(): void {
+        if (this.isInterrupted) {
+            throw new Error(this.interruptReason || "Execution interrupted by user");
+        }
+    }
+
+    setThinking(parameters: { hasThinking: boolean, thoughtTag: string }): void {
+        this.thinking = parameters;
+    }
+
+    getThinking(): { hasThinking: boolean, thoughtTag: string } | undefined {
+        return this.thinking;
+    }
+
+    setParams(params: LLMParams): void {
+        this.params = { ...this.params, ...params };
+    }
+
+    getParams() {
+        return this.params;
+    }
+
+    setModel(model: string) {
+        this.setParams({
+            model: model
+        });
+    }
+
+    getModel() {
+        return this.params?.model ?? null;
+    }
+
+    addMessage(message: Message): void {
+        this.messages.push(message);
+    }
+
+    canUseTools(): boolean {
+        return true;
+    }
+
+    addTool(tool: Tool): void {
+        this.tools.push(tool);
+    }
+
+    getTools(): Tool[] {
+        return this.tools;
+    }
+
+    clearTools(): void {
+        this.tools = [];
+    }
+
+    setAutoPerformTool(perform: boolean): void {
+        this.autoPerformTool = perform;
+    }
+
+    getAutoPerformTool(): boolean {
+        return this.autoPerformTool;
+    }
+
+    /**
+     * Bound recursive provider -> tool -> provider follow-ups. The counter is
+     * reset only when a caller installs a new limit, so a persona subagent's
+     * budget spans every execute() call in that delegated run.
+     */
+    setAutoToolRoundLimit(limit: number | null): void {
+        this.autoToolRoundLimit = limit === null
+            ? null
+            : Math.max(0, Math.floor(limit));
+        this.autoToolRoundCount = 0;
+    }
+
+    getAutoToolRoundCount(): number {
+        return this.autoToolRoundCount;
+    }
+
+    getAutoToolRoundState(): AutoToolRoundState {
+        return { limit: this.autoToolRoundLimit, count: this.autoToolRoundCount };
+    }
+
+    restoreAutoToolRoundState(state: AutoToolRoundState): void {
+        this.autoToolRoundLimit = state.limit;
+        this.autoToolRoundCount = Math.max(0, Math.floor(state.count));
+    }
+
+    /**
+     * Claim one automatic tool round, or close every pending tool-call slot
+     * with a synthetic result and return the terminal response. Keeping the
+     * history structurally valid matters when an executor is inspected or
+     * reused after its budget is exhausted: provider APIs reject an assistant
+     * tool-call message that has no corresponding tool result.
+     */
+    protected beginAutoToolRound(toolCalls: ToolCall[] = []): Response | null {
+        const terminationOnly = toolCalls.length > 0 && toolCalls.every(
+            (call) => call.name === 'finalize' || call.name === 'give_up',
+        );
+        if (terminationOnly) return null;
+        if (
+            this.autoToolRoundLimit !== null &&
+            this.autoToolRoundCount >= this.autoToolRoundLimit
+        ) {
+            const reason =
+                `[AUTO_TOOL_LIMIT] Stopped after ${this.autoToolRoundLimit} automatic ` +
+                'tool round(s). Return the partial result instead of issuing more tools.';
+            for (const toolCall of toolCalls) {
+                this.instrumentation?.emit({
+                    type: InstrumentationEventType.ToolUseFiltered,
+                    data: { toolCall, agentName: this.getName(), reason },
+                    emitter: this.getName(),
+                });
+                this.messages.push({
+                    role: 'tool',
+                    content: reason,
+                    tool_call_id: toolCall.id ?? '',
+                });
+            }
+            return {
+                content: reason,
+                tool_calls: undefined,
+                autoToolRoundLimitReached: true,
+            };
+        }
+        this.autoToolRoundCount += 1;
+        return null;
+    }
+
+    setSystemPrompt(prompt: string): void {
+        this.systemPrompt = prompt;
+    }
+
+    getSystemPrompt(): string | null {
+        let prompt = this.systemPrompt;
+        if (this.alternateToolProvider && this.tools.length > 0) {
+            prompt = (prompt ?? "") + "\n" + this.alternateToolProvider.toolsToPromptInstructions(this.tools);
+        }
+        
+        // Append file contents to system prompt
+        if (Object.keys(this.files).length > 0) {
+            prompt += "\n\nAttached files:";
+            for (const [name, content] of Object.entries(this.files)) {
+                prompt += `\n\n*** File: ${name} ***\n${content}`;
+            }
+        }
+        return prompt;
+    }
+
+    noSystemPrompt() {
+        this.systemPrompt = null;
+    }
+
+    setStructuredOutput(schema: Record<string, unknown>): void {
+        this.structuredOutput = schema;
+    }
+
+    getStructuredOutput(): Record<string, unknown> | null {
+        return this.structuredOutput
+    }
+    
+    getMessages(): Message[] {
+        return this.messages;
+    }
+
+    clearMessages(): void {
+        this.messages = [];
+    }
+
+    // `execute` / `executeStreaming` are concrete here: they wrap the provider's
+    // `performExecute` / `performExecuteStreaming` with the empty-response retry.
+    async registerToolResponse(_toolCallId: string, _toolResponse: string): Promise<Response> {
+        throw new Error(`${this.getName()} does not implement provider-native tool responses.`);
+    }
+
+    async toResponse(_response: unknown): Promise<Response> {
+        throw new Error(`${this.getName()} does not implement provider response conversion.`);
+    }
+
+    /**
+     * Check if execution should be interrupted and throw if so
+     * This can be called at the beginning of long-running operations
+     */
+    protected checkInterruptionAtStart(): void {
+        if (this.isInterrupted) {
+            throw new Error(this.interruptReason || "Execution interrupted by user");
+        }
+    }
+
+    /**
+     * Get current abort signal for API requests
+     * Creates a new controller if one doesn't exist
+     */
+    protected getAbortSignal(): AbortSignal {
+        if (!this.abortController) {
+            this.abortController = new AbortController();
+        }
+        return this.abortController.signal;
+    }
+
+    /**
+     * Reset abort controller (call after successful completion)
+     */
+    protected resetAbortController(): void {
+        if (this.abortController) {
+            this.abortController = null;
+        }
+    }
+
+    potentiallyExtractThinking(responseTxt: string): { content: string; thinking: string | null; } {
+        if (this.thinking && this.thinking.hasThinking) {
+            const thinkingResponse = extractFromTag(this.thinking.thoughtTag, responseTxt);
+            const nonThinkingResponse = responseTxt.replace(new RegExp(`<${this.thinking.thoughtTag}>.*?</${this.thinking.thoughtTag}>`, 's'), '').trim();
+            return { content: nonThinkingResponse, thinking: thinkingResponse };
+        }
+        return { content: responseTxt, thinking: null };
+    }
+
+    setInstrumentation(instrumentation: Instrumentation | null): void {
+        this.instrumentation = instrumentation;
+    }
+
+    getInstrumentation(): Instrumentation | null {
+        return this.instrumentation;
+    }
+
+    setRetryPolicy(policy: RetryPolicy): void {
+        this.providerRetryPolicy = { ...policy };
+    }
+
+    /**
+     * Loop guard. Keyed by tool name + arguments, it tracks how many times IN A
+     * ROW a call has returned the identical result. A confused agent — a
+     * research phase with no clear stop condition was the motivating case — can
+     * fall into re-running an already-answered call forever, burning turns on a
+     * deterministic result that advances nothing. Once the same call yields the
+     * same result `REPEAT_NUDGE_AT` times we append a nudge to the result so the
+     * agent breaks out instead of looping until it's interrupted.
+     *
+     * The nudge is advisory, and a model that is already stuck can ignore it —
+     * one did, re-writing the same file twelve times with an identical `ok`
+     * result, because the write "succeeded" at a path its typo had invented and
+     * it kept not finding the file afterwards. So past `REPEAT_REFUSE_AT` the
+     * call stops being executed at all and comes back as an error: that both
+     * bounds the waste and, for a tool with side effects, stops repeating them.
+     *
+     * "In a row" is enforced by `REPEAT_WINDOW`: a repeat only counts when the
+     * identical call recurs within that many tool calls of its last occurrence.
+     * Without it the counter was per-key and never reset, so ANY call made three
+     * times in a whole run tripped the guard however much work sat in between —
+     * a planner reading a 20K-line file in blocks and cycling back over ~20 of
+     * them (median gap: 20 calls) was told it had called each "3 times in a row"
+     * on more than half its reads. Genuine loops recur immediately, so a small
+     * window separates the two cleanly: it catches a strict A,A,A repeat and a
+     * tight A,B,A,B alternation, while a revisit later in the run starts over.
+     */
+    private readonly repeatGuard = new Map<string, { hash: string; count: number; at: number }>();
+    private static readonly REPEAT_NUDGE_AT = 3;
+    private static readonly REPEAT_REFUSE_AT = 6;
+    /** Max distance, in tool calls, for a recurrence to still count as "in a row". */
+    private static readonly REPEAT_WINDOW = 4;
+    /**
+     * How many times in a row one call may be refused before it is let through
+     * again. Without a cap a refusal is permanent (a refused call performs no
+     * work, so nothing advances past it), which can pin a workflow whose only
+     * exit is the refused tool.
+     */
+    private static readonly REPEAT_REFUSE_STREAK = 2;
+    /**
+     * Monotonic count of tool calls, so the guard can measure that distance.
+     * Advanced for EVERY dispatch — including refusals and calls that throw —
+     * so "distance" means tool activity, not just successful activity.
+     */
+    private repeatClock = 0;
+    /** Consecutive refusals per call key, for REPEAT_REFUSE_STREAK. */
+    private readonly repeatRefusals = new Map<string, number>();
+    /** Last successful state-changing call, used to recognise real progress. */
+    private lastMutationKey: string | undefined;
+
+    private repeatKey(toolCall: ToolCall): string {
+        const args: Record<string, unknown> = { ...((toolCall.arguments as Record<string, unknown> | undefined) ?? {}) };
+        // `wfDescription` is per-turn narration injected by descriptive mode, not
+        // part of what the call actually does — ignore it when matching.
+        delete args.wfDescription;
+        let argStr: string;
+        try {
+            argStr = JSON.stringify(BaseLLMExecutor.canonicalJson(args));
+        } catch {
+            argStr = String(args);
+        }
+        return JSON.stringify([toolCall.name, argStr]);
+    }
+
+    private static canonicalJson(value: unknown): unknown {
+        if (Array.isArray(value)) return value.map((item) => this.canonicalJson(item));
+        if (!value || typeof value !== 'object') return value;
+        return Object.fromEntries(
+            Object.entries(value as Record<string, unknown>)
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([key, item]) => [key, this.canonicalJson(item)]),
+        );
+    }
+
+    /** Calls whose identical result is an expected wait/poll contract. */
+    private static isRepeatExempt(toolName: string): boolean {
+        return /(?:^|_)(?:poll|wait|status|ready)(?:$|_)/i.test(toolName);
+    }
+
+    /** Successful calls that constitute progress between verify attempts. */
+    private static isMutationTool(toolName: string): boolean {
+        return /^(?:fs_(?:write|edit)|(?:create|update|delete|save|apply|patch)_|transition_to_)/i.test(toolName);
+    }
+
+    private static hashResult(s: string): string {
+        // Small, fast, non-cryptographic djb2 — collisions are harmless here.
+        let h = 5381;
+        for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+        return `${h}:${s.length}`;
+    }
+
+    /**
+     * Record a call's raw result and return how many times in a row this exact
+     * call has produced this exact result (1 = first time / not a repeat).
+     * Hashes the RAW result, before truncation, so a per-call log marker in the
+     * truncated text can't mask a genuine repeat.
+     */
+    private noteRepeat(toolCall: ToolCall, rawText: string): number {
+        if (BaseLLMExecutor.isRepeatExempt(toolCall.name)) return 1;
+        const key = this.repeatKey(toolCall);
+        const hash = BaseLLMExecutor.hashResult(rawText);
+        const now = this.repeatClock;
+        const prev = this.repeatGuard.get(key);
+        const consecutive =
+            prev !== undefined &&
+            prev.hash === hash &&
+            now - prev.at <= BaseLLMExecutor.REPEAT_WINDOW;
+        const count = consecutive ? prev.count + 1 : 1;
+        this.repeatGuard.set(key, { hash, count, at: now });
+        return count;
+    }
+
+    /**
+     * Whether this exact call has already repeated enough that running it again
+     * is refused. Checked BEFORE dispatch, so a tool with side effects does not
+     * perform them one more time on the way to being told to stop.
+     */
+    private isRepeatRefused(toolCall: ToolCall): boolean {
+        if (BaseLLMExecutor.isRepeatExempt(toolCall.name)) return false;
+        const key = this.repeatKey(toolCall);
+        const prev = this.repeatGuard.get(key);
+        if (prev === undefined || prev.count < BaseLLMExecutor.REPEAT_REFUSE_AT) return false;
+        // Same window as the counter: a run that stalled long ago must not
+        // permanently bar a call the agent has legitimately come back to.
+        if (this.repeatClock - prev.at > BaseLLMExecutor.REPEAT_WINDOW) return false;
+        // A refusal must never be able to PIN a run. Some tools are the only
+        // way out of where the agent is — a StateMachineAgent's transition
+        // tools are ordinary executor-dispatched tools, so refusing one
+        // forever leaves the workflow stuck in the state it was trying to
+        // leave, and a verify tool refused mid edit-verify loop leaves the
+        // agent unable to check its own work. So refuse at most
+        // REPEAT_REFUSE_STREAK times in a row, then let the call through and
+        // start its counter over: the brake still bounds a runaway, but
+        // forward progress is always eventually possible.
+        const streak = (this.repeatRefusals.get(key) ?? 0) + 1;
+        if (streak > BaseLLMExecutor.REPEAT_REFUSE_STREAK) {
+            this.repeatRefusals.delete(key);
+            this.repeatGuard.delete(key);
+            return false;
+        }
+        this.repeatRefusals.set(key, streak);
+        return true;
+    }
+
+    /** What the agent gets back instead of running a refused call again. */
+    private repeatRefusal(toolCall: ToolCall): string {
+        return (
+            `[loop guard] Refusing to run \`${toolCall.name}\` again. You have already ` +
+            `called it with these exact arguments ${BaseLLMExecutor.REPEAT_REFUSE_AT} times ` +
+            `and gotten an identical result every time, so it was not executed. If you are ` +
+            `repeating this call because the result is not what you expected, the arguments ` +
+            `are wrong — re-read the result you already have (it reports what actually ` +
+            `happened, including any path it resolved) and change them, take a genuinely ` +
+            `different action, or finish this step (call its terminator/finalize).`
+        );
+    }
+
+    /** The loop-breaking nudge to append, or '' when the call isn't repeating. */
+    private loopNudge(toolCall: ToolCall, count: number): string {
+        if (count < BaseLLMExecutor.REPEAT_NUDGE_AT) return '';
+        return (
+            `\n\n[loop guard] You have called \`${toolCall.name}\` with these exact ` +
+            `arguments ${count} times in a row and gotten an identical result every ` +
+            `time — re-running it cannot produce anything new. Stop repeating this ` +
+            `call: use the results you already have, take a genuinely different ` +
+            `action, or finish this step (call its terminator/finalize).`
+        );
+    }
+
+    /**
+     * The provider's actual completion call. Implemented per provider; callers
+     * go through `execute`/`executeStreaming`, which add the empty-response
+     * retry around it.
+     */
+    protected async performExecute(_prompt: string): Promise<Response> {
+        throw new Error(`${this.getName()} does not implement non-streaming execution.`);
+    }
+
+    protected async performExecuteStreaming(
+        _prompt: string,
+        _chunkHandler: (chunk: StreamingChunk) => void,
+    ): Promise<Response> {
+        throw new Error(`${this.getName()} does not implement streaming execution.`);
+    }
+
+    /**
+     * A completion that carries neither text nor tool calls. The agent loop has
+     * nothing to act on, so left alone it ends the turn silently — which is how
+     * an Orchestrator run once "just stopped" at 22% context with zero output
+     * tokens and no error anywhere.
+     *
+     * Reasoning alone still counts as empty: the model thought but produced
+     * nothing to say or do, so there is no way to continue from it.
+     */
+    protected isEmptyResponse(response: Response | undefined | null): boolean {
+        if (!response) return true;
+        if (response.tool_calls && response.tool_calls.length > 0) return false;
+        return !(response.content ?? '').trim();
+    }
+
+    async execute(prompt: string): Promise<Response> {
+        return this.withEmptyResponseRetry(() => this.withProviderRetry(() => this.performExecute(prompt)));
+    }
+
+    async executeStreaming(
+        prompt: string,
+        chunkHandler: (chunk: StreamingChunk) => void,
+    ): Promise<Response> {
+        return this.withEmptyResponseRetry(() =>
+            this.withProviderRetry(() => this.performExecuteStreaming(prompt, chunkHandler)),
+        );
+    }
+
+    private async withProviderRetry(attempt: () => Promise<Response>): Promise<Response> {
+        const policy = this.providerRetryPolicy;
+        if (!policy) return attempt();
+        const mark = this.messages.length;
+        for (let retry = 0; ; retry++) {
+            try {
+                return await attempt();
+            } catch (error) {
+                if (retry >= policy.maxRetries || !BaseLLMExecutor.isTransientProviderError(error)) throw error;
+                this.messages.length = Math.min(this.messages.length, mark);
+                const base = Math.min(
+                    policy.initialDelay * Math.pow(policy.backoffMultiplier, retry),
+                    policy.maxDelay,
+                );
+                const delay = policy.useJitter === false ? base : base * (0.5 + Math.random());
+                this.instrumentation?.emit({
+                    type: InstrumentationEventType.PromptExecutionError,
+                    data: `Provider request failed (${error instanceof Error ? error.message : String(error)}), ` +
+                        `retrying in ${Math.round(delay)}ms... (attempt ${retry + 1}/${policy.maxRetries})`,
+                    emitter: this.getName(),
+                });
+                await new Promise((resolve) => setTimeout(resolve, delay));
+            }
+        }
+    }
+
+    private static isTransientProviderError(error: unknown): boolean {
+        const value = error as { name?: unknown; message?: unknown; status?: unknown; statusCode?: unknown; code?: unknown };
+        const status = Number(value?.status ?? value?.statusCode);
+        const code = String(value?.code ?? '');
+        const message = String(value?.message ?? error ?? '');
+        return (
+            String(value?.name ?? '') === 'APIConnectionTimeoutError' ||
+            status === 408 || status === 409 || status === 429 || status >= 500 ||
+            ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNABORTED', 'EPIPE'].includes(code) ||
+            /timeout|timed\s*out|network|connection|unable to connect/i.test(message)
+        );
+    }
+
+    /**
+     * Run a completion, retrying while the provider returns nothing.
+     *
+     * Each attempt appends its own assistant message, so a failed attempt is
+     * rolled back to the previous message record before retrying — otherwise the
+     * retry would be conditioned on the empty turn it is trying to replace, and
+     * the history would accumulate blank assistant turns.
+     */
+    private async withEmptyResponseRetry(attempt: () => Promise<Response>): Promise<Response> {
+        const mark = this.messages.length;
+        for (let tries = 1; tries <= EMPTY_RESPONSE_ATTEMPTS; tries++) {
+            const response = await attempt();
+            if (!this.isEmptyResponse(response)) return response;
+            // Interruption looks like an empty turn; that is a stop, not a fault.
+            if (this.isInterrupted) return response;
+
+            this.messages.length = Math.min(this.messages.length, mark);
+            console.warn(
+                `[${this.getName()}] Provider returned an empty response ` +
+                `(attempt ${tries}/${EMPTY_RESPONSE_ATTEMPTS})` +
+                (tries < EMPTY_RESPONSE_ATTEMPTS ? '; retrying from the previous message.' : '.'),
+            );
+        }
+        throw new EmptyResponseError(EMPTY_RESPONSE_ATTEMPTS);
+    }
+
+    async executeTool(toolCall: ToolCall): Promise<string | ToolExecutionResult> {
+        // Check for interruption before executing tool
+        if (this.isInterrupted) {
+            throw new Error(this.interruptReason || "Execution interrupted by user");
+        }
+
+        const eventToolCall: ToolCall = {
+            ...toolCall,
+            id: `tool_event_${Date.now().toString(36)}_${++this.toolEventIdCounter}_${Math.random().toString(36).slice(2, 8)}`,
+        };
+        this.instrumentation?.emit({ type: InstrumentationEventType.ToolCallRequested, data: eventToolCall, emitter: this.getName() });
+        try {
+            // Every dispatch advances the clock, including unknown, refused and
+            // throwing calls, so distance reflects actual tool activity.
+            this.repeatClock += 1;
+            const tool = this.tools.find(t => t.name === toolCall.name);
+            if (!tool) {
+                throw new Error(`Tool '${toolCall.name}' not found.`);
+            }
+            // Returned as a normal result, not thrown: the agent has to READ this
+            // to act on it, and a throw would end its turn instead.
+            if (this.isRepeatRefused(toolCall)) {
+                const refusal = this.repeatRefusal(toolCall);
+                this.instrumentation?.emit({ type: InstrumentationEventType.ToolCallFinished, data: { toolCall: eventToolCall, result: refusal }, emitter: this.getName() });
+                return refusal;
+            }
+            this.repeatRefusals.delete(this.repeatKey(toolCall));
+            const raw = await tool.executor(toolCall.arguments);
+            const key = this.repeatKey(toolCall);
+            if (BaseLLMExecutor.isMutationTool(toolCall.name)) {
+                // A DIFFERENT successful edit/transition between two verify
+                // calls is evidence that state changed. Reset the stale repeat
+                // evidence so an edit→build→edit→build loop can keep iterating,
+                // while the exact same write repeated without progress remains
+                // guarded.
+                if (this.lastMutationKey && this.lastMutationKey !== key) {
+                    this.repeatGuard.clear();
+                    this.repeatRefusals.clear();
+                }
+                this.lastMutationKey = key;
+            }
+            const repeats = this.noteRepeat(toolCall, typeof raw === 'string' ? raw : (raw.content ?? ''));
+
+            // Cap oversized tool responses so a single fat result
+            // can't blow the LLM's context window. Two-stage: the new
+            // path persists the full output to ~/.synagent/logs/ and
+            // returns head + tail + marker so the LLM still gets the
+            // most informative slices (errors at the end, headers at
+            // the start). Falls back to the legacy head-only
+            // truncation if persistence fails for any reason.
+            //
+            // Only the TEXT half is truncated. A structured result's
+            // images are passed through untouched — they are vision
+            // content, not part of the character budget, and the
+            // provider sizes them itself.
+            if (typeof raw === 'string') {
+                const result = await this.persistOrTruncateToolResponse(raw, toolCall.name) + this.loopNudge(toolCall, repeats);
+                this.instrumentation?.emit({ type: InstrumentationEventType.ToolCallFinished, data: { toolCall: eventToolCall, result }, emitter: this.getName() });
+                return result;
+            }
+            const text = await this.persistOrTruncateToolResponse(raw.content ?? '', toolCall.name) + this.loopNudge(toolCall, repeats);
+            const out: ToolExecutionResult = raw.images && raw.images.length > 0
+                ? { content: text, images: raw.images }
+                : { content: text };
+            this.instrumentation?.emit({
+                type: InstrumentationEventType.ToolCallFinished,
+                data: { toolCall: eventToolCall, result: out.images ? `${text}\n[+${out.images.length} image(s)]` : text },
+                emitter: this.getName(),
+            });
+            return out;
+        } catch (error) {
+            this.instrumentation?.emit({ type: InstrumentationEventType.ToolCallFinished, data: { toolCall: eventToolCall, error }, emitter: this.getName() });
+            throw error;
+        }
+    }
+
+    /** Text half of a tool result (a bare string IS the text). */
+    protected toolResultText(result: string | ToolExecutionResult): string {
+        return typeof result === 'string' ? result : (result.content ?? '');
+    }
+
+    /** Images a tool result carried, or undefined for a plain string. */
+    protected toolResultImages(result: string | ToolExecutionResult): MessageImage[] | undefined {
+        if (typeof result === 'string') return undefined;
+        return result.images && result.images.length > 0 ? result.images : undefined;
+    }
+
+    /**
+     * Set the maximum token budget for a single tool response.
+     * Responses exceeding this limit are truncated with a summary note.
+     * @param tokens Max tokens allowed per tool response (default 15000). Pass 0 to disable.
+     */
+    setToolResponseLimit(tokens: number): void {
+        this.maxToolResponseTokens = tokens;
+    }
+
+    /**
+     * Cap a tool response and persist the full output to disk. Returns
+     * the inline payload that should actually flow into the messages
+     * list (either the original `result` unchanged, or a
+     * head + tail + marker extract pointing at the persisted log file).
+     *
+     * Goes through `LongOutputStore.captureIfTooLong` so a 500 KB
+     * profiler dump or a 50 K-line cmake log becomes a ~60 K-char
+     * head + tail with the full content saved at
+     * `~/.synagent/logs/<id>.log`. The LLM keeps the most useful
+     * slices and a path it can `fs_read` if it ever needs the middle.
+     */
+    async persistOrTruncateToolResponse(result: string, toolName: string): Promise<string> {
+        if (this.maxToolResponseTokens <= 0) return result;
+
+        // Rough character budget — ~3 chars/token is the conservative
+        // ratio the legacy path used. Matches the magnitude of
+        // setToolResponseLimit's token budget.
+        const maxChars = Math.max(1024, Math.floor(this.maxToolResponseTokens * 3));
+        if (result.length <= maxChars) return result;
+
+        try {
+            const { captureToolResult } = await import('../services/LongOutputStore.js');
+            // captureToolResult is structure-aware: a JSON tool result is
+            // replaced by a *valid* JSON envelope (full doc persisted to
+            // disk) instead of a head+tail+marker that would corrupt it and
+            // break downstream JSON.parse. Plain-text results still get the
+            // head+tail treatment. `truncated` (without a fullPath) is enough
+            // to return here — the envelope is always a safe payload, so we
+            // must not fall through to the JSON-breaking substring path.
+            const cwd = getExplicitWorkingDirectory();
+            const captured = await captureToolResult(result, {
+                maxChars,
+                label: toolName,
+                ...(cwd ? { directory: path.join(cwd, '.synagent', 'logs') } : {}),
+            });
+            if (captured.truncated) {
+                const estimatedTokens = Math.ceil(result.length / 4);
+                this.instrumentation?.emit({
+                    type: InstrumentationEventType.ToolResponseTruncated,
+                    data: {
+                        toolName,
+                        originalEstimatedTokens: estimatedTokens,
+                        originalLength: result.length,
+                        maxTokens: this.maxToolResponseTokens,
+                        truncatedLength: captured.text.length,
+                        persistedTo: captured.fullPath,
+                    },
+                    emitter: this.getName(),
+                });
+                return captured.text;
+            }
+            // Capture failed silently (read-only fs, etc) — fall
+            // through to the legacy head-only path so we still trim
+            // the inline payload to a safe size.
+        } catch (err) {
+            console.warn(
+                '[BaseLLMExecutor] captureIfTooLong failed for tool response; falling back to legacy truncate:',
+                err instanceof Error ? err.message : err,
+            );
+        }
+        return this.truncateToolResponseIfNeeded(result, toolName);
+    }
+
+    /**
+     * Truncate a tool response if it exceeds the configured token budget.
+     * Uses a fast character-based estimate (~4 chars per token) for performance.
+     */
+    truncateToolResponseIfNeeded(result: string, toolName: string): string {
+        if (this.maxToolResponseTokens <= 0) {
+            return result;
+        }
+
+        // Fast character-based estimate: ~4 chars per token (conservative for JSON)
+        const estimatedTokens = Math.ceil(result.length / 4);
+        if (estimatedTokens <= this.maxToolResponseTokens) {
+            return result;
+        }
+
+        // Truncate to roughly the token budget (conservative: 3 chars per token for truncated portion)
+        const maxChars = Math.floor(this.maxToolResponseTokens * 3);
+        const truncated = result.substring(0, maxChars);
+        const truncationNote = `\n\n[Response truncated: ${estimatedTokens.toLocaleString()} estimated tokens exceeded limit of ${this.maxToolResponseTokens.toLocaleString()} for tool '${toolName}'. Showing first ${maxChars.toLocaleString()} chars of ${result.length.toLocaleString()} total.]`;
+
+        this.instrumentation?.emit({
+            type: InstrumentationEventType.ToolResponseTruncated,
+            data: {
+                toolName,
+                originalEstimatedTokens: estimatedTokens,
+                originalLength: result.length,
+                maxTokens: this.maxToolResponseTokens,
+                truncatedLength: truncated.length + truncationNote.length
+            },
+            emitter: this.getName()
+        });
+
+        return truncated + truncationNote;
+    }
+
+    getTool(name: string): Tool | undefined {
+        return this.tools.find(t => t.name === name);
+    }
+    
+    listTools(): Tool[] {
+        return this.tools;
+    }
+
+    setAlternateToolProvider(provider: AlternateToolProvider): void {
+        this.alternateToolProvider = provider;
+    }
+    
+    getAlternateToolProvider(): AlternateToolProvider | null {
+        return this.alternateToolProvider;
+    }
+
+    getName(): string {
+        return this.name;
+    }
+
+    setName(name: string): void {
+        this.name = name;
+    }
+
+    // Real-time monitoring implementation
+    getCurrentTokenUsage(): TokenUsage | null {
+        return this.currentUsage;
+    }
+
+    getTokenUsagePercentage(): number {
+        if (!this.currentUsage || !this.maxContextSize) {
+            return 0;
+        }
+
+        if (typeof this.currentUsage.percentageOfMax === 'number') {
+            return this.currentUsage.percentageOfMax;
+        }
+
+        const percentage = (this.currentUsage.totalTokens / this.maxContextSize) * 100;
+        return Math.min(100, Math.max(0, percentage));
+    }
+
+    /**
+     * Emit the `TokenUsageUpdated` event in the shape consumed by the
+     * desktop UI's session-view reducer (`kind: 'usage_update'`,
+     * top-level `usage` / `maxContextSize` / `usagePercent` fields).
+     *
+     * Centralised so all three update paths
+     * (`updateTokenUsageFromApiResponse`, `updateTokenUsageFromMessages`,
+     * `updateUsageFromHistory`) deliver an identically-shaped event;
+     * previously only the history-based path emitted, so providers
+     * that update via the API-response or messages-fallback paths
+     * (Anthropic, Mistral, etc.) silently left the desktop badge
+     * unrendered for the entire session.
+     *
+     * `method` is plumbed through for diagnostics — the UI ignores it
+     * but it's useful in logs when several update paths fire in quick
+     * succession on the same tick.
+     */
+    private emitUsageUpdateEvent(
+        usage: TokenUsage,
+        method: 'api-response' | 'messages-fallback' | 'history-based',
+    ): void {
+        const maxContextSize = this.maxContextSize ?? null;
+        const total = usage.totalTokens ?? (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
+        const usagePercent =
+            maxContextSize && maxContextSize > 0 && total > 0
+                ? Math.min(100, (total / maxContextSize) * 100)
+                : null;
+        this.instrumentation?.emit({
+            type: InstrumentationEventType.TokenUsageUpdated,
+            data: {
+                kind: 'usage_update',
+                usage,
+                maxContextSize,
+                usagePercent,
+                executor: this.getName(),
+                method,
+            },
+            emitter: this.getName(),
+        });
+    }
+
+    /**
+     * Update currentUsage from a provider API response, if token tracking is enabled.
+     * Uses provider-specific extractTokenUsage implementation when available.
+     */
+    protected async updateTokenUsageFromApiResponse(apiResponse: unknown): Promise<void> {
+        if (!this.tokenTrackingEnabled) {
+            return;
+        }
+
+        const usage = this.extractTokenUsage(apiResponse);
+        if (!usage) {
+            return;
+        }
+
+        const totalTokens = usage.totalTokens ?? (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0);
+
+        let percentageOfMax: number | undefined;
+        if (this.maxContextSize && this.maxContextSize > 0 && totalTokens >= 0) {
+            const pct = (totalTokens / this.maxContextSize) * 100;
+            percentageOfMax = Math.min(100, Math.max(0, pct));
+        }
+
+        this.currentUsage = {
+            ...usage,
+            totalTokens,
+            percentageOfMax,
+            timestamp: usage.timestamp ?? new Date(),
+            model: usage.model ?? this.getModel() ?? undefined
+        };
+
+        // Feed the (estimate, real) pair into the calibration store
+        // so the next checkContextLimit reflects this provider's true
+        // tokeniser cost. Skips the sample when we don't have a
+        // matching pre-send estimate (first call after construction,
+        // or a path that bypassed checkContextLimit).
+        this.recordCalibrationSampleFromUsage(usage);
+
+        // Notify the UI / instrumentation about the new usage figure.
+        // Without this, the desktop badge stayed null for the entire
+        // session on Anthropic (and any provider that goes through
+        // the API-response path rather than the OpenAI-only
+        // updateUsageFromHistory path).
+        this.emitUsageUpdateEvent(this.currentUsage, 'api-response');
+    }
+
+    /**
+     * Record a calibration sample from a parsed provider usage
+     * record. Pulled out of `updateTokenUsageFromApiResponse` so the
+     * history-tracking path (`updateUsageFromHistory`) can hit the
+     * same calibration logic without duplicating the EMA / sanity
+     * checks.
+     */
+    protected recordCalibrationSampleFromUsage(usage: TokenUsage): void {
+        const real = usage.inputTokens;
+        const estimate = this.lastPromptEstimateTokens;
+        const model = usage.model ?? this.getModel();
+        if (
+            typeof real === 'number' && real > 0 &&
+            typeof estimate === 'number' && estimate > 0 &&
+            typeof model === 'string' && model.length > 0
+        ) {
+            const ratio = this.calibrationStore.recordSample(model, estimate, real);
+            if (ratio !== null) {
+                this.instrumentation?.emit({
+                    type: InstrumentationEventType.TokenUsageUpdated,
+                    data: {
+                        kind: 'calibration_sample',
+                        model,
+                        estimatedPromptTokens: estimate,
+                        realPromptTokens: real,
+                        newRatio: ratio,
+                        executor: this.getName(),
+                    },
+                    emitter: this.getName(),
+                });
+            }
+        }
+        // One-shot consumption: a sample is paired with exactly the
+        // most recent checkContextLimit, never replayed on later
+        // responses (which would double-count if multiple responses
+        // came in for the same estimate, e.g. retries).
+        this.lastPromptEstimateTokens = null;
+    }
+
+    /**
+     * Fallback: estimate usage purely from messages when provider does not return usage.
+     * Uses TikTokenService and respects maxContextSize for percentage calculation.
+     */
+    protected async updateTokenUsageFromMessages(messages: Message[], responseContent?: string): Promise<void> {
+        if (!this.tokenTrackingEnabled) {
+            return;
+        }
+
+        console.log(`[BaseLLMExecutor] Starting token usage update for ${messages.length} messages`);
+        
+        const model = this.getModel() || 'gpt-3.5-turbo';
+        const inputTokens = await this.tokenService.countTokensForMessages(messages, model);
+        
+        // Estimate output tokens if response content is provided
+        let outputTokens = 0;
+        if (responseContent) {
+            outputTokens = await this.tokenService.countTokens(responseContent, model);
+        }
+
+        const totalTokens = inputTokens + outputTokens;
+
+        let percentageOfMax: number | undefined;
+        if (this.maxContextSize && this.maxContextSize > 0 && totalTokens >= 0) {
+            const pct = (totalTokens / this.maxContextSize) * 100;
+            percentageOfMax = Math.min(100, Math.max(0, pct));
+        }
+
+        console.log(`[BaseLLMExecutor] Updated token usage from messages:`, {
+            inputTokens,
+            outputTokens,
+            totalTokens,
+            messageCount: messages.length,
+            hasResponseContent: !!responseContent
+        });
+
+        this.currentUsage = {
+            inputTokens,
+            outputTokens,
+            totalTokens,
+            percentageOfMax,
+            timestamp: new Date(),
+            model
+        };
+
+        // Same notification the api-response path emits — without it
+        // the legacy "no usage in response" fallback would never refresh
+        // the desktop badge either.
+        this.emitUsageUpdateEvent(this.currentUsage, 'messages-fallback');
+
+        console.log(`[BaseLLMExecutor] Token usage update completed`);
+    }
+
+    async estimatePromptTokens(prompt: string): Promise<number> {
+        const messages: Message[] = [
+            ...(this.getSystemPrompt() ? [{ role: "system", content: this.getSystemPrompt()! }] : []),
+            ...this.messages,
+            { role: "user", content: prompt }
+        ];
+        return await this.estimateTokensForMessages(messages);
+    }
+
+    async estimateTokensForMessages(messages: Message[]): Promise<number> {
+        try {
+            const model = this.getModel() || 'gpt-3.5-turbo';
+            return await this.tokenService.countTokensForMessages(messages, model);
+        } catch (error) {
+            console.warn('Token counting failed, using approximation:', error);
+            // Fallback to character-based estimation
+            return messages.reduce((total, msg) => {
+                if ('content' in msg && msg.content) {
+                    return total + msg.content.length;
+                }
+                return total;
+            }, 0) / 4;
+        }
+    }
+
+    // Context management implementation
+    setMaxContextSize(size: number | null): void {
+        this.maxContextSize = size;
+        
+        // Emit instrumentation event
+        this.instrumentation?.emit({
+            type: InstrumentationEventType.MaxContextSizeUpdated,
+            data: {
+                maxContextSize: size,
+                executor: this.getName()
+            },
+            emitter: this.getName()
+        });
+    }
+
+    getMaxContextSize(): number | null {
+        return this.maxContextSize;
+    }
+
+    async checkContextLimit(prompt?: string): Promise<ContextLimitCheck> {
+        if (!this.maxContextSize) {
+            return {
+                willExceedLimit: false,
+                estimatedTokens: 0,
+                maxContextSize: 0,
+                availableTokens: Number.MAX_SAFE_INTEGER,
+                condensingRequired: false
+            };
+        }
+
+        const messages = prompt ?
+            [...this.messages, { role: 'user', content: prompt }] :
+            this.messages;
+
+        const model = this.getModel() || 'gpt-3.5-turbo';
+        const rawEstimate = await this.estimateTokensForMessages(messages);
+
+        // Apply the per-model calibration ratio so the trigger is
+        // measured against the provider's real prompt size rather
+        // than our TikToken approximation. See TokenCalibrationStore
+        // for why this exists (non-TikToken tokenisers like Llama /
+        // Qwen / Syndatis routinely produce 1.2× – 1.8× the count we
+        // estimate, which made the 75% compaction trigger fire too
+        // late and let the request overshoot the real window).
+        const calibrationRatio = this.calibrationStore.getRatio(model);
+        const estimatedTokens = Math.ceil(rawEstimate * calibrationRatio);
+        // Stash the *raw* estimate (not the calibrated one) for the
+        // next post-response sample. The provider's usage.prompt_tokens
+        // is the calibrated target — we want sample = real / raw, not
+        // real / (raw * ratio).
+        this.lastPromptEstimateTokens = rawEstimate;
+
+        const willExceedLimit = estimatedTokens > this.maxContextSize;
+        const condensingPlan = willExceedLimit ?
+            await this.tokenService.estimateWithCondensing(this.messages, prompt || '', model, this.maxContextSize) :
+            undefined;
+
+        return {
+            willExceedLimit,
+            estimatedTokens,
+            maxContextSize: this.maxContextSize,
+            availableTokens: Math.max(0, this.maxContextSize - estimatedTokens),
+            condensingRequired: willExceedLimit,
+            condensingPlan: condensingPlan?.condensingPlan
+        };
+    }
+
+    async condenseContextIfNeeded(
+        prompt: string,
+        options?: { targetTokenLimit?: number },
+    ): Promise<ContextCondensationResult> {
+        // Preemptive callers (e.g. StateMachineAgent.maybeCompactBeforeSend
+        // at 75% of the budget) need condensation to fire *before* we
+        // overflow the real window. We honour that by temporarily
+        // swapping `this.maxContextSize` for the smaller virtual
+        // budget while the plan is computed; that way both the
+        // willExceedLimit test inside `checkContextLimit` *and* the
+        // truncation arithmetic below see the same number. The
+        // original budget is restored in the `finally` so reactive
+        // overflow paths (no options arg) keep their existing
+        // 100%-threshold semantics.
+        const originalBudget = this.maxContextSize;
+        const forcedBudget =
+            options?.targetTokenLimit && options.targetTokenLimit > 0
+                ? options.targetTokenLimit
+                : null;
+        if (forcedBudget !== null) {
+            this.maxContextSize = forcedBudget;
+        }
+
+        try {
+            const check = await this.checkContextLimit(prompt);
+
+            if (!check.condensingRequired || !check.condensingPlan) {
+                return {
+                    originalTokens: check.estimatedTokens,
+                    condensedTokens: check.estimatedTokens,
+                    condensingApplied: false,
+                    strategy: 'none',
+                    preservedMessageCount: this.messages.length,
+                    condensedMessageCount: 0
+                };
+            }
+
+            const plan = check.condensingPlan;
+            let condensedMessages: Message[] = [...plan.preserveMessages];
+
+            switch (plan.strategy) {
+                case 'truncate':
+                    // Simply truncate to fit within limit
+                    const availableTokens = this.maxContextSize! - await this.estimateTokensForMessages(plan.preserveMessages);
+                    const truncatedMessages = this.truncateMessages(plan.summarizeMessages, availableTokens);
+                    condensedMessages.push(...truncatedMessages);
+                    break;
+
+                case 'summarize':
+                    // Summarize middle messages
+                    const summary = await this.summarizeMessages(plan.summarizeMessages, plan.strategy);
+                    condensedMessages.push(summary);
+                    break;
+
+                case 'smart-truncate':
+                    // Intelligent truncation that preserves context
+                    condensedMessages.push(...this.smartTruncateMessages(plan.summarizeMessages));
+                    break;
+            }
+
+            // Invariant: `this.messages` MUST NOT contain any
+            // role:'system' entries. The genuine system prompt lives
+            // on `this.systemPrompt` and is prepended at dispatch
+            // time. A second system message anywhere in `messages`
+            // lands mid-list on the wire and trips Jinja's "System
+            // message must be at the beginning" guard (llama.cpp /
+            // most chat templates). Scrub here as a hard backstop —
+            // even if a strategy or provider override regresses and
+            // emits role:'system', this strips it before it can
+            // reach the wire.
+            const scrubbed = condensedMessages.filter((m) => m.role !== 'system');
+            if (scrubbed.length !== condensedMessages.length) {
+                console.warn(
+                    `[BaseLLMExecutor] Scrubbed ${condensedMessages.length - scrubbed.length} stray system message(s) from condensed history.`,
+                );
+            }
+            this.messages = scrubbed;
+
+            const condensedTokens = await this.estimateTokensForMessages(this.messages);
+
+            // Emit instrumentation event
+            this.instrumentation?.emit({
+                type: InstrumentationEventType.ContextCondensed,
+                data: {
+                    originalTokens: check.estimatedTokens,
+                    condensedTokens,
+                    strategy: plan.strategy,
+                    executor: this.getName(),
+                    targetTokenLimit: forcedBudget ?? undefined,
+                },
+                emitter: this.getName()
+            });
+
+            return {
+                originalTokens: check.estimatedTokens,
+                condensedTokens,
+                condensingApplied: true,
+                strategy: plan.strategy,
+                preservedMessageCount: plan.preserveMessages.length,
+                condensedMessageCount: plan.summarizeMessages.length
+            };
+        } finally {
+            if (forcedBudget !== null) {
+                this.maxContextSize = originalBudget;
+            }
+        }
+    }
+
+    /**
+     * Does this provider error mean "the request payload exceeded the
+     * model's context window"? Matched on message text (and OpenAI's
+     * error code) because every server words it differently — OpenAI
+     * ("maximum context length"), llama.cpp ("exceeds the available
+     * context size"), Anthropic ("input is too long"), etc.
+     */
+    protected isContextOverflowError(err: unknown): boolean {
+        const e = err as { code?: unknown; error?: { code?: unknown }; message?: unknown } | null;
+        const code = e?.code ?? e?.error?.code;
+        if (code === 'context_length_exceeded') return true;
+        const msg = String(e?.message ?? err ?? '');
+        return /maximum context length|context[ _-]?length[ _-]?exceeded|exceeds? the (available |maximum )?context|too many tokens|reduce the length of the messages|input is too long/i.test(
+            msg,
+        );
+    }
+
+    /**
+     * Compute a compaction target (in OUR estimated tokens) after a
+     * context-overflow rejection. Prefers the hard limit the provider
+     * states in the error ("maximum context length is N tokens") over
+     * the configured `maxContextSize`; aims at HALF the window so the
+     * retried turn has runway for the reply and follow-up tool rounds.
+     * The margin also absorbs our estimator undershooting non-TikToken
+     * tokenisers. Returns 0 when no limit can be determined.
+     */
+    protected overflowCompactionTarget(err: unknown): number {
+        const msg = String((err as { message?: unknown } | null)?.message ?? err ?? '');
+        const stated = msg.match(/maximum context length is (\d+)/i)?.[1];
+        const requested = msg.match(/requested (\d+) tokens/i)?.[1];
+        const limit = stated ? parseInt(stated, 10) : this.maxContextSize ?? 0;
+        if (limit > 0) return Math.max(1024, Math.floor(limit * 0.5));
+        // No stated or configured limit — the request size is the only
+        // number we have; halving it is the best available guess.
+        if (requested) return Math.max(1024, Math.floor(parseInt(requested, 10) * 0.5));
+        return 0;
+    }
+
+    /**
+     * Reactive companion to `condenseContextIfNeeded`: called from a
+     * provider-overflow catch block. Compacts the live history toward
+     * the target derived from the error and reports whether anything
+     * shrank (callers rebuild the request payload and retry only when
+     * it did — retrying an identical payload would loop forever).
+     */
+    protected async compactAfterOverflow(err: unknown): Promise<boolean> {
+        const target = this.overflowCompactionTarget(err);
+        if (target <= 0) return false;
+        this.instrumentation?.emit({
+            type: InstrumentationEventType.PromptExecutionError,
+            data: `Context overflow at provider — compacting history to ~${target} tokens and retrying`,
+            emitter: this.getName(),
+        });
+        try {
+            const result = await this.condenseContextIfNeeded('', { targetTokenLimit: target });
+            return result.condensingApplied;
+        } catch (condenseErr) {
+            console.warn(
+                `[${this.getName()}] overflow compaction failed:`,
+                condenseErr instanceof Error ? condenseErr.message : condenseErr,
+            );
+            return false;
+        }
+    }
+
+    // Configuration methods
+    setTokenTrackingEnabled(enabled: boolean): void {
+        this.tokenTrackingEnabled = enabled;
+        if (enabled && !this.trackingStartTime) {
+            this.trackingStartTime = new Date();
+        }
+        
+        this.instrumentation?.emit({
+            type: InstrumentationEventType.TokenTrackingEnabled,
+            data: {
+                enabled,
+                executor: this.getName()
+            },
+            emitter: this.getName()
+        });
+    }
+
+    getTokenTrackingStatus(): TokenTrackingStatus {
+        return {
+            enabled: this.tokenTrackingEnabled,
+            currentUsage: this.currentUsage,
+            maxContextSize: this.maxContextSize,
+            trackingSince: this.trackingStartTime
+        };
+    }
+
+    // Abstract methods for provider-specific implementation
+    protected extractTokenUsage(_apiResponse: unknown): TokenUsage | null {
+        // Default implementation - providers should override
+        return null;
+    }
+
+    protected async summarizeMessages(messages: Message[], _strategy: string): Promise<Message> {
+        const combinedContent = messages
+            .filter(msg => 'content' in msg && msg.content && typeof msg.content === 'string')
+            .map(msg => `${msg.role}: ${(msg as any).content}`)
+            .join('\n');
+
+        const truncateFallback = (note: string): Message => ({
+            role: 'user',
+            content:
+                `[Compacted conversation history — ${note}]\n` +
+                `${combinedContent.substring(0, 2000)}` +
+                `${combinedContent.length > 2000 ? '\n…[transcript truncated]…' : ''}`,
+        });
+
+        if (combinedContent.trim().length === 0) return truncateFallback('empty transcript');
+
+        try {
+            const summary = (await this.requestCompactionSummary(combinedContent))?.trim();
+            if (!summary) return truncateFallback('provider summary unavailable');
+            return {
+                role: 'user',
+                content:
+                    `[Compacted conversation history — LLM-generated summary of ${messages.length} prior message(s)]\n` +
+                    summary,
+            };
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            console.warn(`[${this.getName()}] compaction summary failed (${message}); using deterministic truncation.`);
+            return truncateFallback(`LLM summary failed: ${message}`);
+        }
+    }
+
+    /** Provider-specific isolated one-shot summary request. */
+    protected async requestCompactionSummary(_transcript: string): Promise<string | undefined> {
+        return undefined;
+    }
+    
+    protected executePrompt(_prompt: string): Promise<Response> {
+        // Default implementation - providers should override
+        throw new Error('executePrompt not implemented by provider');
+    }
+
+    // Helper methods for context condensing
+    protected truncateMessages(messages: Message[], maxTokens: number): Message[] {
+        // Simple truncation strategy - keep first few messages that fit
+        const truncated: Message[] = [];
+        let currentTokens = 0;
+
+        for (const message of messages) {
+            if ('content' in message && message.content) {
+                const roleOverhead = this.tokenService.getRoleTokenOverhead(message.role);
+                const contentTokens = Math.ceil(message.content.length / 4); // Rough estimation
+                
+                if (currentTokens + roleOverhead + contentTokens <= maxTokens) {
+                    truncated.push(message);
+                    currentTokens += roleOverhead + contentTokens;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        return truncated;
+    }
+
+    protected smartTruncateMessages(messages: Message[]): Message[] {
+        // Smart truncation - keep the first and last few messages
+        if (messages.length <= 3) return messages;
+
+        const first = messages.slice(0, 1);
+        const last = messages.slice(-2);
+
+        return [...first, ...last];
+    }
+
+    /**
+     * Aggressive, template-safe history compaction. Replaces
+     * `this.messages` with a single `user`-role message that contains
+     * the entire prior conversation rendered as plaintext
+     * (`role: content` per line).
+     *
+     * The genuine system prompt lives on `this.systemPrompt` (not in
+     * `this.messages`), so it is automatically preserved at the
+     * beginning of every dispatch — the issue this method addresses
+     * is *strategy*-emitted synthetic system messages getting inserted
+     * mid-list and tripping the Jinja "System message must be at the
+     * beginning" guard in llama.cpp-server.
+     *
+     * Used by `StateMachineAgent.attemptContextCondensation` as the
+     * primary recovery move when the wire-side provider has rejected
+     * a request — predictable shape, single round-trip, no template
+     * surprises.
+     *
+     * Returns the compacted token estimate so callers can decide
+     * whether to apply additional measures (e.g. drop the system
+     * prompt or reduce the per-tool cap further).
+     */
+    async collapseHistoryToSingleUserMessage(
+        label = 'Compacted conversation history',
+        options: { maxChars?: number } = {},
+    ): Promise<{
+        originalCount: number;
+        collapsedCount: number;
+        originalChars: number;
+        collapsedChars: number;
+        persistedTo?: string;
+    }> {
+        const before = this.messages;
+        const originalChars = before.reduce(
+            (acc, m) => acc + (typeof (m as any).content === 'string' ? (m as any).content.length : 0),
+            0,
+        );
+        const renderedLines: string[] = [];
+        for (const m of before) {
+            const content = typeof (m as any).content === 'string' ? (m as any).content : '';
+            const callPreview = (m as any).tool_calls
+                ? ` [tool_calls: ${((m as any).tool_calls as Array<{ name?: string }>)
+                    .map((tc) => tc.name ?? '?')
+                    .join(', ')}]`
+                : '';
+            const callIdSuffix =
+                m.role === 'tool' && (m as any).tool_call_id
+                    ? ` (id=${(m as any).tool_call_id})`
+                    : '';
+            renderedLines.push(`${m.role}${callIdSuffix}${callPreview}: ${content}`);
+        }
+        let collapsedContent =
+            `[${label} — ${before.length} message(s), ${originalChars.toLocaleString()} chars]\n\n` +
+            renderedLines.join('\n');
+
+        // Hard cap on the collapsed content. Without it, every
+        // successive overflow recovery re-renders the previous
+        // collapsed message *plus* new turns, and the payload grows
+        // unbounded — three forced-overflows in a row was enough to
+        // trip the stuck detector in the integration test. Default to
+        // 20 K chars (≈ 5 K TikToken tokens ≈ 8 K real on a Llama
+        // tokeniser) so even a tight 130 K wire ceiling leaves
+        // ~120 K of headroom for the system prompt + tool definitions
+        // + the next prompt + a few new tool turns + the model's
+        // reply.
+        const maxChars = options.maxChars ?? 20_000;
+        let persistedTo: string | undefined;
+        if (collapsedContent.length > maxChars) {
+            try {
+                const { captureIfTooLong } = await import('../services/LongOutputStore.js');
+                const captured = await captureIfTooLong(collapsedContent, {
+                    maxChars,
+                    label: 'collapse-recovery',
+                });
+                if (captured.truncated) {
+                    collapsedContent = captured.text;
+                    persistedTo = captured.fullPath;
+                }
+            } catch (err) {
+                // Best-effort — even the head substring is better
+                // than the full unbounded text.
+                collapsedContent = collapsedContent.slice(0, maxChars) +
+                    `\n\n[... truncated to ${maxChars} chars during recovery ...]`;
+                console.warn(
+                    '[BaseLLMExecutor] collapseHistoryToSingleUserMessage capture failed:',
+                    err instanceof Error ? err.message : err,
+                );
+            }
+        }
+
+        const collapsed: Message[] = [
+            {
+                role: 'user',
+                content: collapsedContent,
+            },
+        ];
+        this.messages = collapsed;
+
+        this.instrumentation?.emit({
+            type: InstrumentationEventType.ContextCondensed,
+            data: {
+                strategy: 'collapse-to-user',
+                originalMessages: before.length,
+                collapsedMessages: 1,
+                originalChars,
+                collapsedChars: collapsedContent.length,
+                persistedTo,
+                executor: this.getName(),
+            },
+            emitter: this.getName(),
+        });
+
+        return {
+            originalCount: before.length,
+            collapsedCount: 1,
+            originalChars,
+            collapsedChars: collapsedContent.length,
+            persistedTo,
+        };
+    }
+
+    // History-based token counting methods
+
+    /**
+     * Compute token usage from complete conversation history
+     * This is the core method for the new history-based token counting algorithm
+     */
+    async computeTokenUsageFromHistory(input: HistoryTokenComputationInput): Promise<TokenUsage> {
+        console.log(`[BaseLLMExecutor] Computing token usage from history for ${input.messages.length} messages`);
+        
+        const _mergeConfig: TokenMergeConfig = {
+            ...DEFAULT_MERGE_CONFIG,
+            tolerance: input.mergeTolerance ?? DEFAULT_MERGE_CONFIG.tolerance
+        };
+
+        // Count tokens by role-based segments
+        const segmentCounts = await this.countTokensBySegments(
+            input.systemPrompt,
+            input.tools,
+            input.messages,
+            input.model
+        );
+
+        // Calculate total input and output tokens
+        const inputTokens = segmentCounts.system + segmentCounts.tools +
+                           segmentCounts.userMessages + segmentCounts.toolReplies;
+        const outputTokens = segmentCounts.assistantMessages;
+        const totalTokens = inputTokens + outputTokens;
+
+        // Create base usage from estimation
+        const baseUsage: TokenUsage = {
+            inputTokens,
+            outputTokens,
+            totalTokens,
+            timestamp: new Date(),
+            model: input.model
+        };
+
+        // Apply provider hints if available
+        if (input.providerUsageHint) {
+            return this.applyProviderHintsToHistoryUsage(
+                { inputTokens, outputTokens },
+                input
+            );
+        }
+
+        // Calculate percentage of max context size if available
+        let percentageOfMax: number | undefined;
+        if (this.maxContextSize && this.maxContextSize > 0 && totalTokens >= 0) {
+            const pct = (totalTokens / this.maxContextSize) * 100;
+            percentageOfMax = Math.min(100, Math.max(0, pct));
+        }
+
+        return {
+            ...baseUsage,
+            percentageOfMax
+        };
+    }
+
+    /**
+     * Build history token computation input from current executor state
+     */
+    buildHistoryTokenComputationInput(providerUsageHint?: SegmentTokenHint): HistoryTokenComputationInput {
+        return {
+            systemPrompt: this.getSystemPrompt() || undefined,
+            tools: this.getTools(),
+            messages: this.getMessages(),
+            model: this.getModel() || 'gpt-3.5-turbo',
+            providerUsageHint,
+            includeDetails: true,
+            mergeTolerance: 0.25 // 25% tolerance
+        };
+    }
+
+    /**
+     * Check if a message is considered input (system, tools, tool replies, user)
+     */
+    isInputMessage(message: Message): boolean {
+        return message.role === 'system' ||
+               message.role === 'user' ||
+               message.role === 'tool' ||
+               message.role === 'developer';
+    }
+
+    /**
+     * Check if a message is considered output (assistant messages)
+     */
+    isOutputMessage(message: Message): boolean {
+        return message.role === 'assistant';
+    }
+
+    /**
+     * Count tokens for system prompt and tool definitions
+     */
+    async countTokensForSystemAndTools(
+        systemPrompt: string | undefined,
+        tools: Tool[],
+        model: string
+    ): Promise<{ systemTokens: number; toolsDefinitionTokens: number }> {
+        let systemTokens = 0;
+        let toolsDefinitionTokens = 0;
+
+        // Count system prompt tokens
+        if (systemPrompt) {
+            systemTokens = await this.tokenService.countTokens(systemPrompt, model);
+        }
+
+        // Count tool definition tokens
+        if (tools.length > 0) {
+            // Convert tools to OpenAI format for accurate counting
+            const toolsAsOpenAI = tools.map(tool => this.toolToOpenAIFormat(tool));
+            const toolsString = JSON.stringify(toolsAsOpenAI);
+            toolsDefinitionTokens = await this.tokenService.countTokens(toolsString, model);
+        }
+
+        return { systemTokens, toolsDefinitionTokens };
+    }
+
+    /**
+     * Count tokens for a subset of messages
+     */
+    async countTokensForMessagesSubset(messages: Message[], model: string): Promise<number> {
+        if (messages.length === 0) return 0;
+        
+        try {
+            return await this.tokenService.countTokensForMessages(messages, model);
+        } catch (error) {
+            console.warn('Failed to count tokens for message subset, using fallback:', error);
+            // Fallback estimation
+            return messages.reduce((total, msg) => {
+                if ('content' in msg && msg.content) {
+                    return total + Math.ceil(msg.content.length / 4);
+                }
+                return total;
+            }, 0);
+        }
+    }
+
+    /**
+     * Apply provider hints to history-based usage with tolerance-based merging
+     */
+    applyProviderHintsToHistoryUsage(
+        base: { inputTokens: number; outputTokens: number },
+        input: HistoryTokenComputationInput
+    ): TokenUsage {
+        if (!input.providerUsageHint) {
+            throw new Error('Provider usage hint is required for this method');
+        }
+
+        const providerHint = input.providerUsageHint;
+        const tolerance = input.mergeTolerance ?? 0.25;
+        const baseTotal = base.inputTokens + base.outputTokens;
+        const providerTotal = providerHint.totalTokens;
+
+        // Calculate difference percentage
+        const difference = Math.abs(baseTotal - providerTotal);
+        const differencePercentage = difference / Math.max(baseTotal, providerTotal);
+
+        console.log(`[BaseLLMExecutor] Merging provider hints:`, {
+            baseTotal,
+            providerTotal,
+            differencePercentage,
+            tolerance
+        });
+
+        let finalInputTokens: number;
+        let finalOutputTokens: number;
+
+        if (differencePercentage <= tolerance) {
+            // Provider hint is within tolerance, use it directly
+            finalInputTokens = providerHint.inputTokens;
+            finalOutputTokens = providerHint.outputTokens;
+        } else if (providerHint.confidence === 'high' && differencePercentage <= tolerance * 2) {
+            // High confidence but slightly outside tolerance, use weighted average
+            const providerWeight = 0.7;
+            const estimatorWeight = 0.3;
+            finalInputTokens = Math.round(
+                providerHint.inputTokens * providerWeight + base.inputTokens * estimatorWeight
+            );
+            finalOutputTokens = Math.round(
+                providerHint.outputTokens * providerWeight + base.outputTokens * estimatorWeight
+            );
+        } else {
+            // Outside tolerance or low confidence, stick with estimation
+            finalInputTokens = base.inputTokens;
+            finalOutputTokens = base.outputTokens;
+        }
+
+        const finalTotalTokens = finalInputTokens + finalOutputTokens;
+
+        // Calculate percentage of max context size if available
+        let percentageOfMax: number | undefined;
+        if (this.maxContextSize && this.maxContextSize > 0 && finalTotalTokens >= 0) {
+            const pct = (finalTotalTokens / this.maxContextSize) * 100;
+            percentageOfMax = Math.min(100, Math.max(0, pct));
+        }
+
+        return {
+            inputTokens: finalInputTokens,
+            outputTokens: finalOutputTokens,
+            totalTokens: finalTotalTokens,
+            percentageOfMax,
+            timestamp: new Date(),
+            model: input.model
+        };
+    }
+
+    /**
+     * Update usage from history - should be called once per completed turn
+     */
+    async updateUsageFromHistory(providerUsageHint?: SegmentTokenHint): Promise<void> {
+        if (!this.tokenTrackingEnabled) {
+            return;
+        }
+
+        console.log(`[BaseLLMExecutor] Updating usage from history with provider hint:`, !!providerUsageHint);
+
+        try {
+            const computationInput = this.buildHistoryTokenComputationInput(providerUsageHint);
+            const usage = await this.computeTokenUsageFromHistory(computationInput);
+
+            this.currentUsage = usage;
+
+            console.log(`[BaseLLMExecutor] Updated token usage from history:`, {
+                inputTokens: usage.inputTokens,
+                outputTokens: usage.outputTokens,
+                totalTokens: usage.totalTokens
+            });
+
+            // Pair the provider's real prompt-token count with our
+            // post-hoc TikToken estimate of the same prompt and feed
+            // the ratio into the calibration store. Source of the
+            // estimate:
+            //   - `lastPromptEstimateTokens` if `checkContextLimit`
+            //     populated it before this turn (preferred — captured
+            //     exactly at send time);
+            //   - otherwise re-derive from the segments produced by
+            //     computeTokenUsageFromHistory, which counts
+            //     system + tools + user + tool-replies and excludes
+            //     the assistant response — i.e. exactly what the API
+            //     saw as the prompt.
+            if (providerUsageHint && typeof providerUsageHint.inputTokens === 'number') {
+                const realPromptTokens = providerUsageHint.inputTokens;
+                let estimatePromptTokens = this.lastPromptEstimateTokens;
+                if (estimatePromptTokens === null || estimatePromptTokens <= 0) {
+                    // Fall back to the segment-derived estimate. The
+                    // assistant tokens are excluded from `inputTokens`
+                    // in computeTokenUsageFromHistory, so this number
+                    // is a clean prompt-side estimate.
+                    estimatePromptTokens = usage.inputTokens ?? 0;
+                }
+                const model = usage.model ?? this.getModel();
+                if (
+                    typeof model === 'string' && model.length > 0 &&
+                    estimatePromptTokens > 0 && realPromptTokens > 0
+                ) {
+                    const newRatio = this.calibrationStore.recordSample(
+                        model,
+                        estimatePromptTokens,
+                        realPromptTokens,
+                    );
+                    if (newRatio !== null) {
+                        this.instrumentation?.emit({
+                            type: InstrumentationEventType.TokenUsageUpdated,
+                            data: {
+                                kind: 'calibration_sample',
+                                model,
+                                estimatedPromptTokens: estimatePromptTokens,
+                                realPromptTokens,
+                                newRatio,
+                                executor: this.getName(),
+                            },
+                            emitter: this.getName(),
+                        });
+                    }
+                }
+                this.lastPromptEstimateTokens = null;
+            }
+
+            // Emit instrumentation event. Includes `maxContextSize`
+            // and `usagePercent` so downstream consumers (the desktop
+            // status bar in particular) can render "X/N tokens (Y%)"
+            // without a separate round-trip. `kind: 'usage_update'`
+            // disambiguates from the `kind: 'calibration_sample'`
+            // event above — both share the TokenUsageUpdated type.
+            const maxContextSize = this.maxContextSize ?? null;
+            const usagePercent =
+                maxContextSize && maxContextSize > 0 && usage.totalTokens > 0
+                    ? Math.min(100, (usage.totalTokens / maxContextSize) * 100)
+                    : null;
+            this.instrumentation?.emit({
+                type: InstrumentationEventType.TokenUsageUpdated,
+                data: {
+                    kind: 'usage_update',
+                    usage,
+                    maxContextSize,
+                    usagePercent,
+                    executor: this.getName(),
+                    method: 'history-based'
+                },
+                emitter: this.getName()
+            });
+
+        } catch (error) {
+            console.error('[BaseLLMExecutor] Failed to update usage from history:', error);
+            // Fall back to existing method if history-based computation fails
+            await this.updateTokenUsageFromMessages(this.getMessages());
+        }
+    }
+
+    /**
+     * Helper method to count tokens by role-based segments
+     */
+    private async countTokensBySegments(
+        systemPrompt: string | undefined,
+        tools: Tool[],
+        messages: Message[],
+        model: string
+    ): Promise<{
+        system: number;
+        tools: number;
+        userMessages: number;
+        toolReplies: number;
+        assistantMessages: number;
+    }> {
+        // Count system and tools
+        const { systemTokens, toolsDefinitionTokens } = await this.countTokensForSystemAndTools(
+            systemPrompt,
+            tools,
+            model
+        );
+
+        // Separate messages by role
+        const userMessages = messages.filter(msg => msg.role === 'user');
+        const toolReplies = messages.filter(msg => msg.role === 'tool');
+        const assistantMessages = messages.filter(msg => msg.role === 'assistant');
+
+        // Count tokens for each message type
+        const [userMessagesTokens, toolRepliesTokens, assistantMessagesTokens] = await Promise.all([
+            this.countTokensForMessagesSubset(userMessages, model),
+            this.countTokensForMessagesSubset(toolReplies, model),
+            this.countTokensForMessagesSubset(assistantMessages, model)
+        ]);
+
+        return {
+            system: systemTokens,
+            tools: toolsDefinitionTokens,
+            userMessages: userMessagesTokens,
+            toolReplies: toolRepliesTokens,
+            assistantMessages: assistantMessagesTokens
+        };
+    }
+
+    /**
+     * Helper method to convert tool to OpenAI format for token counting
+     */
+    private toolToOpenAIFormat(tool: Tool): any {
+        return {
+            type: "function",
+            function: {
+                name: tool.name,
+                description: tool.description,
+                parameters: {
+                    type: "object",
+                    properties: tool.parameters.reduce((acc, param) => {
+                        acc[param.name] = {
+                            type: param.type,
+                            description: param.description,
+                        };
+                        return acc;
+                    }, {} as any),
+                    required: tool.parameters.filter(p => p.required).map(p => p.name)
+                }
+            },
+        };
+    }
+
+}

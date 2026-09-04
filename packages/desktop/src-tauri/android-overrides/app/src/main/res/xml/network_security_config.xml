@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android network security config for the Syndatis desktop Tauri app.
+
+  Production default (base-config): block cleartext HTTP. Users connect
+  to their Syndatis server over HTTPS.
+
+  Debug builds replace this resource from app/src/debug/res/xml. Keeping the
+  cleartext domains out of the main source set ensures they cannot be carried
+  into a release APK by Android's network-security-config semantics.
+
+  References:
+  - https://developer.android.com/privacy-and-security/security-config
+  - https://developer.android.com/studio/run/emulator-networking (10.0.2.2)
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+</network-security-config>

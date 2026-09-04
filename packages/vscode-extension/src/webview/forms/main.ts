@@ -1,0 +1,684 @@
+/**
+ * Configuration form UI — connections, personas and MCP servers.
+ *
+ * Built from a small declarative field spec rather than hand-written markup
+ * so the three forms share validation, dirty-tracking and the save/cancel
+ * footer. The host does all the I/O; this file only ever posts messages.
+ */
+import { escapeHtml } from '../markdown';
+import { getVsCodeApi } from '../vscode-api';
+
+const vscode = getVsCodeApi();
+
+type FormKind = 'connection' | 'persona' | 'mcpServer';
+
+interface WorkflowParamOption {
+  name: string;
+  type: string;
+  label?: string;
+  defaultValue?: unknown;
+  enum?: (string | number)[];
+  description?: string;
+  placeholder?: string;
+}
+
+interface FormContext {
+  providers: string[];
+  modelListingProviders: string[];
+  connections: Array<{ id: string; name: string; provider: string; model?: string }>;
+  mcpServers: string[];
+  nativePlugins: string[];
+  workflows: Array<{ id: string; params: WorkflowParamOption[] }>;
+}
+
+/** One pinned workflow on a persona, as stored on `PersonaConfig.workflows`. */
+interface PinnedWorkflow {
+  workflowId: string;
+  pinnedParams?: Record<string, unknown>;
+}
+
+type Value = Record<string, unknown>;
+
+let kind: FormKind = 'connection';
+let mode: 'create' | 'edit' = 'create';
+let value: Value = {};
+let context: FormContext = {
+  providers: [],
+  modelListingProviders: [],
+  connections: [],
+  mcpServers: [],
+  nativePlugins: [],
+  workflows: [],
+};
+let errors: Record<string, string> = {};
+let modelOptions: string[] | undefined;
+
+const root = document.getElementById('root')!;
+
+window.addEventListener('message', (event: MessageEvent) => {
+  const msg = event.data as { type: string; [k: string]: unknown };
+  switch (msg.type) {
+    case 'init':
+      kind = msg.kind as FormKind;
+      mode = msg.mode as 'create' | 'edit';
+      value = { ...(msg.value as Value) };
+      context = msg.context as FormContext;
+      render();
+      return;
+    case 'models':
+      if (msg.error) {
+        setTestResult('fail', `Could not list models: ${String(msg.error)}`);
+        modelOptions = undefined;
+      } else {
+        modelOptions = msg.models as string[];
+        setTestResult(undefined, '');
+      }
+      render();
+      return;
+    case 'testResult':
+      setTestResult(msg.ok ? 'ok' : 'fail', String(msg.message ?? ''));
+      return;
+    case 'saveFailed':
+      setBusy(false);
+      setTestResult('fail', String(msg.message ?? ''));
+      return;
+  }
+});
+
+// ---- field specs ----
+
+interface Field {
+  key: string;
+  label: string;
+  type:
+    | 'text'
+    | 'password'
+    | 'number'
+    | 'textarea'
+    | 'select'
+    | 'checkboxes'
+    | 'lines'
+    | 'model'
+    | 'workflows';
+  hint?: string;
+  placeholder?: string;
+  options?: string[];
+  /** Rendered read-only (identifiers are immutable once created). */
+  lockedInEdit?: boolean;
+  required?: boolean;
+  rows?: number;
+  /** Serialise a textarea back into the wire shape. */
+  parse?: (raw: string) => unknown;
+  /** Render the wire shape into textarea text. */
+  format?: (v: unknown) => string;
+}
+
+function fieldsFor(k: FormKind): Field[] {
+  switch (k) {
+    case 'connection':
+      return [
+        {
+          key: 'id',
+          label: 'Id',
+          type: 'text',
+          required: true,
+          lockedInEdit: true,
+          hint: 'Stable identifier referenced by personas and workflows.',
+        },
+        { key: 'name', label: 'Name', type: 'text', required: true },
+        {
+          key: 'provider',
+          label: 'Provider',
+          type: 'select',
+          required: true,
+          options: context.providers,
+        },
+        {
+          key: 'baseUrl',
+          label: 'Base URL',
+          type: 'text',
+          placeholder: 'http://127.0.0.1:8080/v1',
+          hint: 'Leave empty to use the provider default.',
+        },
+        { key: 'apiKey', label: 'API key', type: 'password' },
+        { key: 'model', label: 'Model', type: 'model' },
+        {
+          key: 'contextWindow',
+          label: 'Context window',
+          type: 'number',
+          hint: 'Overrides the built-in lookup — set this for local servers.',
+        },
+        {
+          key: 'maxCompletionTokens',
+          label: 'Max completion tokens',
+          type: 'number',
+          hint: 'Leave empty for the provider default.',
+        },
+        {
+          key: 'maxParallel',
+          label: 'Max parallel',
+          type: 'number',
+          hint: 'Batch width for parallel Foreach loops. Unset or 1 = sequential.',
+        },
+        { key: 'timeout', label: 'Timeout (ms)', type: 'number' },
+      ];
+
+    case 'persona':
+      return [
+        { key: 'id', label: 'Id', type: 'text', required: true, lockedInEdit: true },
+        { key: 'name', label: 'Name', type: 'text', required: true },
+        { key: 'description', label: 'Description', type: 'text' },
+        {
+          key: 'connectionId',
+          label: 'Connection',
+          type: 'select',
+          required: true,
+          options: context.connections.map((c) => c.id),
+        },
+        {
+          key: 'systemPrompt',
+          label: 'System prompt',
+          type: 'textarea',
+          rows: 10,
+          hint: 'Leave empty to use the persona’s prompt file, if it has one.',
+        },
+        {
+          key: 'mcpServers',
+          label: 'MCP servers',
+          type: 'checkboxes',
+          options: context.mcpServers,
+        },
+        {
+          key: 'nativePlugins',
+          label: 'Native plugins',
+          type: 'checkboxes',
+          options: context.nativePlugins,
+        },
+        {
+          key: 'workflows',
+          label: 'Workflows',
+          type: 'workflows',
+          hint: 'Subworkflows this persona can run. Check one to pin its default parameters.',
+        },
+      ];
+
+    case 'mcpServer':
+      return [
+        {
+          key: 'name',
+          label: 'Name',
+          type: 'text',
+          required: true,
+          lockedInEdit: true,
+          hint: 'Referenced by personas and chat sessions.',
+        },
+        {
+          key: 'type',
+          label: 'Type',
+          type: 'select',
+          options: ['stdio'],
+          hint: 'Only local stdio MCP servers are currently supported.',
+        },
+        {
+          key: 'command',
+          label: 'Command',
+          type: 'text',
+          required: true,
+          placeholder: 'npx',
+        },
+        {
+          key: 'args',
+          label: 'Arguments',
+          type: 'lines',
+          rows: 4,
+          hint: 'One argument per line.',
+          parse: (raw) =>
+            raw
+              .split('\n')
+              .map((l) => l.trim())
+              .filter(Boolean),
+          format: (v) => (Array.isArray(v) ? (v as string[]).join('\n') : ''),
+        },
+        {
+          key: 'env',
+          label: 'Environment',
+          type: 'lines',
+          rows: 4,
+          hint: 'One KEY=value per line.',
+          parse: (raw) => {
+            const env: Record<string, string> = {};
+            for (const line of raw.split('\n')) {
+              const trimmed = line.trim();
+              if (!trimmed) continue;
+              const eq = trimmed.indexOf('=');
+              if (eq <= 0) continue;
+              env[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
+            }
+            return env;
+          },
+          format: (v) =>
+            v && typeof v === 'object'
+              ? Object.entries(v as Record<string, string>)
+                  .map(([k, val]) => `${k}=${val}`)
+                  .join('\n')
+              : '',
+        },
+      ];
+  }
+}
+
+// ---- rendering ----
+
+function render(): void {
+  const fields = fieldsFor(kind);
+  const canTest = kind === 'connection' || kind === 'mcpServer';
+
+  root.innerHTML = `
+    <h1 class="form-title">${escapeHtml(titleFor())}</h1>
+    <p class="form-subtitle">${escapeHtml(subtitleFor())}</p>
+    <div id="testResult" class="test-result" hidden></div>
+    <form id="form" autocomplete="off">
+      ${fields.map(fieldHtml).join('')}
+      <div class="form-actions">
+        ${canTest ? `<button type="button" id="test" class="icon-button">Test</button>` : ''}
+        <span class="spacer"></span>
+        <button type="button" id="cancel" class="icon-button">Cancel</button>
+        <button type="submit" id="save">Save</button>
+      </div>
+    </form>
+  `;
+
+  bind(fields);
+}
+
+function fieldHtml(field: Field): string {
+  const locked = field.lockedInEdit && mode === 'edit';
+  const invalid = errors[field.key] ? ' invalid' : '';
+  const raw = value[field.key];
+  const id = `f-${field.key}`;
+
+  let control: string;
+  switch (field.type) {
+    case 'select': {
+      const options = field.options ?? [];
+      const current = raw != null ? String(raw) : '';
+      // A value the server holds but this catalogue doesn't know about must
+      // still survive an edit-and-save round trip.
+      const all = current && !options.includes(current) ? [current, ...options] : options;
+      control = `<select id="${id}"${locked ? ' disabled' : ''}>
+        ${!field.required ? `<option value=""></option>` : ''}
+        ${all
+          .map(
+            (o) =>
+              `<option value="${escapeHtml(o)}"${o === current ? ' selected' : ''}>${escapeHtml(
+                describeOption(field.key, o),
+              )}</option>`,
+          )
+          .join('')}
+      </select>`;
+      break;
+    }
+
+    case 'checkboxes': {
+      const selected = new Set(Array.isArray(raw) ? (raw as string[]) : []);
+      const options = field.options ?? [];
+      control = options.length
+        ? `<div class="checkbox-list" id="${id}">
+            ${options
+              .map(
+                (o) =>
+                  `<label><input type="checkbox" value="${escapeHtml(o)}"${
+                    selected.has(o) ? ' checked' : ''
+                  } /> ${escapeHtml(o)}</label>`,
+              )
+              .join('')}
+          </div>`
+        : `<div class="hint">None available.</div>`;
+      break;
+    }
+
+    case 'workflows': {
+      const pinned = new Map<string, Record<string, unknown>>();
+      if (Array.isArray(raw)) {
+        for (const w of raw as PinnedWorkflow[]) {
+          if (w && w.workflowId) pinned.set(w.workflowId, w.pinnedParams ?? {});
+        }
+      }
+      const wfs = context.workflows ?? [];
+      control = wfs.length
+        ? `<div class="workflow-list" id="${id}">
+            ${wfs
+              .map((wf) => {
+                const on = pinned.has(wf.id);
+                const params =
+                  on && wf.params.length
+                    ? `<div class="workflow-params">${wf.params
+                        .map((p) =>
+                          workflowParamControl(wf.id, p, (pinned.get(wf.id) ?? {})[p.name]),
+                        )
+                        .join('')}</div>`
+                    : '';
+                return `<div class="workflow-item" data-wf="${escapeHtml(wf.id)}">
+                  <label class="workflow-head"><input type="checkbox" class="wf-toggle" value="${escapeHtml(
+                    wf.id,
+                  )}"${on ? ' checked' : ''} /> ${escapeHtml(wf.id)}</label>
+                  ${params}
+                </div>`;
+              })
+              .join('')}
+          </div>`
+        : `<div class="hint">None available.</div>`;
+      break;
+    }
+
+    case 'textarea':
+    case 'lines': {
+      const text = field.format ? field.format(raw) : raw != null ? String(raw) : '';
+      control = `<textarea id="${id}" rows="${field.rows ?? 4}">${escapeHtml(text)}</textarea>`;
+      break;
+    }
+
+    case 'model': {
+      const current = raw != null ? String(raw) : '';
+      const listable = context.modelListingProviders.includes(String(value.provider ?? ''));
+      const picker =
+        modelOptions && modelOptions.length
+          ? `<select id="${id}-select">
+              <option value="">— pick a model —</option>
+              ${modelOptions
+                .map(
+                  (m) =>
+                    `<option value="${escapeHtml(m)}"${
+                      m === current ? ' selected' : ''
+                    }>${escapeHtml(m)}</option>`,
+                )
+                .join('')}
+            </select>`
+          : '';
+      control = `<div class="with-button">
+          <input id="${id}" type="text" value="${escapeHtml(current)}" placeholder="model name" />
+          ${listable ? `<button type="button" id="${id}-fetch" class="icon-button">Fetch</button>` : ''}
+        </div>
+        ${picker}`;
+      break;
+    }
+
+    case 'number':
+      control = `<input id="${id}" type="number" value="${
+        raw != null ? escapeHtml(String(raw)) : ''
+      }"${locked ? ' readonly' : ''} />`;
+      break;
+
+    case 'password':
+      control = `<input id="${id}" type="password" value="${
+        raw != null ? escapeHtml(String(raw)) : ''
+      }" />`;
+      break;
+
+    default:
+      control = `<input id="${id}" type="text" value="${
+        raw != null ? escapeHtml(String(raw)) : ''
+      }"${locked ? ' readonly' : ''}${
+        field.placeholder ? ` placeholder="${escapeHtml(field.placeholder)}"` : ''
+      } />`;
+  }
+
+  return `
+    <div class="field${invalid}" data-field="${field.key}">
+      <label for="${id}">${escapeHtml(field.label)}${field.required ? ' *' : ''}</label>
+      ${control}
+      ${field.hint ? `<span class="hint">${escapeHtml(field.hint)}</span>` : ''}
+      ${errors[field.key] ? `<span class="field-error">${escapeHtml(errors[field.key])}</span>` : ''}
+    </div>`;
+}
+
+function describeOption(key: string, option: string): string {
+  if (key !== 'connectionId') return option;
+  const conn = context.connections.find((c) => c.id === option);
+  if (!conn) return option;
+  return `${conn.name} (${[conn.provider, conn.model].filter(Boolean).join(' · ')})`;
+}
+
+/** One input for a pinned workflow parameter, typed by its declared kind. */
+function workflowParamControl(wfId: string, p: WorkflowParamOption, current: unknown): string {
+  const cur = current !== undefined ? current : p.defaultValue;
+  const inputId = `wfp-${wfId}-${p.name}`;
+  const attrs = `class="wf-param" data-wf="${escapeHtml(wfId)}" data-param="${escapeHtml(
+    p.name,
+  )}" data-ptype="${escapeHtml(p.type)}" id="${inputId}"`;
+
+  let ctrl: string;
+  if (p.type === 'boolean') {
+    ctrl = `<input type="checkbox" ${attrs}${cur ? ' checked' : ''} />`;
+  } else if (p.enum && p.enum.length) {
+    ctrl = `<select ${attrs}><option value=""></option>${p.enum
+      .map(
+        (e) =>
+          `<option value="${escapeHtml(String(e))}"${
+            String(e) === String(cur ?? '') ? ' selected' : ''
+          }>${escapeHtml(String(e))}</option>`,
+      )
+      .join('')}</select>`;
+  } else if (p.type === 'connection') {
+    // Reuse the connection catalogue so pinned connections are picked, not typed.
+    const conns = context.connections.map((c) => c.id);
+    const val = cur != null ? String(cur) : '';
+    const all = val && !conns.includes(val) ? [val, ...conns] : conns;
+    ctrl = `<select ${attrs}><option value="">(persona default)</option>${all
+      .map(
+        (o) =>
+          `<option value="${escapeHtml(o)}"${o === val ? ' selected' : ''}>${escapeHtml(
+            describeOption('connectionId', o),
+          )}</option>`,
+      )
+      .join('')}</select>`;
+  } else {
+    const type = p.type === 'number' ? 'number' : 'text';
+    ctrl = `<input type="${type}" ${attrs} value="${cur != null ? escapeHtml(String(cur)) : ''}"${
+      p.placeholder ? ` placeholder="${escapeHtml(p.placeholder)}"` : ''
+    } />`;
+  }
+
+  return `<div class="workflow-param">
+    <label for="${inputId}">${escapeHtml(p.label ?? p.name)}</label>
+    ${ctrl}
+    ${p.description ? `<span class="hint">${escapeHtml(p.description)}</span>` : ''}
+  </div>`;
+}
+
+/** Read the pinned-workflow control tree back into `PersonaConfig.workflows`. */
+function collectWorkflows(): PinnedWorkflow[] {
+  const list = document.getElementById('f-workflows');
+  if (!list) {
+    return Array.isArray(value.workflows) ? (value.workflows as PinnedWorkflow[]) : [];
+  }
+  const out: PinnedWorkflow[] = [];
+  for (const item of list.querySelectorAll<HTMLElement>('.workflow-item')) {
+    const toggle = item.querySelector<HTMLInputElement>('.wf-toggle');
+    if (!toggle || !toggle.checked) continue;
+    const pinnedParams: Record<string, unknown> = {};
+    for (const pe of item.querySelectorAll<HTMLInputElement | HTMLSelectElement>('.wf-param')) {
+      const name = pe.getAttribute('data-param');
+      const ptype = pe.getAttribute('data-ptype');
+      if (!name) continue;
+      if (ptype === 'boolean') {
+        if ((pe as HTMLInputElement).checked) pinnedParams[name] = true;
+        continue;
+      }
+      const v = pe.value.trim();
+      if (v === '') continue; // empty ⇒ don't pin; the workflow uses its own default
+      pinnedParams[name] = ptype === 'number' ? Number(v) : v;
+    }
+    out.push(
+      Object.keys(pinnedParams).length
+        ? { workflowId: toggle.value, pinnedParams }
+        : { workflowId: toggle.value },
+    );
+  }
+  return out;
+}
+
+// ---- wiring ----
+
+function bind(fields: Field[]): void {
+  for (const field of fields) {
+    const id = `f-${field.key}`;
+    const el = document.getElementById(id);
+
+    if (field.type === 'checkboxes') {
+      el?.addEventListener('change', () => {
+        const boxes = el.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+        value[field.key] = [...boxes].filter((b) => b.checked).map((b) => b.value);
+      });
+      continue;
+    }
+
+    if (field.type === 'workflows') {
+      el?.addEventListener('change', (e) => {
+        value[field.key] = collectWorkflows();
+        // Toggling a workflow shows/hides its parameter block, so re-render;
+        // param edits (input/select change) just update the collected value.
+        if ((e.target as HTMLElement).classList.contains('wf-toggle')) render();
+      });
+      el?.addEventListener('input', () => {
+        value[field.key] = collectWorkflows();
+      });
+      continue;
+    }
+
+    if (field.type === 'model') {
+      const input = el as HTMLInputElement | null;
+      input?.addEventListener('input', () => {
+        value.model = input.value;
+      });
+      document.getElementById(`${id}-fetch`)?.addEventListener('click', () => {
+        setTestResult('busy', 'Listing models…');
+        vscode.postMessage({
+          type: 'fetchModels',
+          provider: String(value.provider ?? ''),
+          baseUrl: value.baseUrl ? String(value.baseUrl) : undefined,
+          apiKey: value.apiKey ? String(value.apiKey) : undefined,
+        });
+      });
+      const select = document.getElementById(`${id}-select`) as HTMLSelectElement | null;
+      select?.addEventListener('change', () => {
+        if (!select.value) return;
+        value.model = select.value;
+        if (input) input.value = select.value;
+      });
+      continue;
+    }
+
+    el?.addEventListener('input', () => {
+      const control = el as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+      value[field.key] = readControl(field, control.value);
+      if (errors[field.key]) {
+        delete errors[field.key];
+        document.querySelector(`.field[data-field="${field.key}"]`)?.classList.remove('invalid');
+      }
+    });
+    el?.addEventListener('change', () => {
+      const control = el as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+      value[field.key] = readControl(field, control.value);
+      // The model picker's availability depends on the chosen provider.
+      if (field.key === 'provider') {
+        modelOptions = undefined;
+        render();
+      }
+    });
+  }
+
+  document.getElementById('cancel')?.addEventListener('click', () => {
+    vscode.postMessage({ type: 'cancel' });
+  });
+
+  document.getElementById('test')?.addEventListener('click', () => {
+    setTestResult('busy', 'Testing…');
+    vscode.postMessage({ type: 'test', value: cleaned() });
+  });
+
+  document.getElementById('form')?.addEventListener('submit', (e: Event) => {
+    e.preventDefault();
+    if (!validate()) {
+      render();
+      return;
+    }
+    setBusy(true);
+    vscode.postMessage({ type: 'save', value: cleaned() });
+  });
+}
+
+function readControl(field: Field, raw: string): unknown {
+  if (field.parse) return field.parse(raw);
+  if (field.type === 'number') return raw.trim() === '' ? undefined : Number(raw);
+  return raw;
+}
+
+function validate(): boolean {
+  errors = {};
+  for (const field of fieldsFor(kind)) {
+    if (!field.required) continue;
+    const v = value[field.key];
+    if (v == null || (typeof v === 'string' && v.trim() === '')) {
+      errors[field.key] = `${field.label} is required.`;
+    }
+  }
+  if (kind === 'connection' || kind === 'persona') {
+    const id = String(value.id ?? '');
+    if (id && !/^[A-Za-z0-9._-]+$/.test(id)) {
+      errors.id = 'Use letters, digits, dot, dash or underscore only.';
+    }
+  }
+  return Object.keys(errors).length === 0;
+}
+
+/** Drop empty optionals so the server stores absence, not empty strings. */
+function cleaned(): Value {
+  const out: Value = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (v === undefined || v === null) continue;
+    if (typeof v === 'string' && v.trim() === '') continue;
+    if (Array.isArray(v) && v.length === 0) continue;
+    if (typeof v === 'number' && Number.isNaN(v)) continue;
+    out[k] = v;
+  }
+  return out;
+}
+
+function titleFor(): string {
+  const noun = kind === 'mcpServer' ? 'MCP server' : kind === 'persona' ? 'persona' : 'connection';
+  return mode === 'create' ? `New ${noun}` : `Edit ${noun}`;
+}
+
+function subtitleFor(): string {
+  switch (kind) {
+    case 'connection':
+      return 'An LLM provider endpoint that personas, chats and workflows can reference.';
+    case 'persona':
+      return 'A named agent configuration: connection, system prompt and the tools it may load.';
+    case 'mcpServer':
+      return 'An MCP server whose tools become available to sessions that request it.';
+  }
+}
+
+function setTestResult(kindOf: 'ok' | 'fail' | 'busy' | undefined, message: string): void {
+  const el = document.getElementById('testResult');
+  if (!el) return;
+  if (!kindOf) {
+    el.setAttribute('hidden', '');
+    return;
+  }
+  el.className = `test-result ${kindOf}`;
+  el.textContent = message;
+  el.removeAttribute('hidden');
+}
+
+function setBusy(busy: boolean): void {
+  const save = document.getElementById('save') as HTMLButtonElement | null;
+  if (save) {
+    save.disabled = busy;
+    save.textContent = busy ? 'Saving…' : 'Save';
+  }
+}
+
+vscode.postMessage({ type: 'ready' });

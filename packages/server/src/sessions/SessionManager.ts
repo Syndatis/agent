@@ -1,0 +1,708 @@
+import crypto from 'crypto';
+
+import { createWorkflowTools, type WorkflowToolSpec } from '@syndatis-agent/core/agents/workflow-tools';
+import type { LLMExecutor } from '@syndatis-agent/core/classes/LLMExecutor';
+import { MCPClientWrapper } from '@syndatis-agent/core/classes/MCPClientWrapper';
+import { resolveProjectWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
+import { getNativePluginLoader } from '@syndatis-agent/core/plugins';
+import { ConnectionService, PersonaService, WorkflowService } from '@syndatis-agent/core/services';
+
+import { decodeEventLog } from '../instrumentation/event-log.js';
+import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
+import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
+import type { WorkflowManager } from '../services/WorkflowManager.js';
+
+import { ChatSession } from './ChatSession.js';
+import { ChatWorkflowRunner } from './ChatWorkflowRunner.js';
+import { synthesizeEventLog } from './message-events.js';
+import type { Session } from './Session.js';
+import type {
+  ChatWorkflowToolSpec,
+  CreateChatSessionParams,
+  CreateWorkflowSessionParams,
+  SessionMessage,
+  SessionSnapshot,
+} from './types.js';
+import { WorkflowEditorSession } from './WorkflowEditorSession.js';
+import { WorkflowSession } from './WorkflowSession.js';
+
+/**
+ * Registry for all active Session instances.
+ *
+ * WorkflowSession delegates to an injected WorkflowManager instance
+ * (rather than spinning up its own) so the existing /api/workflows
+ * endpoints and the new /api/agent-sessions endpoints share one
+ * execution pool and persistence layer.
+ *
+ */
+
+/**
+ * Event-history cap for chat sessions. Chats persist and replay their full
+ * renderable event log (token deltas excluded), so this is deliberately large
+ * — high enough to retain the whole tree for any realistic conversation, while
+ * still bounding memory on a pathological run. A resumed session's restored log
+ * must fit under this or its oldest events would be trimmed on the next emit.
+ */
+const CHAT_EVENT_HISTORY_CAP = 50_000;
+
+export class SessionManager {
+  private readonly sessions = new Map<string, Session>();
+  private readonly editorSessions = new Map<string, WorkflowEditorSession>();
+  private readonly workflowManager: WorkflowManager;
+  private readonly chatHistoryStore?: ChatHistoryStore;
+
+  constructor(workflowManager: WorkflowManager, chatHistoryStore?: ChatHistoryStore) {
+    this.workflowManager = workflowManager;
+    this.chatHistoryStore = chatHistoryStore;
+    // Fire-and-forget: register built-in native plugins with the global
+    // AbilityRegistry once per process. Workflow states resolve their
+    // ability lookups against the same registry MCP populates.
+    getNativePluginLoader().catch((err) => {
+      console.warn('[SessionManager] Native plugin loader init failed:', err);
+    });
+  }
+
+  async createChatSession(params: CreateChatSessionParams): Promise<string> {
+    // Fall back to the starred default when the caller names no connection.
+    // Lets a persona omit connectionId and simply track whatever the server
+    // default is, instead of pinning a copy of it that silently goes stale.
+    // Empty string counts as absent: the checked-in persona definitions in
+    // packages/core/personas use `""` to mean "unset", so `??` alone would
+    // sail past the fallback and then fail on a lookup for ''.
+    const connectionId =
+      params.connectionId?.trim() || ConnectionService.getDefaultConnectionId();
+    if (!connectionId) {
+      throw new Error(
+        'connectionId is required (no default connection is configured — star one, or set DEFAULT_CONNECTION_ID in ~/.synagent/.env).',
+      );
+    }
+
+    const connection = await ConnectionService.getConnection(connectionId);
+    if (!connection) {
+      throw new Error(`Connection '${connectionId}' not found.`);
+    }
+
+    const persona = params.personaId
+      ? await PersonaService.getPersona(params.personaId)
+      : null;
+    if (params.personaId && !persona) {
+      throw new Error(`Persona '${params.personaId}' not found.`);
+    }
+    const allowedSubagents = persona?.allowedSubagents ?? [];
+
+    // Resolve the chat's project directory (absolute). Undefined stays
+    // undefined so ChatSession falls back to process.cwd(); a supplied
+    // value is normalised the same way workflow runs are.
+    const workingDirectory = params.projectDirectory
+      ? resolveProjectWorkingDirectory({ projectDirectory: params.projectDirectory })
+      : undefined;
+
+    // Runner that executes attached workflow tools as standalone executions
+    // and mirrors their progress into this chat. The chat's connection is the
+    // workflow's default executor (states without a per-agent connection run
+    // on the chat's model). Its emitter is wired to the ChatSession below.
+    const workflowRunner = new ChatWorkflowRunner(this.workflowManager, connection);
+
+    const executor = await ConnectionService.createExecutor(connection);
+    const mcpClient = await this.attachToolSources(
+      executor,
+      params.mcpServers ?? [],
+      params.nativePlugins ?? [],
+      params.workflows ?? [],
+      workingDirectory,
+      workflowRunner,
+    );
+
+    const id = this.generateId();
+    const sse = new SSEStreamInstrumentation(CHAT_EVENT_HISTORY_CAP);
+    const session = new ChatSession(id, executor, sse, {
+      title: params.title,
+      personaId: params.personaId,
+      allowedSubagents,
+      systemPrompt: params.systemPrompt,
+      historyStore: this.chatHistoryStore,
+      workingDirectory,
+      agentConfig: {
+        connectionId: connection.id,
+        personaId: params.personaId,
+        provider: connection.provider,
+        mcpServers: params.mcpServers ?? [],
+        nativePlugins: params.nativePlugins ?? [],
+        workflows: params.workflows ?? [],
+        projectDirectory: workingDirectory,
+      },
+      modelName: connection.model,
+      endpoint: connection.baseUrl,
+      mcpClient,
+      onInterrupt: (reason) => workflowRunner.cancelActive(reason),
+    });
+    workflowRunner.setEmitter((event) => session.pushEvent(event));
+    this.sessions.set(id, session);
+    return id;
+  }
+
+  /**
+   * Attach MCP server tools and native-plugin tools to the executor,
+   * flipping auto-perform on if anything was registered. Returns the
+   * created MCPClientWrapper (so the caller can hand it to the
+   * ChatSession for cleanup) or undefined if no MCP servers were
+   * requested. Shared between create and resume paths.
+   */
+  private async attachToolSources(
+    executor: LLMExecutor,
+    mcpServers: string[],
+    nativePlugins: string[],
+    workflows: ChatWorkflowToolSpec[] = [],
+    workingDirectory?: string,
+    workflowRunner?: ChatWorkflowRunner,
+  ): Promise<MCPClientWrapper | undefined> {
+    let mcpClient: MCPClientWrapper | undefined;
+    let registered = 0;
+    if (mcpServers.length > 0) {
+      mcpClient = new MCPClientWrapper(mcpServers);
+      try {
+        await mcpClient.initializeClients();
+      } catch (err) {
+        console.warn('[SessionManager] MCP init failed:', err);
+      }
+      for (const serverName of mcpServers) {
+        const tools = mcpClient.getToolsForServer(serverName);
+        if (!tools) continue;
+        for (const tool of tools) {
+          executor.addTool(tool);
+          registered++;
+        }
+      }
+    }
+    if (nativePlugins.length > 0) {
+      try {
+        const loader = await getNativePluginLoader();
+        for (const pluginName of nativePlugins) {
+          const tools = loader.getToolsForPlugin(pluginName);
+          if (!tools) {
+            console.warn(`[SessionManager] Native plugin '${pluginName}' not loaded; skipping.`);
+            continue;
+          }
+          for (const tool of tools) {
+            executor.addTool(tool);
+            registered++;
+          }
+        }
+      } catch (err) {
+        console.warn('[SessionManager] Native plugin attach failed:', err);
+      }
+    }
+    if (workflows.length > 0) {
+      try {
+        const specs: WorkflowToolSpec[] = [];
+        for (const wf of workflows) {
+          if (!wf?.workflowId) continue;
+          const config = await WorkflowService.getWorkflow(wf.workflowId);
+          if (!config) {
+            console.warn(`[SessionManager] Workflow tool '${wf.workflowId}' not found; skipping.`);
+            continue;
+          }
+          specs.push({ workflowId: wf.workflowId, config, pinnedParams: wf.pinnedParams });
+        }
+        const tools = createWorkflowTools(specs, {
+          executor,
+          workingDirectory,
+          // When a runner is available (chat sessions) run attached workflows
+          // as standalone executions so per-agent connections are respected.
+          runWorkflow: workflowRunner
+            ? (p) => workflowRunner.run(p)
+            : undefined,
+        });
+        for (const tool of tools) {
+          executor.addTool(tool);
+          registered++;
+        }
+      } catch (err) {
+        console.warn('[SessionManager] Workflow tool attach failed:', err);
+      }
+    }
+    if (registered > 0) {
+      executor.setAutoPerformTool(true);
+    }
+    return mcpClient;
+  }
+
+  /**
+   * Rehydrate a chat session from the history store under its
+   * original id. Used when the user opens a chat from the sidebar
+   * after the in-memory record was lost (server restart, or the
+   * session was never live in this process). Returns null when the
+   * id is unknown to the history store, when the persisted
+   * agentConfig doesn't carry a connectionId we can rebuild from, or
+   * when the connection itself has been deleted.
+   */
+  private async resumeChatSession(id: string): Promise<ChatSession | null> {
+    if (!this.chatHistoryStore) return null;
+    const history = await this.chatHistoryStore.getHistory(id);
+    if (!history || history.messages.length === 0) return null;
+
+    const cfg = (history.agentConfig ?? {}) as Record<string, unknown>;
+    const connectionId = typeof cfg.connectionId === 'string' ? cfg.connectionId : undefined;
+    if (!connectionId) return null;
+
+    const connection = await ConnectionService.getConnection(connectionId);
+    if (!connection) return null;
+
+    const executor = await ConnectionService.createExecutor(connection);
+    const mcpServers = Array.isArray(cfg.mcpServers) ? (cfg.mcpServers as string[]) : [];
+    const nativePlugins = Array.isArray(cfg.nativePlugins) ? (cfg.nativePlugins as string[]) : [];
+    const workflows = Array.isArray(cfg.workflows)
+      ? (cfg.workflows as ChatWorkflowToolSpec[])
+      : [];
+    const workingDirectory =
+      typeof cfg.projectDirectory === 'string' ? cfg.projectDirectory : undefined;
+    const personaId = typeof cfg.personaId === 'string' ? cfg.personaId : undefined;
+    const persona = personaId ? await PersonaService.getPersona(personaId) : null;
+    const allowedSubagents = persona?.allowedSubagents ?? [];
+    const workflowRunner = new ChatWorkflowRunner(this.workflowManager, connection);
+    const mcpClient = await this.attachToolSources(
+      executor,
+      mcpServers,
+      nativePlugins,
+      workflows,
+      workingDirectory,
+      workflowRunner,
+    );
+
+    // A transcript that ENDS with a user message means the assistant
+    // turn never happened (the session died between the user-persist and
+    // the first turn checkpoint). Don't replay that message into the
+    // history — the model would treat it as already answered, and
+    // re-sending it would duplicate it. Instead strip it here and hand
+    // it back to the UI (snapshot metadata) so it lands in the composer
+    // for the user to edit/re-send.
+    const historyMessages = [...history.messages];
+    let pendingUserMessage: string | undefined;
+    const lastMsg = historyMessages[historyMessages.length - 1] as
+      | { role?: string; content?: unknown }
+      | undefined;
+    if (lastMsg?.role === 'user') {
+      historyMessages.pop();
+      pendingUserMessage = String(lastMsg.content ?? '') || undefined;
+    }
+
+    // Seed the executor's own message history so the next user turn is
+    // sent with the full prior context. The store persists the
+    // SESSION-message shape (assistant turns carry `toolCalls` with
+    // embedded results) — NOT the executor wire shape (assistant
+    // `tool_calls` + separate `role:'tool'` result messages). Pushing the
+    // rows verbatim silently dropped every tool call and result on
+    // resume, and since tool-heavy assistant turns often have empty
+    // `content`, the model came back knowing almost nothing. Rebuild the
+    // wire shape instead.
+    const systemPrompt = typeof cfg.systemPrompt === 'string' ? cfg.systemPrompt : undefined;
+    if (systemPrompt) executor.setSystemPrompt(systemPrompt);
+    const exMsgs = executor.getMessages();
+    let restoredToolIdx = 0;
+    for (const m of historyMessages) {
+      const mm = m as {
+        role?: string;
+        content?: unknown;
+        thinking?: unknown;
+        toolCalls?: Array<{
+          id?: unknown;
+          name?: unknown;
+          arguments?: unknown;
+          result?: unknown;
+          error?: unknown;
+        }>;
+      };
+      if (mm.role === 'system') continue;
+      const thinking =
+        typeof mm.thinking === 'string' && mm.thinking ? { thinking: mm.thinking } : {};
+      if (mm.role === 'assistant' && Array.isArray(mm.toolCalls) && mm.toolCalls.length > 0) {
+        // Ids may be missing on old rows — synthesise stable ones so the
+        // assistant tool_calls and their tool results still pair up.
+        const calls = mm.toolCalls.map((tc) => ({
+          tc,
+          id:
+            typeof tc.id === 'string' && tc.id
+              ? tc.id
+              : `restored_${(restoredToolIdx += 1)}`,
+        }));
+        exMsgs.push({
+          role: 'assistant',
+          content: String(mm.content ?? ''),
+          ...thinking,
+          tool_calls: calls.map(({ tc, id }) => ({
+            id,
+            name: String(tc.name ?? 'tool'),
+            arguments: (tc.arguments && typeof tc.arguments === 'object'
+              ? tc.arguments
+              : {}) as Record<string, unknown>,
+          })),
+        } as unknown as Parameters<typeof exMsgs.push>[0]);
+        for (const { tc, id } of calls) {
+          exMsgs.push({
+            role: 'tool',
+            tool_call_id: id,
+            content: this.stringifyRestoredToolResult(tc.result, tc.error),
+          });
+        }
+      } else {
+        exMsgs.push({
+          role: (mm.role ?? 'user') as 'user' | 'assistant',
+          content: String(mm.content ?? ''),
+          ...thinking,
+        });
+      }
+    }
+
+    const seedMessages: SessionMessage[] = historyMessages.map((m) => {
+      const mm = m as {
+        role?: string;
+        content?: unknown;
+        timestamp?: unknown;
+        thinking?: unknown;
+        toolCalls?: unknown;
+        segments?: unknown;
+      };
+      return {
+        role: (mm.role ?? 'user') as SessionMessage['role'],
+        content: String(mm.content ?? ''),
+        timestamp: typeof mm.timestamp === 'string' ? mm.timestamp : new Date().toISOString(),
+        ...(typeof mm.thinking === 'string' && mm.thinking ? { thinking: mm.thinking } : {}),
+        ...(Array.isArray(mm.toolCalls) && mm.toolCalls.length > 0
+          ? { toolCalls: mm.toolCalls as SessionMessage['toolCalls'] }
+          : {}),
+        ...(Array.isArray(mm.segments) && mm.segments.length > 0
+          ? { segments: mm.segments as SessionMessage['segments'] }
+          : {}),
+      };
+    });
+
+    const sse = new SSEStreamInstrumentation(CHAT_EVENT_HISTORY_CAP);
+    // Restore the persisted transcript tree so `/stream` replays it verbatim
+    // (original seq ids and all), before the session emits anything new. This
+    // is what makes a resumed session's replay deterministic and complete.
+    // A legacy chat has no persisted log, so synthesize one from its messages
+    // — otherwise its first new turn would flip `hasEventLog` on with only that
+    // turn recorded, and a re-open would drop everything before it.
+    const restoredLog = decodeEventLog(history.eventLog);
+    sse.importLog(restoredLog.length > 0 ? restoredLog : synthesizeEventLog(seedMessages));
+    const session = new ChatSession(id, executor, sse, {
+      // The title lives in its own column and is updated by setTitle()
+      // (LLM-generated titles, manual renames) WITHOUT rewriting
+      // agentConfig — so cfg.title only ever holds the name the session
+      // was created with, and reading it alone loses every later rename.
+      title: history.title ?? (typeof cfg.title === 'string' ? cfg.title : undefined),
+      systemPrompt,
+      historyStore: this.chatHistoryStore,
+      workingDirectory,
+      agentConfig: cfg,
+      modelName: connection.model,
+      endpoint: connection.baseUrl,
+      mcpClient,
+      seedMessages,
+      resumed: true,
+      pendingUserMessage,
+      personaId,
+      allowedSubagents,
+      onInterrupt: (reason) => workflowRunner.cancelActive(reason),
+    });
+    workflowRunner.setEmitter((event) => session.pushEvent(event));
+    this.sessions.set(id, session);
+    console.log(`[SessionManager] Resumed chat session '${id}' from history (${seedMessages.length} message(s)).`);
+    return session;
+  }
+
+  /**
+   * Render a persisted tool result back into the text form the model saw
+   * live. Capped: results were already truncated at live time, but old
+   * rows (or reconstructed histories) may carry full payloads and a
+   * resume must not re-blow the context window with them.
+   */
+  private stringifyRestoredToolResult(result: unknown, error: unknown): string {
+    const MAX = 8_000;
+    let text: string;
+    if (error !== undefined && error !== null) {
+      text = `[ERROR] ${typeof error === 'string' ? error : JSON.stringify(error)}`;
+    } else if (typeof result === 'string') {
+      text = result;
+    } else if (result === undefined || result === null) {
+      text = '(no result recorded)';
+    } else {
+      try {
+        text = JSON.stringify(result);
+      } catch {
+        text = String(result);
+      }
+    }
+    return text.length > MAX
+      ? `${text.slice(0, MAX)}\n… [truncated on resume: ${text.length - MAX} more chars]`
+      : text;
+  }
+
+  async createWorkflowSession(params: CreateWorkflowSessionParams): Promise<string> {
+    const target = params.workflowPath ?? params.workflowId;
+    if (!target) throw new Error('workflowPath or workflowId is required.');
+
+    let connectionOverride;
+    if (params.connectionId) {
+      const conn = await ConnectionService.getConnection(params.connectionId);
+      if (!conn) {
+        throw new Error(`Connection '${params.connectionId}' not found.`);
+      }
+      connectionOverride = conn;
+    }
+
+    const executionId = await this.workflowManager.startWorkflow(
+      target,
+      params.params ?? {},
+      {
+        ...(connectionOverride ? { connectionOverride } : {}),
+        ...(params.descriptiveMode ? { descriptiveMode: true } : {}),
+        ...(params.logToFile ? { logToFile: true } : {}),
+        // Plumb the user-supplied title down so it lands in the
+        // workflow_executions row at start time. Without this it
+        // only lived on the in-memory WorkflowSession and never
+        // showed up in the sidebar (which reads from the DB).
+        ...(params.title ? { title: params.title } : {}),
+      },
+    );
+    const execution = this.workflowManager.getExecutionStatus(executionId);
+    if (!execution) {
+      throw new Error(`Workflow execution '${executionId}' could not be located after creation.`);
+    }
+
+    // Iterative sessions accept free-text chat turns. Prefer the workflow
+    // config's own `iterative` flag; allow the caller to force it too.
+    const workflowConfig = (execution as { workflowConfig?: { iterative?: boolean } }).workflowConfig;
+    const iterative = params.iterative === true || workflowConfig?.iterative === true;
+
+    const id = this.generateId();
+    const session = new WorkflowSession(
+      id,
+      this.workflowManager,
+      executionId,
+      target,
+      execution.sseInstrumentation,
+      { title: params.title, iterative },
+    );
+    this.sessions.set(id, session);
+    return id;
+  }
+
+  /**
+   * Spin up a new workflow editor session — an LLM chat that mutates a
+   * draft StateGraphConfig via structured tools. If `baseWorkflowId` is
+   * provided the draft starts from that workflow; otherwise it begins
+   * from an empty stub.
+   */
+  async createWorkflowEditorSession(params: {
+    connectionId: string;
+    baseWorkflowId?: string;
+    draftName?: string;
+  }): Promise<string> {
+    const connection = await ConnectionService.getConnection(params.connectionId);
+    if (!connection) {
+      throw new Error(`Connection '${params.connectionId}' not found.`);
+    }
+    const executor = await ConnectionService.createExecutor(connection);
+
+    const { WorkflowService, normalizeStateGraphConfig } = await import('@syndatis-agent/core/services');
+    let draft;
+    if (params.baseWorkflowId) {
+      const loaded = await WorkflowService.getWorkflow(params.baseWorkflowId);
+      if (!loaded) {
+        throw new Error(`Workflow '${params.baseWorkflowId}' not found.`);
+      }
+      draft = loaded;
+    } else {
+      draft = WorkflowEditorSession.initialDraft(params.draftName);
+    }
+    // Backfill required fields (notably `description: string`) so the
+    // session never starts with a draft that already fails the strict
+    // schema guard — that would silently disable Save and confuse the
+    // user.
+    draft = normalizeStateGraphConfig(draft);
+
+    const id = `editor_${this.generateId()}`;
+    const sse = new SSEStreamInstrumentation();
+    const session = new WorkflowEditorSession(id, executor, sse, {
+      connectionId: params.connectionId,
+      draft,
+      baseWorkflowId: params.baseWorkflowId,
+    });
+    this.editorSessions.set(id, session);
+    return id;
+  }
+
+  getEditorSession(id: string): WorkflowEditorSession | null {
+    return this.editorSessions.get(id) ?? null;
+  }
+
+  async deleteEditorSession(id: string): Promise<boolean> {
+    const session = this.editorSessions.get(id);
+    if (!session) return false;
+    session.shutdown();
+    await WorkflowEditorSession.cleanupTestRunArtifact(id);
+    this.editorSessions.delete(id);
+    return true;
+  }
+
+  /**
+   * Convenience for the test-run endpoint: stashes the editor's draft
+   * under a temp id and creates a workflow session against it. The temp
+   * id is deleted when the editor session itself is removed.
+   */
+  async testRunEditorDraft(
+    editorSessionId: string,
+    params: { params?: Record<string, unknown>; title?: string; connectionId?: string },
+  ): Promise<string> {
+    const editor = this.editorSessions.get(editorSessionId);
+    if (!editor) {
+      throw new Error(`Editor session '${editorSessionId}' not found.`);
+    }
+    const tempId = await editor.stashTestDraft();
+    return this.createWorkflowSession({
+      workflowId: tempId,
+      params: params.params,
+      title: params.title ?? `Test run · ${editor.getSnapshot().draft.name}`,
+      connectionId: params.connectionId,
+    });
+  }
+
+  getSession(id: string): Session | null {
+    return this.sessions.get(id) ?? null;
+  }
+
+  /**
+   * Async variant that falls back to `resumeChatSession` or
+   * `resumeWorkflowSession` when the id isn't live in this process.
+   *
+   * Order matters:
+   *   1. live `sess_xxx` / `exec_xxx` from this.sessions
+   *   2. workflow execution rows (id == executionId) — common path
+   *      for the sidebar opening a historical workflow
+   *   3. chat history rows — opening a past chat from the sidebar
+   *
+   * Workflow rehydration is dormant by default: the in-memory
+   * WorkflowExecution is rebuilt with agent.fromJSON applied, but the
+   * run loop is NOT started. POST /api/agent-sessions/:id/resume
+   * is what kicks the runtime again.
+   */
+  async getOrResumeSession(id: string): Promise<Session | null> {
+    const live = this.sessions.get(id);
+    if (live) return live;
+    const wf = await this.resumeWorkflowSession(id);
+    if (wf) return wf;
+    return await this.resumeChatSession(id);
+  }
+
+  /**
+   * Build a WorkflowSession wrapping either a live in-memory execution
+   * or a freshly-hydrated one (from persisted row + snapshot). The
+   * session is stored under the executionId as the key, mirroring
+   * sidebar IDs to the in-memory map. Returns null when no
+   * persisted row matches.
+   */
+  private async resumeWorkflowSession(executionId: string): Promise<WorkflowSession | null> {
+    const exec = await this.workflowManager.hydrateExecutionFromRow(executionId);
+    if (!exec) return null;
+
+    // Re-derive the iterative flag from the workflow config so a reopened /
+    // restarted iterative session still renders as chat (not the workflow view).
+    const iterative =
+      (exec as { workflowConfig?: { iterative?: boolean } }).workflowConfig?.iterative === true;
+
+    const session = new WorkflowSession(
+      executionId,
+      this.workflowManager,
+      executionId,
+      exec.workflowPath,
+      exec.sseInstrumentation,
+      { iterative },
+    );
+    this.sessions.set(executionId, session);
+    console.log(`[SessionManager] Revived workflow session '${executionId}' (status=${exec.status}).`);
+    return session;
+  }
+
+  /**
+   * Resume an interrupted/paused workflow run by executionId.
+   * Returns true when the WorkflowManager actually started the loop,
+   * false when the run wasn't in a resumable state (no snapshot,
+   * already running, or already completed). Idempotent.
+   */
+  async resumeWorkflow(executionId: string): Promise<boolean> {
+    return await this.workflowManager.resumeWorkflow(executionId);
+  }
+
+  /**
+   * Ready-to-send `human_input_required` event for a run currently paused
+   * on a HumanInTheLoop state, or null. Lets the stream route re-surface
+   * the input form to a (re)subscribing client.
+   *
+   * The stream route calls this with the SESSION id (`sess_…`), but the
+   * pending-input map is keyed by the EXECUTION id (`exec_…`). Translate via
+   * the live WorkflowSession so a reconnecting client actually re-receives
+   * the form. (Falls back to treating the argument as an executionId so a
+   * direct `exec_…` caller still works.)
+   */
+  getPendingHumanInputEvent(sessionId: string): { type: string; data: Record<string, unknown> } | null {
+    const session = this.sessions.get(sessionId);
+    const executionId =
+      session instanceof WorkflowSession ? session.executionId : sessionId;
+    return this.workflowManager.getPendingHumanInputEvent(executionId);
+  }
+
+  listSessions(): SessionSnapshot[] {
+    return Array.from(this.sessions.values()).map((s) => s.getSnapshot());
+  }
+
+  async deleteSession(id: string): Promise<boolean> {
+    const session = this.sessions.get(id);
+    if (!session) {
+      // Not live in memory — it is shown from the DB, either as a persisted
+      // chat (chat_history) or a workflow run (executions). Try both stores;
+      // it's deleted if either had it. (Previously only executions were tried,
+      // so deleting a persisted chat silently failed.)
+      let removed = false;
+      try {
+        if (((await this.chatHistoryStore?.deleteChat(id)) ?? 0) > 0) removed = true;
+      } catch (err) {
+        console.warn(`[SessionManager] deleteChat for ${id}:`, err);
+      }
+      try {
+        await this.workflowManager.deleteExecution(id);
+        removed = true;
+      } catch (err) {
+        if (!removed) console.warn(`[SessionManager] deleteExecution for unknown session ${id}:`, err);
+      }
+      return removed;
+    }
+    try {
+      await session.shutdown();
+    } catch (err) {
+      console.warn(`[SessionManager] shutdown error for ${id}:`, err);
+    }
+    // Also drop the persisted row so the run/chat doesn't reappear in the
+    // sidebar on the next refresh (the in-memory removal below is not enough):
+    // workflow runs live in `executions`, chats in `chat_history`.
+    if (session instanceof WorkflowSession) {
+      try {
+        await this.workflowManager.deleteExecution(session.executionId);
+      } catch (err) {
+        console.warn(`[SessionManager] deleteExecution error for ${id}:`, err);
+      }
+    } else {
+      try {
+        await this.chatHistoryStore?.deleteChat(id);
+      } catch (err) {
+        console.warn(`[SessionManager] deleteChat error for ${id}:`, err);
+      }
+    }
+    this.sessions.delete(id);
+    return true;
+  }
+
+  private generateId(): string {
+    return `sess_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  }
+}

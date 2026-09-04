@@ -1,0 +1,182 @@
+import { McpService } from '@syndatis-agent/core/services';
+import express, { type RequestHandler } from 'express';
+import request from 'supertest';
+
+
+import { createMcpServersRouter } from '../../../src/routes/mcpServersRoutes.js';
+
+const wrapperMocks = vi.hoisted(() => ({
+  initializeClientsFromConfig: vi.fn(),
+  getToolsForServer: vi.fn(),
+  close: vi.fn(),
+}));
+
+vi.mock('@syndatis-agent/core/services', () => ({
+  McpService: {
+    listServers: vi.fn(),
+    getServer: vi.fn(),
+    createServer: vi.fn(),
+    updateServer: vi.fn(),
+    deleteServer: vi.fn(),
+    duplicateServer: vi.fn(),
+    validateServerConfig: vi.fn(),
+  },
+}));
+
+vi.mock('@syndatis-agent/core/classes/MCPClientWrapper', () => ({
+  MCPClientWrapper: vi.fn(function MockMCPClientWrapper() {
+    return wrapperMocks;
+  }),
+}));
+
+const Mocked = McpService as unknown as Record<string, ReturnType<typeof vi.fn>>;
+
+function buildApp(authenticated = true): express.Application {
+  const app = express();
+  app.use(express.json());
+  const stubSession: RequestHandler = (req, _res, next) => {
+    (req as any).session = authenticated ? { apiKey: 'k' } : {};
+    next();
+  };
+  app.use(stubSession);
+  app.use('/api/mcp-servers', createMcpServersRouter());
+  return app;
+}
+
+describe('mcpServersRoutes', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    wrapperMocks.initializeClientsFromConfig.mockResolvedValue(undefined);
+    wrapperMocks.getToolsForServer.mockReturnValue([{ name: 'one' }, { name: 'two' }]);
+    wrapperMocks.close.mockResolvedValue(undefined);
+  });
+
+  test('requires auth', async () => {
+    const res = await request(buildApp(false)).get('/api/mcp-servers');
+    expect(res.status).toBe(401);
+  });
+
+  describe('GET /', () => {
+    test('returns server list', async () => {
+      Mocked.listServers.mockResolvedValue([{ name: 'fetch', command: 'node' }]);
+      const res = await request(buildApp()).get('/api/mcp-servers');
+      expect(res.status).toBe(200);
+      expect(res.body.servers).toHaveLength(1);
+    });
+  });
+
+  describe('GET /:name', () => {
+    test('404 when missing', async () => {
+      Mocked.getServer.mockResolvedValue(null);
+      const res = await request(buildApp()).get('/api/mcp-servers/x');
+      expect(res.status).toBe(404);
+    });
+    test('returns server', async () => {
+      Mocked.getServer.mockResolvedValue({ name: 'x', command: 'n' });
+      const res = await request(buildApp()).get('/api/mcp-servers/x');
+      expect(res.status).toBe(200);
+      expect(res.body.server).toEqual({ name: 'x', command: 'n' });
+    });
+  });
+
+  describe('POST /', () => {
+    test('creates server', async () => {
+      Mocked.createServer.mockResolvedValue({ name: 'new', command: 'node' });
+      const res = await request(buildApp())
+        .post('/api/mcp-servers')
+        .send({ name: 'new', command: 'node' });
+      expect(res.status).toBe(201);
+      expect(Mocked.createServer).toHaveBeenCalledWith({ name: 'new', command: 'node' });
+    });
+  });
+
+  describe('PUT /:name', () => {
+    test('updates server', async () => {
+      Mocked.updateServer.mockResolvedValue({ name: 'x', command: 'updated' });
+      const res = await request(buildApp())
+        .put('/api/mcp-servers/x')
+        .send({ command: 'updated' });
+      expect(res.status).toBe(200);
+      expect(Mocked.updateServer).toHaveBeenCalledWith('x', { command: 'updated' });
+    });
+    test('404 when missing', async () => {
+      Mocked.updateServer.mockResolvedValue(null);
+      const res = await request(buildApp())
+        .put('/api/mcp-servers/x')
+        .send({ command: 'node' });
+      expect(res.status).toBe(404);
+    });
+  });
+
+  describe('DELETE /:name', () => {
+    test('204 on success', async () => {
+      Mocked.deleteServer.mockResolvedValue(true);
+      const res = await request(buildApp()).delete('/api/mcp-servers/x');
+      expect(res.status).toBe(204);
+    });
+    test('404 when missing', async () => {
+      Mocked.deleteServer.mockResolvedValue(false);
+      const res = await request(buildApp()).delete('/api/mcp-servers/x');
+      expect(res.status).toBe(404);
+    });
+  });
+
+  describe('POST /:name/duplicate', () => {
+    test('201 with duplicate', async () => {
+      Mocked.duplicateServer.mockResolvedValue({ name: 'x-copy', command: 'n' });
+      const res = await request(buildApp())
+        .post('/api/mcp-servers/x/duplicate')
+        .send({ newName: 'xc' });
+      expect(res.status).toBe(201);
+      expect(Mocked.duplicateServer).toHaveBeenCalledWith('x', 'xc');
+    });
+    test('404 when source missing', async () => {
+      Mocked.duplicateServer.mockResolvedValue(null);
+      const res = await request(buildApp()).post('/api/mcp-servers/x/duplicate').send({});
+      expect(res.status).toBe(404);
+    });
+  });
+
+  describe('POST /test', () => {
+    test('launches the proposed server, completes a handshake, and closes it', async () => {
+      Mocked.validateServerConfig.mockReturnValue({ isValid: true, errors: [] });
+      const res = await request(buildApp())
+        .post('/api/mcp-servers/test')
+        .send({ name: 'ok', command: 'node' });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ ok: true, toolCount: 2 });
+      expect(wrapperMocks.initializeClientsFromConfig).toHaveBeenCalledWith({
+        servers: [{ name: 'ok', type: 'stdio', command: 'node', args: [], env: undefined }],
+      });
+      expect(wrapperMocks.close).toHaveBeenCalledOnce();
+    });
+    test('returns 400 with errors when invalid', async () => {
+      Mocked.validateServerConfig.mockReturnValue({
+        isValid: false,
+        errors: ['Command is required'],
+      });
+      const res = await request(buildApp())
+        .post('/api/mcp-servers/test')
+        .send({ name: 'bad' });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toContain('Command is required');
+    });
+    test('routes /test to handshake validation, not to /:name', async () => {
+      Mocked.validateServerConfig.mockReturnValue({ isValid: true, errors: [] });
+      const res = await request(buildApp()).post('/api/mcp-servers/test').send({});
+      expect(res.status).toBe(200);
+      expect(Mocked.duplicateServer).not.toHaveBeenCalled();
+      expect(Mocked.getServer).not.toHaveBeenCalled();
+    });
+
+    test('closes a server whose handshake fails', async () => {
+      Mocked.validateServerConfig.mockReturnValue({ isValid: true, errors: [] });
+      wrapperMocks.initializeClientsFromConfig.mockRejectedValueOnce(new Error('handshake failed'));
+      const res = await request(buildApp())
+        .post('/api/mcp-servers/test')
+        .send({ name: 'bad-runtime', command: 'node' });
+      expect(res.status).toBe(500);
+      expect(wrapperMocks.close).toHaveBeenCalledOnce();
+    });
+  });
+});

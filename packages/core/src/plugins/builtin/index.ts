@@ -1,0 +1,19 @@
+import type { NativePluginFactory } from '../types.js';
+
+import { createCodeStructurePlugin } from './code-structure/index.js';
+import { createFileSystemPlugin } from './file-system/index.js';
+import { createProjectNotesPlugin } from './project-notes/index.js';
+import { createShellExecPlugin } from './shell-exec/index.js';
+import { createSubagentsPlugin } from './subagents/index.js';
+import { createTaskListPlugin } from './task-list/index.js';
+import { createWebAccessPlugin } from './web-access/index.js';
+
+export const BUILTIN_PLUGIN_FACTORIES: NativePluginFactory[] = [
+  createWebAccessPlugin,
+  createFileSystemPlugin,
+  createShellExecPlugin,
+  createCodeStructurePlugin,
+  createProjectNotesPlugin,
+  createTaskListPlugin,
+  createSubagentsPlugin,
+];

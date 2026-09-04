@@ -1,0 +1,81 @@
+.graphWrapper {
+  width: 100%;
+  height: 100%;
+  position: relative;
+  background-color: var(--bg-primary);
+}
+
+.nodeContent {
+  padding: 6px 8px;
+  color: var(--text-primary);
+  font-size: 12px;
+  position: relative;
+}
+
+.nodeHeader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.nodeName {
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.typeBadge {
+  font-size: 9px;
+  padding: 1px 5px;
+  border-radius: 8px;
+  color: var(--text-primary);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.nodeDescription {
+  font-size: 10px;
+  color: var(--text-secondary);
+  line-height: 1.3;
+}
+
+.active {
+  animation: pulse 1.2s ease-in-out infinite alternate;
+}
+
+.active .nodeName {
+  color: var(--success-text);
+}
+
+.visited {
+  /* slight de-emphasis on already-traversed nodes; the active node's
+   * green glow + brighter name still pops over this. */
+  opacity: 0.75;
+}
+
+.checkmark {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  color: var(--success-text);
+  font-weight: 700;
+}
+
+@keyframes pulse {
+  from {
+    box-shadow: 0 0 0 0 rgba(72, 187, 120, 0.55);
+  }
+  to {
+    box-shadow: 0 0 22px 4px rgba(72, 187, 120, 0.9);
+  }
+}
+
+.emptyGraph {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: var(--text-muted);
+  font-style: italic;
+}
