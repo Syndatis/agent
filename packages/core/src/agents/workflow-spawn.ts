@@ -226,6 +226,14 @@ export interface SpawnWorkflowOptions {
   abortOnError?: boolean;
   /** Register the live child for parent cancellation; returns an unregister callback. */
   registerChild?: (child: { requestInterrupt: (reason?: string) => void }) => () => void;
+  /**
+   * Require a `wfDescription` on the child's tool calls (see
+   * StateBasedAgentFactory). Inherited from the caller so a spawned
+   * sub-workflow narrates its work the same way its parent does — otherwise a
+   * delegated run is the one stretch of the transcript with nothing but raw
+   * tool names, which is exactly where the narration is most wanted.
+   */
+  descriptiveMode?: boolean;
 }
 
 /**
@@ -340,6 +348,7 @@ export async function spawnWorkflowOnExecutor(
       abortOnError: options.abortOnError ?? false,
       workingDirectory: options.workingDirectory,
       autoToolRoundLimit: childAutoToolRoundLimit,
+      descriptiveMode: options.descriptiveMode,
     });
     unregisterChild = options.registerChild?.(childAgent);
 

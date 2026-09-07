@@ -164,13 +164,15 @@ export async function runWorkflow(
     workflowId: chosen.entry.id,
     params,
     title: chosen.entry.config.name || chosen.entry.id,
-    logToFile: vscode.workspace.getConfiguration('syndatis').get<boolean>('logToFile') ?? false,
+    logToFile: vscode.workspace.getConfiguration('syndatis').get<boolean>('logToFile') ?? true,
   };
-  if (opts.iterative) {
-    create.iterative = true;
-    create.descriptiveMode = true;
-  } else if (chosen.entry.config.descriptiveModeDefault) {
-    create.descriptiveMode = true;
+  if (opts.iterative) create.iterative = true;
+  // Only send the opt-OUT. The server already defaults this on and lets a
+  // workflow decline via `descriptiveModeDefault: false`; an explicit value
+  // from us outranks that, so sending `true` unconditionally would trample a
+  // workflow's own choice. Sending nothing lets both defaults apply.
+  if (vscode.workspace.getConfiguration('syndatis').get<boolean>('descriptiveMode') === false) {
+    create.descriptiveMode = false;
   }
 
   await createAndOpen(client, create, 'Starting workflow…');

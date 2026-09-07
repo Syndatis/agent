@@ -55,6 +55,12 @@ export interface WorkflowToolContext {
   /** Instrumentation forwarded to the child workflow run (fallback path). */
   instrumentation?: Instrumentation;
   /**
+   * Require a `wfDescription` on the spawned workflow's tool calls. Threaded
+   * from the caller so a child narrates its work like its parent; a delegated
+   * run is otherwise the one stretch of transcript showing bare tool names.
+   */
+  descriptiveMode?: boolean;
+  /**
    * Server-injected runner. When provided, the workflow runs as a PROPER
    * standalone execution (its own per-agent connections, its own SSE
    * stream mirrored into the chat as a sub-workflow window), one pass at a
@@ -290,6 +296,7 @@ export function createWorkflowTools(
         const result = await spawnWorkflowOnExecutor(ctx.executor, config, inputs, {
           instrumentation: ctx.instrumentation,
           workingDirectory: ctx.workingDirectory,
+          descriptiveMode: ctx.descriptiveMode,
           answerAsHuman: ctx.answerAsHuman,
           registerChild: ctx.registerWorkflowChild,
           delegatedRequest: request,

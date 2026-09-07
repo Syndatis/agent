@@ -515,6 +515,9 @@ export async function runPersonaSubagent(
         for (const tool of createWorkflowTools(specs, {
           executor: target,
           workingDirectory: options.workingDirectory,
+          // A delegated run is the stretch of transcript the reader has least
+          // context for, so it is the last place bare tool names help.
+          descriptiveMode: true,
           answerAsHuman,
           instrumentation: parentHost ? makeWorkflowHostBridge(parentHost, selfId, runId) : undefined,
           registerWorkflowChild: (child) => {

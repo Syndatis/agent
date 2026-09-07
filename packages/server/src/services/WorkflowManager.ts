@@ -295,10 +295,15 @@ export class WorkflowManager {
       const projectWorkingDir = resolveProjectWorkingDirectory(params);
       // Descriptive mode: explicit per-run flag wins; otherwise iterative
       // workflows (or those declaring descriptiveModeDefault) default it on.
+      // Default ON. A tool row reading "Build the project" instead of
+      // `shell_exec` is what makes a transcript legible, and it is the nested
+      // runs — where the reader has least context — that benefit most. A
+      // workflow opts out with `descriptiveModeDefault: false`, a single run
+      // with the explicit option.
       const descriptiveMode =
         typeof options.descriptiveMode === 'boolean'
           ? options.descriptiveMode
-          : config.descriptiveModeDefault === true || config.iterative === true;
+          : config.descriptiveModeDefault !== false;
       // Cross-run persistent memory key (iterative workflows only).
       const persistentMemoryKey = config.persistentMemory
         ? WorkflowMemoryStore.computeKey(config.name, config.persistentMemory, projectWorkingDir) ?? undefined
@@ -1104,7 +1109,7 @@ export class WorkflowManager {
       const projectWorkingDir = resolveProjectWorkingDirectory(params);
       // The agent snapshot restores the run's own descriptiveMode via
       // fromJSON below; this is just the config-derived pre-seed.
-      const descriptiveMode = config.descriptiveModeDefault === true || config.iterative === true;
+      const descriptiveMode = config.descriptiveModeDefault !== false;
       const persistentMemoryKey = config.persistentMemory
         ? WorkflowMemoryStore.computeKey(config.name, config.persistentMemory, projectWorkingDir) ?? undefined
         : undefined;

@@ -207,6 +207,7 @@ export class SessionManager {
         const tools = createWorkflowTools(specs, {
           executor,
           workingDirectory,
+          descriptiveMode: true,
           // When a runner is available (chat sessions) run attached workflows
           // as standalone executions so per-agent connections are respected.
           runWorkflow: workflowRunner
