@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -682,6 +682,82 @@ describe('ChatSession — mid-turn durability', () => {
         data: expect.objectContaining({ runId: 'run-r', report: 'the report' }),
       }),
     ]));
+  });
+
+  test('the transcript file captures the whole subagent tree, not just the parent', async () => {
+    // The executor's own instrumentation only ever sees the top-level agent,
+    // so a delegated run used to leave nothing in the text log but the
+    // parent's single tool call — the child could work for an hour unrecorded.
+    const executor = fakeExecutor({
+      executeStreaming: vi.fn().mockImplementation(async () => {
+        const host = getSubagentHost();
+        expect(host).toBeDefined();
+        host!.emit({
+          kind: 'started',
+          runId: 'run-x',
+          personaId: 'planner',
+          personaName: 'Planner',
+          instruction: 'plan it',
+        });
+        host!.emit({
+          kind: 'tool_call',
+          runId: 'run-x',
+          personaId: 'planner',
+          id: 'call-9',
+          name: 'memory_set',
+          arguments: { key: 'draft_plan', value: 'the draft' },
+        });
+        host!.emit({ kind: 'finished', runId: 'run-x', personaId: 'planner', ok: true });
+        return { content: 'delegated' };
+      }),
+    });
+
+    const session = new ChatSession('tree-log', executor, new SSEStreamInstrumentation(), {});
+    await session.sendMessage('delegate please');
+
+    const transcript = join(testSynagentDir, 'logs', 'tree-log', 'transcript.jsonl');
+    const lines = readFileSync(transcript, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+
+    const types = lines.map((l) => l.type);
+    expect(types).toContain('subagent_started');
+    expect(types).toContain('subagent_tool_call');
+    expect(types).toContain('subagent_finished');
+
+    // The child's actual work must be recoverable from the file, not just the
+    // fact that a child ran.
+    const call = lines.find((l) => l.type === 'subagent_tool_call');
+    expect(call.data.name).toBe('memory_set');
+    expect(call.data.arguments.key).toBe('draft_plan');
+    expect(call.data.personaId).toBe('planner');
+  });
+
+  test('keeps per-token deltas out of the transcript file', async () => {
+    // Mirroring session events into the transcript must not drag the token
+    // stream in with them: a single short turn emits hundreds of deltas that
+    // bury the tool calls and transitions someone opens the file to find.
+    const executor = fakeExecutor({
+      executeStreaming: vi.fn().mockImplementation(async (_p: string, h: any) => {
+        for (const delta of ['a', 'b', 'c', 'd']) h({ delta });
+        return { content: 'abcd' };
+      }),
+    });
+
+    const session = new ChatSession('no-deltas', executor, new SSEStreamInstrumentation(), {});
+    await session.sendMessage('go');
+
+    const lines = readFileSync(join(testSynagentDir, 'logs', 'no-deltas', 'transcript.jsonl'), 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l));
+    const types = lines.map((l) => l.type);
+
+    expect(types).not.toContain('token');
+    expect(types).not.toContain('reasoning_token');
+    // The assembled turn is still there — nothing of substance was lost.
+    expect(types).toContain('message_assistant');
   });
 
   test('publishes only the explicit persona delegation allow-list to subagent tools', async () => {

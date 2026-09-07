@@ -1,6 +1,19 @@
+import type { Instrumentation } from '@syndatis-agent/core/lib/instrumentation';
+
 import type { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 
 import type { SessionEvent, SessionSnapshot, SessionStatus, SessionType } from './types.js';
+
+/**
+ * Per-token streaming events, excluded from transcripts.
+ *
+ * They are two orders of magnitude more numerous than everything else — a
+ * single short turn produced 285 of them against 9 real records — and carry
+ * nothing the assembled `message_assistant` does not. Transcripts exist to be
+ * read and grepped after the fact; burying the tool calls and state
+ * transitions under token spam defeats that.
+ */
+const STREAM_DELTA_EVENTS = new Set(['token', 'reasoning_token']);
 
 /**
  * Abstract base for all session types. Subclasses own the executor /
@@ -16,6 +29,19 @@ export abstract class Session {
 
   protected _status: SessionStatus = 'idle';
   protected _updatedAt: Date;
+
+  /**
+   * Optional transcript sink. Mirrors every event that reaches the client
+   * into the run's text log.
+   *
+   * The executor's own instrumentation only ever sees the TOP-LEVEL agent, so
+   * a transcript built from that alone stops at the first delegation — a
+   * subagent or sub-workflow could run for an hour and leave nothing behind
+   * but the parent's single tool call. Those nested events reach the session
+   * through `emit`, which is why the sink hangs here rather than on the
+   * executor.
+   */
+  protected transcriptSink?: Instrumentation;
 
   constructor(id: string, type: SessionType, sseInstrumentation: SSEStreamInstrumentation) {
     this.id = id;
@@ -34,12 +60,31 @@ export abstract class Session {
     this._updatedAt = new Date();
   }
 
+  /**
+   * Record a transcript sink for this session. Safe to call with `undefined`
+   * (logging disabled); safe to call before or after the session starts.
+   */
+  protected setTranscriptSink(sink: Instrumentation | undefined): void {
+    this.transcriptSink = sink;
+  }
+
   protected emit(event: SessionEvent): void {
     const stamped: SessionEvent = {
       ...event,
       timestamp: event.timestamp ?? new Date().toISOString(),
     };
     this.sseInstrumentation.emitToClient(this.id, stamped as unknown as never);
+    if (this.transcriptSink && !STREAM_DELTA_EVENTS.has(stamped.type)) {
+      try {
+        // A failed transcript write must never cost the client its event.
+        this.transcriptSink.emit({
+          type: stamped.type as never,
+          data: (stamped as { data?: unknown }).data as never,
+        });
+      } catch {
+        /* the sink logs its own failures and self-silences */
+      }
+    }
   }
 
   abstract getSnapshot(): SessionSnapshot;

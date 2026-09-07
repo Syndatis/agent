@@ -274,7 +274,11 @@ export class WorkflowManager {
       // Associate all traces from this execution with a session (using executionId)
       langfuseInstr.setSessionId(executionId);
       const instrumentations: Instrumentation[] = [consoleInstr, langfuseInstr, sseInstrumentation];
-      if (options.logToFile === true) {
+      // Default ON, matching chat sessions. A run's transcript is only useful
+      // if it exists when something goes wrong, and "wrong" is never known in
+      // advance — opt-in meant the runs worth diagnosing were exactly the ones
+      // with no file. Pass `logToFile: false` to suppress it.
+      if (options.logToFile !== false) {
         instrumentations.push(this.createTranscriptSink(executionId));
       }
       if (options.onEvent) {

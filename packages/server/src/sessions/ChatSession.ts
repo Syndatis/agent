@@ -285,6 +285,12 @@ export class ChatSession extends Session {
     this.executor.setInstrumentation(
       sink ? new CompoundInstrumentation([bridge, sink]) : bridge,
     );
+    // Same sink on the session, so the transcript also captures everything
+    // that only reaches us through `emit` — every subagent and sub-workflow
+    // event. The executor's instrumentation sees the top-level agent alone,
+    // so without this a delegated run leaves no trace in the text log beyond
+    // the parent's single tool call.
+    this.setTranscriptSink(sink);
   }
 
   private relayToolEvent(event: InstrumentationEvent): void {

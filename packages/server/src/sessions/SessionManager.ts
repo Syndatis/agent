@@ -457,7 +457,8 @@ export class SessionManager {
       {
         ...(connectionOverride ? { connectionOverride } : {}),
         ...(params.descriptiveMode ? { descriptiveMode: true } : {}),
-        ...(params.logToFile ? { logToFile: true } : {}),
+        // Only forward an explicit opt-OUT; the manager defaults it on.
+        ...(params.logToFile === false ? { logToFile: false } : {}),
         // Plumb the user-supplied title down so it lands in the
         // workflow_executions row at start time. Without this it
         // only lived on the in-memory WorkflowSession and never
