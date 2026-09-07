@@ -104,6 +104,30 @@ export const MEMORY_MAX_SUBSTITUTION_DEPTH = 16;
  * substitution to expand nested references (typically at *write*
  * time via `memory_set` with `substitute: true`).
  */
+/**
+ * Keys a template reads via `$memory("key")` that are not set.
+ *
+ * Only the keyed form is reported: the no-arg `$memory()` dump renders
+ * "(memory is empty)" for an empty store, which is a legitimate state rather
+ * than a missing input.
+ *
+ * A state whose prompt interpolates a key nobody wrote is almost always a
+ * workflow authoring bug — the classic case being one state writing
+ * `doc_text_draft` while the next reads `draft_plan`. Rendering a placeholder
+ * lets the run continue into a state whose central input is absent, which is
+ * how a planner ends up looping on the only tool it has left instead of
+ * failing where the mistake actually is.
+ */
+export function findMissingMemoryRefs(template: string, memory: WorkflowMemoryView): string[] {
+  const missing = new Set<string>();
+  for (const match of template.matchAll(MEMORY_PATTERN)) {
+    const key = match[2];
+    if (key === undefined) continue;
+    if (memory.get(key) === undefined) missing.add(key);
+  }
+  return [...missing];
+}
+
 export function substituteMemoryRefs(template: string, memory: WorkflowMemoryView): string {
   return template.replace(MEMORY_PATTERN, (_match, _quote, key) => {
     if (key === undefined) return renderFullMemory(memory);

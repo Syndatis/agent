@@ -12,7 +12,7 @@ import {
     createDelegateTools,
     type DelegateContext,
 } from './workflow-delegate.js';
-import { WorkflowMemory, createMemoryTools, substituteMemoryRefs } from './workflow-memory.js';
+import { WorkflowMemory, createMemoryTools, findMissingMemoryRefs, substituteMemoryRefs } from './workflow-memory.js';
 
 /**
  * Evaluate a parameterMapping expression against the current
@@ -128,6 +128,31 @@ export class AutoToolRoundLimitError extends Error {
             (reason?.trim() || 'The executor refused the next tool call.'),
         );
         this.name = 'AutoToolRoundLimitError';
+    }
+}
+
+/**
+ * Thrown when a state's prompt reads `$memory("key")` for a key nothing has
+ * written. Fails the transition into that state rather than rendering a
+ * placeholder, because a state missing its central input cannot do its job and
+ * has no way to recover: the model sees a prompt with a hole in it, usually
+ * lacks the tools to go find the real value, and burns its budget on whatever
+ * tool it does have. Failing here points at the actual mistake — the key
+ * mismatch between the writing state and the reading one.
+ */
+export class MissingMemoryReferenceError extends Error {
+    public readonly stateName: string;
+    public readonly missingKeys: string[];
+    constructor(stateName: string, missingKeys: string[], availableKeys: string[]) {
+        super(
+            `State '${stateName}' reads $memory(${missingKeys.map(k => `"${k}"`).join(', ')}) ` +
+            `but ${missingKeys.length === 1 ? 'that key was' : 'those keys were'} never written. ` +
+            `Keys currently in workflow memory: ${availableKeys.length ? availableKeys.join(', ') : '(none)'}. ` +
+            `Check that the state which produces this value writes it under the same key.`,
+        );
+        this.name = 'MissingMemoryReferenceError';
+        this.stateName = stateName;
+        this.missingKeys = missingKeys;
     }
 }
 
@@ -261,6 +286,14 @@ export default class StateMachineAgent extends LLMAgent {
     // tool name. Runtime-only — never persisted into the workflow
     // config, so the same workflow can run with or without it.
     private descriptiveMode: boolean = false;
+    /**
+     * Fail a transition when the target state's prompt reads a memory key
+     * nothing has written (see {@link MissingMemoryReferenceError}). On by
+     * default; a workflow that genuinely treats a key as optional can turn it
+     * off, but the no-arg `$memory()` dump is usually the better way to express
+     * "include whatever is there".
+     */
+    private strictMemoryRefs: boolean = true;
 
     // Per-state connection override (see AgentState.connectionId).
     // `stateExecutors` caches one executor per resolved connection id so a
@@ -547,6 +580,15 @@ export default class StateMachineAgent extends LLMAgent {
      * doc). Takes effect on the *next* `registerStateTools` call, so
      * callers typically flip this before `execute()` runs.
      */
+    /** See {@link strictMemoryRefs}. */
+    public setStrictMemoryRefs(enabled: boolean): void {
+        this.strictMemoryRefs = enabled;
+    }
+
+    public isStrictMemoryRefs(): boolean {
+        return this.strictMemoryRefs;
+    }
+
     public setDescriptiveMode(enabled: boolean): void {
         this.descriptiveMode = enabled;
     }
@@ -2234,7 +2276,17 @@ export default class StateMachineAgent extends LLMAgent {
         // all support `$memory()` / `$memory("key")` uniformly. We run it
         // after `${...}` substitution so memory contents are inserted
         // verbatim, not re-evaluated as JS expressions.
-        const withMemory = (s: string) => substituteMemoryRefs(s, this.workflowMemory);
+        const withMemory = (s: string) => {
+            const missing = findMissingMemoryRefs(s, this.workflowMemory);
+            if (missing.length > 0 && this.strictMemoryRefs) {
+                throw new MissingMemoryReferenceError(
+                    currentState.name,
+                    missing,
+                    this.workflowMemory.entries().map(([k]) => k),
+                );
+            }
+            return substituteMemoryRefs(s, this.workflowMemory);
+        };
         if (currentState.promptGenerator) {
             return withMemory(await currentState.promptGenerator(this.stateParams));
         }
