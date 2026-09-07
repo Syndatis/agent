@@ -413,7 +413,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       const delta = typeof event.data === 'string' ? event.data : str(data.delta);
       if (!delta) return state;
       const source = optStr(data.source);
-      const bubble = streamingBubble(state, source);
+      const bubble = streamingBubble(state, source, rootStep(state));
       if (event.type === 'token') {
         bubble.content += delta;
         appendTextSegment(bubble, delta);
@@ -431,6 +431,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         thinking: optStr(data.thinking),
         source: undefined,
         ts,
+        path: rootStep(state),
       });
       state.sending = false;
       return state;
@@ -442,6 +443,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         thinking: optStr(data.thinking),
         source: optStr(data.source),
         ts,
+        path: rootStep(state),
       });
       state.sending = false;
       return state;
@@ -485,7 +487,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
     case 'tool_call_requested': {
       const call = normaliseToolCall(data, optStr(data.source) ?? event.emitter);
       if (!call) return state;
-      const target = lastAssistant(state, undefined);
+      const target = stepAssistant(state, rootStep(state), undefined);
       if (!addToolCall(target, call, event.seq)) return state;
       appendToolSegment(target, call.id);
       return state;
@@ -496,7 +498,17 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       const nested = (data.toolCall ?? {}) as Record<string, unknown>;
       const id = optStr(data.id) ?? optStr(data.toolCallId) ?? optStr(nested.id);
       const name = optStr(data.name) ?? optStr(data.toolName) ?? optStr(nested.name);
-      const call = findToolCall(state, id, name, null, optStr(data.source) ?? event.emitter);
+      // `null` means "top-level entries only". That is right for a chat, but a
+      // workflow's turns now live inside their state's box, so the result has
+      // to be looked for in the root container or it never finds its call and
+      // the tool stays pending forever.
+      const call = findToolCall(
+        state,
+        id,
+        name,
+        rootStep(state) ? ROOT_CONTAINER : null,
+        optStr(data.source) ?? event.emitter,
+      );
       if (!call) return state;
       const failed = data.error != null && data.error !== '';
       call.status = failed ? 'error' : 'done';
@@ -506,6 +518,14 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
     }
 
     // ---- workflow lifecycle ----
+
+    case 'agent_start': {
+      // Nothing transitions *into* the initial state, so without this the
+      // first state's work would sit outside the boxes every later state gets.
+      const initial = optStr(data.initialState);
+      if (initial) openStep(state, ROOT_CONTAINER, undefined, initial);
+      return state;
+    }
 
     case 'agent_progress':
     case 'state_changed': {
@@ -520,7 +540,17 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         event.emitter && state.rootEmitter && event.emitter !== state.rootEmitter,
       );
 
-      if (!delegated) state.currentState = to;
+      if (!delegated) {
+        state.currentState = to;
+        // The step box's own header carries "from → to", so a flat transition
+        // marker beside it would say the same thing twice. Delegated
+        // transitions still get one: they belong to another emitter and have
+        // no box of ours to title.
+        openStep(state, ROOT_CONTAINER, optStr(data.fromState), to);
+        state.status = 'running';
+        return state;
+      }
+
       state.entries.push({
         kind: 'transition',
         id: nextId(),
@@ -528,7 +558,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         from: optStr(data.fromState) ?? '',
         to,
         transition: optStr(data.transition) ?? '',
-        emitter: delegated ? prettyEmitter(event.emitter!) : undefined,
+        emitter: prettyEmitter(event.emitter!),
       });
       state.status = 'running';
       return state;
@@ -544,6 +574,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       state.sending = false;
       clearStreaming(state);
       state.workflowOutput = extractOutput(data.result);
+      closeSteps(state, ROOT_CONTAINER);
       return state;
     }
 
@@ -989,20 +1020,6 @@ function foldFinalIntoSegments(
   }
 }
 
-/** The bubble tool calls attach to, opening one if the turn had no text. */
-function lastAssistant(
-  state: ViewState,
-  source: string | undefined,
-): Extract<Entry, { kind: 'assistant' }> {
-  for (let i = state.entries.length - 1; i >= 0; i--) {
-    const entry = state.entries[i];
-    if (entry.kind === 'assistant' && !entry.path?.length) return entry;
-    // Don't reach back past a turn boundary.
-    if (entry.kind === 'user' || entry.kind === 'transition') break;
-  }
-  return streamingBubble(state, source);
-}
-
 /**
  * Open a new step inside `container` and make it current. Every transition gets
  * its own box — numbered, so a state revisited in a loop stays distinct — and
@@ -1084,6 +1101,11 @@ export function stepMeter(
  * SECOND visit can be told apart, not to add a level of chrome.
  */
 export function isGroupVisible(state: ViewState, key: string): boolean {
+  // The main workflow's container is bookkeeping, not chrome: its states are
+  // the top-level boxes, so wrapping them all in one more box adds a level
+  // that says nothing. Sub-workflows and subagents DO keep their container
+  // box — there it names which nested run you are looking at.
+  if (key === ROOT_CONTAINER) return false;
   const hash = key.lastIndexOf('#');
   if (hash === -1) return true;
   const parent = state.stepInfo[key.slice(0, hash)];
@@ -1118,6 +1140,25 @@ function currentPath(state: ViewState): GroupPath | undefined {
 /** The step currently running in `container`, or the container itself. */
 function currentStep(state: ViewState, container: string): GroupPath {
   return state.steps[container] ?? [container];
+}
+
+/**
+ * Container key for the MAIN workflow's own states, so they group exactly like
+ * a sub-workflow's: one box per state, iterations nested inside it.
+ */
+const ROOT_CONTAINER = 'workflow';
+
+/**
+ * The main workflow's current step, or `undefined` when no state has been
+ * entered yet.
+ *
+ * Deliberately NOT `currentStep`: that falls back to `[container]`, which would
+ * wrap every chat session — which never opens a step — in an empty "workflow"
+ * box. Returning undefined keeps chats and any pre-first-transition entries
+ * flat, exactly as before.
+ */
+function rootStep(state: ViewState): GroupPath | undefined {
+  return state.steps[ROOT_CONTAINER];
 }
 
 /**

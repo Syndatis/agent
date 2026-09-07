@@ -337,7 +337,10 @@ describe('workflow transitions and delegation', () => {
     ]);
     expect(state.currentState).toBe('analyse');
     expect(state.rootEmitter).toBe('root');
-    expect(state.entries.filter((e) => e.kind === 'transition')).toHaveLength(1);
+    // The root's own transitions now open a step box, whose header carries
+    // "from → to"; a flat marker beside it would duplicate that.
+    expect(state.entries.filter((e) => e.kind === 'transition')).toHaveLength(0);
+    expect(state.stepInfo['workflow/analyse']?.state).toBe('analyse');
   });
 
   it('does not let a delegated child move the parent current state', () => {
@@ -349,8 +352,11 @@ describe('workflow transitions and delegation', () => {
     const marker = state.entries.filter(
       (e): e is Extract<Entry, { kind: 'transition' }> => e.kind === 'transition',
     );
+    // Only the delegated transition still produces a marker — the root's became
+    // a box — so the child's is now the first (and only) one.
+    expect(marker).toHaveLength(1);
     // Nested parallel-subagent emitters may contain several separators; show the final label.
-    expect(marker[1].emitter).toBe('primary');
+    expect(marker[0].emitter).toBe('primary');
   });
 
   it('ignores a delegated child’s terminator so the parent keeps running', () => {
