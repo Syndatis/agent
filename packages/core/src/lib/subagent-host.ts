@@ -100,6 +100,13 @@ export interface SubagentHost {
   depth?: number;
 
   /**
+   * Whether tool calls in this session narrate themselves (a required
+   * `wfDescription` per call). Children inherit it, so a delegated run keeps
+   * reading the way its parent does. Undefined means on.
+   */
+  descriptiveMode?: boolean;
+
+  /**
    * Register a cancel callback for the duration of a child run, returning
    * an unregister function. Lets the session's interrupt reach a child that
    * the parent executor knows nothing about.
@@ -146,5 +153,8 @@ export function childHost(
     selfPersonaId: personaId,
     depth: (parent?.depth ?? 0) + 1,
     registerCancel: parent?.registerCancel?.bind(parent),
+    // Inherited unchanged, so a chat that opted out of narration stays opted
+    // out all the way down its delegation chain.
+    descriptiveMode: parent?.descriptiveMode,
   };
 }

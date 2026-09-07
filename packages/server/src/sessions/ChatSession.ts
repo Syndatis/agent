@@ -33,6 +33,8 @@ function optionalString(value: unknown): string | undefined {
 export interface ChatSessionOptions {
   title?: string;
   systemPrompt?: string;
+  /** See CreateChatSessionParams.descriptiveMode. Undefined means on. */
+  descriptiveMode?: boolean;
   /** When provided, messages are persisted to this store. */
   historyStore?: ChatHistoryStore;
   /** Metadata stored on first write so listRecent can surface it. */
@@ -104,6 +106,8 @@ export class ChatSession extends Session {
   private readonly onInterrupt?: (reason?: string) => void;
   private readonly personaId?: string;
   private readonly allowedSubagents: string[];
+  /** Whether this chat's tool calls (and its subagents') narrate themselves. */
+  private readonly descriptiveMode: boolean;
   /** Cancellers for subagents currently running inside a tool call. */
   private readonly subagentCancels = new Set<() => void>();
   private readonly historyMeta: {
@@ -228,6 +232,7 @@ export class ChatSession extends Session {
     this.onInterrupt = options.onInterrupt;
     this.personaId = options.personaId;
     this.allowedSubagents = [...(options.allowedSubagents ?? [])];
+    this.descriptiveMode = options.descriptiveMode !== false;
     this.historyMeta = {
       agentConfig: options.agentConfig,
       modelName: options.modelName,
@@ -575,6 +580,8 @@ export class ChatSession extends Session {
       // grant access to every configured persona; the host persona must name
       // the delegation targets explicitly.
       allowed: this.allowedSubagents,
+      // Children narrate the way this chat does.
+      descriptiveMode: this.descriptiveMode,
       registerCancel: (cancel: () => void) => {
         this.subagentCancels.add(cancel);
         return () => this.subagentCancels.delete(cancel);

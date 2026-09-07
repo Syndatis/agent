@@ -69,6 +69,13 @@ export interface CreateChatSessionParams {
    * Empty or undefined means no plugin tools.
    */
   nativePlugins?: string[];
+  /**
+   * Require a `wfDescription` on every tool call — the chat's own tools and
+   * those of any subagent it delegates to — so transcript rows read as what
+   * the call is FOR rather than the raw tool name. Defaults to on; pass
+   * `false` to opt out.
+   */
+  descriptiveMode?: boolean;
 }
 
 export interface CreateWorkflowSessionParams {

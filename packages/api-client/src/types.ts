@@ -121,6 +121,11 @@ export type CreateSessionParams =
       mcpServers?: string[];
       nativePlugins?: string[];
       workflows?: ChatWorkflowToolSpec[];
+      /**
+       * Require a `wfDescription` on every tool call in the chat and its
+       * subagents. Server default is on; only ever send `false`.
+       */
+      descriptiveMode?: boolean;
     }
   | {
       type: 'workflow';

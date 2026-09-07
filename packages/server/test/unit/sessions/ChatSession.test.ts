@@ -760,6 +760,26 @@ describe('ChatSession — mid-turn durability', () => {
     expect(types).toContain('message_assistant');
   });
 
+  test('tells its subagents whether to narrate, defaulting to on', async () => {
+    // The flag has to travel chat -> host -> subagent, or a delegated run
+    // would narrate (or not) differently from the chat that spawned it.
+    let seen: boolean | undefined = 'unset' as never;
+    const executor = fakeExecutor({
+      executeStreaming: vi.fn().mockImplementation(async () => {
+        seen = getSubagentHost()?.descriptiveMode;
+        return { content: 'ok' };
+      }),
+    });
+
+    await new ChatSession('narrate-default', executor, new SSEStreamInstrumentation(), {}).sendMessage('go');
+    expect(seen).toBe(true);
+
+    await new ChatSession('narrate-off', executor, new SSEStreamInstrumentation(), {
+      descriptiveMode: false,
+    }).sendMessage('go');
+    expect(seen).toBe(false);
+  });
+
   test('publishes only the explicit persona delegation allow-list to subagent tools', async () => {
     let observed: string[] | undefined;
     const executor = fakeExecutor({

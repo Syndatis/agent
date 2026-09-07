@@ -113,6 +113,7 @@ export async function newChat(link: ServerLink): Promise<void> {
       projectDirectory: resolveProjectDirectory(),
       ...(tools.mcpServers.length > 0 ? { mcpServers: tools.mcpServers } : {}),
       ...(tools.nativePlugins.length > 0 ? { nativePlugins: tools.nativePlugins } : {}),
+      ...descriptiveModeOptOut(),
     };
   }
 
@@ -210,6 +211,20 @@ async function createAndOpen(
  * its tools. Empty collections are omitted rather than sent as `[]`, which
  * keeps the created session's agentConfig clean.
  */
+/**
+ * The `descriptiveMode` opt-out to spread into a create payload.
+ *
+ * Only ever the opt-OUT. The server defaults narration on and lets a workflow
+ * decline via `descriptiveModeDefault: false`; an explicit value from us
+ * outranks that, so sending `true` unconditionally would trample a workflow's
+ * own choice. Sending nothing lets both defaults apply.
+ */
+function descriptiveModeOptOut(): { descriptiveMode?: false } {
+  return vscode.workspace.getConfiguration('syndatis').get<boolean>('descriptiveMode') === false
+    ? { descriptiveMode: false }
+    : {};
+}
+
 export function chatParamsFromPersona(
   persona: PersonaConfig,
   opts: { systemPrompt?: string; projectDirectory?: string } = {},
@@ -228,6 +243,7 @@ export function chatParamsFromPersona(
     ...(persona.mcpServers?.length ? { mcpServers: persona.mcpServers } : {}),
     ...(persona.nativePlugins?.length ? { nativePlugins: persona.nativePlugins } : {}),
     ...(workflows.length > 0 ? { workflows } : {}),
+    ...descriptiveModeOptOut(),
   };
 }
 

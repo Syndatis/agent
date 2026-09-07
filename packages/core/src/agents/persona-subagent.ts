@@ -43,6 +43,7 @@ import { ConnectionService } from '../services/ConnectionService.js';
 import { PersonaService, type PersonaConfig } from '../services/PersonaService.js';
 import { WorkflowService } from '../services/WorkflowService.js';
 
+import { wrapToolForDescriptive } from './descriptive-tool.js';
 import { makeExecutorAnswerer } from './human-answerer.js';
 import { createWorkflowTools, type WorkflowToolSpec } from './workflow-tools.js';
 
@@ -58,6 +59,13 @@ export interface RunPersonaSubagentOptions {
   /** Absolute project directory the child's file/shell tools operate in. */
   workingDirectory?: string;
   host?: SubagentHost;
+  /**
+   * Require a `wfDescription` on the child's tool calls. Defaults to the
+   * host's setting, then to on — a delegated run is the stretch of transcript
+   * a reader has least context for, so it is the last place bare tool names
+   * help.
+   */
+  descriptiveMode?: boolean;
   /** Optional embedding/test bound on completed model turns, never tool calls. */
   maxTurns?: number;
 }
@@ -215,6 +223,15 @@ export async function runPersonaSubagent(
   const workflowChildren = new Set<{ requestInterrupt: (reason?: string) => void }>();
   let turns = 0;
 
+  // The subagent's own tools narrate like everything else. The workflow path
+  // already wraps inside StateMachineAgent; nothing wrapped a persona
+  // subagent's direct tools, which is why a delegated reviewer's fs_read
+  // showed up bare next to the parent's narrated calls. Declared at function
+  // scope (not inside the try) so attachPersonaTools — a sibling declared
+  // after the finally — can see it too.
+  const descriptive = options.descriptiveMode ?? options.host?.descriptiveMode ?? true;
+  const wrap = (t: Tool): Tool => (descriptive ? wrapToolForDescriptive(t) : t);
+
   try {
     await attachPersonaTools(executor, persona, host, personaId, runId);
 
@@ -225,18 +242,18 @@ export async function runPersonaSubagent(
     // break` never gets a turn. Interrupting makes `execute()` unwind right
     // after the first finalize — the outer loop checks `finalized` before it
     // checks interruption, so this reads as a clean finish, not an abort.
-    executor.addTool(makeFinalizeTool(() => {
+    executor.addTool(wrap(makeFinalizeTool(() => {
       finalized = true;
       executor.interrupt('Assignment finalized.');
     }, (value) => {
       report = value;
-    }));
-    executor.addTool(makeGiveUpTool(() => {
+    })));
+    executor.addTool(wrap(makeGiveUpTool(() => {
       finalized = true;
       executor.interrupt('Assignment abandoned.');
     }, (value) => {
       failure = value;
-    }));
+    })));
     executor.setAutoPerformTool(true);
     // A subagent's tool use is bounded by cancellation, provider context,
     // workflow maxIterations and the repeat-loop guard—not an arbitrary call
@@ -426,7 +443,7 @@ export async function runPersonaSubagent(
         await mcpClient.initializeClients();
         for (const server of servers) {
           for (const tool of mcpClient.getToolsForServer(server) ?? []) {
-            addUnlessShadowed(target, tool);
+            addUnlessShadowed(target, wrap(tool));
           }
         }
       } catch (err) {
@@ -449,7 +466,7 @@ export async function runPersonaSubagent(
           if (name === 'subagents' && atLimit) continue;
           for (const tool of loader.getToolsForPlugin(name) ?? []) {
             if (allowedNativeTools && !allowedNativeTools.has(tool.name)) continue;
-            addUnlessShadowed(target, tool);
+            addUnlessShadowed(target, wrap(tool));
           }
         }
       } catch (err) {
@@ -515,9 +532,7 @@ export async function runPersonaSubagent(
         for (const tool of createWorkflowTools(specs, {
           executor: target,
           workingDirectory: options.workingDirectory,
-          // A delegated run is the stretch of transcript the reader has least
-          // context for, so it is the last place bare tool names help.
-          descriptiveMode: true,
+          descriptiveMode: descriptive,
           answerAsHuman,
           instrumentation: parentHost ? makeWorkflowHostBridge(parentHost, selfId, runId) : undefined,
           registerWorkflowChild: (child) => {
@@ -525,7 +540,7 @@ export async function runPersonaSubagent(
             return () => workflowChildren.delete(child);
           },
         })) {
-          addUnlessShadowed(target, tool);
+          addUnlessShadowed(target, wrap(tool));
         }
       } catch (err) {
         console.warn(`[persona-subagent] workflow setup failed for '${selfId}':`, err);

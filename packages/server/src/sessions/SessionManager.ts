@@ -1,7 +1,8 @@
 import crypto from 'crypto';
 
+import { wrapToolForDescriptive } from '@syndatis-agent/core/agents/descriptive-tool';
 import { createWorkflowTools, type WorkflowToolSpec } from '@syndatis-agent/core/agents/workflow-tools';
-import type { LLMExecutor } from '@syndatis-agent/core/classes/LLMExecutor';
+import type { LLMExecutor, Tool  } from '@syndatis-agent/core/classes/LLMExecutor';
 import { MCPClientWrapper } from '@syndatis-agent/core/classes/MCPClientWrapper';
 import { resolveProjectWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import { getNativePluginLoader } from '@syndatis-agent/core/plugins';
@@ -103,6 +104,8 @@ export class SessionManager {
     // on the chat's model). Its emitter is wired to the ChatSession below.
     const workflowRunner = new ChatWorkflowRunner(this.workflowManager, connection);
 
+    const descriptiveMode = params.descriptiveMode !== false;
+
     const executor = await ConnectionService.createExecutor(connection);
     const mcpClient = await this.attachToolSources(
       executor,
@@ -111,6 +114,7 @@ export class SessionManager {
       params.workflows ?? [],
       workingDirectory,
       workflowRunner,
+      descriptiveMode,
     );
 
     const id = this.generateId();
@@ -119,6 +123,7 @@ export class SessionManager {
       title: params.title,
       personaId: params.personaId,
       allowedSubagents,
+      descriptiveMode,
       systemPrompt: params.systemPrompt,
       historyStore: this.chatHistoryStore,
       workingDirectory,
@@ -130,6 +135,9 @@ export class SessionManager {
         nativePlugins: params.nativePlugins ?? [],
         workflows: params.workflows ?? [],
         projectDirectory: workingDirectory,
+        // Persisted so a resumed chat keeps narrating (or not) the way it
+        // started, rather than snapping back to the default.
+        descriptiveMode,
       },
       modelName: connection.model,
       endpoint: connection.baseUrl,
@@ -155,9 +163,15 @@ export class SessionManager {
     workflows: ChatWorkflowToolSpec[] = [],
     workingDirectory?: string,
     workflowRunner?: ChatWorkflowRunner,
+    descriptiveMode: boolean = true,
   ): Promise<MCPClientWrapper | undefined> {
     let mcpClient: MCPClientWrapper | undefined;
     let registered = 0;
+    // Every tool a chat registers narrates itself unless the session opted
+    // out. The workflow path wraps inside StateMachineAgent; nothing wrapped
+    // a chat's plugin or MCP tools, so an orchestrator's own run_subagent
+    // call showed up bare while the workflows it started were narrated.
+    const wrap = (tool: Tool): Tool => (descriptiveMode ? wrapToolForDescriptive(tool) : tool);
     if (mcpServers.length > 0) {
       mcpClient = new MCPClientWrapper(mcpServers);
       try {
@@ -169,7 +183,7 @@ export class SessionManager {
         const tools = mcpClient.getToolsForServer(serverName);
         if (!tools) continue;
         for (const tool of tools) {
-          executor.addTool(tool);
+          executor.addTool(wrap(tool));
           registered++;
         }
       }
@@ -184,7 +198,7 @@ export class SessionManager {
             continue;
           }
           for (const tool of tools) {
-            executor.addTool(tool);
+            executor.addTool(wrap(tool));
             registered++;
           }
         }
@@ -207,7 +221,7 @@ export class SessionManager {
         const tools = createWorkflowTools(specs, {
           executor,
           workingDirectory,
-          descriptiveMode: true,
+          descriptiveMode,
           // When a runner is available (chat sessions) run attached workflows
           // as standalone executions so per-agent connections are respected.
           runWorkflow: workflowRunner
@@ -260,6 +274,8 @@ export class SessionManager {
     const personaId = typeof cfg.personaId === 'string' ? cfg.personaId : undefined;
     const persona = personaId ? await PersonaService.getPersona(personaId) : null;
     const allowedSubagents = persona?.allowedSubagents ?? [];
+    // Older rows predate the field; treat absence as the default (on).
+    const descriptiveMode = cfg.descriptiveMode !== false;
     const workflowRunner = new ChatWorkflowRunner(this.workflowManager, connection);
     const mcpClient = await this.attachToolSources(
       executor,
@@ -268,6 +284,7 @@ export class SessionManager {
       workflows,
       workingDirectory,
       workflowRunner,
+      descriptiveMode,
     );
 
     // A transcript that ENDS with a user message means the assistant
@@ -404,6 +421,7 @@ export class SessionManager {
       pendingUserMessage,
       personaId,
       allowedSubagents,
+      descriptiveMode,
       onInterrupt: (reason) => workflowRunner.cancelActive(reason),
     });
     workflowRunner.setEmitter((event) => session.pushEvent(event));

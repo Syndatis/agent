@@ -7,6 +7,7 @@ import { ConnectionService } from '../services/ConnectionService.js';
 import { WorkflowMemoryStore } from '../services/WorkflowMemoryStore.js';
 import { substituteParams } from '../types/provider.js';
 
+import { wrapToolForDescriptive } from './descriptive-tool.js';
 import { createFileStructuredTools } from './file-structured-tools.js';
 import {
     createDelegateTools,
@@ -714,46 +715,6 @@ export default class StateMachineAgent extends LLMAgent {
         return role;
     }
 
-    /**
-     * Wrap a tool so the LLM is forced to supply a `wfDescription`
-     * string each time it invokes the tool. The description is
-     * preserved in `toolCall.arguments` for the SSE event stream, then
-     * stripped before the real handler executes — handlers see exactly
-     * the args they did before descriptive mode was added.
-     *
-     * Idempotent: re-wrapping is a no-op (the marker prevents double
-     * injection in case `registerStateTools` runs more than once for
-     * the same logical Tool object).
-     */
-    private wrapToolForDescriptive(tool: Tool): Tool {
-        if ((tool as unknown as { __descriptiveWrapped?: boolean }).__descriptiveWrapped) {
-            return tool;
-        }
-        const descParam = {
-            name: 'wfDescription',
-            type: 'string',
-            description:
-                'REQUIRED. One short sentence in natural language describing what you are accomplishing with this specific tool call (e.g. "Read mmvq.cu to inspect the rows-per-block constant"). Shown to the user in place of the raw tool name.',
-            required: true,
-        };
-        const wrapped: Tool = {
-            name: tool.name,
-            description: tool.description,
-            parameters: [descParam, ...tool.parameters],
-            executor: async (args: Record<string, unknown>) => {
-                const rest: Record<string, unknown> = {};
-                for (const [k, v] of Object.entries(args ?? {})) {
-                    if (k === 'wfDescription') continue;
-                    rest[k] = v;
-                }
-                return tool.executor(rest);
-            },
-            cleanup: tool.cleanup,
-        };
-        (wrapped as unknown as { __descriptiveWrapped: boolean }).__descriptiveWrapped = true;
-        return wrapped;
-    }
-
     public addState(state: AgentState) {
         this.states.set(state.name, state);
     }
@@ -883,7 +844,7 @@ export default class StateMachineAgent extends LLMAgent {
          // through this path).
          const registerTool = (tool: Tool) => {
              if (addedToolNames.has(tool.name)) return;
-             const finalTool = this.descriptiveMode ? this.wrapToolForDescriptive(tool) : tool;
+             const finalTool = this.descriptiveMode ? wrapToolForDescriptive(tool) : tool;
              executor.addTool(finalTool);
              addedToolNames.add(tool.name);
          };
