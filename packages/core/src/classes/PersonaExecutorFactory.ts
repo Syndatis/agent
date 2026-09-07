@@ -10,6 +10,11 @@ import { MCPClientWrapper } from '../classes/MCPClientWrapper.js';
 import MistralLLMExecutor from '../classes/MistralLLMExecutor.js';
 import OpenAILLMExecutor from '../classes/OpenAILLMExecutor.js';
 import { createToolHandler } from '../lib/createToolHandler.js';
+import {
+  applyConnectionAdapters,
+  collectAdapterHeaders,
+  createAdapterContext,
+} from '../services/ConnectionAdapters.js';
 import { ConnectionService } from '../services/ConnectionService.js';
 import { FileService } from '../services/FileService.js';
 import { AgentConfig } from '../types/agent.js'
@@ -102,6 +107,17 @@ export class PersonaExecutorFactory {
      let executor: BaseLLMExecutor;
      const provider = config.provider || 'openai';
 
+     // Provider quirks must apply on THIS path too. Workflows and personas
+     // build their executor here rather than through
+     // ConnectionService.createExecutor, so without this an endpoint whose
+     // adapter supplies a required header (OpenCode's x-opencode-session)
+     // gets a client without it and every request fails.
+     const adapterConfig = (connectionConfig ?? config) as unknown as ConnectionConfig;
+     const adapterContext = createAdapterContext(adapterConfig);
+     const adapterHeaders = collectAdapterHeaders(adapterConfig, adapterContext);
+     const clientOptions =
+       Object.keys(adapterHeaders).length > 0 ? { headers: adapterHeaders } : undefined;
+
      try {
        switch (provider) {
          case 'lmstudio':
@@ -110,6 +126,7 @@ export class PersonaExecutorFactory {
            executor = new OpenAILLMExecutor(
              config.baseUrl || 'http://127.0.0.1:1234/v1',
              config.apiKey || 'lm-studio',
+             clientOptions,
            );
            break;
          case 'ollama':
@@ -117,6 +134,7 @@ export class PersonaExecutorFactory {
            executor = new OpenAILLMExecutor(
              config.baseUrl || 'http://127.0.0.1:11434/v1',
              config.apiKey || 'ollama',
+             clientOptions,
            );
            break;
          case 'mistral':
@@ -128,7 +146,7 @@ export class PersonaExecutorFactory {
            // and was built as an OpenAILLMExecutor — which sends OpenAI-shaped
            // requests to `<baseUrl>/chat/completions` instead of Anthropic's
            // `<baseUrl>/v1/messages`, so a custom Anthropic endpoint 404'd.
-           executor = new AnthropicLLMExecutor(config.apiKey, config.baseUrl);
+           executor = new AnthropicLLMExecutor(config.apiKey, config.baseUrl, clientOptions);
            break;
          case 'gemini':
            // Same class of bug as anthropic: Gemini needs its own executor,
@@ -142,13 +160,15 @@ export class PersonaExecutorFactory {
          default:
            // OpenAI and all OpenAI-compatible providers share the OpenAI
            // executor; config.baseUrl selects the endpoint.
-           executor = new OpenAILLMExecutor(config.baseUrl, config.apiKey);
+           executor = new OpenAILLMExecutor(config.baseUrl, config.apiKey, clientOptions);
        }
      } catch (error) {
        const message = error instanceof Error ? error.message : String(error);
        console.error(`[PersonaExecutorFactory] Failed to create ${provider} executor:`, error);
        throw new Error(`Failed to create ${provider} executor: ${message}`);
      }
+
+      applyConnectionAdapters(executor, adapterConfig, adapterContext);
 
     // Apply persona configuration
       executor.setSystemPrompt(config.systemPrompt);
