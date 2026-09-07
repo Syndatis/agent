@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -114,6 +114,49 @@ for (const dir of packageDirs) {
 
   if (manifest.license !== 'MIT') failures.push(`${relative}: publishable package must use MIT`);
   if (manifest.private === true) failures.push(`${relative}: publishable package must not be private`);
+
+  // A VS Code extension ships as a .vsix built by vsce, never through npm, so
+  // `pnpm pack` and an npm `files` allowlist say nothing about what it
+  // distributes. Worse, vsce refuses to package at all when a `files`
+  // property coexists with .vscodeignore — which is exactly how the
+  // extension went unpackageable for weeks while this gate stayed green.
+  // Validate it with the tool that produces its artifact instead, applying
+  // the same forbidden-file rules to that listing.
+  if (typeof manifest.engines?.vscode === 'string') {
+    if (Array.isArray(manifest.files)) {
+      failures.push(`${relative}: a VS Code extension must not declare npm "files" — vsce refuses to package alongside .vscodeignore`);
+    }
+    if (!existsSync(path.join(dir, '.vscodeignore'))) {
+      failures.push(`${relative}: VS Code extension needs a .vscodeignore (vsce ignores npm "files")`);
+      continue;
+    }
+    try {
+      const listing = execFileSync(
+        'pnpm',
+        ['exec', 'vsce', 'ls', '--no-dependencies'],
+        { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      const files = listing.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      const forbidden = files.filter((file) =>
+        /(^|\/)(?:src|test|tests|coverage|node_modules|\.turbo)(?:\/|$)|(?:^|\/)\.env(?:\.|$)|\.tsbuildinfo$|\.map$|(?:^|\/)(?:debug|secret)[^/]*$/i.test(file));
+      if (forbidden.length > 0) {
+        failures.push(`${relative}: vsix would contain forbidden files: ${forbidden.join(', ')}`);
+      }
+      if (!files.includes('package.json')) failures.push(`${relative}: vsix omitted package.json`);
+      if (!files.includes('LICENSE')) failures.push(`${relative}: vsix omitted the MIT LICENSE text`);
+      for (const [label, target] of localEntryTargets(manifest)) {
+        if (!packedTargetExists(files, target)) {
+          failures.push(`${relative}: ${label} target is absent from vsix: ${target}`);
+        }
+      }
+      packed.push(`${manifest.name}: ${files.length} files (vsix)`);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      failures.push(`${relative}: vsce listing failed: ${detail}`);
+    }
+    continue;
+  }
+
   if (!Array.isArray(manifest.files) || manifest.files.length === 0) {
     failures.push(`${relative}: publishable package needs an explicit files allowlist`);
     continue;
