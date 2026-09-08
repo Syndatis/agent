@@ -230,6 +230,18 @@ Workflows are stored in `packages/cli/workflows/`. Connections are stored under 
 - Tools are defined with name, description, parameters, and executor function
 - Managed by LLMExecutor
 - Can be filtered via `ToolFilterResponse`
+- A tool can end the model's turn: `Tool.endsTurn: true`, or a result of
+  `{ content, endsTurn: true }`. The executor still answers the whole tool
+  batch, then returns (`Response.turnEndedBy`) instead of asking the model
+  for a follow-up. Workflow transition tools do this, so the next state gets
+  its own prompt, history mode and tool set. Before this, an eager model
+  could run a whole workflow inside its first state's turn.
+- Loop guards live in `BaseLLMExecutor.executeTool`: an exact-repeat guard
+  (same tool, same arguments, same result) and a same-tool streak nudge
+  (one non-read tool called 10+ times in a row, each answered with a short
+  acknowledgement — the signature of a model retrying a call that never
+  executes). A state visit is also capped at `DEFAULT_STATE_TOOL_ROUND_LIMIT`
+  automatic tool rounds.
 
 #### Harness Tools
 

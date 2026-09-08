@@ -634,6 +634,35 @@ describe('runPersonaSubagent', () => {
     expect(seen.filter((event) => event.kind === 'progress' && event.phase === 'retry')).toHaveLength(1);
   });
 
+  test('forwards execution errors that are not retries, instead of dropping them', async () => {
+    // A tool-call parse failure inside a subagent used to vanish: the bridge
+    // only passed on messages that mentioned a retry.
+    definePersona('p', { connectionId: 'c1' });
+    currentExecutor = new FakeExecutor([
+      async (tools) => {
+        currentExecutor.instrumentation?.emit({
+          type: InstrumentationEventType.PromptExecutionError,
+          data: { error: 'Failed to parse tool call arguments for fs_read with id 7: Unexpected token' },
+        });
+        await tools.get('finalize')!.executor({ report: 'done' });
+        return 'done';
+      },
+    ]);
+    const seen: SubagentEvent[] = [];
+
+    const { runPersonaSubagent } = await importRunner();
+    await runPersonaSubagent({
+      personaId: 'p',
+      instruction: 'go',
+      host: { emit: (event) => seen.push(event) },
+    });
+
+    const errors = seen.filter((event) => event.kind === 'progress' && event.phase === 'error');
+    expect(errors).toEqual([
+      expect.objectContaining({ message: expect.stringContaining('Failed to parse tool call arguments') }),
+    ]);
+  });
+
   test('forwards the subagent’s own message and reasoning to the host', async () => {
     // A plain executor turn emits no AgentMessage, so the subagent's own text
     // and thinking must be forwarded explicitly — this is what stops reasoning

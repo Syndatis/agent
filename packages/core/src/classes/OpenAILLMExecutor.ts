@@ -668,6 +668,12 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
             };
         }
 
+        // A tool that ends the turn (a workflow transition, a terminator)
+        // hands control back to the caller now: every slot above is
+        // answered, and the next prompt belongs to whoever owns the turn.
+        const endedBy = this.consumeTurnEnd();
+        if (endedBy) return this.turnEndedResponse(parsedResponse, endedBy);
+
         // All tool_call_ids are now answered. Issue a single follow-up
         // completion so the LLM can act on the combined tool results.
         // Emit a start event: this leg used to be invisible (only

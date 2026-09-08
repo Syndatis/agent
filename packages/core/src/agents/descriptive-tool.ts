@@ -28,9 +28,11 @@ export function wrapToolForDescriptive(tool: Tool): Tool {
       'REQUIRED. One short sentence in natural language describing what you are accomplishing with this specific tool call (e.g. "Read mmvq.cu to inspect the rows-per-block constant"). Shown to the user in place of the raw tool name.',
     required: true,
   };
+  // Spread first so every other field the tool carries — `cleanup`,
+  // `endsTurn`, anything added later — survives the wrap. Listing fields by
+  // name here silently dropped `endsTurn` from transition tools once.
   const wrapped: Tool = {
-    name: tool.name,
-    description: tool.description,
+    ...tool,
     parameters: [descParam, ...tool.parameters],
     executor: async (args: Record<string, unknown>) => {
       const rest: Record<string, unknown> = {};
@@ -40,7 +42,6 @@ export function wrapToolForDescriptive(tool: Tool): Tool {
       }
       return tool.executor(rest);
     },
-    cleanup: tool.cleanup,
   };
   (wrapped as unknown as { __descriptiveWrapped: boolean }).__descriptiveWrapped = true;
   return wrapped;

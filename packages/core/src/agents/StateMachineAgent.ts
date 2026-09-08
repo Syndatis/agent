@@ -122,6 +122,14 @@ export class WorkflowConnectionError extends Error {
     }
 }
 
+/**
+ * Automatic tool rounds one state visit may use before the run is stopped
+ * with {@link AutoToolRoundLimitError}. A backstop, not a working budget: the
+ * heaviest legitimate state visit on record used 93 calls, while the runaway
+ * this guards against made 253 calls in one state before a human stopped it.
+ */
+export const DEFAULT_STATE_TOOL_ROUND_LIMIT = 150;
+
 export class AutoToolRoundLimitError extends Error {
     constructor(state: string, reason?: string) {
         super(
@@ -438,7 +446,7 @@ export default class StateMachineAgent extends LLMAgent {
         this.stateParams = new Map();
         this.maxIterations = maxIterations;
         this.autoToolRoundLimit = autoToolRoundLimit === undefined
-            ? Math.max(1, Math.min(maxIterations, 256))
+            ? DEFAULT_STATE_TOOL_ROUND_LIMIT
             : autoToolRoundLimit;
         executor.setAutoToolRoundLimit?.(this.autoToolRoundLimit);
         this.iterationCount = 0;
@@ -959,6 +967,11 @@ export default class StateMachineAgent extends LLMAgent {
                     if (!currentStateObj) throw new Error(`Current state '${this.currentState}' not found`);
                     const transition = (currentStateObj.transitions ?? []).find(tr => tr.target === t.target);
                     if (!transition) throw new Error(`Transition to '${t.target}' not found in current state '${this.currentState}'`);
+                    // Refuse, rather than enter a state whose prompt would
+                    // render `*not available*` for its central input. The
+                    // model stays here, where it can still write the key.
+                    const refusal = this.memoryRefusalForTransition(t.target, t.name ?? `transition_to_${t.target}`);
+                    if (refusal) return refusal;
                     const ret = await this.handleTransition(currentStateObj, transition);
 
                     // If this transition entered a HumanInTheLoop (human-gated)
@@ -992,15 +1005,24 @@ export default class StateMachineAgent extends LLMAgent {
                             this.inlineResolvedHitlState = this.currentState;
                             const chosenTransition = (landed.transitions ?? []).find(tr => tr.target === chosen);
                             const via = chosenTransition?.name ? ` (via '${chosenTransition.name}')` : '';
-                            return `Entered human-in-the-loop state '${this.currentState}' and received the human's input. ` +
-                                   `The workflow will now proceed to '${chosen}'${via}.`;
+                            return {
+                                content: `Entered human-in-the-loop state '${this.currentState}' and received the human's input. ` +
+                                    `The workflow will now proceed to '${chosen}'${via}.`,
+                                endsTurn: true,
+                            };
                         }
                         // No selection recorded (the input request failed and
                         // was swallowed into the error channel). Leave the gate
                         // unmarked so the main loop re-runs it — retrying, or
                         // surfacing the human-gated abort guard.
                     }
-                    return ret === undefined ? `Transitioned to ${t.target}` : ret;
+                    // The state has changed, so this turn is over: the new
+                    // state owns the next prompt, the history mode and the
+                    // tool set. Without this the executor would ask the model
+                    // for a follow-up and an eager model would keep working —
+                    // a whole workflow was once run inside its first state's
+                    // turn, no later state ever seeing its own prompt.
+                    return { content: ret === undefined ? `Transitioned to ${t.target}` : ret, endsTurn: true };
                 }
             };
         });
@@ -1567,6 +1589,13 @@ export default class StateMachineAgent extends LLMAgent {
   private async invokeLLM(currentStateObj: AgentState): Promise<void> {
           const isReInvocation = (this.lastLLMInvocationState === currentStateObj.name);
           this.lastLLMInvocationState = currentStateObj.name;
+          if (!isReInvocation) {
+              // The automatic tool-round ceiling is per state visit: entering
+              // a state starts the count over, so a long workflow is not
+              // starved by its early states while a state that will not stop
+              // is still cut off.
+              this.getExecutor().setAutoToolRoundLimit?.(this.autoToolRoundLimit);
+          }
 
           let prompt: string;
           if (this.recoveryNudge) {
@@ -1720,6 +1749,15 @@ export default class StateMachineAgent extends LLMAgent {
                  throw error;
              }
              const errorMessage = error instanceof Error ? error.message : String(error);
+             // Say so, always. This path used to absorb the failure into an
+             // `[ERROR]` response entry and nothing else, so a state whose
+             // prompt could not even be built left no trace anywhere.
+             console.warn(`[${this.name}] Turn failed in state '${currentStateObj.name}': ${errorMessage}`);
+             this.instrumentation?.emit({
+                 type: InstrumentationEventType.PromptExecutionError,
+                 data: { error: errorMessage, state: currentStateObj.name, agentName: this.name },
+                 emitter: this.name,
+             });
 
              // A connection / network failure that survived the executor's
              // own internal retries is transient infrastructure, not a
@@ -2261,6 +2299,42 @@ export default class StateMachineAgent extends LLMAgent {
             return withMemory(substituteParams(currentState.prompt, this.stateParams));
         }
         return `You are in state '${this.currentState}'. What do you want to do?`;
+    }
+
+    /**
+     * Why the transition into `targetName` must not be taken right now, or
+     * null. Checks the target's prompt template for `$memory("key")` reads of
+     * keys nothing has written — the same check {@link getPromptForState}
+     * enforces, but made at the moment the model can still do something
+     * about it. Only inspects a literal `prompt` (which is what the factory's
+     * global generator renders): a state-level generator's output is not
+     * known until it runs, and the prompt-time check still covers it.
+     */
+    private memoryRefusalForTransition(targetName: string, toolName: string): string | null {
+        if (!this.strictMemoryRefs) return null;
+        const target = this.states.get(targetName);
+        if (!target || target.promptGenerator || !target.prompt) return null;
+        let template = target.prompt;
+        try {
+            template = substituteParams(target.prompt, this.stateParams);
+        } catch {
+            // Unresolvable `${param}` is the prompt path's problem, not ours.
+        }
+        const missing = findMissingMemoryRefs(template, this.workflowMemory);
+        if (missing.length === 0) return null;
+        const reason = new MissingMemoryReferenceError(
+            targetName,
+            missing,
+            this.workflowMemory.entries().map(([k]) => k),
+        ).message;
+        let canWrite = false;
+        try { canWrite = this.getExecutor().listTools().some(t => t.name === 'memory_set'); } catch { /* optional */ }
+        const fix = canWrite
+            ? `Write the missing key(s) with memory_set — if you already stored that content under a ` +
+              `different name, store it again under the expected key — and then call '${toolName}' again.`
+            : `This state cannot write memory, so the workflow definition itself is inconsistent; ` +
+              `report that as a blocker instead of retrying.`;
+        return `[TRANSITION_REFUSED] '${toolName}' was NOT taken; you are still in state '${this.currentState}'. ${reason} ${fix}`;
     }
 
     /** Live handle to the workflow's per-run key→value memory. */

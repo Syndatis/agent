@@ -67,7 +67,7 @@ export type SubagentEvent =
       kind: 'progress';
       runId: string;
       personaId: string;
-      phase: 'streaming' | 'retry' | 'limit';
+      phase: 'streaming' | 'retry' | 'limit' | 'error';
       message: string;
       elapsedMs?: number;
       source?: string;

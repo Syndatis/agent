@@ -59,6 +59,31 @@ describe('ChatWorkflowRunner report extraction', () => {
     expect(results.map((event) => event.data.id)).toEqual(calls.map((event) => event.data.id));
   });
 
+  test('mirrors a failed turn inside the workflow instead of dropping it', async () => {
+    // Every unmapped core event used to vanish here, so a state whose prompt
+    // could not be built left no trace in the chat.
+    const manager = fakeManager({
+      startWorkflow: vi.fn(async (_id: string, _inputs: unknown, opts: any) => {
+        opts.onEvent({
+          type: 'prompt_execution_error',
+          emitter: 'worker',
+          data: { error: 'prompt could not be built', state: 'critique' },
+        });
+        return 'exec-1';
+      }),
+    });
+    const runner = new ChatWorkflowRunner(manager);
+    const events: any[] = [];
+    runner.setEmitter((event) => events.push(event));
+
+    await runner.run({ workflowId: 'worker', inputs: {}, iterative: false });
+
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'prompt_execution_error',
+      data: expect.objectContaining({ error: 'prompt could not be built', state: 'critique', source: 'worker' }),
+    }));
+  });
+
   test('the declared result (report output param) wins over the last agent message', async () => {
     const runner = new ChatWorkflowRunner(fakeManager());
     const r = await runner.run({ workflowId: 'researcher', inputs: {}, iterative: false });

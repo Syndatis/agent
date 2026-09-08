@@ -382,6 +382,11 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
             };
         }
 
+        // A tool that ends the turn (a workflow transition, a terminator)
+        // hands control back to the caller instead of a follow-up completion.
+        const endedBy = this.consumeTurnEnd();
+        if (endedBy) return this.turnEndedResponse(parsedResponse, endedBy);
+
         const messagesToSend = this.prepareMessageHistory();
         const convertedMessages = this.convertMessagesToGeminiFormat(messagesToSend);
         return chunkHandler

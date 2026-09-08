@@ -617,6 +617,25 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       return state;
     }
 
+    case 'prompt_execution_error': {
+      // A turn inside the run failed or is being retried. Not a run-level
+      // fault — the run usually recovers — so the status stays; but it
+      // happened, and it belongs in the flow where it happened. A user stop
+      // already arrives as `error`, so it is not repeated here.
+      const message = typeof event.data === 'string' ? event.data : (optStr(data.error) ?? optStr(data.message));
+      if (!message || isUserStop(message)) return state;
+      const where = optStr(data.state);
+      state.entries.push({
+        kind: 'notice',
+        id: nextId(),
+        ts,
+        level: /retry/i.test(message) ? 'info' : 'error',
+        content: where ? `${message} (in state '${where}')` : message,
+        path: currentPath(state),
+      });
+      return state;
+    }
+
     case 'error':
     case 'workflow_failed': {
       const message = optStr(data.error) ?? optStr(data.message) ?? 'Unknown error';
@@ -870,7 +889,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         kind: 'notice',
         id: nextId(),
         ts,
-        level: phase === 'limit' ? 'error' : 'info',
+        level: phase === 'limit' || phase === 'error' ? 'error' : 'info',
         content: `Subagent ${str(data.personaId)}: ${message}`,
         path,
       });

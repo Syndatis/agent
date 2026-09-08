@@ -237,20 +237,19 @@ export async function runPersonaSubagent(
 
     // Flip the terminator flag AND interrupt the executor. `execute()` runs
     // its own auto-perform loop (below), which only ends when the model stops
-    // emitting tool calls. A model that ignores finalize's "stop working" hint
-    // keeps calling it, so the loop never returns and the outer `if (finalized)
-    // break` never gets a turn. Interrupting makes `execute()` unwind right
-    // after the first finalize — the outer loop checks `finalized` before it
-    // checks interruption, so this reads as a clean finish, not an abort.
+    // emitting tool calls. Both terminators END THE TURN (`endsTurn`): the
+    // executor answers the batch they were in and returns without asking the
+    // model for a follow-up, so `execute()` unwinds right after the first
+    // finalize and the loop below sees `finalized`. (This used to be done by
+    // interrupting the executor from inside the tool, which still let one
+    // more request leave for the provider before the abort caught up.)
     executor.addTool(wrap(makeFinalizeTool(() => {
       finalized = true;
-      executor.interrupt('Assignment finalized.');
     }, (value) => {
       report = value;
     })));
     executor.addTool(wrap(makeGiveUpTool(() => {
       finalized = true;
-      executor.interrupt('Assignment abandoned.');
     }, (value) => {
       failure = value;
     })));
@@ -587,6 +586,7 @@ function makeFinalizeTool(markDone: () => void, setReport: (value: string) => vo
       markDone();
       return 'Report delivered. This assignment is complete — stop working and make no further tool calls.';
     },
+    endsTurn: true,
   };
 }
 
@@ -610,6 +610,7 @@ function makeGiveUpTool(markDone: () => void, setFailure: (value: string) => voi
       markDone();
       return 'Assignment abandoned. Stop working and make no further tool calls.';
     },
+    endsTurn: true,
   };
 }
 
@@ -674,8 +675,7 @@ function bridgeInstrumentation(host: SubagentHost, personaId: string, runId: str
               ? event.data
               : str((event.data as Record<string, unknown> | undefined)?.error)
                 ?? String(event.data ?? 'Provider request failed; retrying.');
-            if (!/retry/i.test(message)) return;
-            host.emit({ kind: 'progress', runId, personaId, phase: 'retry', message });
+            host.emit({ kind: 'progress', runId, personaId, phase: /retry/i.test(message) ? 'retry' : 'error', message });
             return;
           }
           case InstrumentationEventType.StreamingProgress: {
@@ -784,12 +784,11 @@ function makeWorkflowHostBridge(host: SubagentHost, personaId: string, runId: st
               ? event.data
               : str((event.data as Record<string, unknown> | undefined)?.error)
                 ?? String(event.data ?? 'Provider request failed; retrying.');
-            if (!/retry/i.test(message)) return;
             host.emit({
               kind: 'progress',
               runId,
               personaId,
-              phase: 'retry',
+              phase: /retry/i.test(message) ? 'retry' : 'error',
               message,
               source: emitter,
             });

@@ -38,6 +38,16 @@ export type MessageImage = {
 export type ToolExecutionResult = {
     content: string;
     images?: MessageImage[];
+    /**
+     * When true, the executor finishes the current turn as soon as the tool
+     * batch this call belongs to has been answered, instead of asking the
+     * model for a follow-up completion. Set by tools whose success means
+     * "the caller must take over now" — a workflow transition (the next
+     * state has its own prompt and tool set) or a terminator. Overrides
+     * {@link Tool.endsTurn} for this one call, so a transition that was
+     * refused can return a plain string and keep the turn going.
+     */
+    endsTurn?: boolean;
 }
 
 export type Tool = {
@@ -46,6 +56,12 @@ export type Tool = {
     parameters: ToolParameter[];
     executor: (params: Record<string, unknown>) => Promise<string | ToolExecutionResult>;
     cleanup?: () => Promise<void>;
+    /**
+     * Every successful call of this tool ends the model's turn (see
+     * {@link ToolExecutionResult.endsTurn}). A result that sets `endsTurn`
+     * explicitly wins over this default.
+     */
+    endsTurn?: boolean;
 }
 
 export type NormalMessage = {
@@ -162,6 +178,12 @@ export type Response = {
      * outer loop instead of immediately starting a fresh, unbounded execute.
      */
     autoToolRoundLimitReached?: boolean;
+    /**
+     * Name of the tool that ended this turn early (see
+     * {@link ToolExecutionResult.endsTurn}). The tool batch it belonged to
+     * was fully answered in the history; no follow-up completion was made.
+     */
+    turnEndedBy?: string;
 }
 
 export type StreamingChunk = {

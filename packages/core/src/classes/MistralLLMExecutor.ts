@@ -446,6 +446,11 @@ protected async performExecuteStreaming(
             };
         }
 
+        // A tool that ends the turn (a workflow transition, a terminator)
+        // hands control back to the caller instead of a follow-up completion.
+        const endedBy = this.consumeTurnEnd();
+        if (endedBy) return this.turnEndedResponse(parsedResponse, endedBy);
+
         const messagesToSend = this.prepareMessageHistory();
         const formattedMessages = this.convertMessagesToMistralFormat(messagesToSend);
         return chunkHandler

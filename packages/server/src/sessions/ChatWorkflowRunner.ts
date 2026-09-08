@@ -251,6 +251,20 @@ export class ChatWorkflowRunner {
         });
         return;
       }
+      case InstrumentationEventType.PromptExecutionError: {
+        // A failed or retried turn inside the workflow. Every unmapped core
+        // event vanishes here, and this one used to: a state whose prompt
+        // could not even be built left no trace in the chat. Mirrored as the
+        // chat's own execution-error event so it lands where it happened.
+        const message = typeof event.data === 'string'
+          ? event.data
+          : String(d.error ?? d.message ?? 'Execution error');
+        this.emit({
+          type: 'prompt_execution_error',
+          data: { error: message, state: d.state, source: emitter },
+        });
+        return;
+      }
       case InstrumentationEventType.AgentProgress:
         // Only real state transitions carry a `toState`; other AgentProgress
         // events (context management, stuck-recovery) are skipped — except

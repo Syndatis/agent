@@ -99,6 +99,14 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
     protected autoPerformTool = false;
     private autoToolRoundLimit: number | null = null;
     private autoToolRoundCount = 0;
+    /**
+     * Name of the tool whose success ended the current turn (see
+     * `ToolExecutionResult.endsTurn`); consumed by the provider's tool loop
+     * right after the batch that contained it is answered.
+     */
+    private turnEndRequestedBy: string | null = null;
+    /** Consecutive dispatches of one tool that each returned only a short result. */
+    private streak: { name: string; count: number } = { name: '', count: 0 };
     protected systemPrompt: string | null = `The current date is ${new Date().toDateString()}. You are an LLM agent that will be tasked with performing a variety of coding, analysis, classification and other tasks.
        You will be given a set of instructions to follow. Respond to all queries as precisely as possible and follow all instructions given.
        Pay attention to your entire context and don't forget it. Plan your responses before you write them. If the user specifies an output format,
@@ -728,6 +736,7 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
     }
 
     async execute(prompt: string): Promise<Response> {
+        this.beginTurn();
         return this.withEmptyResponseRetry(() => this.withProviderRetry(() => this.performExecute(prompt)));
     }
 
@@ -735,6 +744,7 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         prompt: string,
         chunkHandler: (chunk: StreamingChunk) => void,
     ): Promise<Response> {
+        this.beginTurn();
         return this.withEmptyResponseRetry(() =>
             this.withProviderRetry(() => this.performExecuteStreaming(prompt, chunkHandler)),
         );
@@ -833,6 +843,7 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             }
             this.repeatRefusals.delete(this.repeatKey(toolCall));
             const raw = await tool.executor(toolCall.arguments);
+            if (BaseLLMExecutor.endsTurn(tool, raw)) this.turnEndRequestedBy = toolCall.name;
             const key = this.repeatKey(toolCall);
             if (BaseLLMExecutor.isMutationTool(toolCall.name)) {
                 // A DIFFERENT successful edit/transition between two verify
@@ -846,7 +857,9 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
                 }
                 this.lastMutationKey = key;
             }
-            const repeats = this.noteRepeat(toolCall, typeof raw === 'string' ? raw : (raw.content ?? ''));
+            const rawText = typeof raw === 'string' ? raw : (raw.content ?? '');
+            const repeats = this.noteRepeat(toolCall, rawText);
+            const nudges = this.loopNudge(toolCall, repeats) + this.noteStreak(toolCall, rawText);
 
             // Cap oversized tool responses so a single fat result
             // can't blow the LLM's context window. Two-stage: the new
@@ -861,11 +874,11 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             // content, not part of the character budget, and the
             // provider sizes them itself.
             if (typeof raw === 'string') {
-                const result = await this.persistOrTruncateToolResponse(raw, toolCall.name) + this.loopNudge(toolCall, repeats);
+                const result = await this.persistOrTruncateToolResponse(raw, toolCall.name) + nudges;
                 this.instrumentation?.emit({ type: InstrumentationEventType.ToolCallFinished, data: { toolCall: eventToolCall, result }, emitter: this.getName() });
                 return result;
             }
-            const text = await this.persistOrTruncateToolResponse(raw.content ?? '', toolCall.name) + this.loopNudge(toolCall, repeats);
+            const text = await this.persistOrTruncateToolResponse(raw.content ?? '', toolCall.name) + nudges;
             const out: ToolExecutionResult = raw.images && raw.images.length > 0
                 ? { content: text, images: raw.images }
                 : { content: text };
@@ -879,6 +892,99 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             this.instrumentation?.emit({ type: InstrumentationEventType.ToolCallFinished, data: { toolCall: eventToolCall, error }, emitter: this.getName() });
             throw error;
         }
+    }
+
+    /** Per-turn bookkeeping that must not leak from one prompt into the next. */
+    private beginTurn(): void {
+        this.turnEndRequestedBy = null;
+        this.streak = { name: '', count: 0 };
+    }
+
+    /** Whether this call's success ends the turn: the result's say wins over the tool's default. */
+    private static endsTurn(tool: Tool, result: string | ToolExecutionResult): boolean {
+        if (typeof result !== 'string' && typeof result.endsTurn === 'boolean') return result.endsTurn;
+        return tool.endsTurn === true;
+    }
+
+    /**
+     * The tool that asked to end the turn since the last check, clearing the
+     * request. Provider tool loops call this once the batch is answered and
+     * hand back {@link turnEndedResponse} instead of a follow-up completion.
+     */
+    protected consumeTurnEnd(): string | null {
+        const by = this.turnEndRequestedBy;
+        this.turnEndRequestedBy = null;
+        return by;
+    }
+
+    /**
+     * What a turn ended by a tool returns to the caller: this round's own
+     * content and calls, tagged with the tool that ended it. The calls stay
+     * on the response so the empty-response retry does not mistake a pure
+     * tool-call round for a blank turn and roll it back.
+     */
+    protected turnEndedResponse(parsedResponse: Response, endedBy: string): Response {
+        return {
+            content: parsedResponse.content ?? '',
+            thinking: parsedResponse.thinking,
+            thinkingSignature: parsedResponse.thinkingSignature,
+            tool_calls: parsedResponse.tool_calls,
+            rawApiResponse: parsedResponse.rawApiResponse,
+            turnEndedBy: endedBy,
+        };
+    }
+
+    /**
+     * The other loop signature: one tool, called over and over with DIFFERENT
+     * arguments, each call answered with nothing but a short acknowledgement.
+     * The exact-repeat guard above cannot see it (the arguments keep
+     * changing), yet it is what a model does when a call it believes it is
+     * making — a tool that does not exist in this context, or one written out
+     * as text — never produces a result: it keeps "trying" with the one tool
+     * that does answer. A run was observed doing this 253 times in a row with
+     * `memory_set("m1"…"m246")`. Long results reset the streak, and tools that
+     * READ are left alone entirely: a model reading forty file slices or
+     * trying twenty search patterns is working, not looping, even when each
+     * answer is short.
+     */
+    private static readonly STREAK_NUDGE_AT = 10;
+    private static readonly STREAK_NUDGE_EVERY = 10;
+    private static readonly STREAK_SHORT_RESULT_CHARS = 400;
+
+    /** Tools whose short answers are information, not acknowledgements. */
+    private static isStreakExempt(toolName: string): boolean {
+        return (
+            BaseLLMExecutor.isRepeatExempt(toolName) ||
+            /(?:^|_)(?:read|search|glob|list|find|get|show|fetch|query|lookup|symbols?|structure|contents?)(?:$|_)/i.test(toolName)
+        );
+    }
+
+    /** Record this call in the same-tool streak and return the nudge to append, or ''. */
+    private noteStreak(toolCall: ToolCall, rawText: string): string {
+        if (BaseLLMExecutor.isStreakExempt(toolCall.name)) {
+            this.streak = { name: '', count: 0 };
+            return '';
+        }
+        const short = rawText.length <= BaseLLMExecutor.STREAK_SHORT_RESULT_CHARS;
+        if (!short || toolCall.name !== this.streak.name) {
+            this.streak = { name: toolCall.name, count: short ? 1 : 0 };
+            return '';
+        }
+        this.streak.count += 1;
+        const n = this.streak.count;
+        if (n < BaseLLMExecutor.STREAK_NUDGE_AT || (n - BaseLLMExecutor.STREAK_NUDGE_AT) % BaseLLMExecutor.STREAK_NUDGE_EVERY !== 0) {
+            return '';
+        }
+        const names = this.tools.map((t) => `\`${t.name}\``).join(', ');
+        return (
+            `\n\n[loop guard] You have now called \`${toolCall.name}\` ${n} times in a row with no other ` +
+            `tool in between, and every one of those calls returned only a short acknowledgement. ` +
+            `If you are waiting for some OTHER tool call to take effect, it is not being executed: ` +
+            `the only tools that exist right now are ${names}. A tool that is not in that list cannot ` +
+            `be called from here, no matter how the call is written. Do something genuinely ` +
+            `different — use what you already have, call a transition or terminator tool if one is ` +
+            `listed, or finish with a plain-text answer.`
+        );
     }
 
     /** Text half of a tool result (a bare string IS the text). */
