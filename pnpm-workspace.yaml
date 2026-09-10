@@ -66,7 +66,9 @@ overrides:
   # skipped IDN, GHSA-5jgf-p345-68v8 / f65p-4m7j-42xc / fph4-wmhf-6fwf /
   # jqff-g426-hqxp); 3.1.6 is the first release clear of all four.
   'fast-uri@>=3.0.0 <3.1.6': 3.1.6
-  'hono@<4.12.34': 4.12.34
+  # GHSA-gqvv-2mrq-wpjv / g6gw-c38x-mqfc / crvj-82cr-hjcx (2026-09); 4.13.5 clears all
+  # three. Reached transitively through the MCP SDK's node-server adapter.
+  'hono@<4.13.5': 4.13.5
   'ip-address@<=10.3.0': 10.3.1
   # GHSA-x5fp-wj9c-mxmx (array-limit bypass) and GHSA-4mjr-xmp4-gh2g
   # (DoS via attacker-controlled isBuffer); 6.16.0 clears both. Reached
