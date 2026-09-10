@@ -1,7 +1,7 @@
 {
   "id": "planner",
   "name": "Planner",
-  "description": "Turns a goal into an executable implementation plan. Plans only \u2014 never implements.",
+  "description": "Turns a goal into an executable implementation plan. Plans only — never implements.",
   "mcpServers": [],
   "fileSizeLimit": 10485760,
   "allowedFileTypes": [],
@@ -11,12 +11,24 @@
   "nativePlugins": [
     "file-system",
     "code-structure",
-    "project-notes"
+    "project-notes",
+    "knowledge-base"
   ],
   "allowedNativeTools": [
-    "fs_read", "fs_search", "fs_glob",
-    "show_structure", "list_symbols", "find_symbol", "referencing_symbols", "symbol_contents",
-    "notes_read"
+    "fs_read",
+    "fs_search",
+    "fs_glob",
+    "show_structure",
+    "list_symbols",
+    "find_symbol",
+    "referencing_symbols",
+    "symbol_contents",
+    "notes_read",
+    "kb_query",
+    "kb_get",
+    "kb_topics",
+    "kb_add",
+    "kb_update"
   ],
   "workflows": [
     {

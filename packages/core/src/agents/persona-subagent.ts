@@ -37,6 +37,7 @@ import {
 } from '../lib/subagent-host.js';
 import { ToolCallEventCorrelator } from '../lib/ToolCallEventCorrelator.js';
 import { runWithWorkingDirectory } from '../lib/working-directory.js';
+import { appendKnowledgeContext } from '../plugins/builtin/knowledge-base/index.js';
 import { appendProjectContext } from '../plugins/builtin/project-notes/index.js';
 import { getNativePluginLoader } from '../plugins/NativePluginLoader.js';
 import { ConnectionService } from '../services/ConnectionService.js';
@@ -234,6 +235,12 @@ export async function runPersonaSubagent(
 
   try {
     await attachPersonaTools(executor, persona, host, personaId, runId);
+    // The knowledge-base protocol rides the system prompt of every persona
+    // that carries the plugin's tools: query before relying on how something
+    // behaves, record what was learned after.
+    if (executor.listTools().some((t) => t.name === 'kb_query')) {
+      executor.setSystemPrompt(appendKnowledgeContext(executor.getSystemPrompt() ?? systemPrompt).prompt);
+    }
 
     // Flip the terminator flag AND interrupt the executor. `execute()` runs
     // its own auto-perform loop (below), which only ends when the model stops

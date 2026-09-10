@@ -1,0 +1,164 @@
+# The knowledge base
+
+A shared, persistent store of what agents have established about libraries,
+tools, APIs, projects and conventions. It outlives sessions and projects, is
+read by every agent that carries the `knowledge-base` plugin, and is kept
+consistent by a consolidation workflow.
+
+## What is stored
+
+An entry is a **claim**, filed by three metadata keys:
+
+| key | meaning | examples |
+|---|---|---|
+| `type` | broad kind | `library`, `tool`, `api`, `project`, `convention`, `hardware` |
+| `subtype` | narrower kind | `ml`, `web`, `build`, `gpu` |
+| `topic` | the subject | `ggml`, `d3`, `cmake`, a project name |
+
+Keys are matched exactly and case-insensitively (stored lower-case). Beyond the
+keys an entry has a `title`, the `content` (the claim in full: what is true,
+for which version, with what caveats), `evidence` (how it was established),
+a `confidence` (`verified` / `likely` / `unverified`), tags, who wrote it and
+in which project, and a version.
+
+Entries are never edited in place. A correction is a **new version** that
+supersedes the old one, which stays on file as history. Every entry is in one
+of three states:
+
+- `active` — the current claim on its subject.
+- `superseded` — replaced (by a newer version, a merge, or a resolution) or
+  retired. Not returned by default.
+- `conflict` — a consolidated entry carrying two positions the evidence could
+  not settle. Returned by queries **with a warning**, listed for the user,
+  until someone resolves it.
+
+## The engine
+
+Storage is [Grizabella](https://github.com/pwilkin/grizabella), a tri-layer
+memory framework (SQLite for the relational view, LanceDB for embeddings,
+Kuzu/LadybugDB for the graph), driven through its MCP server. The framework
+spawns `grizabella-mcp` over stdio on first use and keeps it for the life of
+the process.
+
+Schema, created on first use:
+
+- object type `KnowledgeEntry` with the fields above plus `search_text`
+  (`title` + `content`, the embedding source);
+- embedding `KnowledgeEntry_search` over `search_text`, model
+  `huggingface/mixedbread-ai/mxbai-embed-large-v1` (Grizabella's default —
+  changing it later invalidates every stored vector);
+- relations `SUPERSEDES` (newer → older, with a reason) and `CONFLICTS_WITH`
+  (a conflict entry → each position it holds).
+
+### Installing the engine
+
+```bash
+uv tool install --python 3.13 grizabella
+```
+
+puts `grizabella-mcp` on `PATH`. Grizabella needs Python 3.12 or 3.13 and
+brings torch, LanceDB and Kuzu with it (several GB). The first query downloads
+the embedding model.
+
+Configuration lives in `~/.synagent/plugins/knowledge-base.json` (all keys
+optional):
+
+```json
+{
+  "enabled": true,
+  "command": "grizabella-mcp",
+  "args": [],
+  "dbPath": "~/.synagent/knowledge/db",
+  "useGpu": false,
+  "embeddingModel": "huggingface/mixedbread-ai/mxbai-embed-large-v1"
+}
+```
+
+Environment overrides: `SYNDATIS_KB_DISABLED=1`, `SYNDATIS_KB_COMMAND`,
+`SYNDATIS_KB_DB_PATH`. `SYNDATIS_DEBUG_KB=1` echoes the server's stderr.
+
+When the engine cannot start, every knowledge tool answers
+`{ "ok": false, "error": "Knowledge base unavailable: …" }` with the install
+hint, agents carry on without it, and the prompt section is left out. A
+failed start is remembered for a minute so a burst of calls does not spawn a
+Python process each.
+
+Known engine quirk (Grizabella 0.6.1 with fastmcp 2.14): the `tools/list`
+response cannot be serialised because `execute_complex_query`'s recursive
+input schema comes out circular, and the server dies on the next request. The
+framework's client never lists tools — it calls the handful it needs by name —
+so it is unaffected. A generic MCP client (an IDE, `uv tool run fastmcp`)
+would hang; pin the engine's lockfile versions (`fastmcp==2.13.3`) for those.
+
+## The plugin
+
+`knowledge-base` is a native plugin (`packages/core/src/plugins/builtin/knowledge-base`)
+with three abilities:
+
+| ability | tools |
+|---|---|
+| `knowledge:read` | `kb_query` (by keys and/or a free-text `question`), `kb_get` (one entry with its history links), `kb_topics` (what is on file) |
+| `knowledge:write` | `kb_add`, `kb_update` (new version + reason), `kb_retire` |
+| `knowledge:curate` | `kb_find_conflicts`, `kb_resolve`, `kb_merge`, `kb_flag_conflict`, `kb_pending_conflicts` |
+
+Every tool returns JSON with `ok`. A query result marks a conflict entry with
+`"warning": "UNRESOLVED CONFLICT — …"`.
+
+## When agents use it
+
+The protocol is: **query before relying on how something behaves, record
+what you learned after.** It reaches agents three ways.
+
+1. **System prompt.** Every chat and persona subagent whose tools include the
+   plugin gets a "Knowledge base" section — the protocol plus a compact index
+   of the topics on file (`library/ml: ggml (4), llama.cpp (7); …`), refreshed
+   in the background once a minute. See `appendKnowledgeContext`.
+2. **Personas.** All shipped personas carry the plugin; the read-only ones
+   allow the read tools plus `kb_add` / `kb_update`, since establishing facts
+   is what they do.
+3. **Workflows.** Exploration states of the shipped workflows have
+   `knowledge:read` and a line telling the model to check the base first;
+   synthesis states (`finalize`, `compose`, `merge`, `summarize`) have
+   `knowledge:write` and a line telling it to record what it verified.
+   Installed copies under `~/.synagent/workflows` and `~/.synagent/personas`
+   are not overwritten on install; run `node packages/core/scripts/install.js
+   --force-overwrite` to refresh them, or add the abilities by hand.
+
+## Consolidation
+
+`knowledge-consolidator` is a shipped workflow (run it from the Researcher
+persona as `run_knowledge_consolidator`, or directly). It:
+
+1. **surveys** the base — `kb_find_conflicts` returns every type/subtype/topic
+   with more than one current entry, plus look-alike pairs filed under
+   different topics — and sorts the clusters into contradictions, duplicates,
+   misfiled pairs and harmless overlap;
+2. **investigates** each cluster against evidence of its own (documentation,
+   the library's source, the project directory when one is given, or a
+   reproduction), then acts once: `kb_resolve` when the evidence picks a
+   winner, `kb_merge` for duplicates, `kb_update` with a new topic for a
+   misfiled entry — or, when the evidence cannot decide, `kb_flag_conflict`,
+   which replaces the contradicting entries with one entry that states both
+   positions and carries a `conflict_note` saying what would settle it;
+3. **reports**, unresolved conflicts first: that report is how the user is
+   signalled. Until someone resolves them (`kb_resolve` with one position, or
+   `kb_update` with the answer), those entries keep showing up in queries with
+   their warning, and `kb_pending_conflicts` lists them.
+
+## Code map
+
+- `packages/core/src/services/knowledge/types.ts` — domain shapes and the
+  store contract (the slice of Grizabella the base uses).
+- `packages/core/src/services/knowledge/GrizabellaClient.ts` — the MCP stdio
+  client; long handshake timeout for the Python cold start; respawns after a
+  dead server.
+- `packages/core/src/services/knowledge/KnowledgeBase.ts` — schema, filing,
+  versions, queries, curation.
+- `packages/core/src/services/knowledge/index.ts` — configuration and the
+  process-wide instance (`openKnowledgeBase`).
+- `packages/core/src/plugins/builtin/knowledge-base/index.ts` — the tools and
+  the prompt section.
+- `packages/core/workflows/knowledge-consolidator.json` — the workflow.
+- Tests: `packages/core/test/unit/knowledgeBase.test.ts` (against an
+  in-memory store with the same semantics, `knowledgeStoreFake.ts`) and
+  `knowledgeBasePlugin.test.ts`.

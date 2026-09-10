@@ -6,7 +6,10 @@
   "defaultHistoryMode": "clear",
   "maxIterations": 80,
   "allowTrustedExpressions": true,
-  "tags": ["planning", "code"],
+  "tags": [
+    "planning",
+    "code"
+  ],
   "inputParameters": [
     {
       "name": "task",
@@ -46,8 +49,15 @@
       "name": "explore",
       "type": "SimpleTask",
       "description": "Read-only reconnaissance: current project state, existing verification infrastructure, and the reference material.",
-      "prompt": "You are preparing to PLAN (not implement) the following task:\n\n**Task:** ${task}\n**Project:** ${projectFolder}\n**Reference material (may be empty):** ${referenceDocs}\n\n**Recon — read-only, no edits:**\n1. Read the project's persistent notes if present (`.synagent/notes.md`) and any PROGRESS/PLAN documents in docs/ — prior constraints and prior art bind this plan.\n2. Map the parts of the project the task touches (fs_glob + show_structure; read selectively).\n3. Inventory the VERIFICATION infrastructure that already exists: test harnesses, golden/parity tooling, benchmark scripts, CI. For each, note how it is invoked and what it can measure. This determines which gates are runnable on day one and which need building first.\n4. Read each file listed in referenceDocs.\n\nWrite to memory:\n- `memory_set('project_context', '<current state relevant to the task, with file paths>')`\n- `memory_set('verification_inventory', '<each harness: invocation command + what it measures; plus what is MISSING for this task>')`\n\nThen take the `next` transition.",
-      "abilities": ["file:read", "file:list", "file:search", "file:structured", "memory:write"],
+      "prompt": "You are preparing to PLAN (not implement) the following task:\n\n**Task:** ${task}\n**Project:** ${projectFolder}\n**Reference material (may be empty):** ${referenceDocs}\n\n**Recon — read-only, no edits:**\n1. Read the project's persistent notes if present (`.synagent/notes.md`) and any PROGRESS/PLAN documents in docs/ — prior constraints and prior art bind this plan.\n2. Map the parts of the project the task touches (fs_glob + show_structure; read selectively).\n3. Inventory the VERIFICATION infrastructure that already exists: test harnesses, golden/parity tooling, benchmark scripts, CI. For each, note how it is invoked and what it can measure. This determines which gates are runnable on day one and which need building first.\n4. Read each file listed in referenceDocs.\n\nWrite to memory:\n- `memory_set('project_context', '<current state relevant to the task, with file paths>')`\n- `memory_set('verification_inventory', '<each harness: invocation command + what it measures; plus what is MISSING for this task>')`\n\nThen take the `next` transition.\n\nKnowledge base: before relying on how a library, tool or API behaves, check the shared knowledge base — `kb_query` by type/subtype/topic or with a question — and treat any entry marked UNRESOLVED CONFLICT as a warning to verify first.",
+      "abilities": [
+        "file:read",
+        "file:list",
+        "file:search",
+        "file:structured",
+        "memory:write",
+        "knowledge:read"
+      ],
       "transitions": [
         {
           "name": "next",
@@ -61,7 +71,9 @@
       "type": "SimpleTask",
       "description": "Draft the plan: modules in dependency order, each with a runnable, measurable completion gate.",
       "prompt": "Draft the implementation plan.\n\n**Task:** ${task}\n**Project context:** $memory(\"project_context\")\n**Verification inventory:** $memory(\"verification_inventory\")\n\n**Plan structure (Markdown):**\n1. `## Goal` — one paragraph, including the overall definition of done as a RUNNABLE acceptance check (an exact command and what its output must show).\n2. `## Modules` — the work broken into modules in dependency order. For EACH module:\n   - **Scope**: what is built/changed, which files.\n   - **Gate**: the completion gate — an exact command that can be executed, and a measurable pass criterion (numeric threshold, exact expected output, or observable artifact). 'It compiles' and 'code review looks good' are NOT gates. For numerical code, gates are reference-comparison thresholds (e.g. `./build/ts-test dasheng-adapter — content rel_l2 < 1e-4`).\n   - **Gate availability**: whether the gate is runnable TODAY per the verification inventory. If not, the harness work to make it runnable is itself the FIRST item in this module's scope — a gate that cannot run is a wish.\n3. `## Order & checkpoints` — the sequence, with the rule stated explicitly: a module's gate must PASS before any dependent module starts; a failing gate is a hard stop, never 'future work'.\n4. `## Risks` — what is most likely to go wrong, and for each risk which gate catches it.\n5. `## Non-goals` — explicitly out of scope.\n6. `## Process rules` — commit after every passing gate; record each gate result in the persistent notes (Progress section); update the plan document itself if reality diverges.\n\nWrite the draft to memory: `memory_set('draft_plan', '<the full draft>')`.\nThen take the `next` transition.",
-      "abilities": ["memory:write"],
+      "abilities": [
+        "memory:write"
+      ],
       "transitions": [
         {
           "name": "next",
@@ -75,7 +87,9 @@
       "type": "SimpleTask",
       "description": "Adversarial gate review: every module must have a runnable, measurable gate; weak gates get rewritten.",
       "prompt": "You are the adversarial reviewer of an implementation plan. Your ONLY job is to attack the gates.\n\n**Task:** ${task}\n**Verification inventory:** $memory(\"verification_inventory\")\n**Draft plan:**\n$memory(\"draft_plan\")\n\n**For every module, ask:**\n1. Is the gate an EXACT runnable command? (If a human couldn't paste it into a shell, it fails review.)\n2. Is the pass criterion measurable — a number, an exact string, an artifact that exists or doesn't? ('works', 'passes review', 'builds cleanly' fail review.)\n3. Can the gate run at the point in the sequence where it's needed? If it depends on a harness that doesn't exist yet, is building that harness scheduled BEFORE the module?\n4. Would this gate have caught a plausible catastrophic bug in this module? (For numerical code: would output-uncorrelated-with-reference — rel_l2 ≈ 1.0 — fail this gate loudly?)\n5. Is there any path through the plan where code gets declared done without an executed command proving it?\n\nWrite your findings to memory as `memory_set('critique', '<numbered list: module → verdict (OK / WEAK + why) → required rewrite of the gate if WEAK>')`. Be merciless; a plan with unfalsifiable gates is worse than no plan because it manufactures false confidence.\n\nThen take the `next` transition.",
-      "abilities": ["memory:write"],
+      "abilities": [
+        "memory:write"
+      ],
       "transitions": [
         {
           "name": "next",
@@ -88,8 +102,14 @@
       "name": "finalize",
       "type": "SimpleTask",
       "description": "Merge the critique, write the plan document into docs/, and seed the gate checklist into the persistent notes.",
-      "prompt": "Finalize the implementation plan.\n\n**Task:** ${task}\n**Draft:**\n$memory(\"draft_plan\")\n**Critique:**\n$memory(\"critique\")\n\n**Steps:**\n1. Merge: apply every required rewrite from the critique. No WEAK gate survives.\n2. Choose the path: `docs/IMPLEMENTATION_PLAN-<kebab-case-slug>.md` (slug from the task). Write the final plan there with `fs_write` (project-relative path; pass `create_dirs=true` if `docs/` does not exist).\n3. Seed the persistent notes: read `.synagent/notes.md` if it exists (fs_read; a missing file is fine), then write it back (fs_write) preserving ALL existing content and appending/updating a `## Plan gates` section containing a checklist:\n   `- [ ] <module>: <gate command> → <criterion>` for every module, plus a line `Plan: <planPath>`.\n   NEVER drop existing notes content — append only.\n4. Take the `done` transition with `plan` set to the full document text and `plan_path` set to the project-relative path.",
-      "abilities": ["file:read", "file:write", "memory:write"],
+      "prompt": "Finalize the implementation plan.\n\n**Task:** ${task}\n**Draft:**\n$memory(\"draft_plan\")\n**Critique:**\n$memory(\"critique\")\n\n**Steps:**\n1. Merge: apply every required rewrite from the critique. No WEAK gate survives.\n2. Choose the path: `docs/IMPLEMENTATION_PLAN-<kebab-case-slug>.md` (slug from the task). Write the final plan there with `fs_write` (project-relative path; pass `create_dirs=true` if `docs/` does not exist).\n3. Seed the persistent notes: read `.synagent/notes.md` if it exists (fs_read; a missing file is fine), then write it back (fs_write) preserving ALL existing content and appending/updating a `## Plan gates` section containing a checklist:\n   `- [ ] <module>: <gate command> → <criterion>` for every module, plus a line `Plan: <planPath>`.\n   NEVER drop existing notes content — append only.\n4. Take the `done` transition with `plan` set to the full document text and `plan_path` set to the project-relative path.\n\nKnowledge base: record the durable, verified knowledge you established here with `kb_add` (claims with version and evidence, not narration), and correct an entry that proved wrong with `kb_update` and the reason. Skip project-transient facts.",
+      "abilities": [
+        "file:read",
+        "file:write",
+        "memory:write",
+        "knowledge:read",
+        "knowledge:write"
+      ],
       "transitions": [
         {
           "name": "done",
@@ -106,7 +126,10 @@
       "name": "end",
       "type": "End",
       "description": "Terminal. Emits `plan`, `planPath`.",
-      "outputParams": ["plan", "planPath"],
+      "outputParams": [
+        "plan",
+        "planPath"
+      ],
       "successMessage": "Implementation plan written."
     }
   ]

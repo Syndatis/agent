@@ -12,13 +12,26 @@
     "web-access",
     "file-system",
     "code-structure",
-    "project-notes"
+    "project-notes",
+    "knowledge-base"
   ],
   "allowedNativeTools": [
-    "web_search", "fetch_content",
-    "fs_read", "fs_search", "fs_glob",
-    "show_structure", "list_symbols", "find_symbol", "referencing_symbols", "symbol_contents",
-    "notes_read"
+    "web_search",
+    "fetch_content",
+    "fs_read",
+    "fs_search",
+    "fs_glob",
+    "show_structure",
+    "list_symbols",
+    "find_symbol",
+    "referencing_symbols",
+    "symbol_contents",
+    "notes_read",
+    "kb_query",
+    "kb_get",
+    "kb_topics",
+    "kb_add",
+    "kb_update"
   ],
   "workflows": [
     {

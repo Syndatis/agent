@@ -6,7 +6,11 @@
   "defaultHistoryMode": "clear",
   "maxIterations": 150,
   "allowTrustedExpressions": true,
-  "tags": ["research", "code", "porting"],
+  "tags": [
+    "research",
+    "code",
+    "porting"
+  ],
   "inputParameters": [
     {
       "name": "sourcePath",
@@ -53,7 +57,11 @@
       "type": "SimpleTask",
       "description": "Resolve `sourcePath` into a readable local directory: verify a local path, or shallow-clone a git URL / HuggingFace repo id into <project>/.synagent/sources/.",
       "prompt": "You are preparing the reference source for a code study.\n\n**Source:** ${sourcePath}\n**Project:** ${projectFolder}\n\n**Task — resolve the source into a LOCAL, READABLE directory:**\n\n1. If `sourcePath` is an existing local path (starts with `/` or `~`): verify it exists with `ls`. If it's a file, use its parent directory as the source root.\n2. If it's a git URL (`https://github.com/...`, `git@...`, or ends in `.git`): shallow-clone it: `git clone --depth 1 <url> ${projectFolder}/.synagent/sources/<repo-name>`. If that directory already exists, reuse it (`git -C <dir> pull --ff-only` is optional; do NOT delete anything).\n3. If it looks like a HuggingFace repo id (`org/name`, no scheme): FIRST check the local HF cache — `ls ~/.cache/huggingface/modules/transformers_modules/ 2>/dev/null` and `ls ~/.cache/huggingface/hub/ 2>/dev/null | grep -i <name>` — a cached copy is already downloaded and instantly readable. Otherwise clone `https://huggingface.co/<org>/<name>` (shallow, into `${projectFolder}/.synagent/sources/<name>`); if the clone stalls on LFS objects, set `GIT_LFS_SKIP_SMUDGE=1` — you need the .py/.json files, not the weights.\n4. Confirm the resolved directory actually contains source files (`find <dir> -maxdepth 2 -name '*.py' -o -name '*.cpp' -o -name '*.rs' -o -name '*.ts' | head`). If it is empty or unreadable, STOP and use the `failed` transition with a precise explanation — do not improvise an alternative source.\n\nWrite the result to memory: `memory_set('source_root', '<absolute resolved directory>')` and `memory_set('source_kind', 'local|git|huggingface')`.\n\nThen take the `next` transition.",
-      "abilities": ["shell:exec", "file:list", "memory:write"],
+      "abilities": [
+        "shell:exec",
+        "file:list",
+        "memory:write"
+      ],
       "transitions": [
         {
           "name": "next",
@@ -75,8 +83,15 @@
       "name": "outline",
       "type": "SimpleTask",
       "description": "Map the source tree and select the modules relevant to the question (max 12).",
-      "prompt": "You are outlining a reference implementation for a code study.\n\n**Question to answer:** ${question}\n**Source root:** $memory(\"source_root\")\n\n**Task:**\n1. Map the tree: `fs_glob` for source files under the root (`**/*.py`, `**/*.cpp`, etc. as appropriate). Skip tests, examples and generated files unless the question is about them.\n2. For the most promising files, use `show_structure` / `list_symbols` to see classes and functions without reading whole files.\n3. Select the modules (files, or specific classes within files) that must be studied to answer the question. Fewer, deeper is better — cap at 12. Include configuration files (config.json, *_config.py) when constants matter; for reimplementation questions they almost always do.\n\nWrite the selection to memory as a JSON array:\n`memory_set('modules', JSON.stringify([{\"path\": \"<path relative to source root>\", \"focus\": \"<what to extract from this module, tied to the question>\"}, ...]))`\n\nThen take the `next` transition.",
-      "abilities": ["file:read", "file:list", "file:search", "file:structured", "memory:write"],
+      "prompt": "You are outlining a reference implementation for a code study.\n\n**Question to answer:** ${question}\n**Source root:** $memory(\"source_root\")\n\n**Task:**\n1. Map the tree: `fs_glob` for source files under the root (`**/*.py`, `**/*.cpp`, etc. as appropriate). Skip tests, examples and generated files unless the question is about them.\n2. For the most promising files, use `show_structure` / `list_symbols` to see classes and functions without reading whole files.\n3. Select the modules (files, or specific classes within files) that must be studied to answer the question. Fewer, deeper is better — cap at 12. Include configuration files (config.json, *_config.py) when constants matter; for reimplementation questions they almost always do.\n\nWrite the selection to memory as a JSON array:\n`memory_set('modules', JSON.stringify([{\"path\": \"<path relative to source root>\", \"focus\": \"<what to extract from this module, tied to the question>\"}, ...]))`\n\nThen take the `next` transition.\n\nKnowledge base: before relying on how a library, tool or API behaves, check the shared knowledge base — `kb_query` by type/subtype/topic or with a question — and treat any entry marked UNRESOLVED CONFLICT as a warning to verify first.",
+      "abilities": [
+        "file:read",
+        "file:list",
+        "file:search",
+        "file:structured",
+        "memory:write",
+        "knowledge:read"
+      ],
       "transitions": [
         {
           "name": "next",
@@ -105,7 +120,12 @@
       "type": "SimpleTask",
       "description": "Per-module worker: read the actual code and produce an equation map — exact ops, shapes, norms, activations, constants, weight names.",
       "prompt": "You are studying module #${module_index} of a reference implementation.\n\n**Question driving the study:** ${question}\n**Source root:** $memory(\"source_root\")\n**Module:**\n${module}\n\n**Task — produce an EQUATION MAP of this module by READING THE CODE.** Open the file (and anything it directly imports that you need for exactness). Extract, with file:line references and short verbatim quotes:\n\n- **Operation sequence**: the exact order of operations in each forward path (e.g. `x = x + tanh(1 - gate_msa) * attn(modulate(norm1(x), shift, scale))`). Quote the line.\n- **Tensor shapes** at each step, including any transpose/reshape/permute and its exact semantics.\n- **Normalization**: LayerNorm vs RMSNorm vs GroupNorm, the epsilon, elementwise-affine or not, and WHERE each is applied (incl. qk-norm).\n- **Activations**: the exact variant — `gelu` tanh-approx vs erf, silu, relu — and which chunk feeds value vs gate in gated units (GEGLU etc.).\n- **Positional encodings / embeddings**: RoPE variant (interleaved vs rotate-half/NEOX), frequency base, timestep-embedding formula.\n- **Constants**: every magic number WITH the config key it comes from (`istft_hop = config.istft_hop  # 320` — note when an adjacent, similarly-named key exists that could be confused).\n- **Weight names and shapes** as they appear in the state dict, incl. fused weights and their slicing (`in_proj_weight` q/k/v layout, strides).\n- **Structural features easy to omit**: skip connections and their exact wiring, residual gates, upsamplers/downsamplers, padding modes and trims, masking.\n\n**Hard rules (postmortem-derived):**\n- ONLY what the code says. If something is ambiguous or defined elsewhere and unreadable, write `UNRESOLVED: <what and where to look>` — never fill gaps from what similar models 'usually' do. A wrong guess here becomes a silent numerical bug downstream.\n- Prefer quoting one decisive line over paraphrasing three.\n\nWrite the map to memory: `memory_set('finding_${module_index}', '<the equation map, Markdown>')`.\nThen take the `next` transition.",
-      "abilities": ["file:read", "file:search", "file:structured", "memory:write"],
+      "abilities": [
+        "file:read",
+        "file:search",
+        "file:structured",
+        "memory:write"
+      ],
       "transitions": [
         {
           "name": "next",
@@ -118,8 +138,13 @@
       "name": "compose",
       "type": "SimpleTask",
       "description": "Assemble the equation maps into one reference document and write it into the project's docs/.",
-      "prompt": "Compose the final reference document.\n\n**Question:** ${question}\n**Source:** ${sourcePath} (resolved: $memory(\"source_root\"))\n**Requested output path (may be empty):** ${reportPath}\n\n**All equation maps:**\n$memory()\n\n**Task:**\n1. Assemble every `finding_*` into one coherent Markdown document ordered by data flow (inputs → outputs). Structure: a short 'How to use this document' preamble; one `##` section per module; a final `## UNRESOLVED` section collecting every UNRESOLVED marker (empty section = state 'none').\n2. Preserve the file:line references and verbatim quotes — they are the audit trail. Do not smooth over or summarize away exactness.\n3. Determine the output path: use `${reportPath}` if non-empty; otherwise `docs/code-reference-<kebab-case-topic>.md` derived from the question. The path is PROJECT-RELATIVE.\n4. Write the document there with `fs_write` (the project directory is your working directory; pass `create_dirs=true` if the parent directory does not exist).\n5. Take the `done` transition with `report` set to the full document text and `report_path` set to the project-relative path you wrote.",
-      "abilities": ["file:write", "memory:write"],
+      "prompt": "Compose the final reference document.\n\n**Question:** ${question}\n**Source:** ${sourcePath} (resolved: $memory(\"source_root\"))\n**Requested output path (may be empty):** ${reportPath}\n\n**All equation maps:**\n$memory()\n\n**Task:**\n1. Assemble every `finding_*` into one coherent Markdown document ordered by data flow (inputs → outputs). Structure: a short 'How to use this document' preamble; one `##` section per module; a final `## UNRESOLVED` section collecting every UNRESOLVED marker (empty section = state 'none').\n2. Preserve the file:line references and verbatim quotes — they are the audit trail. Do not smooth over or summarize away exactness.\n3. Determine the output path: use `${reportPath}` if non-empty; otherwise `docs/code-reference-<kebab-case-topic>.md` derived from the question. The path is PROJECT-RELATIVE.\n4. Write the document there with `fs_write` (the project directory is your working directory; pass `create_dirs=true` if the parent directory does not exist).\n5. Take the `done` transition with `report` set to the full document text and `report_path` set to the project-relative path you wrote.\n\nKnowledge base: record the durable, verified knowledge you established here with `kb_add` (claims with version and evidence, not narration), and correct an entry that proved wrong with `kb_update` and the reason. Skip project-transient facts.",
+      "abilities": [
+        "file:write",
+        "memory:write",
+        "knowledge:read",
+        "knowledge:write"
+      ],
       "transitions": [
         {
           "name": "done",
@@ -136,14 +161,20 @@
       "name": "end",
       "type": "End",
       "description": "Terminal. Emits `report`, `reportPath`.",
-      "outputParams": ["report", "reportPath"],
+      "outputParams": [
+        "report",
+        "reportPath"
+      ],
       "successMessage": "Code research complete — reference document written."
     },
     {
       "name": "end_failed",
       "type": "End",
       "description": "Terminal for an unresolvable source.",
-      "outputParams": ["report", "reportPath"],
+      "outputParams": [
+        "report",
+        "reportPath"
+      ],
       "successMessage": "Code research aborted: source could not be resolved."
     }
   ]

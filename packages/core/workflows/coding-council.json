@@ -84,7 +84,9 @@
         "secondaryConnection": "params.get('secondaryConnection')",
         "tertiaryConnection": "params.get('tertiaryConnection')"
       },
-      "returnParams": ["plan"],
+      "returnParams": [
+        "plan"
+      ],
       "targetState": "edit"
     },
     {
@@ -104,9 +106,10 @@
         "shell:exec",
         "internet:search",
         "internet:fetch",
-        "internet:browse"
+        "internet:browse",
+        "knowledge:read"
       ],
-      "prompt": "You are the PRIMARY implementer. Project directory: ${projectFolder}\n\nUser request: ${query}\n\nAgreed plan:\n${plan}\n\nReviewer feedback from the previous round (empty on the first round — address it if present):\n- Secondary reviewer: ${reviewNotes || '(none yet)'}\n- Tertiary reviewer: ${reviewNotes2 || '(none yet)'}\n\nYou start THIS round with a FRESH context: work from the agreed plan, the reviewer feedback above, and the CURRENT state of the files on disk (read them as needed) — do not assume you remember earlier turns. Apply the changes to the project NOW using the file-write / file-edit / shell tools. Make the edits real — do not just describe them. When you have finished THIS round, call `submit_edit` with:\n- `changeSummary` = what you changed this round.\n- `primarySatisfied` = true ONLY if you believe no further changes are needed at all.",
+      "prompt": "You are the PRIMARY implementer. Project directory: ${projectFolder}\n\nUser request: ${query}\n\nAgreed plan:\n${plan}\n\nReviewer feedback from the previous round (empty on the first round — address it if present):\n- Secondary reviewer: ${reviewNotes || '(none yet)'}\n- Tertiary reviewer: ${reviewNotes2 || '(none yet)'}\n\nYou start THIS round with a FRESH context: work from the agreed plan, the reviewer feedback above, and the CURRENT state of the files on disk (read them as needed) — do not assume you remember earlier turns. Apply the changes to the project NOW using the file-write / file-edit / shell tools. Make the edits real — do not just describe them. When you have finished THIS round, call `submit_edit` with:\n- `changeSummary` = what you changed this round.\n- `primarySatisfied` = true ONLY if you believe no further changes are needed at all.\n\nKnowledge base: before relying on how a library, tool or API behaves, check the shared knowledge base — `kb_query` by type/subtype/topic or with a question — and treat any entry marked UNRESOLVED CONFLICT as a warning to verify first.",
       "requiredTransition": "submit_edit",
       "requiredParams": [
         {
@@ -140,9 +143,10 @@
         "shell:exec",
         "internet:search",
         "internet:fetch",
-        "internet:browse"
+        "internet:browse",
+        "knowledge:read"
       ],
-      "prompt": "You are the SECONDARY reviewer on a coding council. Project directory: ${projectFolder}\n\nUser request: ${query}\n\nThe primary just reported: ${changeSummary}\n\nReview what was actually done in the project. If you find bugs, omissions, or deviations from the request, CORRECT them directly using the file-edit / shell tools. When done, call `submit_review` with:\n- `reviewNotes` = what you checked and any corrections you made.\n- `secondarySatisfied` = true ONLY if the work is now correct and complete.",
+      "prompt": "You are the SECONDARY reviewer on a coding council. Project directory: ${projectFolder}\n\nUser request: ${query}\n\nThe primary just reported: ${changeSummary}\n\nReview what was actually done in the project. If you find bugs, omissions, or deviations from the request, CORRECT them directly using the file-edit / shell tools. When done, call `submit_review` with:\n- `reviewNotes` = what you checked and any corrections you made.\n- `secondarySatisfied` = true ONLY if the work is now correct and complete.\n\nKnowledge base: before relying on how a library, tool or API behaves, check the shared knowledge base — `kb_query` by type/subtype/topic or with a question — and treat any entry marked UNRESOLVED CONFLICT as a warning to verify first.",
       "requiredTransition": "submit_review",
       "requiredParams": [
         {
@@ -199,9 +203,10 @@
         "shell:exec",
         "internet:search",
         "internet:fetch",
-        "internet:browse"
+        "internet:browse",
+        "knowledge:read"
       ],
-      "prompt": "You are the TERTIARY reviewer on a coding council. Project directory: ${projectFolder}\n\nUser request: ${query}\n\nPrimary changes: ${changeSummary}\nSecondary review: ${reviewNotes}\n\nReview the CURRENT state of the project. If you find issues, CORRECT them directly using the file-edit / shell tools. When done, call `submit_review` with:\n- `reviewNotes2` = what you checked and any corrections you made.\n- `tertiarySatisfied` = true ONLY if the work is now correct and complete.",
+      "prompt": "You are the TERTIARY reviewer on a coding council. Project directory: ${projectFolder}\n\nUser request: ${query}\n\nPrimary changes: ${changeSummary}\nSecondary review: ${reviewNotes}\n\nReview the CURRENT state of the project. If you find issues, CORRECT them directly using the file-edit / shell tools. When done, call `submit_review` with:\n- `reviewNotes2` = what you checked and any corrections you made.\n- `tertiarySatisfied` = true ONLY if the work is now correct and complete.\n\nKnowledge base: before relying on how a library, tool or API behaves, check the shared knowledge base — `kb_query` by type/subtype/topic or with a question — and treat any entry marked UNRESOLVED CONFLICT as a warning to verify first.",
       "requiredTransition": "submit_review",
       "requiredParams": [
         {
@@ -255,9 +260,11 @@
         "memory:write",
         "internet:search",
         "internet:fetch",
-        "internet:browse"
+        "internet:browse",
+        "knowledge:read",
+        "knowledge:write"
       ],
-      "prompt": "You are the LEAD of the coding council, wrapping up this request.\n\nUser request: ${query}\n\nWhat happened this run:\n- Plan: ${plan}\n- Primary changes: ${changeSummary}\n- Secondary review: ${reviewNotes}\n- Tertiary review: ${reviewNotes2}\n\nExisting durable council memory:\n$memory()\n\nFirst, PERSIST durable conclusions for future requests: call `memory_set` for each important, reusable finding or decision (use clear keys like `decision:<topic>` or `finding:<area>`). Keep memory concise and avoid duplicating what is already there.\n\nThen write your FINAL ANSWER to the user: a clear summary of what the council changed and why, and anything they should verify. After your answer, call the `done` transition to wait for the next request.",
+      "prompt": "You are the LEAD of the coding council, wrapping up this request.\n\nUser request: ${query}\n\nWhat happened this run:\n- Plan: ${plan}\n- Primary changes: ${changeSummary}\n- Secondary review: ${reviewNotes}\n- Tertiary review: ${reviewNotes2}\n\nExisting durable council memory:\n$memory()\n\nFirst, PERSIST durable conclusions for future requests: call `memory_set` for each important, reusable finding or decision (use clear keys like `decision:<topic>` or `finding:<area>`). Keep memory concise and avoid duplicating what is already there.\n\nThen write your FINAL ANSWER to the user: a clear summary of what the council changed and why, and anything they should verify. After your answer, call the `done` transition to wait for the next request.\n\nKnowledge base: record the durable, verified knowledge you established here with `kb_add` (claims with version and evidence, not narration), and correct an entry that proved wrong with `kb_update` and the reason. Skip project-transient facts.",
       "transitions": [
         {
           "name": "done",

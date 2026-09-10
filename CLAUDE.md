@@ -243,6 +243,22 @@ Workflows are stored in `packages/cli/workflows/`. Connections are stored under 
   executes). A state visit is also capped at `DEFAULT_STATE_TOOL_ROUND_LIMIT`
   automatic tool rounds.
 
+#### Knowledge Base
+
+- **Docs**: `docs/knowledge-base.md`. Code: `packages/core/src/services/knowledge/`,
+  plugin `packages/core/src/plugins/builtin/knowledge-base/`.
+- A shared, persistent store of claims filed by `type / subtype / topic`, kept
+  in Grizabella (the user's tri-layer memory engine) through its MCP server,
+  spawned as `grizabella-mcp` on first use. Entries are versioned by
+  supersession; contradictions the evidence cannot settle become one flagged
+  `conflict` entry the user is asked to decide.
+- Abilities `knowledge:read` / `knowledge:write` / `knowledge:curate`; the
+  protocol ("query before relying, record after") rides the system prompt of
+  every chat and persona subagent carrying the plugin. `knowledge-consolidator`
+  is the maintenance workflow.
+- Tests use an in-memory store (`test/unit/knowledgeStoreFake.ts`); nothing
+  in CI spawns the engine. Disable with `SYNDATIS_KB_DISABLED=1`.
+
 #### Harness Tools
 
 - **Package**: `packages/harness/src/tools/`

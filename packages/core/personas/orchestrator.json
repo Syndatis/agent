@@ -12,7 +12,8 @@
     "subagents",
     "task-list",
     "project-notes",
-    "file-system"
+    "file-system",
+    "knowledge-base"
   ],
   "allowedSubagents": [
     "coder-plus-plus",

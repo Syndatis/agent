@@ -15,6 +15,7 @@ import {
 } from '@syndatis-agent/core/lib/subagent-host';
 import { ToolCallEventCorrelator } from '@syndatis-agent/core/lib/ToolCallEventCorrelator';
 import { runWithWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
+import { appendKnowledgeContext } from '@syndatis-agent/core/plugins/builtin/knowledge-base/index';
 import { appendProjectContext } from '@syndatis-agent/core/plugins/builtin/project-notes/index';
 import { FileService } from '@syndatis-agent/core/services';
 
@@ -744,6 +745,8 @@ export class ChatSession extends Session {
   private baseSystemPrompt: string | null = null;
   /** Whether the current executor prompt carries an injected notes block. */
   private notesInjected = false;
+  /** Whether the current executor prompt carries the knowledge-base section. */
+  private knowledgeInjected = false;
   /** Whether the current executor prompt carries an injected AGENTS.md block. */
   private agentsMdInjected = false;
 
@@ -772,27 +775,51 @@ export class ChatSession extends Session {
    * Best-effort: any failure leaves the base prompt in place.
    */
   private refreshProjectContextInSystemPrompt(): void {
-    if (!this.workingDirectory) return;
     try {
       const base = this.baseSystemPrompt ?? '';
-      const context = appendProjectContext(base, this.workingDirectory, {
-        notesCap: ChatSession.NOTES_PROMPT_CAP,
-        agentsMdCap: ChatSession.AGENTS_PROMPT_CAP,
-      });
+      let prompt = base;
+      let hasNotes = false;
+      let hasAgentsMd = false;
+      if (this.workingDirectory) {
+        const context = appendProjectContext(base, this.workingDirectory, {
+          notesCap: ChatSession.NOTES_PROMPT_CAP,
+          agentsMdCap: ChatSession.AGENTS_PROMPT_CAP,
+        });
+        prompt = context.prompt;
+        hasNotes = context.hasNotes;
+        hasAgentsMd = context.hasAgentsMd;
+      }
+      // The shared knowledge base's protocol (and what it has on file) rides
+      // the system prompt too, for a chat that carries the plugin's tools.
+      const knowledge = this.hasKnowledgeTools()
+        ? appendKnowledgeContext(prompt)
+        : { prompt, hasKnowledge: false };
+      prompt = knowledge.prompt;
 
-      if (!context.hasNotes && !context.hasAgentsMd) {
-        if (this.notesInjected || this.agentsMdInjected) {
+      if (!hasNotes && !hasAgentsMd && !knowledge.hasKnowledge) {
+        if (this.notesInjected || this.agentsMdInjected || this.knowledgeInjected) {
           this.executor.setSystemPrompt(base);
           this.notesInjected = false;
           this.agentsMdInjected = false;
+          this.knowledgeInjected = false;
         }
         return;
       }
-      this.notesInjected = context.hasNotes;
-      this.agentsMdInjected = context.hasAgentsMd;
-      this.executor.setSystemPrompt(context.prompt);
+      this.notesInjected = hasNotes;
+      this.agentsMdInjected = hasAgentsMd;
+      this.knowledgeInjected = knowledge.hasKnowledge;
+      this.executor.setSystemPrompt(prompt);
     } catch (err) {
       console.warn(`[ChatSession ${this.id}] project context injection failed:`, err);
+    }
+  }
+
+  /** Whether this chat's executor carries the knowledge-base tools. */
+  private hasKnowledgeTools(): boolean {
+    try {
+      return this.executor.listTools().some((tool) => tool.name === 'kb_query');
+    } catch {
+      return false;
     }
   }
 

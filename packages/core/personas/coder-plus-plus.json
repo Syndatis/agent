@@ -15,7 +15,8 @@
     "file-system",
     "shell-exec",
     "code-structure",
-    "project-notes"
+    "project-notes",
+    "knowledge-base"
   ],
   "workflows": [
     {
