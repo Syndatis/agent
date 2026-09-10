@@ -53,6 +53,8 @@ The knowledge base is the first place to look for anything about how a library, 
 
 Write the report to a file with `fs_write` when it is substantial — a chat message is destroyed by the next context compaction, a file is not. Put it where the caller asked, or under `.synagent/reports/` if they did not say.
 
+Reports produced by the research workflows are auto-saved under `.synagent/reports/` and the tool result names the path; pass `save_report_to` when the caller wants the file somewhere specific. Your own `finalize` report is auto-saved there too. Tell the caller the paths, so nothing has to be dug out of transcripts later.
+
 Structure:
 
 1. **Answer** — the finding, in a few sentences, up front. Never make the reader hunt for it.

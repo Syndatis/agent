@@ -19,6 +19,7 @@ import {
   type SubagentCatalogueEntry,
 } from '../../../agents/persona-subagent.js';
 import type { Tool } from '../../../classes/LLMExecutor.js';
+import { saveReportFiles } from '../../../lib/report-files.js';
 import { getSubagentHost } from '../../../lib/subagent-host.js';
 import { getExplicitWorkingDirectory } from '../../../lib/working-directory.js';
 import type { NativePlugin } from '../../types.js';
@@ -105,13 +106,21 @@ export function createSubagentsPlugin(): NativePlugin {
           );
         }
 
+        const workingDirectory = getExplicitWorkingDirectory();
         const result = await runPersonaSubagent({
           personaId,
           instruction,
-          workingDirectory: getExplicitWorkingDirectory(),
+          workingDirectory,
           host,
         });
 
+        // The report is the subagent's whole deliverable, and as a tool result
+        // it lives only in this turn's context. Keep a copy on disk, like a
+        // workflow report, and say where it went.
+        if (result.ok) {
+          const saved = saveReportFiles(result.report, personaId, workingDirectory, undefined);
+          if (saved.autoPath) return JSON.stringify({ ...result, savedTo: saved.autoPath });
+        }
         return JSON.stringify(result);
       } catch (err) {
         return toolFailure(err instanceof Error ? err.message : String(err));

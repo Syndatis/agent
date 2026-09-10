@@ -28,7 +28,9 @@
     "kb_get",
     "kb_topics",
     "kb_add",
-    "kb_update"
+    "kb_update",
+    "fs_write",
+    "notes_append"
   ],
   "workflows": [
     {

@@ -115,14 +115,45 @@ describe('shipped personas', () => {
     expect(orchestrator.allowedSubagents?.sort()).toEqual(referenced.sort());
   });
 
-  test('read-only personas do not allow mutation-capable native tools', () => {
-    const forbidden = new Set(['fs_write', 'fs_edit', 'replace_symbol', 'shell_exec']);
-    for (const id of ['planner', 'researcher', 'reviewer']) {
+  test('non-coding personas cannot edit code or run commands', () => {
+    // The planner and researcher WRITE their deliverables (a plan, a report)
+    // and keep notes; none of the three may edit existing files, rewrite
+    // symbols or run a shell. The reviewer delivers through `finalize` and
+    // the review workflow's auto-saved report, so it writes nothing at all.
+    const forbidden: Record<string, Set<string>> = {
+      planner: new Set(['fs_edit', 'replace_symbol', 'shell_exec']),
+      researcher: new Set(['fs_edit', 'replace_symbol', 'shell_exec']),
+      reviewer: new Set(['fs_write', 'fs_edit', 'replace_symbol', 'shell_exec']),
+    };
+    for (const [id, banned] of Object.entries(forbidden)) {
       const persona = personas.find((p) => p.id === id) as typeof personas[number] & {
         allowedNativeTools?: string[];
       };
       expect(persona.allowedNativeTools?.length, id).toBeGreaterThan(0);
-      expect(persona.allowedNativeTools?.filter((name) => forbidden.has(name)), id).toEqual([]);
+      expect(persona.allowedNativeTools?.filter((name) => banned.has(name)), id).toEqual([]);
+    }
+  });
+
+  test('a persona’s prompt only names tools it can actually call', () => {
+    // A live run showed the researcher told to `fs_write` its report while its
+    // allow-list had no such tool — it delegated the write to a coder. Every
+    // tool a prompt names in backticks must be reachable: allowed natively,
+    // one of its workflows' `run_*` tools, or a subagent built-in.
+    const builtin = new Set(['finalize', 'give_up', 'list_subagents', 'run_subagent']);
+    const prefixes = /`((?:fs_|kb_|notes_|task_|web_|fetch_|shell_|run_|show_|list_|find_|referencing_|symbol_|browse)[a-z_]+)`/g;
+    for (const persona of personas as Array<typeof personas[number] & {
+      allowedNativeTools?: string[];
+      workflows?: Array<{ workflowId: string }>;
+    }>) {
+      if (!persona.allowedNativeTools || !persona.promptFile) continue; // no allow-list: every plugin tool is reachable
+      const prompt = fs.readFileSync(path.join(personasDir, persona.promptFile), 'utf8');
+      const reachable = new Set([
+        ...persona.allowedNativeTools,
+        ...(persona.workflows ?? []).map((w) => `run_${w.workflowId.replace(/[^a-zA-Z0-9_]+/g, '_')}`),
+        ...builtin,
+      ]);
+      const named = [...new Set([...prompt.matchAll(prefixes)].map((m) => m[1]))];
+      expect(named.filter((name) => !reachable.has(name)), `${persona.id} names tools it cannot call`).toEqual([]);
     }
   });
 });

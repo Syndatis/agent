@@ -854,6 +854,30 @@ describe('subagents plugin', () => {
     expect(result.error).toMatch(/No personas are available/);
   });
 
+  test('keeps a copy of the report on disk and says where', async () => {
+    // A run's report used to survive only as the caller's tool result; one
+    // had to be dug back out of the session transcript.
+    definePersona('p', { connectionId: 'c1' });
+    currentExecutor = new FakeExecutor([
+      async (tools) => {
+        await tools.get('finalize')!.executor({ report: 'What I found, in full.' });
+        return 'done';
+      },
+    ]);
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), 'subagent-report-'));
+    // Imported after resetModules, so it shares the plugin's AsyncLocalStorage.
+    const { runWithWorkingDirectory } = await import('../../src/lib/working-directory.js');
+    try {
+      const result = await runWithWorkingDirectory(project, () => runTool({ persona: 'p', instruction: 'go' }));
+      expect(result.ok).toBe(true);
+      expect(result.report).toBe('What I found, in full.');
+      expect(String(result.savedTo)).toMatch(/^\.synagent[\\/]reports[\\/].*-p\.md$/);
+      expect(fs.readFileSync(path.join(project, String(result.savedTo)), 'utf8')).toBe('What I found, in full.');
+    } finally {
+      fs.rmSync(project, { recursive: true, force: true });
+    }
+  });
+
   test('always returns parsable JSON, never throws', async () => {
     definePersona('p', { connectionId: 'c1' });
     currentExecutor = new FakeExecutor([
