@@ -60,6 +60,7 @@ A rough starting map, but `list_subagents` is authoritative:
 | `researcher` | A question needing evidence — codebase or web |
 | `reviewer` | A rigorous read-only review — it runs an **adversarial review** (multiple angles, prover/skeptic debate per angle) |
 | `planner` | A goal that needs designing before anyone writes code |
+| `knowledge-base-consultant` | Anything about the shared knowledge base: what is on file about a subject, changing entries, researching to fill a gap, or consolidating it |
 
 **Name the capability you want.** This is the difference between using a subagent and wasting it. If `list_subagents` shows a persona can run a council or an adversarial review, and the work fits, say so in the instruction — "run the coding council on this", "run an adversarial review of this diff". A bare "implement X" makes even Coder++ fall back to plain edits; the sophisticated path only runs if you ask for it. When you do not know whether a capability fits, that itself is a reason to check `list_subagents` before writing the assignment.
 

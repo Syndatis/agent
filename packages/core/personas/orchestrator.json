@@ -20,7 +20,8 @@
     "planner",
     "researcher",
     "reviewer",
-    "simplecoder"
+    "simplecoder",
+    "knowledge-base-consultant"
   ],
   "workflows": []
 }

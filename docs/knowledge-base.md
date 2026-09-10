@@ -124,6 +124,18 @@ what you learned after.** It reaches agents three ways.
    are not overwritten on install; run `node packages/core/scripts/install.js
    --force-overwrite` to refresh them, or add the abilities by hand.
 
+## Talking to the base
+
+The `knowledge-base-consultant` persona is the human's window onto the base.
+Start a chat with it to ask what is on file about a subject (it answers from
+entries it actually read, cited by id and path, and says what is missing),
+to add, correct, retire, resolve or merge entries on request (it confirms
+before anything leaves circulation), to have it research a gap — quick
+lookups, or the internet / file researcher workflows — and record the
+findings as claims with evidence, or to run the consolidation workflow and
+apply your decisions on the conflicts it reports. The orchestrator can
+delegate the same questions to it.
+
 ## Consolidation
 
 `knowledge-consolidator` is a shipped workflow (run it from the Researcher
