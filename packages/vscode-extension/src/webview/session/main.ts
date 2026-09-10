@@ -287,8 +287,13 @@ function renderTranscript(): void {
       node.id = `entry-${entry.id}`;
       node.className = `entry entry-${entry.kind}`;
       // Nest the entry inside its group boxes (subagent → workflow role); a
-      // root entry (no path) goes straight into the transcript.
-      ensureGroupBody((entry as { path?: string[] }).path ?? []).appendChild(node);
+      // root entry (no path) goes straight into the transcript. A new entry
+      // is the newest thing that happened, so its boxes move to the end.
+      ensureGroupBody((entry as { path?: string[] }).path ?? [], true).appendChild(node);
+    } else {
+      // An entry re-filed by the model (its path changed) follows its path.
+      const body = ensureGroupBody((entry as { path?: string[] }).path ?? [], false);
+      if (node.parentElement !== body) body.appendChild(node);
     }
     const html = entryHtml(entry);
     if (rendered.get(entry.id) !== html) {
@@ -315,11 +320,15 @@ function renderTranscript(): void {
 
 /**
  * Resolve (creating as needed) the body element an entry with `path` nests in.
- * Boxes are created the first time a group is seen, in transcript order, and a
- * group's entries are contiguous (a subagent blocks while it runs), so plain
- * append keeps everything chronological.
+ * A state's box is created the first time the state is seen and every later
+ * visit folds into it as an iteration. That keeps a 49-source sweep to one
+ * box — but a loop's boxes then take turns being the active one, and plain
+ * append would put the newest work above boxes created later. So when a NEW
+ * entry lands, every box on its path is moved to the end of its parent: the
+ * order of boxes is the order of their latest activity, and what just
+ * happened is always at the bottom.
  */
-function ensureGroupBody(path: string[]): HTMLElement {
+function ensureGroupBody(path: string[], bringToEnd: boolean): HTMLElement {
   let parent: HTMLElement = els.transcript;
   for (const key of path) {
     // A single-iteration wrapper is chrome with nothing to distinguish it: its
@@ -331,6 +340,8 @@ function ensureGroupBody(path: string[]): HTMLElement {
       box = createGroupBox(key);
       parent.appendChild(box);
       groupBoxes.set(key, box);
+    } else if (bringToEnd && parent.lastElementChild !== box) {
+      parent.appendChild(box);
     }
     parent = box.querySelector('.group-body') as HTMLElement;
   }

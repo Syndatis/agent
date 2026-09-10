@@ -718,10 +718,12 @@ describe('group paths (collapsible tree)', () => {
     const state = replay(seedFromSnapshot(snapshot()), [
       { type: 'subagent_started', data: { personaId: 'a', personaName: 'A' } },
       { type: 'subagent_started', data: { personaId: 'b', personaName: 'B' } },
-      { type: 'subagent_transition', data: { personaId: 'a', to: 'one' } },
-      { type: 'subagent_transition', data: { personaId: 'b', to: 'two' } },
-      { type: 'subagent_message', data: { personaId: 'a', content: 'from a' } },
-      { type: 'subagent_message', data: { personaId: 'b', content: 'from b' } },
+      { type: 'subagent_transition', data: { personaId: 'a', source: 'wf', to: 'one' } },
+      { type: 'subagent_transition', data: { personaId: 'b', source: 'wf', to: 'two' } },
+      // Workflow-sourced, as the bridge always tags them; a message WITHOUT a
+      // source is the persona's own and stays out of the step.
+      { type: 'subagent_message', data: { personaId: 'a', source: 'wf', content: 'from a' } },
+      { type: 'subagent_message', data: { personaId: 'b', source: 'wf', content: 'from b' } },
     ]);
     expect(bubbles(state).find((b) => b.content === 'from a')!.path).toEqual(['a', 'a/one', 'a/one#1']);
     expect(bubbles(state).find((b) => b.content === 'from b')!.path).toEqual(['b', 'b/two', 'b/two#1']);

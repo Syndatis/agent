@@ -34,7 +34,16 @@ import { AsyncLocalStorage } from 'node:async_hooks';
  */
 export type SubagentEvent =
   | { kind: 'started'; runId: string; personaId: string; personaName: string; instruction: string }
-  | { kind: 'message'; runId: string; personaId: string; content: string; thinking?: string; source?: string }
+  | {
+      kind: 'message';
+      runId: string;
+      personaId: string;
+      content: string;
+      thinking?: string;
+      source?: string;
+      /** The workflow state whose turn produced the message, when it came from a workflow. */
+      state?: string;
+    }
   | {
       kind: 'tool_call';
       runId: string;

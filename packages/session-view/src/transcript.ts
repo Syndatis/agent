@@ -443,7 +443,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         thinking: optStr(data.thinking),
         source: optStr(data.source),
         ts,
-        path: rootStep(state),
+        path: latestStepVisit(state, ROOT_CONTAINER, optStr(data.state)) ?? rootStep(state),
       });
       state.sending = false;
       return state;
@@ -731,7 +731,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         thinking: optStr(data.thinking),
         source: optStr(data.source) ?? 'sub-workflow',
         ts,
-        path: currentStep(state, 'subworkflow'),
+        path: latestStepVisit(state, 'subworkflow', optStr(data.state)) ?? currentStep(state, 'subworkflow'),
       });
       return state;
     }
@@ -811,7 +811,10 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         thinking: optStr(data.thinking),
         source: subagentSource(data),
         ts,
-        path: persona ? currentStep(state, persona) : undefined,
+        path: persona
+          ? (optStr(data.source) && latestStepVisit(state, persona, optStr(data.state))) ||
+            subagentEventPath(state, persona, data)
+          : undefined,
       });
       return state;
     }
@@ -835,7 +838,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       const persona = subagentContainer(state, data);
       const target = stepAssistant(
         state,
-        persona ? currentStep(state, persona) : undefined,
+        persona ? subagentEventPath(state, persona, data) : undefined,
         subagentSource(data),
       );
       if (!addToolCall(target, call, event.seq)) return state;
@@ -1162,6 +1165,39 @@ function currentStep(state: ViewState, container: string): GroupPath {
 }
 
 /**
+ * The latest visit of a named state in a container, when that state has
+ * opened a step. An agent message names the state whose turn produced it,
+ * and that turn usually ENDED with a transition — so by the time the message
+ * arrives, the "current" step is already the next state. This puts the text
+ * back with the work it summarises.
+ */
+function latestStepVisit(state: ViewState, container: string, stateName: string | undefined): GroupPath | undefined {
+  if (!stateName) return undefined;
+  const stepKey = stepKeyOf(container, stateName);
+  const info = state.stepInfo[stepKey];
+  if (!info || info.iterations === 0) return undefined;
+  return [container, stepKey, iterationKeyOf(stepKey, info.iterations)];
+}
+
+/**
+ * Where an event from inside a persona run belongs. An event carrying a
+ * `source` comes from the persona's delegated workflow and nests in that
+ * workflow's current step. One without a source is the persona's OWN work —
+ * its reads before it starts a workflow, its checks after one ends, its final
+ * report — and belongs to the persona box itself, whatever step happens to be
+ * open: a step stays "current" after the workflow that opened it has finished,
+ * so filing sourceless events there put a persona's entire post-workflow
+ * verification, and its report, inside the workflow's `end` box.
+ */
+function subagentEventPath(
+  state: ViewState,
+  persona: string,
+  data: Record<string, unknown>,
+): GroupPath {
+  return optStr(data.source) ? currentStep(state, persona) : [persona];
+}
+
+/**
  * Container key for the MAIN workflow's own states, so they group exactly like
  * a sub-workflow's: one box per state, iterations nested inside it.
  */
@@ -1229,7 +1265,10 @@ function finaliseAssistant(
     if (entry.source !== final.source) break;
     entry.content = final.content || entry.content;
     if (final.thinking) entry.thinking = final.thinking;
-    if (final.path) entry.path = final.path;
+    // The bubble already sits with the tool calls it streamed; a closing
+    // message arrives AFTER the transition those calls made, so the path
+    // computed now names the next step. Keep the bubble where it was.
+    if (final.path && !entry.path) entry.path = final.path;
     entry.streaming = false;
     entry.ts = final.ts;
     foldFinalIntoSegments(entry, final);

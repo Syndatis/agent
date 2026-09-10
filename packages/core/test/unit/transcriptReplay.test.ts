@@ -473,13 +473,18 @@ describe('transcript replay across every nesting shape', () => {
     // transitions in run order, auto transitions included.
     expect(events).toContainEqual(expect.objectContaining({ kind: 'started', personaId: 'worker' }));
     expect(events).toContainEqual(expect.objectContaining({ kind: 'finished', personaId: 'worker', ok: true }));
+    // ...each workflow level announcing its first state too, so the
+    // transcript can box it like every later one.
     const transitions = events
       .filter((e): e is Extract<SubagentEvent, { kind: 'transition' }> => e.kind === 'transition')
-      .map((e) => `${e.source}: ${e.from} -> ${e.to}`);
+      .map((e) => `${e.source}: ${e.from || 'start'} -> ${e.to}`);
     expect(transitions).toEqual([
+      'review-flow: start -> gather',
       'review-flow: gather -> triage',
       'review-flow: triage -> analyze',
+      'deep-dive: start -> inspect',
       'deep-dive: inspect -> verify',
+      'leaf: start -> check',
       'leaf: check -> end',
       'deep-dive: verify -> end',
       'review-flow: analyze -> loop',

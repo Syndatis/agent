@@ -731,7 +731,15 @@ function makeWorkflowHostBridge(host: SubagentHost, personaId: string, runId: st
             const content = typeof data.content === 'string' ? data.content : '';
             const thinking = typeof data.thinking === 'string' ? data.thinking : undefined;
             if (!content.trim() && !thinking?.trim()) return;
-            host.emit({ kind: 'message', runId, personaId, source: str(data.source) ?? emitter, content, thinking });
+            host.emit({
+              kind: 'message',
+              runId,
+              personaId,
+              source: str(data.source) ?? emitter,
+              content,
+              thinking,
+              state: str(data.state),
+            });
             return;
           }
           case InstrumentationEventType.ToolCallRequested: {
@@ -761,6 +769,17 @@ function makeWorkflowHostBridge(host: SubagentHost, personaId: string, runId: st
               result: data.result,
               error: data.error,
             });
+            return;
+          }
+          case InstrumentationEventType.AgentStart: {
+            // The workflow's first state is entered without a transition.
+            // Announce it as one, so the transcript opens that state's box
+            // instead of filing its work under the persona — or, when the
+            // persona re-runs the workflow, under the previous run's stale
+            // last step.
+            const to = str(data.initialState);
+            if (!to) return;
+            host.emit({ kind: 'transition', runId, personaId, source: emitter, to, name: 'start' });
             return;
           }
           case InstrumentationEventType.AgentProgress: {
