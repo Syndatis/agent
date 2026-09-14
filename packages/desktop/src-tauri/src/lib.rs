@@ -1,8 +1,14 @@
 //! Tauri 2 shell.
 //!
-//! On **desktop** the Rust shell spawns the existing `@syndatis-agent/server`
-//! package as a Node sidecar child process, then exposes a Tauri command
-//! (`get_server_url`) so the frontend can talk to the sidecar over HTTP.
+//! On **desktop** the Rust shell first looks for a shared server already
+//! running — the one the tray manager (`@syndatis-agent/server-manager`) owns
+//! on `127.0.0.1:4040`, announced through `~/.synagent/server.runtime.json`.
+//! When it finds one it *adopts* it, so sessions started in VS Code or the CLI
+//! are the same sessions this window sees. Only when nothing is up does it
+//! spawn the existing `@syndatis-agent/server` package as a private Node
+//! sidecar child process. Either way `get_server_url` and `get_api_key` tell
+//! the frontend where to talk and what to authenticate with, so nothing on
+//! the frontend has to know which of the two happened.
 //!
 //! On **mobile** (Android/iOS) there is no Node runtime, so spawning a
 //! sidecar is impossible. The `get_server_url` command returns an empty
@@ -10,6 +16,9 @@
 //! webapp branch (localStorage `syndatis.serverUrl` → `VITE_SERVER_URL` →
 //! `window.location.origin`). The FirstRunSetup flow prompts the user for
 //! the remote server URL on first launch.
+
+#[cfg(desktop)]
+pub mod adopt;
 
 #[cfg(desktop)]
 use std::path::{Path, PathBuf};
@@ -222,6 +231,22 @@ pub fn run() {
 /// `@syndatis-agent/server`) and expose its URL via `get_server_url`.
 #[cfg(desktop)]
 fn run_desktop() {
+    // A shared server, if one is up, beats starting a private one.
+    if let Some(shared) = adopt::discover() {
+        eprintln!("[shell] adopting the shared server at {}", shared.url);
+        let sidecar_state = SidecarState {
+            child: Mutex::new(None),
+            url: shared.url,
+            auth_token: shared.auth_token,
+        };
+        run_tauri(sidecar_state);
+        return;
+    }
+    eprintln!(
+        "[shell] no shared server at {} — starting a private sidecar",
+        adopt::default_shared_url()
+    );
+
     let workspace_root = resolve_workspace_root();
     let handlers_config = std::env::var("AGENT_HANDLERS_CONFIG")
         .map(PathBuf::from)
@@ -253,8 +278,17 @@ fn run_desktop() {
         auth_token,
     };
 
+    run_tauri(sidecar_state);
+}
+
+/// Run the Tauri app against whichever server `state` points at.
+///
+/// `stop_sidecar` is a no-op when the server was adopted rather than spawned,
+/// so exit is correct in both cases: we never kill a server we did not start.
+#[cfg(desktop)]
+fn run_tauri(state: SidecarState) {
     tauri::Builder::default()
-        .manage(sidecar_state)
+        .manage(state)
         .invoke_handler(tauri::generate_handler![get_server_url, get_api_key])
         .build(tauri::generate_context!())
         .expect("failed to build Tauri app")

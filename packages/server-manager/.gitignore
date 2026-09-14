@@ -1,0 +1,6 @@
+node_modules
+dist
+src-tauri/target
+# Regenerated from capabilities/ + the installed plugins on every build.
+# Contains absolute paths from this machine's cargo registry.
+src-tauri/gen

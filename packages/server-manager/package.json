@@ -1,0 +1,51 @@
+{
+  "name": "@syndatis-agent/server-manager",
+  "version": "0.1.0",
+  "description": "Tray app that runs and watches the shared Syndatis Agent server, and manages its API keys.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/syndatis/agent.git",
+    "directory": "packages/server-manager"
+  },
+  "homepage": "https://github.com/syndatis/agent/tree/main/packages/server-manager#readme",
+  "bugs": "https://github.com/syndatis/agent/issues",
+  "files": [
+    "dist",
+    "index.html",
+    "!**/*.map",
+    "!**/*.tsbuildinfo"
+  ],
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "check-types": "tsc -p tsconfig.test.json --noEmit",
+    "lint": "eslint -c ../../eslint.config.cjs src test",
+    "test": "vitest run",
+    "test:run": "vitest run",
+    "test:unit": "vitest run test/unit --passWithNoTests",
+    "test:integration": "vitest run test/integration --passWithNoTests",
+    "clean": "rm -rf dist tsconfig.tsbuildinfo"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.11.1",
+    "@tauri-apps/plugin-clipboard-manager": "^2.3.0",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.11.4",
+    "@testing-library/react": "^16.3.2",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.3",
+    "jsdom": "^29.1.1",
+    "typescript": "^6.0.3",
+    "vite": "^8.1.3",
+    "vitest": "^4.1.9"
+  }
+}

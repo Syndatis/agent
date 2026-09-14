@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This is a TypeScript monorepo containing an LLM Agentic System with 10 packages:
+This is a TypeScript monorepo containing an LLM Agentic System with 11 packages:
 
 1. **@syndatis-agent/core** - Core agent framework (agents, executors, tools, LLM integrations)
 2. **@syndatis-agent/desktop** - Tauri 2 + React client. Single codebase ships as native desktop (Rust shell + Node sidecar), webapp (bundle served by `@syndatis-agent/server`), and Android APK.
@@ -16,6 +16,7 @@ This is a TypeScript monorepo containing an LLM Agentic System with 10 packages:
 8. **@syndatis-agent/cli** - Terminal client for running and observing workflows
 9. **@syndatis-agent/harness** - Parametrizable development tools (build, lint, file ops, HTTP) for use in workflows
 10. **syndatis-vscode** (`packages/vscode-extension`) - VS Code / Theia extension. Runs chats, workflows and iterated workflows and manages connections/personas/MCP servers against a running `@syndatis-agent/server`, over the same REST + SSE API the desktop app uses.
+11. **@syndatis-agent/server-manager** - Tauri 2 tray app that owns the *shared* server on `127.0.0.1:4040`, and manages the API keys in `~/.synagent/api_keys.sqlite`. See "Shared server and adoption" below.
 
 ### Important: Harness vs MCP Tools
 
@@ -107,6 +108,33 @@ pnpm android:build      # produces a debug APK under src-tauri/gen/android/app/b
 # Unit tests (vitest; jsdom env for component tests)
 pnpm test:unit
 ```
+
+#### Server manager (tray)
+
+```bash
+# Tray app in dev, with the window hot-reloading (Vite on 127.0.0.1:1421)
+pnpm manager:dev
+
+# Release binary at packages/server-manager/src-tauri/target/release/syndatis-server-manager
+pnpm manager:build
+
+# Rust unit tests (supervisor state machine, health parsing, key generation, tray labels)
+cd packages/server-manager/src-tauri && cargo test
+```
+
+The server it launches must already be built (`pnpm build` at the repo root) — it
+runs `packages/server/dist/src/server/main.js`, and the tray says so when that
+file is missing.
+
+**Always build it through the Tauri CLI.** `cargo build --release` writes a
+binary to the same path that falls back to `devUrl` instead of the embedded
+window, producing a "can't connect to 127.0.0.1" window with nothing logged.
+`build.rs` warns when the CLI is not driving the build (it keys off
+`TAURI_CLI_VERBOSITY`).
+
+The app is launched from a desktop entry, so it must never depend on its
+working directory: `paths::resolve_workspace_root` walks up from
+`current_exe()` before falling back to the CWD.
 
 #### VS Code / Theia extension
 
@@ -342,10 +370,41 @@ Cross-package runtime imports such as `@syndatis-agent/api-client` and `@syndati
 
 ### Desktop Client Structure
 
-- **Rust shell** (`src-tauri/src/lib.rs`): picks a free port, spawns `node packages/server/dist/src/server/main.js` as a sidecar on desktop (`cfg(desktop)`), reaps on exit. Mobile (`cfg(mobile)`) skips the sidecar — the frontend falls through to `FirstRunSetup` and talks to a remote server.
+- **Rust shell** (`src-tauri/src/lib.rs`): first calls `adopt::discover()` — if a shared server is already up it joins that one and spawns nothing. Otherwise it picks a free port, spawns `node packages/server/dist/src/server/main.js` as a sidecar on desktop (`cfg(desktop)`), and reaps it on exit. `stop_sidecar` is a no-op for an adopted server, so exit never kills a server the shell did not start. Mobile (`cfg(mobile)`) skips the sidecar — the frontend falls through to `FirstRunSetup` and talks to a remote server.
 - **Frontend entry**: `src/App.tsx` routes between `AgentSessionLauncher` (session-creation wizard), `AgentSessionView` (unified chat/workflow/task UI driven by the SSE event stream from `/api/agent-sessions/:id/stream`), plus modal editors for connections/personas/MCP servers/state machines/API keys.
 - **Server URL resolution**: `src/lib/api.ts` probes Tauri's `invoke('get_server_url')` first (empty → fall through), then `localStorage.syndatis.serverUrl`, `VITE_SERVER_URL`, and finally same-origin.
 - **Client → server contract**: `/api/agent-sessions`, `/api/chat-history`, `/api/connections`, `/api/personas`, `/api/mcp-servers`, `/api/models/*`, `/api/prompts/*`, `/api/state-machines/*`. All mounted from `packages/server/src/routes/index.ts`.
+
+### Shared Server and Adoption
+
+There are two ways a server comes to exist, and they must not fight:
+
+- **Private sidecar** — the desktop app spawns one on a random port for its own use.
+- **Shared server** — `@syndatis-agent/server-manager` (the tray app) runs one on a
+  stable `127.0.0.1:4040` for the VS Code extension, the CLI and web clients.
+
+Whoever starts a server publishes `~/.synagent/server.runtime.json` (mode 0600):
+`{ url, host, port, pid, authToken, startedAt, owner }`. `authToken` is that
+launch's `SIDECAR_AUTH_TOKEN`, so an adopting client uses the auth path that
+already exists rather than needing a human-issued API key.
+
+The file is a **claim, not proof** — a crashed server leaves a stale one behind.
+Every reader must confirm with `GET /api/health` on the URL it names before
+trusting the token (`packages/desktop/src-tauri/src/adopt.rs`, `read_runtime_file`
+then `is_healthy`). It is removed on a clean stop, and only when the pid still
+matches.
+
+`GET /api/health` (`packages/server/src/routes/healthRoutes.ts`) is deliberately
+**unauthenticated** — its callers hold no credential yet, which is the whole
+point. It exposes only what is already observable or inert: status, pid, uptime,
+version, host, port, and `managed` (whether a launch token exists, never its
+value). Do not add anything sensitive to it.
+
+The manager never kills a server it did not start: an adopted server shows in
+the tray as `adopted` with Stop and Restart disabled.
+
+Override for the desktop shell: `SYNDATIS_SERVER_URL` (plus optional
+`SYNDATIS_SERVER_TOKEN`) skips the handshake file entirely.
 
 ### Persona System (Core Package)
 
@@ -415,6 +474,11 @@ Cross-package runtime imports such as `@syndatis-agent/api-client` and `@syndati
 - Shared HTTP/SSE client: `packages/api-client/src/`
 - Shared session projection: `packages/session-view/src/transcript.ts`
 - Tauri shell: `packages/desktop/src-tauri/src/lib.rs`
+- Shared-server adoption (desktop side): `packages/desktop/src-tauri/src/adopt.rs`
+- Health endpoint: `packages/server/src/routes/healthRoutes.ts`
+- Tray supervisor: `packages/server-manager/src-tauri/src/supervisor.rs`
+- Tray menu and poller: `packages/server-manager/src-tauri/src/tray.rs`
+- API-key store: `packages/server-manager/src-tauri/src/keys.rs`
 - Desktop app entry: `packages/desktop/src/App.tsx`
 - Typed client: `packages/desktop/src/lib/api.ts`
 - Unified session view: `packages/desktop/src/components/AgentSessionView.tsx`

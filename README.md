@@ -73,6 +73,12 @@ Parametrizable development tools (build, lint, file ops, HTTP) that are plugged 
 
 A publishable VS Code / Theia extension that manages connections, personas, MCP servers, chats, workflows, and iterated workflows against the same REST + SSE server contract as the desktop app.
 
+### `packages/server-manager`
+
+A Tauri 2 tray app that owns the **shared** server on `127.0.0.1:4040` — the one the VS Code extension, the CLI and web clients talk to. The tray icon is coloured by live `GET /api/health` state; the menu starts, restarts and stops the server; a small window manages the API keys in `~/.synagent/api_keys.sqlite`.
+
+A server it did not start shows as *adopted* and is left alone. When one is running, the desktop app joins it instead of spawning its own sidecar, so a session started in VS Code is the same session the desktop window shows.
+
 ## Core Classes and Functionalities
 
 The core logic of the agentic system is built around a few key classes.

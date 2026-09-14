@@ -17,6 +17,7 @@ import sqlite3 from "sqlite3";
 import { AgentHandlerLoader } from "../core/AgentHandlerLoader.js";
 import { WorkflowAgentHandler } from "../handlers/WorkflowAgentHandler.js";
 import { requireAuth } from "../routes/auth.js";
+import { createHealthRouter } from "../routes/healthRoutes.js";
 import { mountRoutes } from "../routes/index.js";
 import { ChatHistoryStore } from "../services/ChatHistoryStore.js";
 import { SessionStore } from "../services/SessionStore.js";
@@ -30,6 +31,20 @@ import { mountStaticBundle } from "./staticBundle.js";
 
 configDotenv();
 initializeOpenTelemetry();
+
+/**
+ * This package's version, for /api/health. `../../../package.json` resolves
+ * to packages/server from both layouts the entry point runs under:
+ * `dist/src/server/main.js` and `src/server/main.ts` (tsx).
+ */
+function readOwnVersion(): string {
+  try {
+    const manifest = new URL("../../../package.json", import.meta.url);
+    return JSON.parse(fs.readFileSync(manifest, "utf8")).version ?? "unknown";
+  } catch {
+    return "unknown";
+  }
+}
 
 const app: express.Application = express();
 const port = process.env.PORT || 4040;
@@ -216,6 +231,11 @@ export const initializeServer = async (
   const chatHistoryStore = new ChatHistoryStore();
   await chatHistoryStore.initialize();
   const sessionManager = new SessionManager(workflowManager, chatHistoryStore);
+  // Unauthenticated liveness probe. Mounted before the authenticated
+  // routers so the tray manager and the desktop shell can ask whether a
+  // server is already up without holding a credential yet.
+  app.use('/api/health', createHealthRouter({ host, port: Number(port), version: readOwnVersion() }));
+
   mountRoutes(app, { sessionManager, chatHistoryStore, sessionStore });
 
  app.post("/api/sessions", async (req, res, next) => {

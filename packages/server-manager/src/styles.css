@@ -1,0 +1,345 @@
+/*
+ * A small, self-contained sheet. The desktop client's Tailwind + MUI stack
+ * would be a heavy dependency for two panels, so this window styles itself.
+ * Palette tokens follow the viewer's theme; every colour is defined on bare
+ * :root first, then overridden for dark.
+ */
+
+:root {
+  --bg: #ffffff;
+  --bg-raised: #f6f8fa;
+  --border: #d8dee4;
+  --text: #1f2328;
+  --text-muted: #636c76;
+  --accent: #f07d22;
+  --accent-text: #ffffff;
+  --running: #1a7f37;
+  --adopted: #0969da;
+  --starting: #9a6700;
+  --stopped: #6e7781;
+  --failed: #cf222e;
+  --error-bg: #fff1f0;
+  --reveal-bg: #fff8e6;
+
+  color-scheme: light dark;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117;
+    --bg-raised: #161b22;
+    --border: #30363d;
+    --text: #e6edf3;
+    --text-muted: #8b949e;
+    --accent: #f07d22;
+    --accent-text: #1f1300;
+    --running: #3fb950;
+    --adopted: #4493f8;
+    --starting: #d29922;
+    --stopped: #8b949e;
+    --failed: #f85149;
+    --error-bg: #2d1315;
+    --reveal-bg: #2b2413;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+/* ---- status bar ---- */
+
+.status-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--border);
+}
+
+.dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.dot-running { background: var(--running); }
+.dot-adopted { background: var(--adopted); }
+.dot-starting { background: var(--starting); animation: pulse 1.2s ease-in-out infinite; }
+.dot-stopped { background: var(--stopped); }
+.dot-failed { background: var(--failed); }
+
+@keyframes pulse {
+  50% { opacity: 0.35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot-starting { animation: none; }
+}
+
+.status-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.status-headline {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  font-weight: 600;
+}
+
+.status-url {
+  font: 12px/1 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.status-detail {
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.status-actions {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+
+/* ---- controls ---- */
+
+button {
+  font: inherit;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--text-muted);
+}
+
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+button.link {
+  border: none;
+  background: none;
+  color: var(--adopted);
+  padding: 2px 4px;
+}
+
+button.link.danger {
+  color: var(--failed);
+}
+
+input[type='text'],
+input[type='number'],
+input:not([type]) {
+  font: inherit;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  width: 100%;
+}
+
+/* ---- tabs and content ---- */
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.tab {
+  border: none;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  background: none;
+  padding: 10px 12px;
+  color: var(--text-muted);
+}
+
+.tab.active {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+
+.content {
+  padding: 18px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.hint,
+.empty {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.empty {
+  padding: 24px 0;
+  text-align: center;
+}
+
+.muted {
+  color: var(--text-muted);
+}
+
+code {
+  font: 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* ---- banners ---- */
+
+.banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.banner-error {
+  background: var(--error-bg);
+  color: var(--failed);
+}
+
+.banner-reveal {
+  background: var(--reveal-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-bottom: 14px;
+}
+
+.secret {
+  display: block;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.reveal-actions {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+
+/* ---- keys table ---- */
+
+.keys {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.keys th,
+.keys td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.keys th {
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+
+.keys tr.inactive {
+  color: var(--text-muted);
+}
+
+.keys .right {
+  text-align: right;
+}
+
+.pill {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  border: 1px solid currentColor;
+}
+
+.pill-active { color: var(--running); }
+.pill-revoked { color: var(--stopped); }
+
+/* ---- settings ---- */
+
+.settings {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 520px;
+}
+
+.settings label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.settings label > span {
+  font-weight: 600;
+}
+
+.settings small {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.settings label.checkbox {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings label.checkbox > span {
+  font-weight: 400;
+}
+
+.settings label.checkbox input {
+  width: auto;
+}
