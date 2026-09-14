@@ -334,8 +334,57 @@ Workflows are stored in `packages/cli/workflows/`. Connections are stored under 
 
 - Real-time token usage monitoring
 - Context limit checking
-- Context condensation capabilities
 - Model-specific token estimation
+
+##### Compaction (context condensation)
+
+`TikTokenService.createCondensingPlan` splits an over-budget history into three
+consecutive slices, and `BaseLLMExecutor.condenseContextIfNeeded` reassembles
+them **in that order**:
+
+| slice | fate |
+| --- | --- |
+| `anchorMessages` | the opening request, kept verbatim at the head |
+| `summarizeMessages` | the middle, replaced by one summary |
+| `preserveMessages` | the most recent turns, kept verbatim at the tail |
+
+Invariants, each covered by `test/unit/CompactionPreservesThread.test.ts`:
+
+- **Nothing is dropped unaccounted for.** Every message is in exactly one
+  slice; the middle always reaches the summariser (which falls back to
+  deterministic truncation if the provider call fails). Summarising is the
+  *only* strategy — `strategy` is typed `'summarize'`. The former `truncate`
+  and `smart-truncate` branches were removed because both discarded the middle
+  outright once the tail had eaten the budget, which is what made compaction
+  read as a restart. Reintroducing either means restoring that failure mode.
+- **Order stays oldest → newest.** A summary opens by restating the goal, so
+  placing it after the newest turns makes the agent read it as a fresh brief
+  and start over. It goes *before* the preserved tail, never after.
+- **The original request is pinned**, not left to survive a summary — unless
+  it is half of a tool exchange, which cannot be anchored alone.
+- **Tool pairs stay intact — by snapping the cut FORWARD.** The tail must not
+  begin on a `role:'tool'` message (a `tool_result` with no `tool_use` is
+  rejected outright). Both directions avoid that, but only one is safe:
+  snapping *backwards* pulls the assistant turn into the tail, and one
+  assistant can fire dozens of calls, so a long run of results drags the whole
+  conversation into the tail. Seen in production at 150 consecutive results —
+  the cut rewound past all of them and compaction shrank a 214k-token history
+  by nothing. Snapping *forwards* pushes the whole assistant+results group
+  into the summary and makes the tail smaller, which is the right direction
+  when the job is fitting a budget. An empty tail is acceptable; the anchor
+  and summary still carry the thread.
+- **Before and after are measured the same way.** `condensedTokens` is
+  calibrated exactly as `checkContextLimit` calibrates its input. Comparing a
+  calibrated before against a raw after manufactures a reduction out of the
+  calibration ratio alone, which is how a compaction that removed *nothing*
+  reported a 46% saving and hid the bug above.
+- **The tail is sized in tokens, not messages.** A fixed count lets a few
+  large recent turns eat the window and starve the summary budget.
+- **The pending prompt is not stored.** `estimateWithCondensing` reserves its
+  tokens but plans over the real history only; the caller appends it at
+  dispatch, so including it here would show the model the same instruction
+  twice.
+
 
 #### Instrumentation
 

@@ -7,6 +7,63 @@ import type { Message } from "../../classes/LLMExecutor.js";
 import type { TokenService } from "./TokenService.js";
 import type { CondensingPlan } from "./types.js";
 
+/**
+ * Headroom set aside for the summary that replaces the middle. The compaction
+ * prompt asks the summariser to stay under 1500 tokens; this leaves slack for
+ * the wrapper text and a model that runs over.
+ */
+const SUMMARY_TOKEN_RESERVE = 1800;
+
+/**
+ * The tail never shrinks below this, even when the turns are enormous. Below
+ * two messages the agent loses the exchange it is in the middle of, and a
+ * single oversized turn is a job for truncation, not for windowing.
+ */
+const MIN_RECENT_MESSAGES = 2;
+
+/**
+ * May this message be pinned at the head on its own?
+ *
+ * Only if it carries no half of a tool exchange. An assistant `tool_calls`
+ * anchored away from its results — or a `tool` result anchored away from its
+ * call — is rejected outright by providers that pair them strictly
+ * (Anthropic), so such a message is better summarised than pinned.
+ */
+function canAnchor(message: Message | undefined): message is Message {
+  if (!message) return false;
+  if (message.role === 'tool') return false;
+  if ('tool_calls' in message && Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Move a cut point so the tail does not begin on a tool result.
+ *
+ * A tail starting on one has been severed from the `tool_calls` that
+ * requested it, which strict providers reject. There are two ways to avoid
+ * that, and the direction matters enormously:
+ *
+ * - Backwards, pulling the assistant turn into the tail. Correct, but a
+ *   single assistant turn can issue dozens of calls, so the tail swallows the
+ *   whole run. Observed in the wild at 150 consecutive tool results: the cut
+ *   rewound past all of them, the tail became the entire history, and
+ *   compaction shrank a 214k-token conversation by nothing at all.
+ * - Forwards, pushing the whole assistant+results group into the summarised
+ *   middle. Also never orphans anything, and it makes the tail SMALLER, which
+ *   is the safe direction when the point of the exercise is to fit a budget.
+ *
+ * Forwards it is. The tail can end up empty when the conversation ends inside
+ * a tool run; that is fine — the anchor and the summary still carry the
+ * thread, and the caller appends the pending prompt after them.
+ */
+function snapPastToolResults(messages: Message[], index: number): number {
+  let cut = index;
+  while (cut < messages.length && messages[cut]?.role === 'tool') cut++;
+  return cut;
+}
+
 export class TikTokenService implements TokenService {
   private encodings = new Map<string, any>();
   private jsTiktokenAvailable = false;
@@ -239,8 +296,20 @@ export class TikTokenService implements TokenService {
       };
     }
     
-    // Need condensing - create a plan
-    const condensingPlan = this.createCondensingPlan(fullMessages, model, maxContextSize);
+    // Plan over the REAL history only. `fullMessages` carries a synthetic
+    // message for the prompt that has not been sent yet; including it in the
+    // plan puts it into `this.messages`, and the executor then appends the
+    // same prompt again at dispatch — the model sees it twice. Reserve its
+    // tokens instead so the budget still accounts for it.
+    const promptTokens = await this.countTokensForMessages(
+      [{ role: 'user', content: newPrompt }] as Message[],
+      model,
+    );
+    const condensingPlan = this.createCondensingPlan(
+      messages,
+      model,
+      Math.max(0, maxContextSize - promptTokens),
+    );
     
     return {
       estimatedTokens,
@@ -250,42 +319,51 @@ export class TikTokenService implements TokenService {
   }
 
   /**
-   * Create a condensing plan for messages that exceed context size
+   * Split a too-large conversation into anchor / middle / tail.
+   *
+   * Every message lands in exactly one of the three, so nothing is discarded
+   * without at least passing through the summariser. The tail is sized by
+   * TOKENS rather than a fixed message count: a fixed count lets a handful of
+   * large recent turns consume the whole window, which then leaves no budget
+   * for the summary and silently drops the middle instead.
    */
   private createCondensingPlan(
-    messages: Message[], 
-    model: string, 
+    messages: Message[],
+    model: string,
     maxContextSize: number
   ): CondensingPlan {
-    // Prioritize keeping recent messages and system prompts
-    const systemMessages = messages.filter(m => m.role === 'system');
-    const recentMessages = messages.slice(-5); // Keep last 5 messages
-    const middleMessages = messages.slice(5, -5); // Messages in the middle
-    
-    // Try different strategies
-    const preserveMessages = [...systemMessages, ...recentMessages];
-    let strategy: 'truncate' | 'summarize' | 'smart-truncate' = 'smart-truncate';
-    
-    // Estimate tokens with preserved messages
-    let preservedTokens = 0;
-    if (preserveMessages.length > 0) {
-      // This would normally be async, but we'll estimate synchronously for the planning phase
-      preservedTokens = this.estimateMessageTokensSync(preserveMessages, model);
+    const anchorMessages = canAnchor(messages[0]) ? [messages[0]] : [];
+    const anchorTokens = this.estimateMessageTokensSync(anchorMessages, model);
+
+    // Leave room for the summary that will replace the middle, or the tail
+    // grows until there is nowhere to put it.
+    const tailBudget = Math.max(
+      0,
+      maxContextSize - anchorTokens - SUMMARY_TOKEN_RESERVE,
+    );
+
+    // Walk backwards from the newest message, taking turns while they fit.
+    let cut = messages.length;
+    let tailTokens = 0;
+    while (cut > anchorMessages.length) {
+      const cost = this.estimateMessageTokensSync([messages[cut - 1]], model);
+      const taken = messages.length - cut;
+      if (taken >= MIN_RECENT_MESSAGES && tailTokens + cost > tailBudget) break;
+      tailTokens += cost;
+      cut--;
     }
-    
-    const availableTokensForMiddle = Math.max(0, maxContextSize - preservedTokens);
-    
-    // If we have significant middle messages, use summarize strategy
-    if (middleMessages.length > 3 && availableTokensForMiddle > 1000) {
-      strategy = 'summarize';
-    } else if (middleMessages.length > 0) {
-      strategy = 'truncate';
-    }
-    
+
+    cut = snapPastToolResults(messages, cut);
+    // The anchor is already kept; the tail must not reach back past it.
+    cut = Math.max(cut, anchorMessages.length);
+
     return {
-      preserveMessages,
-      summarizeMessages: middleMessages,
-      strategy,
+      anchorMessages,
+      summarizeMessages: messages.slice(anchorMessages.length, cut),
+      preserveMessages: messages.slice(cut),
+      // Always summarise what is displaced. Dropping it outright is what made
+      // compaction look to the agent like a brand-new task.
+      strategy: 'summarize',
     };
   }
 

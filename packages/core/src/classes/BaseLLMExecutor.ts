@@ -1456,27 +1456,26 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             }
 
             const plan = check.condensingPlan;
-            let condensedMessages: Message[] = [...plan.preserveMessages];
+            const anchorMessages = plan.anchorMessages ?? [];
 
-            switch (plan.strategy) {
-                case 'truncate':
-                    // Simply truncate to fit within limit
-                    const availableTokens = this.maxContextSize! - await this.estimateTokensForMessages(plan.preserveMessages);
-                    const truncatedMessages = this.truncateMessages(plan.summarizeMessages, availableTokens);
-                    condensedMessages.push(...truncatedMessages);
-                    break;
+            // Assemble anchor -> replacement-for-the-middle -> tail, in that
+            // order. The condensed history has to read oldest to newest: a
+            // summary opens by restating the current goal, so appending it
+            // after the newest turns makes it the last thing the model reads
+            // and it starts the task over.
+            const condensedMessages: Message[] = [...anchorMessages];
 
-                case 'summarize':
-                    // Summarize middle messages
-                    const summary = await this.summarizeMessages(plan.summarizeMessages, plan.strategy);
-                    condensedMessages.push(summary);
-                    break;
-
-                case 'smart-truncate':
-                    // Intelligent truncation that preserves context
-                    condensedMessages.push(...this.smartTruncateMessages(plan.summarizeMessages));
-                    break;
+            if (plan.summarizeMessages.length > 0) {
+                // Summarising is the only way the middle is ever replaced.
+                // `summarizeMessages` falls back to deterministic truncation
+                // when the provider call fails, so this always yields
+                // something rather than dropping the middle on the floor.
+                condensedMessages.push(
+                    await this.summarizeMessages(plan.summarizeMessages, plan.strategy),
+                );
             }
+
+            condensedMessages.push(...plan.preserveMessages);
 
             // Invariant: `this.messages` MUST NOT contain any
             // role:'system' entries. The genuine system prompt lives
@@ -1496,7 +1495,16 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             }
             this.messages = scrubbed;
 
-            const condensedTokens = await this.estimateTokensForMessages(this.messages);
+            // Measure the result the SAME way `checkContextLimit` measured the
+            // input — calibrated. Reporting a calibrated `originalTokens`
+            // against a raw `condensedTokens` invents a reduction out of the
+            // calibration ratio alone: a compaction that removed nothing at
+            // all still looked like it had halved the context, which is
+            // exactly how a no-op stayed invisible.
+            const condensedRaw = await this.estimateTokensForMessages(this.messages);
+            const condensedTokens = Math.ceil(
+                condensedRaw * this.calibrationStore.getRatio(this.getModel() || 'gpt-3.5-turbo'),
+            );
 
             // Emit instrumentation event
             this.instrumentation?.emit({
@@ -1516,7 +1524,7 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
                 condensedTokens,
                 condensingApplied: true,
                 strategy: plan.strategy,
-                preservedMessageCount: plan.preserveMessages.length,
+                preservedMessageCount: anchorMessages.length + plan.preserveMessages.length,
                 condensedMessageCount: plan.summarizeMessages.length
             };
         } finally {
@@ -1663,39 +1671,6 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
     protected executePrompt(_prompt: string): Promise<Response> {
         // Default implementation - providers should override
         throw new Error('executePrompt not implemented by provider');
-    }
-
-    // Helper methods for context condensing
-    protected truncateMessages(messages: Message[], maxTokens: number): Message[] {
-        // Simple truncation strategy - keep first few messages that fit
-        const truncated: Message[] = [];
-        let currentTokens = 0;
-
-        for (const message of messages) {
-            if ('content' in message && message.content) {
-                const roleOverhead = this.tokenService.getRoleTokenOverhead(message.role);
-                const contentTokens = Math.ceil(message.content.length / 4); // Rough estimation
-                
-                if (currentTokens + roleOverhead + contentTokens <= maxTokens) {
-                    truncated.push(message);
-                    currentTokens += roleOverhead + contentTokens;
-                } else {
-                    break;
-                }
-            }
-        }
-
-        return truncated;
-    }
-
-    protected smartTruncateMessages(messages: Message[]): Message[] {
-        // Smart truncation - keep the first and last few messages
-        if (messages.length <= 3) return messages;
-
-        const first = messages.slice(0, 1);
-        const last = messages.slice(-2);
-
-        return [...first, ...last];
     }
 
     /**
