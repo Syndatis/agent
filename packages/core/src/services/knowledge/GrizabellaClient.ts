@@ -12,6 +12,8 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
+import { childProcessOf, reapChild, withParentDeathSignal } from '../../lib/child-reaper.js';
+
 import type {
   KnowledgeStore,
   RelationQuery,
@@ -72,9 +74,14 @@ export class GrizabellaClient implements KnowledgeStore {
       this.options.dbPath,
       ...(this.options.useGpu ? ['--use-gpu'] : []),
     ];
+    // Ask the kernel to SIGTERM the engine if we die without getting to
+    // close it. It is a long-lived Python process that does NOT exit when its
+    // stdin closes, so an abandoned one keeps the graph database open and goes
+    // on writing into a WAL nobody owns — which is how a torn WAL happens.
+    const launch = withParentDeathSignal(this.options.command, args);
     const transport = new StdioClientTransport({
-      command: this.options.command,
-      args,
+      command: launch.command,
+      args: launch.args,
       env: { ...filterEnv(process.env), ...(this.options.env ?? {}) },
       stderr: 'pipe',
     });
@@ -108,11 +115,16 @@ export class GrizabellaClient implements KnowledgeStore {
 
   async close(): Promise<void> {
     const client = this.client;
+    const transport = this.transport;
     this.client = null;
     this.transport = null;
+    // Grab the child BEFORE closing: the SDK clears its own handle on exit.
+    const child = childProcessOf(transport);
     if (client) {
       try { await client.close(); } catch { /* best effort */ }
     }
+    // Closing the pipes is not enough — grizabella-mcp keeps running on EOF.
+    await reapChild(child);
   }
 
   /** Call one server tool and return its payload as plain JSON. */

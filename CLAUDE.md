@@ -412,6 +412,37 @@ Covered by `test/unit/services/ChatHistoryStore.test.ts` and the
 `resumeChatSession — executor history seeding` block in
 `test/unit/sessions/SessionManager.test.ts`.
 
+#### Spawned MCP servers must not outlive us
+
+`packages/core/src/lib/child-reaper.ts`. An stdio MCP server is an ordinary
+child process; nothing in the OS ties its life to ours. Three layers, because
+three different things can happen:
+
+1. **Normal close** — `reapChild` SIGTERMs and escalates to SIGKILL. It waits
+   on the `exit` event, *not* `ChildProcess.killed`: that flag means a signal
+   was delivered, so it is true the instant `kill()` returns. The previous
+   poll loop around it fell straight through and never escalated.
+2. **We are terminated** — `installShutdownHandlers` in
+   `packages/server/src/server/main.ts` runs `closeServer` on SIGTERM/SIGINT/
+   SIGHUP. Node's default action exits immediately and runs nothing, so
+   without this every spawned server is abandoned. `closeServer` closes the
+   knowledge base first: it is spawned lazily and owned by no handler, so
+   `shutdownAll()` alone leaves it running.
+3. **We are SIGKILLed** (OOM killer) — no code of ours runs, so the kernel has
+   to be told in advance. `withParentDeathSignal` wraps the command in
+   `setpriv --pdeathsig TERM --`, which `exec`s (no fork), so the process
+   stays our direct child and the transport is unchanged. Linux +
+   util-linux ≥ 2.33; elsewhere it returns the command untouched.
+
+**Not the process group.** The MCP SDK hard-codes its spawn options and does
+not pass `detached`, so the child is in *our* group — `kill(-pid)` would signal
+the server itself. Moving it afterwards needs `setpgid(2)`, which Node does not
+expose.
+
+This is not hypothetical: `grizabella-mcp` does **not** exit when its stdin
+closes. An abandoned one holds the graph database open and keeps writing to a
+WAL nobody owns, which is how a torn WAL is produced — the knowledge base ran a
+full day with its graph tier dead and only object upserts working.
 
 #### Instrumentation
 

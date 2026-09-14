@@ -5,7 +5,7 @@ import * as path from "path";
 
 import { MCPClientWrapper, OpenAILLMExecutor, PersonaExecutorFactory } from "@syndatis-agent/core/classes";
 import { initializeOpenTelemetry } from "@syndatis-agent/core/lib/LangfuseInstrumentation";
-import { FileService } from "@syndatis-agent/core/services";
+import { closeKnowledgeBase, FileService } from "@syndatis-agent/core/services";
 import type { ConnectionConfig } from "@syndatis-agent/core/types/connection";
 import { registerHarnessProvider } from "@syndatis-agent/harness";
 import cors from "cors";
@@ -503,6 +503,7 @@ if (process.env.NODE_ENV !== "test") {
     server = app.listen(Number(port), host, () => {
       console.log(`Server listening on http://${host}:${port}`);
     });
+    installShutdownHandlers();
   }).catch((err) => {
     console.error("Error initializing server:", err);
     process.exitCode = 1;
@@ -513,7 +514,56 @@ if (process.env.NODE_ENV !== "test") {
 
 export { app };
 
+/**
+ * Run the graceful shutdown when the process is asked to stop.
+ *
+ * Without this, Node's default SIGTERM/SIGINT action terminates immediately
+ * and NOTHING here runs — so every stdio MCP server we spawned is abandoned
+ * rather than closed. The knowledge-base engine is the one that hurts: it does
+ * not exit when its stdin closes, so an abandoned one keeps the graph database
+ * open and keeps writing into a WAL that no longer has an owner. That is how a
+ * torn WAL is made, and it cost a day of the knowledge base running with its
+ * graph tier silently dead.
+ *
+ * A second signal while a shutdown is already running means the user is out of
+ * patience: stop waiting and exit.
+ */
+let shuttingDown = false;
+
+function installShutdownHandlers(): void {
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
+    process.on(signal, () => {
+      if (shuttingDown) {
+        console.warn(`[main] second ${signal} — exiting now.`);
+        process.exit(130);
+      }
+      shuttingDown = true;
+      console.log(`[main] ${signal} received; closing MCP servers and the knowledge base…`);
+      const deadline = setTimeout(() => {
+        console.warn("[main] graceful shutdown timed out; exiting anyway.");
+        process.exit(1);
+      }, 15_000);
+      deadline.unref();
+
+      void closeServer()
+        .catch((err) => console.error("[main] error during shutdown:", err))
+        .finally(() => {
+          clearTimeout(deadline);
+          process.exit(0);
+        });
+    });
+  }
+}
+
 export const closeServer = async () => {
+  // The knowledge-base engine is spawned lazily and is NOT owned by a handler,
+  // so handler shutdown alone leaves it running. Close it first: it is the
+  // long-lived child with a database to flush.
+  try {
+    await closeKnowledgeBase();
+  } catch (err) {
+    console.error("Error closing the knowledge base:", err);
+  }
   if (server) {
     // Gracefully shut down all handlers
     if (_handlerLoader) {

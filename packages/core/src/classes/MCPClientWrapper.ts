@@ -8,6 +8,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { LoggingMessageNotificationSchema } from "@modelcontextprotocol/sdk/types.js";
 
 import { getAbilityRegistry } from '../abilities/AbilityRegistry.js';
+import { childProcessOf, reapChild, withParentDeathSignal } from "../lib/child-reaper.js";
 import { startPythonSandboxIPCProxy } from '../lib/mcp_extra_ipc.js';
 import { FileService } from '../services/FileService.js';
 import type { AbilityMapping } from '../types/ability.js';
@@ -220,9 +221,12 @@ export class MCPClientWrapper {
       // every MCP server's startup banner / log lines). We attach our
       // own listener below so the output is still available — gated by
       // SYNDATIS_DEBUG_MCP=1 — for actual debugging.
+      // Tie the child's life to ours at the kernel level where we can, so a
+      // SIGKILLed parent (OOM killer) does not leave MCP servers running.
+      const launch = withParentDeathSignal(resolvedCommand, resolvedArgs);
       const transport = new StdioClientTransport({
-        command: resolvedCommand,
-        args: resolvedArgs,
+        command: launch.command,
+        args: launch.args,
         env: finalEnv,
         stderr: 'pipe',
       });
@@ -568,25 +572,15 @@ export class MCPClientWrapper {
     for (const [serverName, client] of this.clients.entries()) {
       try {
         const transport = client.transport as StdioClientTransport;
+        // Capture the child first: the SDK drops its handle once the process
+        // exits, so reading it after close() can come back empty.
+        const child = childProcessOf(transport);
         await client.close();
-
-        const proc = (transport as any)._childProcess ?? (transport as any)._process;
-        if (proc && !proc.killed) {
-          proc.kill("SIGINT");
-
-          const startTime = Date.now();
-          while (!proc.killed && Date.now() - startTime < 2000) {
-            await new Promise(r => setTimeout(r, 100));
-          }
-
-          if (!proc.killed) {
-            proc.kill("SIGKILL");
-          }
-
-          proc.stdout?.destroy();
-          proc.stderr?.destroy();
-          proc.stdin?.end();
-        }
+        // The previous version polled `proc.killed`, which reports only that a
+        // signal was DELIVERED — it is true the moment kill() returns, so the
+        // wait loop fell straight through and the SIGKILL escalation never ran.
+        // reapChild waits on the actual `exit` event instead.
+        await reapChild(child);
       } catch (error) {
         console.error(`Error closing client for server ${serverName}:`, error);
       }
