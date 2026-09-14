@@ -473,6 +473,23 @@ The project uses TypeScript path aliases for clean imports:
 
 `packages/syndatis` is a private extension package, not a root path alias. Open packages must not depend on it. Proprietary handlers consume the stable `@syndatis-agent/server/handlers` export rather than server source paths; run `pnpm check:boundaries` to enforce both directions.
 
+`check:boundaries` enforces two different things, and they have different scopes:
+
+- **Import boundaries** — package sources only. Prose is free to name
+  `packages/syndatis`; the docs explaining this boundary necessarily do.
+- **Disclosure** — customer and asset names, over *everything the repository
+  carries*: package sources, the root files, `docs/`, `scripts/`, `.github/`.
+  The file list comes from `git ls-files -c -o --exclude-standard`, so it
+  covers untracked files that are about to be committed and skips gitignored
+  working data (`.synagent/`, build output) that never ships.
+
+The name patterns live in `scripts/boundary-patterns.local.json`, which is
+gitignored — the names are themselves confidential, so listing them here would
+leak through this repository exactly what the check exists to protect. Copy
+`scripts/boundary-patterns.local.example.json` to create it. **Without that
+file the disclosure half checks nothing**, so the script says so on every run
+rather than reporting a clean tree it never examined.
+
 Cross-package runtime imports such as `@syndatis-agent/api-client` and `@syndatis-agent/session-view` use declared workspace dependencies and each package's public exports; do not add source-tree aliases for them.
 
 ### Desktop Client Structure
