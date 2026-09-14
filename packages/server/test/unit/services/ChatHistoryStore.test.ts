@@ -179,3 +179,90 @@ describe('ChatHistoryStore', () => {
     await store.close();
   });
 });
+
+/**
+ * The executor's history is stored separately from the display transcript.
+ *
+ * The transcript is append-only by design — the user scrolls their whole
+ * conversation — so it is NOT a valid thing to rebuild the executor from:
+ * doing that discards every compaction the session performed, and a chat that
+ * had compacted several times comes back at its full uncompacted size.
+ */
+describe('ChatHistoryStore — compacted executor history survives a restart', () => {
+  const transcript = Array.from({ length: 40 }, (_, i) => ({
+    role: i % 2 === 0 ? 'user' : 'assistant',
+    content: `turn ${i}`,
+  }));
+  /** What the executor actually holds after compaction: anchor, summary, tail. */
+  const compacted = [
+    { role: 'user', content: 'turn 0' },
+    { role: 'user', content: '[Compacted conversation history] …' },
+    { role: 'assistant', content: 'turn 39' },
+  ];
+
+  test('the executor history round-trips independently of the transcript', async () => {
+    const store = new ChatHistoryStore(tmpDbPath('exec-history'));
+    await store.initialize();
+    await store.write({
+      sessionId: 's1',
+      agentConfig: { provider: 'openai' },
+      messages: transcript,
+      executorMessages: compacted,
+    });
+
+    const history = await store.getHistory('s1');
+    expect(history.messages).toHaveLength(40);
+    expect(
+      history.executorMessages,
+      'the compacted executor history was not persisted, so a resume would rebuild ' +
+        'the full transcript and blow the context window',
+    ).toEqual(compacted);
+    await store.close();
+  });
+
+  test('a follow-up write replaces it rather than growing it', async () => {
+    const store = new ChatHistoryStore(tmpDbPath('exec-update'));
+    await store.initialize();
+    await store.write({
+      sessionId: 's1',
+      agentConfig: {},
+      messages: transcript,
+      executorMessages: transcript,
+    });
+    // A later turn compacts; the stored copy must shrink with it.
+    await store.write({ sessionId: 's1', messages: transcript, executorMessages: compacted });
+
+    const history = await store.getHistory('s1');
+    expect(history.executorMessages).toHaveLength(compacted.length);
+    await store.close();
+  });
+
+  test('a writer with no opinion leaves the stored copy alone', async () => {
+    const store = new ChatHistoryStore(tmpDbPath('exec-keep'));
+    await store.initialize();
+    await store.write({
+      sessionId: 's1',
+      agentConfig: {},
+      messages: transcript,
+      executorMessages: compacted,
+    });
+    // Title generation and similar writers pass no executorMessages at all;
+    // that must not silently wipe the compacted history.
+    await store.write({ sessionId: 's1', messages: transcript });
+
+    expect((await store.getHistory('s1')).executorMessages).toEqual(compacted);
+    await store.close();
+  });
+
+  test('rows written before the column existed still load', async () => {
+    const store = new ChatHistoryStore(tmpDbPath('exec-legacy'));
+    await store.initialize();
+    await store.write({ sessionId: 's1', agentConfig: {}, messages: transcript });
+
+    const history = await store.getHistory('s1');
+    expect(history.messages).toHaveLength(40);
+    // undefined, not [] — the caller uses that to choose the rebuild fallback.
+    expect(history.executorMessages).toBeUndefined();
+    await store.close();
+  });
+});

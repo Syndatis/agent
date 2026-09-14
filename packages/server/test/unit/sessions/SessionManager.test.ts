@@ -215,6 +215,87 @@ describe('SessionManager', () => {
       expect(exMsgs.some((m) => m.role === 'system')).toBe(false);
     });
 
+    test('resumes from the COMPACTED executor history, not the full transcript', async () => {
+      // The bug this guards: the display transcript never shrinks, so
+      // rebuilding the executor from it discarded every compaction the
+      // session had done. A chat compacted several times came back at its
+      // full original size and could no longer fit its own context window.
+      const exMsgs: any[] = [];
+      const executor = fakeExecutor();
+      executor.getMessages = vi.fn(() => exMsgs);
+      MockedConn.getConnection.mockResolvedValue({
+        id: 'c',
+        provider: 'openai',
+        model: 'm',
+        baseUrl: 'http://x',
+      });
+      MockedConn.createExecutor.mockResolvedValue(executor);
+      const wm = fakeWorkflowManager();
+      wm.hydrateExecutionFromRow = vi.fn().mockResolvedValue(null);
+
+      const transcript = Array.from({ length: 60 }, (_, i) => ({
+        role: i % 2 === 0 ? 'user' : 'assistant',
+        content: `turn ${i}`,
+      }));
+      const compacted = [
+        { role: 'user', content: 'THE ORIGINAL TASK' },
+        { role: 'user', content: '[Compacted conversation history] …' },
+        { role: 'assistant', content: 'turn 59' },
+      ];
+
+      const store = {
+        getHistory: vi.fn().mockResolvedValue({
+          agentConfig: { connectionId: 'c' },
+          messages: transcript,
+          executorMessages: compacted,
+        }),
+        write: vi.fn().mockResolvedValue(undefined),
+      } as any;
+
+      const sm = new SessionManager(wm, store);
+      expect(await sm.getOrResumeSession('sess_compacted')).not.toBeNull();
+
+      expect(
+        exMsgs.length,
+        `resumed with ${exMsgs.length} messages; the compacted history had ` +
+          `${compacted.length} and the raw transcript ${transcript.length}`,
+      ).toBe(compacted.length);
+      expect(exMsgs).toEqual(compacted.map((m) => expect.objectContaining(m)));
+    });
+
+    test('falls back to the transcript for rows saved before the column existed', async () => {
+      const exMsgs: any[] = [];
+      const executor = fakeExecutor();
+      executor.getMessages = vi.fn(() => exMsgs);
+      MockedConn.getConnection.mockResolvedValue({
+        id: 'c',
+        provider: 'openai',
+        model: 'm',
+        baseUrl: 'http://x',
+      });
+      MockedConn.createExecutor.mockResolvedValue(executor);
+      const wm = fakeWorkflowManager();
+      wm.hydrateExecutionFromRow = vi.fn().mockResolvedValue(null);
+      const store = {
+        getHistory: vi.fn().mockResolvedValue({
+          agentConfig: { connectionId: 'c' },
+          messages: [
+            { role: 'user', content: 'old question' },
+            { role: 'assistant', content: 'old answer' },
+          ],
+          // No executorMessages at all — a legacy row.
+        }),
+        write: vi.fn().mockResolvedValue(undefined),
+      } as any;
+
+      const sm = new SessionManager(wm, store);
+      expect(await sm.getOrResumeSession('sess_legacy')).not.toBeNull();
+      expect(exMsgs).toEqual([
+        expect.objectContaining({ role: 'user', content: 'old question' }),
+        expect.objectContaining({ role: 'assistant', content: 'old answer' }),
+      ]);
+    });
+
     test('caps oversized persisted tool results on resume', async () => {
       const exMsgs: any[] = [];
       const executor = fakeExecutor();

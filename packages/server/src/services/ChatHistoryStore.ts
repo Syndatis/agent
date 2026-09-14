@@ -18,6 +18,18 @@ export interface ChatHistoryRecord {
    * so legacy rows and non-chat writers are unaffected.
    */
   eventLog?: string | null;
+  /**
+   * The EXECUTOR's wire history (`executor.getMessages()`), as it stands
+   * after any compaction this turn.
+   *
+   * Distinct from `messages`, which is the display transcript and is
+   * append-only by design — the user expects to scroll their whole
+   * conversation. Rebuilding the executor from that transcript on resume
+   * throws away every compaction the session ever did, so a long chat comes
+   * back at its full uncompacted size and cannot fit its own window.
+   * Optional: rows written before this column fall back to the rebuild.
+   */
+  executorMessages?: Array<Record<string, unknown>> | null;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -76,6 +88,9 @@ export class ChatHistoryStore {
     if (!cols.some((c) => c.name === 'title')) {
       await this.db.exec(`ALTER TABLE chat_history ADD COLUMN title TEXT`);
     }
+    if (!cols.some((c) => c.name === 'executor_history')) {
+      await this.db.exec(`ALTER TABLE chat_history ADD COLUMN executor_history TEXT`);
+    }
     if (!cols.some((c) => c.name === 'event_log')) {
       await this.db.exec(`ALTER TABLE chat_history ADD COLUMN event_log TEXT`);
     }
@@ -98,6 +113,14 @@ export class ChatHistoryStore {
     const messages = JSON.stringify(
       (record.messages ?? []).filter((m: any) => m?.role !== 'step'),
     );
+    // `undefined` means "this writer has no opinion" — leave the stored value
+    // alone. `null` means "explicitly clear it".
+    const executorHistory =
+      record.executorMessages === undefined
+        ? undefined
+        : record.executorMessages === null
+          ? null
+          : JSON.stringify(record.executorMessages);
 
     await db.run('BEGIN TRANSACTION');
     try {
@@ -105,9 +128,9 @@ export class ChatHistoryStore {
         await db.run(
           `INSERT INTO chat_history (
             session_id, model_name, endpoint, system_prompt, title, agent_config, message_history,
-            event_log, created_at, updated_at
+            event_log, executor_history, created_at, updated_at
           ) VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, ?, ?, ?, ?,
             STRFTIME('%Y-%m-%d %H:%M:%f', 'now'),
             STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
           )`,
@@ -120,6 +143,7 @@ export class ChatHistoryStore {
             JSON.stringify(record.agentConfig),
             messages,
             record.eventLog ?? null,
+            executorHistory ?? null,
           ],
         );
       } else if (record.eventLog !== undefined) {
@@ -128,6 +152,7 @@ export class ChatHistoryStore {
         await db.run(
           `UPDATE chat_history
              SET message_history = ?, event_log = ?,
+                 executor_history = COALESCE(?, executor_history),
                  updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
            WHERE id = (
              SELECT id FROM chat_history
@@ -135,12 +160,13 @@ export class ChatHistoryStore {
              ORDER BY created_at DESC, id DESC
              LIMIT 1
            )`,
-          [messages, record.eventLog, record.sessionId],
+          [messages, record.eventLog, executorHistory ?? null, record.sessionId],
         );
       } else {
         await db.run(
           `UPDATE chat_history
              SET message_history = ?,
+                 executor_history = COALESCE(?, executor_history),
                  updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
            WHERE id = (
              SELECT id FROM chat_history
@@ -148,7 +174,7 @@ export class ChatHistoryStore {
              ORDER BY created_at DESC, id DESC
              LIMIT 1
            )`,
-          [messages, record.sessionId],
+          [messages, executorHistory ?? null, record.sessionId],
         );
       }
       await db.run('COMMIT');
@@ -192,6 +218,12 @@ export class ChatHistoryStore {
     agentConfig: Record<string, unknown> | null;
     title?: string;
     eventLog?: string;
+    /**
+     * The executor's own history as last persisted, post-compaction.
+     * `undefined` for rows written before the column existed — the caller
+     * then falls back to rebuilding the wire shape from `messages`.
+     */
+    executorMessages?: Array<Record<string, unknown>>;
   }> {
     const db = this.assertReady();
     const row = await db.get<{
@@ -199,8 +231,9 @@ export class ChatHistoryStore {
       agent_config: string | null;
       title: string | null;
       event_log: string | null;
+      executor_history: string | null;
     }>(
-      `SELECT message_history, agent_config, title, event_log FROM chat_history
+      `SELECT message_history, agent_config, title, event_log, executor_history FROM chat_history
          WHERE session_id = ?
          ORDER BY created_at DESC, id DESC
          LIMIT 1`,
@@ -223,11 +256,23 @@ export class ChatHistoryStore {
     } catch (err) {
       console.error('[ChatHistoryStore] Failed to parse message_history:', err);
     }
+    let executorMessages: Array<Record<string, unknown>> | undefined;
+    if (row.executor_history) {
+      try {
+        const parsed = JSON.parse(row.executor_history);
+        if (Array.isArray(parsed) && parsed.length > 0) executorMessages = parsed;
+      } catch (err) {
+        // Fall back to rebuilding from the transcript rather than resuming
+        // with nothing.
+        console.error('[ChatHistoryStore] Failed to parse executor_history:', err);
+      }
+    }
     return {
       messages,
       agentConfig,
       title: row.title ?? undefined,
       eventLog: row.event_log ?? undefined,
+      executorMessages,
     };
   }
 

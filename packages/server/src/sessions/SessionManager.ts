@@ -316,7 +316,26 @@ export class SessionManager {
     const systemPrompt = typeof cfg.systemPrompt === 'string' ? cfg.systemPrompt : undefined;
     if (systemPrompt) executor.setSystemPrompt(systemPrompt);
     const exMsgs = executor.getMessages();
-    let restoredToolIdx = 0;
+
+    // Prefer the executor's OWN persisted history when the row has one. It is
+    // already in wire shape, and — the reason this exists — it is the
+    // COMPACTED history. Rebuilding from the display transcript below instead
+    // would undo every compaction the session ever performed, so a chat that
+    // had been compacted several times came back at its full original size
+    // and could no longer fit its own context window. The rebuild stays as
+    // the fallback for rows written before the column existed.
+    const persistedExecutorMessages = history.executorMessages;
+    if (persistedExecutorMessages && persistedExecutorMessages.length > 0) {
+      // A transcript ending in an unanswered user turn was stripped above; do
+      // the same here so the two paths agree on what is still pending.
+      const restored = [...persistedExecutorMessages];
+      if (pendingUserMessage !== undefined) {
+        const tail = restored[restored.length - 1] as { role?: string } | undefined;
+        if (tail?.role === 'user') restored.pop();
+      }
+      exMsgs.push(...(restored as unknown as Parameters<typeof exMsgs.push>[0][]));
+    } else {
+      let restoredToolIdx = 0;
     for (const m of historyMessages) {
       const mm = m as {
         role?: string;
@@ -369,6 +388,7 @@ export class SessionManager {
           ...thinking,
         });
       }
+    }
     }
 
     const seedMessages: SessionMessage[] = historyMessages.map((m) => {

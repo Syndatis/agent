@@ -385,6 +385,33 @@ Invariants, each covered by `test/unit/CompactionPreservesThread.test.ts`:
   dispatch, so including it here would show the model the same instruction
   twice.
 
+###### Compaction has to survive a restart
+
+`chat_history` keeps **two** histories per row, and they are not
+interchangeable:
+
+| column | what it is |
+| --- | --- |
+| `message_history` | the display transcript (`ChatSession.messages`) — append-only, because the user scrolls the whole conversation |
+| `executor_history` | `executor.getMessages()` after this turn, i.e. the **compacted** history |
+
+`SessionManager.resumeChatSession` seeds the executor from `executor_history`
+when the row has one, and only falls back to rebuilding wire messages from the
+transcript for rows written before the column existed. Rebuilding from the
+transcript discards every compaction the session performed, so a chat that had
+compacted several times used to return at its full original size and could no
+longer fit its own window — worse, the transcript→wire rebuild is lossy, while
+the stored executor history is already in wire shape.
+
+`ChatSession.doPersist` omits `executorMessages` when the executor is still
+empty (the provisional write for a user turn runs before the executor sees
+it). The store treats `undefined` as "no opinion" and `COALESCE`s the existing
+value, so a writer that has none — title generation, say — cannot wipe it.
+
+Covered by `test/unit/services/ChatHistoryStore.test.ts` and the
+`resumeChatSession — executor history seeding` block in
+`test/unit/sessions/SessionManager.test.ts`.
+
 
 #### Instrumentation
 

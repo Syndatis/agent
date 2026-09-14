@@ -31,6 +31,12 @@ function fakeExecutor(overrides: Partial<{
   interrupt: (r?: string) => void;
   clearInterrupt: () => void;
   setInstrumentation: (i: unknown) => void;
+  /**
+   * The executor's own wire history. `persist` stores it alongside the
+   * display transcript so a resume starts from the COMPACTED history, so a
+   * double that omits it no longer stands in for a real executor.
+   */
+  getMessages: () => unknown[];
 }> = {}) {
   return {
     executeStreaming:
@@ -39,6 +45,7 @@ function fakeExecutor(overrides: Partial<{
     interrupt: overrides.interrupt ?? vi.fn(),
     clearInterrupt: overrides.clearInterrupt ?? vi.fn(),
     setInstrumentation: overrides.setInstrumentation ?? vi.fn(),
+    getMessages: overrides.getMessages ?? vi.fn(() => []),
   } as any;
 }
 

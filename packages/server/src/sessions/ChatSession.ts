@@ -444,6 +444,20 @@ export class ChatSession extends Session {
       console.warn(`[ChatSession ${this.id}] could not encode the event log:`, err);
       return;
     }
+    // The executor's own history, as it stands AFTER any compaction this
+    // turn. `messages` above is the display transcript and never shrinks —
+    // resuming from it would discard every compaction the session has done
+    // and bring a long chat back at its full uncompacted size.
+    // Left `undefined` when the executor has nothing yet (the provisional
+    // write for a user turn lands before the executor sees it). The store
+    // treats that as "no opinion" and keeps whatever is already stored,
+    // rather than clobbering a good compacted history with an empty array.
+    const live = this.executor.getMessages();
+    const executorMessages =
+      live.length > 0
+        ? (live as unknown as Array<Record<string, unknown>>)
+        : undefined;
+
     try {
       if (!this.historyInitialized) {
         await this.historyStore.write({
@@ -455,6 +469,7 @@ export class ChatSession extends Session {
           agentConfig: this.historyMeta.agentConfig ?? {},
           messages: messages as unknown as Array<Record<string, unknown>>,
           eventLog,
+          executorMessages,
         });
         this.historyInitialized = true;
       } else {
@@ -462,6 +477,7 @@ export class ChatSession extends Session {
           sessionId: this.id,
           messages: messages as unknown as Array<Record<string, unknown>>,
           eventLog,
+          executorMessages,
         });
       }
     } catch (err) {
