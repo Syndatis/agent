@@ -33,7 +33,7 @@ export interface KnowledgeBaseConfig {
 }
 
 export const DEFAULT_KB_COMMAND = 'grizabella-mcp';
-export const KB_INSTALL_HINT = 'Install the engine with `uv tool install --python 3.13 grizabella` (puts `grizabella-mcp` on PATH), or set `command` in ~/.synagent/plugins/knowledge-base.json.';
+export const KB_INSTALL_HINT = "Install the engine with `uv tool install --python 3.13 'grizabella>=0.8.0'` (puts `grizabella-mcp` on PATH), or set `command` in ~/.synagent/plugins/knowledge-base.json. Older releases pin a LadybugDB that cannot read this one's graph storage format.";
 
 /** How long a failed start keeps the base marked unavailable before another attempt. */
 const RETRY_AFTER_FAILURE_MS = 60_000;

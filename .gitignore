@@ -146,3 +146,8 @@ test_helpers/
 # asset names must not be committed here — that would leak, through this repo,
 # exactly what the boundary check exists to protect.
 scripts/boundary-patterns.local.json
+
+# Per-project agent runtime state, written when a workflow or chat is given
+# this checkout as its --project-folder: captured tool output, subagent
+# reports, iteration memory. Reproducible working data, not source.
+.synagent/

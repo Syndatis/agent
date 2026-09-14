@@ -53,12 +53,24 @@ Schema, created on first use:
 ### Installing the engine
 
 ```bash
-uv tool install --python 3.13 grizabella
+uv tool install --python 3.13 'grizabella>=0.8.0'
 ```
 
 puts `grizabella-mcp` on `PATH`. Grizabella needs Python 3.12 or 3.13 and
 brings torch, LanceDB and Kuzu with it (several GB). The first query downloads
 the embedding model.
+
+**0.8.0 is a floor, not a preference.** It carries LadybugDB 0.20.4, whose
+graph storage format (version 47) is not readable by the 0.17.x that earlier
+Grizabella releases pin, and the incompatibility runs both ways: an older
+engine opened against a database this one wrote fails outright with "Trying to
+read a database file with a different version", and the graph tier then stays
+down for the whole session. Object writes keep succeeding when that happens
+(SQLite is authoritative and LanceDB is independent), so the base looks healthy
+while every `SUPERSEDES` edge is silently lost — recoverable only because the
+retired entry also carries `superseded_by` as a plain property. Upgrading an
+existing installation means recreating the graph tier; the SQLite and LanceDB
+tiers carry over untouched.
 
 Configuration lives in `~/.synagent/plugins/knowledge-base.json` (all keys
 optional):
