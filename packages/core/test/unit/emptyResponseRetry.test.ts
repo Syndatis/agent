@@ -121,6 +121,23 @@ describe('empty-response retry', () => {
     expect(p.attempts).toBe(1);
   });
 
+  it('announces each retry through instrumentation, and only the retries', async () => {
+    // A console line is not enough: a dead provider once cost three attempts
+    // at ten minutes each with nothing in the transcript until the final
+    // error. The final failure is the thrown error, so it is not repeated.
+    const events: Array<{ type: string; data: unknown }> = [];
+    const p = new ScriptedProvider([empty]);
+    p.setInstrumentation({ emit: (e: any) => { events.push(e); } } as any);
+
+    await expect(p.execute('go')).rejects.toBeInstanceOf(EmptyResponseError);
+
+    const notices = events.filter((e) => e.type === 'prompt_execution_error').map((e) => String(e.data));
+    expect(notices).toEqual([
+      'Provider returned an empty response (attempt 1/3); retrying from the previous message.',
+      'Provider returned an empty response (attempt 2/3); retrying from the previous message.',
+    ]);
+  });
+
   it('applies to the streaming path too', async () => {
     const p = new ScriptedProvider([empty, real]);
     const r = await p.executeStreaming('go', () => {});

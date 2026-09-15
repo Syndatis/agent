@@ -353,10 +353,16 @@ export class ChatSession extends Session {
       return;
     }
     if (event.type === InstrumentationEventType.PromptExecutionError) {
+      // A failed or retried turn: a provider retry, an empty completion being
+      // re-run, a stalled stream. Mirrored as the transcript's own
+      // execution-error event, the same one ChatWorkflowRunner uses, so it
+      // lands as a notice in the flow. It used to go out as a `progress`
+      // line, which no transcript renders — a dead provider was retried for
+      // half an hour with nothing on screen.
       const d: any = event.data;
       const errMsg = typeof d === 'string' ? d : d?.error ?? d?.message ?? JSON.stringify(d);
       console.warn(`[ChatSession ${this.id}] PromptExecutionError:`, errMsg);
-      this.emit({ type: 'progress', data: { message: `LLM error: ${errMsg}` } });
+      this.emit({ type: 'prompt_execution_error', data: { error: String(errMsg) } });
       return;
     }
     // Context-usage badge: BaseLLMExecutor emits TokenUsageUpdated after

@@ -49,6 +49,18 @@ describe('execution errors inside a run', () => {
     expect(notices(state)).toEqual([expect.objectContaining({ level: 'info' })]);
   });
 
+  it('show an empty-completion retry as information, in the chat flow', () => {
+    // The chat session mirrors the executor's retry notices as this event;
+    // before it did, the transcript showed nothing for half an hour.
+    const state = applyEvent(initialState(), ev('prompt_execution_error', {
+      error: 'Provider returned an empty response (attempt 1/3); retrying from the previous message.',
+    }));
+    expect(notices(state)).toEqual([
+      expect.objectContaining({ level: 'info', content: expect.stringMatching(/empty response \(attempt 1\/3\)/) }),
+    ]);
+    expect(state.status).not.toBe('error');
+  });
+
   it('do not repeat a user stop, which already arrives as an error event', () => {
     const state = applyEvent(initialState(), ev('prompt_execution_error', { error: 'Interrupted from the editor' }));
     expect(notices(state)).toEqual([]);

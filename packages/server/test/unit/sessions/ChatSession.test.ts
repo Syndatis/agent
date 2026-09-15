@@ -527,6 +527,42 @@ describe('ChatSession — token badge & on-demand compaction', () => {
   });
 });
 
+describe('ChatSession — execution errors reach the transcript', () => {
+  test('a retried or failed turn goes out as prompt_execution_error, not a progress line', async () => {
+    // `progress` is rendered by no transcript. A dead provider was retried
+    // for half an hour behind "LLM call started / finished" pairs with
+    // nothing on screen; the retry notices have to land in the flow.
+    let instrumentation: any;
+    const executor = fakeExecutor({
+      setInstrumentation: vi.fn((value) => { instrumentation = value; }),
+      executeStreaming: vi.fn().mockImplementation(async () => {
+        instrumentation.emit({
+          type: 'prompt_execution_error',
+          data: 'Provider returned an empty response (attempt 1/3); retrying from the previous message.',
+          emitter: 'LLM Executor',
+        });
+        instrumentation.emit({
+          type: 'prompt_execution_error',
+          data: { error: '[STREAM_STALL] No data received from provider for 120s' },
+          emitter: 'LLM Executor',
+        });
+        return { content: 'eventually' };
+      }),
+    });
+    const sse = new SSEStreamInstrumentation();
+    const session = new ChatSession('errs', executor, sse);
+
+    await session.sendMessage('q');
+
+    const events = sse.getRecentEvents(50);
+    expect(events.filter((e: any) => e.type === 'prompt_execution_error').map((e: any) => e.data)).toEqual([
+      { error: 'Provider returned an empty response (attempt 1/3); retrying from the previous message.' },
+      { error: '[STREAM_STALL] No data received from provider for 120s' },
+    ]);
+    expect(events.some((e: any) => e.type === 'progress' && /LLM error/.test(e.data?.message ?? ''))).toBe(false);
+  });
+});
+
 describe('ChatSession — proactive context compaction', () => {
   test('compacts before dispatch when the estimate crosses 75% of the budget', async () => {
     const executor = fakeExecutor();

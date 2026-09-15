@@ -4,6 +4,7 @@ import OpenAI, { RateLimitError } from "openai";
 import { Stream } from "openai/core/streaming.mjs";
 import { ChatCompletionChunk, ChatCompletionContentPart, ChatCompletionCreateParamsNonStreaming, ChatCompletionCreateParamsStreaming, ChatCompletionMessageParam, ResponseFormatJSONSchema } from "openai/resources";
 
+import { isLocalEndpoint } from "../lib/endpoint-locality.js";
 import { getToolUse } from "../lib/extract.js"
 import { InstrumentationEventType } from "../lib/instrumentation.js";
 import type { TokenUsage } from "../lib/token-counting/types.js";
@@ -35,8 +36,18 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
      * more generous allowance: local-model prefill on a large context
      * legitimately takes minutes before the first token is emitted.
      */
+    /**
+     * Floors for the first-chunk allowance. A local model may legitimately
+     * prefill for minutes; a hosted gateway that has sent nothing for two
+     * minutes is down, and every minute waited on it is a minute the user
+     * stares at a blank turn (a dead gateway once held a chat for half an
+     * hour this way — three empty attempts at ten minutes each).
+     */
+    static readonly LOCAL_FIRST_CHUNK_FLOOR_MS = 600_000;
+    static readonly REMOTE_FIRST_CHUNK_FLOOR_MS = 120_000;
     private streamStallTimeoutMs = 120_000;
-    private streamFirstChunkTimeoutMs = 600_000;
+    /** Recomputed in the constructor once the base URL is known. */
+    private streamFirstChunkTimeoutMs = OpenAILLMExecutor.LOCAL_FIRST_CHUNK_FLOOR_MS;
     /** Cadence of `streaming_progress` liveness heartbeats mid-stream. */
     private readonly STREAM_HEARTBEAT_MS = 30_000;
 
@@ -44,13 +55,25 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
      * Derive the stall watchdog from a connection's `timeout` (ms). Floored
      * at 60s so an aggressive connect-timeout doesn't kill slow-but-alive
      * generations; the first-chunk allowance scales with it but never drops
-     * below 10 minutes (prefill).
+     * below the floor for the endpoint's locality (10 minutes of prefill for
+     * a local model, 2 minutes for a hosted one).
      */
     setStreamStallTimeout(timeoutMs: number | undefined): void {
         if (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0) {
             this.streamStallTimeoutMs = Math.max(timeoutMs, 60_000);
-            this.streamFirstChunkTimeoutMs = Math.max(this.streamStallTimeoutMs * 5, 600_000);
+            this.streamFirstChunkTimeoutMs = this.firstChunkAllowance(this.streamStallTimeoutMs);
         }
+    }
+
+    private firstChunkAllowance(stallMs: number): number {
+        return isLocalEndpoint(this.baseUrl)
+            ? Math.max(stallMs * 5, OpenAILLMExecutor.LOCAL_FIRST_CHUNK_FLOOR_MS)
+            : Math.max(stallMs * 2, OpenAILLMExecutor.REMOTE_FIRST_CHUNK_FLOOR_MS);
+    }
+
+    /** Current watchdog windows (ms), for callers that want to explain a stall. */
+    getStreamStallWindows(): { stallMs: number; firstChunkMs: number } {
+        return { stallMs: this.streamStallTimeoutMs, firstChunkMs: this.streamFirstChunkTimeoutMs };
     }
 
     /**
@@ -63,6 +86,7 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
     constructor(baseUrl?: string, apiKey?: string, options?: { headers?: Record<string, string> }) {
         super();
         this.baseUrl = baseUrl || "https://api.openai.com/v1";
+        this.streamFirstChunkTimeoutMs = this.firstChunkAllowance(this.streamStallTimeoutMs);
         const headers = options?.headers;
         this.openai = new OpenAI({
             baseURL: this.baseUrl,
@@ -72,6 +96,13 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
             maxRetries: 0,
             ...(headers && Object.keys(headers).length > 0 ? { defaultHeaders: headers } : {}),
         });
+    }
+
+    /** The error the SDK would have thrown for an abort, had it not swallowed it. */
+    private static abortedError(): Error {
+        const err = new Error('Request was aborted.');
+        err.name = 'AbortError';
+        return err;
     }
 
     setRetryPolicy(policy: RetryPolicy): void {
@@ -308,6 +339,18 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
                         });
                     }
                 }
+                // The SDK treats an abort on the signal we passed it as the
+                // caller's own decision and ENDS THE ITERATOR WITHOUT THROWING
+                // ("If the user calls `stream.controller.abort()`, we should
+                // exit without throwing" — openai/core/streaming). So both of
+                // our aborts fall out of the loop looking like a completed
+                // stream: the watchdog's, which then read as an *empty
+                // completion* and was retried three times at ten minutes each
+                // with nothing on screen; and the user's interrupt, which
+                // ended as a blank assistant turn with status idle. Neither is
+                // a completion. Raise them here so the catch below classifies
+                // them the same way it does an abort thrown from `create`.
+                if (stalled || upstream.aborted) throw OpenAILLMExecutor.abortedError();
                 disarmWatchdog();
                 break; // Stream completed normally.
             } catch (error) {

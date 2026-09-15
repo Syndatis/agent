@@ -806,11 +806,22 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             if (this.isInterrupted) return response;
 
             this.messages.length = Math.min(this.messages.length, mark);
-            console.warn(
-                `[${this.getName()}] Provider returned an empty response ` +
-                `(attempt ${tries}/${EMPTY_RESPONSE_ATTEMPTS})` +
-                (tries < EMPTY_RESPONSE_ATTEMPTS ? '; retrying from the previous message.' : '.'),
-            );
+            const notice =
+                `Provider returned an empty response (attempt ${tries}/${EMPTY_RESPONSE_ATTEMPTS})` +
+                (tries < EMPTY_RESPONSE_ATTEMPTS ? '; retrying from the previous message.' : '.');
+            console.warn(`[${this.getName()}] ${notice}`);
+            // The retry has to be visible where the user is looking. A console
+            // line is not: a dead provider once cost three attempts at ten
+            // minutes each with nothing in the transcript until the final
+            // error. The failure itself is reported by the throw below, so
+            // only the retries are announced here.
+            if (tries < EMPTY_RESPONSE_ATTEMPTS) {
+                this.instrumentation?.emit({
+                    type: InstrumentationEventType.PromptExecutionError,
+                    data: notice,
+                    emitter: this.getName(),
+                });
+            }
         }
         throw new EmptyResponseError(EMPTY_RESPONSE_ATTEMPTS);
     }

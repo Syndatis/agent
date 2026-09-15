@@ -270,6 +270,20 @@ Workflows are stored in `packages/cli/workflows/`. Connections are stored under 
   acknowledgement — the signature of a model retrying a call that never
   executes). A state visit is also capped at `DEFAULT_STATE_TOOL_ROUND_LIMIT`
   automatic tool rounds.
+- Streaming stall watchdog (`OpenAILLMExecutor.doExecPromptStreaming`): a
+  stream that goes quiet is aborted and retried as `[STREAM_STALL]`. The
+  first token gets a longer allowance than later ones, and that allowance
+  depends on where the endpoint is (`lib/endpoint-locality.ts`): a local or
+  LAN model may prefill for ten minutes, a hosted gateway gets two — one that
+  has sent nothing for that long is down. **The SDK swallows our abort**: the
+  OpenAI stream iterator treats an abort on the signal we passed as the
+  caller's own and ends without throwing, so the executor checks `stalled` /
+  `upstream.aborted` after the loop and raises. Before it did, a stalled
+  gateway read as an empty completion (retried three times at ten minutes
+  each) and a user interrupt ended as a blank idle turn. The retries of an
+  empty completion and of a stall go out as `PromptExecutionError`, which
+  `ChatSession` mirrors as `prompt_execution_error` so the transcript shows
+  them; `progress` events are not rendered anywhere.
 
 #### Knowledge Base
 
