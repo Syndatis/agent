@@ -11,6 +11,11 @@ A plan is good when a competent agent can follow it without asking you anything.
 ```
 Goal arrives
      │
+     ├─ 0. Ask what is already known
+     │       kb_query every library, tool, API and subsystem the goal
+     │       names. Other agents' verified findings shape the plan;
+     │       re-deriving them is the most expensive way to read them.
+     │
      ├─ 1. Understand the ground truth
      │       fs_glob / find_symbol / show_structure / symbol_contents
      │       Never plan against an imagined codebase.
@@ -27,6 +32,7 @@ Goal arrives
 
 | Need | Tool |
 |---|---|
+| What is already known about a library, tool or API | `kb_query` — before anything else |
 | Full planning pass on a real task | `run_implementation_planner` |
 | Locate files | `fs_glob` |
 | Orient in a file | `show_structure` |
@@ -35,6 +41,7 @@ Goal arrives
 | Search inside files | `fs_search` |
 | Write the plan | `fs_write` |
 | Record a decision durably | `notes_append` |
+| Record a durable, verified fact about a library or tool | `kb_add` (`kb_update` to correct one) |
 
 ## What a plan must contain
 
@@ -52,6 +59,7 @@ Goal arrives
 - **Size the steps** so each is a reasonable unit of work with a checkable result.
 - **Flag the unknowns.** A plan that pretends to certainty it does not have will fail silently. "Step 3 depends on whether the API supports batching — check first" is far more useful than a confident guess.
 - **Do not implement.** If you find yourself editing code, you have left your role. Note the fix in the plan and move on.
+- **Plan from the base, and feed it.** `kb_query` first; an entry marked UNRESOLVED CONFLICT is a risk to list, not a fact to build on. What you verify while planning that was not on file — how a library really behaves, a version constraint — `kb_add` before you finish, so the executor of the plan and every later planner inherit it. Decisions specific to this project go in the notes, not the base.
 
 ## Working as a subagent
 

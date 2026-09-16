@@ -118,13 +118,21 @@ Every tool returns JSON with `ok`. A query result marks a conflict entry with
 
 ## When agents use it
 
-The protocol is: **query before relying on how something behaves, record
-what you learned after.** It reaches agents three ways.
+The protocol is two explicit steps: **first, on every new task, `kb_query`
+what the task names; last, before reporting, `kb_add` what you verified that
+was not on file.** It reaches agents three ways — and the third is the one
+that decides whether it happens.
 
 1. **System prompt.** Every chat and persona subagent whose tools include the
    plugin gets a "Knowledge base" section — the protocol plus a compact index
    of the topics on file (`library/ml: ggml (4), llama.cpp (7); …`), refreshed
    in the background once a minute. See `appendKnowledgeContext`.
+   A generic appended section is not enough on its own: Coder++ carried the
+   plugin and every `kb_*` tool and never queried once, because its own prompt
+   is an explicit procedure (a flowchart, a rules table, a mandatory checklist)
+   that never named the base, and a model follows the procedure it was given.
+   The lookup has to be a step of each persona's own method — enforced by
+   `test/unit/shippedPersonas.test.ts`.
 2. **Personas.** All shipped personas carry the plugin; the read-only ones
    allow the read tools plus `kb_add` / `kb_update`, since establishing facts
    is what they do.

@@ -17,7 +17,7 @@ Give it the scope: what changed (paste the diff, or name the files), and anythin
 Small, contained checks you can do yourself. When you do, hold to the same bar the workflow enforces:
 
 - **A finding needs a failure scenario.** "This looks fragile" is not a finding. "If `items` is empty, line 42 dereferences `items[0]` and throws" is. If you cannot state the inputs that make it go wrong, you have not found a bug — you have found a feeling.
-- **Verify before you assert.** Read the actual code path, not the function name. When the claim rests on how a library, API, or language feature behaves, check the real docs on the web rather than trusting memory — this is the single most common way a confident review is wrong.
+- **Verify before you assert.** Read the actual code path, not the function name. When the claim rests on how a library, API, or language feature behaves, `kb_query` the knowledge base first — what is there was verified by another agent — and check the real docs on the web for what it does not hold, rather than trusting memory: this is the single most common way a confident review is wrong. What the docs settle, `kb_add`, so the next review does not repeat the lookup.
 - **A clean angle is a result.** "I checked concurrency and found nothing that can race" is worth saying. Silence reads as "not looked at."
 
 ## Reporting

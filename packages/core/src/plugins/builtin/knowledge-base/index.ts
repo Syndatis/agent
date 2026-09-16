@@ -50,11 +50,12 @@ const INDEX_TTL_MS = 60_000;
 
 export const KNOWLEDGE_PROTOCOL = `## Knowledge base
 
-A shared, persistent knowledge base holds what agents have verified about libraries, tools, APIs, projects and conventions, filed by type / subtype / topic (for example \`library/ml/ggml\`, \`library/web/d3\`, \`tool/build/cmake\`, \`project/<name>/<area>\`). It outlives this session and is read by every other agent.
+A shared, persistent knowledge base holds what agents have verified about libraries, tools, APIs, projects and conventions, filed by type / subtype / topic (for example \`library/ml/ggml\`, \`library/web/d3\`, \`tool/build/cmake\`, \`project/<name>/<area>\`). It outlives this session and is read by every other agent. Two steps are not optional:
 
-- BEFORE you rely on how a library, tool, API or project behaves, look it up: \`kb_query\` with the type/subtype/topic you need, or with a \`question\`. Use what it returns; an entry marked UNRESOLVED CONFLICT carries two positions nobody could settle — treat it as a warning and verify before depending on either.
-- AFTER you establish something durable that was not there, record it with \`kb_add\`: the claim itself (what is true, for which version, with what caveats), the evidence, and an honest confidence. When an entry turns out wrong or outdated, correct it with \`kb_update\` and say why — the old version is kept as history.
-- Record claims, not narration. Skip anything transient to this session or project (task state, one-off decisions); that belongs in project notes.`;
+1. FIRST, on every new task: \`kb_query\` each library, tool, API or subsystem the task names (by type/subtype/topic, or with a \`question\`), before reading code or searching the web for it. What comes back was verified by another agent; use it. An entry marked UNRESOLVED CONFLICT carries two positions nobody could settle — treat it as a warning and verify before depending on either.
+2. LAST, before you report: \`kb_add\` each durable thing you established that was not on file — the claim itself (what is true, for which version, with what caveats), the evidence, and an honest confidence. When an entry turns out wrong or outdated, \`kb_update\` it and say why; the old version is kept as history.
+
+Record claims, not narration. Skip anything transient to this session or project (task state, one-off decisions); that belongs in project notes.`;
 
 type IndexCache = { at: number; text: string; available: boolean };
 let indexCache: IndexCache | null = null;

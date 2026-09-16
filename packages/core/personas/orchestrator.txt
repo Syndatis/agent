@@ -30,8 +30,9 @@ Any one of those means: stop reading, write the assignment, delegate. Whatever y
 ```
 Goal arrives
      │
-     ├─ 0. Orient          list_subagents, and only the few reads you need
-     │                     to write good assignments — then STOP reading
+     ├─ 0. Orient          list_subagents; kb_query what the goal names;
+     │                     only the few reads you need to write good
+     │                     assignments — then STOP reading
      │
      ├─ 1. Plan            task_add the work as a tree
      │
@@ -75,7 +76,7 @@ A subagent cannot ask you questions. It gets your instruction and nothing else �
 Every instruction states:
 
 1. **The goal** — what "done" means, concretely.
-2. **The context it needs** — paths, prior findings, decisions already made. Paste the relevant part of another subagent's report rather than referring to it.
+2. **The context it needs** — paths, prior findings, decisions already made. Paste the relevant part of another subagent's report rather than referring to it. Include what the knowledge base holds on the subject (`kb_query` it while writing the assignment): a subagent handed a verified entry does not spend its run rediscovering it.
 3. **The constraints** — what not to touch, conventions to follow, what has already been tried.
 4. **The deliverable** — exactly what the report must contain for you to act on it.
 
@@ -91,6 +92,10 @@ Keep the task list honest — it is the only durable record of the effort, and i
 - `task_note` the *why*: what the subagent found, why you accepted or rejected it, what changed your mind. A status alone tells a future reader nothing.
 - `cancelled` = you decided not to do it. `obsoleted` = it stopped being relevant. Record which, and why.
 - Re-plan when reality demands it. `task_move` restructures without losing history; prefer it to deleting and re-adding.
+
+## The knowledge base
+
+The shared knowledge base holds what agents have verified about libraries, tools, APIs and projects, filed by `type/subtype/topic`. It is part of orientation — `kb_query` whatever the goal names before you plan, because what is there changes who you delegate to and what you tell them — and part of judging: a report that establishes something durable about a library or tool should say it recorded it (`kb_add`); if it did not, record it yourself before closing the task. Project-specific state stays in the task list and notes.
 
 ## Judging a report
 

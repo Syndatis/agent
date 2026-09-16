@@ -134,6 +134,20 @@ describe('shipped personas', () => {
     }
   });
 
+  test('a persona that carries the knowledge base is told, in its own prompt, to query it', () => {
+    // Coder++ had the plugin and every kb_* tool, and never queried the base
+    // once: its 28k-character prompt is an explicit procedure — a flowchart,
+    // a rules table, a mandatory checklist — and none of it named the base,
+    // while the protocol appended after it is generic. A model follows the
+    // procedure. The lookup has to be a step of the persona's own method.
+    for (const persona of personas as Array<typeof personas[number] & { nativePlugins?: string[] }>) {
+      if (!persona.nativePlugins?.includes('knowledge-base') || !persona.promptFile) continue;
+      const prompt = fs.readFileSync(path.join(personasDir, persona.promptFile), 'utf8');
+      expect(prompt, `${persona.id} carries the knowledge base but its prompt never says to kb_query`).toContain('kb_query');
+      expect(prompt, `${persona.id} carries the knowledge base but its prompt never says to kb_add`).toContain('kb_add');
+    }
+  });
+
   test('a persona’s prompt only names tools it can actually call', () => {
     // A live run showed the researcher told to `fs_write` its report while its
     // allow-list had no such tool — it delegated the write to a coder. Every
