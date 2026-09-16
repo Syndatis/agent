@@ -23,6 +23,13 @@ body {
   padding: 0;
 }
 
+/* The `hidden` attribute has UA-stylesheet specificity, so any class with a
+   `display` of its own (.outline, .workspace) would override it and the
+   element could never be hidden. Make the attribute win. */
+[hidden] {
+  display: none !important;
+}
+
 body {
   font-family: var(--vscode-font-family);
   font-size: var(--vscode-font-size);
@@ -895,4 +902,128 @@ body.form #root {
 }
 .test-result.busy {
   opacity: 0.7;
+}
+
+/* ---------- outline (delegation tree) beside the transcript ---------- */
+
+.workspace {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.outline {
+  flex: 0 0 clamp(150px, 28%, 260px);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: var(--border);
+  background: var(--vscode-sideBar-background, var(--vscode-editorWidget-background, transparent));
+  font-size: 0.82em;
+}
+.outline-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  font-weight: 600;
+  opacity: 0.85;
+  border-bottom: var(--border);
+  flex: 0 0 auto;
+}
+.outline-head .spacer {
+  flex: 1 1 auto;
+}
+.outline-tree {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 4px 0;
+}
+.outline-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px 2px calc(8px + var(--depth, 0) * 12px);
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+.outline-row:hover {
+  background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.15));
+}
+.outline-row.selected {
+  background: var(--vscode-list-activeSelectionBackground, rgba(97, 175, 239, 0.3));
+  color: var(--vscode-list-activeSelectionForeground, inherit);
+}
+.outline-caret {
+  width: 1em;
+  flex: 0 0 auto;
+  opacity: 0.7;
+  text-align: center;
+}
+.outline-caret.leaf {
+  opacity: 0;
+}
+.outline-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.outline-tally {
+  margin-left: auto;
+  flex: 0 0 auto;
+  opacity: 0.6;
+  font-variant-numeric: tabular-nums;
+}
+.outline-row.active .outline-label::after {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  border-radius: 50%;
+  vertical-align: middle;
+  background: var(--vscode-charts-green, #4caf50);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+/* The box the outline pointed at. */
+.group.selected {
+  outline: 1px solid var(--vscode-focusBorder, rgba(97, 175, 239, 0.8));
+  outline-offset: 1px;
+}
+
+/* Per-box collapse / expand of everything inside. */
+.group-tools {
+  display: none;
+  gap: 2px;
+  flex: 0 0 auto;
+  margin-left: 6px;
+}
+.group-header:hover .group-tools {
+  display: inline-flex;
+}
+.group-tool {
+  padding: 0 4px;
+  font-size: 0.95em;
+  line-height: 1.2;
+  opacity: 0.75;
+  background: transparent;
+  color: inherit;
+  border: 1px solid transparent;
+}
+.group-tool:hover:not(:disabled) {
+  opacity: 1;
+  background: var(--vscode-toolbar-hoverBackground, rgba(128, 128, 128, 0.2));
+  border-color: var(--vscode-button-border, rgba(128, 128, 128, 0.4));
+}
+/* The header toggle shows whether its pane is open. */
+.icon-button.active {
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+}
+
+/* Auto-scroll is off; one click brings it back. */
+.follow-button {
+  background: var(--vscode-badge-background, rgba(128, 128, 128, 0.25));
+  color: var(--vscode-badge-foreground, inherit);
 }

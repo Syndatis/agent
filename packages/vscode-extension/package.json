@@ -453,23 +453,14 @@
           "description": "Fallback: path to a file whose contents are the API key, used only when no key is stored via the UI (SecretStorage) and the SYNDATIS_API_KEY env var is unset. '~' expands to your home directory. Precedence: SecretStorage > SYNDATIS_API_KEY > this file. Useful when SecretStorage is RAM-only (no OS keyring) and would otherwise drop the key on every backend restart."
         },
         "syndatis.logToFile": {
-
           "type": "boolean",
-
           "default": true,
-
           "description": "Append run transcripts to ~/.synagent/logs/<executionId>/transcript.jsonl, including every subagent and sub-workflow. Turn off only if the disk cost matters — a transcript is no use if it was not being written when something went wrong."
-
         },
-
         "syndatis.descriptiveMode": {
-
           "type": "boolean",
-
           "default": true,
-
           "description": "Require agents, subagents and sub-workflows to describe each tool call in one line. The transcript then shows \"Build the project\" rather than shell_exec, with the real tool name and arguments on the hover. Costs a little extra output per call."
-
         },
         "syndatis.openSessionsIn": {
           "type": "string",
@@ -478,8 +469,8 @@
             "editor"
           ],
           "enumDescriptions": [
-            "Open sessions in the Syndatis side panel \u2014 one at a time.",
-            "Open sessions as editor tabs \u2014 several at once, and draggable into their own window."
+            "Open sessions in the Syndatis side panel — one at a time.",
+            "Open sessions as editor tabs — several at once, and draggable into their own window."
           ],
           "default": "sidebar",
           "description": "Where opening a session puts it. Sidebar mode shows one session at a time; editor mode supports several draggable tabs."
@@ -502,13 +493,14 @@
   },
   "devDependencies": {
     "@syndatis-agent/api-client": "workspace:*",
+    "@syndatis-agent/session-view": "workspace:*",
     "@types/node": "^26.1.0",
     "@types/vscode": "^1.90.0",
     "@vscode/vsce": "^3.6.0",
     "esbuild": "^0.28.2",
     "eslint": "^10.6.0",
+    "jsdom": "^29.1.1",
     "typescript": "^6.0.3",
-    "vitest": "^4.1.9",
-    "@syndatis-agent/session-view": "workspace:*"
+    "vitest": "^4.1.9"
   }
 }

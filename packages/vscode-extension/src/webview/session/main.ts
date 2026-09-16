@@ -26,6 +26,10 @@ import {
 import { escapeHtml, renderMarkdown } from '../markdown';
 import { getVsCodeApi } from '../vscode-api';
 
+import { openDisclosures, restoreDisclosures, toggleDisclosure } from './disclosures';
+import { revealGroup, setAllCollapsed, setGroupCollapsed, setSubtreeCollapsed } from './groups';
+import { OUTLINE_ROOT_KEY, buildOutlineTree, outlineHtml, outlineKeys, type OutlineNode } from './outline';
+
 
 const vscode = getVsCodeApi();
 
@@ -37,6 +41,31 @@ const groupBoxes = new Map<string, HTMLElement>();
 /** Group keys the user collapsed; persists across renders. */
 const collapsedGroups = new Set<string>();
 let frame: number | undefined;
+
+/**
+ * Auto-scroll to new content. Off once the user picks something in the
+ * outline (they went to look at it; the transcript must not yank them back)
+ * or scrolls up; back on when they scroll to the bottom or click Follow.
+ */
+let follow = true;
+/** Scroll events until this time are ours (a programmatic jump), not the user's. */
+let ownScrollUntil = 0;
+/** The box the user selected in the outline. */
+let selectedKey: string | undefined;
+/** Outline nodes whose children are folded, in the outline only. */
+const outlineFolded = new Set<string>();
+/** Persisted webview state: which session, and whether the outline is open. */
+interface PersistedState {
+  sessionId?: string;
+  outlineShown?: boolean;
+}
+function persisted(): PersistedState {
+  return vscode.getState<PersistedState>() ?? {};
+}
+/** The pane follows this alone; a session with no delegations shows a placeholder. */
+let outlineShown = persisted().outlineShown ?? true;
+let lastOutlineHtml = '';
+let lastOutline: OutlineNode[] = [];
 
 // ---- shell ----
 
@@ -50,13 +79,28 @@ root.innerHTML = `
     </div>
     <div class="header-side">
       <span class="usage" id="usage" hidden></span>
+      <button class="icon-button" id="collapseAll" title="Collapse every subagent and workflow box">Collapse all</button>
+      <button class="icon-button" id="expandAll" title="Expand every subagent and workflow box">Expand all</button>
+      <button class="icon-button" id="outlineToggle" title="Show or hide the delegation tree">Outline</button>
+      <button class="icon-button follow-button" id="follow" title="Auto-scroll is paused; jump to the newest message and follow again" hidden>↓ Follow</button>
       <button class="icon-button" id="detach" title="Open this session in its own editor tab">Detach</button>
       <button class="icon-button" id="compact" title="Compact context" hidden>Compact</button>
       <button class="icon-button danger" id="interrupt" title="Interrupt run" hidden>Stop</button>
     </div>
   </header>
   <div class="banner" id="banner" hidden></div>
-  <main class="transcript" id="transcript" tabindex="0"></main>
+  <div class="workspace">
+    <aside class="outline" id="outline" hidden>
+      <div class="outline-head">
+        <span>Outline</span>
+        <span class="spacer"></span>
+        <button class="group-tool" id="outlineCollapseAll" title="Fold the whole outline">⊟</button>
+        <button class="group-tool" id="outlineExpandAll" title="Unfold the whole outline">⊞</button>
+      </div>
+      <div class="outline-tree" id="outlineTree"></div>
+    </aside>
+    <main class="transcript" id="transcript" tabindex="0"></main>
+  </div>
   <section class="human-input" id="humanInput" hidden></section>
   <footer class="composer" id="composer" hidden>
     <textarea id="input" rows="1" placeholder="Send a message…"></textarea>
@@ -74,6 +118,14 @@ const els = {
   interrupt: document.getElementById('interrupt') as HTMLButtonElement,
   banner: document.getElementById('banner')!,
   transcript: document.getElementById('transcript')!,
+  outline: document.getElementById('outline')!,
+  outlineTree: document.getElementById('outlineTree')!,
+  outlineToggle: document.getElementById('outlineToggle') as HTMLButtonElement,
+  outlineCollapseAll: document.getElementById('outlineCollapseAll') as HTMLButtonElement,
+  outlineExpandAll: document.getElementById('outlineExpandAll') as HTMLButtonElement,
+  collapseAll: document.getElementById('collapseAll') as HTMLButtonElement,
+  expandAll: document.getElementById('expandAll') as HTMLButtonElement,
+  follow: document.getElementById('follow') as HTMLButtonElement,
   humanInput: document.getElementById('humanInput')!,
   composer: document.getElementById('composer')!,
   input: document.getElementById('input') as HTMLTextAreaElement,
@@ -90,10 +142,12 @@ window.addEventListener('message', (event: MessageEvent) => {
       for (const e of (msg.events ?? []) as SessionEventLike[]) {
         state = applyEvent(state, e);
       }
-      vscode.setState({ sessionId: state.sessionId });
+      vscode.setState({ ...persisted(), sessionId: state.sessionId });
       rendered.clear();
       groupBoxes.clear();
       els.transcript.innerHTML = '';
+      selectedKey = undefined;
+      lastOutlineHtml = '';
       scheduleRender();
       return;
     }
@@ -129,6 +183,56 @@ els.interrupt.addEventListener('click', () => vscode.postMessage({ type: 'interr
 els.compact.addEventListener('click', () => vscode.postMessage({ type: 'compact' }));
 els.detach.addEventListener('click', () => vscode.postMessage({ type: 'detach' }));
 
+els.collapseAll.addEventListener('click', () => {
+  setAllCollapsed(els.transcript, true, collapsedGroups);
+  refreshGroupHeaders();
+});
+els.expandAll.addEventListener('click', () => {
+  setAllCollapsed(els.transcript, false, collapsedGroups);
+  refreshGroupHeaders();
+});
+els.outlineToggle.addEventListener('click', () => {
+  outlineShown = !outlineShown;
+  vscode.setState({ ...persisted(), outlineShown });
+  renderOutline();
+});
+els.outlineCollapseAll.addEventListener('click', () => {
+  for (const key of outlineKeys(lastOutline)) outlineFolded.add(key);
+  renderOutline();
+});
+els.outlineExpandAll.addEventListener('click', () => {
+  outlineFolded.clear();
+  renderOutline();
+});
+els.follow.addEventListener('click', () => {
+  follow = true;
+  scrollOwn(() => { els.transcript.scrollTop = els.transcript.scrollHeight; });
+  renderFollow();
+});
+els.transcript.addEventListener('scroll', () => {
+  // A jump we made ourselves says nothing about what the user wants.
+  if (Date.now() < ownScrollUntil) return;
+  const atBottom = isScrolledToBottom();
+  if (atBottom !== follow) {
+    follow = atBottom;
+    renderFollow();
+  }
+});
+
+els.outlineTree.addEventListener('click', (e: MouseEvent) => {
+  const target = e.target as HTMLElement;
+  const caret = target.closest('.outline-caret[data-fold]') as HTMLElement | null;
+  if (caret) {
+    const key = caret.dataset.fold ?? '';
+    if (outlineFolded.has(key)) outlineFolded.delete(key);
+    else outlineFolded.add(key);
+    renderOutline();
+    return;
+  }
+  const row = target.closest('.outline-row') as HTMLElement | null;
+  if (row?.dataset.key) selectGroup(row.dataset.key);
+});
+
 els.banner.addEventListener('click', (e) => {
   if (!(e.target as HTMLElement).closest('.banner-dismiss')) return;
   // Remember the exact text so the same problem stays hidden, but a different
@@ -153,29 +257,62 @@ els.transcript.addEventListener('click', (e: MouseEvent) => {
     return;
   }
 
+  const groupTool = target.closest('.group-tool') as HTMLElement | null;
+  if (groupTool) {
+    const box = groupTool.closest('.group') as HTMLElement | null;
+    if (box) {
+      setSubtreeCollapsed(box, groupTool.dataset.act === 'collapse', collapsedGroups);
+      refreshGroupHeaders();
+    }
+    return;
+  }
+
   const groupHeader = target.closest('.group-header') as HTMLElement | null;
   if (groupHeader) {
-    const key = groupHeader.dataset.groupKey ?? '';
-    const box = groupHeader.parentElement;
-    const collapsed = !box?.classList.contains('collapsed');
-    box?.classList.toggle('collapsed', collapsed);
-    if (collapsed) collapsedGroups.add(key);
-    else collapsedGroups.delete(key);
-    refreshGroupHeaders();
+    const box = groupHeader.parentElement as HTMLElement | null;
+    if (box) {
+      setGroupCollapsed(box, !box.classList.contains('collapsed'), collapsedGroups);
+      refreshGroupHeaders();
+    }
     return;
   }
 
   const toggle = target.closest('.disclosure') as HTMLElement | null;
-  if (toggle) {
-    const body = toggle.nextElementSibling as HTMLElement | null;
-    if (body) {
-      const open = body.hasAttribute('hidden');
-      if (open) body.removeAttribute('hidden');
-      else body.setAttribute('hidden', '');
-      toggle.classList.toggle('open', open);
-    }
-  }
+  if (toggle) toggleDisclosure(toggle);
 });
+
+/**
+ * Jump the transcript to a box picked in the outline. The user went there to
+ * read, so auto-scroll is switched off until they come back to the bottom.
+ */
+function selectGroup(key: string): void {
+  if (selectedKey && selectedKey !== key) groupBoxes.get(selectedKey)?.classList.remove('selected');
+  if (key === OUTLINE_ROOT_KEY) {
+    // The main agent: its transcript starts at the top.
+    selectedKey = key;
+    follow = false;
+    scrollOwn(() => { els.transcript.scrollTop = 0; });
+    renderFollow();
+    renderOutline();
+    return;
+  }
+  const box = groupBoxes.get(key);
+  if (!box || !box.isConnected) return;
+  selectedKey = key;
+  box.classList.add('selected');
+  revealGroup(box, collapsedGroups);
+  refreshGroupHeaders();
+  follow = false;
+  scrollOwn(() => box.scrollIntoView({ block: 'start' }));
+  renderFollow();
+  renderOutline();
+}
+
+/** Run a programmatic scroll without it being read as the user's. */
+function scrollOwn(jump: () => void): void {
+  ownScrollUntil = Date.now() + 400;
+  jump();
+}
 
 function submitMessage(): void {
   const content = els.input.value.trim();
@@ -203,15 +340,44 @@ function scheduleRender(): void {
 }
 
 function render(): void {
-  const pinned = isScrolledToBottom();
+  const pinned = follow && isScrolledToBottom();
 
   renderHeader();
   renderBanner();
   renderTranscript();
+  renderOutline();
+  renderFollow();
   renderHumanInput();
   renderComposer();
 
-  if (pinned) els.transcript.scrollTop = els.transcript.scrollHeight;
+  if (pinned) scrollOwn(() => { els.transcript.scrollTop = els.transcript.scrollHeight; });
+}
+
+function renderFollow(): void {
+  toggle(els.follow, !follow);
+}
+
+/** The delegation tree, rebuilt from the boxes; skipped when nothing changed. */
+function renderOutline(): void {
+  lastOutline = buildOutlineTree(
+    els.transcript,
+    {
+      labelOf: (key) => state.groupLabels[key] ?? deriveGroupLabel(key),
+      tallyOf: (box) => box.querySelector(':scope > .group-header .group-meter, :scope > .group-header .group-count')?.textContent ?? '',
+    },
+    {
+      label: state.title || describeSession(),
+      tally: String(els.transcript.querySelectorAll(':scope > .entry, :scope > .group').length),
+    },
+  );
+  toggle(els.outline, outlineShown);
+  els.outlineToggle.classList.toggle('active', outlineShown);
+  if (!outlineShown) return;
+  const html = outlineHtml(lastOutline, { folded: outlineFolded, selected: selectedKey });
+  if (html !== lastOutlineHtml) {
+    lastOutlineHtml = html;
+    els.outlineTree.innerHTML = html;
+  }
 }
 
 function renderHeader(): void {
@@ -298,7 +464,12 @@ function renderTranscript(): void {
     const html = entryHtml(entry);
     if (rendered.get(entry.id) !== html) {
       rendered.set(entry.id, html);
+      // Replacing the markup would close whatever the user had opened — the
+      // reasoning of a streaming reply snapped shut on every token. Carry the
+      // open disclosures across.
+      const open = openDisclosures(node);
       node.innerHTML = html;
+      restoreDisclosures(node, open);
     }
   }
 
@@ -353,6 +524,7 @@ function createGroupBox(key: string): HTMLElement {
   box.className = 'group';
   box.dataset.key = key;
   if (collapsedGroups.has(key)) box.classList.add('collapsed');
+  if (key === selectedKey) box.classList.add('selected');
   const header = document.createElement('div');
   header.className = 'group-header';
   header.dataset.groupKey = key;
@@ -392,7 +564,11 @@ function refreshGroupHeaders(): void {
     header.innerHTML =
       `<span class="group-caret">${collapsed ? '▸' : '▾'}</span>` +
       `<span class="group-label">${escapeHtml(label)}</span>` +
-      tally;
+      tally +
+      `<span class="group-tools">` +
+      `<button class="group-tool" data-act="collapse" title="Collapse this box and everything inside it">⊟</button>` +
+      `<button class="group-tool" data-act="expand" title="Expand this box and everything inside it">⊞</button>` +
+      `</span>`;
   }
 }
 
@@ -420,7 +596,7 @@ function entryHtml(entry: Entry): string {
       // the tool calls; fall back to the flat fields for restored turns that
       // carry no segments.
       const body = entry.segments.length
-        ? entry.segments.map((seg) => segmentHtml(seg, entry.tools)).join('')
+        ? entry.segments.map((seg, i) => segmentHtml(seg, i, entry.tools)).join('')
         : legacyAssistantBody(entry);
       return `
         <div class="bubble assistant">
@@ -462,11 +638,11 @@ function entryHtml(entry: Entry): string {
 }
 
 /** Render one ordered slice of an assistant turn. */
-function segmentHtml(seg: Segment, tools: ToolCallEntry[]): string {
+function segmentHtml(seg: Segment, index: number, tools: ToolCallEntry[]): string {
   switch (seg.kind) {
     case 'thinking':
       return seg.text
-        ? `<div class="disclosure">Reasoning</div>
+        ? `<div class="disclosure" data-disc="thinking:${index}">Reasoning</div>
            <div class="thinking" hidden>${renderMarkdown(seg.text)}</div>`
         : '';
     case 'text':
@@ -485,7 +661,7 @@ function segmentHtml(seg: Segment, tools: ToolCallEntry[]): string {
 /** Flat rendering for turns without segments (restored/legacy transcripts). */
 function legacyAssistantBody(entry: Extract<Entry, { kind: 'assistant' }>): string {
   const thinking = entry.thinking
-    ? `<div class="disclosure">Reasoning</div>
+    ? `<div class="disclosure" data-disc="thinking">Reasoning</div>
        <div class="thinking" hidden>${renderMarkdown(entry.thinking)}</div>`
     : '';
   const tools = entry.tools.map(toolHtml).join('');
@@ -512,7 +688,7 @@ function toolHtml(tool: ToolCallEntry): string {
   const body =
     detail === undefined || detail === null
       ? ''
-      : `<div class="disclosure">Result</div>
+      : `<div class="disclosure" data-disc="result:${escapeHtml(tool.id)}">Result</div>
          <pre class="tool-result" hidden>${escapeHtml(stringify(detail))}</pre>`;
   return `
     <div class="tool tool-${tool.status}">
