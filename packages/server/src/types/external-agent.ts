@@ -24,12 +24,32 @@ export function writeSSE(
 /**
  * Set up standard SSE headers on an Express response.
  */
+/**
+ * How often an idle stream sends a comment line. Clients built on undici
+ * (the VS Code extension host, Node fetch) time a response body out after
+ * 300s of silence, so a session that produced nothing for five minutes had
+ * its stream cut with "terminated" and reconnected, every five minutes to
+ * the second. A comment is invisible to EventSource parsing and resets the
+ * timer.
+ */
+export const SSE_KEEP_ALIVE_MS = 25_000;
+
 export function initSSE(res: import('express').Response): void {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders();
+
+  const ping = setInterval(() => {
+    try {
+      res.write(': keep-alive\n\n');
+    } catch {
+      clearInterval(ping);
+    }
+  }, SSE_KEEP_ALIVE_MS);
+  ping.unref?.();
+  res.once('close', () => clearInterval(ping));
 }
 
 // ---------------------------------------------------------------------------
