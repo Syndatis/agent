@@ -263,6 +263,47 @@ describe('SessionManager', () => {
       expect(exMsgs).toEqual(compacted.map((m) => expect.objectContaining(m)));
     });
 
+    test('answers a tool call the persisted history left hanging, so the next turn is accepted', async () => {
+      // A power cut mid-turn: the checkpoint after the first tool result was
+      // the last write. Resuming verbatim put the next turn's request at an
+      // assistant tool_calls with no tool messages for the rest, and the
+      // provider refused it ("must be followed by tool messages responding
+      // to each tool_call_id"). Answered calls stay — they already happened.
+      const exMsgs: any[] = [];
+      const executor = fakeExecutor();
+      executor.getMessages = vi.fn(() => exMsgs);
+      MockedConn.getConnection.mockResolvedValue({ id: 'c', provider: 'openai', model: 'm', baseUrl: 'http://x' });
+      MockedConn.createExecutor.mockResolvedValue(executor);
+      const wm = fakeWorkflowManager();
+      wm.hydrateExecutionFromRow = vi.fn().mockResolvedValue(null);
+      const store = {
+        getHistory: vi.fn().mockResolvedValue({
+          agentConfig: { connectionId: 'c' },
+          messages: [{ role: 'user', content: 'fill the knowledge base' }],
+          executorMessages: [
+            { role: 'user', content: 'fill the knowledge base' },
+            {
+              role: 'assistant',
+              content: '',
+              tool_calls: [
+                { id: 'call_a', name: 'kb_add', arguments: { title: 'A' } },
+                { id: 'call_b', name: 'kb_add', arguments: { title: 'B' } },
+              ],
+            },
+            { role: 'tool', tool_call_id: 'call_a', content: '{"ok":true,"id":"a1"}' },
+          ],
+        }),
+        write: vi.fn().mockResolvedValue(undefined),
+      } as any;
+
+      const sm = new SessionManager(wm, store);
+      expect(await sm.getOrResumeSession('sess_cut')).not.toBeNull();
+
+      expect(exMsgs.map((m) => m.role)).toEqual(['user', 'assistant', 'tool', 'tool']);
+      expect(exMsgs[2]).toMatchObject({ tool_call_id: 'call_a', content: '{"ok":true,"id":"a1"}' });
+      expect(exMsgs[3]).toMatchObject({ tool_call_id: 'call_b', content: expect.stringMatching(/^\[interrupted\]/) });
+    });
+
     test('falls back to the transcript for rows saved before the column existed', async () => {
       const exMsgs: any[] = [];
       const executor = fakeExecutor();

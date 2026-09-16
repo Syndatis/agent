@@ -4,6 +4,7 @@ import { wrapToolForDescriptive } from '@syndatis-agent/core/agents/descriptive-
 import { createWorkflowTools, type WorkflowToolSpec } from '@syndatis-agent/core/agents/workflow-tools';
 import type { LLMExecutor, Tool  } from '@syndatis-agent/core/classes/LLMExecutor';
 import { MCPClientWrapper } from '@syndatis-agent/core/classes/MCPClientWrapper';
+import { repairToolExchanges } from '@syndatis-agent/core/lib/history-repair';
 import { resolveProjectWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import { getNativePluginLoader } from '@syndatis-agent/core/plugins';
 import { ConnectionService, PersonaService, WorkflowService } from '@syndatis-agent/core/services';
@@ -389,6 +390,23 @@ export class SessionManager {
         });
       }
     }
+    }
+
+    // Whichever path filled it, the history must not end — or pause anywhere
+    // — at an assistant tool call with no result. The store checkpoints after
+    // each tool result, so a session that died mid-turn (power cut, crash)
+    // resumes exactly there, and every provider then refuses the next turn
+    // ("tool_calls must be followed by tool messages responding to each
+    // tool_call_id"). Unanswered calls get a result that says so; answered
+    // ones are kept, since they are side effects already performed.
+    const repair = repairToolExchanges(exMsgs);
+    if (repair.filled > 0 || repair.dropped > 0) {
+      exMsgs.splice(0, exMsgs.length, ...repair.messages);
+      console.warn(
+        `[SessionManager] Repaired the executor history of '${id}' on resume: ` +
+          `${repair.filled} unanswered tool call(s) given an interrupted result, ` +
+          `${repair.dropped} orphan tool result(s) dropped.`,
+      );
     }
 
     const seedMessages: SessionMessage[] = historyMessages.map((m) => {

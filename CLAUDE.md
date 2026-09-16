@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 This is a TypeScript monorepo containing an LLM Agentic System with 11 packages:
 
 1. **@syndatis-agent/core** - Core agent framework (agents, executors, tools, LLM integrations)
-2. **@syndatis-agent/desktop** - Tauri 2 + React client. Single codebase ships as native desktop (Rust shell + Node sidecar), webapp (bundle served by `@syndatis-agent/server`), and Android APK.
+2. **@syndatis-agent/desktop** - Tauri 2 + React client. Single codebase ships as native desktop (Rust shell + Node sidecar), webapp (bundle served by `@syndatis-agent/server`), and Android APK. The Tauri shell is still a de-risk spike — `tauri.conf.json` keeps `productName`/`identifier` `syndatis-desktop-spike` and `bundle.active: false` with an empty icon list — so the frontend ships but desktop packaging does not.
 3. **@syndatis-agent/server** - Express.js REST API server
 4. **@syndatis-agent/api-client** - Environment-neutral HTTP/SSE primitives and shared wire types used by all clients
 5. **@syndatis-agent/session-view** - Shared transcript/session projection model used by desktop, CLI and VS Code surfaces
@@ -20,7 +20,7 @@ This is a TypeScript monorepo containing an LLM Agentic System with 11 packages:
 
 ### Important: Harness vs MCP Tools
 
-The **harness** tools (`@syndatis-agent/harness`) are **NOT** for the LLM to call directly. They are programmatic utilities used within workflow definitions for automation (e.g., in entry/exit actions, transition conditions, or custom state handlers). The LLM executes tools via **MCP (Model Context Protocol) servers** that provide abilities. Workflow states declare required `abilities` (e.g., `"file:read"`, `"internet:fetch"`), and the system automatically loads matching tools from configured MCP servers. See `mcp.json` for server configurations and ability mappings.
+The **harness** tools (`@syndatis-agent/harness`) are **NOT** for the LLM to call directly. They are programmatic utilities used within workflow definitions for automation (e.g., in entry/exit actions, transition conditions, or custom state handlers). The LLM executes tools via **MCP (Model Context Protocol) servers** that provide abilities. Workflow states declare required `abilities` (e.g., `"file:read"`, `"internet:fetch"`), and the system automatically loads matching tools from configured MCP servers. See the user-local `~/.synagent/mcp.json` for server configurations and ability mappings (there is no `mcp.json` in the repository).
 
 ## Common Commands
 
@@ -40,7 +40,9 @@ pnpm lint
 # Clean all build artifacts
 pnpm clean
 
-# Run all tests
+# Run all tests (turbo `test` task — this also runs packages/testbench's live
+# verification harness, which builds and exercises a real model endpoint; CI
+# uses test:unit / test:integration instead)
 pnpm test
 
 # Enforce package boundaries and inspect publishable artifacts
@@ -204,7 +206,7 @@ node dist/index.js
 syndatis-cli list
 
 # Run a workflow (prompts for connection if not specified)
-syndatis-cli run <workflow-name> [--project-folder <path>] [--observe] [--verbose]
+syndatis-cli run <workflow-name> [--project-folder <path>] [--verbose] [--quiet]
 ```
 
 Workflows are stored in `packages/cli/workflows/`. Connections are stored under `~/.synagent/connections/` (managed via the desktop app's Connection Editor, or directly on disk).
@@ -213,7 +215,7 @@ Workflows are stored in `packages/cli/workflows/`. Connections are stored under 
 
 - **Framework**: Vitest
 - **Environment**: Node.js
-- **Execution**: Sequential (singleThread: true) to avoid overwhelming LLM servers
+- **Execution**: Not repo-wide. `core`, `server`, `syndatis` and `desktop` force sequential runs with `fileParallelism: false` + `maxWorkers: 1` (there is no `singleThread` option on vitest 4); the other packages run their test files in parallel.
 - **Type checking**: Separate package-level `check-types` scripts cover source and test configs; Vitest runs assertions only
 
 ## Architecture
@@ -305,13 +307,14 @@ Workflows are stored in `packages/cli/workflows/`. Connections are stored under 
 
 - **Package**: `packages/harness/src/tools/`
 - Reusable development tools plugged into workflows via `getAllTools()` from `@syndatis-agent/harness`
-- Available tools: `report_architecture`, `build`, `lint`, `find_files`, `curl`, `run_and_report`
+- Available tools: `report_architecture`, `build`, `lint`, `find_files`, `run_and_report`, `curl`, `record_ids`, `record_entry`
+- `record_ids` accumulates and de-duplicates ids into a bookkeeping file; `record_entry` appends a single entry. Both write atomically server-side so the model reports one item per turn instead of rewriting a growing file itself.
 - Auto-detect project language and build system (TypeScript/JS/Python/C++/Java; npm/pnpm/bun/cmake/gradle/etc.)
 
 #### Connection Management
 
 - **File**: `packages/core/src/services/ConnectionService.ts`
-- Manages LLM provider connection configs stored in `~/.synagent/connections.json`
+- Manages LLM provider connection configs, stored one per file under `~/.synagent/connections/<id>.json` (`FileService.getConnectionsDir` / `getConnectionFilePath`)
 - `ConnectionService.createExecutor(config)` creates the appropriate `LLMExecutor` for a provider
 - Used by CLI, server, and desktop app to bootstrap agents
 
@@ -340,7 +343,7 @@ Workflows are stored in `packages/cli/workflows/`. Connections are stored under 
 #### MCP Integration
 
 - **File**: `packages/core/src/classes/MCPClientWrapper.ts`
-- Connects to multiple MCP servers (configured in `mcp.json`)
+- Connects to multiple MCP servers (configured in the user-local `~/.synagent/mcp.json`, read by `MCPClientWrapper.initializeClients`)
 - Auto-discovers and executes tools from MCP servers
 - Includes Python sandbox support
 
@@ -426,6 +429,17 @@ Covered by `test/unit/services/ChatHistoryStore.test.ts` and the
 `resumeChatSession — executor history seeding` block in
 `test/unit/sessions/SessionManager.test.ts`.
 
+**A resumed history is repaired before use.** The executor history is
+checkpointed after each tool result, so a session that dies mid-turn (crash,
+power cut) resumes at an assistant `tool_calls` whose results were never
+recorded, and every provider refuses the next turn ("must be followed by tool
+messages responding to each tool_call_id"). `repairToolExchanges`
+(`packages/core/src/lib/history-repair.ts`) gives each unanswered call a
+result that says it was interrupted and drops results that answer no call.
+It does not truncate back to the last user message: the answered calls are
+side effects the model already performed, and losing that record invites it
+to perform them again.
+
 #### Spawned MCP servers must not outlive us
 
 `packages/core/src/lib/child-reaper.ts`. An stdio MCP server is an ordinary
@@ -467,15 +481,19 @@ full day with its graph tier dead and only object upserts working.
 
 ### LLM Provider Support
 
-The system supports multiple LLM providers via their official SDKs:
+The system supports multiple LLM providers. The only LLM provider SDKs declared as dependencies of `packages/core` are:
 
 - OpenAI (`openai`)
 - Anthropic (`@anthropic-ai/sdk`)
 - Mistral (`@mistralai/mistralai`)
-- Google (`@google/generative-ai`, `@google/genai`)
-- LMStudio (`@lmstudio/sdk`)
-- Ollama (`ollama`)
-- HuggingFace Transformers (`@huggingface/transformers`)
+- Google (`@google/genai`, used by `GeminiLLMExecutor`; `@google/generative-ai`, used by `GeminiProvider`)
+
+LMStudio, Ollama, OpenRouter and Chutes are **not** SDK integrations:
+`ConnectionService.createExecutor` routes `lmstudio`, `ollama`,
+`openai-compatible`, `openrouter` and `chutes` through `OpenAILLMExecutor` over
+an OpenAI-compatible HTTP API (Ollama and LMStudio get local default base URLs).
+There is no `@lmstudio/sdk`, `ollama` or `@huggingface/transformers` dependency
+anywhere in the tree.
 
 ### Path Aliases
 
@@ -484,6 +502,8 @@ The project uses TypeScript path aliases for clean imports:
 - `@syndatis-agent/core/*` → `packages/core/src/*`
 - `@syndatis-agent/desktop/*` → `packages/desktop/src/*`
 - `@syndatis-agent/server/*` → `packages/server/src/*`
+- `@syndatis-agent/harness/*` → `packages/harness/src/*`
+- `@syndatis-agent/cli/*` → `packages/cli/src/*`
 
 `packages/syndatis` is a private extension package, not a root path alias. Open packages must not depend on it. Proprietary handlers consume the stable `@syndatis-agent/server/handlers` export rather than server source paths; run `pnpm check:boundaries` to enforce both directions.
 
@@ -521,8 +541,10 @@ There are two ways a server comes to exist, and they must not fight:
 - **Shared server** — `@syndatis-agent/server-manager` (the tray app) runs one on a
   stable `127.0.0.1:4040` for the VS Code extension, the CLI and web clients.
 
-Whoever starts a server publishes `~/.synagent/server.runtime.json` (mode 0600):
-`{ url, host, port, pid, authToken, startedAt, owner }`. `authToken` is that
+Only the tray manager's Rust writes `~/.synagent/server.runtime.json`
+(`packages/server-manager/src-tauri/src/runtime.rs`, mode 0600):
+`{ url, host, port, pid, authToken, startedAt, owner }`. The Node server never
+writes it, and neither does the desktop's private sidecar. `authToken` is that
 launch's `SIDECAR_AUTH_TOKEN`, so an adopting client uses the auth path that
 already exists rather than needing a human-issued API key.
 
@@ -569,7 +591,7 @@ Override for the desktop shell: `SYNDATIS_SERVER_URL` (plus optional
 
 - **Root pattern**: `**/*.{test,spec}.{ts,js}`
 - **Excluded**: `node_modules`, `dist`, `*.d.ts`
-- Each package has `vitest.config.ts`
+- Each package has `vitest.config.ts` (all but `testbench`, which has none)
 
 ### Build System
 
@@ -584,7 +606,7 @@ Override for the desktop shell: `SYNDATIS_SERVER_URL` (plus optional
 ## Important Implementation Notes
 
 1. **ESM Modules**: All code uses ES modules (`"type": "module"` in package.json)
-2. **Sequential Tests**: Tests run one at a time (see `vitest.config.ts`)
+2. **Sequential Tests**: `core`, `server`, `syndatis` and `desktop` run their test files one at a time (`fileParallelism: false`, `maxWorkers: 1`); the other packages do not
 3. **Real-time Token Tracking**: Built into LLMExecutor for monitoring usage
 4. **Interrupt Support**: Agents can be interrupted during execution
 5. **Tool Filtering**: Tools can be dynamically allowed/denied via filters

@@ -10,3 +10,4 @@ export * from "./ToolCallEventCorrelator.js";
 export * from "./mcp_extra_ipc.js";
 export * from "./LangfuseInstrumentation.js";
 export * from "./working-directory.js";
+export * from "./history-repair.js";
