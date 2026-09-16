@@ -304,6 +304,75 @@ describe('SessionManager', () => {
       expect(exMsgs[3]).toMatchObject({ tool_call_id: 'call_b', content: expect.stringMatching(/^\[interrupted\]/) });
     });
 
+    test('closes subagent runs the crash left open, and ends the cut-off turn', async () => {
+      // The row was written mid-turn: a child had started and never finished,
+      // and no `done` followed. Resumed as-is, the child stayed "running" for
+      // ever and its bubble kept streaming.
+      const executor = fakeExecutor();
+      executor.getMessages = vi.fn(() => []);
+      MockedConn.getConnection.mockResolvedValue({ id: 'c', provider: 'openai', model: 'm', baseUrl: 'http://x' });
+      MockedConn.createExecutor.mockResolvedValue(executor);
+      const wm = fakeWorkflowManager();
+      wm.hydrateExecutionFromRow = vi.fn().mockResolvedValue(null);
+      const log = [
+        { seq: 1, event: { type: 'message_user', data: { content: 'go' } } },
+        { seq: 2, event: { type: 'subagent_started', data: { runId: 'r-done', personaId: 'reviewer' } } },
+        { seq: 3, event: { type: 'subagent_finished', data: { runId: 'r-done', personaId: 'reviewer', ok: true } } },
+        { seq: 4, event: { type: 'subagent_started', data: { runId: 'r-cut', personaId: 'coder-plus-plus' } } },
+        { seq: 5, event: { type: 'subagent_tool_call', data: { runId: 'r-cut', personaId: 'coder-plus-plus', name: 'fs_read' } } },
+      ];
+      const store = {
+        getHistory: vi.fn().mockResolvedValue({
+          agentConfig: { connectionId: 'c' },
+          messages: [{ role: 'user', content: 'go' }],
+          eventLog: JSON.stringify(log),
+        }),
+        write: vi.fn().mockResolvedValue(undefined),
+      } as any;
+
+      const sm = new SessionManager(wm, store);
+      const session = await sm.getOrResumeSession('sess_crashed');
+      expect(session).not.toBeNull();
+
+      const events = (session as any).sseInstrumentation.getRecentEvents(20) as Array<{ type: string; data: any }>;
+      const tail = events.slice(-2);
+      expect(tail[0]).toMatchObject({
+        type: 'subagent_finished',
+        data: { runId: 'r-cut', personaId: 'coder-plus-plus', ok: false, error: expect.stringMatching(/interrupted/) },
+      });
+      expect(tail[1]).toMatchObject({ type: 'done', data: { status: 'idle' } });
+      // The run that had finished is not finished again.
+      expect(events.filter((e) => e.type === 'subagent_finished' && e.data.runId === 'r-done')).toHaveLength(1);
+    });
+
+    test('a log that ends at rest is left alone', async () => {
+      const executor = fakeExecutor();
+      executor.getMessages = vi.fn(() => []);
+      MockedConn.getConnection.mockResolvedValue({ id: 'c', provider: 'openai', model: 'm', baseUrl: 'http://x' });
+      MockedConn.createExecutor.mockResolvedValue(executor);
+      const wm = fakeWorkflowManager();
+      wm.hydrateExecutionFromRow = vi.fn().mockResolvedValue(null);
+      const log = [
+        { seq: 1, event: { type: 'message_user', data: { content: 'go' } } },
+        { seq: 2, event: { type: 'message_assistant', data: { content: 'ok' } } },
+        { seq: 3, event: { type: 'done', data: { status: 'idle' } } },
+        { seq: 4, event: { type: 'title_updated', data: { title: 'T' } } },
+      ];
+      const store = {
+        getHistory: vi.fn().mockResolvedValue({
+          agentConfig: { connectionId: 'c' },
+          messages: [{ role: 'user', content: 'go' }, { role: 'assistant', content: 'ok' }],
+          eventLog: JSON.stringify(log),
+        }),
+        write: vi.fn().mockResolvedValue(undefined),
+      } as any;
+
+      const sm = new SessionManager(wm, store);
+      const session = await sm.getOrResumeSession('sess_rested');
+      const events = (session as any).sseInstrumentation.getRecentEvents(20) as Array<{ type: string }>;
+      expect(events.map((e) => e.type)).toEqual(['message_user', 'message_assistant', 'done', 'title_updated']);
+    });
+
     test('falls back to the transcript for rows saved before the column existed', async () => {
       const exMsgs: any[] = [];
       const executor = fakeExecutor();

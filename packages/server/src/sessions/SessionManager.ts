@@ -10,6 +10,7 @@ import { getNativePluginLoader } from '@syndatis-agent/core/plugins';
 import { ConnectionService, PersonaService, WorkflowService } from '@syndatis-agent/core/services';
 
 import { decodeEventLog } from '../instrumentation/event-log.js';
+import type { BufferedEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import type { WorkflowManager } from '../services/WorkflowManager.js';
@@ -18,13 +19,12 @@ import { ChatSession } from './ChatSession.js';
 import { ChatWorkflowRunner } from './ChatWorkflowRunner.js';
 import { synthesizeEventLog } from './message-events.js';
 import type { Session } from './Session.js';
-import type {
+import type { SessionEvent,
   ChatWorkflowToolSpec,
   CreateChatSessionParams,
   CreateWorkflowSessionParams,
   SessionMessage,
-  SessionSnapshot,
-} from './types.js';
+  SessionSnapshot } from './types.js';
 import { WorkflowEditorSession } from './WorkflowEditorSession.js';
 import { WorkflowSession } from './WorkflowSession.js';
 
@@ -464,6 +464,7 @@ export class SessionManager {
     });
     workflowRunner.setEmitter((event) => session.pushEvent(event));
     this.sessions.set(id, session);
+    settleInterruptedTurn(session, restoredLog);
     console.log(`[SessionManager] Resumed chat session '${id}' from history (${seedMessages.length} message(s)).`);
     return session;
   }
@@ -763,4 +764,68 @@ export class SessionManager {
   private generateId(): string {
     return `sess_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
   }
+}
+
+/** Events after which a session is at rest; anything else last means a turn was cut off. */
+const RESTING_EVENTS = new Set([
+  'done',
+  'error',
+  'workflow_completed',
+  'workflow_failed',
+  'workflow_interrupted',
+  'human_input_required',
+]);
+/** Bookkeeping that can trail the real last event without meaning activity. */
+const TRAILING_EVENTS = new Set(['title_updated', 'token_usage_updated']);
+
+/** Subagent runs whose `started` the log holds but whose `finished` it never got. */
+export function orphanedSubagentRuns(log: BufferedEvent[]): Array<{ runId: string; personaId: string }> {
+  const open = new Map<string, string>();
+  for (const { event } of log) {
+    const e = event as { type?: string; data?: Record<string, unknown> };
+    const runId = typeof e.data?.runId === 'string' ? e.data.runId : undefined;
+    if (!runId) continue;
+    if (e.type === 'subagent_started') {
+      open.set(runId, typeof e.data?.personaId === 'string' ? e.data.personaId : 'subagent');
+    } else if (e.type === 'subagent_finished') {
+      open.delete(runId);
+    }
+  }
+  return [...open].map(([runId, personaId]) => ({ runId, personaId }));
+}
+
+/** Whether the log ends inside a turn rather than at a resting point. */
+export function endedMidTurn(log: BufferedEvent[]): boolean {
+  for (let i = log.length - 1; i >= 0; i--) {
+    const type = (log[i].event as { type?: string }).type ?? '';
+    if (TRAILING_EVENTS.has(type)) continue;
+    return !RESTING_EVENTS.has(type);
+  }
+  return false;
+}
+
+/**
+ * A live turn cannot survive the server that ran it, so a resumed log that
+ * ends mid-turn is one the process died under (a crash, a power cut). Left as
+ * is, every child it had running stays "running" forever and its last bubble
+ * keeps streaming. Close them out with the events the run would have emitted.
+ */
+function settleInterruptedTurn(session: ChatSession, log: BufferedEvent[]): void {
+  const orphans = orphanedSubagentRuns(log);
+  if (orphans.length === 0 && !endedMidTurn(log)) return;
+  for (const { runId, personaId } of orphans) {
+    session.pushEvent({
+      type: 'subagent_finished',
+      data: {
+        runId,
+        personaId,
+        ok: false,
+        error: 'the session was interrupted before this run finished',
+      },
+    } as SessionEvent);
+  }
+  session.pushEvent({ type: 'done', data: { status: 'idle' } } as SessionEvent);
+  console.warn(
+    `[SessionManager] Session '${session.id}' resumed mid-turn: closed ${orphans.length} orphaned subagent run(s).`,
+  );
 }

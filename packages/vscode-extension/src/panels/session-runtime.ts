@@ -28,7 +28,12 @@ import { renderWebviewDocument } from './webview-document';
 /** Which surface a runtime is rendered on; drives surface-specific CSS. */
 export type SessionSurface = 'view' | 'panel';
 
-/** Beyond this the oldest events are dropped; the snapshot still seeds. */
+/**
+ * Beyond this the oldest events are dropped from the host's copy. A webview
+ * re-seeded from a copy that has lost its head would show only the tail of a
+ * long run — every earlier delegation gone — so once the copy is truncated a
+ * re-seed replays from the server instead (see `seed`).
+ */
 const MAX_BUFFERED_EVENTS = 2000;
 
 /** Events that can move a session between statuses. */
@@ -50,6 +55,8 @@ const STATUS_EVENTS = new Set([
 export class SessionRuntime {
   private subscription: SseSubscription | undefined;
   private events: SessionEvent[] = [];
+  /** The head of `events` has been dropped; the copy no longer seeds a full transcript. */
+  private truncated = false;
   private snapshot: SessionSnapshot | undefined;
 
   private webview: vscode.Webview | undefined;
@@ -91,6 +98,7 @@ export class SessionRuntime {
     };
     webview.html = this.render(webview, surface);
     this.binding = webview.onDidReceiveMessage((msg) => void this.onWebviewMessage(msg));
+    logInfo(`Session ${this.sessionId}: bound to ${surface} webview (html ${webview.html.length} chars, bootstrapped=${this.bootstrapped}).`);
 
     if (!this.bootstrapped) {
       this.bootstrapped = true;
@@ -115,9 +123,11 @@ export class SessionRuntime {
 
     try {
       this.snapshot = await client.getSession(this.sessionId);
+      logInfo(`Session ${this.sessionId}: snapshot loaded (${this.snapshot.messages?.length ?? 0} messages, status ${this.snapshot.status}).`);
       this._onDidLoadSnapshot.fire(this.snapshot);
       this.seed();
     } catch (err) {
+      logInfo(`Session ${this.sessionId}: snapshot failed: ${err instanceof Error ? err.message : String(err)}`);
       this.post({
         type: 'fatal',
         message: `Could not load session: ${err instanceof Error ? err.message : String(err)}`,
@@ -125,6 +135,11 @@ export class SessionRuntime {
       return;
     }
 
+    this.subscribe(client);
+  }
+
+  /** Open the event stream; the server replays its whole log first, then streams. */
+  private subscribe(client: NonNullable<ServerLink['client']>): void {
     this.subscription = client.subscribeSession(
       this.sessionId,
       (event) => this.onSessionEvent(event),
@@ -142,14 +157,38 @@ export class SessionRuntime {
     this.events.push(event);
     if (this.events.length > MAX_BUFFERED_EVENTS) {
       this.events.splice(0, this.events.length - MAX_BUFFERED_EVENTS);
+      this.truncated = true;
     }
     this.post({ type: 'event', event });
     if (STATUS_EVENTS.has(event.type)) this._onDidChangeStatus.fire();
   }
 
+  /**
+   * Hand a (re)built webview the transcript. From the host's copy when that is
+   * complete; otherwise from the server, by seeding the snapshot alone and
+   * opening a fresh stream, whose replay from #0 delivers every event again.
+   * Seen live: a session of 11k events re-seeded from a 2000-event copy showed
+   * only its last delegation, with the whole earlier run missing.
+   */
   private seed(): void {
     if (!this.webviewReady || !this.snapshot) return;
-    this.post({ type: 'seed', snapshot: this.snapshot, events: this.events });
+    if (!this.truncated) {
+      logInfo(`Session ${this.sessionId}: seeding webview from the host copy (${this.events.length} events).`);
+      this.post({ type: 'seed', snapshot: this.snapshot, events: this.events });
+      return;
+    }
+    const client = this.link.client;
+    if (!client) {
+      this.post({ type: 'seed', snapshot: this.snapshot, events: this.events });
+      return;
+    }
+    logInfo(`Session ${this.sessionId}: host copy truncated; seeding the snapshot and replaying from the server.`);
+    this.post({ type: 'seed', snapshot: this.snapshot, events: [] });
+    this.subscription?.close();
+    this.subscription = undefined;
+    this.events = [];
+    this.truncated = false;
+    this.subscribe(client);
   }
 
   private async onWebviewMessage(msg: unknown): Promise<void> {
@@ -159,6 +198,7 @@ export class SessionRuntime {
 
     switch (message.type) {
       case 'ready':
+        logInfo(`Session ${this.sessionId}: webview reported ready.`);
         this.webviewReady = true;
         this.seed();
         return;
