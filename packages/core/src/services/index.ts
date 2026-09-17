@@ -11,5 +11,6 @@ export * from "./WorkflowMemoryStore.js";
 export * from "./WorkflowEditTools.js";
 export * from "./WorkflowEditorPrompt.js";
 export * from "./knowledge/index.js";
+export * from "./workspace/index.js";
 export * from "./HitlResponseCache.js";
 export * from "./LongOutputStore.js";

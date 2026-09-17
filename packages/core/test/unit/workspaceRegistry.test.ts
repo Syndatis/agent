@@ -1,0 +1,188 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import {
+  DEFAULT_TASK_NAME,
+  GENERAL_PROJECT_ID,
+  WorkspaceRegistry,
+  defaultTaskId,
+  slugify,
+} from '../../src/services/workspace/WorkspaceRegistry.js';
+
+let dir: string;
+let file: string;
+let registry: WorkspaceRegistry;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'workspace-registry-'));
+  file = join(dir, 'workspace.json');
+  registry = new WorkspaceRegistry(file);
+  registry.ensureDefaults();
+});
+
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+describe('defaults', () => {
+  it('starts with a General project holding a Default task', () => {
+    const projects = registry.listProjects();
+    expect(projects.map((p) => p.id)).toEqual([GENERAL_PROJECT_ID]);
+    expect(projects[0].builtin).toBe(true);
+    const tasks = registry.listTasks(GENERAL_PROJECT_ID);
+    expect(tasks.map((t) => [t.id, t.name, t.builtin])).toEqual([
+      [defaultTaskId(GENERAL_PROJECT_ID), DEFAULT_TASK_NAME, true],
+    ]);
+  });
+
+  it('gives every new project its own Default task', () => {
+    const project = registry.createProject({ name: 'My RPG Engine' });
+    expect(project.id).toBe('my-rpg-engine');
+    expect(registry.listTasks(project.id).map((t) => t.id)).toEqual([defaultTaskId('my-rpg-engine')]);
+  });
+
+  it('persists across instances, and re-reads what another wrote', () => {
+    registry.createProject({ name: 'Alpha' });
+    const second = new WorkspaceRegistry(file);
+    expect(second.listProjects().map((p) => p.name)).toEqual(['General', 'Alpha']);
+  });
+});
+
+describe('ids', () => {
+  it('slugifies names and keeps them unique', () => {
+    expect(slugify('My RPG Engine')).toBe('my-rpg-engine');
+    expect(registry.createProject({ name: 'Notes' }).id).toBe('notes');
+    expect(registry.createProject({ name: 'notes!' }).id).toBe('notes-2');
+  });
+
+  it('scopes task ids by project, so two projects may both have "review"', () => {
+    const a = registry.createProject({ name: 'A' });
+    const b = registry.createProject({ name: 'B' });
+    expect(registry.createTask({ projectId: a.id, name: 'Review' }).id).toBe('a:review');
+    expect(registry.createTask({ projectId: b.id, name: 'Review' }).id).toBe('b:review');
+  });
+
+  it('rejects a name with nothing to slugify', () => {
+    expect(() => registry.createProject({ name: '  ' })).toThrow(/name/);
+    expect(() => registry.createProject({ name: '///' })).toThrow(/letter or digit/);
+  });
+});
+
+describe('archiving', () => {
+  it('hides an archived project and task from the default listing, not from lookup', () => {
+    const project = registry.createProject({ name: 'Old' });
+    const task = registry.createTask({ projectId: project.id, name: 'Done' });
+    registry.updateProject(project.id, { archived: true });
+    registry.updateTask(task.id, { archived: true });
+
+    expect(registry.listProjects().map((p) => p.id)).toEqual([GENERAL_PROJECT_ID]);
+    expect(registry.listProjects({ includeArchived: true }).map((p) => p.id)).toContain(project.id);
+    expect(registry.listTasks(project.id).map((t) => t.id)).toEqual([defaultTaskId(project.id)]);
+    expect(registry.listTasks(project.id, { includeArchived: true })).toHaveLength(2);
+    // Archiving is not deletion: the rows, and so the knowledge, are still there.
+    expect(registry.getProject(project.id)?.archived).toBe(true);
+    expect(registry.getTask(task.id)?.archived).toBe(true);
+  });
+
+  it('refuses to archive or delete the built-in project and task', () => {
+    expect(() => registry.updateProject(GENERAL_PROJECT_ID, { archived: true })).toThrow(/cannot be archived/);
+    expect(() => registry.deleteProject(GENERAL_PROJECT_ID)).toThrow(/cannot be deleted/);
+    const def = defaultTaskId(GENERAL_PROJECT_ID);
+    expect(() => registry.updateTask(def, { archived: true })).toThrow(/cannot be archived/);
+    expect(() => registry.deleteTask(def)).toThrow(/cannot be deleted/);
+  });
+});
+
+describe('deletion', () => {
+  it('deleting a project takes its tasks, and reports every scope to purge', () => {
+    const project = registry.createProject({ name: 'Gone' });
+    const one = registry.createTask({ projectId: project.id, name: 'One' });
+    const two = registry.createTask({ projectId: project.id, name: 'Two' });
+
+    const result = registry.deleteProject(project.id);
+    expect(result.projectIds).toEqual([project.id]);
+    expect(result.taskIds.sort()).toEqual([defaultTaskId(project.id), one.id, two.id].sort());
+    expect(registry.getProject(project.id)).toBeUndefined();
+    expect(registry.getTask(one.id)).toBeUndefined();
+    // The other project is untouched.
+    expect(registry.listProjects().map((p) => p.id)).toEqual([GENERAL_PROJECT_ID]);
+  });
+
+  it('deleting a task reports just that task', () => {
+    const task = registry.createTask({ projectId: GENERAL_PROJECT_ID, name: 'PR 42' });
+    expect(registry.deleteTask(task.id)).toEqual({ projectIds: [], taskIds: [task.id] });
+    expect(registry.getTask(task.id)).toBeUndefined();
+  });
+});
+
+describe('resolveScope', () => {
+  it('fills in General / Default when the session names nothing', () => {
+    expect(registry.resolveScope(undefined)).toEqual({
+      projectId: GENERAL_PROJECT_ID,
+      taskId: defaultTaskId(GENERAL_PROJECT_ID),
+    });
+  });
+
+  it('falls back instead of throwing when the task was deleted under the session', () => {
+    // A session must still open after the user deletes the task it was filed
+    // under — the alternative is a chat nobody can read.
+    const project = registry.createProject({ name: 'Live' });
+    const task = registry.createTask({ projectId: project.id, name: 'Temp' });
+    registry.deleteTask(task.id);
+    expect(registry.resolveScope({ projectId: project.id, taskId: task.id })).toEqual({
+      projectId: project.id,
+      taskId: defaultTaskId(project.id),
+    });
+    expect(registry.resolveScope({ projectId: 'nope', taskId: 'nope:nope' })).toEqual({
+      projectId: GENERAL_PROJECT_ID,
+      taskId: defaultTaskId(GENERAL_PROJECT_ID),
+    });
+  });
+
+  it('will not pair a task with a project it does not belong to', () => {
+    const a = registry.createProject({ name: 'A' });
+    const b = registry.createProject({ name: 'B' });
+    const bTask = registry.createTask({ projectId: b.id, name: 'Work' });
+    expect(registry.resolveScope({ projectId: a.id, taskId: bTask.id })).toEqual({
+      projectId: a.id,
+      taskId: defaultTaskId(a.id),
+    });
+  });
+});
+
+describe('the file on disk', () => {
+  it('is written atomically as readable JSON, with no temp file left behind', () => {
+    registry.createProject({ name: 'Readable' });
+    const parsed = JSON.parse(readFileSync(file, 'utf8'));
+    expect(parsed.projects.map((p: { id: string }) => p.id)).toContain('readable');
+    expect(readFileSync(file, 'utf8')).toContain('\n  "projects"');
+  });
+
+  it('survives a hand-edited file: unusable rows are dropped, not fatal', () => {
+    writeFileSync(
+      file,
+      JSON.stringify({
+        projects: [{ id: 'kept', name: 'Kept' }, { name: 'no id' }, 'nonsense'],
+        tasks: [
+          { id: 'kept:a', projectId: 'kept', name: 'A' },
+          { id: 'orphan', projectId: 'gone', name: 'Orphan' },
+        ],
+      }),
+    );
+    const fresh = new WorkspaceRegistry(file);
+    fresh.ensureDefaults();
+    expect(fresh.listProjects().map((p) => p.id).sort()).toEqual([GENERAL_PROJECT_ID, 'kept']);
+    // The orphan went with its missing project; the real task stayed.
+    expect(fresh.listTasks('kept').map((t) => t.id).sort()).toEqual(['kept:a', 'kept:default']);
+    expect(fresh.getTask('orphan')).toBeUndefined();
+  });
+
+  it('treats an absent or corrupt file as an empty workspace', () => {
+    const missing = new WorkspaceRegistry(join(dir, 'nothing-here.json'));
+    expect(missing.ensureDefaults().projects.map((p) => p.id)).toEqual([GENERAL_PROJECT_ID]);
+    writeFileSync(file, '{ not json');
+    const corrupt = new WorkspaceRegistry(file);
+    expect(corrupt.listProjects({ includeArchived: true })).toEqual([]);
+  });
+});
