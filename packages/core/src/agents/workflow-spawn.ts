@@ -20,6 +20,7 @@ import {
   type Instrumentation,
   type InstrumentationEvent,
 } from '../lib/instrumentation.js';
+import type { WorkspaceScope } from '../services/workspace/index.js';
 import type { StateGraphConfig } from '../types/state-machine.js';
 
 import type { HumanInputHandler } from './StateBasedAgentFactory.js';
@@ -217,6 +218,12 @@ export interface SpawnWorkflowOptions {
   instrumentation?: Instrumentation;
   /** Working directory for the child's file/shell tools. */
   workingDirectory?: string;
+  /**
+   * The project and task the parent run belongs to, so the child's knowledge
+   * tools file their writes in the same place. A sub-workflow is part of the
+   * same piece of work as the workflow that spawned it.
+   */
+  workspaceScope?: WorkspaceScope;
   /** Extra tools the child's states may reference. */
   tools?: Tool[];
   /** Human-input handler for the child's HumanInTheLoop states. */
@@ -356,6 +363,7 @@ export async function spawnWorkflowOnExecutor(
       humanInputHandler,
       abortOnError: options.abortOnError ?? false,
       workingDirectory: options.workingDirectory,
+      workspaceScope: options.workspaceScope,
       autoToolRoundLimit: childAutoToolRoundLimit,
       descriptiveMode: options.descriptiveMode,
     });

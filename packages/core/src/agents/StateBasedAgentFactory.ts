@@ -10,6 +10,7 @@ import { HistoryManager } from '../history/HistoryManager.js';
 import { Instrumentation, InstrumentationEventType } from '../lib/instrumentation.js';
 import { ProviderExecutorFactory } from '../providers/ProviderExecutor.js';
 import { HitlResponseCache } from '../services/HitlResponseCache.js';
+import type { WorkspaceScope } from '../services/workspace/index.js';
 import type { ConnectionConfig } from '../types/connection.js';
 import { substituteParams } from '../types/provider.js';
 import type { Provider, ProviderContext } from '../types/provider.js';
@@ -61,6 +62,13 @@ export interface CreateAgentOptions {
   abortOnError?: boolean;
   /** Working directory for executable providers */
   workingDirectory?: string;
+  /**
+   * The project and task this run is filed under — the knowledge scope every
+   * state's tools read and write. Omitted, the agent falls back to whatever
+   * the surrounding async context carries, which is what a workflow launched
+   * from inside a chat inherits.
+   */
+  workspaceScope?: WorkspaceScope;
   /** Human input handler for HumanInTheLoop states */
   humanInputHandler?: HumanInputHandler;
   /**
@@ -150,6 +158,7 @@ export class StateBasedAgentFactory {
   private historyManager: HistoryManager | null = null;
   private humanInputHandler: HumanInputHandler | null = null;
   private workingDirectory: string = process.cwd();
+  private workspaceScope: WorkspaceScope | undefined;
   /** Captured parent options so Subagent states can hand them to the child factory. */
   private parentOptions: CreateAgentOptions | null = null;
   /**
@@ -170,6 +179,7 @@ export class StateBasedAgentFactory {
   ): StateMachineAgent {
     this.config = config;
     this.workingDirectory = options.workingDirectory ?? process.cwd();
+    this.workspaceScope = options.workspaceScope;
     this.humanInputHandler = options.humanInputHandler ?? null;
     this.parentOptions = options;
     this.initialParamsSnapshot = { ...(options.initialParams ?? {}) };
@@ -203,6 +213,7 @@ export class StateBasedAgentFactory {
 
     // Path-resolution cwd for built-in tools (file:structured et al.).
     agent.setWorkingDirectory(this.workingDirectory);
+    agent.setWorkspaceScope(this.workspaceScope);
 
     // Initialize history manager. Pass a provider (not the base executor)
     // so a `clear`/`spawn` history action targets whichever executor the
@@ -303,6 +314,7 @@ export class StateBasedAgentFactory {
         humanInputHandler: this.humanInputHandler ?? undefined,
         abortOnError: options.abortOnError ?? false,
         workingDirectory: options.workingDirectory,
+        workspaceScope: options.workspaceScope,
       });
     };
 
@@ -1319,6 +1331,7 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
       humanInputHandler: this.humanInputHandler ?? undefined,
       abortOnError: opts.abortOnError ?? false,
       workingDirectory: this.workingDirectory,
+      workspaceScope: this.workspaceScope,
       descriptiveMode: this.parentOptions?.descriptiveMode,
       // A child with its own memory object must not persist under the
       // parent's key: parallel children would race and overwrite each other.

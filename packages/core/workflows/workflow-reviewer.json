@@ -18,7 +18,7 @@
       "name": "workflowFile",
       "type": "string",
       "label": "Workflow JSON to fix",
-      "description": "Path of the workflow definition the run was executing — the approved fix is applied to this file.",
+      "description": "Path of the workflow definition the run was executing \u2014 the approved fix is applied to this file.",
       "required": true,
       "placeholder": "/home/user/.synagent/workflows/my-workflow.json"
     },
@@ -74,16 +74,17 @@
       "type": "SimpleTask",
       "historyMode": "clear",
       "description": "Analyze ONE transcript chunk in a fresh conversation; keep only compact observations in workflow memory.",
-      "prompt": "You are reviewing ONE part of a workflow run transcript (run directory: ${logDir}).\nReview focus: ${focus}\n\nThis is chunk #${chunk_index}: ${logDir}/${chunk_file}. Each line is one instrumentation event as JSON ({ts, emitter, type, data}): prompts sent to the LLM (prompt_execution_started), its replies (prompt_execution_finished), tool calls and results (tool_call_requested/finished), state transitions (agent_progress with fromState/toState), token usage, errors. Over-long lines are truncated.\n\n1. Read the chunk with the file read tool: ${logDir}/${chunk_file}\n2. Identify ONLY noteworthy observations relevant to the focus, e.g.:\n   - errors or failed tool calls\n   - the same state/action repeating without progress (loops); compare timestamps\n   - the model answering with plain TEXT where a TOOL CALL was required (a reply naming a transition without a tool_call_requested following it)\n   - transitions that contradict the workflow intent; long timestamp gaps; suspicious tool results\n3. Store them COMPACTLY: memory_set(\"obs_${chunk_index}\", \"<at most 8 short bullet lines; include timestamps, state names and 1-line quotes; exactly NONE if nothing noteworthy>\").\n\nDo NOT copy log content beyond short quotes. Do NOT read other chunks. Then call the next transition.",
+      "prompt": "You are reviewing ONE part of a workflow run transcript (run directory: ${logDir}).\nReview focus: ${focus}\n\nThis is chunk #${chunk_index}: ${logDir}/${chunk_file}. Each line is one instrumentation event as JSON ({ts, emitter, type, data}): prompts sent to the LLM (prompt_execution_started), its replies (prompt_execution_finished), tool calls and results (tool_call_requested/finished), state transitions (agent_progress with fromState/toState), token usage, errors. Over-long lines are truncated.\n\n1. Read the chunk with the file read tool: ${logDir}/${chunk_file}\n2. Identify ONLY noteworthy observations relevant to the focus, e.g.:\n   - errors or failed tool calls\n   - the same state/action repeating without progress (loops); compare timestamps\n   - the model answering with plain TEXT where a TOOL CALL was required (a reply naming a transition without a tool_call_requested following it)\n   - transitions that contradict the workflow intent; long timestamp gaps; suspicious tool results\n3. Store them COMPACTLY: memory_set(\"obs_${chunk_index}\", \"<at most 8 short bullet lines; include timestamps, state names and 1-line quotes; exactly NONE if nothing noteworthy>\").\n\nDo NOT copy log content beyond short quotes. Do NOT read other chunks. Then call the next transition.\n\nBefore judging whether something the run did was wrong, check what is already established: `kb_query` the workflow engine's behaviour, the tools involved, or the conventions of this kind of workflow. A pattern that looks like a bug is often a documented quirk, and the base is where the last reviewer wrote that down.",
       "abilities": [
         "file:read",
-        "memory:write"
+        "memory:write",
+        "knowledge:read"
       ],
       "transitions": [
         {
           "name": "next",
           "target": "chunk_loop",
-          "description": "Chunk analyzed and observations stored — advance to the next chunk."
+          "description": "Chunk analyzed and observations stored \u2014 advance to the next chunk."
         }
       ]
     },
@@ -92,16 +93,18 @@
       "type": "SimpleTask",
       "historyMode": "clear",
       "description": "Combine all chunk observations into ONE primary finding with a concrete workflow fix.",
-      "prompt": "All chunk observations from the run transcript (chunk index = time order):\n$memory()\n\n${typeof reviewer_feedback !== 'undefined' && reviewer_feedback ? 'IMPORTANT - the human reviewed your previous finding (also in memory) and responded: <<<' + reviewer_feedback + '>>> Produce a REVISED finding that addresses this feedback.' : ''}\n\nReview focus: ${focus}\n\n1. Reconstruct the run story from the observations.\n2. Identify the SINGLE most important problem: what happened, in which workflow state(s), with evidence (timestamps / short quotes), and the root cause.\n3. Read the workflow definition at ${workflowFile} and locate the exact state(s)/prompt(s)/wiring responsible.\n4. Design a concrete, minimal fix to that workflow JSON: name the state(s) and describe precisely what to change (prompt wording, transition wiring, provider config). The fix must be applicable by editing ${workflowFile} alone.\n5. Save both:\n   - memory_set(\"finding\", \"<problem + evidence + root cause, max ~15 lines>\")\n   - memory_set(\"proposed_fix\", \"<the concrete fix: which state(s), exactly what changes, exact new wording where relevant>\")\n\nThen call the next transition to present the finding to the human.",
+      "prompt": "All chunk observations from the run transcript (chunk index = time order):\n$memory()\n\n${typeof reviewer_feedback !== 'undefined' && reviewer_feedback ? 'IMPORTANT - the human reviewed your previous finding (also in memory) and responded: <<<' + reviewer_feedback + '>>> Produce a REVISED finding that addresses this feedback.' : ''}\n\nReview focus: ${focus}\n\n1. Reconstruct the run story from the observations.\n2. Identify the SINGLE most important problem: what happened, in which workflow state(s), with evidence (timestamps / short quotes), and the root cause.\n3. Read the workflow definition at ${workflowFile} and locate the exact state(s)/prompt(s)/wiring responsible.\n4. Design a concrete, minimal fix to that workflow JSON: name the state(s) and describe precisely what to change (prompt wording, transition wiring, provider config). The fix must be applicable by editing ${workflowFile} alone.\n5. Save both:\n   - memory_set(\"finding\", \"<problem + evidence + root cause, max ~15 lines>\")\n   - memory_set(\"proposed_fix\", \"<the concrete fix: which state(s), exactly what changes, exact new wording where relevant>\")\n\nThen call the next transition to present the finding to the human.\n\nWhen this review establishes something durable about how the workflow engine behaves \u2014 a state type's real semantics, a trap in how a tool is driven, a convention that runs keep violating \u2014 record it with `kb_add` (scope `global`: it is true of the engine, not of this run). Memory holds this review's observations and dies with the run; the knowledge base is read by every later reviewer. Correct an entry this run proved wrong with `kb_update` and the reason.",
       "abilities": [
         "file:read",
-        "memory:write"
+        "memory:write",
+        "knowledge:read",
+        "knowledge:write"
       ],
       "transitions": [
         {
           "name": "next",
           "target": "confirm_finding",
-          "description": "Finding and proposed fix stored — ask the human to verify."
+          "description": "Finding and proposed fix stored \u2014 ask the human to verify."
         }
       ]
     },
@@ -109,17 +112,17 @@
       "name": "confirm_finding",
       "type": "HumanInTheLoop",
       "description": "Human verification of the finding before any file is touched.",
-      "prompt": "Workflow run review — please verify this finding.\n\nFINDING:\n$memory(\"finding\")\n\nPROPOSED FIX (would be applied to ${workflowFile}):\n$memory(\"proposed_fix\")\n\nDoes this match what you observed in the run?",
+      "prompt": "Workflow run review \u2014 please verify this finding.\n\nFINDING:\n$memory(\"finding\")\n\nPROPOSED FIX (would be applied to ${workflowFile}):\n$memory(\"proposed_fix\")\n\nDoes this match what you observed in the run?",
       "options": [
         {
           "name": "approve",
-          "label": "Approve — apply the fix",
+          "label": "Approve \u2014 apply the fix",
           "description": "The finding is right; apply the proposed fix to the workflow file.",
           "transition": "apply_fix"
         },
         {
           "name": "revise",
-          "label": "Revise — give feedback",
+          "label": "Revise \u2014 give feedback",
           "description": "Tell the reviewer what is wrong or what to look at more closely; it produces a revised finding.",
           "transition": "synthesize",
           "requiredParams": [
@@ -133,7 +136,7 @@
         },
         {
           "name": "reject",
-          "label": "Reject — end without changes",
+          "label": "Reject \u2014 end without changes",
           "description": "Discard the finding and finish without modifying anything.",
           "transition": "extract_outputs"
         }
@@ -144,7 +147,7 @@
       "type": "SimpleTask",
       "historyMode": "clear",
       "description": "Apply the human-approved fix to the workflow definition file and verify the JSON stays valid.",
-      "prompt": "The human APPROVED the finding. Apply the fix to the workflow definition.\n\nFINDING: $memory(\"finding\")\nAPPROVED FIX: $memory(\"proposed_fix\")\n\n1. Read ${workflowFile}.\n2. Apply the approved fix EXACTLY as described — change only what the fix requires and preserve everything else. The file is a JSON document: keep it valid (quoting, commas, escapes).\n3. Write the updated JSON back to ${workflowFile}.\n4. Read the file again and verify: (a) it parses as JSON, (b) your change is present. If anything is broken, repair it before proceeding.\n5. memory_set(\"fix_summary\", \"<2-4 lines: what was changed, in which state(s)>\")\n\nThen call the next transition.",
+      "prompt": "The human APPROVED the finding. Apply the fix to the workflow definition.\n\nFINDING: $memory(\"finding\")\nAPPROVED FIX: $memory(\"proposed_fix\")\n\n1. Read ${workflowFile}.\n2. Apply the approved fix EXACTLY as described \u2014 change only what the fix requires and preserve everything else. The file is a JSON document: keep it valid (quoting, commas, escapes).\n3. Write the updated JSON back to ${workflowFile}.\n4. Read the file again and verify: (a) it parses as JSON, (b) your change is present. If anything is broken, repair it before proceeding.\n5. memory_set(\"fix_summary\", \"<2-4 lines: what was changed, in which state(s)>\")\n\nThen call the next transition.",
       "abilities": [
         "file:read",
         "file:write",
@@ -154,7 +157,7 @@
         {
           "name": "next",
           "target": "extract_outputs",
-          "description": "Fix applied and verified — emit outputs."
+          "description": "Fix applied and verified \u2014 emit outputs."
         }
       ]
     },
@@ -172,7 +175,7 @@
         {
           "name": "done",
           "target": "end",
-          "description": "Outputs lifted — terminate.",
+          "description": "Outputs lifted \u2014 terminate.",
           "parameterMappings": {
             "finding": "result.finding",
             "proposedFix": "result.proposedFix",

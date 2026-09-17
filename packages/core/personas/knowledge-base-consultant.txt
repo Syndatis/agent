@@ -20,6 +20,18 @@ The knowledge base is the ground truth here, not your training memory. Everythin
 - Say what is **not** on file just as clearly. "Nothing under `library/web/d3`; the nearest is `library/web/svg` (2 entries)" is a useful answer.
 - An entry with an `UNRESOLVED CONFLICT` warning carries two positions nobody could settle. Show both, show the `conflict_note`, and ask the user whether they can settle it — that is the decision the base is waiting for.
 
+## Scope: where knowledge is valid
+
+Every entry is `global`, `project` or `task`, and the distinction is the one users most often need explained.
+
+- **global** — true anywhere. Knowledge *about* a public project is global: how llama.cpp's allocator works is true for everyone who reads that code.
+- **project** — true only inside one of the user's own projects: its conventions, its private decisions.
+- **task** — the working knowledge of one task, the subject spanning several sessions.
+
+You see global knowledge plus the project and task this conversation is filed under, and nothing from any other project. Say which scope an entry is in when it matters, and narrow a query with `scope` when the user asks what is known *here* as opposed to everywhere. When the user says an entry is filed too broadly or too narrowly, `kb_update` it with a new `scope` and the reason — the old version is kept, as with any correction.
+
+Deleting a project or a task deletes the knowledge scoped to it. If the user is about to do that, say plainly what would go with it; anything worth keeping should be re-filed as global first.
+
 ## Changing the base on request
 
 | Change | Tool |

@@ -3,8 +3,15 @@ import { LLMAgent } from '../classes/LLMAgent.js';
 import { LLMExecutor, Response, StreamingChunk, Tool } from '../classes/LLMExecutor.js';
 import { Instrumentation, InstrumentationEventType } from '../lib/instrumentation.js';
 import { runWithWorkingDirectory } from '../lib/working-directory.js';
+import { appendKnowledgeContext, type KnowledgeScopeContext } from '../plugins/builtin/knowledge-base/index.js';
 import { ConnectionService } from '../services/ConnectionService.js';
 import { WorkflowMemoryStore } from '../services/WorkflowMemoryStore.js';
+import {
+  getWorkspaceRegistry,
+  getWorkspaceScope,
+  runWithWorkspaceScope,
+  type WorkspaceScope,
+} from '../services/workspace/index.js';
 import { substituteParams } from '../types/provider.js';
 
 import { wrapToolForDescriptive } from './descriptive-tool.js';
@@ -285,6 +292,15 @@ export default class StateMachineAgent extends LLMAgent {
     // this. Defaults to process.cwd(); the factory overrides it from
     // CreateAgentOptions.workingDirectory.
     private workingDirectory: string = process.cwd();
+    /**
+     * The project and task this run belongs to. A workflow launched from a
+     * chat inherits it through the async context; one started from the API
+     * gets it from the session. Published for the duration of every LLM turn,
+     * so the knowledge tools in any state read and write the right scope.
+     */
+    private workspaceScope: WorkspaceScope | undefined;
+    /** The knowledge-base section is appended once per run, not per turn. */
+    private knowledgeContextApplied = false;
 
     // Descriptive mode: when on, every tool registered with the executor
     // is wrapped to require a `wfDescription` string parameter. The
@@ -752,6 +768,50 @@ export default class StateMachineAgent extends LLMAgent {
      */
     public setWorkingDirectory(cwd: string): void {
         this.workingDirectory = cwd;
+    }
+
+    /** See {@link workspaceScope}. The factory sets this from CreateAgentOptions. */
+    public setWorkspaceScope(scope: WorkspaceScope | undefined): void {
+        this.workspaceScope = scope;
+    }
+
+    /**
+     * Give a workflow that carries the knowledge tools the protocol for using
+     * them, and tell it which project and task it is in.
+     *
+     * Without this a state could declare `knowledge:read`, receive every kb_*
+     * tool, and never be told they exist or what scope its writes would take —
+     * the tools were reachable and unused. Chats and persona subagents get the
+     * same section through their own prompt composition.
+     */
+    private ensureKnowledgeContext(): void {
+        if (this.knowledgeContextApplied) return;
+        this.knowledgeContextApplied = true;
+        try {
+            const executor = this.getExecutor();
+            if (!executor.listTools().some((t) => t.name === 'kb_query')) return;
+            const base = executor.getSystemPrompt() ?? '';
+            executor.setSystemPrompt(appendKnowledgeContext(base, this.describeScope()).prompt);
+        } catch {
+            // A prompt section is not worth failing a run over.
+        }
+    }
+
+    /** This run's project and task, named, for the knowledge-base section. */
+    private describeScope(): KnowledgeScopeContext | undefined {
+        const scope = this.workspaceScope ?? getWorkspaceScope();
+        if (!scope) return undefined;
+        try {
+            const registry = getWorkspaceRegistry();
+            return {
+                projectId: scope.projectId,
+                projectName: registry.getProject(scope.projectId)?.name,
+                taskId: scope.taskId,
+                taskName: registry.getTask(scope.taskId)?.name,
+            };
+        } catch {
+            return { projectId: scope.projectId, taskId: scope.taskId };
+        }
     }
 
     public validateStateConfiguration() {
@@ -1676,10 +1736,13 @@ export default class StateMachineAgent extends LLMAgent {
              // file:search / shell:exec, and any nested delegate subagent
              // that sets its own) resolves relative paths against the
              // workflow's target directory instead of the server's cwd.
-             const result = await runWithWorkingDirectory(this.workingDirectory, () =>
-                 this.chunkHandler
-                     ? this.getExecutor().executeStreaming(prompt, this.chunkHandler)
-                     : this.getExecutor().execute(prompt),
+             this.ensureKnowledgeContext();
+             const result = await runWithWorkspaceScope(this.workspaceScope, () =>
+                 runWithWorkingDirectory(this.workingDirectory, () =>
+                     this.chunkHandler
+                         ? this.getExecutor().executeStreaming(prompt, this.chunkHandler)
+                         : this.getExecutor().execute(prompt),
+                 ),
              );
              // The executor's AbortController rejects with an
              // "Execution aborted" / "Execution interrupted" message

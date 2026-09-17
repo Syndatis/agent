@@ -37,12 +37,13 @@ import {
 } from '../lib/subagent-host.js';
 import { ToolCallEventCorrelator } from '../lib/ToolCallEventCorrelator.js';
 import { runWithWorkingDirectory } from '../lib/working-directory.js';
-import { appendKnowledgeContext } from '../plugins/builtin/knowledge-base/index.js';
+import { appendKnowledgeContext, type KnowledgeScopeContext } from '../plugins/builtin/knowledge-base/index.js';
 import { appendProjectContext } from '../plugins/builtin/project-notes/index.js';
 import { getNativePluginLoader } from '../plugins/NativePluginLoader.js';
 import { ConnectionService } from '../services/ConnectionService.js';
 import { PersonaService, type PersonaConfig } from '../services/PersonaService.js';
 import { WorkflowService } from '../services/WorkflowService.js';
+import { getWorkspaceRegistry, getWorkspaceScope } from '../services/workspace/index.js';
 
 import { wrapToolForDescriptive } from './descriptive-tool.js';
 import { makeExecutorAnswerer } from './human-answerer.js';
@@ -239,7 +240,13 @@ export async function runPersonaSubagent(
     // that carries the plugin's tools: query before relying on how something
     // behaves, record what was learned after.
     if (executor.listTools().some((t) => t.name === 'kb_query')) {
-      executor.setSystemPrompt(appendKnowledgeContext(executor.getSystemPrompt() ?? systemPrompt).prompt);
+      // A subagent runs inside its parent's turn, so it inherits the parent's
+      // project and task through the async scope context. Its prompt has to
+      // name them: the scope of what it records is a choice it makes, and a
+      // model cannot choose 'project' without knowing which project it is in.
+      executor.setSystemPrompt(
+        appendKnowledgeContext(executor.getSystemPrompt() ?? systemPrompt, describeWorkspaceScope()).prompt,
+      );
     }
 
     // Flip the terminator flag AND interrupt the executor. `execute()` runs
@@ -912,3 +919,20 @@ You have been delegated a single assignment by another agent, not by a human.
 const CONTINUE_NUDGE =
   'Continue the assignment. If it is complete, call `finalize` with your report now; ' +
   'if you are blocked and cannot proceed, call `give_up`.';
+
+/** The current run's project and task, named, for the knowledge prompt section. */
+function describeWorkspaceScope(): KnowledgeScopeContext | undefined {
+  const scope = getWorkspaceScope();
+  if (!scope) return undefined;
+  try {
+    const registry = getWorkspaceRegistry();
+    return {
+      projectId: scope.projectId,
+      projectName: registry.getProject(scope.projectId)?.name,
+      taskId: scope.taskId,
+      taskName: registry.getTask(scope.taskId)?.name,
+    };
+  } catch {
+    return { projectId: scope.projectId, taskId: scope.taskId };
+  }
+}
