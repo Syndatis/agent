@@ -18,8 +18,43 @@ An entry is a **claim**, filed by three metadata keys:
 Keys are matched exactly and case-insensitively (stored lower-case). Beyond the
 keys an entry has a `title`, the `content` (the claim in full: what is true,
 for which version, with what caveats), `evidence` (how it was established),
-a `confidence` (`verified` / `likely` / `unverified`), tags, who wrote it and
-in which project, and a version.
+a `confidence` (`verified` / `likely` / `unverified`), tags, who wrote it, the
+directory it was learned in, a **scope**, and a version.
+
+### Scope: where a claim is valid
+
+Every entry carries one, and it decides who can read it.
+
+| scope | valid | `scopeId` |
+|---|---|---|
+| `global` | anywhere | — |
+| `project` | inside one of the user's projects | that project's id |
+| `task` | for one task — a PR, a feature, a research question | that task's id |
+
+**Knowledge ABOUT a project is usually global.** How llama.cpp's allocator
+works is true for anyone who reads that code, so it belongs to everyone;
+`project` scope is for what is only true *inside* the user's own project — its
+conventions, its private decisions. Getting this backwards is the easy mistake,
+which is why the default is `global` and the prompt section says so.
+
+A query returns global knowledge plus the reader's own project and task, and
+nothing else: one project's knowledge never reaches another. A caller outside
+any session (a test, a direct tool call) sees global alone — it cannot say
+where it stands, so it gets what is true everywhere.
+
+Scopes are the user's projects and tasks, from the workspace registry
+(`packages/core/src/services/workspace/`), published to each turn through an
+AsyncLocalStorage (`runWithWorkspaceScope`) exactly as the working directory
+is. Deleting a task or project **destroys** the knowledge scoped to it; the
+sessions filed under it are re-filed, never deleted. The purge runs before the
+deletion and a failure aborts it, because ids come from names and a project
+recreated under the same name would otherwise inherit the old one's entries.
+
+Entries written before scopes existed migrate in as `global` the first time
+the scoped schema opens: Grizabella cannot add a column to an existing object
+type, so the entries move to `KnowledgeEntryV2` (ids and history links
+preserved, the old rows left untouched for a rollback). The migration is
+idempotent, so one cut short finishes on the next start.
 
 Entries are never edited in place. A correction is a **new version** that
 supersedes the old one, which stays on file as history. Every entry is in one
@@ -177,10 +212,37 @@ persona as `run_knowledge_consolidator`, or directly). It:
    `kb_update` with the answer), those entries keep showing up in queries with
    their warning, and `kb_pending_conflicts` lists them.
 
+## Two views of the base
+
+Agents reach the base through their tools, under the scope of the session they
+are running in: global knowledge plus their own project's and task's, and
+nothing else. That containment is the point of scoping.
+
+The user's view is the opposite, because the base is theirs. `/api/knowledge`
+is not scope-filtered: `GET /scopes` lists every scope that holds entries,
+named as the user named them and flagged when the project or task behind one
+has been deleted (its entries outlive it, and cleaning those up is exactly why
+someone opens this). `GET /topics`, `GET /entries` and `GET /entries/:id` read
+across everything, `GET /conflicts` lists what still needs a decision, and
+`PATCH /entries/:id` re-files or corrects an entry — a reason is required,
+because the previous version is kept as history.
+
+Deleting has two meanings and both are available. Retiring
+(`DELETE /entries/:id` with a reason) keeps the entry as superseded history,
+which is right when a claim stopped being true. `?hard=1` destroys it, for
+something that should never have been recorded.
+
+Every one of those answers **503 with a readable reason** when the engine is
+unreachable, rather than an empty list: "nothing on file" and "could not ask"
+look identical in a tree and call for opposite reactions.
+
 ## Code map
 
 - `packages/core/src/services/knowledge/types.ts` — domain shapes and the
   store contract (the slice of Grizabella the base uses).
+- `packages/core/src/services/workspace/` — the projects and tasks that scopes
+  name: the registry (`~/.synagent/workspace.json`), and the per-turn scope
+  context the knowledge tools read.
 - `packages/core/src/services/knowledge/GrizabellaClient.ts` — the MCP stdio
   client; long handshake timeout for the Python cold start; respawns after a
   dead server.
@@ -191,6 +253,12 @@ persona as `run_knowledge_consolidator`, or directly). It:
 - `packages/core/src/plugins/builtin/knowledge-base/index.ts` — the tools and
   the prompt section.
 - `packages/core/workflows/knowledge-consolidator.json` — the workflow.
+- `packages/server/src/routes/workspaceRoutes.ts` — projects and tasks over
+  HTTP, including what deleting one does to its knowledge and its sessions.
+- `packages/server/src/routes/knowledgeRoutes.ts` — the user's own view of the
+  base, unscoped, behind `/api/knowledge`.
 - Tests: `packages/core/test/unit/knowledgeBase.test.ts` (against an
-  in-memory store with the same semantics, `knowledgeStoreFake.ts`) and
-  `knowledgeBasePlugin.test.ts`.
+  in-memory store with the same semantics, `knowledgeStoreFake.ts`),
+  `knowledgeScopes.test.ts` (scoping, purging, the migration),
+  `knowledgeBasePlugin.test.ts`, `workspaceRegistry.test.ts`, and
+  `packages/server/test/unit/routes/workspaceRoutes.test.ts`.

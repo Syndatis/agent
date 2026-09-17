@@ -296,12 +296,50 @@ Workflows are stored in `packages/cli/workflows/`. Connections are stored under 
   spawned as `grizabella-mcp` on first use. Entries are versioned by
   supersession; contradictions the evidence cannot settle become one flagged
   `conflict` entry the user is asked to decide.
+- **Scopes.** Every entry is `global`, `project` or `task`. Knowledge ABOUT a
+  public project is global (how llama.cpp works is true for everyone);
+  `project` scope is for what is only true inside one of the user's own
+  projects. A query returns global plus the reader's own project and task —
+  never another project's. The scope comes from the session's project/task,
+  published per turn by `runWithWorkspaceScope`, the way the working directory
+  is. Deleting a task or project destroys its knowledge and re-files its
+  sessions; the purge runs first and a failure aborts the deletion, since ids
+  come from names and a recreated project would inherit the old entries.
 - Abilities `knowledge:read` / `knowledge:write` / `knowledge:curate`; the
   protocol ("query before relying, record after") rides the system prompt of
   every chat and persona subagent carrying the plugin. `knowledge-consolidator`
   is the maintenance workflow.
+- **Two views.** Agents read it through their tools, scoped to their session.
+  The user reads it through `/api/knowledge`, which is NOT scope-filtered —
+  the base is theirs — and which answers 503 with a reason when the engine is
+  down rather than an empty list, because "nothing on file" and "could not
+  ask" look identical in a tree.
 - Tests use an in-memory store (`test/unit/knowledgeStoreFake.ts`); nothing
   in CI spawns the engine. Disable with `SYNDATIS_KB_DISABLED=1`.
+
+#### Projects and tasks (the workspace registry)
+
+- `packages/core/src/services/workspace/`, stored in `~/.synagent/workspace.json`
+  (atomic write: a torn registry would orphan every session and scoped entry).
+- A **project** is a body of work the user names; a **task** is a subject
+  inside it spanning several sessions. **A directory is not a project** — a
+  session's `projectDirectory` says where the work happens, its `projectId`
+  says what body of work it belongs to, and several projects may share a
+  checkout.
+- `general` ("General") and each project's `Default` task are `builtin`: they
+  cannot be archived or deleted, because they are where unfiled sessions go.
+  Ids are slugs (`my-rpg-engine`, `my-rpg-engine:combat`), readable in a log.
+- Archiving hides a row from the default listing and touches nothing else.
+  Deleting destroys the knowledge scoped to it and **re-files** its sessions —
+  a request to delete a grouping is not a request to burn the transcripts.
+- Chats carry `project_id` / `task_id` columns in `chat_history`, workflow runs
+  the same in `workflow_executions` (rows predating them read as General /
+  Default). `resolveScope` never throws for an unknown id: a session whose task
+  the user deleted must still open.
+- Surfaces: the VS Code extension has the project → task → session tree (with
+  drag-and-drop re-filing) and the knowledge browser; the desktop launcher and
+  the CLI's `session` command pick a scope, and the CLI has a `projects`
+  command. A client that sends no scope is filed under General / Default.
 
 #### Harness Tools
 
