@@ -30,6 +30,14 @@ export interface ChatHistoryRecord {
    * Optional: rows written before this column fall back to the rebuild.
    */
   executorMessages?: Array<Record<string, unknown>> | null;
+  /**
+   * The project and task this chat is filed under (see the workspace
+   * registry). Columns rather than agent_config fields: grouping the sessions
+   * tree is a primary access path, and a chat can be moved to another task
+   * after it was created, which its creation payload should not be rewritten for.
+   */
+  projectId?: string;
+  taskId?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -40,8 +48,12 @@ export interface RecentChatSummary {
   systemPrompt?: string;
   title?: string;
   createdAt: string;
-  /** The project the chat ran in (agent_config.projectDirectory), for scoping. */
+  updatedAt?: string;
+  /** The DIRECTORY the chat ran in (agent_config.projectDirectory) — not its project. */
   projectDirectory?: string;
+  /** The project and task it is filed under; absent on rows predating them. */
+  projectId?: string;
+  taskId?: string;
 }
 
 /**
@@ -94,6 +106,15 @@ export class ChatHistoryStore {
     if (!cols.some((c) => c.name === 'event_log')) {
       await this.db.exec(`ALTER TABLE chat_history ADD COLUMN event_log TEXT`);
     }
+    if (!cols.some((c) => c.name === 'project_id')) {
+      await this.db.exec(`ALTER TABLE chat_history ADD COLUMN project_id TEXT`);
+    }
+    if (!cols.some((c) => c.name === 'task_id')) {
+      await this.db.exec(`ALTER TABLE chat_history ADD COLUMN task_id TEXT`);
+    }
+    await this.db.exec(
+      `CREATE INDEX IF NOT EXISTS idx_chat_scope ON chat_history (project_id, task_id)`,
+    );
   }
 
   private assertReady(): Database {
@@ -128,9 +149,9 @@ export class ChatHistoryStore {
         await db.run(
           `INSERT INTO chat_history (
             session_id, model_name, endpoint, system_prompt, title, agent_config, message_history,
-            event_log, executor_history, created_at, updated_at
+            event_log, executor_history, project_id, task_id, created_at, updated_at
           ) VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
             STRFTIME('%Y-%m-%d %H:%M:%f', 'now'),
             STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
           )`,
@@ -144,6 +165,8 @@ export class ChatHistoryStore {
             messages,
             record.eventLog ?? null,
             executorHistory ?? null,
+            record.projectId ?? null,
+            record.taskId ?? null,
           ],
         );
       } else if (record.eventLog !== undefined) {
@@ -204,6 +227,50 @@ export class ChatHistoryStore {
     );
   }
 
+  /**
+   * File a chat under another task. Used when the user moves it, and when a
+   * task or project is deleted: its knowledge goes, but its conversations are
+   * re-filed rather than destroyed.
+   */
+  async setScope(sessionId: string, scope: { projectId: string; taskId: string }): Promise<void> {
+    const db = this.assertReady();
+    await db.run(
+      `UPDATE chat_history
+         SET project_id = ?, task_id = ?, updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+       WHERE session_id = ?`,
+      [scope.projectId, scope.taskId, sessionId],
+    );
+  }
+
+  /**
+   * Re-file every chat of the named tasks (or whole projects) onto one task.
+   * Returns how many rows moved.
+   */
+  async reassignScope(
+    from: { projectIds?: string[]; taskIds?: string[] },
+    to: { projectId: string; taskId: string },
+  ): Promise<number> {
+    const db = this.assertReady();
+    const clauses: string[] = [];
+    const params: string[] = [to.projectId, to.taskId];
+    if (from.projectIds?.length) {
+      clauses.push(`project_id IN (${from.projectIds.map(() => '?').join(',')})`);
+      params.push(...from.projectIds);
+    }
+    if (from.taskIds?.length) {
+      clauses.push(`task_id IN (${from.taskIds.map(() => '?').join(',')})`);
+      params.push(...from.taskIds);
+    }
+    if (clauses.length === 0) return 0;
+    const res = await db.run(
+      `UPDATE chat_history
+         SET project_id = ?, task_id = ?, updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+       WHERE ${clauses.join(' OR ')}`,
+      params,
+    );
+    return (res as { changes?: number } | undefined)?.changes ?? 0;
+  }
+
   /** Remove every persisted row for a chat session. Returns rows deleted. */
   async deleteChat(sessionId: string): Promise<number> {
     const db = this.assertReady();
@@ -224,6 +291,8 @@ export class ChatHistoryStore {
      * then falls back to rebuilding the wire shape from `messages`.
      */
     executorMessages?: Array<Record<string, unknown>>;
+    projectId?: string;
+    taskId?: string;
   }> {
     const db = this.assertReady();
     const row = await db.get<{
@@ -232,8 +301,11 @@ export class ChatHistoryStore {
       title: string | null;
       event_log: string | null;
       executor_history: string | null;
+      project_id: string | null;
+      task_id: string | null;
     }>(
-      `SELECT message_history, agent_config, title, event_log, executor_history FROM chat_history
+      `SELECT message_history, agent_config, title, event_log, executor_history,
+              project_id, task_id FROM chat_history
          WHERE session_id = ?
          ORDER BY created_at DESC, id DESC
          LIMIT 1`,
@@ -273,12 +345,18 @@ export class ChatHistoryStore {
       title: row.title ?? undefined,
       eventLog: row.event_log ?? undefined,
       executorMessages,
+      projectId: row.project_id ?? undefined,
+      taskId: row.task_id ?? undefined,
     };
   }
 
   async listRecent(limit: number = 10): Promise<RecentChatSummary[]> {
     const db = this.assertReady();
-    const capped = Math.min(Math.max(1, limit), 200);
+    // The sessions tree lists every chat grouped by project and task, so this
+    // cap is the hard ceiling on visible history — a chat past it is simply
+    // absent, with nothing to say why. It was 200 while the view showed one
+    // directory's chats.
+    const capped = Math.min(Math.max(1, limit), 2000);
     const rows = await db.all<Array<{
       session_id: string;
       model_name: string | null;
@@ -287,10 +365,12 @@ export class ChatHistoryStore {
       created_at: string;
       updated_at: string;
       agent_config: string | null;
+      project_id: string | null;
+      task_id: string | null;
     }>>(
       `WITH ranked AS (
          SELECT id, session_id, model_name, system_prompt, title, created_at,
-                updated_at, agent_config,
+                updated_at, agent_config, project_id, task_id,
                 ROW_NUMBER() OVER (
                   PARTITION BY session_id
                   ORDER BY updated_at DESC, id DESC
@@ -298,7 +378,7 @@ export class ChatHistoryStore {
            FROM chat_history
        )
        SELECT session_id, model_name, system_prompt, title, created_at,
-              updated_at, agent_config
+              updated_at, agent_config, project_id, task_id
          FROM ranked
          WHERE session_rank = 1
          ORDER BY updated_at DESC, id DESC
@@ -311,7 +391,10 @@ export class ChatHistoryStore {
       systemPrompt: r.system_prompt ?? undefined,
       title: r.title ?? undefined,
       createdAt: r.created_at,
+      updatedAt: r.updated_at,
       projectDirectory: projectDirectoryOf(r.agent_config),
+      projectId: r.project_id ?? undefined,
+      taskId: r.task_id ?? undefined,
     }));
   }
 

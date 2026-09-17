@@ -17,6 +17,11 @@ import { ToolCallEventCorrelator } from '@syndatis-agent/core/lib/ToolCallEventC
 import { runWithWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import { appendKnowledgeContext } from '@syndatis-agent/core/plugins/builtin/knowledge-base/index';
 import { appendProjectContext } from '@syndatis-agent/core/plugins/builtin/project-notes/index';
+import {
+  getWorkspaceRegistry,
+  runWithWorkspaceScope,
+  type WorkspaceScope,
+} from '@syndatis-agent/core/services';
 import { FileService } from '@syndatis-agent/core/services';
 
 import { encodeEventLog, isEphemeralEvent } from '../instrumentation/event-log.js';
@@ -49,6 +54,12 @@ export interface ChatSessionOptions {
    * falls back to the server process cwd.
    */
   workingDirectory?: string;
+  /**
+   * The project and task this chat is filed under. Published to every turn
+   * through `runWithWorkspaceScope`, which is how the knowledge tools know
+   * which project's and task's knowledge they may read and write.
+   */
+  scope?: WorkspaceScope;
   /**
    * Optional MCP client wrapper whose tools were registered on the
    * executor. Owned by the session so `shutdown()` can close it.
@@ -103,6 +114,8 @@ export class ChatSession extends Session {
   private readonly historyStore?: ChatHistoryStore;
   private readonly mcpClient?: MCPClientWrapper;
   private readonly workingDirectory?: string;
+  /** The project and task this chat is filed under; see ChatSessionOptions.scope. */
+  private _scope?: WorkspaceScope;
   private readonly pendingUserMessage?: string;
   private readonly onInterrupt?: (reason?: string) => void;
   private readonly personaId?: string;
@@ -229,6 +242,7 @@ export class ChatSession extends Session {
     this.historyStore = options.historyStore;
     this.mcpClient = options.mcpClient;
     this.workingDirectory = options.workingDirectory;
+    this._scope = options.scope;
     this.pendingUserMessage = options.pendingUserMessage;
     this.onInterrupt = options.onInterrupt;
     this.personaId = options.personaId;
@@ -476,6 +490,8 @@ export class ChatSession extends Session {
           messages: messages as unknown as Array<Record<string, unknown>>,
           eventLog,
           executorMessages,
+          projectId: this._scope?.projectId,
+          taskId: this._scope?.taskId,
         });
         this.historyInitialized = true;
       } else {
@@ -702,7 +718,7 @@ export class ChatSession extends Session {
       // into a streaming assistant bubble. The final message_assistant
       // emission below finalises that bubble (replacing its content with
       // the full server-side text and clearing the streaming flag).
-      const response = await runWithWorkingDirectory(this.workingDirectory, () =>
+      const response = await runWithWorkspaceScope(this._scope, () => runWithWorkingDirectory(this.workingDirectory, () =>
         runWithSubagentHost(this.subagentHost(), () =>
         this.executor.executeStreaming(content, (chunk) => {
           if (chunk.reasoning_delta) {
@@ -719,7 +735,7 @@ export class ChatSession extends Session {
           this.maybePersistProvisional();
         }),
         ),
-      );
+      ));
       const turnTools = [...this.turnToolCalls.values()];
       // Persist ordered segments only when they add information over the
       // flat view — i.e. the turn actually interleaved (>1 segment). A
@@ -814,7 +830,7 @@ export class ChatSession extends Session {
       // The shared knowledge base's protocol (and what it has on file) rides
       // the system prompt too, for a chat that carries the plugin's tools.
       const knowledge = this.hasKnowledgeTools()
-        ? appendKnowledgeContext(prompt)
+        ? appendKnowledgeContext(prompt, this.knowledgeScopeContext())
         : { prompt, hasKnowledge: false };
       prompt = knowledge.prompt;
 
@@ -833,6 +849,47 @@ export class ChatSession extends Session {
       this.executor.setSystemPrompt(prompt);
     } catch (err) {
       console.warn(`[ChatSession ${this.id}] project context injection failed:`, err);
+    }
+  }
+
+  get scope(): WorkspaceScope | undefined {
+    return this._scope;
+  }
+
+  /**
+   * Re-file a LIVE chat. Without this, moving a running chat to another task
+   * updated only its persisted row: the loaded session kept the scope it was
+   * constructed with and went on writing knowledge into the old task until
+   * someone reloaded it. The prompt is rebuilt too, since it names the
+   * project and task the agent is choosing between.
+   */
+  setScope(scope: WorkspaceScope): void {
+    this._scope = scope;
+    this.refreshProjectContextInSystemPrompt();
+  }
+
+  /**
+   * Where this chat stands, for the knowledge-base prompt section. The names
+   * matter as much as the ids: an agent choosing 'project' scope has to know
+   * which project that is.
+   */
+  private knowledgeScopeContext(): {
+    projectId?: string;
+    projectName?: string;
+    taskId?: string;
+    taskName?: string;
+  } | undefined {
+    if (!this._scope) return undefined;
+    try {
+      const registry = getWorkspaceRegistry();
+      return {
+        projectId: this._scope.projectId,
+        projectName: registry.getProject(this._scope.projectId)?.name,
+        taskId: this._scope.taskId,
+        taskName: registry.getTask(this._scope.taskId)?.name,
+      };
+    } catch {
+      return { projectId: this._scope.projectId, taskId: this._scope.taskId };
     }
   }
 
@@ -994,6 +1051,7 @@ export class ChatSession extends Session {
       metadata: {
         hasEventLog: this.sseInstrumentation.exportLog().length > 0,
         ...(this.workingDirectory ? { projectDirectory: this.workingDirectory } : {}),
+        ...(this._scope ? { projectId: this._scope.projectId, taskId: this._scope.taskId } : {}),
         ...(this.pendingUserMessage ? { pendingUserMessage: this.pendingUserMessage } : {}),
       },
     };

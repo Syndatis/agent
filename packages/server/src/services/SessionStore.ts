@@ -42,6 +42,9 @@ export interface WorkflowExecutionRow {
    * Persisted so a server-restart resume keeps logging to the same file.
    */
   logToFile?: boolean | null;
+  /** The project and task this run is filed under; see the workspace registry. */
+  projectId?: string | null;
+  taskId?: string | null;
 }
 
 /** Compact summary returned by `listRecentWorkflows`, mirroring `RecentChatSummary`. */
@@ -53,6 +56,9 @@ export interface RecentWorkflowSummary {
   currentState?: string | null;
   startTime: string;
   updatedAt?: string | null;
+  /** The project and task the run is filed under; absent on older rows. */
+  projectId?: string | null;
+  taskId?: string | null;
 }
 
 /**
@@ -130,6 +136,10 @@ export class SessionStore {
       `ALTER TABLE workflow_executions ADD COLUMN title          TEXT`,
       `ALTER TABLE workflow_executions ADD COLUMN updated_at     TEXT`,
       `ALTER TABLE workflow_executions ADD COLUMN log_to_file    INTEGER`,
+      // A workflow run belongs to a project and task like any other session;
+      // without these its history cannot be grouped with the chats.
+      `ALTER TABLE workflow_executions ADD COLUMN project_id     TEXT`,
+      `ALTER TABLE workflow_executions ADD COLUMN task_id        TEXT`,
     ]) {
       try {
         await this.db.exec(stmt);
@@ -163,8 +173,9 @@ export class SessionStore {
     await this.db.run(
       `INSERT INTO workflow_executions
          (execution_id, workflow_path, params, status, current_state, result, error,
-          start_time, end_time, agent_snapshot, connection_id, title, updated_at, log_to_file)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          start_time, end_time, agent_snapshot, connection_id, title, updated_at, log_to_file,
+          project_id, task_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(execution_id) DO UPDATE SET
          workflow_path  = excluded.workflow_path,
          params         = excluded.params,
@@ -178,7 +189,11 @@ export class SessionStore {
          connection_id  = excluded.connection_id,
          title          = excluded.title,
          updated_at     = excluded.updated_at,
-         log_to_file    = excluded.log_to_file`,
+         log_to_file    = excluded.log_to_file,
+         -- A later write that does not carry the scope must not erase it:
+         -- most updates are status/snapshot refreshes from the run itself.
+         project_id     = COALESCE(excluded.project_id, workflow_executions.project_id),
+         task_id        = COALESCE(excluded.task_id, workflow_executions.task_id)`,
       row.executionId,
       row.workflowPath,
       row.params,
@@ -193,6 +208,8 @@ export class SessionStore {
       row.title ?? null,
       row.updatedAt ?? now,
       row.logToFile ? 1 : 0,
+      row.projectId ?? null,
+      row.taskId ?? null,
     );
   }
 
@@ -273,7 +290,8 @@ export class SessionStore {
       // Exclude chat-internal workflow runs (attached-workflow tools, which
       // carry a `chat:<id>` title). Their rows are kept for chat restore but
       // must not clutter the workflow-history sidebar.
-      `SELECT execution_id, workflow_path, status, current_state, title, start_time, updated_at
+      `SELECT execution_id, workflow_path, status, current_state, title, start_time, updated_at,
+              project_id, task_id
          FROM workflow_executions
          WHERE title IS NULL OR title NOT LIKE 'chat:%'
          ORDER BY COALESCE(updated_at, start_time) DESC
@@ -288,6 +306,8 @@ export class SessionStore {
       title:        r.title ?? null,
       startTime:    r.start_time,
       updatedAt:    r.updated_at ?? null,
+      projectId:    r.project_id ?? null,
+      taskId:       r.task_id ?? null,
     }));
   }
 
@@ -311,6 +331,8 @@ export class SessionStore {
       title:         r.title ?? null,
       updatedAt:     r.updated_at ?? null,
       logToFile:     r.log_to_file === 1,
+      projectId:     r.project_id ?? null,
+      taskId:        r.task_id ?? null,
     };
   }
 

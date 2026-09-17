@@ -50,6 +50,15 @@ export interface CreateChatSessionParams {
    */
   projectDirectory?: string;
   /**
+   * The project and task this chat is filed under — the user's own grouping,
+   * and the knowledge scope every tool call in it reads and writes. A
+   * DIRECTORY IS NOT A PROJECT: `projectDirectory` says where the work
+   * happens, this says what body of work it belongs to. Defaults to the
+   * General project's Default task.
+   */
+  projectId?: string;
+  taskId?: string;
+  /**
    * Workflows to expose to this chat as inline tools. Each is loaded from
    * the workflow registry and registered as a `run_<workflowId>` tool that
    * runs the workflow synchronously on the chat's executor. `pinnedParams`
@@ -79,6 +88,13 @@ export interface CreateChatSessionParams {
 }
 
 export interface CreateWorkflowSessionParams {
+  /**
+   * The project and task this run is filed under — the knowledge scope every
+   * state's tools read and write. Defaults to General / Default.
+   */
+  projectId?: string;
+  taskId?: string;
+
   /** Filesystem path to a workflow JSON. One of workflowPath or workflowId is required. */
   workflowPath?: string;
   /** Registry id (file under ~/.synagent/workflows/<id>.json). Resolved by WorkflowManager. */

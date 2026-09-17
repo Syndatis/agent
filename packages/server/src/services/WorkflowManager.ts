@@ -7,7 +7,13 @@ import { PersonaExecutorFactory } from '@syndatis-agent/core/classes/PersonaExec
 import { ConsoleInstrumentation, LangfuseInstrumentation, CompoundInstrumentation, FileInstrumentation } from '@syndatis-agent/core/lib';
 import { Instrumentation, InstrumentationEvent, InstrumentationEventType } from '@syndatis-agent/core/lib/instrumentation';
 import { resolveProjectWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
-import { ConnectionService, FileService, WorkflowMemoryStore } from '@syndatis-agent/core/services';
+import {
+  ConnectionService,
+  FileService,
+  WorkflowMemoryStore,
+  getWorkspaceScope,
+  type WorkspaceScope,
+} from '@syndatis-agent/core/services';
 import type { ConnectionConfig as CoreConnectionConfig } from '@syndatis-agent/core/types/connection';
 
 import { WorkflowHumanInputHandler } from '../handlers/WorkflowHumanInputHandler.js';
@@ -145,6 +151,12 @@ export class WorkflowManager {
       descriptiveMode?: boolean;
       title?: string;
       logToFile?: boolean;
+      /**
+       * The project and task this run belongs to. Omitted for a workflow
+       * launched from inside a chat: it runs in that chat's async context and
+       * inherits the scope from there.
+       */
+      workspaceScope?: WorkspaceScope;
       /**
        * Extra raw-instrumentation sink for this execution. Added to the
        * execution's CompoundInstrumentation so a caller (e.g. a chat
@@ -293,6 +305,9 @@ export class WorkflowManager {
       // the server's own directory instead of the audited project. Also
       // used as the project scope for persistent memory.
       const projectWorkingDir = resolveProjectWorkingDirectory(params);
+      // A workflow launched from a chat runs inside that chat's turn, so the
+      // ambient scope is already the right one; an API-started run is told.
+      const workspaceScope = options.workspaceScope ?? getWorkspaceScope();
       // Descriptive mode: explicit per-run flag wins; otherwise iterative
       // workflows (or those declaring descriptiveModeDefault) default it on.
       // Default ON. A tool row reading "Build the project" instead of
@@ -317,6 +332,7 @@ export class WorkflowManager {
          humanInputHandler: this.humanInputHandler,
          abortOnError: false,
          workingDirectory: projectWorkingDir,
+         workspaceScope,
          descriptiveMode,
          persistentMemoryKey,
          // Parallel-enabled Foreach states without an explicit
@@ -406,6 +422,10 @@ export class WorkflowManager {
               (effectiveConnection as { id?: string; connectionId?: string }).id ??
               (effectiveConnection as { id?: string; connectionId?: string }).connectionId ??
               null,
+            // A run is filed like any other session, so its history can be
+            // grouped with the chats rather than sitting outside the tree.
+            projectId: workspaceScope?.projectId ?? null,
+            taskId: workspaceScope?.taskId ?? null,
             // Prefer the caller-supplied title (set via the launcher's
             // "Title" field, plumbed through SessionManager →
             // WorkflowManager). Fall back to the synthetic

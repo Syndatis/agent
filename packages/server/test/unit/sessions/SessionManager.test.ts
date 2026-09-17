@@ -8,6 +8,17 @@ vi.mock('@syndatis-agent/core/services', () => ({
     createExecutor: vi.fn(),
     getDefaultConnectionId: vi.fn(),
   },
+  // A resumed or created chat resolves its project/task through the registry;
+  // the tests care about the history, not the grouping, so it answers with the
+  // defaults the real one would hand out for an unfiled session.
+  getWorkspaceRegistry: () => ({
+    resolveScope: (scope?: { projectId?: string; taskId?: string }) => ({
+      projectId: scope?.projectId ?? 'general',
+      taskId: scope?.taskId ?? 'general:default',
+    }),
+    getProject: (id: string) => ({ id, name: id }),
+    getTask: (id: string) => ({ id, name: id }),
+  }),
 }));
 
 const MockedConn = ConnectionService as unknown as Record<string, ReturnType<typeof vi.fn>>;

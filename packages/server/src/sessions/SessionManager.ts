@@ -7,7 +7,7 @@ import { MCPClientWrapper } from '@syndatis-agent/core/classes/MCPClientWrapper'
 import { repairToolExchanges } from '@syndatis-agent/core/lib/history-repair';
 import { resolveProjectWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import { getNativePluginLoader } from '@syndatis-agent/core/plugins';
-import { ConnectionService, PersonaService, WorkflowService } from '@syndatis-agent/core/services';
+import { getWorkspaceRegistry, ConnectionService, PersonaService, WorkflowService  } from '@syndatis-agent/core/services';
 
 import { decodeEventLog } from '../instrumentation/event-log.js';
 import type { BufferedEvent } from '../instrumentation/event-log.js';
@@ -120,9 +120,18 @@ export class SessionManager {
 
     const id = this.generateId();
     const sse = new SSEStreamInstrumentation(CHAT_EVENT_HISTORY_CAP);
+    // The user's own grouping, and the knowledge scope of every tool call in
+    // this chat. Unknown or absent ids resolve to General / Default rather
+    // than failing the creation.
+    const scope = getWorkspaceRegistry().resolveScope({
+      projectId: params.projectId,
+      taskId: params.taskId,
+    });
+
     const session = new ChatSession(id, executor, sse, {
       title: params.title,
       personaId: params.personaId,
+      scope,
       allowedSubagents,
       descriptiveMode,
       systemPrompt: params.systemPrompt,
@@ -447,6 +456,12 @@ export class SessionManager {
       // agentConfig — so cfg.title only ever holds the name the session
       // was created with, and reading it alone loses every later rename.
       title: history.title ?? (typeof cfg.title === 'string' ? cfg.title : undefined),
+      // Re-file through the registry: the task this chat was filed under may
+      // have been archived or deleted since, and it must still open.
+      scope: getWorkspaceRegistry().resolveScope({
+        projectId: history.projectId,
+        taskId: history.taskId,
+      }),
       systemPrompt,
       historyStore: this.chatHistoryStore,
       workingDirectory,
@@ -513,6 +528,12 @@ export class SessionManager {
       target,
       params.params ?? {},
       {
+        // A run started through the API has no surrounding chat to inherit a
+        // scope from, so it is told which project and task it belongs to.
+        workspaceScope: getWorkspaceRegistry().resolveScope({
+          projectId: params.projectId,
+          taskId: params.taskId,
+        }),
         ...(connectionOverride ? { connectionOverride } : {}),
         ...(params.descriptiveMode ? { descriptiveMode: true } : {}),
         // Only forward an explicit opt-OUT; the manager defaults it on.

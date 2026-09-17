@@ -4,7 +4,7 @@ import { join } from 'path';
 
 import { getSubagentHost } from '@syndatis-agent/core/lib/subagent-host';
 import { getEffectiveWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
-import { FileService } from '@syndatis-agent/core/services';
+import { FileService, getWorkspaceScope } from '@syndatis-agent/core/services';
 
 import { decodeEventLog } from '../../../src/instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../../../src/instrumentation/SSEStreamInstrumentation.js';
@@ -524,6 +524,44 @@ describe('ChatSession — token badge & on-demand compaction', () => {
     const res = await session.compactNow();
     expect(res.ok).toBe(false);
     expect(res.message).toMatch(/in flight/);
+  });
+});
+
+describe('ChatSession — the knowledge scope of a turn', () => {
+  test('publishes the session\'s project and task to everything the turn runs', async () => {
+    // This is how the knowledge tools know which project's and task's
+    // knowledge they may read and write: the session publishes it once per
+    // turn and every tool call inside — including nested subagents — inherits
+    // it. Without it, a chat in a project could only ever see global entries.
+    const seen: Array<ReturnType<typeof getWorkspaceScope>> = [];
+    const executor = fakeExecutor({
+      executeStreaming: vi.fn().mockImplementation(async () => {
+        seen.push(getWorkspaceScope());
+        // A tool call's own async context is a child of the turn's.
+        await Promise.resolve();
+        seen.push(getWorkspaceScope());
+        return { content: 'ok' };
+      }),
+    });
+    const scope = { projectId: 'my-rpg-engine', taskId: 'my-rpg-engine:combat' };
+    const session = new ChatSession('scoped', executor, new SSEStreamInstrumentation(), { scope });
+
+    await session.sendMessage('go');
+
+    expect(seen).toEqual([scope, scope]);
+    expect(session.getSnapshot().metadata).toMatchObject(scope);
+  });
+
+  test('a session with no scope leaves the context empty rather than inventing one', async () => {
+    const seen: Array<ReturnType<typeof getWorkspaceScope>> = [];
+    const executor = fakeExecutor({
+      executeStreaming: vi.fn().mockImplementation(async () => {
+        seen.push(getWorkspaceScope());
+        return { content: 'ok' };
+      }),
+    });
+    await new ChatSession('unscoped', executor, new SSEStreamInstrumentation()).sendMessage('go');
+    expect(seen).toEqual([undefined]);
   });
 });
 
