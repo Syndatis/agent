@@ -80,7 +80,73 @@ export interface RecentChatSummary {
   systemPrompt?: string;
   title?: string;
   createdAt: string;
+  updatedAt?: string;
+  /** The DIRECTORY the chat ran in — not its project. */
   projectDirectory?: string;
+  /** The project and task it is filed under; absent on rows predating them. */
+  projectId?: string;
+  taskId?: string;
+}
+
+/**
+ * A body of work the user named, and the knowledge scope beneath it.
+ *
+ * A project is NOT a directory: several projects can share a checkout and one
+ * project can span several, which is why `projectDirectory` and `projectId`
+ * are separate fields everywhere they meet.
+ */
+export interface Project {
+  id: string;
+  name: string;
+  description?: string;
+  /** Hidden from the default view; its knowledge stays readable. */
+  archived: boolean;
+  /** The General project and each project's Default task cannot be removed. */
+  builtin: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** A subject inside a project that spans more than one session. */
+export interface Task {
+  /** `<projectId>:<slug>`, so it is unique across projects and readable in a log. */
+  id: string;
+  projectId: string;
+  name: string;
+  description?: string;
+  archived: boolean;
+  builtin: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** What a session is filed under. */
+export interface WorkspaceScope {
+  projectId: string;
+  taskId: string;
+}
+
+/** `GET /api/projects` serves each project with its tasks already attached. */
+export interface ProjectWithTasks extends Project {
+  tasks: Task[];
+}
+
+/**
+ * The answer to deleting a project or a task. Knowledge filed under the scope
+ * is destroyed — that is what scoping it meant — while the sessions are
+ * re-filed under `movedTo`, never deleted.
+ */
+export interface ScopeDeletionResult {
+  deleted: { projectIds: string[]; taskIds: string[] };
+  knowledgeDeleted: number;
+  sessionsReassigned: number;
+  movedTo: WorkspaceScope;
+}
+
+export interface ScopeChanges {
+  name?: string;
+  description?: string;
+  archived?: boolean;
 }
 
 export interface WorkflowRegistryEntry {
@@ -118,6 +184,14 @@ export type CreateSessionParams =
       systemPrompt?: string;
       title?: string;
       projectDirectory?: string;
+      /**
+       * The body of work this chat belongs to, and the knowledge scope every
+       * tool call in it reads and writes. Distinct from `projectDirectory`,
+       * which only says where the work happens. Unknown or omitted ids
+       * resolve server-side to General / Default.
+       */
+      projectId?: string;
+      taskId?: string;
       mcpServers?: string[];
       nativePlugins?: string[];
       workflows?: ChatWorkflowToolSpec[];
@@ -134,6 +208,13 @@ export type CreateSessionParams =
       params?: Record<string, unknown>;
       title?: string;
       connectionId?: string;
+      /**
+       * The project and task this run is filed under. A workflow run is a
+       * session like any other and its knowledge is scoped the same way;
+       * omitted, the server files it under General / Default.
+       */
+      projectId?: string;
+      taskId?: string;
       descriptiveMode?: boolean;
       logToFile?: boolean;
       iterative?: boolean;

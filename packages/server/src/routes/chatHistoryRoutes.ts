@@ -1,3 +1,4 @@
+import { getWorkspaceRegistry } from '@syndatis-agent/core/services';
 import { Router } from 'express';
 
 import { generateChatTitle } from '../services/chat-title.js';
@@ -30,6 +31,43 @@ export function createChatHistoryRouter(
       const limit = Number.isFinite(raw) && raw > 0 ? raw : 10;
       const sessions = await store.listRecent(limit);
       res.status(200).json({ sessions });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /**
+   * Move a chat to another project/task. The knowledge already recorded under
+   * the old task stays where it was recorded: it was filed there because it
+   * was true there, and re-filing a conversation is not a claim about its
+   * knowledge.
+   */
+  router.patch('/sessions/:id/scope', async (req, res, next) => {
+    try {
+      const { projectId, taskId } = req.body ?? {};
+      if (typeof projectId !== 'string' || !projectId.trim()) {
+        res.status(400).json({ error: 'projectId is required.' });
+        return;
+      }
+      const registry = getWorkspaceRegistry();
+      if (!registry.getProject(projectId)) {
+        res.status(404).json({ error: `No project '${projectId}'.` });
+        return;
+      }
+      if (typeof taskId === 'string' && taskId.trim() && !registry.getTask(taskId)) {
+        res.status(404).json({ error: `No task '${taskId}'.` });
+        return;
+      }
+      const scope = registry.resolveScope({
+        projectId,
+        taskId: typeof taskId === 'string' ? taskId : undefined,
+      });
+      await store.setScope(req.params.id, scope);
+      // And the loaded session, if there is one: its knowledge writes go by
+      // the scope it holds in memory, not by the row.
+      const live = sessionManager.getSession(req.params.id);
+      if (live instanceof ChatSession) live.setScope(scope);
+      res.status(200).json({ scope });
     } catch (err) {
       next(err);
     }

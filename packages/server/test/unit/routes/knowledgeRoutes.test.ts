@@ -1,0 +1,226 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { WorkspaceRegistry, setWorkspaceRegistry } from '@syndatis-agent/core/services';
+import express, { type RequestHandler } from 'express';
+import request from 'supertest';
+
+import { createKnowledgeRouter } from '../../../src/routes/knowledgeRoutes.js';
+
+/**
+ * The user's own view of their knowledge base, as opposed to an agent's: it
+ * is not scope-filtered, because all of it is theirs. The other thing under
+ * test here is the difference between "nothing on file" and "could not ask" —
+ * they look identical in a tree and need opposite reactions.
+ */
+const kb = {
+  scopeSummary: vi.fn(),
+  topics: vi.fn(),
+  query: vi.fn(),
+  get: vi.fn(),
+  relationsOf: vi.fn(),
+  pendingConflicts: vi.fn(),
+  update: vi.fn(),
+  retire: vi.fn(),
+  deleteEntry: vi.fn(),
+};
+const openKnowledgeBase = vi.fn();
+
+vi.mock('@syndatis-agent/core/services', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, openKnowledgeBase: () => openKnowledgeBase() };
+});
+
+let dir: string;
+let registry: WorkspaceRegistry;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'knowledge-routes-'));
+  registry = new WorkspaceRegistry(join(dir, 'workspace.json'));
+  registry.ensureDefaults();
+  setWorkspaceRegistry(registry);
+  for (const fn of Object.values(kb)) fn.mockReset();
+  openKnowledgeBase.mockReset().mockResolvedValue({ kb });
+});
+
+afterEach(() => {
+  setWorkspaceRegistry(null);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function buildApp(authenticated = true): express.Application {
+  const app = express();
+  app.use(express.json());
+  const stubSession: RequestHandler = (req, _res, next) => {
+    (req as unknown as { session: unknown }).session = authenticated ? { apiKey: 'k' } : {};
+    next();
+  };
+  app.use(stubSession);
+  app.use('/api/knowledge', createKnowledgeRouter());
+  return app;
+}
+
+describe('knowledgeRoutes', () => {
+  test('requires auth', async () => {
+    expect((await request(buildApp(false)).get('/api/knowledge/topics')).status).toBe(401);
+  });
+
+  describe('when the engine is unreachable', () => {
+    beforeEach(() => openKnowledgeBase.mockResolvedValue({ error: 'spawn grizabella-mcp ENOENT' }));
+
+    test('status says so rather than failing', async () => {
+      const res = await request(buildApp()).get('/api/knowledge/status');
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ available: false, error: 'spawn grizabella-mcp ENOENT' });
+    });
+
+    test('every read answers 503 with the reason, never an empty list', async () => {
+      for (const path of ['/scopes', '/topics', '/entries', '/entries/x', '/conflicts']) {
+        const res = await request(buildApp()).get(`/api/knowledge${path}`);
+        expect(res.status, path).toBe(503);
+        expect(res.body.error, path).toMatch(/ENOENT/);
+      }
+    });
+  });
+
+  describe('GET /scopes', () => {
+    test('names each scope the way the user does, and flags orphans', async () => {
+      const project = registry.createProject({ name: 'My RPG Engine' });
+      const task = registry.createTask({ projectId: project.id, name: 'Combat' });
+      kb.scopeSummary.mockResolvedValue([
+        { scope: 'global', entries: 500, conflicts: 2, updatedAt: '2026-09-17T00:00:00Z' },
+        { scope: 'project', scopeId: project.id, entries: 7, conflicts: 0, updatedAt: '2026-09-17T00:00:00Z' },
+        { scope: 'task', scopeId: task.id, entries: 3, conflicts: 1, updatedAt: '2026-09-17T00:00:00Z' },
+        { scope: 'task', scopeId: 'deleted:gone', entries: 4, conflicts: 0, updatedAt: '2026-09-16T00:00:00Z' },
+      ]);
+
+      const res = await request(buildApp()).get('/api/knowledge/scopes');
+      expect(res.status).toBe(200);
+      expect(res.body.scopes.map((s: { name: string; orphaned: boolean }) => [s.name, s.orphaned])).toEqual([
+        ['Global', false],
+        ['My RPG Engine', false],
+        ['My RPG Engine / Combat', false],
+        // Its task is gone but its entries are not — the reason to come here.
+        ['deleted:gone', true],
+      ]);
+    });
+  });
+
+  describe('GET /topics', () => {
+    test('narrows to one particular project or task', async () => {
+      // Without the id, a project's topic list was the union of every
+      // project's, and picking a foreign topic opened an empty branch.
+      kb.topics.mockResolvedValue([]);
+      await request(buildApp()).get('/api/knowledge/topics?scope=project&scopeId=my-rpg-engine');
+      expect(kb.topics).toHaveBeenCalledWith(
+        expect.objectContaining({ scope: 'project', scopeId: 'my-rpg-engine', includeAllScopes: true }),
+      );
+    });
+  });
+
+  describe('GET /entries', () => {
+    test('sees every scope, because the base belongs to the user', async () => {
+      kb.query.mockResolvedValue([]);
+      await request(buildApp()).get('/api/knowledge/entries?scope=task&scopeId=general:pr-42&q=how%20does%20it');
+      expect(kb.query).toHaveBeenCalledWith(
+        expect.objectContaining({
+          scope: 'task',
+          scopeId: 'general:pr-42',
+          text: 'how does it',
+          includeAllScopes: true,
+          includeSuperseded: false,
+          limit: 200,
+        }),
+      );
+    });
+
+    test('ignores a scope it does not recognise instead of filtering by nonsense', async () => {
+      kb.query.mockResolvedValue([]);
+      await request(buildApp()).get('/api/knowledge/entries?scope=everything');
+      expect(kb.query).toHaveBeenCalledWith(expect.objectContaining({ scope: undefined }));
+    });
+
+    test('superseded history is opt-in', async () => {
+      kb.query.mockResolvedValue([]);
+      await request(buildApp()).get('/api/knowledge/entries?includeSuperseded=1');
+      expect(kb.query).toHaveBeenCalledWith(expect.objectContaining({ includeSuperseded: true }));
+    });
+  });
+
+  describe('GET /entries/:id', () => {
+    test('returns the entry with its history links', async () => {
+      kb.get.mockResolvedValue({ id: 'e1', title: 'A claim' });
+      kb.relationsOf.mockResolvedValue({ supersededBy: [], supersedes: ['old'], conflictsWith: [] });
+      const res = await request(buildApp()).get('/api/knowledge/entries/e1');
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ entry: { id: 'e1' }, relations: { supersedes: ['old'] } });
+    });
+
+    test('404s for an id that is not there', async () => {
+      kb.get.mockResolvedValue(null);
+      expect((await request(buildApp()).get('/api/knowledge/entries/ghost')).status).toBe(404);
+    });
+  });
+
+  describe('PATCH /entries/:id', () => {
+    test('re-files an entry into another scope, with the reason it keeps', async () => {
+      kb.update.mockResolvedValue({ id: 'e1', scope: 'project', version: 2 });
+      const res = await request(buildApp())
+        .patch('/api/knowledge/entries/e1')
+        .send({ scope: 'project', scopeId: 'my-rpg-engine', reason: 'only true in this engine' });
+      expect(res.status).toBe(200);
+      expect(kb.update).toHaveBeenCalledWith(
+        'e1',
+        { scope: 'project', scopeId: 'my-rpg-engine' },
+        'only true in this engine',
+        'user',
+      );
+    });
+
+    test('demands a reason, because the old version is kept as history', async () => {
+      const res = await request(buildApp()).patch('/api/knowledge/entries/e1').send({ title: 'new' });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(/reason is required/);
+      expect(kb.update).not.toHaveBeenCalled();
+    });
+
+    test('refuses a narrow scope with nothing to scope it to', async () => {
+      const res = await request(buildApp())
+        .patch('/api/knowledge/entries/e1')
+        .send({ scope: 'task', reason: 'narrower' });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(/scopeId is required/);
+    });
+
+    test('a superseded entry answers 409, not 500', async () => {
+      kb.update.mockRejectedValue(new Error('Entry e1 is superseded by e2; update the current version instead.'));
+      const res = await request(buildApp()).patch('/api/knowledge/entries/e1').send({ reason: 'fix' });
+      expect(res.status).toBe(409);
+    });
+  });
+
+  describe('DELETE /entries/:id', () => {
+    test('retires by default, keeping the entry as history', async () => {
+      kb.retire.mockResolvedValue({ id: 'e1', status: 'superseded' });
+      const res = await request(buildApp()).delete('/api/knowledge/entries/e1').send({ reason: 'no longer true' });
+      expect(res.status).toBe(200);
+      expect(kb.retire).toHaveBeenCalledWith('e1', 'no longer true');
+      expect(kb.deleteEntry).not.toHaveBeenCalled();
+    });
+
+    test('retiring needs a reason', async () => {
+      const res = await request(buildApp()).delete('/api/knowledge/entries/e1').send({});
+      expect(res.status).toBe(400);
+      expect(kb.retire).not.toHaveBeenCalled();
+    });
+
+    test('hard delete destroys it, and 404s when there was nothing there', async () => {
+      kb.deleteEntry.mockResolvedValue(true);
+      expect((await request(buildApp()).delete('/api/knowledge/entries/e1?hard=1')).status).toBe(200);
+      expect(kb.retire).not.toHaveBeenCalled();
+      kb.deleteEntry.mockResolvedValue(false);
+      expect((await request(buildApp()).delete('/api/knowledge/entries/ghost?hard=1')).status).toBe(404);
+    });
+  });
+});

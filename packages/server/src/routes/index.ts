@@ -6,6 +6,7 @@ import type { SessionManager } from '../sessions/SessionManager.js';
 
 import { createChatHistoryRouter } from './chatHistoryRoutes.js';
 import { createConnectionsRouter } from './connectionsRoutes.js';
+import { createKnowledgeRouter } from './knowledgeRoutes.js';
 import { createMcpServersRouter } from './mcpServersRoutes.js';
 import { createModelRouter } from './modelRoutes.js';
 import { createPersonasRouter } from './personasRoutes.js';
@@ -18,6 +19,7 @@ import { createStreamTicketsRouter } from './streamTickets.js';
 import { createWorkflowEditorRouter } from './workflowEditorRoutes.js';
 import { createWorkflowHistoryRouter } from './workflowHistoryRoutes.js';
 import { createWorkflowsRouter } from './workflowsRoutes.js';
+import { createTasksRouter, createWorkspaceRouter } from './workspaceRoutes.js';
 
 export interface MountRoutesOptions {
   sessionManager: SessionManager;
@@ -45,6 +47,9 @@ export function mountRoutes(app: Application, options: MountRoutesOptions): void
   app.use('/api/workflows', createWorkflowsRouter());
   app.use('/api/workflow-editor', createWorkflowEditorRouter(options.sessionManager));
   app.use('/api/agent-sessions', createSessionsRouter(options.sessionManager));
+  app.use('/api/knowledge', createKnowledgeRouter());
+  app.use('/api/projects', createWorkspaceRouter(options.chatHistoryStore));
+  app.use('/api/tasks', createTasksRouter(options.chatHistoryStore));
   app.use(
     '/api/chat-history',
     createChatHistoryRouter(options.chatHistoryStore, options.sessionManager),
