@@ -16,9 +16,12 @@ import {
   generateChatTitle,
   getRecentChats,
   getRecentWorkflows,
+  listProjects,
+  type ProjectWithTasks,
   type RecentChatSummary,
   type RecentWorkflowSummary,
 } from '../lib/api';
+import { scopeLabel } from '../lib/workspace-scope';
 
 import styles from './Sidebar.module.css';
 
@@ -72,6 +75,12 @@ const Sidebar: React.FC<SidebarProps> = ({
   workflowListVersion,
 }) => {
   const [recentChats, setRecentChats] = useState<RecentChat[]>([]);
+  /**
+   * Only needed to turn a chat's project/task ids into names. Archived rows
+   * are included: a chat filed under an archived project still has to say so
+   * rather than showing a bare slug.
+   */
+  const [projects, setProjects] = useState<ProjectWithTasks[]>([]);
   const [loadingChats, setLoadingChats] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isHistoryCollapsed, setIsHistoryCollapsed] = useState(true);
@@ -96,6 +105,16 @@ const Sidebar: React.FC<SidebarProps> = ({
         if (!mounted) return;
         setError(err instanceof Error ? err.message : 'Failed to load recent chats');
         setLoadingChats(false);
+      });
+    // Names for the scope labels. A failure here must not blank the chat list
+    // it decorates, so it resolves to an empty listing and the rows fall back
+    // to their ids.
+    listProjects(true)
+      .then((rows) => {
+        if (mounted) setProjects(rows);
+      })
+      .catch(() => {
+        if (mounted) setProjects([]);
       });
     return () => {
       mounted = false;
@@ -266,13 +285,14 @@ const Sidebar: React.FC<SidebarProps> = ({
                   minute: '2-digit',
                 });
                 const isTitling = titlingId === chat.sessionId;
+                const scope = scopeLabel(projects, chat);
                 return (
                   <li key={chat.sessionId} className={styles.historyRow}>
                     <button
                       type="button"
                       className={styles.historyRowButton}
                       onClick={() => onLoadChat?.(chat.sessionId)}
-                      title={chat.title ? `${chat.title} — ${dateLabel}` : dateLabel}
+                      title={`${chat.title ? `${chat.title} — ` : ''}${dateLabel} — ${scope}`}
                     >
                       <span className={styles.historyTitle}>
                         {chat.title || dateLabel}
@@ -280,6 +300,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                       {chat.title && (
                         <span className={styles.historySubtitle}>{dateLabel}</span>
                       )}
+                      <span className={styles.historyScope}>{scope}</span>
                     </button>
                     {!chat.title && (
                       <button

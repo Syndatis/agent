@@ -184,6 +184,19 @@
   margin-top: 1px;
 }
 
+/* Which project/task the chat is filed under. Dimmer than the timestamp so
+   the row still reads title-first, and truncating rather than wrapping so a
+   long project name cannot push the list into two-line rows. */
+.historyScope {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-xs);
+  color: #6f828d;
+  margin-top: 1px;
+}
+
 .historyAction {
   flex: 0 0 auto;
   background: transparent;

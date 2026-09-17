@@ -5,6 +5,11 @@
  * parameters required by each flavour. Hands the caller back a
  * sessionId via `onCreated` once the server confirms creation.
  *
+ * Project/task and project DIRECTORY are two unrelated settings that this
+ * form deliberately keeps apart: the directory says where the work happens,
+ * the project says what body of work the session belongs to. Conflating them
+ * is the easy mistake — several projects can live in one checkout.
+ *
  * Task mode is intentionally disabled — the server-side TaskSession
  * adapter is in flight and not yet wired end-to-end.
  */
@@ -16,11 +21,15 @@ import type {
   McpServerConfig,
   NativePluginManifest,
   PersonaConfig,
+  ProjectWithTasks,
   StateGraphConfig,
+  WorkspaceScope,
 } from '../lib/api';
 import {
   CreateSessionParams,
   createAgentSession,
+  createProject,
+  createTask,
   getConnections,
   getMcpServers,
   getNativePlugins,
@@ -28,10 +37,24 @@ import {
   getPersonaPrompt,
   getPersonas,
   getProjectRoot,
+  listProjects,
   listWorkflows,
   saveWorkflow,
   setProjectRoot,
 } from '../lib/api';
+import {
+  NEW_PROJECT_OPTION,
+  NEW_TASK_OPTION,
+  defaultTaskId,
+  generalFallback,
+  normalizeScopeName,
+  readRememberedScope,
+  rememberScope,
+  resolveScopeSelection,
+  scopeForProject,
+  visibleProjects,
+  visibleTasks,
+} from '../lib/workspace-scope';
 
 import styles from './AgentSessionLauncher.module.css';
 import DirectoryPicker from './DirectoryPicker';
@@ -77,6 +100,15 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
    * file/shell tools and any attached workflow tools have a scoped cwd.
    */
   const [projectDirectory, setProjectDirectory] = useState<string>('');
+  /**
+   * The body of work the session is filed under. Independent of
+   * `projectDirectory` above — several projects can share a checkout — and
+   * remembered across launches because a user works on one thing for days.
+   */
+  const [projects, setProjects] = useState<ProjectWithTasks[]>([]);
+  const [scope, setScope] = useState<WorkspaceScope>(() =>
+    resolveScopeSelection([], readRememberedScope()),
+  );
   /** Registry ids of workflows the user chose to expose as chat tools. */
   const [chatWorkflowIds, setChatWorkflowIds] = useState<Set<string>>(new Set());
   /**
@@ -139,14 +171,19 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
       getNativePlugins(),
       listWorkflows(),
       getProjectRoot().catch(() => null),
+      // A server too old to know about projects must not stop a session being
+      // created: it files everything under General anyway.
+      listProjects().catch(() => [generalFallback()]),
     ])
-      .then(([cs, ps, ms, pl, ws, root]) => {
+      .then(([cs, ps, ms, pl, ws, root, projs]) => {
         if (!alive) return;
         setConnections(cs);
         setPersonas(ps);
         setMcpServers(ms);
         setNativePlugins(pl);
         setWorkflows(ws);
+        setProjects(projs);
+        setScope(resolveScopeSelection(projs, readRememberedScope()));
         if (cs.length > 0 && !connectionId) setConnectionId(cs[0].id);
         if (root) setProjectDirectory((prev) => prev || root);
       })
@@ -178,6 +215,58 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
       else next.add(name);
       return next;
     });
+  };
+
+  /**
+   * Ask for a name for an inline "New project…" / "New task…". Tauri's
+   * Android webview does not implement `prompt()` at all and returns
+   * undefined, which would otherwise read as a silent cancel — say so
+   * instead of doing nothing.
+   */
+  const askForName = (question: string): string | null => {
+    if (typeof window === 'undefined' || typeof window.prompt !== 'function') {
+      setError('This webview cannot prompt for a name — create the project from the sidebar.');
+      return null;
+    }
+    return normalizeScopeName(window.prompt(question));
+  };
+
+  const chooseProject = async (value: string) => {
+    if (value !== NEW_PROJECT_OPTION) {
+      // Task ids are project-scoped, so a task chosen under the old project
+      // cannot survive the switch: land on the new project's Default.
+      setScope({ projectId: value, taskId: defaultTaskId(value) });
+      return;
+    }
+    const name = askForName('Name the new project');
+    if (!name) return;
+    try {
+      const created = await createProject(name);
+      setProjects((prev) => [...prev.filter((p) => p.id !== created.id), created]);
+      setScope(scopeForProject(created));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create the project');
+    }
+  };
+
+  const chooseTask = async (value: string) => {
+    if (value !== NEW_TASK_OPTION) {
+      setScope((prev) => ({ ...prev, taskId: value }));
+      return;
+    }
+    const name = askForName('Name the new task');
+    if (!name) return;
+    try {
+      const created = await createTask(scope.projectId, name);
+      setProjects((prev) =>
+        prev.map((p) =>
+          p.id === created.projectId ? { ...p, tasks: [...(p.tasks ?? []), created] } : p,
+        ),
+      );
+      setScope({ projectId: created.projectId, taskId: created.id });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create the task');
+    }
   };
 
   const handleCreate = async () => {
@@ -227,6 +316,8 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
           systemPrompt: resolvedPrompt,
           title: title.trim() || undefined,
           projectDirectory: projectDir,
+          projectId: scope.projectId,
+          taskId: scope.taskId,
           mcpServers: mcp,
           nativePlugins: native,
           workflows: workflowSpecs.length > 0 ? workflowSpecs : undefined,
@@ -275,6 +366,8 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
           type: 'workflow',
           workflowId,
           title: title.trim() || undefined,
+          projectId: scope.projectId,
+          taskId: scope.taskId,
           // Connection override is optional — when the user doesn't pick
           // one, the server falls back to its bootstrap connection.
           ...(connectionId ? { connectionId } : {}),
@@ -289,6 +382,9 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
         throw new Error('Task sessions are not yet supported.');
       }
       const sessionId = await createAgentSession(params);
+      // Only after the server accepted it: remembering a scope that failed
+      // would greet the next launch with the choice that just did not work.
+      rememberScope(scope);
 
       // Iterative: offer to save the first-run params as this workflow's
       // defaults when they differ from what's stored. Pause before
@@ -409,6 +505,48 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
         />
       </div>
 
+      <div className={styles.field}>
+        <label className={styles.fieldLabel} htmlFor="project-picker">
+          Project
+        </label>
+        <Select
+          id="project-picker"
+          value={scope.projectId}
+          onChange={(v) => void chooseProject(v)}
+          options={[
+            ...visibleProjects(projects).map((p) => ({ value: p.id, label: p.name })),
+            { value: NEW_PROJECT_OPTION, label: 'New project…' },
+          ]}
+        />
+        <span className={styles.typeHint}>
+          The body of work this session belongs to. A project is not a folder — the
+          project directory is a separate setting, and several projects can share one
+          checkout.
+        </span>
+      </div>
+
+      <div className={styles.field}>
+        <label className={styles.fieldLabel} htmlFor="task-picker">
+          Task
+        </label>
+        <Select
+          id="task-picker"
+          value={scope.taskId}
+          onChange={(v) => void chooseTask(v)}
+          options={[
+            ...visibleTasks(projects.find((p) => p.id === scope.projectId)).map((t) => ({
+              value: t.id,
+              label: t.name,
+            })),
+            { value: NEW_TASK_OPTION, label: 'New task…' },
+          ]}
+        />
+        <span className={styles.typeHint}>
+          A subject inside the project that spans more than one session — a pull
+          request, a feature, a research question.
+        </span>
+      </div>
+
       {(mode === 'chat' || mode === 'workflow') && (
         <div className={styles.field}>
           <label className={styles.fieldLabel} htmlFor="connection-picker">
@@ -448,7 +586,8 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
             />
             <span className={styles.typeHint}>
               The chat operates within this directory — file/shell tools and any
-              attached workflow tools are scoped to it.
+              attached workflow tools are scoped to it. This is where the work
+              happens, not which project it belongs to; that is the Project above.
               {projectDirectory.trim() && (
                 <>
                   {' '}

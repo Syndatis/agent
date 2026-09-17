@@ -24,7 +24,11 @@
 import {
   ApiError,
   SyndatisClient as SharedSyndatisClient,
+  type Project,
+  type ProjectWithTasks,
   type RequestOptions,
+  type Task,
+  type WorkspaceScope,
 } from '@syndatis-agent/api-client';
 import type { PersonaConfig } from '@syndatis-agent/core/services/PersonaService';
 import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
@@ -32,6 +36,7 @@ import type { StateGraphConfig } from '@syndatis-agent/core/types/state-machine'
 import type { SessionEvent, SessionSnapshot } from '@syndatis-agent/session-view';
 
 export type { ConnectionConfig, PersonaConfig, StateGraphConfig };
+export type { Project, ProjectWithTasks, Task, WorkspaceScope };
 export { ApiError } from '@syndatis-agent/api-client';
 
 export type McpServerConfig = {
@@ -669,6 +674,14 @@ export type CreateSessionParams =
       nativePlugins?: string[];
       /** Absolute project directory this chat operates within. */
       projectDirectory?: string;
+      /**
+       * The body of work this chat is filed under, and the knowledge scope of
+       * every tool call in it. A DIRECTORY IS NOT A PROJECT: `projectDirectory`
+       * says where the work happens, these say what it belongs to. Omitted or
+       * unknown ids resolve server-side to General / Default.
+       */
+      projectId?: string;
+      taskId?: string;
       /** Workflows to expose to the chat as inline tools. */
       workflows?: ChatWorkflowToolSpec[];
     }
@@ -678,6 +691,9 @@ export type CreateSessionParams =
       workflowPath?: string;
       params?: Record<string, unknown>;
       title?: string;
+      /** See the chat variant — same grouping, same server-side defaulting. */
+      projectId?: string;
+      taskId?: string;
       /** See server CreateWorkflowSessionParams — runtime-only flag. */
       connectionId?: string;
       descriptiveMode?: boolean;
@@ -892,6 +908,44 @@ export async function setProjectRoot(path: string | null): Promise<string | null
   return r.path;
 }
 
+// ---- projects and tasks (the user's grouping of their work) ----
+
+/**
+ * Every project with its tasks already attached, so a picker can be built
+ * from one round trip rather than one request per project.
+ */
+export async function listProjects(includeArchived = false): Promise<ProjectWithTasks[]> {
+  const r = await request<{ projects: ProjectWithTasks[] }>(
+    `/api/projects${includeArchived ? '?includeArchived=1' : ''}`,
+  );
+  return r.projects;
+}
+
+export async function createProject(
+  name: string,
+  description?: string,
+): Promise<ProjectWithTasks> {
+  const r = await request<{ project: Project; tasks: Task[] }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify({ name, description }),
+  });
+  // The project and its freshly-minted Default task come back separately;
+  // every caller here wants them together.
+  return { ...r.project, tasks: r.tasks ?? [] };
+}
+
+export async function createTask(
+  projectId: string,
+  name: string,
+  description?: string,
+): Promise<Task> {
+  const r = await request<{ task: Task }>(
+    `/api/projects/${encodeURIComponent(projectId)}/tasks`,
+    { method: 'POST', body: JSON.stringify({ name, description }) },
+  );
+  return r.task;
+}
+
 // ---- chat history (persisted past sessions) ----
 
 export interface RecentChatSummary {
@@ -900,6 +954,9 @@ export interface RecentChatSummary {
   systemPrompt?: string;
   title?: string;
   createdAt: string;
+  /** Absent on rows written before the workspace registry existed. */
+  projectId?: string;
+  taskId?: string;
 }
 
 export async function getRecentChats(limit: number = 10): Promise<RecentChatSummary[]> {
