@@ -29,15 +29,29 @@ import { openSseStream, type SseSubscription } from './sse';
 import {
   type ConnectionConfig,
   type CreateSessionParams,
+  type KnowledgeAvailability,
+  type KnowledgeEntry,
+  type KnowledgeEntryChanges,
+  type KnowledgeEntryQuery,
+  type KnowledgeRelations,
+  type KnowledgeScope,
+  type KnowledgeScopeSummary,
+  type KnowledgeTopic,
   type McpServerConfig,
   type ModelId,
   type ModelProvider,
   type NativePluginManifest,
   type PersonaConfig,
+  type Project,
+  type ProjectWithTasks,
   type RecentChatSummary,
+  type ScopeChanges,
+  type ScopeDeletionResult,
   type SessionEvent,
   type SessionSnapshot,
+  type Task,
   type WorkflowRegistryEntry,
+  type WorkspaceScope,
 } from './types';
 
 export interface ClientConfig {
@@ -353,6 +367,95 @@ export class SyndatisClient {
     return r.workflows;
   }
 
+  // ---- projects and tasks (the user's grouping of their work) ----
+
+  /**
+   * Every project with its tasks already attached, so the Sessions tree can
+   * be built from one round trip rather than one per project.
+   */
+  async listProjects(includeArchived = false): Promise<ProjectWithTasks[]> {
+    const r = await this.request<{ projects: ProjectWithTasks[] }>(
+      `/api/projects${includeArchived ? '?includeArchived=1' : ''}`,
+    );
+    return r.projects;
+  }
+
+  async createProject(name: string, description?: string): Promise<ProjectWithTasks> {
+    const r = await this.request<{ project: Project; tasks: Task[] }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify({ name, description }),
+    });
+    // The project and its freshly-minted Default task come back separately;
+    // the tree only ever wants them together.
+    return { ...r.project, tasks: r.tasks ?? [] };
+  }
+
+  async updateProject(id: string, changes: ScopeChanges): Promise<void> {
+    await this.request(`/api/projects/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(changes),
+    });
+  }
+
+  /**
+   * Delete a project, its tasks, and the knowledge filed under them. Its
+   * sessions are re-filed, not deleted.
+   *
+   * `force` is the answer to a 503: the knowledge base was unreachable, so
+   * the entries cannot be purged and would resurface under a later project of
+   * the same name. Never pass it without asking — that is the whole reason
+   * the server refuses rather than deleting quietly.
+   */
+  async deleteProject(id: string, force = false): Promise<ScopeDeletionResult> {
+    return this.request(
+      `/api/projects/${encodeURIComponent(id)}${force ? '?force=1' : ''}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  async listTasks(projectId: string, includeArchived = false): Promise<Task[]> {
+    const r = await this.request<{ tasks: Task[] }>(
+      `/api/projects/${encodeURIComponent(projectId)}/tasks${includeArchived ? '?includeArchived=1' : ''}`,
+    );
+    return r.tasks;
+  }
+
+  async createTask(projectId: string, name: string, description?: string): Promise<Task> {
+    const r = await this.request<{ task: Task }>(
+      `/api/projects/${encodeURIComponent(projectId)}/tasks`,
+      { method: 'POST', body: JSON.stringify({ name, description }) },
+    );
+    return r.task;
+  }
+
+  async updateTask(id: string, changes: ScopeChanges): Promise<void> {
+    await this.request(`/api/tasks/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(changes),
+    });
+  }
+
+  /** As `deleteProject`, for one task. See there for what `force` costs. */
+  async deleteTask(id: string, force = false): Promise<ScopeDeletionResult> {
+    return this.request(
+      `/api/tasks/${encodeURIComponent(id)}${force ? '?force=1' : ''}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  /**
+   * Re-file a chat under another project/task. The knowledge already recorded
+   * under the old task stays there: it was filed where it was true, and moving
+   * a conversation is not a claim about its knowledge.
+   */
+  async setChatScope(sessionId: string, scope: Partial<WorkspaceScope>): Promise<WorkspaceScope> {
+    const r = await this.request<{ scope: WorkspaceScope }>(
+      `/api/chat-history/sessions/${encodeURIComponent(sessionId)}/scope`,
+      { method: 'PATCH', body: JSON.stringify(scope) },
+    );
+    return r.scope;
+  }
+
   // ---- chat history (persisted past sessions) ----
 
   /**
@@ -384,6 +487,88 @@ export class SyndatisClient {
       { method: 'POST' },
     );
     return r.title;
+  }
+
+  // ---- knowledge base ----
+
+  /**
+   * Whether the engine is reachable.
+   *
+   * Asked before anything is rendered, because every other route answers 503
+   * when the base is down and "could not ask" must not be shown as "nothing on
+   * file". This one route never fails for that reason, so it is the only place
+   * the distinction can be established cheaply.
+   */
+  async getKnowledgeStatus(): Promise<KnowledgeAvailability> {
+    return this.request<KnowledgeAvailability>('/api/knowledge/status');
+  }
+
+  async listKnowledgeScopes(): Promise<KnowledgeScopeSummary[]> {
+    const r = await this.request<{ scopes: KnowledgeScopeSummary[] }>('/api/knowledge/scopes');
+    return r.scopes;
+  }
+
+  async listKnowledgeTopics(
+    filter: { type?: string; subtype?: string; scope?: KnowledgeScope; scopeId?: string } = {},
+  ): Promise<KnowledgeTopic[]> {
+    const r = await this.request<{ topics: KnowledgeTopic[] }>(
+      `/api/knowledge/topics${query(filter)}`,
+    );
+    return r.topics;
+  }
+
+  async listKnowledgeEntries(q: KnowledgeEntryQuery = {}): Promise<KnowledgeEntry[]> {
+    const r = await this.request<{ entries: KnowledgeEntry[] }>(
+      `/api/knowledge/entries${query({
+        ...q,
+        limit: q.limit,
+        // The server tests for the string '1', not for the parameter's
+        // presence, so a bare flag would silently list active entries only.
+        includeSuperseded: q.includeSuperseded ? '1' : undefined,
+      })}`,
+    );
+    return r.entries;
+  }
+
+  async getKnowledgeEntry(
+    id: string,
+  ): Promise<{ entry: KnowledgeEntry; relations: KnowledgeRelations }> {
+    return this.request(`/api/knowledge/entries/${encodeURIComponent(id)}`);
+  }
+
+  /** Conflict entries nobody has settled yet — what the user owes a decision on. */
+  async listKnowledgeConflicts(): Promise<KnowledgeEntry[]> {
+    const r = await this.request<{ entries: KnowledgeEntry[] }>('/api/knowledge/conflicts');
+    return r.entries;
+  }
+
+  /**
+   * Correct or re-file an entry. The result is a NEW version; the old text
+   * stays on file as history, which is why the reason is part of the type
+   * rather than an optional extra — the server rejects a request without one.
+   */
+  async updateKnowledgeEntry(id: string, changes: KnowledgeEntryChanges): Promise<KnowledgeEntry> {
+    const r = await this.request<{ entry: KnowledgeEntry }>(
+      `/api/knowledge/entries/${encodeURIComponent(id)}`,
+      { method: 'PATCH', body: JSON.stringify(changes) },
+    );
+    return r.entry;
+  }
+
+  /** Take an entry out of circulation, keeping it as superseded history. */
+  async retireKnowledgeEntry(id: string, reason: string): Promise<KnowledgeEntry> {
+    const r = await this.request<{ entry: KnowledgeEntry }>(
+      `/api/knowledge/entries/${encodeURIComponent(id)}`,
+      { method: 'DELETE', body: JSON.stringify({ reason }) },
+    );
+    return r.entry;
+  }
+
+  /** Destroy an entry and its history. Nothing brings it back; prefer retiring. */
+  async deleteKnowledgeEntry(id: string): Promise<void> {
+    await this.request(`/api/knowledge/entries/${encodeURIComponent(id)}?hard=1`, {
+      method: 'DELETE',
+    });
   }
 
   // ---- agent sessions ----
@@ -477,4 +662,22 @@ export class SyndatisClient {
       },
     });
   }
+}
+
+/**
+ * A query string from the parameters that carry a value.
+ *
+ * Empty and undefined parameters are dropped rather than sent blank: the
+ * knowledge routes treat `?topic=` as no filter, but `?scope=` would be read
+ * as a scope they cannot parse, and the two failure modes are not worth
+ * telling apart at the call sites.
+ */
+function query(params: Record<string, string | number | boolean | undefined>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === '') continue;
+    search.set(key, String(value));
+  }
+  const qs = search.toString();
+  return qs ? `?${qs}` : '';
 }

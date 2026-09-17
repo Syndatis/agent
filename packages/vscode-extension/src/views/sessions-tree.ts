@@ -1,5 +1,5 @@
 /**
- * "Sessions" view.
+ * "Sessions" view: project → task → session.
  *
  * Shows LIVE sessions (in the server's memory) and PAST ones (persisted to
  * sqlite). Both matter: `/api/agent-sessions` only knows what is currently
@@ -7,30 +7,51 @@
  * moment the server restarted — the transcripts were still on disk, just
  * nowhere in the UI. Opening a past chat rehydrates it server-side.
  *
+ * The view is no longer scoped to the open folder. A project is the user's
+ * own grouping and a DIRECTORY IS NOT A PROJECT, so filtering by the folder
+ * hid chats that belonged here and showed ones that did not; the directory
+ * survives as each session row's description, where it informs without
+ * deciding anything.
+ *
  * Refreshed on demand, whenever a session panel sees the run's status
  * change, and on a slow poll while the view is actually visible (sessions
  * started elsewhere — the desktop app, the CLI — should show up here too).
  */
+import * as os from 'os';
+import * as path from 'path';
+
 import { sessionKindLabel } from '@syndatis-agent/session-view';
 import * as vscode from 'vscode';
 
 import type {
+  Project,
   RecentChatSummary,
   SessionSnapshot,
   SessionStatus,
   SessionType,
+  Task,
 } from '../api/types';
 import { logError, logInfo } from '../log';
-import { resolveProjectDirectory, type ServerLink } from '../server-link';
+import type { ServerLink } from '../server-link';
+
+import {
+  GENERAL_PROJECT_ID,
+  groupSessions,
+  type ProjectNode,
+  type ScopedSession,
+  type TaskNode,
+} from './session-grouping';
 
 const POLL_INTERVAL_MS = 10_000;
 /**
- * How far back the view lists persisted chats. Fetched globally and then
- * scoped to the open project, so this has to be well clear of the number of
- * rows actually shown — too low and a project whose chats are all older than
- * the cut-off lists nothing at all.
+ * How far back the view lists persisted chats. The server caps this at 200;
+ * asking for more costs nothing and documents the intent, which is "as much
+ * of the back-catalogue as the endpoint will give us".
  */
 const RECENT_CHAT_LIMIT = 250;
+
+/** Where the "show archived" toggle is remembered between window reloads. */
+const SHOW_ARCHIVED_KEY = 'syndatis.showArchivedScopes';
 
 export class SessionItem extends vscode.TreeItem {
   constructor(
@@ -40,7 +61,8 @@ export class SessionItem extends vscode.TreeItem {
   ) {
     super(sessionLabel(snapshot), vscode.TreeItemCollapsibleState.None);
     this.id = snapshot.id;
-    this.description = sessionDescription(snapshot, live);
+    const directory = directoryOf(snapshot);
+    this.description = sessionDescription(snapshot, live, directory);
     this.tooltip = new vscode.MarkdownString(
       [
         `**${sessionLabel(snapshot)}**`,
@@ -48,6 +70,8 @@ export class SessionItem extends vscode.TreeItem {
         `- Type: \`${snapshot.type}\`${isIterative(snapshot) ? ' (iterative)' : ''}`,
         `- Status: \`${snapshot.status}\``,
         snapshot.currentState ? `- State: \`${snapshot.currentState}\`` : undefined,
+        // The full path, because the row only has room for the tail of it.
+        directory ? `- Directory: \`${directory}\`` : undefined,
         `- Created: ${new Date(snapshot.createdAt).toLocaleString()}`,
         live ? undefined : '- Not loaded — opening it will restore the transcript',
         `- Id: \`${snapshot.id}\``,
@@ -69,6 +93,83 @@ export class SessionItem extends vscode.TreeItem {
 }
 
 /**
+ * A session, in the shape the grouping wants, carrying its rendered row.
+ *
+ * The row itself cannot be the grouping's unit: `TreeItem.id` is optional in
+ * the VS Code API, and the grouping needs an id it can rely on for stable
+ * ordering.
+ */
+interface SessionEntry extends ScopedSession {
+  item: SessionItem;
+}
+
+function entryOf(item: SessionItem): SessionEntry {
+  const scope = item.snapshot.metadata as
+    | { projectId?: unknown; taskId?: unknown }
+    | undefined;
+  return {
+    id: item.snapshot.id,
+    projectId: typeof scope?.projectId === 'string' ? scope.projectId : undefined,
+    taskId: typeof scope?.taskId === 'string' ? scope.taskId : undefined,
+    updatedAt: item.snapshot.updatedAt || item.snapshot.createdAt,
+    item,
+  };
+}
+
+/**
+ * A project row.
+ *
+ * `contextValue` spells out both axes the menus key off — `builtin` vs
+ * `editable`, `archived` vs `active` — as separate words rather than leaving
+ * them to be inferred from an absence. A `when` clause cannot express "does
+ * not contain" reliably across VS Code and Theia, so the affirmative marker
+ * is what keeps Archive and Delete off the General project.
+ */
+export class ProjectItem extends vscode.TreeItem {
+  constructor(readonly node: ProjectNode<SessionEntry>) {
+    super(
+      node.project.name,
+      // General starts open because it is where unfiled sessions live, and a
+      // fresh install has nothing else — a fully collapsed tree would read
+      // as an empty one.
+      node.project.id === GENERAL_PROJECT_ID
+        ? vscode.TreeItemCollapsibleState.Expanded
+        : vscode.TreeItemCollapsibleState.Collapsed,
+    );
+    const { project } = node;
+    this.id = `project:${project.id}`;
+    this.description = countLabel(node.sessionCount, project.archived);
+    this.tooltip = scopeTooltip(project, node.sessionCount, `${node.tasks.length} task(s)`);
+    this.iconPath = new vscode.ThemeIcon(project.archived ? 'archive' : 'folder-library');
+    this.contextValue = scopeContext('project', project);
+  }
+
+  get projectId(): string {
+    return this.node.project.id;
+  }
+}
+
+/** A task row, under its project. */
+export class TaskItem extends vscode.TreeItem {
+  constructor(
+    readonly node: TaskNode<SessionEntry>,
+    readonly projectName: string,
+  ) {
+    super(node.task.name, vscode.TreeItemCollapsibleState.Collapsed);
+    const { task } = node;
+    this.id = `task:${task.id}`;
+    this.description = countLabel(node.sessions.length, task.archived);
+    this.tooltip = scopeTooltip(task, node.sessions.length, `in ${projectName}`);
+    this.iconPath = new vscode.ThemeIcon(task.archived ? 'archive' : 'checklist');
+    this.contextValue = scopeContext('task', task);
+  }
+
+  get taskId(): string {
+    return this.node.task.id;
+  }
+}
+
+/**
  * A non-session row explaining why there are no sessions.
  *
  * This is deliberately a tree row and NOT `TreeView.message`. Assigning that
@@ -78,8 +179,8 @@ export class SessionItem extends vscode.TreeItem {
  * since that was the only path assigning a non-undefined message, which is
  * what made it look intermittent. A row is plain data and cannot re-enter.
  *
- * `contextValue` deliberately does not start with `session`, so none of the
- * session context-menu entries apply to it.
+ * `contextValue` deliberately does not start with `session`, `project` or
+ * `task`, so none of the context-menu entries apply to it.
  */
 export class NoticeItem extends vscode.TreeItem {
   constructor(message: string, detail?: string) {
@@ -90,8 +191,8 @@ export class NoticeItem extends vscode.TreeItem {
   }
 }
 
-/** Either a real session or the notice explaining why there are none. */
-export type SessionRow = SessionItem | NoticeItem;
+/** Any row the view can render. */
+export type SessionRow = ProjectItem | TaskItem | SessionItem | NoticeItem;
 
 export class SessionsTreeProvider
   implements vscode.TreeDataProvider<SessionRow>, vscode.Disposable
@@ -99,11 +200,25 @@ export class SessionsTreeProvider
   private readonly _onDidChangeTreeData = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
 
+  /**
+   * Where each session is currently DRAWN, recorded as the tree is built.
+   *
+   * A drop reasons about what the user can see, which is not always what a
+   * session's metadata says: one whose task was deleted is drawn under its
+   * project's Default, and dropping another session beside it must mean that
+   * task, not the dead one.
+   */
+  private placements = new Map<string, { projectId: string; taskId: string }>();
+
   private poll: ReturnType<typeof setInterval> | undefined;
   private visible = false;
   private readonly disposables: vscode.Disposable[] = [];
 
-  constructor(private readonly link: ServerLink) {
+  constructor(
+    private readonly link: ServerLink,
+    /** Where the "show archived" toggle is persisted; omit to keep it in RAM. */
+    private readonly state?: vscode.Memento,
+  ) {
     this.disposables.push(
       link.onDidChange(() => {
         // Polling is gated on being connected, so the link coming up (or
@@ -136,12 +251,36 @@ export class SessionsTreeProvider
     this._onDidChangeTreeData.fire();
   }
 
+  /** Where a session is drawn right now; see {@link placements}. */
+  placementOf(sessionId: string): { projectId: string; taskId: string } | undefined {
+    return this.placements.get(sessionId);
+  }
+
+  get showArchived(): boolean {
+    return this.state?.get<boolean>(SHOW_ARCHIVED_KEY) === true;
+  }
+
+  async toggleArchived(): Promise<boolean> {
+    const next = !this.showArchived;
+    await this.state?.update(SHOW_ARCHIVED_KEY, next);
+    this.refresh();
+    return next;
+  }
+
   getTreeItem(element: SessionRow): vscode.TreeItem {
     return element;
   }
 
   async getChildren(element?: SessionRow): Promise<SessionRow[]> {
+    // The tree is built whole at the root; the two levels below it are served
+    // from what that pass produced. Fetching per-level instead would mean one
+    // round trip per project and a tree whose counts disagree with its rows.
+    if (element instanceof ProjectItem) {
+      return element.node.tasks.map((task) => new TaskItem(task, element.node.project.name));
+    }
+    if (element instanceof TaskItem) return element.node.sessions.map((s) => s.item);
     if (element) return [];
+
     // Await the initial connection so the first render doesn't show an empty
     // list until a manual reload (the link connects asynchronously).
     const client = await this.link.ensureClient();
@@ -154,52 +293,83 @@ export class SessionsTreeProvider
       ];
     }
     try {
-      // Live sessions and persisted history are separate stores; a chat can
-      // be in either or both. Fetch both and merge, preferring the live
-      // snapshot where they overlap since it carries the current status.
-      // Each store is allowed to fail on its own: losing the live list must
-      // not also hide the persisted history (and vice versa), since between
-      // them they are the only record the user has that a chat ever existed.
-      const [liveResult, recentResult] = await Promise.all([
+      // Three separate stores, each allowed to fail on its own. Losing the
+      // live list must not also hide the persisted history (and vice versa),
+      // since between them they are the only record the user has that a chat
+      // ever existed; and losing the project list must not hide either, which
+      // is why the grouping invents General when it has to.
+      const [liveResult, recentResult, projectsResult] = await Promise.all([
         attempt('live sessions', () => client.listSessions()),
         attempt('saved chats', () => client.getRecentChats(RECENT_CHAT_LIMIT)),
+        // Always asked for WITH archived groups: the grouping needs to tell
+        // "archived" from "deleted" to decide whether a session is hidden
+        // with its group or has simply lost its home.
+        attempt('projects', () => client.listProjects(true)),
       ]);
-      const live = liveResult.items;
-      const recent = recentResult.items;
 
-      // Scope the list to the project the panel is open in: a chat from
-      // another project's directory is noise here.
-      const currentProject = resolveProjectDirectory();
       const items = new Map<string, SessionItem>();
-      for (const snapshot of live) {
-        if (!inProject(currentProject, projectOf(snapshot.metadata))) continue;
+      // A chat can be in both stores; prefer the live snapshot, which carries
+      // the current status.
+      for (const snapshot of liveResult.items) {
         items.set(snapshot.id, new SessionItem(snapshot, true));
       }
-      for (const chat of recent) {
+      for (const chat of recentResult.items) {
         if (items.has(chat.sessionId)) continue;
-        if (!inProject(currentProject, chat.projectDirectory)) continue;
         items.set(chat.sessionId, new SessionItem(fromHistory(chat), false));
       }
-
       const merged = [...items.values()];
-      // Newest first — the one you just started should be at the top.
-      merged.sort(
-        (a, b) => Date.parse(b.snapshot.createdAt) - Date.parse(a.snapshot.createdAt),
+
+      const showArchived = this.showArchived;
+      const tree = groupSessions(projectsResult.items, merged.map(entryOf), {
+        includeArchived: showArchived,
+      });
+      this.placements = new Map(
+        tree.flatMap((project) =>
+          project.tasks.flatMap((task) =>
+            task.sessions.map(
+              (s) => [s.id, { projectId: project.project.id, taskId: task.task.id }] as const,
+            ),
+          ),
+        ),
       );
-      const hidden = live.length + recent.length - merged.length;
+      const shown = tree.reduce((n, p) => n + p.sessionCount, 0);
+      const hidden = merged.length - shown;
+
       // Always logged, not just on failure: when the list comes up short the
-      // question is which of the two fetches was thin and whether scoping ate
-      // the rest, and that is unanswerable after the fact.
+      // question is which fetch was thin and whether archiving ate the rest,
+      // and that is unanswerable after the fact.
       logInfo(
-        `Sessions view: ${merged.length} shown | ${describe(liveResult)} | ` +
-          `${describe(recentResult)} | project=${currentProject ?? '(none)'} | ` +
-          `scoped out=${hidden} | server=${this.link.current.status}`,
+        `Sessions view: ${shown} session(s) in ${tree.length} project(s) | ` +
+          `${describe(liveResult)} | ${describe(recentResult)} | ${describe(projectsResult)} | ` +
+          `archived hidden=${hidden} | showArchived=${showArchived} | ` +
+          `server=${this.link.current.status}`,
       );
-      if (merged.length === 0) {
-        const reason = emptyReason(liveResult, recentResult, currentProject, hidden);
-        return [new NoticeItem(reason, `${describe(liveResult)}\n\n${describe(recentResult)}`)];
+
+      if (liveResult.error && recentResult.error) {
+        // Nothing was fetched, so a tree of empty groups would claim an
+        // emptiness we never established. The diagnostic is the only honest
+        // row here.
+        return [new NoticeItem(emptyReason(liveResult, recentResult, hidden))];
       }
-      return merged;
+
+      const rows: SessionRow[] = tree.map((node) => new ProjectItem(node));
+      if (projectsResult.error) {
+        rows.push(
+          new NoticeItem(
+            `Could not list projects: ${projectsResult.error}`,
+            'Sessions are grouped under General until the project list can be read.',
+          ),
+        );
+      }
+      if (shown === 0) {
+        rows.push(
+          new NoticeItem(
+            emptyReason(liveResult, recentResult, hidden),
+            `${describe(liveResult)}\n\n${describe(recentResult)}`,
+          ),
+        );
+      }
+      return rows;
     } catch (err) {
       // The status bar already reports link failures; an empty tree beats an
       // error toast on every poll, but the reason belongs in the log.
@@ -227,7 +397,7 @@ export class SessionsTreeProvider
 }
 
 /**
- * One of the two fetches the view merges, with the failure kept rather than
+ * One of the fetches the view merges, with the failure kept rather than
  * collapsed to an empty array — "returned nothing" and "could not ask" look
  * identical in the tree but need different fixes.
  */
@@ -251,55 +421,84 @@ function describe(result: FetchResult<unknown>): string {
   return result.error ? `${result.label}=FAILED (${result.error})` : `${result.label}=${result.items.length}`;
 }
 
-/** Why the tree is empty, in the terms that tell the two causes apart. */
+/** Why the tree shows no sessions, in the terms that tell the causes apart. */
 export function emptyReason(
   live: FetchResult<unknown>,
   recent: FetchResult<unknown>,
-  project: string | undefined,
-  hidden: number,
+  hiddenByArchive: number,
 ): string {
   if (live.error && recent.error) {
     return `Could not list sessions: ${live.label} failed (${live.error}); ${recent.label} failed (${recent.error})`;
   }
   if (live.error) return `Could not list running sessions: ${live.error}`;
   if (recent.error) return `Could not list saved chats: ${recent.error}`;
+  if (hiddenByArchive > 0) {
+    return `${hiddenByArchive} session(s) are in archived projects or tasks — turn on Show Archived to see them.`;
+  }
   if (live.items.length + recent.items.length === 0) {
     return 'The server reports no running sessions and no saved chats.';
   }
-  return project
-    ? `No sessions for ${project} — ${hidden} belong to other projects.`
-    : 'No sessions yet.';
+  return 'No sessions yet.';
 }
 
-/** The project a live session ran in, read off its snapshot metadata. */
-function projectOf(metadata: unknown): string | undefined {
-  const dir = (metadata as { projectDirectory?: unknown } | undefined)?.projectDirectory;
-  return typeof dir === 'string' ? dir : undefined;
+function scopeContext(kind: 'project' | 'task', scope: Project | Task): string {
+  return [
+    kind,
+    scope.builtin ? 'builtin' : 'editable',
+    scope.archived ? 'archived' : 'active',
+  ].join('.');
+}
+
+function countLabel(count: number, archived: boolean): string {
+  const sessions = count === 1 ? '1 session' : `${count} sessions`;
+  return archived ? `${sessions} · archived` : sessions;
+}
+
+function scopeTooltip(scope: Project | Task, count: number, extra: string): vscode.MarkdownString {
+  return new vscode.MarkdownString(
+    [
+      `**${scope.name}**${scope.archived ? ' — _archived_' : ''}`,
+      scope.description ? `\n${scope.description}\n` : undefined,
+      `- ${count} session(s), ${extra}`,
+      scope.builtin ? '- Built in: cannot be archived or deleted' : undefined,
+      `- Id: \`${scope.id}\``,
+    ]
+      .filter((l) => l !== undefined)
+      .join('\n'),
+  );
+}
+
+/** The directory a session ran in, read off its snapshot metadata. */
+function directoryOf(snapshot: SessionSnapshot): string | undefined {
+  const dir = (snapshot.metadata as { projectDirectory?: unknown } | undefined)?.projectDirectory;
+  return typeof dir === 'string' && dir ? dir : undefined;
 }
 
 /**
- * Whether a session belongs in the current project's list. With no project
- * open (no directory resolved) nothing is scoped out.
- *
- * Two rules earn their keep here. A chat with no recorded directory is shown
- * rather than hidden: the field was added late, so most of the back-catalogue
- * predates it, and treating "unknown provenance" as "belongs to some other
- * project" hid nearly all of a user's history behind an empty view. And a
- * chat run in a subdirectory belongs to the workspace above it — running one
- * in `<repo>/packages/foo` shouldn't drop it out of `<repo>`'s list.
+ * A path short enough for a tree row: `~` for the home directory, and only
+ * the last two segments of anything still long. The row has perhaps thirty
+ * characters before the editor elides the middle of the path itself, which
+ * is the one part that distinguishes two checkouts of the same repository —
+ * so the tail is chosen here rather than left to the renderer. The tooltip
+ * carries the whole thing.
  */
-export function inProject(current: string | undefined, dir: string | undefined): boolean {
-  if (!current) return true;
-  if (!dir) return true;
-  const norm = (p: string): string => p.replace(/[/\\]+$/, '');
-  const [a, b] = [norm(dir), norm(current)];
-  return a === b || a.startsWith(`${b}/`) || a.startsWith(`${b}\\`);
+export function shortenPath(dir: string, home: string = os.homedir()): string {
+  const normalised = dir.replace(/[/\\]+$/, '');
+  const relative =
+    home && (normalised === home || normalised.startsWith(`${home}${path.sep}`))
+      ? `~${normalised.slice(home.length)}`
+      : normalised;
+  if (relative.length <= 30) return relative;
+  const parts = relative.split(/[/\\]/).filter(Boolean);
+  return parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : relative;
 }
 
 /**
  * Present a persisted chat as a snapshot so one renderer serves both.
  * Status is 'idle' because nothing is running — the server rebuilds the
- * session on demand when it is opened.
+ * session on demand when it is opened. Its scope and directory ride in
+ * `metadata`, which is where the grouping and the row description read them
+ * from for a live session too.
  */
 function fromHistory(chat: RecentChatSummary): SessionSnapshot {
   return {
@@ -307,8 +506,13 @@ function fromHistory(chat: RecentChatSummary): SessionSnapshot {
     type: 'chat',
     status: 'idle',
     createdAt: chat.createdAt,
-    updatedAt: chat.createdAt,
+    updatedAt: chat.updatedAt ?? chat.createdAt,
     title: chat.title,
+    metadata: {
+      ...(chat.projectDirectory ? { projectDirectory: chat.projectDirectory } : {}),
+      ...(chat.projectId ? { projectId: chat.projectId } : {}),
+      ...(chat.taskId ? { taskId: chat.taskId } : {}),
+    },
   };
 }
 
@@ -322,10 +526,11 @@ function sessionLabel(s: SessionSnapshot): string {
   return `${kind} ${s.id.slice(0, 8)}`;
 }
 
-function sessionDescription(s: SessionSnapshot, live = true): string {
+function sessionDescription(s: SessionSnapshot, live: boolean, directory?: string): string {
   const bits: string[] = [];
   if (s.currentState) bits.push(s.currentState);
   bits.push(live ? s.status : new Date(s.createdAt).toLocaleDateString());
+  if (directory) bits.push(shortenPath(directory));
   return bits.join(' · ');
 }
 

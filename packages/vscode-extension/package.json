@@ -46,6 +46,11 @@
           "when": "syndatis.mode != session"
         },
         {
+          "id": "syndatis.knowledge",
+          "name": "Knowledge",
+          "when": "syndatis.mode != session"
+        },
+        {
           "id": "syndatis.connections",
           "name": "Connections",
           "when": "syndatis.mode != session"
@@ -157,6 +162,123 @@
         "icon": "$(trash)"
       },
       {
+        "command": "syndatis.project.create",
+        "title": "New Project",
+        "category": "Syndatis",
+        "icon": "$(new-folder)"
+      },
+      {
+        "command": "syndatis.project.rename",
+        "title": "Rename Project",
+        "category": "Syndatis",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "syndatis.project.archive",
+        "title": "Archive Project",
+        "category": "Syndatis",
+        "icon": "$(archive)"
+      },
+      {
+        "command": "syndatis.project.unarchive",
+        "title": "Unarchive Project",
+        "category": "Syndatis"
+      },
+      {
+        "command": "syndatis.project.delete",
+        "title": "Delete Project",
+        "category": "Syndatis",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "syndatis.task.create",
+        "title": "New Task",
+        "category": "Syndatis",
+        "icon": "$(add)"
+      },
+      {
+        "command": "syndatis.task.rename",
+        "title": "Rename Task",
+        "category": "Syndatis",
+        "icon": "$(edit)"
+      },
+      {
+        "command": "syndatis.task.archive",
+        "title": "Archive Task",
+        "category": "Syndatis",
+        "icon": "$(archive)"
+      },
+      {
+        "command": "syndatis.task.unarchive",
+        "title": "Unarchive Task",
+        "category": "Syndatis"
+      },
+      {
+        "command": "syndatis.task.delete",
+        "title": "Delete Task",
+        "category": "Syndatis",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "syndatis.workspace.toggleArchived",
+        "title": "Show or Hide Archived Projects and Tasks",
+        "category": "Syndatis",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "syndatis.session.move",
+        "title": "Move Session to Another Task",
+        "category": "Syndatis",
+        "icon": "$(folder-active)"
+      },
+      {
+        "command": "syndatis.knowledge.refresh",
+        "title": "Refresh Knowledge",
+        "category": "Syndatis",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "syndatis.knowledge.search",
+        "title": "Search the Knowledge Base",
+        "category": "Syndatis",
+        "icon": "$(search)"
+      },
+      {
+        "command": "syndatis.knowledge.conflicts",
+        "title": "Show Unresolved Conflicts",
+        "category": "Syndatis",
+        "icon": "$(warning)"
+      },
+      {
+        "command": "syndatis.knowledge.toggleSuperseded",
+        "title": "Show or Hide Superseded Entries",
+        "category": "Syndatis",
+        "icon": "$(history)"
+      },
+      {
+        "command": "syndatis.knowledge.openEntry",
+        "title": "Open Knowledge Entry",
+        "category": "Syndatis"
+      },
+      {
+        "command": "syndatis.knowledge.refile",
+        "title": "Re-file Entry into Another Scope",
+        "category": "Syndatis",
+        "icon": "$(folder-active)"
+      },
+      {
+        "command": "syndatis.knowledge.retire",
+        "title": "Retire Entry",
+        "category": "Syndatis",
+        "icon": "$(archive)"
+      },
+      {
+        "command": "syndatis.knowledge.delete",
+        "title": "Delete Entry Permanently",
+        "category": "Syndatis",
+        "icon": "$(trash)"
+      },
+      {
         "command": "syndatis.connection.create",
         "title": "New Connection",
         "category": "Syndatis",
@@ -250,8 +372,38 @@
           "group": "navigation@3"
         },
         {
+          "command": "syndatis.project.create",
+          "when": "view == syndatis.sessions",
+          "group": "navigation@4"
+        },
+        {
+          "command": "syndatis.workspace.toggleArchived",
+          "when": "view == syndatis.sessions",
+          "group": "navigation@5"
+        },
+        {
           "command": "syndatis.refresh",
           "when": "view == syndatis.sessions",
+          "group": "navigation@9"
+        },
+        {
+          "command": "syndatis.knowledge.search",
+          "when": "view == syndatis.knowledge",
+          "group": "navigation@1"
+        },
+        {
+          "command": "syndatis.knowledge.conflicts",
+          "when": "view == syndatis.knowledge",
+          "group": "navigation@2"
+        },
+        {
+          "command": "syndatis.knowledge.toggleSuperseded",
+          "when": "view == syndatis.knowledge",
+          "group": "navigation@3"
+        },
+        {
+          "command": "syndatis.knowledge.refresh",
+          "when": "view == syndatis.knowledge",
           "group": "navigation@9"
         },
         {
@@ -302,6 +454,56 @@
       ],
       "view/item/context": [
         {
+          "command": "syndatis.task.create",
+          "when": "view == syndatis.sessions && viewItem =~ /^project\\b/",
+          "group": "inline@0"
+        },
+        {
+          "command": "syndatis.project.rename",
+          "when": "view == syndatis.sessions && viewItem =~ /^project\\b.*\\beditable\\b/",
+          "group": "1_modify@1"
+        },
+        {
+          "command": "syndatis.project.archive",
+          "when": "view == syndatis.sessions && viewItem =~ /^project\\b.*\\beditable\\b.*\\bactive\\b/",
+          "group": "1_modify@2"
+        },
+        {
+          "command": "syndatis.project.unarchive",
+          "when": "view == syndatis.sessions && viewItem =~ /^project\\b.*\\beditable\\b.*\\barchived\\b/",
+          "group": "1_modify@2"
+        },
+        {
+          "command": "syndatis.project.delete",
+          "when": "view == syndatis.sessions && viewItem =~ /^project\\b.*\\beditable\\b/",
+          "group": "9_delete@1"
+        },
+        {
+          "command": "syndatis.task.rename",
+          "when": "view == syndatis.sessions && viewItem =~ /^task\\b.*\\beditable\\b/",
+          "group": "1_modify@1"
+        },
+        {
+          "command": "syndatis.task.archive",
+          "when": "view == syndatis.sessions && viewItem =~ /^task\\b.*\\beditable\\b.*\\bactive\\b/",
+          "group": "1_modify@2"
+        },
+        {
+          "command": "syndatis.task.unarchive",
+          "when": "view == syndatis.sessions && viewItem =~ /^task\\b.*\\beditable\\b.*\\barchived\\b/",
+          "group": "1_modify@2"
+        },
+        {
+          "command": "syndatis.task.delete",
+          "when": "view == syndatis.sessions && viewItem =~ /^task\\b.*\\beditable\\b/",
+          "group": "9_delete@1"
+        },
+        {
+          "command": "syndatis.session.move",
+          "when": "view == syndatis.sessions && viewItem =~ /^session\\b/",
+          "group": "1_modify@0"
+        },
+        {
           "command": "syndatis.interruptSession",
           "when": "view == syndatis.sessions && viewItem =~ /^session\\b.*\\brunning\\b/",
           "group": "inline@1"
@@ -325,6 +527,26 @@
           "command": "syndatis.deleteSession",
           "when": "view == syndatis.sessions && viewItem =~ /^session\\b/",
           "group": "inline@2"
+        },
+        {
+          "command": "syndatis.knowledge.retire",
+          "when": "view == syndatis.knowledge && viewItem =~ /^knowledge\\.entry\\b/",
+          "group": "inline@0"
+        },
+        {
+          "command": "syndatis.knowledge.openEntry",
+          "when": "view == syndatis.knowledge && viewItem =~ /^knowledge\\.entry\\b/",
+          "group": "0_open@1"
+        },
+        {
+          "command": "syndatis.knowledge.refile",
+          "when": "view == syndatis.knowledge && viewItem =~ /^knowledge\\.entry\\b/",
+          "group": "1_modify@1"
+        },
+        {
+          "command": "syndatis.knowledge.delete",
+          "when": "view == syndatis.knowledge && viewItem =~ /^knowledge\\.entry\\b/",
+          "group": "9_delete@1"
         },
         {
           "command": "syndatis.connection.edit",
@@ -428,6 +650,62 @@
         },
         {
           "command": "syndatis.generateSessionTitle",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.project.rename",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.project.archive",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.project.unarchive",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.project.delete",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.task.create",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.task.rename",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.task.archive",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.task.unarchive",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.task.delete",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.session.move",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.knowledge.openEntry",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.knowledge.refile",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.knowledge.retire",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.knowledge.delete",
           "when": "false"
         }
       ]

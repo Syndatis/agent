@@ -11,7 +11,8 @@ versa.
 **Sessions**
 
 - **New Chat** — start from a persona (its connection, system prompt and MCP
-  servers are applied) or straight from a connection.
+  servers are applied) or straight from a connection, and pick the project and
+  task it is filed under (the last one you used is offered first).
 - **Run Workflow** — pick a registered workflow; declared `inputParameters`
   are collected step by step, honouring `type`, `enum`, `required`,
   `defaultValue` and the workflow's saved `defaultParams`. `connection` and
@@ -19,13 +20,30 @@ versa.
 - **Run Iterated Workflow** — the same, restricted to workflows marked
   `"iterative": true`, driven turn by turn from the chat composer.
 
+The list is a three-level tree — **project → task → session** — over every
+session the server knows of, live or persisted. A project is the user's own
+grouping and is NOT a directory, so nothing is filtered by the open folder;
+each session row shows the directory it ran in instead. Sessions from before
+projects existed appear under General / Default. Projects and tasks are
+created, renamed, archived and deleted from the row's context menu; archived
+ones are hidden until **Show or Hide Archived Projects and Tasks** is turned
+on. Deleting a project or task destroys the knowledge scoped to it and moves
+its sessions rather than deleting them, which the confirmation spells out.
+
+Sessions can be **dragged** onto another task to re-file them, one or several
+at once (the list allows a multiple selection). Dropping on a project files
+them under its Default task, and dropping beside a session files them next to
+it. Only sessions are draggable: a task belongs to its project for life, so
+dragging a group would have to mean something the registry cannot do.
+
 Each session opens with a live transcript: streaming tokens, collapsible
 reasoning, tool calls with their results, workflow state transitions,
 delegated sub-agent and subagent attribution, human-in-the-loop prompts, and
 an interrupt button.
 
 The extension contributes one activity-bar tab, **Syndatis Agent**, with two
-states: the Sessions/Connections/Personas/MCP lists, and the live transcript.
+states: the Sessions/Knowledge/Connections/Personas/MCP lists, and the live
+transcript.
 An icon on the title bar switches between them, and picking a session from the
 Sessions list switches to the transcript automatically.
 
@@ -39,6 +57,31 @@ editor tab, where several can sit side by side and can be dragged into a
 separate window. `syndatis.openSessionsIn` flips the default to `editor`;
 an existing tab always wins over the setting, so a detached session stays
 detached.
+
+**Knowledge**
+
+The knowledge base, as a three-level tree — **scope → type/subtype/topic →
+entry**. Agents read the base under the scope of the session they run in; this
+is the user's view, so every scope is shown: Global, each project and each
+task, with its entry count and, when there is one, its unresolved conflict
+count. A scope whose project or task was deleted is marked *orphaned* and is
+exactly what this view exists to clean up.
+
+Clicking an entry opens it read-only — the claim and the evidence as Markdown,
+its path, scope, confidence, status, tags, provenance, and what it superseded
+or was superseded by. A `conflict` entry leads with its note: two positions the
+evidence could not settle, waiting on a decision.
+
+From the view title: **Search the Knowledge Base** (a question, matched by
+meaning, results in a quick pick), **Show Unresolved Conflicts**, and **Show or
+Hide Superseded Entries** — history is off by default. From an entry's context
+menu: **Retire** (it stops being handed to agents and stays on file as
+history), **Re-file Entry into Another Scope**, and **Delete Entry
+Permanently**, which takes the version history with it and says so.
+
+When the engine is not reachable the view shows the server's own explanation as
+a row. That is deliberate: an empty tree would claim the knowledge base is
+empty, which is a different thing entirely.
 
 **Configuration** — tree views for Connections, Personas and MCP Servers with
 create / edit / duplicate / delete, a form editor for each, live model

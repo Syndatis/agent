@@ -14,13 +14,33 @@ export type {
   ModelProvider,
   NativePluginManifest,
   PersonaConfig,
+  Project,
+  ProjectWithTasks,
   RecentChatSummary,
+  ScopeChanges,
+  ScopeDeletionResult,
   SessionEvent,
   SessionMessage,
   SessionSnapshot,
   SessionStatus,
   SessionType,
   StateGraphConfig,
+  Task,
   WorkflowParameter,
   WorkflowRegistryEntry,
+  WorkspaceScope,
 } from '@syndatis-agent/api-client';
+
+/** The knowledge-base contract, which the shared client does not carry. */
+export type {
+  KnowledgeAvailability,
+  KnowledgeConfidence,
+  KnowledgeEntry,
+  KnowledgeEntryChanges,
+  KnowledgeEntryQuery,
+  KnowledgeRelations,
+  KnowledgeScope,
+  KnowledgeScopeSummary,
+  KnowledgeStatus,
+  KnowledgeTopic,
+} from './knowledge-types';

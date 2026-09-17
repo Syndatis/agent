@@ -15,11 +15,14 @@ import type {
   StateGraphConfig,
   WorkflowParameter,
   WorkflowRegistryEntry,
+  WorkspaceScope,
 } from '../api/types';
 import { logError, logInfo } from '../log';
 import { resolveProjectDirectory, type ServerLink } from '../server-link';
 
-export async function newChat(link: ServerLink): Promise<void> {
+import { pickChatScope, type ScopeMemory } from './workspace';
+
+export async function newChat(link: ServerLink, memory: ScopeMemory): Promise<void> {
   const client = await link.requireClient();
   if (!client) return;
 
@@ -82,6 +85,13 @@ export async function newChat(link: ServerLink): Promise<void> {
   logInfo(`New chat: picked ${chosen ? JSON.stringify(chosen.label) : '(cancelled)'}.`);
   if (!chosen?.source) return;
 
+  // The body of work this chat is filed under, and the knowledge scope every
+  // tool call in it will read and write. Distinct from projectDirectory
+  // below: a directory is not a project.
+  const scope = await pickChatScope(client, memory);
+  if (!scope) return;
+  await memory.remember(scope);
+
   let params: CreateSessionParams;
 
   if (chosen.source.kind === 'persona') {
@@ -96,6 +106,7 @@ export async function newChat(link: ServerLink): Promise<void> {
     params = chatParamsFromPersona(persona, {
       systemPrompt,
       projectDirectory: resolveProjectDirectory(),
+      scope,
     });
     logInfo(
       `New chat from persona '${persona.id}': ` +
@@ -111,6 +122,8 @@ export async function newChat(link: ServerLink): Promise<void> {
       type: 'chat',
       connectionId: chosen.source.id,
       projectDirectory: resolveProjectDirectory(),
+      projectId: scope.projectId,
+      taskId: scope.taskId,
       ...(tools.mcpServers.length > 0 ? { mcpServers: tools.mcpServers } : {}),
       ...(tools.nativePlugins.length > 0 ? { nativePlugins: tools.nativePlugins } : {}),
       ...descriptiveModeOptOut(),
@@ -227,7 +240,12 @@ function descriptiveModeOptOut(): { descriptiveMode?: false } {
 
 export function chatParamsFromPersona(
   persona: PersonaConfig,
-  opts: { systemPrompt?: string; projectDirectory?: string } = {},
+  opts: {
+    systemPrompt?: string;
+    projectDirectory?: string;
+    /** The project/task the chat is filed under; omitted means General/Default. */
+    scope?: WorkspaceScope;
+  } = {},
 ): Extract<CreateSessionParams, { type: 'chat' }> {
   const workflows = (persona.workflows ?? []).filter((w) => w?.workflowId);
   return {
@@ -240,6 +258,7 @@ export function chatParamsFromPersona(
     title: persona.name,
     ...(opts.systemPrompt ? { systemPrompt: opts.systemPrompt } : {}),
     ...(opts.projectDirectory ? { projectDirectory: opts.projectDirectory } : {}),
+    ...(opts.scope ? { projectId: opts.scope.projectId, taskId: opts.scope.taskId } : {}),
     ...(persona.mcpServers?.length ? { mcpServers: persona.mcpServers } : {}),
     ...(persona.nativePlugins?.length ? { nativePlugins: persona.nativePlugins } : {}),
     ...(workflows.length > 0 ? { workflows } : {}),

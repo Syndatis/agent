@@ -205,10 +205,22 @@ export class SessionRuntime {
 
       case 'send': {
         const content = String(message.content ?? '');
-        if (!content.trim() || !client) return;
+        if (!content.trim()) return;
+        // Never drop a send silently: the webview has already echoed the
+        // message and locked its composer, so a silent return leaves it
+        // "Sending…" for ever with nothing on the server. A link without a
+        // client is an error the user has to see, like any other.
+        if (!client) {
+          logInfo(`Session ${this.sessionId}: send refused — link state is '${this.link.current.status}'.`);
+          this.reportActionError('send message', new Error(`not connected to the server (${this.link.current.status})`));
+          return;
+        }
+        logInfo(`Session ${this.sessionId}: sending ${content.length} chars.`);
         try {
           await client.sendMessage(this.sessionId, content);
+          logInfo(`Session ${this.sessionId}: send accepted.`);
         } catch (err) {
+          logInfo(`Session ${this.sessionId}: send failed: ${err instanceof Error ? err.message : String(err)}`);
           this.reportActionError('send message', err);
         }
         return;
