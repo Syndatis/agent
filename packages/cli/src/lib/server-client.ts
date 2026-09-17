@@ -18,11 +18,25 @@ import {
   ApiError,
   SseFrameDecoder,
   SyndatisClient,
+  type Project,
+  type ProjectWithTasks,
+  type RecentChatSummary,
+  type ScopeChanges,
+  type ScopeDeletionResult,
   type SseFrame,
+  type Task,
 } from '@syndatis-agent/api-client';
 import type { SessionEvent, SessionSnapshot } from '@syndatis-agent/session-view';
 
 export { ApiError } from '@syndatis-agent/api-client';
+export type {
+  Project,
+  ProjectWithTasks,
+  RecentChatSummary,
+  ScopeChanges,
+  ScopeDeletionResult,
+  Task,
+} from '@syndatis-agent/api-client';
 
 export interface ServerClientOptions {
   baseUrl: string;
@@ -51,6 +65,14 @@ export type CreateSessionParams =
       systemPrompt?: string;
       title?: string;
       projectDirectory?: string;
+      /**
+       * The body of work this session belongs to, and the knowledge scope its
+       * tool calls read and write — NOT the directory it runs in, which is
+       * `projectDirectory`. Omitted, the server files it under General /
+       * Default.
+       */
+      projectId?: string;
+      taskId?: string;
       mcpServers?: string[];
       nativePlugins?: string[];
       workflows?: Array<{ workflowId: string; pinnedParams?: Record<string, unknown> }>;
@@ -62,6 +84,8 @@ export type CreateSessionParams =
       params?: Record<string, unknown>;
       title?: string;
       connectionId?: string;
+      projectId?: string;
+      taskId?: string;
       descriptiveMode?: boolean;
       iterative?: boolean;
     };
@@ -189,7 +213,91 @@ export class ServerClient {
     return r.id ?? undefined;
   }
 
+  // ---- projects and tasks ----
+
+  /**
+   * The workspace registry, each project with its tasks already attached.
+   * Archived rows are hidden unless asked for — but a caller RESOLVING a
+   * `--project`/`--task` flag should ask for them anyway: archiving only hides
+   * a row from the default view, so filing a session into an archived project
+   * is legal and must not read as "unknown project".
+   */
+  async listProjects(opts: { includeArchived?: boolean } = {}): Promise<ProjectWithTasks[]> {
+    const query = opts.includeArchived ? '?includeArchived=1' : '';
+    const r = await this.request<{ projects: ProjectWithTasks[] }>(`/api/projects${query}`);
+    return r.projects ?? [];
+  }
+
+  /** Creates the project and its built-in `Default` task in one call. */
+  async createProject(input: { name: string; description?: string }): Promise<ProjectWithTasks> {
+    const r = await this.request<{ project: ProjectWithTasks; tasks: Task[] }>('/api/projects', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return { ...r.project, tasks: r.tasks ?? [] };
+  }
+
+  async createTask(
+    projectId: string,
+    input: { name: string; description?: string },
+  ): Promise<Task> {
+    const r = await this.request<{ task: Task }>(
+      `/api/projects/${encodeURIComponent(projectId)}/tasks`,
+      { method: 'POST', body: JSON.stringify(input) },
+    );
+    return r.task;
+  }
+
+  async updateProject(id: string, changes: ScopeChanges): Promise<Project> {
+    const r = await this.request<{ project: Project }>(`/api/projects/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(changes),
+    });
+    return r.project;
+  }
+
+  async updateTask(id: string, changes: ScopeChanges): Promise<Task> {
+    const r = await this.request<{ task: Task }>(`/api/tasks/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(changes),
+    });
+    return r.task;
+  }
+
+  /**
+   * `force` skips the knowledge purge rather than aborting on it. Without it
+   * an unreachable knowledge base answers 503 and NOTHING is removed, which is
+   * the safe half: scope ids come from names, so a project deleted while the
+   * engine was down and recreated under the same name would inherit the old
+   * entries.
+   */
+  async deleteProject(id: string, opts: { force?: boolean } = {}): Promise<ScopeDeletionResult> {
+    return this.request<ScopeDeletionResult>(
+      `/api/projects/${encodeURIComponent(id)}${opts.force ? '?force=1' : ''}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  async deleteTask(id: string, opts: { force?: boolean } = {}): Promise<ScopeDeletionResult> {
+    return this.request<ScopeDeletionResult>(
+      `/api/tasks/${encodeURIComponent(id)}${opts.force ? '?force=1' : ''}`,
+      { method: 'DELETE' },
+    );
+  }
+
   // ---- sessions ----
+
+  /**
+   * Recent chats, newest first, each carrying the project and task it is filed
+   * under. Rows written before those columns existed carry neither and read as
+   * General / Default.
+   */
+  async listRecentChats(limit = 50): Promise<RecentChatSummary[]> {
+    const r = await this.request<{ sessions: RecentChatSummary[] }>(
+      `/api/chat-history/sessions?limit=${encodeURIComponent(String(limit))}`,
+    );
+    return r.sessions ?? [];
+  }
 
   async createSession(params: CreateSessionParams): Promise<string> {
     const r = await this.request<{ sessionId: string }>('/api/agent-sessions', {

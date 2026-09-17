@@ -11,6 +11,7 @@ import { createEditWorkflowCommand } from './commands/edit.js';
 import { createIterateCommand } from './commands/iterate.js';
 import { createListCommand } from './commands/list.js';
 import { createPersonasCommand } from './commands/personas.js';
+import { createProjectsCommand } from './commands/projects.js';
 import { createRunCommand } from './commands/run.js';
 import { createSessionCommand } from './commands/session.js';
 import { InteractiveSession } from './lib/interactive-session.js';
@@ -29,6 +30,7 @@ program.addCommand(createIterateCommand());
 program.addCommand(createListCommand());
 program.addCommand(createConnectionsCommand());
 program.addCommand(createPersonasCommand());
+program.addCommand(createProjectsCommand());
 program.addCommand(createChatCommand());
 program.addCommand(createEditWorkflowCommand());
 

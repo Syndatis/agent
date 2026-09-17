@@ -96,6 +96,36 @@ describe('ServerClient transport', () => {
     );
   });
 
+  it('carries the project and task onto the creation payload, and asks for archived projects', async () => {
+    const bodies: Array<string | undefined> = [];
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.endsWith('/api/sessions')) return jsonResponse({ sessionCookie: 'sid=ok' });
+      bodies.push(init?.body as string | undefined);
+      if (url.includes('/api/projects')) return jsonResponse({ projects: [] });
+      return jsonResponse({ sessionId: 'chat/1' });
+    }));
+
+    const client = new ServerClient({ baseUrl: 'http://agent.test', apiKey: 'secret' });
+    await client.listProjects({ includeArchived: true });
+    await client.createSession({
+      type: 'chat',
+      projectDirectory: '/devel/checkout',
+      projectId: 'my-rpg-engine',
+      taskId: 'my-rpg-engine:combat',
+    });
+
+    expect(urls).toContain('http://agent.test/api/projects?includeArchived=1');
+    expect(JSON.parse(bodies[1]!)).toEqual({
+      type: 'chat',
+      projectDirectory: '/devel/checkout',
+      projectId: 'my-rpg-engine',
+      taskId: 'my-rpg-engine:combat',
+    });
+  });
+
   it('stops a reconnect wait promptly when aborted', async () => {
     vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
       if (String(input).endsWith('/api/sessions')) return jsonResponse({ sessionCookie: 'sid=ok' });
