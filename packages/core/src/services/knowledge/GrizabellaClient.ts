@@ -182,6 +182,10 @@ export class GrizabellaClient implements KnowledgeStore {
     return (await this.call<StoreObject[] | null>('find_objects', args)) ?? [];
   }
 
+  async deleteObject(id: string, typeName: string): Promise<boolean> {
+    return (await this.call<boolean | null>('delete_object', { object_id: id, type_name: typeName })) === true;
+  }
+
   async addRelation(rel: StoreRelation): Promise<StoreRelation> {
     const stored = await this.call<StoreRelation | null>('add_relation', { relation: rel });
     return stored ?? rel;

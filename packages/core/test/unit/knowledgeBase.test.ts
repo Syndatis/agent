@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import {
   CONFLICTS_WITH_RELATION,
+  KNOWLEDGE_EMBEDDING,
   KNOWLEDGE_OBJECT_TYPE,
   KnowledgeBase,
   SUPERSEDES_RELATION,
@@ -34,7 +35,7 @@ describe('schema', () => {
     expect(store.calls.createObjectType).toBe(1);
     expect(store.objectTypes.has(KNOWLEDGE_OBJECT_TYPE)).toBe(true);
     expect([...store.relationTypes.keys()].sort()).toEqual([CONFLICTS_WITH_RELATION, SUPERSEDES_RELATION]);
-    expect(store.embeddings.get('KnowledgeEntry_search')?.embedding_model).toBe('test-model');
+    expect(store.embeddings.get(KNOWLEDGE_EMBEDDING)?.embedding_model).toBe('test-model');
 
     // A second base over the same store finds the schema and does not recreate it.
     const again = new KnowledgeBase(store);

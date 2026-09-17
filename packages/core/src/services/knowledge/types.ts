@@ -6,6 +6,10 @@
  * so tests can stand in an in-memory store for the real MCP server.
  */
 
+import type { KnowledgeScope } from '../workspace/types.js';
+
+export type { KnowledgeScope };
+
 /** How well the claim was checked when it was written. */
 export type KnowledgeConfidence = 'verified' | 'likely' | 'unverified';
 
@@ -21,6 +25,20 @@ export type KnowledgeStatus = 'active' | 'superseded' | 'conflict';
 
 export interface KnowledgeEntry {
   id: string;
+  /**
+   * Where the claim is valid, and therefore who can read it.
+   *
+   * - `global`: true anywhere. Note that knowledge ABOUT a particular public
+   *   project is global — how llama.cpp's allocator works is true for anyone
+   *   reading that code.
+   * - `project`: true only inside one of the user's projects (`scopeId` is
+   *   its project id) — its conventions, its private decisions.
+   * - `task`: the working knowledge of one task (`scopeId` is its task id) —
+   *   a PR, a feature, a research question spanning several sessions.
+   */
+  scope: KnowledgeScope;
+  /** The project id or task id the scope names; absent for global. */
+  scopeId?: string;
   /** Broad kind: `library`, `tool`, `api`, `project`, `convention`, `hardware`… */
   type: string;
   /** Narrower kind inside the type: `ml`, `web`, `build`… */
@@ -39,8 +57,12 @@ export interface KnowledgeEntry {
   tags: string[];
   /** Who wrote it — a persona id, `chat`, or a workflow name. */
   origin?: string;
-  /** The project directory the knowledge was learned in, when there was one. */
-  project?: string;
+  /**
+   * The directory the knowledge was learned in, when there was one. Provenance
+   * only — a directory is NOT a project, and knowledge learned in one may be
+   * global (see {@link KnowledgeEntry.scope}).
+   */
+  workingDirectory?: string;
   version: number;
   /** For a superseded entry: the id of what replaced it, if anything did. */
   supersededBy?: string;
@@ -51,6 +73,10 @@ export interface KnowledgeEntry {
 }
 
 export interface NewKnowledgeEntry {
+  /** Defaults to `global`: most of what agents verify is true anywhere. */
+  scope?: KnowledgeScope;
+  /** Required for `project` / `task` scope; ignored for global. */
+  scopeId?: string;
   type: string;
   subtype: string;
   topic: string;
@@ -60,10 +86,13 @@ export interface NewKnowledgeEntry {
   confidence?: KnowledgeConfidence;
   tags?: string[];
   origin?: string;
-  project?: string;
+  workingDirectory?: string;
 }
 
 export interface KnowledgeEntryChanges {
+  /** Re-file the entry into another scope; `scopeId` comes with it. */
+  scope?: KnowledgeScope;
+  scopeId?: string;
   title?: string;
   content?: string;
   evidence?: string;
@@ -74,7 +103,28 @@ export interface KnowledgeEntryChanges {
   topic?: string;
 }
 
+/**
+ * The scopes a reader may see: global always, plus its own project's and its
+ * own task's. Absent means global only — a caller outside any session.
+ */
+export interface ScopeVisibility {
+  projectId?: string;
+  taskId?: string;
+}
+
 export interface KnowledgeQuery {
+  /** Narrow to one scope; by default every scope the reader can see. */
+  scope?: KnowledgeScope;
+  /** Narrow to one particular project or task, by its id. */
+  scopeId?: string;
+  /** The reader's project and task. Omitted: global entries only. */
+  visibleTo?: ScopeVisibility;
+  /**
+   * See every scope, whoever it belongs to. For the USER's own view of their
+   * base — they own all of it — never for an agent, whose whole point is that
+   * one project's knowledge does not reach another's session.
+   */
+  includeAllScopes?: boolean;
   type?: string;
   subtype?: string;
   topic?: string;
@@ -91,6 +141,17 @@ export interface KnowledgeTopic {
   /** Live entries (active + conflict). */
   count: number;
   conflicts: number;
+  updatedAt: string;
+}
+
+/** How many live entries each scope holds; the shape of the base at a glance. */
+export interface ScopeSummary {
+  scope: KnowledgeScope;
+  /** Absent for global. */
+  scopeId?: string;
+  entries: number;
+  conflicts: number;
+  /** Most recent write in this scope. */
   updatedAt: string;
 }
 
@@ -183,6 +244,8 @@ export interface KnowledgeStore {
   createRelationType(def: StoreRelationTypeDef): Promise<void>;
   createEmbeddingDefinition(def: StoreEmbeddingDef): Promise<void>;
   upsertObject(obj: StoreObject): Promise<StoreObject>;
+  /** Remove one object for good. False when there was nothing to remove. */
+  deleteObject(id: string, typeName: string): Promise<boolean>;
   getObject(id: string, typeName: string): Promise<StoreObject | null>;
   /** Equality filter on properties; every criterion must match. */
   findObjects(typeName: string, filter: Record<string, unknown>, limit?: number): Promise<StoreObject[]>;

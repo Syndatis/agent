@@ -31,8 +31,11 @@ import {
   type KnowledgeBase,
   type KnowledgeConfidence,
   type KnowledgeEntry,
+  type KnowledgeScope,
   type KnowledgeTopic,
+  type ScopeVisibility,
 } from '../../../services/knowledge/index.js';
+import { getWorkspaceScope, type WorkspaceScope } from '../../../services/workspace/index.js';
 import type { NativePlugin } from '../../types.js';
 
 export const KNOWLEDGE_READ_ABILITY = 'knowledge:read';
@@ -55,11 +58,26 @@ A shared, persistent knowledge base holds what agents have verified about librar
 1. FIRST, on every new task: \`kb_query\` each library, tool, API or subsystem the task names (by type/subtype/topic, or with a \`question\`), before reading code or searching the web for it. What comes back was verified by another agent; use it. An entry marked UNRESOLVED CONFLICT carries two positions nobody could settle — treat it as a warning and verify before depending on either.
 2. LAST, before you report: \`kb_add\` each durable thing you established that was not on file — the claim itself (what is true, for which version, with what caveats), the evidence, and an honest confidence. When an entry turns out wrong or outdated, \`kb_update\` it and say why; the old version is kept as history.
 
-Record claims, not narration. Skip anything transient to this session or project (task state, one-off decisions); that belongs in project notes.`;
+Every entry has a SCOPE, which decides where it is valid and who can read it. Pick it when you record:
+
+- \`global\` (the default, and usually right): true anywhere. Knowledge ABOUT a particular public project is global — how llama.cpp's allocator works is true for everyone who reads that code.
+- \`project\`: true only inside the project this session belongs to — its own conventions, its private decisions, its deployment details.
+- \`task\`: the working knowledge of this task, the subject spanning these sessions — what has been tried, what the current shape of the problem is.
+
+A query returns global knowledge plus this session's project and task; nothing from another project ever reaches you.
+
+**The knowledge base is not workflow memory, and the two are easy to confuse.** Workflow memory (\`memory_set\` / \`$memory(...)\`) belongs to ONE RUN: it carries values between the states of that run — the file list being worked through, the draft so far, the current index — and it is gone when the run ends. The knowledge base outlives every run and is read by agents that will never see yours. So: what you need in your next state goes in memory; what is TRUE about a library, a tool, an API or a project goes in the knowledge base. Putting run state in the base pollutes it for everyone; putting a durable finding only in memory throws it away the moment you finish.
+
+Record claims, not narration. Skip anything transient to this session (task state, one-off decisions); that belongs in memory or in the project notes.`;
 
 type IndexCache = { at: number; text: string; available: boolean };
-let indexCache: IndexCache | null = null;
-let indexRefresh: Promise<IndexCache> | null = null;
+/** Keyed by the reader's scope — two projects do not have the same index. */
+const indexCaches = new Map<string, IndexCache>();
+const indexRefreshes = new Map<string, Promise<IndexCache>>();
+
+function scopeKey(scope: ScopeVisibility | undefined): string {
+  return `${scope?.projectId ?? ''}|${scope?.taskId ?? ''}`;
+}
 
 /** Render the live topic index compactly: `library/ml: ggml (4), llama.cpp (7); …`. */
 export function renderTopicIndex(topics: KnowledgeTopic[], cap: number = INDEX_PROMPT_CAP): string {
@@ -77,24 +95,36 @@ export function renderTopicIndex(topics: KnowledgeTopic[], cap: number = INDEX_P
 }
 
 /** Fetch the topic index from the base and cache the rendering. */
-export async function refreshKnowledgeIndex(): Promise<IndexCache> {
-  if (indexRefresh) return indexRefresh;
-  indexRefresh = (async () => {
+export async function refreshKnowledgeIndex(visible?: ScopeVisibility): Promise<IndexCache> {
+  const key = scopeKey(visible);
+  const inflight = indexRefreshes.get(key);
+  if (inflight) return inflight;
+  const refresh = (async () => {
     const access = await openKnowledgeBase();
     const next: IndexCache = access.kb
-      ? { at: Date.now(), text: renderTopicIndex(await access.kb.topics()), available: true }
+      ? { at: Date.now(), text: renderTopicIndex(await access.kb.topics({ visibleTo: visible })), available: true }
       : { at: Date.now(), text: '', available: false };
-    indexCache = next;
+    indexCaches.set(key, next);
     return next;
   })().finally(() => {
-    indexRefresh = null;
+    indexRefreshes.delete(key);
   });
-  return indexRefresh;
+  indexRefreshes.set(key, refresh);
+  return refresh;
 }
 
 /** For tests. */
 export function resetKnowledgeIndexCache(): void {
-  indexCache = null;
+  indexCaches.clear();
+  indexRefreshes.clear();
+}
+
+/** Where the reader stands, for the scope sentence and the topic index. */
+export interface KnowledgeScopeContext {
+  projectId?: string;
+  projectName?: string;
+  taskId?: string;
+  taskName?: string;
 }
 
 export interface KnowledgeContextPrompt {
@@ -108,15 +138,27 @@ export interface KnowledgeContextPrompt {
  * rendered index and refreshes it in the background when stale. Nothing is
  * appended while the base is switched off or known to be unavailable.
  */
-export function appendKnowledgeContext(basePrompt: string): KnowledgeContextPrompt {
+export function appendKnowledgeContext(
+  basePrompt: string,
+  where?: KnowledgeScopeContext,
+): KnowledgeContextPrompt {
   if (!getKnowledgeConfig().enabled) return { prompt: basePrompt, hasKnowledge: false };
-  const cache = indexCache;
+  const visible = where?.projectId ? { projectId: where.projectId, taskId: where.taskId } : undefined;
+  const cache = indexCaches.get(scopeKey(visible));
   if (!cache || Date.now() - cache.at > INDEX_TTL_MS) {
-    void refreshKnowledgeIndex().catch(() => undefined);
+    void refreshKnowledgeIndex(visible).catch(() => undefined);
   }
   if (cache && !cache.available) return { prompt: basePrompt, hasKnowledge: false };
-  const index = cache?.text ? `\n\nTopics currently on file: ${cache.text}` : '';
-  return { prompt: `${basePrompt}\n\n${KNOWLEDGE_PROTOCOL}${index}`, hasKnowledge: true };
+  const index = cache?.text ? `\n\nTopics currently on file here: ${cache.text}` : '';
+  // Naming the project and task is what makes 'project' and 'task' scope
+  // usable: the agent picks how broadly a claim holds, and has to know what
+  // it would be choosing.
+  const placement = where?.projectName
+    ? `\n\nThis session is filed under project **${where.projectName}**` +
+      `${where.taskName ? `, task **${where.taskName}**` : ''}. ` +
+      "'project' and 'task' scope mean those."
+    : '';
+  return { prompt: `${basePrompt}\n\n${KNOWLEDGE_PROTOCOL}${placement}${index}`, hasKnowledge: true };
 }
 
 // ---- tools --------------------------------------------------------------------
@@ -153,7 +195,8 @@ function origin(): string {
   }
 }
 
-function project(): string | undefined {
+/** Provenance: the directory this ran in. NOT the entry's scope. */
+function workingDirectory(): string | undefined {
   try {
     return getEffectiveWorkingDirectory() || undefined;
   } catch {
@@ -161,11 +204,76 @@ function project(): string | undefined {
   }
 }
 
+/** The project and task this session is filed under, or undefined outside one. */
+function sessionScope(): WorkspaceScope | undefined {
+  try {
+    return getWorkspaceScope();
+  } catch {
+    return undefined;
+  }
+}
+
+/** What the caller may read: global, plus this session's project and task. */
+function visibleTo(): ScopeVisibility | undefined {
+  const scope = sessionScope();
+  return scope ? { projectId: scope.projectId, taskId: scope.taskId } : undefined;
+}
+
+/**
+ * Turn the scope an agent asked for into a scope and the id it applies to.
+ * The agent says how broadly the claim holds; which project or task that is
+ * comes from the session, so a model can neither guess an id nor write into
+ * another project.
+ */
+function writeScope(value: unknown): { scope?: KnowledgeScope; scopeId?: string } {
+  const asked = str(value)?.toLowerCase();
+  if (!asked || asked === 'global') return { scope: 'global' };
+  if (asked !== 'project' && asked !== 'task') {
+    throw new Error(`\`scope\` must be 'global', 'project' or 'task' (got '${asked}').`);
+  }
+  const scope = sessionScope();
+  if (!scope) {
+    throw new Error(
+      `This run is not filed under a project or task, so '${asked}' scope has nowhere to go — record it as global, or start the session inside a project.`,
+    );
+  }
+  return asked === 'project'
+    ? { scope: 'project', scopeId: scope.projectId }
+    : { scope: 'task', scopeId: scope.taskId };
+}
+
+/** A read's scope narrowing: absent means everything this session can see. */
+function readScope(value: unknown): KnowledgeScope | undefined {
+  const asked = str(value)?.toLowerCase();
+  if (!asked) return undefined;
+  if (asked !== 'global' && asked !== 'project' && asked !== 'task') {
+    throw new Error(`\`scope\` must be 'global', 'project' or 'task' (got '${asked}').`);
+  }
+  return asked;
+}
+
+const SCOPE_PARAM = {
+  name: 'scope',
+  type: 'string',
+  description:
+    "Where the claim is valid: 'global' (default — true anywhere, including facts about a public project), " +
+    "'project' (only inside this session's project), 'task' (working knowledge of this task).",
+  required: false,
+} as const;
+
+const SCOPE_FILTER_PARAM = {
+  name: 'scope',
+  type: 'string',
+  description: "Narrow to one scope: 'global', 'project' or 'task'. Omit to see everything available here.",
+  required: false,
+} as const;
+
 export function summariseEntry(e: KnowledgeEntry, full: boolean): Record<string, unknown> {
   const out: Record<string, unknown> = {
     id: e.id,
     path: `${e.type}/${e.subtype}/${e.topic}`,
     title: e.title,
+    scope: e.scopeId ? `${e.scope}:${e.scopeId}` : e.scope,
     confidence: e.confidence,
     version: e.version,
     updated: e.updatedAt,
@@ -179,7 +287,7 @@ export function summariseEntry(e: KnowledgeEntry, full: boolean): Record<string,
   if (e.tags.length) out.tags = e.tags;
   if (full) {
     if (e.origin) out.origin = e.origin;
-    if (e.project) out.project = e.project;
+    if (e.workingDirectory) out.learnedIn = e.workingDirectory;
     if (e.supersededBy) out.supersededBy = e.supersededBy;
     if (e.note) out.note = e.note;
     out.created = e.createdAt;
@@ -233,6 +341,7 @@ function makeTools(): Tool[] {
     parameters: [
       ...PATH_PARAMS,
       { name: 'question', type: 'string', description: 'What you want to know, in plain words; matched by meaning.', required: false },
+      SCOPE_FILTER_PARAM,
       { name: 'limit', type: 'integer', description: 'Max entries (default 8, max 50).', required: false },
     ],
     executor: withBase(async (kb, args) => {
@@ -241,6 +350,8 @@ function makeTools(): Tool[] {
         subtype: str(args.subtype),
         topic: str(args.topic),
         text: str(args.question),
+        scope: readScope(args.scope),
+        visibleTo: visibleTo(),
         limit: typeof args.limit === 'number' ? args.limit : undefined,
       });
       return ok({ count: entries.length, entries: entries.map((e) => summariseEntry(e, false)) });
@@ -264,9 +375,14 @@ function makeTools(): Tool[] {
   const kbTopics: Tool = {
     name: 'kb_topics',
     description: 'List what the knowledge base has on file: every type/subtype/topic with its entry count. Narrow by type and/or subtype.',
-    parameters: PATH_PARAMS.slice(0, 2),
+    parameters: [...PATH_PARAMS.slice(0, 2), SCOPE_FILTER_PARAM],
     executor: withBase(async (kb, args) => {
-      const topics = await kb.topics({ type: str(args.type), subtype: str(args.subtype) });
+      const topics = await kb.topics({
+        type: str(args.type),
+        subtype: str(args.subtype),
+        scope: readScope(args.scope),
+        visibleTo: visibleTo(),
+      });
       return ok({ count: topics.length, topics });
     }),
   };
@@ -286,9 +402,11 @@ function makeTools(): Tool[] {
       { name: 'evidence', type: 'string', description: 'How it was established: sources, files, commands, what was observed.', required: false },
       { name: 'confidence', type: 'string', description: "'verified' (checked against source or by running it), 'likely', or 'unverified'.", required: false },
       { name: 'tags', type: 'string', description: 'Comma-separated tags.', required: false },
+      SCOPE_PARAM,
     ],
     executor: withBase(async (kb, args) => {
       const entry = await kb.add({
+        ...writeScope(args.scope),
         type: str(args.type) ?? '',
         subtype: str(args.subtype) ?? '',
         topic: str(args.topic) ?? '',
@@ -298,7 +416,7 @@ function makeTools(): Tool[] {
         confidence: confidence(args.confidence),
         tags: list(args.tags),
         origin: origin(),
-        project: project(),
+        workingDirectory: workingDirectory(),
       });
       return ok({ entry: summariseEntry(entry, false) });
     }),
@@ -318,6 +436,14 @@ function makeTools(): Tool[] {
       { name: 'confidence', type: 'string', description: "'verified', 'likely' or 'unverified'.", required: false },
       { name: 'tags', type: 'string', description: 'Comma-separated tags (full replacement).', required: false },
       { name: 'topic', type: 'string', description: 'Re-file under another topic.', required: false },
+      {
+        name: 'scope',
+        type: 'string',
+        description:
+          "Re-file into another scope: 'global', 'project' or 'task'. Use when an entry turns out to be narrower " +
+          'or broader than it was recorded as.',
+        required: false,
+      },
     ],
     executor: withBase(async (kb, args) => {
       const id = str(args.id);
@@ -331,6 +457,7 @@ function makeTools(): Tool[] {
           confidence: confidence(args.confidence),
           tags: list(args.tags),
           topic: str(args.topic),
+          ...(str(args.scope) ? writeScope(args.scope) : {}),
         },
         str(args.reason) ?? '',
         origin(),
@@ -360,12 +487,14 @@ function makeTools(): Tool[] {
       'Survey the base for consolidation work: every type/subtype/topic with more than one current entry (they may ' +
       'agree, overlap, or contradict — read them), plus pairs of entries that read alike although filed under ' +
       'different topics. Narrow with type/subtype/topic.',
-    parameters: PATH_PARAMS,
+    parameters: [...PATH_PARAMS, SCOPE_FILTER_PARAM],
     executor: withBase(async (kb, args) => {
       const candidates = await kb.findConflictCandidates({
         type: str(args.type),
         subtype: str(args.subtype),
         topic: str(args.topic),
+        scope: readScope(args.scope),
+        visibleTo: visibleTo(),
       });
       return ok(summariseCandidates(candidates));
     }),
@@ -446,7 +575,7 @@ function makeTools(): Tool[] {
     description: 'List every unresolved conflict entry — what the user still owes a decision on.',
     parameters: [],
     executor: withBase(async (kb) => {
-      const entries = await kb.pendingConflicts();
+      const entries = await kb.pendingConflicts({ visibleTo: visibleTo() });
       return ok({ count: entries.length, entries: entries.map((e) => summariseEntry(e, true)) });
     }),
   };

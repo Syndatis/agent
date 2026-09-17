@@ -145,7 +145,7 @@ describe('the system-prompt section', () => {
 
     await refreshKnowledgeIndex();
     const after = appendKnowledgeContext('BASE');
-    expect(after.prompt).toContain('Topics currently on file: library/ml: ggml (1)');
+    expect(after.prompt).toContain('Topics currently on file here: library/ml: ggml (1)');
   });
 
   it('leaves the prompt alone when the base is off or unavailable', async () => {

@@ -18,6 +18,11 @@ export class InMemoryKnowledgeStore implements KnowledgeStore {
   readonly objectTypes = new Map<string, StoreObjectTypeDef>();
   readonly relationTypes = new Map<string, StoreRelationTypeDef>();
   readonly embeddings = new Map<string, StoreEmbeddingDef>();
+  /**
+   * Keyed by type AND id, as the engine is: `get_object_by_id` and
+   * `delete_object` both take a type name, so one id may exist in two types —
+   * which is exactly what a schema migration produces while it runs.
+   */
   readonly objects = new Map<string, StoreObject>();
   readonly relations: StoreRelation[] = [];
   /** Counts, so a test can pin how the base talks to the store. */
@@ -54,14 +59,27 @@ export class InMemoryKnowledgeStore implements KnowledgeStore {
     this.tick('upsertObject');
     if (!this.objectTypes.has(obj.object_type_name)) throw new Error(`Unknown object type ${obj.object_type_name}`);
     const stored = { ...obj, properties: { ...obj.properties }, upsert_date: new Date().toISOString() };
-    this.objects.set(obj.id, stored);
+    this.objects.set(key(obj.id, obj.object_type_name), stored);
     return stored;
+  }
+
+  async deleteObject(id: string, typeName: string): Promise<boolean> {
+    this.tick('deleteObject');
+    if (!this.objects.has(key(id, typeName))) return false;
+    this.objects.delete(key(id, typeName));
+    // A deleted entry leaves no dangling history links behind.
+    for (let i = this.relations.length - 1; i >= 0; i--) {
+      const r = this.relations[i];
+      if (r.source_object_instance_id === id || r.target_object_instance_id === id) {
+        this.relations.splice(i, 1);
+      }
+    }
+    return true;
   }
 
   async getObject(id: string, typeName: string): Promise<StoreObject | null> {
     this.tick('getObject');
-    const obj = this.objects.get(id);
-    return obj && obj.object_type_name === typeName ? obj : null;
+    return this.objects.get(key(id, typeName)) ?? null;
   }
 
   async findObjects(typeName: string, filter: Record<string, unknown>, limit?: number): Promise<StoreObject[]> {
@@ -150,4 +168,9 @@ function parsePredicate(condition: string | undefined): (props: Record<string, u
     throw new Error(`fake store cannot parse predicate clause: ${clause}`);
   });
   return (props) => clauses.every((c) => c(props));
+}
+
+/** The map key: one id may live in several object types at once. */
+export function key(id: string, typeName: string): string {
+  return `${typeName}\u0000${id}`;
 }

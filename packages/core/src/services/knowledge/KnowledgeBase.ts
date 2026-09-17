@@ -15,26 +15,43 @@ import type {
   KnowledgeEntry,
   KnowledgeEntryChanges,
   KnowledgeQuery,
+  KnowledgeScope,
   KnowledgeStatus,
   KnowledgeStore,
   KnowledgeTopic,
   NearDuplicate,
   NewKnowledgeEntry,
+  ScopeSummary,
+  ScopeVisibility,
   StoreObject,
   StorePropertyDef,
 } from './types.js';
 
-export const KNOWLEDGE_OBJECT_TYPE = 'KnowledgeEntry';
-export const KNOWLEDGE_EMBEDDING = 'KnowledgeEntry_search';
-export const SUPERSEDES_RELATION = 'SUPERSEDES';
-export const CONFLICTS_WITH_RELATION = 'CONFLICTS_WITH';
+/**
+ * The scoped schema. Grizabella creates an object type once and cannot add a
+ * column to it later, so giving entries a scope meant a new type — and a
+ * migration, since the old one holds knowledge worth keeping. Everything
+ * written before scopes existed migrates in as `global`, which is what it
+ * effectively was.
+ */
+export const KNOWLEDGE_OBJECT_TYPE = 'KnowledgeEntryV2';
+export const KNOWLEDGE_EMBEDDING = 'KnowledgeEntryV2_search';
+export const SUPERSEDES_RELATION = 'SUPERSEDES_V2';
+export const CONFLICTS_WITH_RELATION = 'CONFLICTS_WITH_V2';
+/** The pre-scope schema, read once to migrate it and never written to again. */
+export const KNOWLEDGE_OBJECT_TYPE_V1 = 'KnowledgeEntry';
+export const SUPERSEDES_RELATION_V1 = 'SUPERSEDES';
+export const CONFLICTS_WITH_RELATION_V1 = 'CONFLICTS_WITH';
 /** Grizabella's own default; changing it later invalidates every stored vector. */
 export const DEFAULT_EMBEDDING_MODEL = 'huggingface/mixedbread-ai/mxbai-embed-large-v1';
 
 const CONFIDENCES: KnowledgeConfidence[] = ['verified', 'likely', 'unverified'];
+const SCOPES: KnowledgeScope[] = ['global', 'project', 'task'];
 const LIVE: KnowledgeStatus[] = ['active', 'conflict'];
 const DEFAULT_QUERY_LIMIT = 8;
 const MAX_QUERY_LIMIT = 50;
+/** What the user's own view may pull back; see `KnowledgeQuery.includeAllScopes`. */
+const MAX_OWNER_QUERY_LIMIT = 500;
 /** Live entries scanned for cross-topic near-duplicates in one consolidation survey. */
 const MAX_DUPLICATE_SCAN = 150;
 const NEAR_DUPLICATE_NEIGHBOURS = 3;
@@ -103,7 +120,13 @@ export class KnowledgeBase {
 
   private async createSchema(): Promise<void> {
     const types = await this.store.listObjectTypes();
-    if (types.includes(KNOWLEDGE_OBJECT_TYPE)) return;
+    if (!types.includes(KNOWLEDGE_OBJECT_TYPE)) await this.createTypes();
+    // Idempotent and resumable: it skips what is already across, so a
+    // migration cut short half way finishes on the next start.
+    if (types.includes(KNOWLEDGE_OBJECT_TYPE_V1)) await this.migrateFromV1();
+  }
+
+  private async createTypes(): Promise<void> {
     const text = (name: string, extra: Partial<StorePropertyDef> = {}): StorePropertyDef => ({
       name,
       data_type: 'TEXT',
@@ -126,7 +149,9 @@ export class KnowledgeBase {
         text('conflict_note'),
         text('tags'),
         text('origin'),
-        text('project'),
+        text('scope', { is_nullable: false, is_indexed: true, description: "'global' | 'project' | 'task'" }),
+        text('scope_id', { is_indexed: true, description: 'project id or task id; empty for global' }),
+        text('working_directory', { description: 'where it was learned — provenance, not scope' }),
         { name: 'version', data_type: 'INTEGER', is_nullable: false },
         text('superseded_by'),
         text('note'),
@@ -155,6 +180,73 @@ export class KnowledgeBase {
       embedding_model: this.options.embeddingModel ?? DEFAULT_EMBEDDING_MODEL,
       description: 'Semantic index over title + content.',
     });
+  }
+
+  /**
+   * Copy the pre-scope entries in as global knowledge, with their history
+   * links. Best-effort per entry: one unreadable row (or a graph tier that is
+   * down) must not stop the rest from coming across, because the alternative
+   * is a base that looks empty.
+   */
+  private async migrateFromV1(): Promise<void> {
+    const legacy = await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE_V1, {});
+    if (legacy.length === 0) return;
+    const present = new Set(
+      (await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, {})).map((o) => String(o.id)),
+    );
+    let copied = 0;
+    let failed = 0;
+    for (const obj of legacy) {
+      if (present.has(String(obj.id))) continue;
+      try {
+        const entry: KnowledgeEntry = {
+          ...fromObject(obj),
+          scope: 'global',
+          scopeId: undefined,
+          // V1 called it `project`, and it always meant the directory.
+          workingDirectory: optionalText(strProp(obj, 'project')),
+        };
+        await this.store.upsertObject(toObject(entry));
+        copied += 1;
+      } catch (err) {
+        failed += 1;
+        console.warn(
+          `[knowledge-base] could not migrate entry ${obj.id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    if (copied === 0 && failed === 0) return;
+    console.warn(
+      `[knowledge-base] migrated ${copied} pre-scope entr${copied === 1 ? 'y' : 'ies'} as global` +
+      `${failed > 0 ? `; ${failed} could not be read` : ''}.`,
+    );
+    for (const obj of legacy) {
+      if (present.has(String(obj.id))) continue;
+      await this.migrateRelations(String(obj.id));
+    }
+  }
+
+  /** Carry one entry's history links into the scoped relation types. */
+  private async migrateRelations(id: string): Promise<void> {
+    const pairs: Array<[string, string]> = [
+      [SUPERSEDES_RELATION_V1, SUPERSEDES_RELATION],
+      [CONFLICTS_WITH_RELATION_V1, CONFLICTS_WITH_RELATION],
+    ];
+    for (const [from, to] of pairs) {
+      try {
+        const relations = await this.store.findRelations({
+          relationType: from,
+          sourceId: id,
+          objectType: KNOWLEDGE_OBJECT_TYPE_V1,
+        });
+        for (const r of relations) {
+          await this.store.addRelation({ ...r, id: randomUUID(), relation_type_name: to });
+        }
+      } catch {
+        // History links are secondary; the claims themselves are already across.
+        return;
+      }
+    }
   }
 
   // ---- reading -------------------------------------------------------------
@@ -187,8 +279,15 @@ export class KnowledgeBase {
    */
   async query(query: KnowledgeQuery): Promise<KnowledgeEntry[]> {
     await this.ensureSchema();
-    const limit = clampLimit(query.limit);
+    // The owner browsing their own base is not spending an agent's context
+    // window, so the tight default cap would only truncate their view.
+    const limit = clampLimit(query.limit, query.includeAllScopes ? MAX_OWNER_QUERY_LIMIT : MAX_QUERY_LIMIT);
     const filter = metadataFilter(query);
+    // A single scope is an equality the store can apply itself; "everything I
+    // can see" is a disjunction it cannot, so that one is filtered here.
+    if (query.scope) filter.scope = normaliseScope(query.scope);
+    if (query.scopeId?.trim()) filter.scope_id = query.scopeId.trim();
+    const visible = scopeFilter(query);
     const statuses: KnowledgeStatus[] = query.includeSuperseded ? ['active', 'conflict', 'superseded'] : LIVE;
 
     if (query.text?.trim()) {
@@ -202,7 +301,7 @@ export class KnowledgeBase {
           );
           return candidates
             .map(fromObject)
-            .filter((e) => matches(e, filter) && statuses.includes(e.status))
+            .filter((e) => matches(e, filter) && visible(e) && statuses.includes(e.status))
             .slice(0, limit);
         } catch (err) {
           // A store without a working similarity search (an older engine, a
@@ -218,7 +317,7 @@ export class KnowledgeBase {
       const objects = await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, filter);
       return objects
         .map(fromObject)
-        .filter((e) => statuses.includes(e.status))
+        .filter((e) => visible(e) && statuses.includes(e.status))
         .map((e) => ({ e, score: wordOverlap(text, `${e.title}\n${e.content}`) }))
         .filter(({ score }) => score > 0)
         .sort((a, b) => b.score - a.score || byRecency(a.e, b.e))
@@ -229,18 +328,30 @@ export class KnowledgeBase {
     const objects = await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, filter);
     return objects
       .map(fromObject)
-      .filter((e) => statuses.includes(e.status))
+      .filter((e) => visible(e) && statuses.includes(e.status))
       .sort(byRecency)
       .slice(0, limit);
   }
 
   /** The live (type, subtype, topic) index — what is on file, at a glance. */
-  async topics(scope: { type?: string; subtype?: string } = {}): Promise<KnowledgeTopic[]> {
+  async topics(
+    scope: {
+      type?: string;
+      subtype?: string;
+      scope?: KnowledgeScope;
+      scopeId?: string;
+      visibleTo?: ScopeVisibility;
+      includeAllScopes?: boolean;
+    } = {},
+  ): Promise<KnowledgeTopic[]> {
     await this.ensureSchema();
     const filter = metadataFilter(scope);
+    if (scope.scope) filter.scope = normaliseScope(scope.scope);
+    if (scope.scopeId?.trim()) filter.scope_id = scope.scopeId.trim();
+    const visible = scopeFilter(scope);
     const live = (await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, filter))
       .map(fromObject)
-      .filter((e) => LIVE.includes(e.status));
+      .filter((e) => visible(e) && LIVE.includes(e.status));
     const index = new Map<string, KnowledgeTopic>();
     for (const e of live) {
       const key = `${e.type}/${e.subtype}/${e.topic}`;
@@ -256,10 +367,78 @@ export class KnowledgeBase {
   }
 
   /** Every unsettled conflict entry, oldest first — the list the user owes a decision on. */
-  async pendingConflicts(): Promise<KnowledgeEntry[]> {
+  async pendingConflicts(options: { visibleTo?: ScopeVisibility } = {}): Promise<KnowledgeEntry[]> {
     await this.ensureSchema();
+    const visible = scopeFilter(options);
     const objects = await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, { status: 'conflict' });
-    return objects.map(fromObject).sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+    return objects
+      .map(fromObject)
+      .filter(visible)
+      .sort((a, b) => a.updatedAt.localeCompare(b.updatedAt));
+  }
+
+  /**
+   * How many live entries each scope holds — the shape of the base, for the
+   * user's own view of it. Not scoped: it is all theirs.
+   */
+  async scopeSummary(): Promise<ScopeSummary[]> {
+    await this.ensureSchema();
+    const live = (await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, {}))
+      .map(fromObject)
+      .filter((e) => LIVE.includes(e.status));
+    const index = new Map<string, ScopeSummary>();
+    for (const entry of live) {
+      const key = `${entry.scope}:${entry.scopeId ?? ''}`;
+      const row = index.get(key) ?? {
+        scope: entry.scope,
+        scopeId: entry.scopeId,
+        entries: 0,
+        conflicts: 0,
+        updatedAt: '',
+      };
+      row.entries += 1;
+      if (entry.status === 'conflict') row.conflicts += 1;
+      if (entry.updatedAt > row.updatedAt) row.updatedAt = entry.updatedAt;
+      index.set(key, row);
+    }
+    return [...index.values()].sort(
+      (a, b) => a.scope.localeCompare(b.scope) || (a.scopeId ?? '').localeCompare(b.scopeId ?? ''),
+    );
+  }
+
+  /**
+   * Remove one entry for good, history and all.
+   *
+   * Distinct from `retire`, which keeps the entry as superseded history and is
+   * what an agent should do when a claim stops being true. This is for the
+   * user deleting something that should never have been recorded.
+   */
+  async deleteEntry(id: string): Promise<boolean> {
+    await this.ensureSchema();
+    return this.store.deleteObject(id, KNOWLEDGE_OBJECT_TYPE);
+  }
+
+  /**
+   * Delete every entry filed under these projects or tasks, for good.
+   *
+   * This is what deleting a task or a project means: its working knowledge
+   * goes with it. Global knowledge is never touched — that is the point of
+   * having recorded it globally.
+   */
+  async purgeScopes(targets: { projectIds?: string[]; taskIds?: string[] }): Promise<{ deleted: number }> {
+    await this.ensureSchema();
+    const ids = new Map<string, KnowledgeScope>();
+    for (const id of targets.projectIds ?? []) ids.set(id, 'project');
+    for (const id of targets.taskIds ?? []) ids.set(id, 'task');
+    if (ids.size === 0) return { deleted: 0 };
+    let deleted = 0;
+    for (const [scopeId, scope] of ids) {
+      const objects = await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, { scope, scope_id: scopeId });
+      for (const obj of objects) {
+        if (await this.store.deleteObject(String(obj.id), KNOWLEDGE_OBJECT_TYPE)) deleted += 1;
+      }
+    }
+    return { deleted };
   }
 
   // ---- writing -------------------------------------------------------------
@@ -269,6 +448,7 @@ export class KnowledgeBase {
     const now = nowIso();
     const entry: KnowledgeEntry = {
       id: randomUUID(),
+      ...resolveScope(input.scope, input.scopeId),
       type: normaliseKey(input.type, 'type'),
       subtype: normaliseKey(input.subtype, 'subtype'),
       topic: normaliseKey(input.topic, 'topic'),
@@ -279,7 +459,7 @@ export class KnowledgeBase {
       status: 'active',
       tags: normaliseTags(input.tags),
       origin: optionalText(input.origin),
-      project: optionalText(input.project),
+      workingDirectory: optionalText(input.workingDirectory),
       version: 1,
       createdAt: now,
       updatedAt: now,
@@ -309,6 +489,11 @@ export class KnowledgeBase {
       type: changes.type !== undefined ? normaliseKey(changes.type, 'type') : old.type,
       subtype: changes.subtype !== undefined ? normaliseKey(changes.subtype, 'subtype') : old.subtype,
       topic: changes.topic !== undefined ? normaliseKey(changes.topic, 'topic') : old.topic,
+      // Re-filing an entry into another scope is a curation act, so it goes
+      // through the same versioning as any other correction.
+      ...(changes.scope !== undefined
+        ? resolveScope(changes.scope, changes.scopeId)
+        : { scope: old.scope, scopeId: old.scopeId }),
       title: changes.title !== undefined ? requireText(changes.title, 'title') : old.title,
       content: changes.content !== undefined ? requireText(changes.content, 'content') : old.content,
       evidence: changes.evidence !== undefined ? optionalText(changes.evidence) : old.evidence,
@@ -350,12 +535,16 @@ export class KnowledgeBase {
    * one live entry, plus pairs of live entries that read alike although filed
    * under different topics (the same fact recorded twice under two names).
    */
-  async findConflictCandidates(scope: { type?: string; subtype?: string; topic?: string } = {}): Promise<ConflictCandidates> {
+  async findConflictCandidates(
+    scope: { type?: string; subtype?: string; topic?: string; scope?: KnowledgeScope; visibleTo?: ScopeVisibility } = {},
+  ): Promise<ConflictCandidates> {
     await this.ensureSchema();
     const filter = metadataFilter(scope);
+    if (scope.scope) filter.scope = normaliseScope(scope.scope);
+    const visible = scopeFilter(scope);
     const live = (await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, filter))
       .map(fromObject)
-      .filter((e) => LIVE.includes(e.status))
+      .filter((e) => visible(e) && LIVE.includes(e.status))
       .sort(byRecency);
 
     const grouped = new Map<string, ConflictGroup>();
@@ -438,7 +627,9 @@ export class KnowledgeBase {
       confidence: input.confidence ?? strongestConfidence(sources),
       tags: input.tags ?? union(sources.map((s) => s.tags)),
       origin: input.origin,
-      project: sources.find((s) => s.project)?.project,
+      scope: sources[0].scope,
+      scopeId: sources[0].scopeId,
+      workingDirectory: sources.find((s) => s.workingDirectory)?.workingDirectory,
     });
     const versioned: KnowledgeEntry = { ...merged, version: Math.max(...sources.map((s) => s.version)) + 1 };
     await this.store.upsertObject(toObject(versioned));
@@ -465,7 +656,9 @@ export class KnowledgeBase {
       confidence: 'unverified',
       tags: union(sources.map((s) => s.tags)),
       origin: input.origin,
-      project: sources.find((s) => s.project)?.project,
+      scope: sources[0].scope,
+      scopeId: sources[0].scopeId,
+      workingDirectory: sources.find((s) => s.workingDirectory)?.workingDirectory,
     });
     const flagged: KnowledgeEntry = {
       ...created,
@@ -489,6 +682,12 @@ export class KnowledgeBase {
 
   // ---- internals ------------------------------------------------------------
 
+  /**
+   * Entries in different scopes are not duplicates of each other, however
+   * alike they read: one is true everywhere and the other only inside a
+   * project. Consolidating across scopes would either leak the narrow one or
+   * hide the broad one, so it is refused.
+   */
   private async loadAll(ids: string[]): Promise<KnowledgeEntry[]> {
     const unique = [...new Set(ids)];
     if (unique.length < 2) throw new Error('At least two distinct entry ids are needed.');
@@ -497,6 +696,13 @@ export class KnowledgeBase {
       const e = await this.get(id);
       if (!e) throw new Error(`No knowledge entry with id ${id}.`);
       if (e.status === 'superseded') throw new Error(`Entry ${id} is already superseded.`);
+      const first = entries[0];
+      if (first && (first.scope !== e.scope || first.scopeId !== e.scopeId)) {
+        throw new Error(
+          `Entries ${first.id} (${describeScope(first)}) and ${id} (${describeScope(e)}) are in different scopes, ` +
+          'so they are not duplicates of each other. Re-file one with kb_update first if they really are the same claim.',
+        );
+      }
       entries.push(e);
     }
     return entries;
@@ -539,7 +745,9 @@ function toObject(entry: KnowledgeEntry): StoreObject {
       conflict_note: entry.conflictNote ?? null,
       tags: entry.tags.length ? entry.tags.join(',') : null,
       origin: entry.origin ?? null,
-      project: entry.project ?? null,
+      scope: entry.scope,
+      scope_id: entry.scopeId ?? null,
+      working_directory: entry.workingDirectory ?? null,
       version: entry.version,
       superseded_by: entry.supersededBy ?? null,
       note: entry.note ?? null,
@@ -568,7 +776,10 @@ export function fromObject(obj: StoreObject): KnowledgeEntry {
     conflictNote: s('conflict_note'),
     tags: normaliseTags(s('tags')?.split(',')),
     origin: s('origin'),
-    project: s('project'),
+    // A row from the pre-scope schema has neither column; it was global.
+    scope: normaliseStoredScope(s('scope')),
+    scopeId: s('scope_id'),
+    workingDirectory: s('working_directory') ?? s('project'),
     version: Number(p.version ?? 1) || 1,
     supersededBy: s('superseded_by'),
     note: s('note'),
@@ -620,9 +831,63 @@ function normaliseTags(tags: string[] | undefined): string[] {
   return [...out];
 }
 
-function clampLimit(limit: number | undefined): number {
+function clampLimit(limit: number | undefined, max: number = MAX_QUERY_LIMIT): number {
   if (!limit || !Number.isFinite(limit) || limit < 1) return DEFAULT_QUERY_LIMIT;
-  return Math.min(Math.floor(limit), MAX_QUERY_LIMIT);
+  return Math.min(Math.floor(limit), max);
+}
+
+/** Validate a write's scope: `project` and `task` must name what they scope to. */
+export function resolveScope(
+  scope: KnowledgeScope | undefined,
+  scopeId: string | undefined,
+): { scope: KnowledgeScope; scopeId?: string } {
+  const value = scope ? normaliseScope(scope) : 'global';
+  if (value === 'global') return { scope: 'global', scopeId: undefined };
+  const id = (scopeId ?? '').trim();
+  if (!id) throw new Error(`\`scopeId\` is required for ${value} scope — which ${value} does this apply to?`);
+  return { scope: value, scopeId: id };
+}
+
+function normaliseScope(value: string): KnowledgeScope {
+  const v = value.trim().toLowerCase();
+  if (!(SCOPES as string[]).includes(v)) {
+    throw new Error(`\`scope\` must be one of ${SCOPES.join(', ')} (got '${value}').`);
+  }
+  return v as KnowledgeScope;
+}
+
+function normaliseStoredScope(value: string | undefined): KnowledgeScope {
+  const v = (value ?? '').trim().toLowerCase();
+  return (SCOPES as string[]).includes(v) ? (v as KnowledgeScope) : 'global';
+}
+
+/**
+ * What a reader may see: global knowledge always, plus the project and task it
+ * is working in. A reader outside any session (a test, a direct tool call)
+ * sees global alone rather than everything — narrow is the safe default when
+ * the caller could not say where it stands.
+ */
+export function scopeFilter(query: {
+  visibleTo?: ScopeVisibility;
+  includeAllScopes?: boolean;
+}): (entry: KnowledgeEntry) => boolean {
+  if (query.includeAllScopes) return () => true;
+  const projectId = query.visibleTo?.projectId;
+  const taskId = query.visibleTo?.taskId;
+  return (entry) => {
+    if (entry.scope === 'global') return true;
+    if (entry.scope === 'project') return !!projectId && entry.scopeId === projectId;
+    return !!taskId && entry.scopeId === taskId;
+  };
+}
+
+function describeScope(entry: KnowledgeEntry): string {
+  return entry.scopeId ? `${entry.scope} ${entry.scopeId}` : entry.scope;
+}
+
+function strProp(obj: StoreObject, key: string): string | undefined {
+  const v = obj.properties?.[key];
+  return typeof v === 'string' && v.length > 0 ? v : undefined;
 }
 
 function metadataFilter(scope: { type?: string; subtype?: string; topic?: string }): Record<string, string> {
