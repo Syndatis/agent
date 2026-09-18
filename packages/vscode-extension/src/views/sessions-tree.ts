@@ -140,7 +140,10 @@ export class ProjectItem extends vscode.TreeItem {
     this.id = `project:${project.id}`;
     this.description = countLabel(node.sessionCount, project.archived);
     this.tooltip = scopeTooltip(project, node.sessionCount, `${node.tasks.length} task(s)`);
-    this.iconPath = new vscode.ThemeIcon(project.archived ? 'archive' : 'folder-library');
+    // Archived keeps the LEVEL glyph and loses its colour instead of turning
+    // into a box: a folded-away project and a folded-away task drew the same
+    // icon, so the one distinction the row still needed was the one it lost.
+    this.iconPath = mutedWhen(project.archived, 'folder-library');
     this.contextValue = scopeContext('project', project);
   }
 
@@ -160,7 +163,7 @@ export class TaskItem extends vscode.TreeItem {
     this.id = `task:${task.id}`;
     this.description = countLabel(node.sessions.length, task.archived);
     this.tooltip = scopeTooltip(task, node.sessions.length, `in ${projectName}`);
-    this.iconPath = new vscode.ThemeIcon(task.archived ? 'archive' : 'checklist');
+    this.iconPath = mutedWhen(task.archived, 'checklist');
     this.contextValue = scopeContext('task', task);
   }
 
@@ -189,6 +192,13 @@ export class NoticeItem extends vscode.TreeItem {
     this.iconPath = new vscode.ThemeIcon('info');
     this.tooltip = detail ? new vscode.MarkdownString(detail) : undefined;
   }
+}
+
+/** The row's own icon, dimmed when the thing it stands for is archived. */
+function mutedWhen(archived: boolean, icon: string): vscode.ThemeIcon {
+  return archived
+    ? new vscode.ThemeIcon(icon, new vscode.ThemeColor('disabledForeground'))
+    : new vscode.ThemeIcon(icon);
 }
 
 /** Any row the view can render. */

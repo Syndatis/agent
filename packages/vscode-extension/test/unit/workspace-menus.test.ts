@@ -87,3 +87,45 @@ describe('every contributed command', () => {
     expect(missing).toEqual([]);
   });
 });
+
+describe('icons that sit next to each other', () => {
+  const iconOf = new Map(manifest.contributes.commands.map((c) => [c.command, c.icon]));
+
+  /** Group menu entries by the place they are drawn in. */
+  function byPlace(menu: string, place: (e: { when?: string }) => string | undefined) {
+    const groups = new Map<string, Array<{ command: string; icon?: string }>>();
+    for (const entry of menus[menu] ?? []) {
+      const key = place(entry);
+      if (!key) continue;
+      const list = groups.get(key) ?? [];
+      list.push({ command: entry.command, icon: iconOf.get(entry.command) });
+      groups.set(key, list);
+    }
+    return groups;
+  }
+
+  /**
+   * Two commands in one title bar drew the same glyph — "Show Session" and
+   * "New Chat" were both a speech bubble, side by side. A shared icon is fine
+   * across views (every delete is a bin); in one row it is a coin toss.
+   */
+  it('no title bar repeats an icon', () => {
+    for (const [view, entries] of byPlace('view/title', (e) => e.when?.split('==').pop()?.trim())) {
+      const icons = entries.map((e) => e.icon).filter((i): i is string => !!i);
+      expect(new Set(icons).size, `${view}: ${icons.join(' ')}`).toBe(icons.length);
+    }
+  });
+
+  it('no row repeats an icon among its hover actions', () => {
+    const inline = new Map<string, string[]>();
+    for (const entry of menus['view/item/context'] ?? []) {
+      if (!entry.group?.startsWith('inline')) continue;
+      const icon = iconOf.get(entry.command);
+      if (!icon) continue;
+      inline.set(entry.when ?? '', [...(inline.get(entry.when ?? '') ?? []), icon]);
+    }
+    for (const [when, icons] of inline) {
+      expect(new Set(icons).size, `${when}: ${icons.join(' ')}`).toBe(icons.length);
+    }
+  });
+});

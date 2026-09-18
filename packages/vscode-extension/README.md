@@ -30,6 +30,9 @@ ones are hidden until **Show or Hide Archived Projects and Tasks** is turned
 on. Deleting a project or task destroys the knowledge scoped to it and moves
 its sessions rather than deleting them, which the confirmation spells out.
 
+An archived project or task keeps its own icon and loses its colour, rather
+than turning into a box that looks the same at both levels.
+
 Sessions can be **dragged** onto another task to re-file them, one or several
 at once (the list allows a multiple selection). Dropping on a project files
 them under its Default task, and dropping beside a session files them next to

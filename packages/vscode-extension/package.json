@@ -90,7 +90,7 @@
         "command": "syndatis.showSession",
         "title": "Session",
         "category": "Syndatis",
-        "icon": "$(comment-discussion)"
+        "icon": "$(window)"
       },
       {
         "command": "syndatis.newChat",
@@ -108,7 +108,7 @@
         "command": "syndatis.runIteratedWorkflow",
         "title": "Run Iterated Workflow",
         "category": "Syndatis",
-        "icon": "$(sync)"
+        "icon": "$(run-all)"
       },
       {
         "command": "syndatis.configureServer",
@@ -182,7 +182,8 @@
       {
         "command": "syndatis.project.unarchive",
         "title": "Unarchive Project",
-        "category": "Syndatis"
+        "category": "Syndatis",
+        "icon": "$(inbox)"
       },
       {
         "command": "syndatis.project.delete",
@@ -211,7 +212,8 @@
       {
         "command": "syndatis.task.unarchive",
         "title": "Unarchive Task",
-        "category": "Syndatis"
+        "category": "Syndatis",
+        "icon": "$(inbox)"
       },
       {
         "command": "syndatis.task.delete",
@@ -229,7 +231,7 @@
         "command": "syndatis.session.move",
         "title": "Move Session to Another Task",
         "category": "Syndatis",
-        "icon": "$(folder-active)"
+        "icon": "$(arrow-right)"
       },
       {
         "command": "syndatis.knowledge.refresh",
@@ -264,13 +266,13 @@
         "command": "syndatis.knowledge.refile",
         "title": "Re-file Entry into Another Scope",
         "category": "Syndatis",
-        "icon": "$(folder-active)"
+        "icon": "$(arrow-swap)"
       },
       {
         "command": "syndatis.knowledge.retire",
         "title": "Retire Entry",
         "category": "Syndatis",
-        "icon": "$(archive)"
+        "icon": "$(circle-slash)"
       },
       {
         "command": "syndatis.knowledge.delete",
