@@ -364,17 +364,17 @@
         {
           "command": "syndatis.runWorkflow",
           "when": "view == syndatis.sessions",
-          "group": "navigation@2"
+          "group": "navigation@3"
         },
         {
           "command": "syndatis.runIteratedWorkflow",
           "when": "view == syndatis.sessions",
-          "group": "navigation@3"
+          "group": "navigation@4"
         },
         {
           "command": "syndatis.project.create",
           "when": "view == syndatis.sessions",
-          "group": "navigation@4"
+          "group": "navigation@2"
         },
         {
           "command": "syndatis.workspace.toggleArchived",
@@ -597,6 +597,21 @@
           "command": "syndatis.mcpServer.delete",
           "when": "view == syndatis.mcpServers",
           "group": "9_delete@1"
+        },
+        {
+          "command": "syndatis.task.create",
+          "when": "view == syndatis.sessions && viewItem =~ /^project\\b/",
+          "group": "navigation@0"
+        },
+        {
+          "command": "syndatis.task.create",
+          "when": "view == syndatis.sessions && viewItem =~ /^task\\b/",
+          "group": "navigation@0"
+        },
+        {
+          "command": "syndatis.project.create",
+          "when": "view == syndatis.sessions && viewItem =~ /^(project|task)\\b/",
+          "group": "navigation@1"
         }
       ],
       "commandPalette": [
@@ -670,7 +685,7 @@
         },
         {
           "command": "syndatis.task.create",
-          "when": "false"
+          "when": "true"
         },
         {
           "command": "syndatis.task.rename",
@@ -733,7 +748,7 @@
         "syndatis.logToFile": {
           "type": "boolean",
           "default": true,
-          "description": "Append run transcripts to ~/.synagent/logs/<executionId>/transcript.jsonl, including every subagent and sub-workflow. Turn off only if the disk cost matters — a transcript is no use if it was not being written when something went wrong."
+          "description": "Append run transcripts to ~/.synagent/logs/<executionId>/transcript.jsonl, including every subagent and sub-workflow. Turn off only if the disk cost matters \u2014 a transcript is no use if it was not being written when something went wrong."
         },
         "syndatis.descriptiveMode": {
           "type": "boolean",
@@ -747,8 +762,8 @@
             "editor"
           ],
           "enumDescriptions": [
-            "Open sessions in the Syndatis side panel — one at a time.",
-            "Open sessions as editor tabs — several at once, and draggable into their own window."
+            "Open sessions in the Syndatis side panel \u2014 one at a time.",
+            "Open sessions as editor tabs \u2014 several at once, and draggable into their own window."
           ],
           "default": "sidebar",
           "description": "Where opening a session puts it. Sidebar mode shows one session at a time; editor mode supports several draggable tabs."

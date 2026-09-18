@@ -153,7 +153,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   register('syndatis.project.unarchive', (item: ProjectItem) => setArchived(workspace, item, false));
   register('syndatis.project.delete', (item: ProjectItem) => removeScope(workspace, item));
 
-  register('syndatis.task.create', (item: ProjectItem) => createTask(workspace, item));
+  register('syndatis.task.create', (item?: ProjectItem | TaskItem) => createTask(workspace, item));
   register('syndatis.task.rename', (item: TaskItem) => renameScope(workspace, item));
   register('syndatis.task.archive', (item: TaskItem) => setArchived(workspace, item, true));
   register('syndatis.task.unarchive', (item: TaskItem) => setArchived(workspace, item, false));

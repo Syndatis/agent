@@ -64,23 +64,60 @@ export async function createProject({ link, refresh }: WorkspaceCommandDeps): Pr
   });
 }
 
+/**
+ * New task, from a project row, a task row (a sibling), or from nowhere.
+ *
+ * "From nowhere" is the command palette, and it used to return silently
+ * because the handler wanted a row it had not been given — the command was
+ * listed and did nothing. Asking which project is the obvious answer, and it
+ * is also what makes the palette a usable way in.
+ */
 export async function createTask(
   { link, refresh }: WorkspaceCommandDeps,
-  item: ProjectItem | undefined,
+  item: ProjectItem | TaskItem | undefined,
 ): Promise<void> {
   const client = await link.requireClient();
-  if (!client || !item) return;
+  if (!client) return;
+  const target = await resolveProjectFor(client, item);
+  if (!target) return;
   const name = await askName(
-    `New task in ${item.node.project.name}`,
+    `New task in ${target.name}`,
     'A subject that spans more than one session — a PR, a feature, a question',
   );
   if (!name) return;
   const description = await askDescription('What this task covers');
   if (description === undefined) return;
   await run('create the task', refresh, async () => {
-    const task = await client.createTask(item.projectId, name, description || undefined);
+    const task = await client.createTask(target.id, name, description || undefined);
     logInfo(`Created task '${task.id}'.`);
   });
+}
+
+/** Which project a new task belongs to: the row's, or one the user picks. */
+async function resolveProjectFor(
+  client: SyndatisClient,
+  item: ProjectItem | TaskItem | undefined,
+): Promise<{ id: string; name: string } | undefined> {
+  if (item instanceof ProjectItem) {
+    return { id: item.projectId, name: item.node.project.name };
+  }
+  if (item instanceof TaskItem) {
+    return { id: item.node.task.projectId, name: item.projectName };
+  }
+  const projects = await loadProjects(client);
+  if (projects.length === 0) {
+    vscode.window.showWarningMessage('Could not read the project list, so there is nothing to add a task to.');
+    return undefined;
+  }
+  const picked = await vscode.window.showQuickPick(
+    projects.map((project) => ({
+      label: project.name,
+      description: project.archived ? 'archived' : undefined,
+      id: project.id,
+    })),
+    { title: 'New task', placeHolder: 'Which project does this task belong to?' },
+  );
+  return picked ? { id: picked.id, name: picked.label } : undefined;
 }
 
 // ---- renaming and archiving ------------------------------------------------
