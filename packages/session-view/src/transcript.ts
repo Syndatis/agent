@@ -186,6 +186,27 @@ export interface ViewState {
   subagentRunKeys: Record<string, string>;
   /** Run ids whose started event has not yet been matched by a finish. */
   activeSubagentRunIds: Set<string>;
+  /**
+   * Per container, the workflow sources that have opened steps in it and where
+   * each one's steps nest. A delegated workflow is not one emitter: a
+   * ParallelSubagents state runs a worker graph per participant, and a state
+   * can spawn a whole sub-workflow, each transitioning under its own `source`.
+   * Keying steps by state name alone folded every worker's `work` into one box
+   * with a "3" meter and interleaved their calls in it. See {@link sourcePrefix}.
+   */
+  workflowSources: Record<string, WorkflowSources>;
+}
+
+export interface WorkflowSources {
+  /**
+   * Source → the path its steps nest under. The delegated workflow itself maps
+   * to the bare container (its steps sit directly in the persona box, as they
+   * always have); a source that appears while a step is open gets a box of its
+   * own inside that step.
+   */
+  boxes: Record<string, GroupPath>;
+  /** The source that transitioned most recently: where an event whose source opened no step lands. */
+  active?: string;
 }
 
 /**
@@ -228,6 +249,7 @@ export function initialState(): ViewState {
     subagentRuns: {},
     subagentRunKeys: {},
     activeSubagentRunIds: new Set(),
+    workflowSources: {},
   };
 }
 
@@ -705,7 +727,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       // `__foreach_<state>_done` is bookkeeping, not a state the user cares
       // about.
       if (!to || to.startsWith('__foreach_')) return state;
-      openStep(state, 'subworkflow', optStr(data.fromState), to);
+      openStep(state, 'subworkflow', optStr(data.fromState), to, optStr(data.source));
       return state;
     }
 
@@ -731,7 +753,9 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         thinking: optStr(data.thinking),
         source: optStr(data.source) ?? 'sub-workflow',
         ts,
-        path: latestStepVisit(state, 'subworkflow', optStr(data.state)) ?? currentStep(state, 'subworkflow'),
+        path:
+          latestStepVisit(state, 'subworkflow', optStr(data.state), optStr(data.source)) ??
+          currentStep(state, 'subworkflow', optStr(data.source)),
       });
       return state;
     }
@@ -741,7 +765,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       if (!call) return state;
       // Attach to the current step's bubble AND record it as an ordered segment
       // so it interleaves with the reasoning/text instead of vanishing.
-      const target = stepAssistant(state, currentStep(state, 'subworkflow'), optStr(data.source));
+      const target = stepAssistant(state, currentStep(state, 'subworkflow', optStr(data.source)), optStr(data.source));
       if (!addToolCall(target, call, event.seq)) return state;
       appendToolSegment(target, call.id);
       return state;
@@ -812,7 +836,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         source: subagentSource(data),
         ts,
         path: persona
-          ? (optStr(data.source) && latestStepVisit(state, persona, optStr(data.state))) ||
+          ? (optStr(data.source) && latestStepVisit(state, persona, optStr(data.state), optStr(data.source))) ||
             subagentEventPath(state, persona, data)
           : undefined,
       });
@@ -828,7 +852,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       // own collapsible step under the persona, and the step's reasoning, tool
       // calls and content nest inside it.
       const persona = subagentContainer(state, data);
-      if (persona) openStep(state, persona, optStr(data.from) ?? optStr(data.fromState), to);
+      if (persona) openStep(state, persona, optStr(data.from) ?? optStr(data.fromState), to, optStr(data.source));
       return state;
     }
 
@@ -1052,8 +1076,11 @@ function openStep(
   container: string,
   from: string | undefined,
   to: string,
+  source?: string,
 ): GroupPath {
-  const stepKey = stepKeyOf(container, to);
+  const prefix = sourcePrefix(state, container, source) ?? [container];
+  const base = prefix[prefix.length - 1];
+  const stepKey = stepKeyOf(base, to);
   const info = (state.stepInfo[stepKey] ??= { key: stepKey, state: to, iterations: 0 });
   info.iterations += 1;
   // First visit reads best as "where we came from"; once a state is looping, the
@@ -1063,9 +1090,74 @@ function openStep(
   // rather than run them together.
   const iterKey = iterationKeyOf(stepKey, info.iterations);
   state.groupLabels[iterKey] = String(info.iterations);
-  const path: GroupPath = [container, stepKey, iterKey];
-  state.steps[container] = path;
+  const path: GroupPath = [...prefix, stepKey, iterKey];
+  state.steps[base] = path;
+  if (source) state.workflowSources[container].active = source;
   return path;
+}
+
+/**
+ * Where a workflow source's steps nest inside `container`, opening a place for
+ * it on first sight.
+ *
+ * The first source to transition in a run is the delegated workflow itself,
+ * and its steps sit directly under the container. A source that starts
+ * transitioning later, while a step is open, began INSIDE that step — a
+ * ParallelSubagents state's `<state>__<label>` workers, a spawned sub-workflow
+ * — so it gets a box of its own nested in the step that was running when it
+ * appeared. Three parallel workers then read as three boxes under `explore`,
+ * each with its own `work` and `done`, instead of one `work` box with a "3"
+ * meter holding all their calls shuffled together.
+ *
+ * A `<state>__<label>` worker seen before any workflow transition (a stream
+ * joined mid-run) is never taken for the workflow itself: it gets a box under
+ * the container and leaves the top level for the workflow.
+ */
+function sourcePrefix(state: ViewState, container: string, source: string | undefined): GroupPath | undefined {
+  if (!source) return undefined;
+  const sources = (state.workflowSources[container] ??= { boxes: {} });
+  const known = sources.boxes[source];
+  if (known) return known;
+  const hasPrimary = Object.values(sources.boxes).some((prefix) => prefix.length === 1);
+  if (!hasPrimary && !source.includes('__')) {
+    sources.boxes[source] = [container];
+    return sources.boxes[source];
+  }
+  const key = `${container}/${source}`;
+  state.groupLabels[key] = prettyEmitter(source);
+  sources.boxes[source] = [...spawningStep(state, container, source), key];
+  return sources.boxes[source];
+}
+
+/**
+ * The step a newly seen source began inside. A ParallelSubagents worker is
+ * named `<state>__<label>` after the state that runs it, so it goes under a
+ * source whose current step IS that state — the workflow's `explore`, not the
+ * `work` of the sibling worker that happened to transition last. Anything
+ * else (a spawned sub-workflow) began in whatever step was running.
+ */
+function spawningStep(state: ViewState, container: string, source: string): GroupPath {
+  const sources = state.workflowSources[container];
+  const idx = source.lastIndexOf('__');
+  if (sources && idx !== -1) {
+    const parentState = source.slice(0, idx);
+    for (const prefix of Object.values(sources.boxes)) {
+      const step = state.steps[prefix[prefix.length - 1]];
+      const info = step ? state.stepInfo[step[step.length - 2]] : undefined;
+      if (info?.state === parentState) return step!;
+    }
+  }
+  return currentStep(state, container);
+}
+
+/** The path a source's steps nest under, falling back to the active source's, then the container. */
+function knownPrefix(state: ViewState, container: string, source: string | undefined): GroupPath {
+  const sources = state.workflowSources[container];
+  if (!sources) return [container];
+  return (
+    (source ? sources.boxes[source] : undefined) ??
+    (sources.active ? sources.boxes[sources.active] : undefined) ?? [container]
+  );
 }
 
 /** The step group key for a state inside a container. Stable, so visits fold. */
@@ -1159,9 +1251,15 @@ function currentPath(state: ViewState): GroupPath | undefined {
   return undefined;
 }
 
-/** The step currently running in `container`, or the container itself. */
-function currentStep(state: ViewState, container: string): GroupPath {
-  return state.steps[container] ?? [container];
+/**
+ * The step currently running in `container` for `source`, or the container
+ * itself. A source that opened no step of its own — a state's role label,
+ * which the executor is renamed to, rather than the workflow's name — reads
+ * as the source that transitioned most recently.
+ */
+function currentStep(state: ViewState, container: string, source?: string): GroupPath {
+  const prefix = knownPrefix(state, container, source);
+  return state.steps[prefix[prefix.length - 1]] ?? prefix;
 }
 
 /**
@@ -1171,12 +1269,18 @@ function currentStep(state: ViewState, container: string): GroupPath {
  * arrives, the "current" step is already the next state. This puts the text
  * back with the work it summarises.
  */
-function latestStepVisit(state: ViewState, container: string, stateName: string | undefined): GroupPath | undefined {
+function latestStepVisit(
+  state: ViewState,
+  container: string,
+  stateName: string | undefined,
+  source?: string,
+): GroupPath | undefined {
   if (!stateName) return undefined;
-  const stepKey = stepKeyOf(container, stateName);
+  const prefix = knownPrefix(state, container, source);
+  const stepKey = stepKeyOf(prefix[prefix.length - 1], stateName);
   const info = state.stepInfo[stepKey];
   if (!info || info.iterations === 0) return undefined;
-  return [container, stepKey, iterationKeyOf(stepKey, info.iterations)];
+  return [...prefix, stepKey, iterationKeyOf(stepKey, info.iterations)];
 }
 
 /**
@@ -1194,7 +1298,8 @@ function subagentEventPath(
   persona: string,
   data: Record<string, unknown>,
 ): GroupPath {
-  return optStr(data.source) ? currentStep(state, persona) : [persona];
+  const source = optStr(data.source);
+  return source ? currentStep(state, persona, source) : [persona];
 }
 
 /**
@@ -1223,6 +1328,40 @@ function rootStep(state: ViewState): GroupPath | undefined {
  */
 function closeSteps(state: ViewState, container: string): void {
   delete state.steps[container];
+  const sources = state.workflowSources[container];
+  if (!sources) return;
+  for (const prefix of Object.values(sources.boxes)) delete state.steps[prefix[prefix.length - 1]];
+  delete state.workflowSources[container];
+}
+
+/**
+ * Whether two group paths belong to concurrent workflow sources: they run
+ * under different source boxes and neither contains the other. Parallel
+ * workers interleave their events, so a sibling's bubble between two of this
+ * step's calls is not the end of this step's turn. Two steps of ONE source
+ * are sequential, never siblings: the bubble after a transition is the end
+ * of the previous step's turn, exactly as before.
+ */
+function isSibling(state: ViewState, a: GroupPath | undefined, b: GroupPath | undefined): boolean {
+  if (!a?.length || !b?.length) return false;
+  if (sourceBoxOf(state, a) === sourceBoxOf(state, b)) return false;
+  const shorter = Math.min(a.length, b.length);
+  for (let i = 0; i < shorter; i++) if (a[i] !== b[i]) return true;
+  return false;
+}
+
+/** The deepest source box on a path: the container itself, or a nested source's own box. */
+function sourceBoxOf(state: ViewState, path: GroupPath): string {
+  const sources = state.workflowSources[path[0]];
+  let box = path[0];
+  if (!sources) return box;
+  const boxKeys = new Set(
+    Object.values(sources.boxes)
+      .filter((prefix) => prefix.length > 1)
+      .map((prefix) => prefix[prefix.length - 1]),
+  );
+  for (const key of path) if (boxKeys.has(key)) box = key;
+  return box;
 }
 
 function samePath(a: GroupPath | undefined, b: GroupPath | undefined): boolean {
@@ -1246,6 +1385,9 @@ function stepAssistant(
     const entry = state.entries[i];
     if (entry.kind === 'assistant') {
       if (samePath(entry.path, path)) return entry;
+      // A concurrent sibling's bubble is looked past: the step's own bubble
+      // is further up, and its calls belong together.
+      if (isSibling(state, entry.path, path)) continue;
       break;
     }
     if (entry.kind === 'user') break;
@@ -1261,6 +1403,9 @@ function finaliseAssistant(
   for (let i = state.entries.length - 1; i >= 0; i--) {
     const entry = state.entries[i];
     if (entry.kind !== 'assistant') continue;
+    // A parallel worker's bubble sitting after ours, open or closed, does not
+    // mean ours is gone; the message belongs to the bubble on its own path.
+    if (isSibling(state, entry.path, final.path)) continue;
     if (!entry.streaming) break;
     if (entry.source !== final.source) break;
     entry.content = final.content || entry.content;
