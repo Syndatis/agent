@@ -76,7 +76,14 @@ export interface OutlineView {
   selected?: string;
 }
 
-export function outlineHtml(nodes: OutlineNode[], view: OutlineView, depth = 0): string {
+/**
+ * Rows nest structurally — a node's children sit in an `.outline-children`
+ * block after its row — and the stylesheet indents each block. Depth used to
+ * ride an inline `style="--depth:N"`, which the webview's Content Security
+ * Policy (`style-src` is the stylesheet alone) silently drops, so every row
+ * sat flush left and the tree read as a list.
+ */
+export function outlineHtml(nodes: OutlineNode[], view: OutlineView): string {
   if (nodes.length === 0) return '';
   return nodes
     .map((node) => {
@@ -92,9 +99,10 @@ export function outlineHtml(nodes: OutlineNode[], view: OutlineView, depth = 0):
       const caret = hasChildren
         ? `<span class="outline-caret" data-fold="${escapeHtml(node.key)}" title="${folded ? 'Expand' : 'Collapse'} in outline">${folded ? '▸' : '▾'}</span>`
         : `<span class="outline-caret leaf"></span>`;
-      const children = hasChildren && !folded ? outlineHtml(node.children, view, depth + 1) : '';
+      const children =
+        hasChildren && !folded ? `<div class="outline-children">${outlineHtml(node.children, view)}</div>` : '';
       return (
-        `<div class="${classes}" data-key="${escapeHtml(node.key)}" style="--depth:${depth}" title="${escapeHtml(node.label)}">` +
+        `<div class="${classes}" data-key="${escapeHtml(node.key)}" title="${escapeHtml(node.label)}">` +
         caret +
         `<span class="outline-label">${escapeHtml(node.label)}</span>` +
         (node.tally ? `<span class="outline-tally">${escapeHtml(node.tally)}</span>` : '') +

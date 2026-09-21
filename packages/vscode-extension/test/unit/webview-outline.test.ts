@@ -41,6 +41,13 @@ function sample(): HTMLElement {
   return root;
 }
 
+/** How many `.outline-children` blocks a row sits inside — its indent level. */
+function depthOf(row: HTMLElement): number {
+  let depth = 0;
+  for (let el = row.parentElement; el; el = el.parentElement) if (el.classList.contains('outline-children')) depth++;
+  return depth;
+}
+
 describe('outline', () => {
   it('mirrors the nesting and order of the transcript boxes', () => {
     const nodes = buildOutline(sample(), decor);
@@ -65,7 +72,10 @@ describe('outline', () => {
     tree.innerHTML = html;
     const rows = [...tree.querySelectorAll<HTMLElement>('.outline-row')];
     expect(rows.map((r) => r.dataset.key)).toEqual(['coder', 'coder/edit', 'coder/edit#2', 'researcher']);
-    expect(rows.map((r) => r.style.getPropertyValue('--depth'))).toEqual(['0', '1', '2', '0']);
+    expect(rows.map(depthOf)).toEqual([0, 1, 2, 0]);
+    // The webview's CSP allows only the stylesheet: an inline style is dropped
+    // silently, which is how the indentation once vanished.
+    expect(html).not.toContain('style=');
     expect(rows[1].classList.contains('selected')).toBe(true);
     expect(rows[1].textContent).toContain('edit');
     expect(rows[1].textContent).toContain('3 / 5');
@@ -98,8 +108,8 @@ describe('outline', () => {
     const html = outlineHtml(tree, { folded: new Set() });
     const rows = document.createElement('div');
     rows.innerHTML = html;
-    expect([...rows.querySelectorAll<HTMLElement>('.outline-row')].map((r) => [r.dataset.key, r.style.getPropertyValue('--depth')])).toEqual([
-      [OUTLINE_ROOT_KEY, '0'], ['coder', '1'], ['coder/edit', '2'], ['coder/edit#2', '3'], ['researcher', '1'],
+    expect([...rows.querySelectorAll<HTMLElement>('.outline-row')].map((r) => [r.dataset.key, depthOf(r)])).toEqual([
+      [OUTLINE_ROOT_KEY, 0], ['coder', 1], ['coder/edit', 2], ['coder/edit#2', 3], ['researcher', 1],
     ]);
   });
 

@@ -421,8 +421,9 @@ pre.code:hover .copy-code {
   margin: 6px 0;
   background: var(--vscode-editorWidget-background, rgba(128, 128, 128, 0.05));
 }
-/* Nested boxes get a faint left accent so depth reads at a glance. */
+/* Nested boxes step in and get a left accent so depth reads at a glance. */
 .group .group {
+  margin-left: 12px;
   border-left: 2px solid var(--vscode-charts-blue, rgba(97, 175, 239, 0.5));
 }
 .group-header {
@@ -942,10 +943,16 @@ body.form #root {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 8px 2px calc(8px + var(--depth, 0) * 12px);
+  padding: 2px 8px;
   cursor: pointer;
   white-space: nowrap;
   user-select: none;
+}
+/* Each level steps in behind a guide line, so the nesting reads as a tree. */
+.outline-children {
+  margin-left: 15px;
+  padding-left: 4px;
+  border-left: 1px solid var(--vscode-tree-indentGuidesStroke, rgba(128, 128, 128, 0.4));
 }
 .outline-row:hover {
   background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.15));
