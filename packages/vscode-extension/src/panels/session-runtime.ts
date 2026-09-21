@@ -71,6 +71,13 @@ export class SessionRuntime {
   private readonly _onDidLoadSnapshot = new vscode.EventEmitter<SessionSnapshot>();
   /** Fires once the snapshot arrives, so a host can set its title/icon. */
   readonly onDidLoadSnapshot = this._onDidLoadSnapshot.event;
+  private readonly _onDidChangeTitle = new vscode.EventEmitter<string>();
+  /**
+   * Fires when the session is titled mid-run. A chat is titled after its
+   * first turn, so a session opened in its own window before that kept the
+   * generic tab title for good.
+   */
+  readonly onDidChangeTitle = this._onDidChangeTitle.event;
 
   constructor(
     private readonly link: ServerLink,
@@ -160,7 +167,16 @@ export class SessionRuntime {
       this.truncated = true;
     }
     this.post({ type: 'event', event });
+    if (event.type === 'title_updated') this.applyTitle(event);
     if (STATUS_EVENTS.has(event.type)) this._onDidChangeStatus.fire();
+  }
+
+  private applyTitle(event: SessionEvent): void {
+    const title = (event.data as { title?: unknown } | undefined)?.title;
+    if (typeof title !== 'string' || !title.trim()) return;
+    // The stream opens after the snapshot resolves, so it is always here.
+    if (this.snapshot) this.snapshot.title = title.trim();
+    this._onDidChangeTitle.fire(this.title);
   }
 
   /**
@@ -316,6 +332,7 @@ export class SessionRuntime {
     this.webview = undefined;
     this._onDidChangeStatus.dispose();
     this._onDidLoadSnapshot.dispose();
+    this._onDidChangeTitle.dispose();
   }
 }
 

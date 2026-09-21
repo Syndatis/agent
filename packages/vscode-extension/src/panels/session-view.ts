@@ -132,8 +132,11 @@ export class SessionViewProvider implements vscode.WebviewViewProvider, vscode.D
       this.runtime = runtime;
       this.runtimeDisposables.push(
         runtime.onDidChangeStatus(() => this._onDidChangeStatus.fire()),
-        runtime.onDidLoadSnapshot((snapshot) => {
-          if (this.view) this.view.title = snapshot.title?.trim() || runtime.title;
+        runtime.onDidLoadSnapshot(() => {
+          if (this.view) this.view.title = runtime.title;
+        }),
+        runtime.onDidChangeTitle((title) => {
+          if (this.view) this.view.title = title;
         }),
       );
     }

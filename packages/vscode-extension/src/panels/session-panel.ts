@@ -39,6 +39,9 @@ export class SessionPanel {
 
     this.disposables.push(
       this.runtime.onDidChangeStatus(() => SessionPanel._onDidChangeSessions.fire()),
+      this.runtime.onDidChangeTitle((title) => {
+        this.panel.title = title;
+      }),
       this.runtime.onDidLoadSnapshot((snapshot) => {
         this.panel.title = this.runtime.title;
         this.panel.iconPath = new vscode.ThemeIcon(
