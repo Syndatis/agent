@@ -102,18 +102,18 @@ describe('main-workflow state grouping', () => {
     expect(tools.map((t) => t.status)).toEqual(['done']);
   });
 
-  it('still shows a flat marker for a delegated transition', () => {
-    // A different emitter has no box of ours to title, so it keeps its marker.
+  it('nests a delegated emitter’s states in a box of their own, inside the running step', () => {
     // rootEmitter is established by the first transition, so send one from the
     // root before the delegated one.
     const state = replay([
       ev('agent_progress', { fromState: 'a', toState: 'b', transition: 'go' }, 'Root'),
       ev('agent_progress', { fromState: 'x', toState: 'y', transition: 'go' }, 'OtherAgent'),
+      ev('tool_call_requested', { id: 't1', name: 'fs_read', arguments: {} }, 'OtherAgent'),
     ]);
-    const markers = state.entries.filter((e) => e.kind === 'transition') as any[];
-    expect(markers).toHaveLength(1);
-    expect(markers[0].to).toBe('y');
-    // ...and the root's own transition became a box instead of a marker.
+    expect(state.entries.filter((e) => e.kind === 'transition')).toHaveLength(0);
     expect(isGroupVisible(state, 'workflow/b')).toBe(true);
+    const call = state.entries.find((e) => (e as any).tools?.length) as any;
+    expect(drawn(state, call.path)).toEqual(['workflow/b', 'workflow/OtherAgent', 'workflow/OtherAgent/y']);
+    expect(state.groupLabels['workflow/OtherAgent']).toBe('OtherAgent');
   });
 });

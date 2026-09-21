@@ -349,14 +349,19 @@ describe('workflow transitions and delegation', () => {
       { type: 'agent_progress', emitter: 'explore__council__primary', data: { toState: 'child-state' } },
     ]);
     expect(state.currentState).toBe('analyse');
-    const marker = state.entries.filter(
-      (e): e is Extract<Entry, { kind: 'transition' }> => e.kind === 'transition',
-    );
-    // Only the delegated transition still produces a marker — the root's became
-    // a box — so the child's is now the first (and only) one.
-    expect(marker).toHaveLength(1);
+    // Neither transition is a flat marker any more: the root's is a top-level
+    // box, the child's a box of its own nested in the root's current step.
+    expect(state.entries.filter((e) => e.kind === 'transition')).toHaveLength(0);
     // Nested parallel-subagent emitters may contain several separators; show the final label.
-    expect(marker[0].emitter).toBe('primary');
+    expect(state.groupLabels['workflow/explore__council__primary']).toBe('primary');
+    expect(state.steps['workflow/explore__council__primary']).toEqual([
+      'workflow',
+      'workflow/analyse',
+      'workflow/analyse#1',
+      'workflow/explore__council__primary',
+      'workflow/explore__council__primary/child-state',
+      'workflow/explore__council__primary/child-state#1',
+    ]);
   });
 
   it('ignores a delegated child’s terminator so the parent keeps running', () => {

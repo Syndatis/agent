@@ -204,3 +204,43 @@ describe('a chat’s directly-run sub-workflow', () => {
     expect(entryOfCall(state, 'p1').tools[0].status).toBe('done');
   });
 });
+
+describe('a directly-run workflow', () => {
+  const root = (type: string, data: Record<string, unknown>, emitter: string) => ({ ...ev(type, data), emitter });
+  const wf = 'research-council';
+
+  it('groups its parallel workers the same way, by emitter', () => {
+    const state = replay([
+      root('agent_start', { initialState: 'explore' }, wf),
+      root('agent_start', { initialState: 'work' }, 'explore__primary'),
+      root('agent_start', { initialState: 'work' }, 'explore__secondary'),
+      root('tool_call_requested', { id: 's1', name: 'fs_read', arguments: {} }, 'explore__secondary'),
+      root('tool_call_requested', { id: 'p1', name: 'fs_read', arguments: {} }, 'explore__primary'),
+      root('tool_call_finished', { id: 'p1', name: 'fs_read', result: 'ok' }, 'explore__primary'),
+      root('agent_progress', { fromState: 'work', toState: 'done' }, 'explore__primary'),
+      root('agent_response', { output: 'findings' }, 'explore__primary'),
+      root('agent_progress', { fromState: 'explore', toState: 'synthesize' }, wf),
+      root('tool_call_requested', { id: 'c1', name: 'kb_record', arguments: {} }, wf),
+    ]);
+
+    expect(pathOfCall(state, 'p1')).toEqual(['workflow/explore', 'workflow/explore__primary', 'workflow/explore__primary/work']);
+    expect(pathOfCall(state, 's1')).toEqual(['workflow/explore', 'workflow/explore__secondary', 'workflow/explore__secondary/work']);
+    expect(entryOfCall(state, 'p1').tools[0].status).toBe('done');
+    expect(pathOfCall(state, 'c1')).toEqual(['workflow/synthesize']);
+    expect(state.currentState).toBe('synthesize');
+    // A worker finishing is not the run finishing.
+    expect(state.status).toBe('running');
+    expect(state.entries.filter((e) => e.kind === 'transition')).toHaveLength(0);
+  });
+
+  it('puts the foreach meter on the looping state instead of drawing a marker per element', () => {
+    const state = replay([
+      root('agent_start', { initialState: 'gather' }, wf),
+      root('agent_progress', { fromState: 'gather', toState: 'process' }, wf),
+      root('agent_progress', { event: 'foreach_progress', state: 'process', completed: 1, total: 4 }, 'foreach:gather'),
+    ]);
+    expect(state.entries.filter((e) => e.kind === 'transition')).toHaveLength(0);
+    expect(stepMeter(state, 'workflow/process')).toEqual({ completed: 1, total: 4 });
+    expect(state.workflowSources['workflow']?.boxes['foreach:gather']).toBeUndefined();
+  });
+});

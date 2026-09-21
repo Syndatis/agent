@@ -435,7 +435,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       const delta = typeof event.data === 'string' ? event.data : str(data.delta);
       if (!delta) return state;
       const source = optStr(data.source);
-      const bubble = streamingBubble(state, source, rootStep(state));
+      const bubble = streamingBubble(state, source, rootStep(state, source ?? event.emitter));
       if (event.type === 'token') {
         bubble.content += delta;
         appendTextSegment(bubble, delta);
@@ -465,7 +465,9 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         thinking: optStr(data.thinking),
         source: optStr(data.source),
         ts,
-        path: latestStepVisit(state, ROOT_CONTAINER, optStr(data.state)) ?? rootStep(state),
+        path:
+          latestStepVisit(state, ROOT_CONTAINER, optStr(data.state), optStr(data.source) ?? event.emitter) ??
+          rootStep(state, optStr(data.source) ?? event.emitter),
       });
       state.sending = false;
       return state;
@@ -509,7 +511,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
     case 'tool_call_requested': {
       const call = normaliseToolCall(data, optStr(data.source) ?? event.emitter);
       if (!call) return state;
-      const target = stepAssistant(state, rootStep(state), undefined);
+      const target = stepAssistant(state, rootStep(state, optStr(data.source) ?? event.emitter), undefined);
       if (!addToolCall(target, call, event.seq)) return state;
       appendToolSegment(target, call.id);
       return state;
@@ -528,7 +530,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         state,
         id,
         name,
-        rootStep(state) ? ROOT_CONTAINER : null,
+        hasRootSteps(state) ? ROOT_CONTAINER : null,
         optStr(data.source) ?? event.emitter,
       );
       if (!call) return state;
@@ -545,43 +547,43 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       // Nothing transitions *into* the initial state, so without this the
       // first state's work would sit outside the boxes every later state gets.
       const initial = optStr(data.initialState);
-      if (initial) openStep(state, ROOT_CONTAINER, undefined, initial);
+      if (!initial) return state;
+      // The run's own agent starts first; a worker or spawned sub-workflow
+      // starting later is a nested source, not a second beginning.
+      if (!state.rootEmitter && event.emitter) state.rootEmitter = event.emitter;
+      openStep(state, ROOT_CONTAINER, undefined, initial, event.emitter);
       return state;
     }
 
     case 'agent_progress':
     case 'state_changed': {
+      // The engine's authoritative X-of-Y for a Foreach worker state. It
+      // names the worker in `state`, so without this it read as a transition
+      // by the `foreach:` emitter and drew a stray marker per element.
+      if (optStr(data.event) === 'foreach_progress') {
+        const worker = optStr(data.state);
+        if (worker) {
+          noteForeachProgress(state, ROOT_CONTAINER, worker, num(data.completed) ?? undefined, num(data.total) ?? undefined);
+        }
+        return state;
+      }
       const to = optStr(data.toState) ?? optStr(data.state);
       // `agent_progress` doubles as a catch-all channel for pseudo-events
-      // (context condensation, stuck recovery, foreach progress). Only the
-      // ones carrying a target state are real transitions.
+      // (context condensation, stuck recovery). Only the ones carrying a
+      // target state are real transitions.
       if (!to) return state;
 
       if (!state.rootEmitter && event.emitter) state.rootEmitter = event.emitter;
       const delegated = Boolean(
         event.emitter && state.rootEmitter && event.emitter !== state.rootEmitter,
       );
-
-      if (!delegated) {
-        state.currentState = to;
-        // The step box's own header carries "from → to", so a flat transition
-        // marker beside it would say the same thing twice. Delegated
-        // transitions still get one: they belong to another emitter and have
-        // no box of ours to title.
-        openStep(state, ROOT_CONTAINER, optStr(data.fromState), to);
-        state.status = 'running';
-        return state;
-      }
-
-      state.entries.push({
-        kind: 'transition',
-        id: nextId(),
-        ts,
-        from: optStr(data.fromState) ?? '',
-        to,
-        transition: optStr(data.transition) ?? '',
-        emitter: prettyEmitter(event.emitter!),
-      });
+      // Every transition opens a step box, whose header carries "from → to".
+      // The run's own steps are the top-level boxes; a delegated emitter's —
+      // a ParallelSubagents worker, a spawned sub-workflow — nest inside the
+      // step that was running when it began, exactly as under a subagent.
+      // Only the run's own state is the session's current state.
+      if (!delegated) state.currentState = to;
+      openStep(state, ROOT_CONTAINER, optStr(data.fromState), to, event.emitter);
       state.status = 'running';
       return state;
     }
@@ -1181,7 +1183,10 @@ function noteForeachProgress(
   completed: number | undefined,
   total: number | undefined,
 ): void {
-  const stepKey = stepKeyOf(container, stateName);
+  // The `foreach:` emitter does not name its workflow, so the meter goes on
+  // the step of the source that transitioned most recently: the one looping.
+  const prefix = knownPrefix(state, container, undefined);
+  const stepKey = stepKeyOf(prefix[prefix.length - 1], stateName);
   const info = (state.stepInfo[stepKey] ??= { key: stepKey, state: stateName, iterations: 0 });
   if (completed !== undefined) info.completed = completed;
   if (total !== undefined) info.total = total;
@@ -1317,8 +1322,13 @@ const ROOT_CONTAINER = 'workflow';
  * box. Returning undefined keeps chats and any pre-first-transition entries
  * flat, exactly as before.
  */
-function rootStep(state: ViewState): GroupPath | undefined {
-  return state.steps[ROOT_CONTAINER];
+function rootStep(state: ViewState, source?: string): GroupPath | undefined {
+  return hasRootSteps(state) ? currentStep(state, ROOT_CONTAINER, source) : undefined;
+}
+
+/** Whether the main workflow has entered any state yet (a chat never does). */
+function hasRootSteps(state: ViewState): boolean {
+  return state.steps[ROOT_CONTAINER] !== undefined || state.workflowSources[ROOT_CONTAINER] !== undefined;
 }
 
 /**
