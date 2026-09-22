@@ -170,7 +170,48 @@ async function fetchSidecarApiKey(): Promise<string | null> {
  * Tries the Tauri sidecar token first, then a stored key from
  * FirstRunSetup. Returns true if a session was created.
  */
+/** Why the last `ensureLoggedIn` returned false, for the setup screen to show. */
+let lastLoginError: string | null = null;
+export function getLastLoginError(): string | null {
+  return lastLoginError;
+}
+
+/**
+ * Turn a failed request into a sentence the setup screen can show. A 401
+ * is the key; anything else is the address, the network, or not a
+ * Syndatis server at all.
+ */
+export function describeLoginFailure(err: unknown, base: string): string {
+  if (err instanceof ApiError) {
+    if (err.status === 401 || err.status === 400) return 'The server rejected this API key.';
+    if (err.status === 0) return `Could not reach ${base}: ${String((err.body as { cause?: string } | undefined)?.cause ?? err.message)}`;
+    return `${base} answered ${err.status}: ${err.message}`;
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * Whether a Syndatis server answers at `base`, with the reason when not:
+ * the unauthenticated health route, so a wrong address, a blocked
+ * network, and a server that is not ours each read differently.
+ */
+export async function checkServer(base: string, timeoutMs = 5000): Promise<{ ok: true } | { ok: false; reason: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${base}/api/health`, { method: 'GET', signal: controller.signal });
+    if (!res.ok) return { ok: false, reason: `${base} answered ${res.status} on /api/health; is this a Syndatis server?` };
+    return { ok: true };
+  } catch (err) {
+    const detail = err instanceof Error ? (err.name === 'AbortError' ? 'timed out' : err.message) : String(err);
+    return { ok: false, reason: `Could not reach ${base}: ${detail}` };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function ensureLoggedIn(): Promise<boolean> {
+  lastLoginError = null;
   let key: string | null = await fetchSidecarApiKey();
   if (!key && typeof localStorage !== 'undefined') {
     key = localStorage.getItem('syndatis.apiKey');
@@ -186,13 +227,17 @@ export async function ensureLoggedIn(): Promise<boolean> {
       : '';
     if (typeof envKey === 'string' && envKey.length > 0) key = envKey;
   }
-  if (!key) return false;
+  if (!key) {
+    lastLoginError = 'This server requires an API key.';
+    return false;
+  }
   try {
     setApiKey(key);
     await login(key);
     return true;
   } catch (err) {
     console.warn('[api] auto-login failed:', err);
+    lastLoginError = describeLoginFailure(err, await resolveServerUrl());
     return false;
   }
 }

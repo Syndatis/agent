@@ -19,6 +19,7 @@ import {
   duplicatePersona,
   ensureLoggedIn,
   getConnections,
+  getLastLoginError,
   getPersonas,
   hasStoredServerUrl,
   isTauriDesktop,
@@ -26,7 +27,7 @@ import {
   savePersona,
   updatePersona,
 } from './lib/api';
-import { resolveSurface } from './lib/surface';
+import { isTauriMobile, resolveSurface } from './lib/surface';
 import MobileApp from './mobile/MobileApp';
 
 // ViewMode: which root view the main panel is showing. 'session' is
@@ -273,11 +274,22 @@ export function App() {
     return <div className="App" />;
   }
   if (firstRun === 'needed') {
+    // Prefer the address the user already gave: after a failed sign-in the
+    // screen must come back with it, not with the webview's own origin
+    // (`http://tauri.localhost` on Android, which is nowhere).
+    const stored = hasStoredServerUrl() ? localStorage.getItem('syndatis.serverUrl') : null;
     const defaultUrl =
-      typeof window !== 'undefined'
+      stored ??
+      (typeof window !== 'undefined' && !isTauriMobile()
         ? `${window.location.protocol}//${window.location.host}`
-        : '';
-    return <FirstRunSetup defaultUrl={defaultUrl} onComplete={() => setFirstRun('ready')} />;
+        : '');
+    return (
+      <FirstRunSetup
+        defaultUrl={defaultUrl}
+        error={getLastLoginError() ?? undefined}
+        onComplete={() => setFirstRun('ready')}
+      />
+    );
   }
   if (!authReady) {
     return <div className="App" />;

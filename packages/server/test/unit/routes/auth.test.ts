@@ -1,7 +1,7 @@
 import express, { type RequestHandler } from 'express';
 import request from 'supertest';
 
-import { requireAuth } from '../../../src/routes/auth.js';
+import { clearHeaderKeyCache, requireAuth } from '../../../src/routes/auth.js';
 import { createStreamTicketsRouter } from '../../../src/routes/streamTickets.js';
 import {
   clearStreamTickets,
@@ -9,11 +9,15 @@ import {
   MAX_OUTSTANDING_STREAM_TICKETS,
 } from '../../../src/routes/streamTicketStore.js';
 
-function buildApp(session: Record<string, unknown> = {}): express.Application {
+function buildApp(
+  session: Record<string, unknown> = {},
+  db?: { get: (sql: string, ...params: unknown[]) => Promise<unknown> },
+): express.Application {
   const app = express();
   app.use(express.json());
   const attachSession: RequestHandler = (req, _res, next) => {
     (req as any).session = session;
+    if (db) (req as any).db = db;
     next();
   };
   app.use(attachSession);
@@ -28,6 +32,7 @@ describe('requireAuth', () => {
 
   beforeEach(() => {
     clearStreamTickets();
+    clearHeaderKeyCache();
     process.env.SIDECAR_AUTH_TOKEN = 'sidecar-secret';
   });
 
@@ -94,5 +99,42 @@ describe('requireAuth', () => {
       .send({ path: '/api/example/stream' });
     expect(issued.status).toBe(201);
     expect(issued.body.ticket).toMatch(/^[A-Za-z0-9_-]{40,}$/);
+  });
+
+  describe('a database key in the x-api-key header', () => {
+    const keys: Record<string, string> = { 'phone-key': 'active', 'old-key': 'revoked' };
+    const db = {
+      calls: 0,
+      async get(_sql: string, key: unknown) {
+        this.calls += 1;
+        const status = keys[String(key)];
+        return status ? { key, status } : undefined;
+      },
+    };
+
+    test('is accepted when active, and sets the session for the cookie path', async () => {
+      const session: Record<string, unknown> = {};
+      const res = await request(buildApp(session, db)).get('/api/protected').set('x-api-key', 'phone-key');
+      expect(res.status).toBe(200);
+      expect(session.apiKey).toBe('phone-key');
+    });
+
+    test('is refused when revoked or unknown', async () => {
+      expect((await request(buildApp({}, db)).get('/api/protected').set('x-api-key', 'old-key')).status).toBe(401);
+      expect((await request(buildApp({}, db)).get('/api/protected').set('x-api-key', 'nope')).status).toBe(401);
+    });
+
+    test('is looked up once per minute, not once per request', async () => {
+      db.calls = 0;
+      const app = buildApp({}, db);
+      await request(app).get('/api/protected').set('x-api-key', 'phone-key');
+      await request(app).get('/api/protected').set('x-api-key', 'phone-key');
+      await request(app).get('/api/protected').set('x-api-key', 'phone-key');
+      expect(db.calls).toBe(1);
+    });
+
+    test('is refused when no database is attached to the request', async () => {
+      expect((await request(buildApp({})).get('/api/protected').set('x-api-key', 'phone-key')).status).toBe(401);
+    });
   });
 });

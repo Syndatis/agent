@@ -1,35 +1,38 @@
 import React, { useState } from 'react';
 
-import { setApiKey, setServerUrl } from '../lib/api';
+import { checkServer, describeLoginFailure, login, setApiKey, setServerUrl } from '../lib/api';
 
 import styles from './FirstRunSetup.module.css';
 
 interface FirstRunSetupProps {
-  /** Called after the user successfully saves a server URL. */
+  /** Called after the server answered and the key (if any) was accepted. */
   onComplete: () => void;
-  /** Default value to prefill — typically `window.location.origin`. */
+  /** Address to prefill: the one the user gave last time, or same-origin on the web. */
   defaultUrl?: string;
+  /** Why the app is back here — a sign-in with the stored credentials failed. */
+  error?: string;
 }
 
 /**
- * Minimal one-shot setup screen for the webapp build.
+ * The connect screen: where the server is and the key it takes.
  *
- * Rendered by App.tsx only when the browser-runtime heuristic decides
- * we need to ask (no Tauri, no stored URL, same-origin probe failed).
- * Not used in the Tauri shell.
- *
- * Keeps the surface intentionally tiny: URL + optional API key, save to
- * localStorage via api.ts, and hand off to App.tsx. No multi-step
- * wizard, no persona creation, no routing — App.tsx conditionally
- * renders this INSTEAD of the main shell until `onComplete` fires.
+ * Shown by the webapp when same-origin serves no Syndatis backend, by the
+ * Android app on every fresh install, and again by either whenever a
+ * sign-in with the stored credentials fails. It verifies before it hands
+ * off: the address must answer on `/api/health`, and the key must be
+ * accepted by `POST /api/sessions`. A blank key is tried too, since a
+ * server may not require one; when it does, that is said here rather than
+ * by the app bouncing straight back to this screen with nothing to show —
+ * which is what it used to do.
  */
-export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({ onComplete, defaultUrl }) => {
+export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({ onComplete, defaultUrl, error: initialError }) => {
   const [url, setUrl] = useState<string>(defaultUrl ?? '');
   const [key, setKey] = useState<string>('');
-  const [error, setError] = useState<string>('');
-  const [saving, setSaving] = useState<boolean>(false);
+  const [error, setError] = useState<string>(initialError ?? '');
+  const [status, setStatus] = useState<string>('');
+  const [busy, setBusy] = useState<boolean>(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = url.trim().replace(/\/+$/, '');
     if (!trimmed) {
@@ -37,42 +40,69 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({ onComplete, defaul
       return;
     }
     try {
-      // Basic sanity check: must parse as an absolute URL.
       new URL(trimmed);
     } catch {
-      setError('Please enter a full URL, e.g. http://localhost:4040');
+      setError('Please enter a full URL, e.g. http://192.168.0.10:4040');
       return;
     }
 
-    setSaving(true);
+    setBusy(true);
     setError('');
     try {
+      setStatus(`Looking for a server at ${trimmed}…`);
+      const reachable = await checkServer(trimmed);
+      if (!reachable.ok) {
+        setError(reachable.reason);
+        return;
+      }
+
       setServerUrl(trimmed);
-      if (key.trim()) {
-        setApiKey(key.trim());
+      const presented = key.trim();
+      setStatus(presented ? 'Checking the API key…' : 'Signing in…');
+      try {
+        await login(presented);
+      } catch (err) {
+        setError(
+          presented
+            ? describeLoginFailure(err, trimmed)
+            : 'This server requires an API key. Create one in the server manager and enter it here.',
+        );
+        return;
+      }
+      if (presented) {
+        setApiKey(presented);
         try {
-          localStorage.setItem('syndatis.apiKey', key.trim());
+          localStorage.setItem('syndatis.apiKey', presented);
         } catch {
-          // non-fatal
+          // non-fatal: the key still works for this run
         }
       }
       onComplete();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-      setSaving(false);
+    } finally {
+      setStatus('');
+      setBusy(false);
     }
   };
 
   return (
     <div className={styles.overlay}>
-      <form className={styles.card} onSubmit={handleSubmit}>
+      <form className={styles.card} onSubmit={handleSubmit} data-testid="first-run">
         <h2 className={styles.title}>Connect to a Syndatis server</h2>
         <p className={styles.subtitle}>
-          Point this webapp at a running @syndatis-agent/server instance. You can change this
-          later from the API Key manager.
+          The address of a running @syndatis-agent/server and, if it requires one, an API key from
+          the server manager.
         </p>
 
-        {error && <div className={styles.error}>{error}</div>}
+        {error && (
+          <div className={styles.error} role="alert" data-testid="first-run-error">
+            {error}
+          </div>
+        )}
+        {status && (
+          <div className={styles.subtitle} role="status">
+            {status}
+          </div>
+        )}
 
         <div className={styles.formGroup}>
           <label htmlFor="first-run-url">Server URL</label>
@@ -82,26 +112,33 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({ onComplete, defaul
             type="url"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
-            placeholder="http://localhost:4040"
+            placeholder="http://192.168.0.10:4040"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
+            inputMode="url"
             autoFocus
           />
         </div>
 
         <div className={styles.formGroup}>
-          <label htmlFor="first-run-key">API key (optional)</label>
+          <label htmlFor="first-run-key">API key</label>
           <input
             id="first-run-key"
             className={styles.input}
             type="password"
             value={key}
             onChange={(e) => setKey(e.target.value)}
-            placeholder="Leave blank to set later"
+            placeholder="Leave blank if the server needs none"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
           />
         </div>
 
         <div className={styles.actions}>
-          <button type="submit" className={styles.primary} disabled={saving}>
-            {saving ? 'Saving…' : 'Continue'}
+          <button type="submit" className={styles.primary} disabled={busy}>
+            {busy ? 'Checking…' : 'Connect'}
           </button>
         </div>
       </form>
