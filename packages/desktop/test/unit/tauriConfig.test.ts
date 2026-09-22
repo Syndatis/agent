@@ -32,4 +32,15 @@ describe('tauri.conf.json content security policies', () => {
       expect(sources, key).toContain('ipc:');
     });
   }
+
+  it('grants the HTTP plugin any host on any port, over http and https', () => {
+    // URLPattern semantics: a pattern without a port matches only the scheme's
+    // default port, so `http://**` refused `http://192.0.2.20:3333` while
+    // looking permissive. `*:*` is any host, any port.
+    const caps = JSON.parse(readFileSync(join(__dirname, '../../src-tauri/capabilities/default.json'), 'utf8')) as {
+      permissions: Array<string | { identifier: string; allow?: Array<{ url: string }> }>;
+    };
+    const http = caps.permissions.find((p): p is { identifier: string; allow?: Array<{ url: string }> } => typeof p !== 'string' && p.identifier === 'http:default');
+    expect(http?.allow?.map((a) => a.url)).toEqual(['http://*:*', 'https://*:*']);
+  });
 });

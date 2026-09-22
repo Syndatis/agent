@@ -1,14 +1,27 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default permissions for the Syndatis Desktop spike window.",
-  "windows": ["main"],
+  "description": "Default permissions for the Syndatis app window: core, native speech-to-text, and HTTP requests from Rust to any server the user points the app at.",
+  "windows": [
+    "main"
+  ],
   "permissions": [
     "core:default",
     "core:window:default",
     "core:window:allow-start-dragging",
     "core:app:default",
     "core:webview:default",
-    "speech:default"
+    "speech:default",
+    {
+      "identifier": "http:default",
+      "allow": [
+        {
+          "url": "http://*:*"
+        },
+        {
+          "url": "https://*:*"
+        }
+      ]
+    }
   ]
 }

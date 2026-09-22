@@ -318,6 +318,10 @@ fn run_mobile() {
         .manage(sidecar_state)
         // Native speech-to-text for the composer's microphone button.
         .plugin(tauri_plugin_speech::init())
+        // Requests from Rust, not the webview: a phone's webview may refuse a
+        // LAN address for reasons of its own (private-network rules, a
+        // vendor policy) that no app configuration can lift.
+        .plugin(tauri_plugin_http::init())
         .invoke_handler(tauri::generate_handler![get_server_url, get_api_key])
         .run(tauri::generate_context!())
         .expect("failed to run Tauri mobile app");

@@ -36,6 +36,9 @@ import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import type { StateGraphConfig } from '@syndatis-agent/core/types/state-machine';
 import type { SessionEvent, SessionSnapshot } from '@syndatis-agent/session-view';
 
+import { resolveFetch, usesNativeFetch } from './native-fetch';
+import { subscribeOverFetch } from './sse-fetch';
+
 export type { ConnectionConfig, PersonaConfig, StateGraphConfig };
 export type { Project, ProjectWithTasks, Task, WorkspaceScope };
 export { ApiError } from '@syndatis-agent/api-client';
@@ -200,7 +203,8 @@ export async function checkServer(base: string, timeoutMs = 5000): Promise<{ ok:
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const violations = watchCspViolations();
   try {
-    const res = await fetch(`${base}/api/health`, { method: 'GET', signal: controller.signal });
+    const doFetch = await resolveFetch();
+    const res = await doFetch(`${base}/api/health`, { method: 'GET', signal: controller.signal });
     if (!res.ok) return { ok: false, reason: `${base} answered ${res.status} on /api/health; is this a Syndatis server?` };
     return { ok: true };
   } catch (err) {
@@ -253,7 +257,8 @@ export async function explainFetchFailure(base: string, err: unknown, violations
   // An opaque (no-cors) request still fails on a network error but succeeds
   // when only the cross-origin headers are missing.
   try {
-    await fetch(`${base}/api/health`, { method: 'GET', mode: 'no-cors', cache: 'no-store' });
+    const doFetch = await resolveFetch();
+    await doFetch(`${base}/api/health`, { method: 'GET', mode: 'no-cors', cache: 'no-store' });
     return `${base} answered, but refused cross-origin access from ${origin} (missing CORS headers). Is this a Syndatis server?`;
   } catch {
     const detail = err instanceof Error ? err.message : String(err);
@@ -356,7 +361,8 @@ async function transport(
     if (apiKey) headers.set('x-api-key', apiKey);
     if (opts.providerApiKey) headers.set('x-provider-api-key', opts.providerApiKey);
     try {
-      return await fetch(`${base}${path}`, {
+      const doFetch = await resolveFetch();
+      return await doFetch(`${base}${path}`, {
         ...init,
         headers,
         credentials: 'include',
@@ -895,6 +901,27 @@ async function subscribeEventStream(
   onError?: (err: Event) => void,
 ): Promise<() => void> {
   const base = await resolveServerUrl();
+
+  // Through Rust there is no EventSource, and no need for a ticket: the
+  // streaming fetch carries the key as a header like every other request.
+  if (usesNativeFetch()) {
+    const fetchImpl = await resolveFetch();
+    return subscribeOverFetch(
+      `${base}${streamPath}`,
+      { fetchImpl, headers: apiKey ? { 'x-api-key': apiKey } : {} },
+      (msg) => {
+        try {
+          const parsed = JSON.parse(msg.data) as SessionEvent;
+          if (parsed.seq === undefined && /^\d+$/.test(msg.id)) parsed.seq = Number(msg.id);
+          onEvent(parsed);
+        } catch (err) {
+          console.warn('[api] Failed to parse SSE payload:', err, msg.data);
+        }
+      },
+      (err) => onError?.(err instanceof Event ? err : new Event('error')),
+    );
+  }
+
   let stopped = false;
   let current: EventSource | null = null;
   let retryTimer: ReturnType<typeof setTimeout> | null = null;
