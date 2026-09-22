@@ -198,15 +198,65 @@ export function describeLoginFailure(err: unknown, base: string): string {
 export async function checkServer(base: string, timeoutMs = 5000): Promise<{ ok: true } | { ok: false; reason: string }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const violations = watchCspViolations();
   try {
     const res = await fetch(`${base}/api/health`, { method: 'GET', signal: controller.signal });
     if (!res.ok) return { ok: false, reason: `${base} answered ${res.status} on /api/health; is this a Syndatis server?` };
     return { ok: true };
   } catch (err) {
-    const detail = err instanceof Error ? (err.name === 'AbortError' ? 'timed out' : err.message) : String(err);
-    return { ok: false, reason: `Could not reach ${base}: ${detail}` };
+    if (err instanceof Error && err.name === 'AbortError') {
+      return { ok: false, reason: `Could not reach ${base}: timed out after ${timeoutMs / 1000} s` };
+    }
+    return { ok: false, reason: await explainFetchFailure(base, err, violations()) };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+interface CspViolation {
+  blockedURI: string;
+  violatedDirective: string;
+}
+
+/**
+ * Start collecting content-security-policy violations; the returned
+ * function hands back those seen so far and stops collecting.
+ */
+function watchCspViolations(): () => CspViolation[] {
+  const seen: CspViolation[] = [];
+  if (typeof document === 'undefined') return () => seen;
+  const onViolation = (event: Event) => {
+    const v = event as Event & Partial<CspViolation>;
+    seen.push({ blockedURI: v.blockedURI ?? '', violatedDirective: v.violatedDirective ?? '' });
+  };
+  document.addEventListener('securitypolicyviolation', onViolation);
+  return () => {
+    document.removeEventListener('securitypolicyviolation', onViolation);
+    return seen;
+  };
+}
+
+/**
+ * "Failed to fetch" is all the browser says, whatever the cause. Tell the
+ * causes apart so the connect screen can name one: the app's own policy
+ * blocked the request, the server answered but refused cross-origin
+ * access, or nothing answered at all. The app's origin is included, since
+ * it decides which of those can happen.
+ */
+export async function explainFetchFailure(base: string, err: unknown, violations: CspViolation[] = []): Promise<string> {
+  const origin = typeof window !== 'undefined' ? window.location.origin : 'unknown origin';
+  const csp = violations.find((v) => v.blockedURI.startsWith(base) || v.violatedDirective.startsWith('connect-src'));
+  if (csp) {
+    return `The app's content security policy blocked the request to ${base} (${csp.violatedDirective}) from ${origin}. This build cannot reach that address; report this.`;
+  }
+  // An opaque (no-cors) request still fails on a network error but succeeds
+  // when only the cross-origin headers are missing.
+  try {
+    await fetch(`${base}/api/health`, { method: 'GET', mode: 'no-cors', cache: 'no-store' });
+    return `${base} answered, but refused cross-origin access from ${origin} (missing CORS headers). Is this a Syndatis server?`;
+  } catch {
+    const detail = err instanceof Error ? err.message : String(err);
+    return `Could not reach ${base} from ${origin}: ${detail}. The address is not listening, or the phone's network cannot reach it.`;
   }
 }
 
