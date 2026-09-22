@@ -10,7 +10,7 @@ import {
     getSharedTokenCalibrationStore,
 } from "../lib/token-counting/TokenCalibrationStore.js";
 import type { TokenUsage, ContextLimitCheck, ContextCondensationResult, TokenTrackingStatus } from "../lib/token-counting/types.js";
-import { getExplicitWorkingDirectory } from '../lib/working-directory.js';
+import { getEffectiveWorkingDirectory } from '../lib/working-directory.js';
 import type { RetryPolicy } from '../types/connection.js';
 import type {
     SegmentTokenHint,
@@ -1012,7 +1012,8 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
     /**
      * Set the maximum token budget for a single tool response.
      * Responses exceeding this limit are truncated with a summary note.
-     * @param tokens Max tokens allowed per tool response (default 15000). Pass 0 to disable.
+     * @param tokens Max tokens allowed per tool response (field default 4000; the
+     *   shipped connection/persona factories set 15000). Pass 0 to disable.
      */
     setToolResponseLimit(tokens: number): void {
         this.maxToolResponseTokens = tokens;
@@ -1048,11 +1049,23 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             // head+tail treatment. `truncated` (without a fullPath) is enough
             // to return here — the envelope is always a safe payload, so we
             // must not fall through to the JSON-breaking substring path.
-            const cwd = getExplicitWorkingDirectory();
+            // Spill inside the tool root. The file-system tools resolve paths
+            // against getEffectiveWorkingDirectory() and refuse anything
+            // outside it, so a spill under ~/.synagent/logs (the fallback when
+            // no directory is passed) would be named by the hint but not
+            // readable. getEffectiveWorkingDirectory() falls back to
+            // process.cwd() — the same root the tools use when no working
+            // directory has been published — so the spill is reachable.
+            // LongOutputStore falls back to ~/.synagent/logs when this
+            // directory is not writable (read-only tree, packaged app, or
+            // <cwd>/.synagent existing as a file), so an unwritable tool root
+            // degrades to a payload a shell can still recover rather than
+            // losing it.
+            const cwd = getEffectiveWorkingDirectory();
             const captured = await captureToolResult(result, {
                 maxChars,
                 label: toolName,
-                ...(cwd ? { directory: path.join(cwd, '.synagent', 'logs') } : {}),
+                directory: path.join(cwd, '.synagent', 'logs'),
             });
             if (captured.truncated) {
                 const estimatedTokens = Math.ceil(result.length / 4);

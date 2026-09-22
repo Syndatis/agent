@@ -102,7 +102,9 @@ function snapTailCutoff(content: string, planned: number): number {
  * path, or `null` if the write failed (read-only fs, disk full). Exposed so
  * callers that build their own truncation envelope (e.g. the JSON-valid one
  * in {@link captureToolResult}) reuse the same on-disk store that
- * {@link captureIfTooLong} writes to. Never throws.
+ * {@link captureIfTooLong} writes to. `content` is written verbatim —
+ * callers that want the spill reformatted do it themselves (see
+ * {@link prettyPrintJson}). Never throws.
  */
 export async function persistFullOutput(
   content: string,
@@ -126,6 +128,35 @@ export async function persistFullOutput(
 }
 
 /**
+ * Persist `content`, preferring `directory` and falling back to the default
+ * `~/.synagent/logs` when that write fails. Returns the path actually written
+ * (and whether the fallback was used), or `null` when both writes failed.
+ *
+ * The fallback is load-bearing: a spill directory inside the tool root is not
+ * always writable — a read-only install tree, a packaged app, a container's
+ * read-only rootfs, or `<cwd>/.synagent` existing as a *file* (ENOTDIR). The
+ * default location is outside the file-system tools' root, so they may refuse
+ * it, but losing the payload outright is worse: a shell-capable session can
+ * still read it, and the envelope names the path that was actually used.
+ */
+async function persistWithFallback(
+  content: string,
+  label: string | undefined,
+  directory: string | undefined,
+): Promise<{ fullPath: string; usedFallback: boolean } | null> {
+  if (directory) {
+    const primary = await persistFullOutput(content, label, directory);
+    if (primary) return { fullPath: primary, usedFallback: false };
+    console.warn(
+      `[LongOutputStore] Spill directory ${directory} was not writable; falling back to the default log directory.`,
+    );
+  }
+  const fallback = await persistFullOutput(content, label);
+  if (!fallback) return null;
+  return { fullPath: fallback, usedFallback: !!directory };
+}
+
+/**
  * If `content` is at or under `maxChars`, return it unchanged.
  * Otherwise persist the full content to `~/.synagent/logs/<id>.log`,
  * then return a head+tail extract referencing that file in the
@@ -146,12 +177,14 @@ export async function captureIfTooLong(
   }
 
   // Persist the full content first so the marker can reference the real
-  // path. If persistence fails (read-only fs, disk full), fall through to
-  // returning the content untruncated rather than mangling the payload.
-  const fullPath = await persistFullOutput(content, options.label, options.directory);
-  if (!fullPath) {
+  // path. If persistence fails entirely (both the requested directory and the
+  // default are unwritable), fall through to returning the content
+  // untruncated rather than mangling the payload.
+  const persisted = await persistWithFallback(content, options.label, options.directory);
+  if (!persisted) {
     return { text: content, truncated: false, originalLength: content.length };
   }
+  const fullPath = persisted.fullPath;
 
   // Build the marker. Worst-case length budget so head + marker +
   // tail respects maxChars even when the marker grows after we
@@ -197,6 +230,87 @@ function isParseableJson(s: string): boolean {
 }
 
 /**
+ * Re-serialize a JSON document with two-space indentation so the persisted
+ * spill is multi-line and a line-range read can window it. Returns `content`
+ * verbatim if it is not parseable, if re-serialization throws, or if the
+ * compact round trip is not byte-identical.
+ *
+ * Only parse→stringify is safe here. Wrapping the RAW text at arbitrary
+ * character offsets would insert newlines inside string literals and corrupt
+ * the document; round-tripping through the JSON parser cannot.
+ *
+ * The identity guard matters: `JSON.parse`→`JSON.stringify` is NOT always the
+ * identity. Integers above 2^53 are rewritten, duplicate keys collapse,
+ * integer-like keys are reordered, and an overflowing numeric literal
+ * (`1e400`) parses to `Infinity` and stringifies to `null`. When the compact
+ * re-serialization differs from the input, indenting it would persist a lossy
+ * copy of the tool result — so the raw bytes are written instead, and the
+ * spill is exactly what the tool returned.
+ *
+ * Note that a top-level scalar (a JSON string, number, boolean or null) has
+ * no structure to indent, so it stays a single line — nothing to window.
+ */
+function prettyPrintJson(content: string): string {
+  try {
+    const value: unknown = JSON.parse(content);
+    // Round-trip through the compact form first: if that is not byte-equal,
+    // the pretty form is not either.
+    if (JSON.stringify(value) !== content) return content;
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return content;
+  }
+}
+
+/**
+ * Recovery procedure for a spilled JSON tool result. The spill is readable
+ * with the standard fs tools, but neither route is obvious: `fs_search`
+ * matches PER LINE (never across lines), so a long value that sits on a single
+ * line has to be windowed with per-line regex windows, while the short
+ * structural lines come from ordinary line-range reads. `window` is passed in
+ * because it is derived from the caller's budget — a window larger than the
+ * budget would be spilled again the moment it was returned.
+ *
+ * The windowing rules matter because `fs_search` returns the match from the
+ * EARLIEST line that satisfies the pattern. The head pattern (`^.{W}`) needs
+ * only `len >= W`, so it always reports the first long line; an interior
+ * pattern (`(?<=^.{OFFSET}).{W}`) needs `len >= OFFSET+W` and can therefore
+ * land on a LATER line. Without the line-identity rule the caller would splice
+ * that later line's text into the first one — a wrong value that still parses.
+ * The stop rule (`OFFSET+W >= L`) and the interior-zero reading are what keep
+ * the walk from stepping past the line or misreading its end as "no long line".
+ *
+ * `fellBackToDefault` is set when the requested spill directory was not
+ * writable and the file landed in the default `~/.synagent/logs` instead —
+ * usually outside the fs tools' root, so the hint has to say so.
+ *
+ * The shell route the hint offers is deliberately node, not `tail -c`/`head -c`:
+ * those count BYTES, while `column`, the regex `.` and every offset here count
+ * UTF-16 code units. On a spill with non-ASCII text (`≤`, `—`, emoji) a byte
+ * offset starts in the wrong place — and can split a UTF-8 sequence — so the
+ * slice silently disagrees with the window the regex route reports.
+ * `String#slice` counts the same units the regex windows do, and the recipe
+ * writes with `process.stdout.write` rather than `-p` so the slice is not
+ * followed by a newline.
+ */
+function buildReadHint(window: number, fullReadRefused: boolean, fellBackToDefault: boolean): string {
+  return (
+    (fellBackToDefault
+      ? "The project-local spill directory was not writable, so the spill went to the fallback path in _fullOutputPath; if fs_read refuses that path, read it with shell_exec. "
+      : '') +
+    'Read _fullOutputPath for the complete result — the JSON tool result saved to disk. ' +
+    (fullReadRefused
+      ? "A full-file read is refused because the spill exceeds the read tool's 30,720-byte cap; the refusal names total_lines. "
+      : 'A full-file read may return it whole; if it is refused as too large, the refusal names total_lines. ') +
+    'Call fs_read(path=_fullOutputPath, start_line=1, end_line=1) to learn total_lines, then read the short structural lines with line ranges. ' +
+    'If total_lines is 1 the file is one line, and a line-range read returns it only to be re-spilled as this head preview — skip to the fs_search windows below. ' +
+    `fs_search matches PER LINE (never across lines), so a value on one long line must be windowed within that line. Find that line with fs_search(path=_fullOutputPath, pattern="^.{${window}}", context_lines=0, max_matches=1): the match is the head of the FIRST line of at least ${window} chars; its 1-based line number is "line"; "truncated": true means more qualifying lines exist. If THAT head probe returns match_count 0, no line is that long, so read it with line ranges: fs_read(start_line=N, end_line=N), which has no byte cap. ` +
+    `Window exactly ONE line: the one the head probe returned. Take head pattern="^.{${window}}" (offset 0), then tail pattern=".{${window}}$" (it reports that same line; its column-1+${window} is that line's length L), then middle pattern="(?<=^.{OFFSET}).{${window}}" for OFFSET=${window},${window * 2},... while OFFSET+${window} < L, every call with context_lines=0, max_matches=1. Step OFFSET by ${window} — NOT by the returned "column" (=OFFSET+1, which never advances). Every probe's "line" MUST equal the head probe's: if it changes, the pattern landed on a LATER, longer line — STOP and do not splice that text in. A middle probe's match_count 0 means you stepped past L, not that no line is that long. Each window is ≤${window} chars, so it survives inline. ` +
+    `Cost: tail/middle probes are quadratic in L (seconds at 100 KB, minutes past 500 KB); fs_search's scan is synchronous, so each one blocks the whole server. If L is more than ~5x ${window}, stop and report or narrow the query, don't tile. Cheap shell route (O(${window})): sed -n 'Np' _fullOutputPath | node -e 'process.stdout.write(require("fs").readFileSync(0,"utf8").slice(OFFSET,OFFSET+${window}))' (N = the line's number; slice = UTF-16 units, an emoji is 2; shell_exec is not confined to the working directory).`
+  );
+}
+
+/**
  * Structure-aware variant of {@link captureIfTooLong} for LLM **tool
  * results**. Many tools return a JSON document (fs_read, fetch_content,
  * web_search, the structured-file tools, the delegate tool's
@@ -205,9 +319,10 @@ function isParseableJson(s: string): boolean {
  * right for line-oriented build/test logs — corrupts the JSON and breaks
  * every downstream `JSON.parse` (the bug this was written to fix).
  *
- * So when the content is valid JSON, this persists the full document and
- * returns a **valid JSON envelope** that names the on-disk copy and carries
- * a head preview, instead of mangling the structure. Non-JSON content falls
+ * So when the content is valid JSON, this persists the full document —
+ * pretty-printed, so a line-range read can window it — and returns a
+ * **valid JSON envelope** that names the on-disk copy and carries a head
+ * preview, instead of mangling the structure. Non-JSON content falls
  * through to the head+tail+marker path. Never throws.
  */
 export async function captureToolResult(
@@ -225,40 +340,81 @@ export async function captureToolResult(
   const firstChar = content.trimStart()[0];
   const looksJson = !!firstChar && '{["-tfn0123456789'.includes(firstChar);
   if (looksJson && isParseableJson(content)) {
-    const fullPath = await persistFullOutput(content, options.label, options.directory);
-    const base = {
+    // Persist the document pretty-printed when it round-trips: compact JSON
+    // (what the kb_* tools emit) is ONE line, and a one-line spill cannot be
+    // windowed by a line-range read. Indenting gives every value its own
+    // line, so the standard line-range read reaches any part of it. The
+    // envelope below still derives from the RAW `content`, so the payload
+    // the model sees is unchanged in size and semantics.
+    //
+    // Persist through the fallback helper: if the requested (project-local)
+    // directory is unwritable the payload must still land somewhere, and the
+    // envelope must name where it actually went.
+    const persisted = await persistWithFallback(
+      prettyPrintJson(content),
+      options.label,
+      options.directory,
+    );
+    const fullPath = persisted?.fullPath ?? null;
+    // Window for the search-based recovery, derived from the budget rather
+    // than hardcoded: a window wider than the budget is spilled again the
+    // moment it is returned, and the budget is not always the production
+    // 45,000 chars (the field default is 4,000 tokens ⇒ 12,000 chars).
+    // Halved for escape headroom — the window is re-serialized inside the
+    // search tool's JSON result.
+    const window = Math.max(512, Math.min(20_000, Math.floor(maxChars / 2)));
+    // The read tool refuses a full-file read only when the file exceeds its
+    // own 30,720-byte cap. A spill is longer than `maxChars` chars, so it is
+    // certainly refused only while `maxChars` exceeds that cap.
+    const fullReadRefused = maxChars > 30 * 1024;
+    const readHint = buildReadHint(window, fullReadRefused, persisted?.usedFallback ?? false);
+    const hasHint = fullPath !== null;
+
+    const base = (withHint: boolean) => ({
       _truncated: true,
       _note: fullPath
         ? 'Tool result exceeded the inline budget; the full JSON was saved to disk.'
         : 'Tool result exceeded the inline budget and could not be persisted; only a head preview is shown.',
       _originalLength: content.length,
       _fullOutputPath: fullPath,
-      ...(fullPath
-        ? { _readHint: 'Use a file-read tool on _fullOutputPath to retrieve the complete JSON.' }
-        : {}),
-    };
+      ...(withHint ? { _readHint: readHint } : {}),
+    });
     // Size the preview against the SERIALIZED envelope, not the raw slice:
     // JSON.stringify can expand a slice by up to ~6x (control chars and lone
     // surrogates become \\uXXXX), so a raw-length budget can overshoot
     // maxChars — and even exceed the original. Binary-search the largest raw
-    // preview whose stringified envelope still fits the cap. (build() length
-    // is monotonic in previewLen, so the search is exact.)
-    const build = (previewLen: number): string =>
-      JSON.stringify({ ...base, _preview: content.slice(0, previewLen) });
-    let lo = 0;
-    let hi = Math.min(content.length, maxChars);
-    let best = 0;
-    while (lo <= hi) {
-      const mid = (lo + hi) >>> 1;
-      if (build(mid).length <= maxChars) {
-        best = mid;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
+    // preview whose stringified envelope still fits the cap. Every candidate
+    // is length-checked before it is accepted, so an accepted build always
+    // fits; the only effect of non-monotonicity (lone-surrogate boundaries)
+    // is that the chosen preview can be smaller than the true maximum.
+    const build = (previewLen: number, withHint: boolean): string =>
+      JSON.stringify({ ...base(withHint), _preview: content.slice(0, previewLen) });
+    const largestFittingPreview = (withHint: boolean): number => {
+      let lo = 0;
+      let hi = Math.min(content.length, maxChars);
+      let best = 0;
+      while (lo <= hi) {
+        const mid = (lo + hi) >>> 1;
+        if (build(mid, withHint).length <= maxChars) {
+          best = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
       }
+      return best;
+    };
+    let withHint = hasHint;
+    let best = largestFittingPreview(withHint);
+    // A very small budget can leave no room even for the recovery hint. Drop
+    // it (as the unpersisted branch already does) rather than returning an
+    // over-budget envelope with an empty preview.
+    if (withHint && build(0, true).length > maxChars) {
+      withHint = false;
+      best = largestFittingPreview(false);
     }
     return {
-      text: build(best),
+      text: build(best, withHint),
       truncated: true,
       fullPath: fullPath ?? undefined,
       originalLength: content.length,

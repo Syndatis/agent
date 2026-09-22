@@ -7,6 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import BaseLLMExecutor from '../../src/classes/BaseLLMExecutor.js';
 import { Tool, ToolCall, Response, StreamingChunk } from '../../src/classes/LLMExecutor.js';
 import { Instrumentation, InstrumentationEvent, InstrumentationEventType } from '../../src/lib/instrumentation.js';
+import { runWithWorkingDirectory } from '../../src/lib/working-directory.js';
+import { createFileSystemPlugin } from '../../src/plugins/builtin/file-system/index.js';
 import { FileService } from '../../src/services/FileService.js';
 
 /**
@@ -210,7 +212,10 @@ describe('BaseLLMExecutor.truncateToolResponseIfNeeded', () => {
         id: 'call_1',
       };
 
-      const result = await executor.executeTool(toolCall);
+      // The spill lands inside the effective working directory (the fs tools
+      // refuse anything outside it), so publish one — otherwise this test
+      // writes into the repo's own .synagent/logs.
+      const result = await runWithWorkingDirectory(testDataDir, () => executor.executeTool(toolCall));
       const resultText = typeof result === 'string' ? result : result.content;
 
       expect(resultText.length).toBeLessThan(50000);
@@ -251,6 +256,84 @@ describe('BaseLLMExecutor.truncateToolResponseIfNeeded', () => {
       // Only ToolCallRequested and ToolCallFinished, no truncation event
       const truncationEvent = emittedEvents.find(e => e.type === InstrumentationEventType.ToolResponseTruncated);
       expect(truncationEvent).toBeUndefined();
+    });
+  });
+
+  describe('spill location', () => {
+    it('spills into the effective working directory, so the fs tools can read it with no working dir published', async () => {
+      // With no working directory published, the spill used to fall back to
+      // ~/.synagent/logs, which resolvePath rejects as outside the tool root —
+      // so the recovery hint named a file the reader could not open.
+      // getEffectiveWorkingDirectory() falls back to process.cwd(), the same
+      // root the tools resolve against, so the spill is always reachable.
+      // (chdir is unavailable in vitest workers, so stand in process.cwd.)
+      vi.spyOn(process, 'cwd').mockReturnValue(testDataDir);
+      executor.setToolResponseLimit(1000);
+      const bigTool: Tool = {
+        name: 'bigTool',
+        description: 'Returns a huge JSON response',
+        parameters: [],
+        executor: async () =>
+          JSON.stringify({ items: Array.from({ length: 2000 }, (_, i) => ({ i })) }),
+      };
+      executor.addTool(bigTool);
+      const toolCall: ToolCall = { name: 'bigTool', arguments: {}, id: 'call_spill' };
+
+      const result = await executor.executeTool(toolCall);
+      const resultText = typeof result === 'string' ? result : result.content;
+      const envelope = JSON.parse(resultText) as { _fullOutputPath?: string };
+      expect(typeof envelope._fullOutputPath).toBe('string');
+      expect(envelope._fullOutputPath!.startsWith(path.join(testDataDir, '.synagent', 'logs'))).toBe(true);
+
+      // The REAL read tool, with no working directory published, opens it.
+      const readTool = createFileSystemPlugin().tools.find((t) => t.name === 'fs_read')!;
+      const raw = await readTool.executor({
+        path: envelope._fullOutputPath!,
+        start_line: 1,
+        end_line: 1,
+      });
+      const parsed = JSON.parse(typeof raw === 'string' ? raw : raw.content) as { ok: boolean };
+      expect(parsed.ok).toBe(true);
+    });
+
+    it('falls back to the default log directory when the tool root is not writable, instead of losing the payload', async () => {
+      // N1 regression: the executor always passes <wd>/.synagent/logs, so an
+      // unwritable tool root (read-only install tree, packaged app, or
+      // <wd>/.synagent existing as a FILE) used to lose the payload entirely —
+      // the envelope came back with no _fullOutputPath and no _readHint, and the
+      // executor returned it without ever reaching the legacy trimmer.
+      vi.spyOn(process, 'cwd').mockReturnValue(testDataDir);
+      // <wd>/.synagent is a file, so <wd>/.synagent/logs cannot be created.
+      await fs.writeFile(path.join(testDataDir, '.synagent'), 'not a directory');
+      executor.setToolResponseLimit(1000);
+      const bigTool: Tool = {
+        name: 'bigTool',
+        description: 'Returns a huge JSON response',
+        parameters: [],
+        executor: async () =>
+          JSON.stringify({ items: Array.from({ length: 2000 }, (_, i) => ({ i })) }),
+      };
+      executor.addTool(bigTool);
+      const toolCall: ToolCall = { name: 'bigTool', arguments: {}, id: 'call_spill_fallback' };
+
+      const result = await executor.executeTool(toolCall);
+      const resultText = typeof result === 'string' ? result : result.content;
+      const envelope = JSON.parse(resultText) as { _fullOutputPath?: string; _readHint?: string };
+
+      // FileService.getSynagentDir is mocked to testDataDir, so the fallback is
+      // <testDataDir>/logs — inside the tool root, hence readable by fs_read.
+      expect(typeof envelope._fullOutputPath).toBe('string');
+      expect(envelope._fullOutputPath!.startsWith(path.join(testDataDir, 'logs'))).toBe(true);
+      expect(typeof envelope._readHint).toBe('string');
+
+      const readTool = createFileSystemPlugin().tools.find((t) => t.name === 'fs_read')!;
+      const raw = await readTool.executor({
+        path: envelope._fullOutputPath!,
+        start_line: 1,
+        end_line: 1,
+      });
+      const parsed = JSON.parse(typeof raw === 'string' ? raw : raw.content) as { ok: boolean };
+      expect(parsed.ok).toBe(true);
     });
   });
 });
