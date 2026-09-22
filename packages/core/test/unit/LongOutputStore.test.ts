@@ -713,6 +713,13 @@ describe('captureToolResult — structure-aware tool-result truncation', () => {
     // N5b: the other real-tool test runs at maxChars 4000 (window 2000) with a
     // long line shorter than the production window, so the production window,
     // the fullReadRefused branch and the real cost path were never exercised.
+    //
+    // That cost is real: an interior probe `(?<=^.{offset}).{window}` makes the
+    // regex engine re-scan `offset` characters at every position of a 46,000-
+    // character line, so each probe is on the order of a billion steps and the
+    // walk runs several. Under two seconds on a workstation, over the 5 s
+    // default on a CI runner — hence the timeout below, not a smaller body:
+    // a smaller body would no longer exceed two production windows.
     const maxChars = 45000;
     const window = 20000;
     const body = 'x'.repeat(46000); // longer than two production windows
@@ -742,5 +749,5 @@ describe('captureToolResult — structure-aware tool-result truncation', () => {
       const trimmed = documented.trim().replace(/,$/, '');
       expect(JSON.parse(trimmed.slice(trimmed.indexOf(': ') + 2))).toBe(body);
     });
-  });
+  }, 60_000);
 });
