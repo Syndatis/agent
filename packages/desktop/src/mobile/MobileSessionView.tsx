@@ -111,11 +111,19 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
       )}
 
       {tab === 'chat' && (
-        <div className={styles.scroll} ref={scrollRef} onScroll={onScroll} role="tabpanel">
-          {stream.loading ? (
-            <div className={styles.empty}>Loading…</div>
-          ) : (
-            <ChatList state={state} options={options} onOpenDelegation={openDelegation} />
+        <div className={styles.relative} style={{ flex: 1, minHeight: 0, display: 'flex' }}>
+          <div className={styles.scroll} ref={scrollRef} onScroll={onScroll} role="tabpanel" style={{ flex: 1 }}>
+            {stream.loading ? (
+              <div className={styles.empty}>Loading…</div>
+            ) : (
+              <ChatList state={state} options={options} onOpenDelegation={openDelegation} />
+            )}
+          </div>
+          {stream.replaying && !stream.loading && (
+            <div className={styles.replaying} role="status" data-testid="mobile-replaying">
+              <span className={styles.spinner} aria-hidden="true" />
+              <span>Replaying conversation history, please wait…</span>
+            </div>
           )}
         </div>
       )}
@@ -134,7 +142,7 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
 
       {tab === 'chat' && !state.awaitingInput && (
         <Composer
-          disabled={stream.loading}
+          disabled={stream.loading || stream.replaying}
           running={running}
           speech={speech}
           speechLanguage={speechLanguage}

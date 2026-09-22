@@ -1,0 +1,19 @@
+[package]
+name = "tauri-plugin-android-shell"
+version = "0.1.0"
+description = "Window chrome for the Syndatis mobile app: keeps the page clear of the system bars and the keyboard."
+edition = "2021"
+rust-version = "1.77"
+links = "tauri-plugin-android-shell"
+build = "build.rs"
+publish = false
+
+[lib]
+name = "tauri_plugin_android_shell"
+path = "src/lib.rs"
+
+[dependencies]
+tauri = { version = "2", default-features = false }
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

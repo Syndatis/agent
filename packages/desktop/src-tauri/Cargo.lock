@@ -3349,7 +3349,7 @@ dependencies = [
 
 [[package]]
 name = "syndatis-desktop-spike"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "getrandom 0.2.17",
  "portpicker",
@@ -3357,6 +3357,7 @@ dependencies = [
  "serde_json",
  "tauri",
  "tauri-build",
+ "tauri-plugin-android-shell",
  "tauri-plugin-http",
  "tauri-plugin-speech",
  "ureq",
@@ -3591,6 +3592,14 @@ dependencies = [
  "serde_json",
  "tauri-utils",
  "walkdir",
+]
+
+[[package]]
+name = "tauri-plugin-android-shell"
+version = "0.1.0"
+dependencies = [
+ "tauri",
+ "tauri-plugin",
 ]
 
 [[package]]

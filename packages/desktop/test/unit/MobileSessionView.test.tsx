@@ -83,6 +83,11 @@ async function mount(speech: SpeechBackend | null = null) {
     await Promise.resolve();
     await Promise.resolve();
   });
+  // The server marks the end of its replay; until then the screen is a
+  // replay in progress and the composer is disabled.
+  await act(async () => {
+    push('replay_complete', { replayed: 0, since: 0 });
+  });
   return view;
 }
 
@@ -95,6 +100,26 @@ afterEach(() => {
 });
 
 describe('MobileSessionView', () => {
+  it('shows the replay overlay until the server says the replay is over', async () => {
+    render(
+      <MobileSessionView sessionId="sess-1" speech={null} showReasoning={false} onToggleReasoning={() => {}} onBack={() => {}} />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      push('message_user', { role: 'user', content: 'earlier' });
+    });
+    expect(screen.getByTestId('mobile-replaying').textContent).toContain('Replaying conversation history');
+    expect((screen.getByTestId('mobile-composer') as HTMLTextAreaElement).disabled).toBe(true);
+    await act(async () => {
+      push('replay_complete', { replayed: 1, since: 0 });
+    });
+    expect(screen.queryByTestId('mobile-replaying')).toBeNull();
+    expect((screen.getByTestId('mobile-composer') as HTMLTextAreaElement).disabled).toBe(false);
+  });
+
   it('shows streamed messages in the chat and sends the composer text', async () => {
     await mount();
     await act(async () => {

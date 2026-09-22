@@ -119,6 +119,15 @@ export class SSEStreamInstrumentation implements Instrumentation {
     if (replayed > 0) {
       console.log(`[SSE→client ${executionId}] replayed ${replayed} buffered event(s) (since #${since})`);
     }
+    // Mark where the replay ends and live events begin. Replayed entries
+    // arrive exactly as they did live — bubbles open, delegations in flight —
+    // so without this a client cannot tell a history being replayed from a
+    // run in progress. No `id:` line: it is not part of the log.
+    try {
+      res.write(`data: ${JSON.stringify({ type: 'replay_complete', data: { replayed, since } })}\n\n`);
+    } catch {
+      set.delete(client);
+    }
   }
 
   /**

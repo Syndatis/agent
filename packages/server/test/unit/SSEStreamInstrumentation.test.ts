@@ -25,13 +25,27 @@ function fakeRes() {
   };
 }
 
-/** Parse `id: N\ndata: {...}\n\n` frames back into {id, event} pairs. */
+/**
+ * Parse `id: N\ndata: {...}\n\n` frames back into {id, event} pairs. The
+ * replay-complete marker carries no id and is not part of the log; it is
+ * left out here and asserted on its own below.
+ */
 function parseFrames(writes: string[]): Array<{ id: number; type: string }> {
-  return writes.map((w) => {
-    const id = Number(/id: (\d+)/.exec(w)?.[1]);
-    const data = JSON.parse(/data: (.*)\n\n$/s.exec(w)![1]);
-    return { id, type: data.type };
-  });
+  return writes
+    .filter((w) => /^id: /.test(w))
+    .map((w) => {
+      const id = Number(/id: (\d+)/.exec(w)?.[1]);
+      const data = JSON.parse(/data: (.*)\n\n$/s.exec(w)![1]);
+      return { id, type: data.type };
+    });
+}
+
+/** The last frame written, parsed. */
+function lastFrame(writes: string[]): { id?: number; type: string; data: unknown } {
+  const w = writes[writes.length - 1];
+  const id = /id: (\d+)/.exec(w)?.[1];
+  const data = JSON.parse(/data: (.*)\n\n$/s.exec(w)![1]);
+  return { id: id === undefined ? undefined : Number(id), type: data.type, data: data.data };
 }
 
 describe('SSEStreamInstrumentation replay buffer', () => {
@@ -66,6 +80,25 @@ describe('SSEStreamInstrumentation replay buffer', () => {
       { id: 1, type: 'subworkflow_started' },
       { id: 3, type: 'subworkflow_tool_call' },
     ]);
+  });
+
+  test('the replay ends with a marker that says how much was replayed, and carries no id', () => {
+    const sse = new SSEStreamInstrumentation();
+    sse.emitToClient('s1', ev('subworkflow_started', {}));
+    sse.emitToClient('s1', ev('subworkflow_tool_call', { id: 't1' }));
+
+    const res = fakeRes();
+    sse.registerClient('s1', res, { replaySince: 1, replayFilter: () => true });
+
+    expect(lastFrame(res.writes)).toEqual({ id: undefined, type: 'replay_complete', data: { replayed: 1, since: 1 } });
+    // A client with nothing to replay still learns that the replay is over.
+    const fresh = fakeRes();
+    sse.registerClient('s1', fresh, { replaySince: 2, replayFilter: () => true });
+    expect(lastFrame(fresh.writes)).toMatchObject({ type: 'replay_complete', data: { replayed: 0 } });
+    // Without a replay filter there is no replay, and no marker either.
+    const live = fakeRes();
+    sse.registerClient('s1', live);
+    expect(live.writes).toEqual([]);
   });
 
   test('a reconnecting client (Last-Event-ID) only replays what it missed', () => {

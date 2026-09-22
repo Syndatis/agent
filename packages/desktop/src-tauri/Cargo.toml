@@ -1,6 +1,6 @@
 [package]
 name = "syndatis-desktop-spike"
-version = "0.0.5"
+version = "0.0.6"
 description = "Tauri 2 desktop shell (de-risk spike) for Syndatis Agent"
 edition = "2021"
 rust-version = "1.77"
@@ -21,3 +21,4 @@ getrandom = "0.2"
 ureq = "3"
 tauri-plugin-speech = { path = "plugins/speech" }
 tauri-plugin-http = "2"
+tauri-plugin-android-shell = { path = "plugins/android-shell" }

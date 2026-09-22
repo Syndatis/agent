@@ -85,6 +85,25 @@ with open(path, 'w', encoding='utf-8') as f:
 PY
 fi
 
+# 2b. Resize the window for the keyboard rather than panning it, so the
+#     composer stays above the keyboard and the system-bar insets the
+#     android-shell plugin applies include the keyboard's height.
+if grep -q 'android:windowSoftInputMode' "$manifest"; then
+    echo "[android-init] AndroidManifest.xml already sets windowSoftInputMode, skipping"
+else
+    echo "[android-init] patching AndroidManifest.xml: windowSoftInputMode=adjustResize"
+    python3 - "$manifest" <<'PY'
+import re, sys
+path = sys.argv[1]
+src = open(path, encoding='utf-8').read()
+new = re.sub(r'(<activity\b)', r'\1\n            android:windowSoftInputMode="adjustResize"', src, count=1)
+if new == src:
+    print('error: could not locate <activity> tag in AndroidManifest.xml', file=sys.stderr)
+    sys.exit(1)
+open(path, 'w', encoding='utf-8').write(new)
+PY
+fi
+
 # 3. Double-check that INTERNET permission is declared. Tauri includes it
 #    by default, but warn if it's ever missing.
 if ! grep -q 'android.permission.INTERNET' "$manifest"; then

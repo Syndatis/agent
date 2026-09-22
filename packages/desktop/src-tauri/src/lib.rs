@@ -322,6 +322,8 @@ fn run_mobile() {
         // LAN address for reasons of its own (private-network rules, a
         // vendor policy) that no app configuration can lift.
         .plugin(tauri_plugin_http::init())
+        // Keeps the page clear of the status bar, navigation bar and keyboard.
+        .plugin(tauri_plugin_android_shell::init())
         .invoke_handler(tauri::generate_handler![get_server_url, get_api_key])
         .run(tauri::generate_context!())
         .expect("failed to run Tauri mobile app");

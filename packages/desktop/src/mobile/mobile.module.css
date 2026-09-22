@@ -143,6 +143,37 @@
   flex-direction: column;
   gap: 8px;
 }
+/* A column flexbox shrinks its children to fit when they overflow, and a
+ * child that clips (the agent bubble, overflow-x hidden) has no automatic
+ * minimum height, so with many delegations every bubble between two cards
+ * collapsed to a sliver. The list scrolls; nothing in it shrinks. */
+.scroll > * {
+  flex-shrink: 0;
+}
+.replaying {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: rgba(238, 241, 245, 0.85);
+  color: var(--text-secondary);
+  font-size: 14px;
+  z-index: 2;
+}
+.spinner {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 3px solid var(--border-color);
+  border-top-color: var(--primary);
+  animation: spin 0.9s linear infinite;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
 
 /* ---- transcript entries ---- */
 .bubbleUser {

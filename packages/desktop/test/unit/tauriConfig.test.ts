@@ -43,4 +43,12 @@ describe('tauri.conf.json content security policies', () => {
     const http = caps.permissions.find((p): p is { identifier: string; allow?: Array<{ url: string }> } => typeof p !== 'string' && p.identifier === 'http:default');
     expect(http?.allow?.map((a) => a.url)).toEqual(['http://*:*', 'https://*:*']);
   });
+
+  it('never lets the mobile transcript shrink its rows to fit', () => {
+    // A column flexbox shrinks overflowing children; a clipping bubble has no
+    // automatic minimum height, so with many delegations every bubble between
+    // two cards collapsed to a sliver. The list scrolls; nothing in it shrinks.
+    const css = readFileSync(join(__dirname, '../../src/mobile/mobile.module.css'), 'utf8');
+    expect(css).toMatch(/\.scroll > \* \{[^}]*flex-shrink: 0;/);
+  });
 });

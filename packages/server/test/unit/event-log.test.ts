@@ -120,7 +120,8 @@ describe('SSEStreamInstrumentation export/import', () => {
     restored.registerClient('sess', res, { replaySince: 0, replayFilter: () => true });
 
     // Every buffered event replays, with its original id, in order.
-    const frames = writes.map((w) => {
+    // The replay-complete marker has no id and is not part of the log.
+    const frames = writes.filter((w) => /^id: /.test(w)).map((w) => {
       const idLine = w.match(/^id: (\d+)/)?.[1];
       const dataLine = w.match(/\ndata: (.*)\n\n$/s)?.[1];
       return { seq: Number(idLine), event: JSON.parse(dataLine ?? '{}') };

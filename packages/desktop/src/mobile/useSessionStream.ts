@@ -30,12 +30,21 @@ import {
   type SessionSnapshot,
 } from '../lib/api';
 
+/** How long the stream may go quiet before a replay without a marker is taken as done. */
+export const REPLAY_QUIET_MS = 1500;
+
 export interface SessionStream {
   state: ViewState;
   snapshot: SessionSnapshot | null;
   loading: boolean;
   /** A failure of the shell's own doing (load, send), not a run error. */
   error: string | null;
+  /**
+   * The server is still replaying the session's history into the stream.
+   * Entries arrive as if live, with bubbles open and delegations in
+   * flight, so the screen says so instead of looking like a running chat.
+   */
+  replaying: boolean;
   send(text: string): Promise<void>;
   answer(option: string, params?: Record<string, unknown>): Promise<void>;
   interrupt(): Promise<void>;
@@ -52,6 +61,7 @@ export function useSessionStream(sessionId: string): SessionStream {
   const [snapshot, setSnapshot] = useState<SessionSnapshot | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [replaying, setReplaying] = useState(true);
 
   useEffect(() => {
     stateRef.current = initialState();
@@ -83,10 +93,27 @@ export function useSessionStream(sessionId: string): SessionStream {
   useEffect(() => {
     let cancelled = false;
     let unsub: (() => void) | undefined;
+    setReplaying(true);
+    // The server marks the end of its replay; failing that (an older server,
+    // a dropped stream), a pause in the flow of replayed events ends it too.
+    let quiet: ReturnType<typeof setTimeout> | undefined;
+    const settle = () => {
+      if (quiet) clearTimeout(quiet);
+      quiet = setTimeout(() => {
+        if (!cancelled) setReplaying(false);
+      }, REPLAY_QUIET_MS);
+    };
+    settle();
     subscribeSession(
       sessionId,
       (event) => {
         if (cancelled) return;
+        if (event.type === 'replay_complete') {
+          if (quiet) clearTimeout(quiet);
+          setReplaying(false);
+          return;
+        }
+        settle();
         stateRef.current = applyEvent(stateRef.current!, event as SessionEventLike);
         bump();
       },
@@ -103,6 +130,7 @@ export function useSessionStream(sessionId: string): SessionStream {
       });
     return () => {
       cancelled = true;
+      if (quiet) clearTimeout(quiet);
       unsub?.();
     };
   }, [sessionId]);
@@ -147,5 +175,5 @@ export function useSessionStream(sessionId: string): SessionStream {
   const resume = useCallback(() => wrap('Failed to resume', () => resumeSession(sessionId))(), [sessionId, wrap]);
   const clearError = useCallback(() => setError(null), []);
 
-  return { state: stateRef.current, snapshot, loading, error, send, answer, interrupt, compact, resume, clearError };
+  return { state: stateRef.current, snapshot, loading, error, replaying, send, answer, interrupt, compact, resume, clearError };
 }
