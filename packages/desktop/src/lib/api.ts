@@ -244,7 +244,8 @@ function watchCspViolations(): () => CspViolation[] {
  * it decides which of those can happen.
  */
 export async function explainFetchFailure(base: string, err: unknown, violations: CspViolation[] = []): Promise<string> {
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'unknown origin';
+  const engine = typeof navigator !== 'undefined' ? (/Chrome\/[\d.]+/.exec(navigator.userAgent)?.[0] ?? 'unknown engine') : 'unknown engine';
+  const origin = `${typeof window !== 'undefined' ? window.location.origin : 'unknown origin'} (${engine})`;
   const csp = violations.find((v) => v.blockedURI.startsWith(base) || v.violatedDirective.startsWith('connect-src'));
   if (csp) {
     return `The app's content security policy blocked the request to ${base} (${csp.violatedDirective}) from ${origin}. This build cannot reach that address; report this.`;
