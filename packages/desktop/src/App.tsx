@@ -174,9 +174,14 @@ type FirstRunState = 'checking' | 'needed' | 'ready';
 export function App() {
   // Decided once per load: the phone shell or the desktop one.
   const [surface] = useState(resolveSurface);
-  const [firstRun, setFirstRun] = useState<FirstRunState>(() =>
-    isTauriDesktop() || hasStoredServerUrl() ? 'ready' : 'checking',
-  );
+  const [firstRun, setFirstRun] = useState<FirstRunState>(() => {
+    if (isTauriDesktop() || hasStoredServerUrl()) return 'ready';
+    // The phone has no same-origin server to probe: the shell answers every
+    // path with the app's own page, so the probe "succeeded", the sign-in
+    // then failed for want of a key, and a fresh install opened on that error.
+    if (isTauriMobile()) return 'needed';
+    return 'checking';
+  });
   // Auth handshake gate. The Tauri desktop shell skips FirstRunSetup
   // (no human URL/key needed — it owns the sidecar), but the server
   // still requires POST /api/sessions before any other call. We block
