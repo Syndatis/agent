@@ -26,6 +26,8 @@ import {
   savePersona,
   updatePersona,
 } from './lib/api';
+import { resolveSurface } from './lib/surface';
+import MobileApp from './mobile/MobileApp';
 
 // ViewMode: which root view the main panel is showing. 'session' is
 // the unified AgentSessionView (Phase 3d); 'launcher' is the creation
@@ -169,6 +171,8 @@ const PersonaEditorWrapper: React.FC<PersonaEditorWrapperProps> = ({ onClose, on
 type FirstRunState = 'checking' | 'needed' | 'ready';
 
 export function App() {
+  // Decided once per load: the phone shell or the desktop one.
+  const [surface] = useState(resolveSurface);
   const [firstRun, setFirstRun] = useState<FirstRunState>(() =>
     isTauriDesktop() || hasStoredServerUrl() ? 'ready' : 'checking',
   );
@@ -277,6 +281,9 @@ export function App() {
   }
   if (!authReady) {
     return <div className="App" />;
+  }
+  if (surface === 'mobile') {
+    return <MobileApp />;
   }
 
   return (

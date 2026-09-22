@@ -289,6 +289,9 @@ fn run_desktop() {
 fn run_tauri(state: SidecarState) {
     tauri::Builder::default()
         .manage(state)
+        // Same plugin as mobile, answering "unavailable": the composer's
+        // microphone button then falls back to the browser's recogniser.
+        .plugin(tauri_plugin_speech::init())
         .invoke_handler(tauri::generate_handler![get_server_url, get_api_key])
         .build(tauri::generate_context!())
         .expect("failed to build Tauri app")
@@ -313,6 +316,8 @@ fn run_mobile() {
 
     tauri::Builder::default()
         .manage(sidecar_state)
+        // Native speech-to-text for the composer's microphone button.
+        .plugin(tauri_plugin_speech::init())
         .invoke_handler(tauri::generate_handler![get_server_url, get_api_key])
         .run(tauri::generate_context!())
         .expect("failed to run Tauri mobile app");

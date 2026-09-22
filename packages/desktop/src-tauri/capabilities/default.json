@@ -8,6 +8,7 @@
     "core:window:default",
     "core:window:allow-start-dragging",
     "core:app:default",
-    "core:webview:default"
+    "core:webview:default",
+    "speech:default"
   ]
 }

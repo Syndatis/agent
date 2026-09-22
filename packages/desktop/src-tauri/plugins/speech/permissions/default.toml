@@ -1,0 +1,17 @@
+"$schema" = "schemas/schema.json"
+
+[default]
+description = """
+Lets the app dictate into the composer: ask whether a recogniser exists,
+start and stop it, receive its results, and ask for the microphone.
+"""
+permissions = [
+  "allow-is-available",
+  "allow-start",
+  "allow-stop",
+  "allow-cancel",
+  "allow-register-listener",
+  "allow-remove-listener",
+  "allow-check-permissions",
+  "allow-request-permissions",
+]

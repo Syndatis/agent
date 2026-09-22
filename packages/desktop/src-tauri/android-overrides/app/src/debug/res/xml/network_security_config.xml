@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Debug source-set override. This file is not packaged in release APKs. -->
+<!-- Debug source-set override. This file is not packaged in release APKs.
+     A debug build talks to whatever server the developer points it at,
+     which on a LAN is usually plain HTTP on a private address, so cleartext
+     is permitted everywhere here. The release config allows HTTPS only. -->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false">
+    <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
             <certificates src="user" />

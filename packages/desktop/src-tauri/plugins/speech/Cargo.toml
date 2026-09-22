@@ -1,0 +1,20 @@
+[package]
+name = "tauri-plugin-speech"
+version = "0.1.0"
+description = "Native speech-to-text for the Syndatis mobile app (Android SpeechRecognizer)."
+edition = "2021"
+rust-version = "1.77"
+links = "tauri-plugin-speech"
+build = "build.rs"
+publish = false
+
+[lib]
+name = "tauri_plugin_speech"
+path = "src/lib.rs"
+
+[dependencies]
+tauri = { version = "2", default-features = false }
+serde = { version = "1", features = ["derive"] }
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

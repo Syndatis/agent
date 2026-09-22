@@ -1,0 +1,349 @@
+/**
+ * The transcript, compacted for a phone.
+ *
+ * **Chat** shows the conversation: the user's messages, the agent's answers,
+ * and one card per delegation (a subagent, a workflow) in place of that
+ * delegation's every step. Reasoning is folded behind a pill and hidden
+ * entirely unless the user opts in; a turn's tool calls are one pill that
+ * opens into a list.
+ *
+ * **Steps** is the whole tree — every box the desktop draws — as an
+ * accordion, folded by default, so a council with three hundred steps is a
+ * screen of headings with counts and a pulsing dot on whatever is running.
+ */
+import {
+  isGroupVisible,
+  stepMeter,
+  visibleEntries,
+  type Entry,
+  type GroupPath,
+  type ToolCallEntry,
+  type ViewState,
+} from '@syndatis-agent/session-view';
+import React, { useState } from 'react';
+
+import { MessageTextBlock } from '../components/Message';
+import { buildTree } from '../components/TranscriptTree';
+
+import styles from './mobile.module.css';
+
+export interface TranscriptOptions {
+  showReasoning: boolean;
+}
+
+// ---- one entry -----------------------------------------------------
+
+export const EntryRow: React.FC<{ entry: Entry; options: TranscriptOptions }> = ({ entry, options }) => {
+  switch (entry.kind) {
+    case 'user':
+      return (
+        <div className={styles.bubbleUser} data-pending={entry.pending ? 'true' : undefined} data-testid="m-user">
+          {entry.content}
+        </div>
+      );
+    case 'assistant':
+      return <AssistantRow entry={entry} options={options} />;
+    case 'transition':
+      return (
+        <div className={styles.line} data-testid="m-transition">
+          <span className={styles.lineArrow}>→</span>
+          <span>{entry.to}</span>
+          {entry.emitter && <span>· {entry.emitter}</span>}
+        </div>
+      );
+    case 'notice':
+      return (
+        <div className={`${styles.line} ${entry.level === 'error' ? styles.lineError : ''}`} data-testid="m-notice">
+          {entry.content}
+        </div>
+      );
+    case 'narration':
+      return (
+        <div className={styles.line} data-testid="m-narration">
+          ⟳ {entry.content}
+        </div>
+      );
+    case 'compaction':
+      return (
+        <div className={styles.line} data-testid="m-compaction">
+          ⧉ Context compacted{entry.before !== null && entry.after !== null ? `: ${fmt(entry.before)} → ${fmt(entry.after)} tokens` : ''}
+        </div>
+      );
+  }
+};
+
+function fmt(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n);
+}
+
+const AssistantRow: React.FC<{ entry: Extract<Entry, { kind: 'assistant' }>; options: TranscriptOptions }> = ({
+  entry,
+  options,
+}) => {
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [thinkingOpen, setThinkingOpen] = useState(false);
+  const text = entry.segments.length
+    ? entry.segments
+        .filter((s): s is Extract<typeof s, { kind: 'text' }> => s.kind === 'text')
+        .map((s) => s.text)
+        .join('')
+    : entry.content;
+  const thinking = entry.segments.length
+    ? entry.segments
+        .filter((s): s is Extract<typeof s, { kind: 'thinking' }> => s.kind === 'thinking')
+        .map((s) => s.text)
+        .join('\n\n')
+    : entry.thinking;
+  const hasTools = entry.tools.length > 0;
+  if (!text && !thinking && !hasTools && !entry.streaming) return null;
+  const pendingTools = entry.tools.filter((t) => t.status === 'pending').length;
+  const failedTools = entry.tools.filter((t) => t.status === 'error').length;
+
+  return (
+    <div className={styles.bubbleAgent} data-testid="m-assistant">
+      {entry.source && <span className={styles.source}>{entry.source}</span>}
+      {options.showReasoning && thinking && (
+        <>
+          <button
+            type="button"
+            className={styles.pill}
+            aria-expanded={thinkingOpen}
+            onClick={() => setThinkingOpen((o) => !o)}
+            data-testid="m-reasoning-pill"
+          >
+            {thinkingOpen ? 'Hide reasoning' : 'Reasoning'}
+          </button>
+          {thinkingOpen && <div className={`${styles.details} ${styles.thinking}`}>{thinking}</div>}
+        </>
+      )}
+      {hasTools && (
+        <>
+          <button
+            type="button"
+            className={styles.pill}
+            aria-expanded={toolsOpen}
+            onClick={() => setToolsOpen((o) => !o)}
+            data-testid="m-tools-pill"
+          >
+            🔧 {entry.tools.length} {entry.tools.length === 1 ? 'tool call' : 'tool calls'}
+            {pendingTools ? ` · ${pendingTools} running` : ''}
+            {failedTools ? ` · ${failedTools} failed` : ''}
+          </button>
+          {toolsOpen && (
+            <div className={styles.details}>
+              {entry.tools.map((t) => (
+                <ToolRow key={t.id} call={t} />
+              ))}
+            </div>
+          )}
+        </>
+      )}
+      {text ? <MessageTextBlock text={text} /> : null}
+      {entry.streaming && <span className={styles.streamingDot} aria-label="generating" />}
+    </div>
+  );
+};
+
+const ToolRow: React.FC<{ call: ToolCallEntry }> = ({ call }) => {
+  const [open, setOpen] = useState(false);
+  const body = call.error ?? call.result;
+  return (
+    <div className={styles.tool}>
+      <button type="button" className={styles.toolHead} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        <span className={styles.toolName}>{call.name}</span>
+        <span className={styles.toolStatus} data-status={call.status}>
+          {call.status}
+        </span>
+      </button>
+      {open && (
+        <>
+          {call.args !== undefined && <pre className={styles.pre}>{clip(stringify(call.args))}</pre>}
+          {body !== undefined && <pre className={styles.pre}>{clip(stringify(body))}</pre>}
+        </>
+      )}
+    </div>
+  );
+};
+
+function stringify(value: unknown): string {
+  if (typeof value === 'string') return value;
+  try {
+    return JSON.stringify(value, null, 1);
+  } catch {
+    return String(value);
+  }
+}
+
+const CLIP = 4000;
+function clip(s: string): string {
+  return s.length > CLIP ? `${s.slice(0, CLIP)}\n… (${s.length - CLIP} more characters)` : s;
+}
+
+// ---- the Chat tab: conversation plus one card per delegation -------
+
+export type ChatItem = { kind: 'entry'; entry: Entry } | { kind: 'delegation'; key: string; entries: Entry[] };
+
+/**
+ * Fold the flat entry list into what the Chat tab shows. Root entries stay;
+ * a run of entries under the same top-level box becomes one card. A
+ * delegation that the orchestrator returns to later gets a second card, as
+ * the transcript order would have it.
+ */
+export function chatItems(state: ViewState, entries: Entry[]): ChatItem[] {
+  const items: ChatItem[] = [];
+  for (const entry of entries) {
+    const path = ((entry as { path?: GroupPath }).path ?? []).filter((k) => isGroupVisible(state, k));
+    if (path.length === 0) {
+      items.push({ kind: 'entry', entry });
+      continue;
+    }
+    const key = path[0];
+    const last = items[items.length - 1];
+    if (last?.kind === 'delegation' && last.key === key) last.entries.push(entry);
+    else items.push({ kind: 'delegation', key, entries: [entry] });
+  }
+  return items;
+}
+
+export const ChatList: React.FC<{
+  state: ViewState;
+  options: TranscriptOptions;
+  onOpenDelegation: (key: string) => void;
+}> = ({ state, options, onOpenDelegation }) => {
+  const entries = visibleEntries(state);
+  if (entries.length === 0) return <div className={styles.empty}>No messages yet.</div>;
+  return (
+    <>
+      {chatItems(state, entries).map((item, i) =>
+        item.kind === 'entry' ? (
+          <EntryRow key={item.entry.id} entry={item.entry} options={options} />
+        ) : (
+          <DelegationCard key={`${item.key}:${i}`} state={state} item={item} onOpen={onOpenDelegation} />
+        ),
+      )}
+    </>
+  );
+};
+
+const DelegationCard: React.FC<{
+  state: ViewState;
+  item: Extract<ChatItem, { kind: 'delegation' }>;
+  onOpen: (key: string) => void;
+}> = ({ state, item, onOpen }) => {
+  const label = state.groupLabels[item.key] ?? deriveLabel(item.key);
+  const active = item.entries.some((e) => e.kind === 'assistant' && e.streaming);
+  const failed = item.entries.some((e) => e.kind === 'notice' && e.level === 'error');
+  const steps = new Set(
+    item.entries.flatMap((e) => ((e as { path?: GroupPath }).path ?? []).filter((k) => isGroupVisible(state, k)).slice(1, 2)),
+  ).size;
+  return (
+    <button type="button" className={styles.card} onClick={() => onOpen(item.key)} data-testid="m-delegation">
+      <span className={styles.cardIcon}>{active ? '⏳' : failed ? '⚠️' : '🧩'}</span>
+      <span className={styles.cardBody}>
+        <span className={styles.cardTitle}>
+          {label}
+          {active && <span className={styles.streamingDot} />}
+        </span>
+        <span className={styles.cardMeta}>
+          {steps ? `${steps} ${steps === 1 ? 'step' : 'steps'} · ` : ''}
+          {item.entries.length} {item.entries.length === 1 ? 'entry' : 'entries'}
+          {active ? ' · running' : failed ? ' · failed' : ''}
+        </span>
+      </span>
+      <span className={styles.chevron}>›</span>
+    </button>
+  );
+};
+
+function deriveLabel(key: string): string {
+  const slash = key.lastIndexOf('/');
+  return slash === -1 ? key : key.slice(slash + 1);
+}
+
+// ---- the Steps tab: the whole tree as an accordion -----------------
+
+type Node = ReturnType<typeof buildTree>[number];
+
+export const StepsTree: React.FC<{
+  state: ViewState;
+  options: TranscriptOptions;
+  /** Keys unfolded by the user (or by opening a card from Chat). */
+  open: ReadonlySet<string>;
+  onToggle: (key: string) => void;
+}> = ({ state, options, open, onToggle }) => {
+  const entries = visibleEntries(state);
+  const tree = buildTree(state, entries);
+  const groups = tree.filter((n) => n.kind === 'group');
+  if (groups.length === 0) return <div className={styles.empty}>No delegations or workflow steps yet.</div>;
+  return (
+    <>
+      {groups.map((node) => (
+        <TreeNode key={nodeKey(node)} node={node} state={state} options={options} open={open} onToggle={onToggle} />
+      ))}
+    </>
+  );
+};
+
+const TreeNode: React.FC<{
+  node: Node;
+  state: ViewState;
+  options: TranscriptOptions;
+  open: ReadonlySet<string>;
+  onToggle: (key: string) => void;
+}> = ({ node, state, options, open, onToggle }) => {
+  if (node.kind === 'entry') return <EntryRow entry={node.entry} options={options} />;
+  const isOpen = open.has(node.key);
+  const label = state.groupLabels[node.key] ?? deriveLabel(node.key);
+  const meter = stepMeter(state, node.key);
+  const active = hasStreaming(node);
+  const tally = meter
+    ? meter.total !== undefined
+      ? `${meter.completed} / ${meter.total}`
+      : `×${meter.completed}`
+    : String(countLeaves(node));
+  return (
+    <div className={styles.node} data-testid="m-node" data-key={node.key}>
+      <button
+        type="button"
+        className={styles.nodeHead}
+        aria-expanded={isOpen}
+        data-active={active ? 'true' : undefined}
+        onClick={() => onToggle(node.key)}
+      >
+        <span className={styles.nodeCaret}>{isOpen ? '▾' : '▸'}</span>
+        <span className={styles.nodeLabel}>{label}</span>
+        <span className={styles.nodeTally}>{tally}</span>
+      </button>
+      {isOpen && (
+        <div className={styles.nodeBody}>
+          {node.children.length === 0 ? (
+            <div className={styles.line}>no activity yet</div>
+          ) : (
+            node.children.map((child) => (
+              <TreeNode key={nodeKey(child)} node={child} state={state} options={options} open={open} onToggle={onToggle} />
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+function hasStreaming(node: Node): boolean {
+  if (node.kind === 'entry') return node.entry.kind === 'assistant' && node.entry.streaming;
+  return node.children.some(hasStreaming);
+}
+
+function countLeaves(node: Node): number {
+  if (node.kind === 'entry') return 1;
+  return node.children.reduce((n, c) => n + countLeaves(c), 0);
+}
+
+function nodeKey(node: Node): string {
+  return node.kind === 'group' ? `g:${node.key}` : `e:${node.entry.id}`;
+}
+
+/** Top-level delegation count, for the Steps tab's badge. */
+export function delegationCount(state: ViewState): number {
+  return buildTree(state, visibleEntries(state)).filter((n) => n.kind === 'group').length;
+}

@@ -1,0 +1,322 @@
+/**
+ * Starting a session from a phone: a persona chat in a directory, or a
+ * workflow with its parameters typed in. The long-form launcher's custom
+ * prompt, MCP and plugin pickers are desktop work; a persona carries all of
+ * that already.
+ */
+import React, { useEffect, useMemo, useState } from 'react';
+
+import {
+  createAgentSession,
+  getConnections,
+  getDefaultConnectionId,
+  getPersona,
+  getPersonaPrompt,
+  getPersonas,
+  listProjects,
+  listWorkflows,
+  type ConnectionConfig,
+  type PersonaConfig,
+  type ProjectWithTasks,
+  type WorkflowRegistryEntry,
+} from '../lib/api';
+import {
+  defaultTaskId,
+  readRememberedScope,
+  rememberScope,
+  resolveScopeSelection,
+  visibleProjects,
+  visibleTasks,
+} from '../lib/workspace-scope';
+
+import styles from './mobile.module.css';
+
+const DIR_KEY = 'syndatis.mobile.projectDir';
+
+export interface WorkflowParam {
+  name: string;
+  label?: string;
+  type?: string;
+  required?: boolean;
+  default?: unknown;
+}
+
+export function workflowParams(entry: WorkflowRegistryEntry | undefined): WorkflowParam[] {
+  const raw = (entry?.config as { requiredParams?: WorkflowParam[] } | undefined)?.requiredParams;
+  return Array.isArray(raw) ? raw : [];
+}
+
+/** Typed-in values as the workflow expects them; blanks fall to the workflow's defaults. */
+export function coerceParams(params: WorkflowParam[], typed: Record<string, string>): Record<string, unknown> {
+  const values: Record<string, unknown> = {};
+  for (const p of params) {
+    const v = (typed[p.name] ?? '').trim();
+    if (!v) continue;
+    values[p.name] = p.type === 'number' ? Number(v) : p.type === 'boolean' ? v === 'true' : v;
+  }
+  return values;
+}
+
+export function missingParams(params: WorkflowParam[], typed: Record<string, string>): WorkflowParam[] {
+  return params.filter((p) => p.required !== false && p.default === undefined && !(typed[p.name] ?? '').trim());
+}
+
+export const MobileLauncher: React.FC<{ onCreated: (id: string) => void; onCancel: () => void }> = ({
+  onCreated,
+  onCancel,
+}) => {
+  const [mode, setMode] = useState<'chat' | 'workflow'>('chat');
+  const [title, setTitle] = useState('');
+  const [projects, setProjects] = useState<ProjectWithTasks[]>([]);
+  const [projectId, setProjectId] = useState('');
+  const [taskId, setTaskId] = useState('');
+  const [connections, setConnections] = useState<ConnectionConfig[]>([]);
+  const [connectionId, setConnectionId] = useState('');
+  const [personas, setPersonas] = useState<PersonaConfig[]>([]);
+  const [personaId, setPersonaId] = useState('');
+  const [directory, setDirectory] = useState(() => {
+    try {
+      return localStorage.getItem(DIR_KEY) ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const [workflows, setWorkflows] = useState<WorkflowRegistryEntry[]>([]);
+  const [workflowId, setWorkflowId] = useState('');
+  const [params, setParams] = useState<Record<string, string>>({});
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    Promise.all([
+      listProjects().catch(() => [] as ProjectWithTasks[]),
+      getConnections().catch(() => [] as ConnectionConfig[]),
+      getDefaultConnectionId().catch(() => null),
+      getPersonas().catch(() => [] as PersonaConfig[]),
+      listWorkflows().catch(() => [] as WorkflowRegistryEntry[]),
+    ]).then(([projs, conns, defaultConn, ps, wfs]) => {
+      if (!alive) return;
+      setProjects(projs);
+      const scope = resolveScopeSelection(projs, readRememberedScope());
+      setProjectId(scope.projectId);
+      setTaskId(scope.taskId);
+      setConnections(conns);
+      setConnectionId(defaultConn ?? conns[0]?.id ?? '');
+      setPersonas(ps);
+      setPersonaId(ps[0]?.id ?? '');
+      setWorkflows(wfs);
+      setWorkflowId(wfs[0]?.id ?? '');
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const project = projects.find((p) => p.id === projectId);
+  const tasks = useMemo(() => visibleTasks(project), [project]);
+  const workflow = workflows.find((w) => w.id === workflowId);
+  const wfParams = useMemo(() => workflowParams(workflow), [workflow]);
+
+  const start = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      rememberScope({ projectId, taskId });
+      let id: string;
+      if (mode === 'chat') {
+        if (!connectionId) throw new Error('Pick a connection.');
+        if (!personaId) throw new Error('Pick a persona.');
+        const dir = directory.trim();
+        if (!dir) throw new Error('Enter the project directory on the server.');
+        try {
+          localStorage.setItem(DIR_KEY, dir);
+        } catch {
+          // remembered only when storage allows
+        }
+        const persona = await getPersona(personaId);
+        const prompt =
+          persona.systemPrompt?.trim() || (await getPersonaPrompt(personaId).catch(() => '')) || undefined;
+        id = await createAgentSession({
+          type: 'chat',
+          connectionId,
+          personaId,
+          systemPrompt: prompt,
+          title: title.trim() || undefined,
+          projectDirectory: dir,
+          projectId,
+          taskId,
+          mcpServers: persona.mcpServers?.length ? persona.mcpServers : undefined,
+          nativePlugins: persona.nativePlugins?.length ? persona.nativePlugins : undefined,
+          workflows: persona.workflows?.length ? persona.workflows : undefined,
+        });
+      } else {
+        if (!workflowId) throw new Error('Pick a workflow.');
+        const missing = missingParams(wfParams, params);
+        if (missing.length) throw new Error(`Fill in: ${missing.map((p) => p.label ?? p.name).join(', ')}`);
+        id = await createAgentSession({
+          type: 'workflow',
+          workflowId,
+          params: coerceParams(wfParams, params),
+          title: title.trim() || undefined,
+          connectionId: connectionId || undefined,
+          projectId,
+          taskId,
+        });
+      }
+      onCreated(id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className={styles.screen} data-testid="mobile-launcher">
+      <header className={styles.topBar}>
+        <button type="button" className={styles.iconButton} onClick={onCancel} aria-label="Cancel">
+          ‹
+        </button>
+        <div className={styles.topTitle}>New session</div>
+      </header>
+      <div className={styles.scroll}>
+        <div className={styles.form}>
+          <div className={styles.segmented} role="group" aria-label="Kind">
+            <button type="button" className={styles.segment} aria-pressed={mode === 'chat'} onClick={() => setMode('chat')}>
+              Chat
+            </button>
+            <button
+              type="button"
+              className={styles.segment}
+              aria-pressed={mode === 'workflow'}
+              onClick={() => setMode('workflow')}
+            >
+              Workflow
+            </button>
+          </div>
+          {error && (
+            <div className={styles.banner} role="alert">
+              {error}
+            </div>
+          )}
+          <label className={styles.field}>
+            <span className={styles.label}>Title (optional)</span>
+            <input className={styles.input} value={title} onChange={(e) => setTitle(e.target.value)} />
+          </label>
+          <label className={styles.field}>
+            <span className={styles.label}>Project</span>
+            <select
+              className={styles.select}
+              value={projectId}
+              onChange={(e) => {
+                const next = e.target.value;
+                setProjectId(next);
+                const p = projects.find((x) => x.id === next);
+                setTaskId(visibleTasks(p)[0]?.id ?? defaultTaskId(next));
+              }}
+            >
+              {visibleProjects(projects).map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className={styles.field}>
+            <span className={styles.label}>Task</span>
+            <select className={styles.select} value={taskId} onChange={(e) => setTaskId(e.target.value)}>
+              {tasks.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className={styles.field}>
+            <span className={styles.label}>Connection</span>
+            <select className={styles.select} value={connectionId} onChange={(e) => setConnectionId(e.target.value)}>
+              {connections.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name || c.id}
+                </option>
+              ))}
+            </select>
+          </label>
+          {mode === 'chat' ? (
+            <>
+              <label className={styles.field}>
+                <span className={styles.label}>Persona</span>
+                <select className={styles.select} value={personaId} onChange={(e) => setPersonaId(e.target.value)}>
+                  {personas.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name || p.id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className={styles.field}>
+                <span className={styles.label}>Project directory (on the server)</span>
+                <input
+                  className={styles.input}
+                  value={directory}
+                  onChange={(e) => setDirectory(e.target.value)}
+                  placeholder="/home/me/project"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  data-testid="mobile-directory"
+                />
+              </label>
+            </>
+          ) : (
+            <>
+              <label className={styles.field}>
+                <span className={styles.label}>Workflow</span>
+                <select
+                  className={styles.select}
+                  value={workflowId}
+                  onChange={(e) => {
+                    setWorkflowId(e.target.value);
+                    setParams({});
+                  }}
+                >
+                  {workflows.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {(w.config as { name?: string }).name ?? w.id}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {wfParams.map((p) => (
+                <label key={p.name} className={styles.field}>
+                  <span className={styles.label}>
+                    {p.label ?? p.name}
+                    {p.required === false || p.default !== undefined ? '' : ' *'}
+                  </span>
+                  <input
+                    className={styles.input}
+                    value={params[p.name] ?? ''}
+                    placeholder={p.default !== undefined ? String(p.default) : ''}
+                    onChange={(e) => setParams((prev) => ({ ...prev, [p.name]: e.target.value }))}
+                  />
+                </label>
+              ))}
+            </>
+          )}
+          <button
+            type="button"
+            className={styles.primary}
+            onClick={() => void start()}
+            disabled={busy}
+            data-testid="mobile-start"
+          >
+            {busy ? 'Starting…' : 'Start'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export default MobileLauncher;

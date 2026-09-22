@@ -100,12 +100,21 @@ pnpm tauri dev
 # Bundle the web target into packages/server/public/
 pnpm build:web
 
-# Android (first-time only)
+# Android (first-time only). Needs a JDK 17, the Android SDK with an NDK,
+# and a rustup toolchain (the apt rustc has no Android targets). None of it
+# needs root: a JDK tarball, cmdline-tools + sdkmanager, and rustup with
+# --no-modify-path all install under $HOME.
 export ANDROID_HOME=$HOME/Android/Sdk
 export NDK_HOME=$HOME/Android/Sdk/ndk/26.3.11579264
+export JAVA_HOME=$HOME/opt/jdk17                      # wherever the JDK lives
+export PATH=$HOME/.cargo/bin:$JAVA_HOME/bin:$PATH     # rustup's cargo before the system one
 rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
 pnpm android:init       # tauri android init + post-processes manifest/network config
 pnpm android:build      # produces a debug APK under src-tauri/gen/android/app/build/outputs/apk/
+pnpm android:build:debug -- --target aarch64   # one ABI: much faster for a device build
+
+# The mobile shell in a desktop browser: append ?surface=mobile to the URL
+# (or ?surface=desktop on a phone). `src/lib/surface.ts` decides otherwise.
 
 # Unit tests (vitest; jsdom env for component tests)
 pnpm test:unit
@@ -567,7 +576,9 @@ Cross-package runtime imports such as `@syndatis-agent/api-client` and `@syndati
 ### Desktop Client Structure
 
 - **Rust shell** (`src-tauri/src/lib.rs`): first calls `adopt::discover()` — if a shared server is already up it joins that one and spawns nothing. Otherwise it picks a free port, spawns `node packages/server/dist/src/server/main.js` as a sidecar on desktop (`cfg(desktop)`), and reaps it on exit. `stop_sidecar` is a no-op for an adopted server, so exit never kills a server the shell did not start. Mobile (`cfg(mobile)`) skips the sidecar — the frontend falls through to `FirstRunSetup` and talks to a remote server.
-- **Frontend entry**: `src/App.tsx` routes between `AgentSessionLauncher` (session-creation wizard), `AgentSessionView` (unified chat/workflow/task UI driven by the SSE event stream from `/api/agent-sessions/:id/stream`), plus modal editors for connections/personas/MCP servers/state machines/API keys.
+- **Frontend entry**: `src/App.tsx` routes between `AgentSessionLauncher` (session-creation wizard), `AgentSessionView` (unified chat/workflow/task UI driven by the SSE event stream from `/api/agent-sessions/:id/stream`), plus modal editors for connections/personas/MCP servers/state machines/API keys. Before any of that it picks a **surface** (`src/lib/surface.ts`): the Tauri shell on Android/iOS, or a touch-first narrow browser, gets `src/mobile/MobileApp.tsx` instead.
+- **Mobile shell** (`src/mobile/`): sessions list grouped by project/task → a session as Chat / Steps / Info tabs → a compact launcher (persona chat in a directory, or a workflow with typed params) → settings. `useSessionStream` feeds the shared `@syndatis-agent/session-view` projection with no desktop-side reducer; `MobileTranscript` renders it compactly (`chatItems` folds each delegation into one card, `StepsTree` is the whole tree folded). Reasoning is off unless switched on in Info. Nothing here duplicates transcript logic: a grouping fix in session-view lands on the phone too.
+- **Speech plugin** (`src-tauri/plugins/speech`, registered on every platform): on Android `SpeechPlugin.kt` drives the platform `SpeechRecognizer` (on-device where the OS offers it) and streams `partial` / `result` / `error` / `end` plugin events; the runtime forwards every `plugin:speech|<cmd>` invoke the Rust side does not handle to it, and the Rust side handles them only on desktop, answering "unavailable". The plugin manifest carries `RECORD_AUDIO` and the `RecognitionService` package-visibility query (without the query, Android 11+ reports no recogniser). `src/lib/speech.ts` wraps it and the browser's Web Speech API behind one `SpeechBackend`; tests drive both through fakes.
 - **Server URL resolution**: `src/lib/api.ts` probes Tauri's `invoke('get_server_url')` first (empty → fall through), then `localStorage.syndatis.serverUrl`, `VITE_SERVER_URL`, and finally same-origin.
 - **Client → server contract**: `/api/agent-sessions`, `/api/chat-history`, `/api/connections`, `/api/personas`, `/api/mcp-servers`, `/api/models/*`, `/api/prompts/*`, `/api/state-machines/*`. All mounted from `packages/server/src/routes/index.ts`.
 

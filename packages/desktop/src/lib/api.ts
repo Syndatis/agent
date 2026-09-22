@@ -27,6 +27,7 @@ import {
   type Project,
   type ProjectWithTasks,
   type RequestOptions,
+  type RecentChatSummary,
   type Task,
   type WorkspaceScope,
 } from '@syndatis-agent/api-client';
@@ -948,16 +949,9 @@ export async function createTask(
 
 // ---- chat history (persisted past sessions) ----
 
-export interface RecentChatSummary {
-  sessionId: string;
-  modelName?: string;
-  systemPrompt?: string;
-  title?: string;
-  createdAt: string;
-  /** Absent on rows written before the workspace registry existed. */
-  projectId?: string;
-  taskId?: string;
-}
+// The wire type is shared with every client; the server also sends the
+// directory the chat ran in and when it was last touched.
+export type { RecentChatSummary };
 
 export async function getRecentChats(limit: number = 10): Promise<RecentChatSummary[]> {
   const r = await request<{ sessions: RecentChatSummary[] }>(
