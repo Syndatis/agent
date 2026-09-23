@@ -11,6 +11,8 @@ import { getAbilityRegistry } from '../abilities/AbilityRegistry.js';
 import { childProcessOf, reapChild, withParentDeathSignal } from "../lib/child-reaper.js";
 import {
   connectRemote,
+  isSessionGone,
+  redactUrl,
   terminateRemoteSession,
   transportKindOf,
   type McpTransportKind,
@@ -67,17 +69,6 @@ function mcpDebug(...args: unknown[]): void {
   if (process.env.SYNDATIS_DEBUG_MCP === '1') {
     console.log(...args);
   }
-}
-
-/**
- * Whether a failed call never reached a live session: the transport closed
- * under the client ("Not connected"), or the server no longer knows the
- * session id (404 on Streamable HTTP).
- */
-function isSessionGone(error: unknown): boolean {
-  if (error instanceof Error && /\bNot connected\b/.test(error.message)) return true;
-  const code = (error as { code?: unknown })?.code;
-  return code === 404;
 }
 
 /** Minimal parent environment inherited by stdio children. Secrets must be opted in per server. */
@@ -169,6 +160,10 @@ export class MCPClientWrapper {
   private inFlight: Map<MCPClient, number> = new Map();
   /** Replaced clients waiting for their in-flight calls to settle before they are closed. */
   private retiring: Map<MCPClient, string> = new Map();
+  /** Closes started outside close() (a replaced client), which close() waits for. */
+  private closing: Set<Promise<void>> = new Set();
+  /** Set by close(): a reconnect that lands afterwards closes its client instead of installing it. */
+  private closed = false;
 
   constructor(serverNamesFilter?: string[]) {
     this.serverNamesFilter = serverNamesFilter;
@@ -213,6 +208,7 @@ export class MCPClientWrapper {
     additionalEnv?: Record<string, string>,
     additionalEnvByServer?: Record<string, Record<string, string>>,
   ): Promise<void> {
+    this.closed = false;
     for (const serverConfig of config.servers) {
       if (this.serverNamesFilter !== undefined && !this.serverNamesFilter.includes(serverConfig.name)) {
         continue;
@@ -355,7 +351,7 @@ export class MCPClientWrapper {
     }
     if (connected.kind !== kind) {
       console.warn(
-        `MCP server ${serverConfig.name} at ${serverConfig.url} has no Streamable HTTP endpoint; connected over SSE instead. ` +
+        `MCP server ${serverConfig.name} at ${redactUrl(serverConfig.url)} has no Streamable HTTP endpoint; connected over SSE instead. ` +
           `Set "type": "sse" to skip the probe.`,
       );
     }
@@ -529,7 +525,8 @@ export class MCPClientWrapper {
   public async executeTool(serverName: string, toolName: string, args: Record<string, unknown>): Promise<unknown> {
     const client = this.clients.get(serverName);
     if (!client) {
-      throw new Error(`Client not found for server: ${serverName}`);
+      const reason = this.connectErrors.get(serverName);
+      throw new Error(`Client not found for server: ${serverName}${reason ? ` (${reason})` : ''}`);
     }
 
     const envTimeout = Number.parseInt(process.env.SYNDATIS_MCP_TIMEOUT_MS ?? '', 10);
@@ -547,7 +544,19 @@ export class MCPClientWrapper {
       // effect. Anything else is the tool's own failure and is not retried.
       if (this.remoteConfigs.has(serverName) && isSessionGone(error)) {
         const fresh = await this.reconnectRemote(serverName, client);
-        if (fresh) return call(fresh);
+        if (!fresh) {
+          const reason = this.closed ? 'the MCP client was closed' : (this.connectErrors.get(serverName) ?? 'no reason recorded');
+          const failed = new Error(`MCP server ${serverName}: the session was gone and reconnecting failed: ${reason}`);
+          (failed as { cause?: unknown }).cause = error;
+          console.error(`Error executing tool "${toolName}" on server "${serverName}":`, failed.message);
+          throw failed;
+        }
+        try {
+          return await call(fresh);
+        } catch (retryError) {
+          console.error(`Error executing tool "${toolName}" on server "${serverName}" after reconnecting:`, retryError);
+          throw retryError;
+        }
       }
       console.error(`Error executing tool "${toolName}" on server "${serverName}":`, error);
       throw error; // Re-throw the error after logging
@@ -570,28 +579,47 @@ export class MCPClientWrapper {
     return attempt;
   }
 
+  /**
+   * Connect a replacement, install it, and only then retire the old client.
+   * Retiring first left the old client in `clients` while it was being
+   * closed, so a call starting in that window was sent on it and aborted
+   * with "Connection closed" — not retried, because that error does not say
+   * whether the call ran.
+   *
+   * A failed reconnect keeps the old client installed: its next call finds
+   * the session gone again and retries the reconnect, so a server that was
+   * only restarting comes back. Removing it left "Client not found" for the
+   * rest of the session.
+   */
   private async doReconnect(serverName: string): Promise<MCPClient | undefined> {
     const config = this.remoteConfigs.get(serverName);
+    // The kind that last connected: an `http` entry that fell back to SSE
+    // will not grow a Streamable HTTP endpoint in the meantime.
     const kind = this.transportKinds.get(serverName);
-    if (!config || (kind !== 'http' && kind !== 'sse')) return undefined;
-    const old = this.clients.get(serverName);
-    if (old) await this.retire(serverName, old);
+    if (this.closed || !config || (kind !== 'http' && kind !== 'sse')) return undefined;
+    let connected: Awaited<ReturnType<typeof connectRemote>>;
     try {
-      // The kind that actually connected: an `http` entry that fell back to
-      // SSE once will not grow a Streamable HTTP endpoint in the meantime.
-      const connected = await connectRemote(
+      connected = await connectRemote(
         { name: serverName, kind, url: config.url!, headers: config.headers },
         () => this.newClient(serverName),
       );
-      this.clients.set(serverName, connected.client);
-      this.attachErrorLog(serverName, connected.client);
-      console.warn(`MCP server ${serverName}: session was gone; reconnected.`);
-      return connected.client;
     } catch (error) {
-      this.clients.delete(serverName);
       this.recordConnectError(serverName, error instanceof Error ? error.message : String(error));
       return undefined;
     }
+    if (this.closed) {
+      // close() ran while this was connecting and has already drained the maps.
+      await this.closeClient(serverName, connected.client);
+      return undefined;
+    }
+    const old = this.clients.get(serverName);
+    this.clients.set(serverName, connected.client);
+    this.transportKinds.set(serverName, connected.kind);
+    this.connectErrors.delete(serverName);
+    this.attachErrorLog(serverName, connected.client);
+    console.warn(`MCP server ${serverName}: session was gone; reconnected.`);
+    if (old && old !== connected.client) this.retire(serverName, old);
+    return connected.client;
   }
 
   /**
@@ -720,12 +748,16 @@ export class MCPClientWrapper {
     }
   }
   public async close(): Promise<void> {
+    this.closed = true;
+    // A reconnect still connecting closes its own client once it sees `closed`.
+    await Promise.allSettled([...this.reconnecting.values()]);
     for (const [serverName, client] of this.clients.entries()) {
       await this.closeClient(serverName, client);
     }
     for (const [client, serverName] of this.retiring) {
       await this.closeClient(serverName, client);
     }
+    await Promise.allSettled([...this.closing]);
     this.retiring.clear();
     this.inFlight.clear();
 
@@ -749,7 +781,7 @@ export class MCPClientWrapper {
       const name = this.retiring.get(client);
       if (name !== undefined) {
         this.retiring.delete(client);
-        void this.closeClient(name, client);
+        this.closeInBackground(name, client);
       }
     });
   }
@@ -761,12 +793,22 @@ export class MCPClientWrapper {
    * retried. Left open, each of those calls gets the server's own "session
    * gone" answer, which is retried on the new client.
    */
-  private async retire(serverName: string, client: MCPClient): Promise<void> {
+  private retire(serverName: string, client: MCPClient): void {
     if ((this.inFlight.get(client) ?? 0) > 0) {
       this.retiring.set(client, serverName);
       return;
     }
-    await this.closeClient(serverName, client);
+    this.closeInBackground(serverName, client);
+  }
+
+  /**
+   * Close a client no call can reach any more, without holding up the caller:
+   * ending a session is a network round trip, and the call that triggered the
+   * reconnect is waiting to be re-sent. close() waits for these.
+   */
+  private closeInBackground(serverName: string, client: MCPClient): void {
+    const done = this.closeClient(serverName, client).finally(() => this.closing.delete(done));
+    this.closing.add(done);
   }
 
   private attachErrorLog(serverName: string, client: MCPClient): void {

@@ -16,28 +16,33 @@
  * connection) is reported as it is: falling back would only bury it.
  */
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { SSEClientTransport, SseError } from '@modelcontextprotocol/sdk/client/sse.js';
 import {
   StreamableHTTPClientTransport,
   StreamableHTTPError,
 } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import { McpError } from '@modelcontextprotocol/sdk/types.js';
 
 export type McpTransportKind = 'stdio' | 'http' | 'sse';
 
-/** Every spelling of a transport a config may carry, mapped to its kind. */
+/**
+ * Every spelling of a transport a config may carry, mapped to its kind.
+ * Each one must also be in the `type` unions and the editors' `transportOf`,
+ * or a stored entry that connects remotely is shown as a stdio server.
+ */
 const TRANSPORT_ALIASES: Record<string, McpTransportKind> = {
   stdio: 'stdio',
   http: 'http',
   'streamable-http': 'http',
-  streamableHttp: 'http',
   sse: 'sse',
 };
 
 /** The transport a config asks for; `undefined` means stdio. `null` for a name nobody uses. */
 export function transportKindOf(type: unknown): McpTransportKind | null {
   if (type === undefined || type === null || type === '') return 'stdio';
-  return typeof type === 'string' ? (TRANSPORT_ALIASES[type] ?? null) : null;
+  // Own keys only: a plain object answers `constructor` or `toString` too.
+  return typeof type === 'string' && Object.hasOwn(TRANSPORT_ALIASES, type) ? TRANSPORT_ALIASES[type] : null;
 }
 
 export const TRANSPORT_NAMES = Object.keys(TRANSPORT_ALIASES);
@@ -50,11 +55,60 @@ export const TRANSPORT_NAMES = Object.keys(TRANSPORT_ALIASES);
  */
 export function expandPlaceholders(value: string, env: NodeJS.ProcessEnv = process.env): string {
   return value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g, (_match, name: string, fallback?: string) => {
-    const found = env[name];
+    // A default ends at the first `}`, so `${A:-${B}}` would expand to the
+    // text `${B` plus a stray brace. Say so rather than send that.
+    if (fallback?.includes('${')) throw new Error(`the default for ${name} cannot contain another \${...}`);
+    // Own keys only: `process.env` inherits `constructor`, `toString`, ...
+    const found = Object.hasOwn(env, name) ? env[name] : undefined;
     if (found !== undefined && found !== '') return found;
     if (fallback !== undefined) return fallback;
     throw new Error(`environment variable ${name} is not set`);
   });
+}
+
+/**
+ * A URL fit for a log line or an error message: userinfo and query values
+ * masked, since either may be a literal credential. `${VAR}` placeholders
+ * are left as written — they name a secret without holding it.
+ */
+export function redactUrl(url: string): string {
+  return url.replace(/\/\/[^/?#@]*@/, '//***@').replace(/([?&][^=&#]*=)[^&#]*/g, '$1***');
+}
+
+/**
+ * The HTTP status a failed request carried, if it was an HTTP failure at all.
+ * The SDK's JSON-RPC errors carry a `code` too (-32001 for a timeout), which
+ * is not a status. Its SSE transport reports a failed POST as a plain Error
+ * whose only record of the status is the message.
+ */
+export function httpStatusOf(err: unknown): number | undefined {
+  if (err instanceof StreamableHTTPError || err instanceof SseError) {
+    const code = err.code;
+    return typeof code === 'number' && code >= 100 && code < 600 ? code : undefined;
+  }
+  if (err instanceof Error && !(err instanceof McpError)) {
+    const match = /^Error POSTing to endpoint \(HTTP (\d{3})\)/.exec(err.message);
+    if (match) return Number(match[1]);
+  }
+  return undefined;
+}
+
+/**
+ * Whether a failed call never reached a live session, so sending it again on
+ * a new one cannot repeat a side effect: the server no longer knows the
+ * session id (404 on either protocol's POST), or the client has no transport
+ * left ("Not connected", which the SDK raises before sending anything).
+ *
+ * Only the transport's own errors count. An `McpError` is the server's
+ * answer — the server received the call, which may have run — even when the
+ * server's message says "Not connected" or its code is 404. "Connection
+ * closed" is not here either: a request pending when the transport closed may
+ * or may not have run.
+ */
+export function isSessionGone(err: unknown): boolean {
+  if (err instanceof McpError || !(err instanceof Error)) return false;
+  if (err.message === 'Not connected') return true;
+  return httpStatusOf(err) === 404;
 }
 
 export interface RemoteServerSpec {
@@ -130,14 +184,21 @@ export async function connectRemote(
     return { client: fallback, kind: 'sse', transport: sse };
   } catch (err) {
     await fallback.close().catch(() => undefined);
-    throw describeRemoteError({ ...spec, kind: 'sse' }, err, 'no Streamable HTTP endpoint, and the SSE fallback failed');
+    throw describeRemoteError({ ...spec, kind: 'sse' }, err, 'no Streamable HTTP endpoint, and the SSE fallback failed', {
+      triedHttp: true,
+    });
   }
 }
 
 /** A connection failure as one sentence: which server, which protocol, what the server said. */
-export function describeRemoteError(spec: RemoteServerSpec, err: unknown, context?: string): Error {
-  const code = (err as { code?: unknown })?.code;
-  const status = typeof code === 'number' ? ` (HTTP ${code})` : '';
+export function describeRemoteError(
+  spec: RemoteServerSpec,
+  err: unknown,
+  context?: string,
+  options: { triedHttp?: boolean } = {},
+): Error {
+  const code = httpStatusOf(err);
+  const status = code !== undefined ? ` (HTTP ${code})` : '';
   // Node's fetch reports every network failure as "fetch failed" and keeps
   // the reason (DNS, refused, TLS) in `cause`.
   const cause = (err as { cause?: unknown })?.cause;
@@ -152,11 +213,12 @@ export function describeRemoteError(spec: RemoteServerSpec, err: unknown, contex
       ? ' — check the credentials in its headers'
       : // A Streamable HTTP server answers a bare GET with 400 or 405; one that
         // dropped the old protocol may say 404 or 410 Gone.
-        spec.kind === 'sse' && (code === 400 || code === 404 || code === 405 || code === 410)
+        // Not after the SSE fallback: Streamable HTTP was just tried.
+        spec.kind === 'sse' && !options.triedHttp && (code === 400 || code === 404 || code === 405 || code === 410)
         ? ' — the server may only speak Streamable HTTP; try "type": "http"'
         : '';
   const out = new Error(
-    `MCP server '${spec.name}' at ${spec.url} over ${spec.kind === 'http' ? 'Streamable HTTP' : 'SSE'}${status}: ` +
+    `MCP server '${spec.name}' at ${redactUrl(spec.url)} over ${spec.kind === 'http' ? 'Streamable HTTP' : 'SSE'}${status}: ` +
       `${context ? `${context}: ` : ''}${message}${hint}`,
   );
   (out as { cause?: unknown }).cause = err;

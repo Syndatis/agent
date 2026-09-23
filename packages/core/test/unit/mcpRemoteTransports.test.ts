@@ -7,15 +7,23 @@ import { randomUUID } from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
+import { SseError } from '@modelcontextprotocol/sdk/client/sse.js';
+import { StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
+import { ErrorCode, isInitializeRequest, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, describe, expect, test } from 'vitest';
 import { z } from 'zod';
 
 import { MCPClientWrapper } from '../../src/classes/MCPClientWrapper';
-import { expandPlaceholders, transportKindOf } from '../../src/lib/mcp-transport';
+import {
+  describeRemoteError,
+  expandPlaceholders,
+  isSessionGone,
+  redactUrl,
+  transportKindOf,
+} from '../../src/lib/mcp-transport';
 import { McpService } from '../../src/services/McpService';
 
 interface FakeServer {
@@ -26,8 +34,16 @@ interface FakeServer {
   echoCalls: number;
   /** Sessions opened (initialize requests accepted). */
   initializes: number;
-  /** Forget every Streamable HTTP session, as a restarted server would. */
+  /** Forget every session (either protocol), as a restarted server would. */
   forgetSessions(): void;
+  /** Answer every new session with 503, as a server still coming back up would. */
+  down: boolean;
+  /** Hold each initialize this long before answering it. */
+  initDelayMs: number;
+  /** Initialize requests received, answered or not. */
+  initStarted: number;
+  /** Tool names whose calls the server answers with this JSON-RPC error instead of running. */
+  rpcErrors: Map<string, { code: number; message: string }>;
   close(): Promise<void>;
 }
 
@@ -66,7 +82,14 @@ async function startServer(mode: 'streamable' | 'sse', requiredToken?: string): 
     authHeaders: [],
     echoCalls: 0,
     initializes: 0,
-    forgetSessions: () => sessions.clear(),
+    forgetSessions: () => {
+      sessions.clear();
+      sseSessions.clear();
+    },
+    down: false,
+    initDelayMs: 0,
+    initStarted: 0,
+    rpcErrors: new Map(),
     close: async () => undefined,
   };
 
@@ -82,6 +105,13 @@ async function startServer(mode: 'streamable' | 'sse', requiredToken?: string): 
     if (mode === 'streamable' && path === '/mcp') {
       const sid = req.headers['mcp-session-id'] as string | undefined;
       const body = req.method === 'POST' ? await readBody(req) : undefined;
+      const call = body as { method?: string; id?: unknown; params?: { name?: string } } | undefined;
+      const rpcError = call?.method === 'tools/call' ? state.rpcErrors.get(call.params?.name ?? '') : undefined;
+      if (sid && rpcError && sessions.has(sid)) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: call!.id, error: rpcError }));
+        return;
+      }
       if (sid) {
         const transport = sessions.get(sid);
         if (!transport) {
@@ -93,6 +123,12 @@ async function startServer(mode: 'streamable' | 'sse', requiredToken?: string): 
         return;
       }
       if (req.method === 'POST' && isInitializeRequest(body)) {
+        state.initStarted += 1;
+        if (state.initDelayMs) await new Promise((r) => setTimeout(r, state.initDelayMs));
+        if (state.down) {
+          res.writeHead(503).end('Service Unavailable');
+          return;
+        }
         state.initializes += 1;
         const transport: StreamableHTTPServerTransport = new StreamableHTTPServerTransport({
           sessionIdGenerator: () => randomUUID(),
@@ -294,6 +330,90 @@ describe('MCP servers over HTTP', () => {
     expect(server.initializes).toBe(2);
   });
 
+  test('a failed reconnect leaves the server re-armed: once it is back, the next call reconnects', async () => {
+    const server = await serve('streamable');
+    const w = wrapper();
+    await w.initializeClientsFromConfig({ servers: [{ name: 'restarting', type: 'http', url: server.url }] });
+
+    server.forgetSessions();
+    server.down = true; // still coming back up
+    await expect(w.executeTool('restarting', 'echo', { text: 'lost' })).rejects.toThrow(
+      /session was gone and reconnecting failed: .*HTTP 503/,
+    );
+
+    server.down = false;
+    expect(text(await w.executeTool('restarting', 'echo', { text: 'back' }))).toBe('echo:back');
+    expect(server.echoCalls).toBe(1);
+    expect(w.getConnectionError('restarting')).toBeUndefined();
+  });
+
+  test('an SSE session the server dropped is reconnected too', async () => {
+    const server = await serve('sse');
+    const w = wrapper();
+    await w.initializeClientsFromConfig({ servers: [{ name: 'oldstyle', type: 'sse', url: server.url }] });
+    expect(text(await w.executeTool('oldstyle', 'echo', { text: 'one' }))).toBe('echo:one');
+
+    server.forgetSessions(); // the next POST to /messages answers 404
+    expect(text(await w.executeTool('oldstyle', 'echo', { text: 'two' }))).toBe('echo:two');
+    expect(server.echoCalls).toBe(2);
+    expect(server.seen.filter((r) => r === 'GET /mcp').length).toBe(2);
+  });
+
+  test("a server's own error that reads like a dropped session is not retried", async () => {
+    const server = await serve('streamable');
+    const w = wrapper();
+    await w.initializeClientsFromConfig({ servers: [{ name: 'db', type: 'http', url: server.url }] });
+
+    server.rpcErrors.set('echo', { code: 404, message: 'Not connected to the database' });
+    const posts = () => server.seen.filter((r) => r === 'POST /mcp').length;
+    const before = posts();
+    await expect(w.executeTool('db', 'echo', { text: 'x' })).rejects.toThrow('Not connected to the database');
+    expect(posts() - before).toBe(1); // the call went out once
+    expect(server.initializes).toBe(1); // and no reconnect was attempted
+  });
+
+  test('a reconnect still connecting when the wrapper closes is closed, not installed', async () => {
+    const server = await serve('streamable');
+    const w = new MCPClientWrapper();
+    await w.initializeClientsFromConfig({ servers: [{ name: 'late', type: 'http', url: server.url }] });
+
+    server.forgetSessions();
+    server.initDelayMs = 200;
+    // Settled into a value up front: it rejects while close() is still running.
+    const outcome = w.executeTool('late', 'echo', { text: 'x' }).then(
+      () => 'resolved',
+      (err: Error) => err.message,
+    );
+    while (server.initStarted < 2) await new Promise((r) => setTimeout(r, 5));
+    await w.close();
+
+    expect(await outcome).toContain('the MCP client was closed');
+    expect(w.getClients().size).toBe(0);
+    expect(server.echoCalls).toBe(0);
+    // The session the late reconnect opened was ended, not leaked.
+    expect(server.seen.filter((r) => r === 'DELETE /mcp').length).toBe(2);
+  });
+
+  test('when the SSE fallback fails too, the error does not suggest trying http', async () => {
+    const seen: string[] = [];
+    const bare = http.createServer((req, res) => {
+      seen.push(`${req.method}`);
+      res.writeHead(req.method === 'POST' ? 405 : 404).end();
+    });
+    await new Promise<void>((resolve) => bare.listen(0, '127.0.0.1', resolve));
+    open.push({ close: () => new Promise<void>((resolve) => bare.close(() => resolve())) });
+    const { port } = bare.address() as AddressInfo;
+
+    const w = wrapper();
+    await w.initializeClientsFromConfig({
+      servers: [{ name: 'gone', type: 'http', url: `http://127.0.0.1:${port}/mcp` }],
+    });
+    const error = w.getConnectionError('gone')!;
+    expect(error).toContain('the SSE fallback failed');
+    expect(error).toContain('(HTTP 404)');
+    expect(error).not.toContain('try "type"');
+  });
+
   test('closing ends the Streamable HTTP session on the server', async () => {
     const server = await serve('streamable');
     const w = new MCPClientWrapper();
@@ -314,6 +434,15 @@ describe('transport names and placeholders', () => {
     expect(transportKindOf('websocket')).toBeNull();
   });
 
+  test('a name inherited from Object.prototype is not a transport', () => {
+    for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+      expect(transportKindOf(name)).toBeNull();
+    }
+    expect(McpService.validateServerConfig({ name: 'a', type: 'constructor', url: 'http://x/sse' }).errors[0]).toContain(
+      "Unknown transport 'constructor'",
+    );
+  });
+
   test('expands ${VAR} and ${VAR:-default}, and refuses an unset variable without one', () => {
     const env = { A: 'x', EMPTY: '' };
     expect(expandPlaceholders('Bearer ${A}', env)).toBe('Bearer x');
@@ -321,6 +450,62 @@ describe('transport names and placeholders', () => {
     expect(expandPlaceholders('${EMPTY:-d}', env)).toBe('d');
     expect(expandPlaceholders('no placeholders', env)).toBe('no placeholders');
     expect(() => expandPlaceholders('${B}', env)).toThrow('B is not set');
+  });
+
+  test('a variable named after an Object.prototype member is unset, not a function', () => {
+    expect(() => expandPlaceholders('Bearer ${constructor}', {})).toThrow('constructor is not set');
+    expect(() => expandPlaceholders('${toString}', process.env)).toThrow('toString is not set');
+  });
+
+  test('a default holding another placeholder is refused rather than half-expanded', () => {
+    expect(() => expandPlaceholders('${A:-${B}}', { A: 'x' })).toThrow('cannot contain');
+  });
+});
+
+describe('session-gone classification', () => {
+  test("only the transport's own errors mean the call never ran", () => {
+    expect(isSessionGone(new StreamableHTTPError(404, 'Error POSTing to endpoint: Session not found'))).toBe(true);
+    expect(isSessionGone(new Error('Not connected'))).toBe(true);
+    expect(isSessionGone(new Error('Error POSTing to endpoint (HTTP 404): no session'))).toBe(true);
+
+    // The server answered: the call may have run.
+    expect(isSessionGone(new McpError(404, 'Not found'))).toBe(false);
+    expect(isSessionGone(new McpError(-32603, 'Not connected to the database'))).toBe(false);
+    // Pending when the transport closed: it may have run.
+    expect(isSessionGone(new McpError(ErrorCode.ConnectionClosed, 'Connection closed'))).toBe(false);
+    expect(isSessionGone(new StreamableHTTPError(500, 'boom'))).toBe(false);
+    expect(isSessionGone(new Error('Error POSTing to endpoint (HTTP 500): boom'))).toBe(false);
+  });
+});
+
+describe('connection error text', () => {
+  const spec = { name: 's', kind: 'http' as const, url: 'https://user:pw@mcp.example.com/mcp?key=sk-live&v=2' };
+
+  test('a JSON-RPC code is not printed as an HTTP status', () => {
+    const message = describeRemoteError(spec, new McpError(ErrorCode.RequestTimeout, 'Request timed out')).message;
+    expect(message).not.toContain('(HTTP');
+    expect(describeRemoteError(spec, new StreamableHTTPError(502, 'bad gateway')).message).toContain('(HTTP 502)');
+    expect(describeRemoteError({ ...spec, kind: 'sse' }, new SseError(401, 'nope', {} as never)).message).toContain(
+      'check the credentials',
+    );
+  });
+
+  test('the SSE message endpoint\'s 401 still gets the credentials hint', () => {
+    const message = describeRemoteError(
+      { ...spec, kind: 'sse' },
+      new Error('Error POSTing to endpoint (HTTP 401): Unauthorized'),
+    ).message;
+    expect(message).toContain('(HTTP 401)');
+    expect(message).toContain('check the credentials');
+  });
+
+  test('a credential in the url never reaches the message', () => {
+    const message = describeRemoteError(spec, new StreamableHTTPError(500, 'x')).message;
+    expect(message).not.toContain('pw');
+    expect(message).not.toContain('sk-live');
+    expect(message).toContain('https://***@mcp.example.com/mcp?key=***&v=***');
+    expect(redactUrl('https://host/sse?token=${MCP_TOKEN}')).toBe('https://host/sse?token=***');
+    expect(redactUrl('http://10.0.0.5:8000/mcp')).toBe('http://10.0.0.5:8000/mcp');
   });
 });
 

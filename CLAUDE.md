@@ -448,15 +448,29 @@ identical results) and stop at 45 s with `truncated: true`.
   `getConnectionError(name)` says why, and one bad entry never stops the rest.
   `POST /api/mcp-servers/test` answers 502 with that reason (it used to answer
   `ok: true` with zero tools), and `transport` says which protocol answered.
-- A remote session the server dropped (404 "session not found", or a closed
-  event stream: "Not connected") is reconnected once and the call re-sent. Both
-  mean the call never ran, so no side effect repeats; any other failure is the
-  tool's own and is not retried. Parallel calls that hit a gone session share
-  one reconnect, and the replaced client is closed only once its in-flight
-  calls settle: closing it at once aborts them with "Connection closed", which
-  looks exactly like a server dying mid-call and so is never retried.
-  `close()` ends a Streamable HTTP session with a DELETE so the server can free
-  it.
+- A remote session the server dropped (an HTTP 404 on either protocol's POST,
+  or the SDK's own "Not connected") is reconnected once and the call re-sent.
+  Both mean the call never ran, so no side effect repeats. `isSessionGone`
+  (`lib/mcp-transport.ts`) counts **only the transport's own errors**: an
+  `McpError` is the server's answer — it got the call, which may have run —
+  even when its code is 404 or its message says "Not connected", and
+  "Connection closed" (a request pending when the transport closed) is
+  ambiguous too. Neither is retried.
+- Parallel calls that hit a gone session share one reconnect. The replacement
+  is **installed before the old client is retired**, and the old one is closed
+  only once its in-flight calls settle: a client still in `clients` while it
+  closes hands new calls to a dying transport, and closing under a pending call
+  aborts it with "Connection closed" — neither of which is retried.
+- A failed reconnect **keeps the old client installed**, so the next call finds
+  the session gone again and retries: a server that was only restarting comes
+  back. Dropping it left "Client not found" for the rest of the session.
+- `close()` sets `closed`, waits for reconnects in flight (one that lands
+  afterwards closes its new client rather than installing it), and ends each
+  Streamable HTTP session with a DELETE so the server can free it.
+- Alias and env lookups are own-key only (`Object.hasOwn`): a plain object
+  answers `constructor`, so `"type": "constructor"` passed validation and
+  `${toString}` expanded to a function's source. URLs in errors and logs go
+  through `redactUrl` (userinfo and query values masked).
 - Tested on the wire against the SDK's own server transports on an ephemeral
   port (`test/unit/mcpRemoteTransports.test.ts`). OAuth is not implemented:
   a remote server that needs it must take a token in a header.

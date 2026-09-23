@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { TRANSPORT_NAMES, transportKindOf } from '../lib/mcp-transport.js';
+import { redactUrl, TRANSPORT_NAMES, transportKindOf } from '../lib/mcp-transport.js';
 import type { McpConfig, McpServerConfig, McpServerValidation } from '../types/mcp.js';
 
 import { FileService } from './FileService.js';
@@ -198,7 +198,7 @@ export class McpService {
         try {
           parsed = new URL(server.url);
         } catch {
-          errors.push(`URL is not valid: ${server.url}`);
+          errors.push(`URL is not valid: ${redactUrl(server.url)}`);
         }
         if (parsed && parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
           errors.push(`URL must be http or https, not ${parsed.protocol}`);
