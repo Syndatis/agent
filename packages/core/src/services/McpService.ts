@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
+import { TRANSPORT_NAMES, transportKindOf } from '../lib/mcp-transport.js';
 import type { McpConfig, McpServerConfig, McpServerValidation } from '../types/mcp.js';
 
 import { FileService } from './FileService.js';
@@ -181,12 +182,36 @@ export class McpService {
       errors.push('Server name is required and must be a non-empty string');
     }
 
-    if (!server.command || typeof server.command !== 'string' || server.command.trim() === '') {
-      errors.push('Command is required and must be a non-empty string');
+    const kind = transportKindOf(server.type);
+    if (kind === null) {
+      errors.push(`Unknown transport '${String(server.type)}'; use one of ${TRANSPORT_NAMES.join(', ')}`);
+    } else if (kind === 'stdio') {
+      if (!server.command || typeof server.command !== 'string' || server.command.trim() === '') {
+        errors.push('Command is required and must be a non-empty string');
+      }
+    } else {
+      if (!server.url || typeof server.url !== 'string' || server.url.trim() === '') {
+        errors.push(`A URL is required for an ${kind} server`);
+      } else if (!server.url.includes('${')) {
+        // A URL built from placeholders is checked when it is expanded, at connect time.
+        let parsed: URL | undefined;
+        try {
+          parsed = new URL(server.url);
+        } catch {
+          errors.push(`URL is not valid: ${server.url}`);
+        }
+        if (parsed && parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          errors.push(`URL must be http or https, not ${parsed.protocol}`);
+        }
+      }
     }
 
-    if (server.type !== undefined && server.type !== 'stdio') {
-      errors.push("Only the 'stdio' MCP transport is supported");
+    if (server.headers !== undefined) {
+      if (typeof server.headers !== 'object' || server.headers === null || Array.isArray(server.headers)) {
+        errors.push('Headers must be an object if provided');
+      } else if (Object.values(server.headers as Record<string, unknown>).some((v) => typeof v !== 'string')) {
+        errors.push('All header values must be strings');
+      }
     }
 
     if (server.args !== undefined) {

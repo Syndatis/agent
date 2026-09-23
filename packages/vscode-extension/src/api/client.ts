@@ -333,7 +333,10 @@ export class SyndatisClient {
     return r.server;
   }
 
-  async testMcpServer(config: McpServerConfig): Promise<{ ok: boolean }> {
+  /** A 502 carrying the reason when the connection fails. */
+  async testMcpServer(
+    config: McpServerConfig,
+  ): Promise<{ ok: boolean; toolCount?: number; transport?: 'stdio' | 'http' | 'sse' }> {
     return this.request('/api/mcp-servers/test', {
       method: 'POST',
       body: JSON.stringify(config),

@@ -8,6 +8,8 @@ import { createMcpServersRouter } from '../../../src/routes/mcpServersRoutes.js'
 const wrapperMocks = vi.hoisted(() => ({
   initializeClientsFromConfig: vi.fn(),
   getToolsForServer: vi.fn(),
+  getConnectionError: vi.fn(),
+  getTransportKind: vi.fn(),
   close: vi.fn(),
 }));
 
@@ -48,6 +50,8 @@ describe('mcpServersRoutes', () => {
     vi.clearAllMocks();
     wrapperMocks.initializeClientsFromConfig.mockResolvedValue(undefined);
     wrapperMocks.getToolsForServer.mockReturnValue([{ name: 'one' }, { name: 'two' }]);
+    wrapperMocks.getConnectionError.mockReturnValue(undefined);
+    wrapperMocks.getTransportKind.mockReturnValue('stdio');
     wrapperMocks.close.mockResolvedValue(undefined);
   });
 
@@ -144,10 +148,50 @@ describe('mcpServersRoutes', () => {
         .post('/api/mcp-servers/test')
         .send({ name: 'ok', command: 'node' });
       expect(res.status).toBe(200);
-      expect(res.body).toEqual({ ok: true, toolCount: 2 });
+      expect(res.body).toEqual({ ok: true, toolCount: 2, transport: 'stdio' });
       expect(wrapperMocks.initializeClientsFromConfig).toHaveBeenCalledWith({
-        servers: [{ name: 'ok', type: 'stdio', command: 'node', args: [], env: undefined }],
+        servers: [
+          { name: 'ok', type: undefined, command: 'node', args: [], env: undefined, url: undefined, headers: undefined },
+        ],
       });
+      expect(wrapperMocks.close).toHaveBeenCalledOnce();
+    });
+
+    test('passes a remote server through with its url and headers, and names the protocol that answered', async () => {
+      Mocked.validateServerConfig.mockReturnValue({ isValid: true, errors: [] });
+      wrapperMocks.getTransportKind.mockReturnValue('sse');
+      const res = await request(buildApp())
+        .post('/api/mcp-servers/test')
+        .send({ name: 'remote', type: 'http', url: 'https://mcp.example.com/mcp', headers: { Authorization: 'Bearer ${TOKEN}' } });
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ ok: true, toolCount: 2, transport: 'sse' });
+      expect(wrapperMocks.initializeClientsFromConfig).toHaveBeenCalledWith({
+        servers: [
+          {
+            name: 'remote',
+            type: 'http',
+            command: undefined,
+            args: [],
+            env: undefined,
+            url: 'https://mcp.example.com/mcp',
+            headers: { Authorization: 'Bearer ${TOKEN}' },
+          },
+        ],
+      });
+    });
+
+    test('reports a connection that failed as 502 with the reason, not as ok with no tools', async () => {
+      Mocked.validateServerConfig.mockReturnValue({ isValid: true, errors: [] });
+      wrapperMocks.getToolsForServer.mockReturnValue(undefined);
+      wrapperMocks.getConnectionError.mockReturnValue(
+        "MCP server 'remote' at https://mcp.example.com/mcp over Streamable HTTP (HTTP 401): Unauthorized",
+      );
+      const res = await request(buildApp())
+        .post('/api/mcp-servers/test')
+        .send({ name: 'remote', type: 'http', url: 'https://mcp.example.com/mcp' });
+      expect(res.status).toBe(502);
+      expect(res.body.ok).toBe(false);
+      expect(res.body.error).toContain('HTTP 401');
       expect(wrapperMocks.close).toHaveBeenCalledOnce();
     });
     test('returns 400 with errors when invalid', async () => {

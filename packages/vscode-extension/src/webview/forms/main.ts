@@ -8,6 +8,9 @@
 import { escapeHtml } from '../markdown';
 import { getVsCodeApi } from '../vscode-api';
 
+import type { Field } from './fields';
+import { cleanMcpServer, mcpServerFields } from './mcp-fields';
+
 const vscode = getVsCodeApi();
 
 type FormKind = 'connection' | 'persona' | 'mcpServer';
@@ -87,31 +90,6 @@ window.addEventListener('message', (event: MessageEvent) => {
 
 // ---- field specs ----
 
-interface Field {
-  key: string;
-  label: string;
-  type:
-    | 'text'
-    | 'password'
-    | 'number'
-    | 'textarea'
-    | 'select'
-    | 'checkboxes'
-    | 'lines'
-    | 'model'
-    | 'workflows';
-  hint?: string;
-  placeholder?: string;
-  options?: string[];
-  /** Rendered read-only (identifiers are immutable once created). */
-  lockedInEdit?: boolean;
-  required?: boolean;
-  rows?: number;
-  /** Serialise a textarea back into the wire shape. */
-  parse?: (raw: string) => unknown;
-  /** Render the wire shape into textarea text. */
-  format?: (v: unknown) => string;
-}
 
 function fieldsFor(k: FormKind): Field[] {
   switch (k) {
@@ -203,67 +181,7 @@ function fieldsFor(k: FormKind): Field[] {
       ];
 
     case 'mcpServer':
-      return [
-        {
-          key: 'name',
-          label: 'Name',
-          type: 'text',
-          required: true,
-          lockedInEdit: true,
-          hint: 'Referenced by personas and chat sessions.',
-        },
-        {
-          key: 'type',
-          label: 'Type',
-          type: 'select',
-          options: ['stdio'],
-          hint: 'Only local stdio MCP servers are currently supported.',
-        },
-        {
-          key: 'command',
-          label: 'Command',
-          type: 'text',
-          required: true,
-          placeholder: 'npx',
-        },
-        {
-          key: 'args',
-          label: 'Arguments',
-          type: 'lines',
-          rows: 4,
-          hint: 'One argument per line.',
-          parse: (raw) =>
-            raw
-              .split('\n')
-              .map((l) => l.trim())
-              .filter(Boolean),
-          format: (v) => (Array.isArray(v) ? (v as string[]).join('\n') : ''),
-        },
-        {
-          key: 'env',
-          label: 'Environment',
-          type: 'lines',
-          rows: 4,
-          hint: 'One KEY=value per line.',
-          parse: (raw) => {
-            const env: Record<string, string> = {};
-            for (const line of raw.split('\n')) {
-              const trimmed = line.trim();
-              if (!trimmed) continue;
-              const eq = trimmed.indexOf('=');
-              if (eq <= 0) continue;
-              env[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
-            }
-            return env;
-          },
-          format: (v) =>
-            v && typeof v === 'object'
-              ? Object.entries(v as Record<string, string>)
-                  .map(([k, val]) => `${k}=${val}`)
-                  .join('\n')
-              : '',
-        },
-      ];
+      return mcpServerFields(value.type);
   }
 }
 
@@ -585,6 +503,8 @@ function bind(fields: Field[]): void {
         modelOptions = undefined;
         render();
       }
+      // A stdio server and a remote one have different fields.
+      if (kind === 'mcpServer' && field.key === 'type') render();
     });
   }
 
@@ -642,7 +562,7 @@ function cleaned(): Value {
     if (typeof v === 'number' && Number.isNaN(v)) continue;
     out[k] = v;
   }
-  return out;
+  return kind === 'mcpServer' ? cleanMcpServer(out) : out;
 }
 
 function titleFor(): string {

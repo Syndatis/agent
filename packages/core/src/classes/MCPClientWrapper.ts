@@ -9,6 +9,12 @@ import { LoggingMessageNotificationSchema } from "@modelcontextprotocol/sdk/type
 
 import { getAbilityRegistry } from '../abilities/AbilityRegistry.js';
 import { childProcessOf, reapChild, withParentDeathSignal } from "../lib/child-reaper.js";
+import {
+  connectRemote,
+  terminateRemoteSession,
+  transportKindOf,
+  type McpTransportKind,
+} from '../lib/mcp-transport.js';
 import { startPythonSandboxIPCProxy } from '../lib/mcp_extra_ipc.js';
 import { FileService } from '../services/FileService.js';
 import type { AbilityMapping } from '../types/ability.js';
@@ -63,6 +69,17 @@ function mcpDebug(...args: unknown[]): void {
   }
 }
 
+/**
+ * Whether a failed call never reached a live session: the transport closed
+ * under the client ("Not connected"), or the server no longer knows the
+ * session id (404 on Streamable HTTP).
+ */
+function isSessionGone(error: unknown): boolean {
+  if (error instanceof Error && /\bNot connected\b/.test(error.message)) return true;
+  const code = (error as { code?: unknown })?.code;
+  return code === 404;
+}
+
 /** Minimal parent environment inherited by stdio children. Secrets must be opted in per server. */
 function safeInheritedEnvironment(): Record<string, string> {
   const names = [
@@ -112,12 +129,22 @@ export function toolMatchesAnyPattern(toolName: string, patterns: string[]): boo
   return patterns.some((p) => toolMatchesPattern(toolName, p));
 }
 
+/**
+ * One entry of mcp.json. `type` picks the transport: `stdio` (the default)
+ * spawns `command` with `args` and `env`; `http` (Streamable HTTP, alias
+ * `streamable-http`) and `sse` (the 2024 HTTP+SSE protocol) connect to
+ * `url`, sending `headers` with every request. `${VAR}` in `url` and
+ * `headers` expands from the environment, so a token need not be written
+ * into the file. See `lib/mcp-transport.ts`.
+ */
 export interface MCPServerConfig {
   name: string;
-  type: 'stdio'; // Assuming only stdio for now based on prompt
-  command: string;
+  type?: 'stdio' | 'http' | 'sse' | 'streamable-http';
+  command?: string;
   args?: string[];
   env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
   abilities?: Record<string, string[]>; // Abilities provided by this server: { "ability:name": ["tool1", "tool2"] }
 }
 
@@ -130,6 +157,18 @@ export class MCPClientWrapper {
   private toolMap: Map<string, Tool[]> = new Map();
   private pythonSandboxProxyTools = new Set<string>();
   private serverNamesFilter: string[] | undefined;
+  /** Why a configured server has no client, for callers that must say so. */
+  private connectErrors: Map<string, string> = new Map();
+  /** The protocol each connected server speaks (an `http` entry may have fallen back to `sse`). */
+  private transportKinds: Map<string, McpTransportKind> = new Map();
+  /** Remote entries, kept to reconnect a session the server dropped. */
+  private remoteConfigs: Map<string, MCPServerConfig> = new Map();
+  /** A reconnect in flight per server, shared by every call that found the session gone. */
+  private reconnecting: Map<string, Promise<MCPClient | undefined>> = new Map();
+  /** Tool calls in flight per client. */
+  private inFlight: Map<MCPClient, number> = new Map();
+  /** Replaced clients waiting for their in-flight calls to settle before they are closed. */
+  private retiring: Map<MCPClient, string> = new Map();
 
   constructor(serverNamesFilter?: string[]) {
     this.serverNamesFilter = serverNamesFilter;
@@ -202,8 +241,19 @@ export class MCPClientWrapper {
       Object.assign(finalEnv, additionalEnv);
     }
 
-    if ((serverConfig.type ?? 'stdio') !== 'stdio') {
-      throw new Error(`Unsupported MCP transport '${serverConfig.type}' for server '${serverConfig.name}'`);
+    this.connectErrors.delete(serverConfig.name);
+    const kind = transportKindOf(serverConfig.type);
+    if (kind === null) {
+      this.recordConnectError(serverConfig.name, `unsupported MCP transport '${String(serverConfig.type)}'`);
+      return;
+    }
+    if (kind !== 'stdio') {
+      await this.connectRemoteServer(serverConfig, kind);
+      return;
+    }
+    if (!serverConfig.command) {
+      this.recordConnectError(serverConfig.name, 'a stdio server needs a command');
+      return;
     }
 
     try {
@@ -248,49 +298,104 @@ export class MCPClientWrapper {
         });
       }
 
-      const client = new MCPClient({
-        name: 'mcp-client-wrapper',
-        version: '1.0.0',
-      });
-
-      client.onerror = (err) => {
-        console.error(`Client error for ${serverConfig.name}:`, err);
-      };
-
-      client.setNotificationHandler(LoggingMessageNotificationSchema, (notification) => {
-        mcpDebug(`[${serverConfig.name} log]:`, notification.params.data);
-      });
+      const client = this.newClient(serverConfig.name);
 
       try {
         mcpDebug('Awaiting client connect for ' + serverConfig.name);
         await client.connect(transport);
-        mcpDebug('Client connected, setting map');
-        this.clients.set(serverConfig.name, client);
-
-        try {
-          mcpDebug('Listing tools...');
-          const toolsList = await client.listTools();
-          this.buildToolMap(serverConfig.name, toolsList.tools as unknown as Tool[], serverConfig.abilities || {});
-        } catch (toolsError) {
-          console.error(`Error fetching tools for server ${serverConfig.name}:`, toolsError);
-          this.clients.delete(serverConfig.name);
-          try {
-            await client.close();
-          } catch (closeError) {
-            console.error(`Error closing failed client for ${serverConfig.name}:`, closeError);
-          }
-          return;
-        }
       } catch (connectError) {
-        console.error(
-          `Failed to connect to ${serverConfig.name}:`,
+        this.recordConnectError(
+          serverConfig.name,
           connectError instanceof Error ? connectError.message : String(connectError),
         );
+        // A child that started but failed the handshake is still running.
+        await this.closeClient(serverConfig.name, client);
         return;
       }
+      await this.registerConnected(serverConfig, client, 'stdio');
     } catch (error) {
-      console.error(`Error initializing client for server ${serverConfig.name}:`, error);
+      this.recordConnectError(serverConfig.name, error instanceof Error ? error.message : String(error));
     }
+  }
+
+  private newClient(serverName: string): MCPClient {
+    const client = new MCPClient({
+      name: 'mcp-client-wrapper',
+      version: '1.0.0',
+    });
+    // No `onerror` yet: a failed connect rejects with the reason, which is
+    // recorded as one clean line; the SDK's hook would print the raw error
+    // object beside it. It is attached once the server is connected.
+    client.setNotificationHandler(LoggingMessageNotificationSchema, (notification) => {
+      mcpDebug(`[${serverName} log]:`, notification.params.data);
+    });
+    return client;
+  }
+
+  private recordConnectError(serverName: string, message: string): void {
+    this.connectErrors.set(serverName, message);
+    console.error(`Failed to connect to MCP server ${serverName}: ${message}`);
+  }
+
+  /** Connect an `http` / `sse` entry. Errors are recorded, never thrown: one bad server must not stop the rest. */
+  private async connectRemoteServer(serverConfig: MCPServerConfig, kind: 'http' | 'sse'): Promise<void> {
+    if (!serverConfig.url) {
+      this.recordConnectError(serverConfig.name, `an ${kind} server needs a url`);
+      return;
+    }
+    let connected: Awaited<ReturnType<typeof connectRemote>>;
+    try {
+      connected = await connectRemote(
+        { name: serverConfig.name, kind, url: serverConfig.url, headers: serverConfig.headers },
+        () => this.newClient(serverConfig.name),
+      );
+    } catch (error) {
+      this.recordConnectError(serverConfig.name, error instanceof Error ? error.message : String(error));
+      return;
+    }
+    if (connected.kind !== kind) {
+      console.warn(
+        `MCP server ${serverConfig.name} at ${serverConfig.url} has no Streamable HTTP endpoint; connected over SSE instead. ` +
+          `Set "type": "sse" to skip the probe.`,
+      );
+    }
+    this.remoteConfigs.set(serverConfig.name, serverConfig);
+    await this.registerConnected(serverConfig, connected.client, connected.kind);
+  }
+
+  /** List a freshly connected server's tools and register it; a server whose tools cannot be listed is dropped. */
+  private async registerConnected(
+    serverConfig: MCPServerConfig,
+    client: MCPClient,
+    kind: McpTransportKind,
+  ): Promise<void> {
+    this.clients.set(serverConfig.name, client);
+    this.transportKinds.set(serverConfig.name, kind);
+    this.attachErrorLog(serverConfig.name, client);
+    try {
+      mcpDebug('Listing tools...');
+      const toolsList = await client.listTools();
+      this.buildToolMap(serverConfig.name, toolsList.tools as unknown as Tool[], serverConfig.abilities || {});
+    } catch (toolsError) {
+      this.recordConnectError(
+        serverConfig.name,
+        `connected, but listing its tools failed: ${toolsError instanceof Error ? toolsError.message : String(toolsError)}`,
+      );
+      this.clients.delete(serverConfig.name);
+      this.transportKinds.delete(serverConfig.name);
+      this.remoteConfigs.delete(serverConfig.name);
+      await this.closeClient(serverConfig.name, client);
+    }
+  }
+
+  /** Why `serverName` has no client, when connecting it failed. */
+  public getConnectionError(serverName: string): string | undefined {
+    return this.connectErrors.get(serverName);
+  }
+
+  /** The protocol a connected server speaks; `undefined` when it is not connected. */
+  public getTransportKind(serverName: string): McpTransportKind | undefined {
+    return this.transportKinds.get(serverName);
   }
 
  /**
@@ -430,18 +535,64 @@ export class MCPClientWrapper {
     const envTimeout = Number.parseInt(process.env.SYNDATIS_MCP_TIMEOUT_MS ?? '', 10);
     const timeout = Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : 300_000;
 
+    const call = (c: MCPClient) =>
+      this.track(c, c.callTool({ name: toolName, arguments: args }, undefined, { timeout, resetTimeoutOnProgress: true }));
     try {
-      const result = await client.callTool(
-        { name: toolName, arguments: args },
-        undefined,
-        { timeout, resetTimeoutOnProgress: true },
-      );
-      return result;
+      return await call(client);
     } catch (error) {
+      // A remote server that restarted, or dropped an idle session, answers
+      // the next call with "session not found" (404), and a closed event
+      // stream leaves the client with no transport. In both cases the call
+      // never ran, so reconnecting and sending it again cannot repeat a side
+      // effect. Anything else is the tool's own failure and is not retried.
+      if (this.remoteConfigs.has(serverName) && isSessionGone(error)) {
+        const fresh = await this.reconnectRemote(serverName, client);
+        if (fresh) return call(fresh);
+      }
       console.error(`Error executing tool "${toolName}" on server "${serverName}":`, error);
       throw error; // Re-throw the error after logging
     }
   } // End of executeTool method
+
+  /**
+   * Replace a remote server's client with a newly connected one; `undefined`
+   * when that fails too. Parallel calls that all found the session gone share
+   * one reconnect, and a call that failed on a client already replaced just
+   * uses the replacement: each doing its own would leak every client but one.
+   */
+  private reconnectRemote(serverName: string, failed: MCPClient): Promise<MCPClient | undefined> {
+    const inFlight = this.reconnecting.get(serverName);
+    if (inFlight) return inFlight;
+    const current = this.clients.get(serverName);
+    if (current && current !== failed) return Promise.resolve(current);
+    const attempt = this.doReconnect(serverName).finally(() => this.reconnecting.delete(serverName));
+    this.reconnecting.set(serverName, attempt);
+    return attempt;
+  }
+
+  private async doReconnect(serverName: string): Promise<MCPClient | undefined> {
+    const config = this.remoteConfigs.get(serverName);
+    const kind = this.transportKinds.get(serverName);
+    if (!config || (kind !== 'http' && kind !== 'sse')) return undefined;
+    const old = this.clients.get(serverName);
+    if (old) await this.retire(serverName, old);
+    try {
+      // The kind that actually connected: an `http` entry that fell back to
+      // SSE once will not grow a Streamable HTTP endpoint in the meantime.
+      const connected = await connectRemote(
+        { name: serverName, kind, url: config.url!, headers: config.headers },
+        () => this.newClient(serverName),
+      );
+      this.clients.set(serverName, connected.client);
+      this.attachErrorLog(serverName, connected.client);
+      console.warn(`MCP server ${serverName}: session was gone; reconnected.`);
+      return connected.client;
+    } catch (error) {
+      this.clients.delete(serverName);
+      this.recordConnectError(serverName, error instanceof Error ? error.message : String(error));
+      return undefined;
+    }
+  }
 
   /**
    * Prepares the environment for the Python Sandbox IPC proxy.
@@ -570,24 +721,79 @@ export class MCPClientWrapper {
   }
   public async close(): Promise<void> {
     for (const [serverName, client] of this.clients.entries()) {
-      try {
-        const transport = client.transport as StdioClientTransport;
-        // Capture the child first: the SDK drops its handle once the process
-        // exits, so reading it after close() can come back empty.
-        const child = childProcessOf(transport);
-        await client.close();
-        // The previous version polled `proc.killed`, which reports only that a
-        // signal was DELIVERED — it is true the moment kill() returns, so the
-        // wait loop fell straight through and the SIGKILL escalation never ran.
-        // reapChild waits on the actual `exit` event instead.
-        await reapChild(child);
-      } catch (error) {
-        console.error(`Error closing client for server ${serverName}:`, error);
-      }
+      await this.closeClient(serverName, client);
     }
+    for (const [client, serverName] of this.retiring) {
+      await this.closeClient(serverName, client);
+    }
+    this.retiring.clear();
+    this.inFlight.clear();
 
     this.clients.clear();
     this.toolMap.clear();
+    this.transportKinds.clear();
+    this.remoteConfigs.clear();
     this.pythonSandboxProxyTools.clear();
+  }
+
+  /** Count a call against its client, and close a retired client once its last call settles. */
+  private track<T>(client: MCPClient, pending: Promise<T>): Promise<T> {
+    this.inFlight.set(client, (this.inFlight.get(client) ?? 0) + 1);
+    return pending.finally(() => {
+      const left = (this.inFlight.get(client) ?? 1) - 1;
+      if (left > 0) {
+        this.inFlight.set(client, left);
+        return;
+      }
+      this.inFlight.delete(client);
+      const name = this.retiring.get(client);
+      if (name !== undefined) {
+        this.retiring.delete(client);
+        void this.closeClient(name, client);
+      }
+    });
+  }
+
+  /**
+   * Take a replaced client out of service. Closing it at once would abort
+   * the calls still in flight on it with "Connection closed" — an error that
+   * cannot be told apart from a server dying mid-call, so it is never
+   * retried. Left open, each of those calls gets the server's own "session
+   * gone" answer, which is retried on the new client.
+   */
+  private async retire(serverName: string, client: MCPClient): Promise<void> {
+    if ((this.inFlight.get(client) ?? 0) > 0) {
+      this.retiring.set(client, serverName);
+      return;
+    }
+    await this.closeClient(serverName, client);
+  }
+
+  private attachErrorLog(serverName: string, client: MCPClient): void {
+    client.onerror = (err) => {
+      console.error(`Client error for ${serverName}:`, err instanceof Error ? err.message : err);
+    };
+  }
+
+  private async closeClient(serverName: string, client: MCPClient): Promise<void> {
+    // Closing aborts the transport's own streams; those aborts are expected
+    // and not worth an error line each.
+    client.onerror = undefined;
+    try {
+      const transport = client.transport;
+      // Capture the child first: the SDK drops its handle once the process
+      // exits, so reading it after close() can come back empty. A remote
+      // transport has none; it gets its session ended instead.
+      const child = childProcessOf(transport as StdioClientTransport | undefined);
+      await terminateRemoteSession(transport);
+      await client.close();
+      // The previous version polled `proc.killed`, which reports only that a
+      // signal was DELIVERED — it is true the moment kill() returns, so the
+      // wait loop fell straight through and the SIGKILL escalation never ran.
+      // reapChild waits on the actual `exit` event instead.
+      await reapChild(child);
+    } catch (error) {
+      console.error(`Error closing client for server ${serverName}:`, error);
+    }
   }
 }

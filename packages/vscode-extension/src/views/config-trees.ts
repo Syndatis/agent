@@ -169,16 +169,20 @@ export function createMcpServersTree(link: ServerLink): ConfigTreeProvider<McpSe
     async (l) => ({ items: await l.client!.getMcpServers() }),
     (server) => {
       const item = new ConfigItem(server, server.name, server.name);
-      item.description = server.type ?? server.command;
-      item.iconPath = new vscode.ThemeIcon('server-process');
+      const remote = server.type === 'http' || server.type === 'sse' || server.type === 'streamable-http';
+      item.description = remote ? `${server.type} · ${server.url ?? ''}` : (server.type ?? server.command);
+      item.iconPath = new vscode.ThemeIcon(remote ? 'globe' : 'server-process');
       item.tooltip = new vscode.MarkdownString(
         [
           `**${server.name}**`,
           '',
-          `- Command: \`${server.command}${
-            server.args?.length ? ' ' + server.args.join(' ') : ''
-          }\``,
+          remote
+            ? `- URL: \`${server.url ?? ''}\``
+            : `- Command: \`${server.command ?? ''}${server.args?.length ? ' ' + server.args.join(' ') : ''}\``,
           server.type ? `- Type: \`${server.type}\`` : undefined,
+          remote && server.headers && Object.keys(server.headers).length
+            ? `- Headers: ${Object.keys(server.headers).join(', ')}`
+            : undefined,
           server.env && Object.keys(server.env).length
             ? `- Env: ${Object.keys(server.env).join(', ')}`
             : undefined,

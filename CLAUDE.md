@@ -393,6 +393,33 @@ Workflows are stored in `packages/cli/workflows/`. Connections are stored under 
 - Connects to multiple MCP servers (configured in the user-local `~/.synagent/mcp.json`, read by `MCPClientWrapper.initializeClients`)
 - Auto-discovers and executes tools from MCP servers
 - Includes Python sandbox support
+- **Three transports**, picked by an entry's `type` (`lib/mcp-transport.ts`):
+  `stdio` (default) spawns `command`; `http` (Streamable HTTP, alias
+  `streamable-http`) and `sse` (the 2024 HTTP+SSE protocol) connect to `url`,
+  sending `headers` with every request. The names match other MCP clients'
+  configs, so an entry can be copied between them. `${VAR}` / `${VAR:-default}`
+  in `url` and `headers` expands from the server's environment, so a token need
+  not sit in mcp.json; an unset variable without a default is an error naming
+  it, never an empty `Bearer `.
+- An `http` entry whose server answers the initialize POST with 404/405 is
+  retried over SSE (the spec's backwards-compatibility rule); a 401/403 or a
+  refused connection is reported as is, since falling back would bury it.
+- A server that fails to connect is **recorded, not thrown**:
+  `getConnectionError(name)` says why, and one bad entry never stops the rest.
+  `POST /api/mcp-servers/test` answers 502 with that reason (it used to answer
+  `ok: true` with zero tools), and `transport` says which protocol answered.
+- A remote session the server dropped (404 "session not found", or a closed
+  event stream: "Not connected") is reconnected once and the call re-sent. Both
+  mean the call never ran, so no side effect repeats; any other failure is the
+  tool's own and is not retried. Parallel calls that hit a gone session share
+  one reconnect, and the replaced client is closed only once its in-flight
+  calls settle: closing it at once aborts them with "Connection closed", which
+  looks exactly like a server dying mid-call and so is never retried.
+  `close()` ends a Streamable HTTP session with a DELETE so the server can free
+  it.
+- Tested on the wire against the SDK's own server transports on an ephemeral
+  port (`test/unit/mcpRemoteTransports.test.ts`). OAuth is not implemented:
+  a remote server that needs it must take a token in a header.
 
 #### Token Counting & Context Management
 

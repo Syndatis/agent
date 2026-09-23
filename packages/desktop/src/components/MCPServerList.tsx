@@ -5,6 +5,7 @@ import RadioButtonUnchecked from '@mui/icons-material/RadioButtonUnchecked';
 import React, { useState } from 'react';
 
 import type { McpServerConfig } from '../lib/api';
+import { TRANSPORT_LABEL, describeTarget, transportOf } from '../lib/mcp-config';
 
 import styles from './MCPServerList.module.css';
 
@@ -127,9 +128,6 @@ const MCPServerList: React.FC<MCPServerListProps> = ({
   const getServerTypeBadge = (server: McpServerConfig) =>
     server.type ? styles.serverTypeStdio : styles.serverTypeDefault;
 
-  const formatCommand = (command: string, args?: string[]) =>
-    !args || args.length === 0 ? command : `${command} ${args.join(' ')}`;
-
   const truncateText = (text: string, maxLength: number) =>
     text.length <= maxLength ? text : `${text.substring(0, maxLength - 3)}...`;
 
@@ -183,7 +181,7 @@ const MCPServerList: React.FC<MCPServerListProps> = ({
                         <span
                           className={`${styles.typeBadge} ${getServerTypeBadge(server)}`}
                         >
-                          {server.type}
+                          {TRANSPORT_LABEL[transportOf(server)]}
                         </span>
                       )}
                       {server.capabilities && Object.keys(server.capabilities).length > 0 && (
@@ -247,8 +245,8 @@ const MCPServerList: React.FC<MCPServerListProps> = ({
 
               <div className={styles.serverFooter}>
                 <div className={styles.serverCommand}>
-                  <span title={formatCommand(server.command, server.args)}>
-                    {truncateText(formatCommand(server.command, server.args), 60)}
+                  <span title={describeTarget(server)}>
+                    {truncateText(describeTarget(server), 60)}
                   </span>
                 </div>
                 <div className={styles.serverMetadata}>

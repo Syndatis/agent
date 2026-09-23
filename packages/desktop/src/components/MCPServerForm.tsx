@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 
 import type { McpServerConfig } from '../lib/api';
+import { TRANSPORT_OPTIONS, formatHeaders, parseHeaders, transportOf } from '../lib/mcp-config';
 
 import styles from './MCPServerForm.module.css';
 import Select from './Select';
@@ -9,7 +10,7 @@ export interface MCPServerFormProps {
   server?: McpServerConfig | null;
   onSave: (config: McpServerConfig) => Promise<void>;
   onCancel: () => void;
-  onTest?: (config: McpServerConfig) => Promise<{ success: boolean; error?: string }>;
+  onTest?: (config: McpServerConfig) => Promise<{ success: boolean; error?: string; detail?: string }>;
   isLoading?: boolean;
 }
 
@@ -36,13 +37,17 @@ const MCPServerForm: React.FC<MCPServerFormProps> = ({
 
   const [errors, setErrors] = useState<FormErrors>({});
   const [isTesting, setIsTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ success: boolean; error?: string } | null>(null);
+  const [testResult, setTestResult] = useState<{ success: boolean; error?: string; detail?: string } | null>(null);
   const [argsString, setArgsString] = useState('');
   const [envString, setEnvString] = useState('');
+  const [headersString, setHeadersString] = useState('');
+  const transport = transportOf(formData);
+  const remote = transport !== 'stdio';
 
   useEffect(() => {
     if (server) {
-      setFormData(server);
+      setFormData({ ...server, type: transportOf(server) });
+      setHeadersString(formatHeaders(server.headers));
       setArgsString(server.args ? server.args.join(' ') : '');
       setEnvString(
         server.env
@@ -63,6 +68,7 @@ const MCPServerForm: React.FC<MCPServerFormProps> = ({
       });
       setArgsString('');
       setEnvString('');
+      setHeadersString('');
     }
     setErrors({});
     setTestResult(null);
@@ -100,6 +106,12 @@ const MCPServerForm: React.FC<MCPServerFormProps> = ({
     if (errors.args) setErrors((prev) => ({ ...prev, args: '' }));
   };
 
+  const handleHeadersChange = (value: string) => {
+    setHeadersString(value);
+    setFormData((prev) => ({ ...prev, headers: parseHeaders(value).headers }));
+    if (errors.headers) setErrors((prev) => ({ ...prev, headers: '' }));
+  };
+
   const handleEnvChange = (value: string) => {
     setEnvString(value);
     const env = parseEnvString(value);
@@ -117,24 +129,41 @@ const MCPServerForm: React.FC<MCPServerFormProps> = ({
         'Server name must contain only alphanumeric characters, hyphens, and underscores';
     }
 
-    if (!formData.command?.trim()) {
+    if (!remote && !formData.command?.trim()) {
       newErrors.command = 'Command is required';
     }
 
-    if (formData.type && formData.type !== 'stdio') {
-      newErrors.type = 'Only the stdio transport is supported';
+    if (remote) {
+      const url = formData.url?.trim() ?? '';
+      if (!url) {
+        newErrors.url = 'URL is required';
+      } else if (!url.includes('${')) {
+        try {
+          const parsed = new URL(url);
+          if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            newErrors.url = 'URL must start with http:// or https://';
+          }
+        } catch {
+          newErrors.url = 'Enter a full URL, e.g. https://mcp.example.com/mcp';
+        }
+      }
+      const { invalid } = parseHeaders(headersString);
+      if (invalid.length) newErrors.headers = `Not a "Name: value" line: ${invalid[0]}`;
     }
 
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
 
+  // Only the fields the transport uses are saved: a server switched from
+  // stdio to http must not keep a stale command that reads as its own.
   const buildConfig = (): McpServerConfig => ({
     name: formData.name || '',
-    type: formData.type,
-    command: formData.command || '',
-    args: formData.args || [],
-    env: formData.env || {},
+    type: transport,
+    ...(remote
+      ? { url: formData.url?.trim() || '', headers: parseHeaders(headersString).headers }
+      : { command: formData.command || '', args: formData.args || [], env: formData.env || {} }),
+    ...(formData.abilities ? { abilities: formData.abilities } : {}),
     capabilities: formData.capabilities || {},
     metadata: formData.metadata || {},
   });
@@ -200,17 +229,63 @@ const MCPServerForm: React.FC<MCPServerFormProps> = ({
           </label>
           <Select
             id="type"
-            value={formData.type || 'stdio'}
+            value={transport}
             onChange={(v) => handleInputChange('type', v)}
-            options={[
-              { value: 'stdio', label: 'stdio (Standard I/O)' },
-            ]}
+            options={TRANSPORT_OPTIONS.map(({ value, label }) => ({ value, label }))}
             disabled={isLoading}
           />
-          <div className={styles.helpText}>MCP servers are launched locally and communicate over standard I/O.</div>
+          <div className={styles.helpText}>{TRANSPORT_OPTIONS.find((o) => o.value === transport)?.help}</div>
           {errors.type && <span className={styles.error}>{errors.type}</span>}
         </div>
 
+        {remote && (
+          <div className={styles.formSection}>
+            <h3 className={styles.sectionTitle}>Connection</h3>
+
+            <div className={styles.formGroup}>
+              <label htmlFor="url" className={styles.label}>
+                URL *
+              </label>
+              <input
+                type="text"
+                id="url"
+                value={formData.url || ''}
+                onChange={(e) => handleInputChange('url', e.target.value)}
+                className={`${styles.input} ${errors.url ? styles.inputError : ''}`}
+                placeholder={transport === 'sse' ? 'https://mcp.example.com/sse' : 'https://mcp.example.com/mcp'}
+                disabled={isLoading}
+                spellCheck={false}
+              />
+              <div className={styles.helpText}>
+                The server's MCP endpoint. It is reached from the machine the Syndatis server runs on.
+              </div>
+              {errors.url && <span className={styles.error}>{errors.url}</span>}
+            </div>
+
+            <div className={styles.formGroup}>
+              <label htmlFor="headers" className={styles.label}>
+                Headers
+              </label>
+              <textarea
+                id="headers"
+                value={headersString}
+                onChange={(e) => handleHeadersChange(e.target.value)}
+                className={`${styles.textarea} ${errors.headers ? styles.inputError : ''}`}
+                placeholder={'Authorization: Bearer ${MY_MCP_TOKEN}'}
+                rows={3}
+                disabled={isLoading}
+                spellCheck={false}
+              />
+              <div className={styles.helpText}>
+                One <code>Name: value</code> per line, sent with every request. <code>{'${VAR}'}</code> is
+                replaced from the Syndatis server's environment, so a token need not be stored here.
+              </div>
+              {errors.headers && <span className={styles.error}>{errors.headers}</span>}
+            </div>
+          </div>
+        )}
+
+        {!remote && (
         <div className={styles.formSection}>
           <h3 className={styles.sectionTitle}>Command Configuration</h3>
 
@@ -270,6 +345,7 @@ const MCPServerForm: React.FC<MCPServerFormProps> = ({
             {errors.env && <span className={styles.error}>{errors.env}</span>}
           </div>
         </div>
+        )}
 
         <div className={styles.formSection}>
           <h3 className={styles.sectionTitle}>Capabilities (Optional)</h3>
@@ -305,7 +381,7 @@ const MCPServerForm: React.FC<MCPServerFormProps> = ({
             className={`${styles.testResult} ${testResult.success ? styles.testSuccess : styles.testError}`}
           >
             {testResult.success
-              ? '✓ Server test successful'
+              ? `✓ ${testResult.detail ?? 'Server test successful'}`
               : `✗ Server test failed: ${testResult.error}`}
           </div>
         )}

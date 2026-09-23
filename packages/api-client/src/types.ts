@@ -64,10 +64,18 @@ export interface StateGraphConfig {
 
 export interface McpServerConfig {
   name: string;
-  command: string;
-  type?: 'stdio';
+  /**
+   * `stdio` (default) spawns `command`; `http` (Streamable HTTP) and `sse`
+   * connect to `url`. `${VAR}` in `url` and `headers` expands from the
+   * server's environment.
+   */
+  type?: 'stdio' | 'http' | 'sse' | 'streamable-http';
+  command?: string;
   args?: string[];
   env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  abilities?: Record<string, string[]>;
   capabilities?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
 }

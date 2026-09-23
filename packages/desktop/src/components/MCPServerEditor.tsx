@@ -9,6 +9,7 @@ import {
   updateMcpServer,
   type McpServerConfig,
 } from '../lib/api';
+import { describeTestSuccess } from '../lib/mcp-config';
 
 import styles from './MCPServerEditor.module.css';
 import MCPServerForm from './MCPServerForm';
@@ -124,7 +125,7 @@ const MCPServerEditor: React.FC<MCPServerEditorProps> = ({
   const handleTestServer = async (config: McpServerConfig) => {
     try {
       const res = await testMcpServer(config);
-      return { success: res.ok };
+      return { success: res.ok, detail: describeTestSuccess(res) };
     } catch (err) {
       return {
         success: false,

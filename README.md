@@ -161,7 +161,25 @@ The system supports a variety of tools that can be used by the LLMs to perform a
 
 The `MCPClientWrapper` class (defined in [`packages/core/src/classes/MCPClientWrapper.ts`](packages/core/src/classes/MCPClientWrapper.ts:23)) is a crucial component for integrating with external tools and services that adhere to the Model Context Protocol (MCP).
 
-* **Client Management**: It initializes and manages connections to multiple MCP servers, as defined in the `mcp.json` configuration file.
+* **Client Management**: It initializes and manages connections to multiple MCP servers, as defined in the `mcp.json` configuration file. A server is either a local process (`"type": "stdio"`, the default, with `command` / `args` / `env`) or a remote endpoint: `"type": "http"` for Streamable HTTP or `"type": "sse"` for the older HTTP+SSE protocol, with a `url` and optional `headers`. `${VAR}` in a URL or header is taken from the environment, so a token need not be written into the file:
+
+  ```json
+  {
+    "servers": [
+      { "name": "fetch", "command": "uvx", "args": ["mcp-server-fetch"] },
+      {
+        "name": "github",
+        "type": "http",
+        "url": "https://api.githubcopilot.com/mcp/",
+        "headers": { "Authorization": "Bearer ${GITHUB_PAT}" },
+        "abilities": { "code:search": ["search_code"] }
+      },
+      { "name": "legacy-tools", "type": "sse", "url": "http://10.0.0.5:8000/sse" }
+    ]
+  }
+  ```
+
+  An `http` server that only speaks SSE is detected and reached over SSE. The desktop and VS Code MCP server editors offer all three transports, and their Test button says which protocol answered and how many tools the server has, or why it could not connect.
 * **Tool Discovery**: It automatically discovers the tools available on each MCP server and makes them available to the `LLMExecutor`.
 * **Tool Execution**: It handles the execution of tools on the appropriate MCP server.
 * **Python Sandbox Integration**: It provides functionality to prepare and manage a Python sandbox environment, allowing for the secure execution of Python-based tools.

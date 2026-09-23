@@ -18,6 +18,7 @@ import {
   type PersonaConfig,
 } from '../api/types';
 import type { ServerLink } from '../server-link';
+import { describeMcpTest } from '../webview/forms/mcp-fields';
 
 import { renderWebviewDocument } from './webview-document';
 
@@ -238,11 +239,7 @@ export class FormPanel {
         });
       } else if (this.kind === 'mcpServer') {
         const result = await client.testMcpServer(value as McpServerConfig);
-        this.post({
-          type: 'testResult',
-          ok: result.ok,
-          message: result.ok ? 'Server started and responded.' : 'Server did not respond.',
-        });
+        this.post({ type: 'testResult', ok: result.ok, message: describeMcpTest(result) });
       }
     } catch (err) {
       this.post({

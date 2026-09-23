@@ -25,14 +25,24 @@ export enum McpServerStatus {
 export interface McpServerConfig {
   /** Unique identifier for this MCP server */
   name: string;
-  /** Communication transport. Only stdio is currently supported. */
-  type?: 'stdio';
-  /** Command to execute the MCP server */
-  command: string;
-  /** Arguments to pass to the command */
+  /**
+   * Communication transport. `stdio` (the default) spawns `command`;
+   * `http` (Streamable HTTP; `streamable-http` is accepted too) and `sse`
+   * (the older HTTP+SSE protocol) connect to `url`.
+   */
+  type?: 'stdio' | 'http' | 'sse' | 'streamable-http';
+  /** Command to execute the MCP server (stdio only) */
+  command?: string;
+  /** Arguments to pass to the command (stdio only) */
   args?: string[];
-  /** Environment variables for the server */
+  /** Environment variables for the server process (stdio only) */
   env?: Record<string, string>;
+  /** Endpoint of a remote server (http / sse only). `${VAR}` expands from the environment. */
+  url?: string;
+  /** Headers sent with every request to a remote server, e.g. Authorization. `${VAR}` expands. */
+  headers?: Record<string, string>;
+  /** Abilities this server provides: `{ "ability:name": ["tool", "prefix_*"] }` */
+  abilities?: Record<string, string[]>;
   /** Server capabilities and features */
   capabilities?: Record<string, unknown>;
   /** Additional metadata for the server */

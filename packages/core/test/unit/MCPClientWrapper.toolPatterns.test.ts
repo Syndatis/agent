@@ -90,14 +90,21 @@ describe('toolMatchesAnyPattern', () => {
 });
 
 describe('MCP transport validation', () => {
-  test('unsupported transports fail loudly before any child process is started', async () => {
+  // Remote transports are supported now (see mcpRemoteTransports.test.ts);
+  // what still must hold is that a non-stdio entry never spawns its
+  // `command`, and that a bad entry is reported rather than thrown, so it
+  // cannot stop the servers after it from connecting.
+  test('a remote entry never runs its command, and a bad one is reported, not thrown', async () => {
     const wrapper = new MCPClientWrapper();
     await expect(wrapper.initializeClientsFromConfig({
-      servers: [{
-        name: 'remote-server',
-        type: 'sse',
-        command: 'must-not-run',
-      } as never],
-    })).rejects.toThrow("Unsupported MCP transport 'sse' for server 'remote-server'");
+      servers: [
+        { name: 'remote-server', type: 'sse', command: 'must-not-run' },
+        { name: 'odd-server', type: 'carrier-pigeon', command: 'must-not-run' } as never,
+      ],
+    })).resolves.toBeUndefined();
+    expect(wrapper.getConnectionError('remote-server')).toBe('an sse server needs a url');
+    expect(wrapper.getConnectionError('odd-server')).toBe("unsupported MCP transport 'carrier-pigeon'");
+    expect(wrapper.getClients().size).toBe(0);
+    await wrapper.close();
   });
 });

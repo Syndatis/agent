@@ -8,8 +8,11 @@ import { requireAuth } from './auth.js';
  * MCP server CRUD. Mounted at /api/mcp-servers.
  *
  * Parity with electron-app ipcHandlers.ts `mcp:*` handlers. The `:test`
- * endpoint launches the proposed stdio server, completes the MCP handshake,
- * and lists its tools without persisting the configuration.
+ * endpoint connects to the proposed server — spawning a stdio one, or
+ * reaching an http / sse one — completes the MCP handshake and lists its
+ * tools, without persisting the configuration. A connection that fails is a
+ * 502 carrying the reason: before, the wrapper swallowed it and the answer
+ * was `ok: true` with zero tools.
  */
 export function createMcpServersRouter(): Router {
   const router = Router();
@@ -29,15 +32,26 @@ export function createMcpServersRouter(): Router {
         await wrapper.initializeClientsFromConfig({
           servers: [{
             name,
-            type: 'stdio',
-            command: String(config.command),
+            type: config.type,
+            command: typeof config.command === 'string' ? config.command : undefined,
             args: Array.isArray(config.args) ? config.args : [],
             env: config.env && typeof config.env === 'object' ? config.env : undefined,
+            url: typeof config.url === 'string' ? config.url : undefined,
+            headers: config.headers && typeof config.headers === 'object' ? config.headers : undefined,
           }],
         });
+        const tools = wrapper.getToolsForServer(name);
+        if (!tools) {
+          res.status(502).json({
+            ok: false,
+            error: wrapper.getConnectionError(name) ?? `Could not connect to MCP server '${name}'.`,
+          });
+          return;
+        }
         res.status(200).json({
           ok: true,
-          toolCount: wrapper.getToolsForServer(name)?.length ?? 0,
+          toolCount: tools.length,
+          transport: wrapper.getTransportKind(name),
         });
       } finally {
         await wrapper.close();

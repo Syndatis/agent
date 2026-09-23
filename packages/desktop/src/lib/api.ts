@@ -45,10 +45,18 @@ export { ApiError } from '@syndatis-agent/api-client';
 
 export type McpServerConfig = {
   name: string;
-  command: string;
-  type?: 'stdio';
+  /**
+   * `stdio` (default) spawns `command`; `http` (Streamable HTTP) and `sse`
+   * connect to `url`. `${VAR}` in `url` and `headers` expands from the
+   * server's environment.
+   */
+  type?: 'stdio' | 'http' | 'sse' | 'streamable-http';
+  command?: string;
   args?: string[];
   env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+  abilities?: Record<string, string[]>;
   capabilities?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
 };
@@ -575,7 +583,10 @@ export async function duplicateMcpServer(
   );
   return r.server;
 }
-export async function testMcpServer(config: McpServerConfig): Promise<{ ok: boolean }> {
+/** A 502 with the server's reason when the connection fails; see mcpServersRoutes. */
+export async function testMcpServer(
+  config: McpServerConfig,
+): Promise<{ ok: boolean; toolCount?: number; transport?: 'stdio' | 'http' | 'sse' }> {
   return request('/api/mcp-servers/test', { method: 'POST', body: JSON.stringify(config) });
 }
 
