@@ -107,7 +107,7 @@ describe('parallel Foreach dispatch', () => {
     vi.clearAllMocks();
   });
 
-  it('processes elements in barrier-synchronised batches of connection.maxParallel', async () => {
+  it('keeps up to connection.maxParallel elements in flight', async () => {
     const foreach = makeForeach();
     const factory = makeFactory(makeGraph(foreach), CONN);
 
@@ -135,18 +135,8 @@ describe('parallel Foreach dispatch', () => {
     expect((factory as any).runChildGraph).toHaveBeenCalledTimes(7);
     expect(maxInFlight).toBe(3);
 
-    // Barrier: an element of batch N never starts before every element
-    // of batch N-1 has ended (batches: [0,1,2], [3,4,5], [6]).
-    const finished = new Set<number>();
-    for (const ev of events) {
-      if (ev.kind === 'end') finished.add(ev.index);
-      else {
-        const batch = Math.floor(ev.index / 3);
-        for (let prev = 0; prev < batch * 3; prev++) {
-          expect(finished.has(prev)).toBe(true);
-        }
-      }
-    }
+    // Elements start in order, each as soon as a slot frees.
+    expect(events.filter((e) => e.kind === 'start').map((e) => e.index)).toEqual([0, 1, 2, 3, 4, 5, 6]);
 
     // Findings landed in the PARENT's memory; loop routed to the finish.
     for (let i = 0; i < 7; i++) {
@@ -156,6 +146,51 @@ describe('parallel Foreach dispatch', () => {
     // No sequential iterator keys leaked.
     expect(params.has('__foreach_scan_index')).toBe(false);
     expect(params.has('__foreach_scan_collection')).toBe(false);
+  });
+
+  it('starts the next element as soon as any one finishes, not when a whole batch has', async () => {
+    // One slow element must not hold back the others: with a barrier, the
+    // two quick slots idled until the slow one ended.
+    const foreach = makeForeach({
+      collectionProvider: {
+        type: 'expression',
+        expression: '[0, 1, 2, 3, 4]',
+        trusted: true,
+      } as ForeachStateConfig['collectionProvider'],
+    });
+    const factory = makeFactory(makeGraph(foreach), CONN);
+    const started: number[] = [];
+    let releaseSlow!: () => void;
+    const slow = new Promise<void>((r) => {
+      releaseSlow = r;
+    });
+    (factory as any).runChildGraph = vi.fn(async (_graph: unknown, opts: any) => {
+      const index = opts.snapshot.source_index as number;
+      started.push(index);
+      if (index === 0) await slow;
+      else await new Promise((r) => setTimeout(r, 5));
+      return {};
+    });
+
+    const { run } = entryActionOf(factory, foreach);
+    const done = run(new Map(), makeFakeAgent());
+    // Element 0 is still running, yet every other element has had its turn.
+    await vi.waitFor(() => expect(started).toEqual([0, 1, 2, 3, 4]));
+    releaseSlow();
+    await done;
+  });
+
+  it('names each element after its index, so concurrent events stay attributable', async () => {
+    const foreach = makeForeach();
+    const factory = makeFactory(makeGraph(foreach), CONN);
+    const names: string[] = [];
+    (factory as any).runChildGraph = vi.fn(async (graph: any) => {
+      names.push(graph.name);
+      return {};
+    });
+    const { run } = entryActionOf(factory, foreach);
+    await run(new Map(), makeFakeAgent());
+    expect(names.sort()).toEqual([0, 1, 2, 3, 4, 5, 6].map((i) => `test-wf__foreach_scan#${i}`).sort());
   });
 
   it('state-level maxParallel tightens the connection width', async () => {

@@ -81,7 +81,7 @@
     {
       "type": "Foreach",
       "name": "reviewAngles",
-      "description": "Review the code once per chosen angle, each with its own prover/skeptic debate. Sequential so the prover and skeptic roles keep their per-angle connections and the debate state threads cleanly; each angle writes its settled findings to memory under finding_<index>.",
+      "description": "Review the code once per chosen angle, each with its own prover/skeptic debate. Angles are independent, so they run concurrently — up to the connection's maxParallel at a time — each from a snapshot of the workflow's params (so one angle's debate round and verdict never leak into the next) and each with its own prover and skeptic connections. Each angle writes its settled findings to memory under finding_<index>.",
       "collectionProvider": {
         "type": "expression",
         "expression": "JSON.parse(memory['angles'] || '[]')",
@@ -90,7 +90,8 @@
       "iteratorParam": "angle",
       "indexParam": "angleIndex",
       "repeatTransition": "angleReview",
-      "finishTransition": "merge"
+      "finishTransition": "merge",
+      "parallel": true
     },
     {
       "type": "Operation",

@@ -1142,7 +1142,11 @@ function spawningStep(state: ViewState, container: string, source: string): Grou
   const sources = state.workflowSources[container];
   const idx = source.lastIndexOf('__');
   if (sources && idx !== -1) {
-    const parentState = source.slice(0, idx);
+    // A parallel Foreach element is `<graph>__foreach_<gateway>#<index>`: it
+    // began inside the gateway's step. A ParallelSubagents worker is
+    // `<state>__<label>`: it began inside that state's step.
+    const element = FOREACH_ELEMENT.exec(source);
+    const parentState = element ? element[1] : source.slice(0, idx);
     for (const prefix of Object.values(sources.boxes)) {
       const step = state.steps[prefix[prefix.length - 1]];
       const info = step ? state.stepInfo[step[step.length - 2]] : undefined;
@@ -1157,9 +1161,23 @@ function knownPrefix(state: ViewState, container: string, source: string | undef
   const sources = state.workflowSources[container];
   if (!sources) return [container];
   return (
-    (source ? sources.boxes[source] : undefined) ??
+    (source ? (sources.boxes[source] ?? sources.boxes[elementOf(source) ?? '']) : undefined) ??
     (sources.active ? sources.boxes[sources.active] : undefined) ?? [container]
   );
+}
+
+/** `<graph>__foreach_<gateway>#<index>`, the name of one parallel Foreach element. */
+const FOREACH_ELEMENT = /__foreach_([^#]+)#(\d+)$/;
+
+/**
+ * The element a role-labelled source belongs to. A state that runs on its
+ * own connection renames its executor to the role (`primary`, `secondary`);
+ * inside a parallel element that becomes `<element>:<role>`, so its events
+ * can be told from its siblings'. Bare role labels have no element.
+ */
+function elementOf(source: string): string | undefined {
+  const m = /^(.*#\d+):[A-Za-z]+$/.exec(source);
+  return m ? m[1] : undefined;
 }
 
 /** The step group key for a state inside a container. Stable, so visits fold. */
@@ -1577,6 +1595,12 @@ function extractOutput(result: unknown): string | undefined {
 
 /** Parallel subagents are emitted as `<state>__<label>`; show the label. */
 function prettyEmitter(emitter: string): string {
+  // `<element>:<role>` reads as "reviewAngles #2 · primary".
+  const element = elementOf(emitter);
+  if (element) return `${prettyEmitter(element)} · ${emitter.slice(element.length + 1)}`;
+  // A parallel Foreach element reads as its gateway and a 1-based number.
+  const foreach = FOREACH_ELEMENT.exec(emitter);
+  if (foreach) return `${foreach[1]} #${Number(foreach[2]) + 1}`;
   const idx = emitter.lastIndexOf('__');
   return idx === -1 ? emitter : emitter.slice(idx + 2);
 }

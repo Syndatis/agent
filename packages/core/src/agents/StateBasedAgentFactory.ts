@@ -527,13 +527,13 @@ export class StateBasedAgentFactory {
     const collectionKey = `__foreach_${config.name}_collection`;
 
     /**
-     * Grouped concurrent processing (opt-in via `parallel: true`).
-     * Runs the WHOLE loop inside one gateway entry: elements are chunked
-     * into batches of the effective width (min of connection.maxParallel
-     * and state maxParallel); each element runs the worker subgraph on
-     * its own child agent + executor, sharing the parent's workflow
-     * memory; a barrier separates batches. Failures are isolated
-     * (Promise.allSettled) — a failing element is recorded and skipped.
+     * Concurrent processing (opt-in via `parallel: true`). Runs the WHOLE
+     * loop inside one gateway entry, keeping up to the effective width
+     * (min of connection.maxParallel and state maxParallel) elements in
+     * flight; each element runs the worker subgraph on its own child agent
+     * + executor, from a snapshot of the parent's params, sharing the
+     * parent's workflow memory. Failures are isolated — a failing element
+     * is recorded and skipped.
      * Returns false when parallelism can't be established (no
      * connection, width <= 1) so the caller degrades to sequential.
      */
@@ -579,7 +579,7 @@ export class StateBasedAgentFactory {
 
       const failures: Array<{ index: number; error: string }> = [];
       emitInfo(
-        `Foreach '${config.name}': processing ${collection.length} element(s) in parallel batches of ${width} on connection '${conn.id}'.`,
+        `Foreach '${config.name}': processing ${collection.length} element(s), up to ${width} at a time, on connection '${conn.id}'.`,
       );
 
       // Structured progress for UIs (mirrored into chats as
@@ -600,52 +600,54 @@ export class StateBasedAgentFactory {
       };
       emitProgress();
 
-      for (let start = 0; start < collection.length; start += width) {
-        // A parent interrupt stops dispatching further batches; children
-        // already in flight are interrupted via the interrupt-child
-        // registration inside runChildGraph.
-        if (parentAgent.isInterrupted()) break;
-
-        const batch = collection.slice(start, start + width);
-        const settled = await Promise.allSettled(
-          batch.map((element, offset) => {
-            const idx = start + offset;
-            const snapshot: Record<string, unknown> = {
-              ...snapshotBase,
-              [config.iteratorParam]: element,
-              ...(config.indexParam ? { [config.indexParam]: idx } : {}),
-            };
-            return (async () => {
-              const executor = await ConnectionService.createExecutor(conn);
-              // Per-element agent name: the `#<index>` suffix rides the
-              // instrumentation `emitter` so UIs can attribute concurrent
-              // children's events to the right element tab.
-              await this.runChildGraph(
-                { ...workerGraph, name: `${workerGraph.name}#${idx}` },
-                {
-                  executor,
-                  snapshot,
-                  parentAgent,
-                  sharedMemory,
-                },
-              );
-            })();
-          }),
+      // A pool, not batches: up to `width` elements in flight, and the next
+      // one starts the moment any finishes. Batches with a barrier made
+      // every batch wait for its slowest element — adversarial-review angles
+      // take anywhere from 10 to 45 minutes, so a batch of three idled two
+      // slots for most of its length.
+      let nextIndex = 0;
+      const runElement = async (idx: number): Promise<void> => {
+        const snapshot: Record<string, unknown> = {
+          ...snapshotBase,
+          [config.iteratorParam]: collection[idx],
+          ...(config.indexParam ? { [config.indexParam]: idx } : {}),
+        };
+        const executor = await ConnectionService.createExecutor(conn);
+        // Per-element agent name: the `#<index>` suffix rides the
+        // instrumentation `emitter` so UIs can attribute concurrent
+        // children's events to the right element.
+        await this.runChildGraph(
+          { ...workerGraph, name: `${workerGraph.name}#${idx}` },
+          {
+            executor,
+            snapshot,
+            parentAgent,
+            sharedMemory,
+          },
         );
-        settled.forEach((outcome, offset) => {
-          if (outcome.status === 'rejected') {
-            const idx = start + offset;
-            const error =
-              outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
+      };
+      const worker = async (): Promise<void> => {
+        while (nextIndex < collection.length) {
+          // A parent interrupt stops dispatching further elements; children
+          // already in flight are interrupted via the interrupt-child
+          // registration inside runChildGraph.
+          if (parentAgent.isInterrupted()) return;
+          const idx = nextIndex++;
+          try {
+            await runElement(idx);
+          } catch (err) {
+            const error = err instanceof Error ? err.message : String(err);
             failures.push({ index: idx, error });
             emitInfo(
               `Foreach '${config.name}': element #${idx} failed (${error}) — continuing with the rest.`,
             );
           }
-        });
-        completedCount += batch.length;
-        emitProgress();
-      }
+          completedCount += 1;
+          emitProgress();
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(width, collection.length) }, () => worker()));
+      failures.sort((a, b) => a.index - b.index);
 
       if (failures.length > 0) {
         // Leave an audit trail; downstream states see the missing
@@ -1172,7 +1174,14 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
           liveStateParams.set('nextState', config.targetState);
         }
 
-        return JSON.stringify({ success: true, nextState: config.targetState });
+        // The work is committed and the state is over, so the turn is too —
+        // exactly like a transition tool. Without `endsTurn` the executor
+        // asked the model for a follow-up in a finished state: one wasted
+        // round trip per Operation visit (33 min across two weeks of
+        // sessions), and models kept working there — the skeptic made 55
+        // more tool calls after submitting its rebuttal. A failed call above
+        // leaves the turn open so the model can fix its arguments.
+        return { content: JSON.stringify({ success: true, nextState: config.targetState }), endsTurn: true };
       },
     };
 

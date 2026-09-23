@@ -244,3 +244,60 @@ describe('a directly-run workflow', () => {
     expect(state.workflowSources['workflow']?.boxes['foreach:gather']).toBeUndefined();
   });
 });
+
+describe('parallel Foreach elements', () => {
+  // A parallel Foreach runs its worker graph once per element, concurrently,
+  // as `<graph>__foreach_<gateway>#<index>`. A state on its own connection
+  // renames the element's executor to `<element>:<role>`.
+  const el = (i: number) => `adversarial-review__foreach_reviewAngles#${i}`;
+
+  it('gives each element its own box under the loop step, with its role-labelled calls inside', async () => {
+    const state = replay([
+      started(),
+      transition('adversarial-review', 'planAngles'),
+      transition('adversarial-review', 'reviewAngles', 'planAngles'),
+      transition(el(0), 'angleReview'),
+      transition(el(1), 'angleReview'),
+      call(`${el(1)}:primary`, 'b1'),
+      call(`${el(0)}:primary`, 'a1'),
+      transition(el(0), 'skeptic', 'angleReview'),
+      call(`${el(0)}:secondary`, 'a2'),
+      call(`${el(1)}:primary`, 'b2'),
+    ]);
+
+    const box = (i: number) => `coder/${el(i)}`;
+    expect(pathOfCall(state, 'a1')).toEqual(['coder', 'coder/reviewAngles', box(0), `${box(0)}/angleReview`]);
+    expect(pathOfCall(state, 'b1')).toEqual(['coder', 'coder/reviewAngles', box(1), `${box(1)}/angleReview`]);
+    expect(pathOfCall(state, 'a2')).toEqual(['coder', 'coder/reviewAngles', box(0), `${box(0)}/skeptic`]);
+    // Element 1 kept its own current step although element 0 moved on.
+    expect(pathOfCall(state, 'b2')).toEqual(['coder', 'coder/reviewAngles', box(1), `${box(1)}/angleReview`]);
+    expect(entryOfCall(state, 'b1')).toBe(entryOfCall(state, 'b2'));
+    expect(state.groupLabels[box(0)]).toBe('reviewAngles #1');
+    expect(state.groupLabels[box(1)]).toBe('reviewAngles #2');
+  });
+
+  it('labels a role-labelled call by its element and role', () => {
+    const state = replay([
+      started(),
+      transition('adversarial-review', 'reviewAngles'),
+      transition(el(2), 'prove'),
+      call(`${el(2)}:primary`, 'p1'),
+    ]);
+    expect(entryOfCall(state, 'p1').source).toBe('coder › reviewAngles #3 · primary');
+  });
+
+  it('does the same in a directly-run workflow', () => {
+    const root = (type: string, data: Record<string, unknown>, emitter: string) => ({ ...ev(type, data), emitter });
+    const state = replay([
+      root('agent_start', { initialState: 'planAngles' }, 'adversarial-review'),
+      root('agent_progress', { fromState: 'planAngles', toState: 'reviewAngles' }, 'adversarial-review'),
+      root('agent_start', { initialState: 'angleReview' }, el(0)),
+      root('agent_start', { initialState: 'angleReview' }, el(1)),
+      root('tool_call_requested', { id: 'x0', name: 'fs_read', arguments: {} }, `${el(0)}:primary`),
+      root('tool_call_requested', { id: 'x1', name: 'fs_read', arguments: {} }, `${el(1)}:primary`),
+    ]);
+    expect(pathOfCall(state, 'x0')).toEqual(['workflow/reviewAngles', `workflow/${el(0)}`, `workflow/${el(0)}/angleReview`]);
+    expect(pathOfCall(state, 'x1')).toEqual(['workflow/reviewAngles', `workflow/${el(1)}`, `workflow/${el(1)}/angleReview`]);
+    expect(state.currentState).toBe('reviewAngles');
+  });
+});

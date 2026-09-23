@@ -736,7 +736,10 @@ export default class StateMachineAgent extends LLMAgent {
         if (!role) role = m[1];
         role = role.toLowerCase();
         if (role === 'main' || role === 'lead') role = 'primary';
-        return role;
+        // An element of a parallel Foreach (`<graph>#<index>`) runs beside its
+        // siblings; a bare "primary" would make their events indistinguishable.
+        // Keep the element's identity: `<graph>#<index>:primary`.
+        return /#\d+$/.test(this.name) ? `${this.name}:${role}` : role;
     }
 
     public addState(state: AgentState) {
