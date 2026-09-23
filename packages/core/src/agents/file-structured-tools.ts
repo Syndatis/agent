@@ -484,6 +484,15 @@ const MAX_PARSE_SIZE_BYTES = 2 * 1024 * 1024; // 2 MB
 async function parseFile(
   filePath: string,
   forceLanguage?: LanguageDef,
+  /**
+   * Skip the parse unless the source contains this text. A declaration of,
+   * or reference to, an identifier cannot exist in a file whose text lacks
+   * it, so directory scans pass the name here: parsing is the expensive
+   * part, and most files of a large tree never mention the name — a
+   * whole-llama.cpp reference scan spent a minute or two parsing files
+   * that could not match.
+   */
+  mustContain?: string,
 ): Promise<ParsedFile | { error: string }> {
   // When the caller passes `forceLanguage` (find_symbol / referencing_symbols
   // called with an explicit `language` arg), use that grammar regardless
@@ -514,6 +523,9 @@ async function parseFile(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { error: `Cannot read '${filePath}': ${msg}` };
+  }
+  if (mustContain !== undefined && !source.includes(mustContain)) {
+    return { error: `'${filePath}' does not mention '${mustContain}'. Skipped.` };
   }
   const parser = getParser();
   parser.setLanguage(language.language);
@@ -644,6 +656,25 @@ function renderStructure(symbols: SymbolRecord[]): string {
  * arguments match everything (used by callers that want every
  * declaration in a tree, not a name-filtered subset).
  */
+/**
+ * How long a directory scan may run before it returns what it has. Even
+ * with the text prefilter a scan of a vast tree with a common name could
+ * run long; a partial answer that says so beats a tool call that looks hung.
+ */
+const DIRECTORY_SCAN_BUDGET_MS = 45_000;
+
+/** The fields a scan adds when it stopped at the budget. */
+function scanStopped(started: number, scanned: number): Record<string, unknown> {
+  return Date.now() - started < DIRECTORY_SCAN_BUDGET_MS
+    ? {}
+    : {
+        truncated: true,
+        note:
+          `Stopped after ${DIRECTORY_SCAN_BUDGET_MS / 1000} s having checked ${scanned} file(s); the results are partial. ` +
+          'Narrow `path` to the relevant subdirectory, or pass `language`.',
+      };
+}
+
 function symbolMatches(record: SymbolRecord, name: string | undefined): boolean {
   if (!name) return true;
   return record.name === name;
@@ -896,8 +927,12 @@ export function createFileStructuredTools(
 
       const matches: Array<SymbolRecord & { file: string }> = [];
       const resolved = resolvePath(searchPath);
+      const started = Date.now();
+      let scanned = 0;
       for await (const file of walkFiles(resolved, recursive, scope.exts)) {
-        const parsed = await parseFile(file, scope.forceLang);
+        if (Date.now() - started >= DIRECTORY_SCAN_BUDGET_MS) break;
+        scanned += 1;
+        const parsed = await parseFile(file, scope.forceLang, name);
         if ('error' in parsed) continue;
         for (const sym of parsed.symbols) {
           if (symbolMatches(sym, name)) {
@@ -905,7 +940,9 @@ export function createFileStructuredTools(
           }
         }
       }
-      return JSON.stringify({ ok: true, name, path: searchPath, recursive, language, matches });
+      return JSON.stringify({
+        ok: true, name, path: searchPath, recursive, language, matches, ...scanStopped(started, scanned),
+      });
     },
   };
 
@@ -947,14 +984,20 @@ export function createFileStructuredTools(
 
       const refs: Array<{ file: string; line: number; column: number; lineText: string }> = [];
       const resolved = resolvePath(searchPath);
+      const started = Date.now();
+      let scanned = 0;
       for await (const file of walkFiles(resolved, recursive, scope.exts)) {
-        const parsed = await parseFile(file, scope.forceLang);
+        if (Date.now() - started >= DIRECTORY_SCAN_BUDGET_MS) break;
+        scanned += 1;
+        const parsed = await parseFile(file, scope.forceLang, symbol);
         if ('error' in parsed) continue;
         for (const ref of findReferences(parsed, symbol)) {
           refs.push({ file, ...ref });
         }
       }
-      return JSON.stringify({ ok: true, symbol, path: searchPath, recursive, language, references: refs });
+      return JSON.stringify({
+        ok: true, symbol, path: searchPath, recursive, language, references: refs, ...scanStopped(started, scanned),
+      });
     },
   };
 

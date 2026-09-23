@@ -2,7 +2,7 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   createFileStructuredTools,
@@ -48,5 +48,58 @@ describe('file-structured tool grammar compatibility', () => {
       expect(result, `${file}: ${result.error ?? 'parse failed'}`).toMatchObject({ ok: true });
       expect(result.outline, file).toContain(symbol);
     }
+  });
+});
+
+/**
+ * Directory scans skip files whose text cannot contain the name. Measured on
+ * llama.cpp: a whole-repository reference scan went from 57 s to 0.4 s with
+ * identical results, since parsing was the cost and almost no file mentions
+ * any one name. A scan that still runs long returns what it has, flagged.
+ */
+describe('file-structured directory scans', () => {
+  let project: string;
+  const tool = (name: string) =>
+    createFileStructuredTools(project, [FILE_STRUCTURED_READ_ABILITY]).find((t) => t.name === name)!;
+
+  beforeEach(async () => {
+    project = await fs.mkdtemp(path.join(os.tmpdir(), 'structured-scan-'));
+    await fs.mkdir(path.join(project, 'src'));
+    await fs.writeFile(path.join(project, 'src', 'defines.c'), 'int widget_count(void) { return 3; }\n');
+    await fs.writeFile(path.join(project, 'src', 'uses.c'), 'int widget_count(void);\nint total(void) { return widget_count() + widget_count(); }\n');
+    for (let i = 0; i < 20; i++) {
+      await fs.writeFile(path.join(project, 'src', `other${i}.c`), `int unrelated_${i}(void) { return ${i}; }\n`);
+    }
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    await fs.rm(project, { recursive: true, force: true });
+  });
+
+  it('finds references and declarations across the tree', async () => {
+    const refs = JSON.parse(String(await tool('referencing_symbols').executor({ symbol: 'widget_count', path: 'src', language: 'c' })));
+    expect(refs.ok).toBe(true);
+    expect(refs.truncated).toBeUndefined();
+    const hits = refs.references.map((r: { file: string; line: number }) => `${path.basename(r.file)}:${r.line}`);
+    // Both uses on line 2, and nothing from the files that never mention the name.
+    expect(hits.filter((h: string) => h === 'uses.c:2')).toHaveLength(2);
+    expect(hits.every((h: string) => h.startsWith('uses.c') || h.startsWith('defines.c'))).toBe(true);
+
+    const decls = JSON.parse(String(await tool('find_symbol').executor({ name: 'widget_count', path: 'src', language: 'c' })));
+    expect(decls.matches.map((m: { file: string }) => path.basename(m.file)).sort()).toContain('defines.c');
+  });
+
+  it('returns partial results, flagged, once the scan budget is spent', async () => {
+    // Every clock read after the first is a minute later: the budget is gone
+    // before the first file, so the scan stops at once and says so.
+    let calls = 0;
+    const start = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => start + (calls++ === 0 ? 0 : 60_000));
+    const out = JSON.parse(String(await tool('referencing_symbols').executor({ symbol: 'widget_count', path: 'src', language: 'c' })));
+    expect(out.ok).toBe(true);
+    expect(out.truncated).toBe(true);
+    expect(out.note).toMatch(/Stopped after 45 s .* partial/);
+    expect(out.references).toEqual([]);
   });
 });
