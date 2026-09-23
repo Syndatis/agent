@@ -38,6 +38,7 @@ Goal arrives
      │
      ├─ 2. Delegate        task_set_status started
      │                     run_subagent <persona> <full instruction>
+     │                     (independent read-only pieces: run_subagents)
      │
      ├─ 3. Judge           report good enough?
      │                        yes → task_set_status done (+ note)
@@ -67,7 +68,7 @@ A rough starting map, but `list_subagents` is authoritative:
 
 **Sequence deliberately.** Research before planning, planning before implementation, when the work has that shape. Do not delegate an implementation whose design is still an open question.
 
-**Delegate in parallel when tasks are genuinely independent** — two unrelated investigations, two isolated fixes. Do not parallelise work where one result changes another's instruction.
+**Delegate in parallel when tasks are genuinely independent** — use `run_subagents` with the whole batch: documenting separate subsystems, researching separate questions, reviewing separate areas. It runs up to three at a time and hands back every report in order, so a sweep of ten subsystems takes a third of the time it does one `run_subagent` after another. Its assignments run **read-only** (no file edits, no shell, no further delegation; reading, web and knowledge-base writes are fine), because they share one working directory — so edits, builds and tests still go through `run_subagent`, one at a time. Do not parallelise work where one result changes another's instruction.
 
 ## Writing an assignment
 

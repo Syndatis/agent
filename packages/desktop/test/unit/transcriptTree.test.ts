@@ -149,13 +149,14 @@ describe('buildTree', () => {
       // A duplicate finish from A must land in A's box and must not close C.
       { type: 'subagent_finished', data: { runId: 'a', personaId: 'worker', ok: true } },
       { type: 'subagent_tool_call', data: { runId: 'c', personaId: 'worker', id: 'c1', name: 'new_work' } },
-      // A delayed event from B also stays in the first concurrent box.
+      // A delayed event from B stays in B's own box — concurrent runs of one
+      // persona each have a box, since their events carry run ids.
       { type: 'subagent_tool_call', data: { runId: 'b', personaId: 'worker', id: 'b-late', name: 'late_tail' } },
     ]);
     const tree = buildTree(state, state.entries);
-    expect(groupKeys(tree)).toEqual(['worker', 'worker~2']);
-    const first = tree.find((node) => node.kind === 'group' && node.key === 'worker');
-    const second = tree.find((node) => node.kind === 'group' && node.key === 'worker~2');
+    expect(groupKeys(tree)).toEqual(['worker', 'worker~2', 'worker~3']);
+    const first = tree.find((node) => node.kind === 'group' && node.key === 'worker~2');
+    const second = tree.find((node) => node.kind === 'group' && node.key === 'worker~3');
     const toolIds = (node: typeof first) => node?.kind === 'group'
       ? node.children.flatMap((child) =>
           child.kind === 'entry' && child.entry.kind === 'assistant'

@@ -275,6 +275,11 @@ Workflows are stored in `packages/cli/workflows/`. Connections are stored under 
   for a follow-up. Workflow transition tools do this, so the next state gets
   its own prompt, history mode and tool set. Before this, an eager model
   could run a whole workflow inside its first state's turn.
+- An Operation state's submission tool (`submit_*`, a council worker's `report`)
+  ends the turn on success like any transition tool; a failed submission (a
+  missing required param) leaves the turn open so the model can fix it. Before,
+  the model was asked for a follow-up in a finished state — 33 min of extra
+  turns in two weeks, and models kept working there.
 - Loop guards live in `BaseLLMExecutor.executeTool`: an exact-repeat guard
   (same tool, same arguments, same result) and a same-tool streak nudge
   (one non-read tool called 10+ times in a row, each answered with a short
@@ -295,6 +300,41 @@ Workflows are stored in `packages/cli/workflows/`. Connections are stored under 
   empty completion and of a stall go out as `PromptExecutionError`, which
   `ChatSession` mirrors as `prompt_execution_error` so the transcript shows
   them; `progress` events are not rendered anywhere.
+
+#### Parallelism: where concurrent work comes from
+
+An audit of two weeks of sessions (2026-09-09 → 23) found 96% of active time
+inside delegations and almost all of it waiting on sequential model round
+trips, not on tools. Three mechanisms run work side by side; each has a trap.
+
+- **`parallel: true` Foreach** (`StateBasedAgentFactory.createForeachState`):
+  runs the worker subgraph once per element as a child agent from a snapshot
+  of the params, sharing workflow memory. Width = min(the connection's
+  `maxParallel`, the state's `maxParallel`); it is a **pool** — the next
+  element starts when any finishes (barrier batches idled on the slowest).
+  It needs a connection to size from: the state's `connectionId`, else the
+  workflow's `defaultConnection`. **Every spawn path must pass one** —
+  persona-launched workflows got none until 2026-09-23 and ran every
+  "parallel" loop serially without a word (`workflow-spawn.ts`,
+  `workflow-tools.ts`, the `delegate` path). Elements are named
+  `<graph>__foreach_<gateway>#<i>`; a state on its own connection inside one
+  labels its executor `<element>:<role>` (`roleLabelForConnection`), and the
+  transcript projection files those events under the element.
+  adversarial-review's angles run this way.
+- **ParallelSubagents** state (research-council's `explore`): workers
+  `<state>__<label>`, always concurrent.
+- **`run_subagents`** (subagents plugin): several persona assignments at once,
+  up to 3 and the narrowest involved connection's `maxParallel` (unset = 1).
+  They share one working directory, so each runs **read-only**
+  (`RunPersonaSubagentOptions.readOnly`): no `fs_write`/`fs_edit`/
+  `shell_exec`/`replace_symbol`/notes writes/delegation, and no workflow whose
+  abilities could write (`workflowCanWrite`). Knowledge-base writes stay.
+  Concurrent runs of one persona each get their own transcript box (events
+  carry run ids); boxes hold their order while runs overlap.
+
+Code navigation: `find_symbol` / `referencing_symbols` directory scans parse
+only files whose text contains the name (a whole-llama.cpp scan: 57 s → 0.4 s,
+identical results) and stop at 45 s with `truncated: true`.
 
 #### Knowledge Base
 

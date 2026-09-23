@@ -185,12 +185,14 @@ export type ChatItem = { kind: 'entry'; entry: Entry } | { kind: 'delegation'; k
 
 /**
  * Fold the flat entry list into what the Chat tab shows. Root entries stay;
- * a run of entries under the same top-level box becomes one card. A
- * delegation that the orchestrator returns to later gets a second card, as
- * the transcript order would have it.
+ * every entry under one top-level box joins that box's card, placed where
+ * the delegation began. Each delegation run has its own box key, so runs
+ * that ran side by side — their entries interleaved — still come out as one
+ * card each, and a persona delegated to again later gets a card of its own.
  */
 export function chatItems(state: ViewState, entries: Entry[]): ChatItem[] {
   const items: ChatItem[] = [];
+  const cards = new Map<string, Extract<ChatItem, { kind: 'delegation' }>>();
   for (const entry of entries) {
     const path = ((entry as { path?: GroupPath }).path ?? []).filter((k) => isGroupVisible(state, k));
     if (path.length === 0) {
@@ -198,9 +200,13 @@ export function chatItems(state: ViewState, entries: Entry[]): ChatItem[] {
       continue;
     }
     const key = path[0];
-    const last = items[items.length - 1];
-    if (last?.kind === 'delegation' && last.key === key) last.entries.push(entry);
-    else items.push({ kind: 'delegation', key, entries: [entry] });
+    const card = cards.get(key);
+    if (card) card.entries.push(entry);
+    else {
+      const created = { kind: 'delegation' as const, key, entries: [entry] };
+      cards.set(key, created);
+      items.push(created);
+    }
   }
   return items;
 }

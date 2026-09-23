@@ -63,6 +63,27 @@ describe('chatItems', () => {
     expect(delegationCount(state)).toBe(2);
   });
 
+  it('gives delegations that ran side by side one card each, in the order they began', () => {
+    const r = (runId: string) => ({ runId, personaId: 'researcher' });
+    const state = replay([
+      ev('message_user', { role: 'user', content: 'Map the repo.' }),
+      ev('subagent_started', { ...r('a'), personaName: 'Researcher', instruction: 'ggml' }),
+      ev('subagent_started', { ...r('b'), personaName: 'Researcher', instruction: 'llama' }),
+      ev('subagent_tool_call', { ...r('b'), id: 'b1', name: 'fs_read', arguments: {} }),
+      ev('subagent_tool_call', { ...r('a'), id: 'a1', name: 'fs_read', arguments: {} }),
+      ev('subagent_message', { ...r('b'), content: 'llama done' }),
+      ev('subagent_message', { ...r('a'), content: 'ggml done' }),
+      ev('subagent_finished', { ...r('a'), ok: true }),
+      ev('subagent_finished', { ...r('b'), ok: true }),
+    ]);
+    const items = chatItems(state, visibleEntries(state));
+    expect(items.map((i) => (i.kind === 'entry' ? i.entry.kind : `card:${i.key}`))).toEqual([
+      'user',
+      'card:researcher',
+      'card:researcher~2',
+    ]);
+  });
+
   it('leaves a plain chat as entries alone', () => {
     const state = replay([
       ev('message_user', { role: 'user', content: 'hi' }),

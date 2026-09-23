@@ -15,6 +15,7 @@
  */
 import {
   listSpawnablePersonas,
+  personaConnection,
   runPersonaSubagent,
   type SubagentCatalogueEntry,
 } from '../../../agents/persona-subagent.js';
@@ -26,6 +27,10 @@ import type { NativePlugin } from '../../types.js';
 import { toolFailure } from '../tool-response.js';
 
 export const SUBAGENT_ABILITY = 'skill:subagent';
+
+/** The most assignments `run_subagents` accepts in one call, and runs at once. */
+export const MAX_PARALLEL_TASKS = 8;
+export const MAX_PARALLEL_WIDTH = 3;
 
 /** Render one catalogue entry as a readable block: who it is, then what it can do. */
 function describeCatalogueEntry(e: SubagentCatalogueEntry): string {
@@ -128,6 +133,96 @@ export function createSubagentsPlugin(): NativePlugin {
     },
   };
 
+  const runSubagents: Tool = {
+    name: 'run_subagents',
+    description:
+      'Run several INDEPENDENT assignments at the same time and get back every report. Use it when ' +
+      'the pieces of an investigation do not depend on each other — documenting separate ' +
+      'subsystems, researching separate questions, reviewing separate areas — instead of one ' +
+      'run_subagent after another. Each assignment runs READ-ONLY: no file edits, no shell commands, ' +
+      'no further delegation (reading, web access and knowledge-base writes are fine), because they ' +
+      'share one working directory. Anything that edits files, builds, tests, or needs another ' +
+      "assignment's result belongs in run_subagent. Up to " + `${MAX_PARALLEL_TASKS}` + ' assignments; they ' +
+      'run a few at a time, as the personas\' connections allow. Blocks until all finish.',
+    parameters: [
+      {
+        name: 'tasks',
+        type: 'array',
+        description:
+          'The assignments: each a persona id and a self-contained instruction, exactly as for ' +
+          'run_subagent. The reports come back in the same order.',
+        required: true,
+        items: {
+          type: 'object',
+          properties: {
+            persona: { type: 'string', description: 'Id of the persona to run.' },
+            instruction: { type: 'string', description: 'The complete, self-contained assignment.' },
+          },
+          required: ['persona', 'instruction'],
+        },
+      },
+    ],
+    executor: async (args: Record<string, unknown>): Promise<string> => {
+      try {
+        const host = getSubagentHost();
+        const raw = Array.isArray(args.tasks) ? (args.tasks as Array<Record<string, unknown>>) : [];
+        const tasks = raw.map((t) => ({
+          persona: String(t?.persona ?? '').trim(),
+          instruction: String(t?.instruction ?? '').trim(),
+        }));
+        if (tasks.length === 0) return toolFailure('`tasks` must list at least one assignment.');
+        if (tasks.length > MAX_PARALLEL_TASKS) {
+          return toolFailure(`At most ${MAX_PARALLEL_TASKS} assignments per call; split the rest into another call.`);
+        }
+        const catalogue = await listSpawnablePersonas(host);
+        const known = new Set(catalogue.map((entry) => entry.id));
+        const problems = tasks.flatMap((t, i) =>
+          !t.persona || !known.has(t.persona)
+            ? [`task ${i + 1}: ${t.persona ? `unknown persona '${t.persona}'` : 'no persona given'}`]
+            : !t.instruction
+              ? [`task ${i + 1}: \`instruction\` is required`]
+              : [],
+        );
+        if (problems.length > 0) {
+          return toolFailure(`Nothing was run. ${problems.join('; ')}.`, { available: catalogue });
+        }
+
+        // As wide as every involved connection allows: a connection that
+        // declares no `maxParallel` is taken to allow one request at a time.
+        const connections = await Promise.all([...new Set(tasks.map((t) => t.persona))].map(personaConnection));
+        const width = Math.max(
+          1,
+          Math.min(
+            MAX_PARALLEL_WIDTH,
+            tasks.length,
+            ...connections.map((c) => (typeof c?.maxParallel === 'number' && c.maxParallel > 0 ? c.maxParallel : 1)),
+          ),
+        );
+
+        const workingDirectory = getExplicitWorkingDirectory();
+        const results: unknown[] = new Array(tasks.length);
+        let next = 0;
+        const worker = async (): Promise<void> => {
+          while (next < tasks.length) {
+            const i = next++;
+            const { persona, instruction } = tasks[i];
+            const result = await runPersonaSubagent({ personaId: persona, instruction, workingDirectory, host, readOnly: true });
+            if (result.ok) {
+              const saved = saveReportFiles(result.report, persona, workingDirectory, undefined);
+              results[i] = saved.autoPath ? { ...result, savedTo: saved.autoPath } : result;
+            } else {
+              results[i] = result;
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: width }, () => worker()));
+        return JSON.stringify({ ok: true, ranAtOnce: width, results });
+      } catch (err) {
+        return toolFailure(err instanceof Error ? err.message : String(err));
+      }
+    },
+  };
+
   const listSubagents: Tool = {
     name: 'list_subagents',
     description:
@@ -153,10 +248,11 @@ export function createSubagentsPlugin(): NativePlugin {
     version: '0.1.0',
     description:
       'Delegate assignments to other personas and receive their reports. Tools: run_subagent, ' +
-      'list_subagents. The subagent runs autonomously and reports back via its `finalize` tool.',
+      'run_subagents (several independent read-only assignments at once), list_subagents. The ' +
+      'subagent runs autonomously and reports back via its `finalize` tool.',
     abilities: {
-      [SUBAGENT_ABILITY]: ['run_subagent', 'list_subagents'],
+      [SUBAGENT_ABILITY]: ['run_subagent', 'run_subagents', 'list_subagents'],
     },
-    tools: [runSubagent, listSubagents],
+    tools: [runSubagent, runSubagents, listSubagents],
   };
 }

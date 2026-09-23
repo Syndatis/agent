@@ -7,6 +7,7 @@
  */
 import {
   applyEvent,
+  concurrentSubagentRuns,
   dismissNotice,
   isGroupVisible,
   stepMeter,
@@ -501,6 +502,11 @@ function renderTranscript(): void {
  */
 function ensureGroupBody(path: string[], bringToEnd: boolean): HTMLElement {
   let parent: HTMLElement = els.transcript;
+  // Delegations running side by side all produce work at once; moving each
+  // top-level box to the bottom on every entry would shuffle them
+  // continuously. They hold their order until only one is left running.
+  const sideBySide = concurrentSubagentRuns(state) > 1;
+  let depth = 0;
   for (const key of path) {
     // A single-iteration wrapper is chrome with nothing to distinguish it: its
     // contents belong directly under the step. Once the state loops, the model
@@ -511,10 +517,11 @@ function ensureGroupBody(path: string[], bringToEnd: boolean): HTMLElement {
       box = createGroupBox(key);
       parent.appendChild(box);
       groupBoxes.set(key, box);
-    } else if (bringToEnd && parent.lastElementChild !== box) {
+    } else if (bringToEnd && !(sideBySide && depth === 0) && parent.lastElementChild !== box) {
       parent.appendChild(box);
     }
     parent = box.querySelector('.group-body') as HTMLElement;
+    depth += 1;
   }
   return parent;
 }

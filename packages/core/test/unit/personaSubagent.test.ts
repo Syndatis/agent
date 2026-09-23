@@ -843,6 +843,68 @@ describe('listSpawnablePersonas', () => {
   });
 });
 
+describe('a read-only run', () => {
+  const tool = (name: string): Tool => ({ name, description: name, parameters: [], executor: async () => 'ok' });
+
+  test('drops the tools that change the tree, keeps reading and knowledge writes, and says why', async () => {
+    nativeTools.set('file-system', [tool('fs_read'), tool('fs_search'), tool('fs_write'), tool('fs_edit')]);
+    nativeTools.set('shell-exec', [tool('shell_exec')]);
+    nativeTools.set('knowledge-base', [tool('kb_query'), tool('kb_add')]);
+    nativeTools.set('project-notes', [tool('notes_read'), tool('notes_append'), tool('notes_set_section')]);
+    definePersona('p', { connectionId: 'c1', nativePlugins: ['file-system', 'shell-exec', 'knowledge-base', 'project-notes'] });
+    let offered: string[] = [];
+    currentExecutor = new FakeExecutor([
+      async (tools) => {
+        offered = [...tools.keys()];
+        await tools.get('finalize')!.executor({ report: 'read only' });
+        return 'done';
+      },
+    ]);
+
+    const { runPersonaSubagent } = await importRunner();
+    const result = await runPersonaSubagent({ personaId: 'p', instruction: 'Map the parser.', readOnly: true });
+
+    expect(result).toMatchObject({ ok: true });
+    expect(offered).toEqual(expect.arrayContaining(['fs_read', 'fs_search', 'kb_query', 'kb_add', 'notes_read']));
+    for (const denied of ['fs_write', 'fs_edit', 'shell_exec', 'notes_append', 'notes_set_section']) {
+      expect(offered).not.toContain(denied);
+    }
+    expect(currentExecutor.prompts[0]).toMatch(/^This assignment runs read-only/);
+    expect(currentExecutor.prompts[0]).toContain('Map the parser.');
+  });
+
+  test('offers only the workflows that cannot write', async () => {
+    workflows.set('reader', {
+      name: 'reader', version: '1.0.0', initialState: 'done',
+      states: [{ type: 'SimpleTask', name: 'look', abilities: ['file:read'] }, { type: 'End', name: 'done' }],
+    });
+    workflows.set('writer', {
+      name: 'writer', version: '1.0.0', initialState: 'done',
+      states: [{ type: 'SimpleTask', name: 'edit', abilities: ['file:read', 'file:edit'] }, { type: 'End', name: 'done' }],
+    });
+    workflows.set('council', {
+      name: 'council', version: '1.0.0', initialState: 'done',
+      states: [{ type: 'ParallelSubagents', name: 'explore', agents: [{ label: 'a', abilities: ['shell:exec'] }] }, { type: 'End', name: 'done' }],
+    });
+    definePersona('p', { connectionId: 'c1', workflows: [{ workflowId: 'reader' }, { workflowId: 'writer' }, { workflowId: 'council' }] });
+    let offered: string[] = [];
+    currentExecutor = new FakeExecutor([
+      async (tools) => {
+        offered = [...tools.keys()];
+        await tools.get('finalize')!.executor({ report: 'ok' });
+        return 'done';
+      },
+    ]);
+
+    const { runPersonaSubagent } = await importRunner();
+    await runPersonaSubagent({ personaId: 'p', instruction: 'go', readOnly: true });
+
+    expect(offered).toContain('run_reader');
+    expect(offered).not.toContain('run_writer');
+    expect(offered).not.toContain('run_council');
+  });
+});
+
 describe('subagents plugin', () => {
   async function runTool(args: Record<string, unknown>): Promise<Record<string, unknown>> {
     const { createSubagentsPlugin } = await import('../../src/plugins/builtin/subagents/index.js');

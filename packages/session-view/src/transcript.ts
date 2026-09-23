@@ -1665,7 +1665,12 @@ function openSubagentRun(state: ViewState, data: Record<string, unknown>): strin
   // in the transcript therefore means the parent has control again and nothing
   // is in flight — whatever the refcount still says.
   if (run.open > 0 && lastEntryIsRootLevel(state)) run.open = 0;
-  if (run.open === 0) {
+  // With a run id every event names its run, so a sibling started while
+  // another run of the same persona is open gets a box of its own: parallel
+  // delegations (`run_subagents`) run several researchers at once, and one
+  // shared box would interleave their work. Only legacy events, which name
+  // the persona alone, still share.
+  if (run.open === 0 || runId) {
     run.count += 1;
     run.key = run.count === 1 ? persona : `${persona}${SUBAGENT_RUN_SEP}${run.count}`;
   }
@@ -1694,6 +1699,21 @@ function lastEntryIsRootLevel(state: ViewState): boolean {
   return !last.path || last.path.length === 0;
 }
 
+/** How many runs of `persona` are still open, counted by run id. */
+function openRunsOf(state: ViewState, persona: string): number {
+  let open = 0;
+  for (const id of state.activeSubagentRunIds) {
+    const key = state.subagentRunKeys[id];
+    if (key === persona || key?.startsWith(`${persona}${SUBAGENT_RUN_SEP}`)) open += 1;
+  }
+  return open;
+}
+
+/** Subagent runs in flight right now; more than one means they run side by side. */
+export function concurrentSubagentRuns(state: ViewState): number {
+  return state.activeSubagentRunIds.size;
+}
+
 /** One child of `persona` finished; the next `started` opens a new box once all have. */
 function closeSubagentRun(state: ViewState, data: Record<string, unknown>): void {
   const persona = optStr(data.personaId);
@@ -1703,8 +1723,7 @@ function closeSubagentRun(state: ViewState, data: Record<string, unknown>): void
     // A duplicate/late finish is idempotent and can only close the container
     // that this exact child opened — never whichever run happens to be current.
     if (!state.activeSubagentRunIds.delete(runId)) return;
-    const key = state.subagentRunKeys[runId];
-    if (run && run.key === key) run.open = Math.max(0, run.open - 1);
+    if (run) run.open = openRunsOf(state, persona!);
     return;
   }
   // Legacy logs had no run id. Preserve their best-effort refcount behaviour.

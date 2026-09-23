@@ -44,6 +44,7 @@ import { ConnectionService } from '../services/ConnectionService.js';
 import { PersonaService, type PersonaConfig } from '../services/PersonaService.js';
 import { WorkflowService } from '../services/WorkflowService.js';
 import { getWorkspaceRegistry, getWorkspaceScope } from '../services/workspace/index.js';
+import type { ConnectionConfig } from '../types/connection.js';
 
 import { wrapToolForDescriptive } from './descriptive-tool.js';
 import { makeExecutorAnswerer } from './human-answerer.js';
@@ -70,7 +71,64 @@ export interface RunPersonaSubagentOptions {
   descriptiveMode?: boolean;
   /** Optional embedding/test bound on completed model turns, never tool calls. */
   maxTurns?: number;
+  /**
+   * Run without the power to change the working tree: no file writes or
+   * edits, no shell, no symbol rewrites, no project-notes writes, no further
+   * delegation, and no workflow whose states could do any of those. Reading,
+   * web access and knowledge-base writes remain. Set for assignments run
+   * side by side (`run_subagents`), which share one working directory — two
+   * of them editing it at once is the one conflict nothing downstream could
+   * sort out.
+   */
+  readOnly?: boolean;
 }
+
+/** Native tools a read-only run does not get: each changes the tree, or delegates to something that could. */
+export const READ_ONLY_DENIED_TOOLS = new Set([
+  'fs_write',
+  'fs_edit',
+  'shell_exec',
+  'replace_symbol',
+  'notes_append',
+  'notes_set_section',
+  'run_subagent',
+  'run_subagents',
+]);
+
+/** Abilities that let a workflow change the tree; a read-only run cannot run a workflow granting any. */
+const WRITE_ABILITIES = new Set(['file:write', 'file:edit', 'file:*', 'shell:exec', 'shell:*', 'file:structured_write', 'skill:delegate']);
+
+/** Whether any state of `config` (or a parallel agent inside one) is granted a write ability. */
+export function workflowCanWrite(config: { states: Array<Record<string, unknown>> }): boolean {
+  const grants = (abilities: unknown) =>
+    Array.isArray(abilities) && abilities.some((a) => typeof a === 'string' && WRITE_ABILITIES.has(a));
+  return config.states.some(
+    (state) =>
+      grants(state.abilities) ||
+      (Array.isArray(state.agents) && (state.agents as Array<Record<string, unknown>>).some((agent) => grants(agent.abilities))),
+  );
+}
+
+/**
+ * The connection a persona runs on — its own, or the default when it names
+ * none — for callers that need to know its limits before running it (a
+ * parallel delegation sizes itself by `maxParallel`). `null` when neither
+ * resolves.
+ */
+export async function personaConnection(personaId: string): Promise<ConnectionConfig | null> {
+  const persona = await PersonaService.getPersona(personaId).catch(() => null);
+  if (!persona) return null;
+  const id = persona.connectionId?.trim() || ConnectionService.getDefaultConnectionId();
+  if (!id) return null;
+  return ((await ConnectionService.getConnection(id)) as ConnectionConfig | null) ?? null;
+}
+
+/** Prefixed to a read-only run's instruction, so the model plans for what it cannot do. */
+const READ_ONLY_PREFACE =
+  'This assignment runs read-only, alongside other assignments working in the same directory: you ' +
+  'cannot modify files, run shell commands, or delegate. Investigate with the read and search tools; ' +
+  'recording knowledge-base entries is allowed. Anything that should change goes into your report as a ' +
+  'recommendation.';
 
 /** One workflow a persona can run inline, summarised for the catalogue. */
 export interface SubagentWorkflowSummary {
@@ -302,7 +360,7 @@ export async function runPersonaSubagent(
 
     const result = await runWithWorkingDirectory(options.workingDirectory, () =>
       runWithSubagentHost(nested, async (): Promise<SubagentResult> => {
-        let prompt = instruction;
+        let prompt = options.readOnly ? `${READ_ONLY_PREFACE}\n\n${instruction}` : instruction;
         let lastContent = '';
         let transientRecoveries = 0;
 
@@ -479,6 +537,7 @@ export async function runPersonaSubagent(
           if (name === 'subagents' && atLimit) continue;
           for (const tool of loader.getToolsForPlugin(name) ?? []) {
             if (allowedNativeTools && !allowedNativeTools.has(tool.name)) continue;
+            if (options.readOnly && READ_ONLY_DENIED_TOOLS.has(tool.name)) continue;
             addUnlessShadowed(target, wrap(tool));
           }
         }
@@ -508,6 +567,7 @@ export async function runPersonaSubagent(
             );
             continue;
           }
+          if (options.readOnly && workflowCanWrite(wfConfig as unknown as { states: Array<Record<string, unknown>> })) continue;
           const pinnedParams = { ...(wf.pinnedParams ?? {}) };
           for (const param of wfConfig.inputParameters ?? []) {
             if (

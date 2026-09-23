@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   applyEvent,
+  concurrentSubagentRuns,
   dismissNotice,
   pushOptimisticUser,
   removeOptimisticUser,
@@ -717,6 +718,42 @@ describe('group paths (collapsible tree)', () => {
     expect(bubble.segments.some((s) => s.kind === 'tools')).toBe(true);
     expect(state.groupLabels['coder-plus-plus']).toBe('Coder++');
     expect(state.groupLabels['coder-plus-plus/code']).toBe('plan → code');
+  });
+
+  it('gives concurrent runs of the SAME persona a box each, and closes each on its own finish', () => {
+    // Parallel delegation runs several researchers at once; one shared box
+    // would interleave their work. Events carry run ids, so each gets its own.
+    const r = (runId: string) => ({ runId, personaId: 'researcher' });
+    let state = replay(seedFromSnapshot(snapshot()), [
+      { type: 'subagent_started', seq: 1, data: { ...r('r1'), personaName: 'Researcher', instruction: 'ggml' } },
+      { type: 'subagent_started', seq: 2, data: { ...r('r2'), personaName: 'Researcher', instruction: 'llama' } },
+      { type: 'subagent_started', seq: 3, data: { ...r('r3'), personaName: 'Researcher', instruction: 'server' } },
+      { type: 'subagent_message', seq: 4, data: { ...r('r2'), content: 'from two' } },
+      { type: 'subagent_message', seq: 5, data: { ...r('r1'), content: 'from one' } },
+      { type: 'subagent_message', seq: 6, data: { ...r('r3'), content: 'from three' } },
+    ]);
+    expect(bubbles(state).find((b) => b.content === 'from one')!.path).toEqual(['researcher']);
+    expect(bubbles(state).find((b) => b.content === 'from two')!.path).toEqual(['researcher~2']);
+    expect(bubbles(state).find((b) => b.content === 'from three')!.path).toEqual(['researcher~3']);
+    expect(concurrentSubagentRuns(state)).toBe(3);
+
+    state = replay(state, [
+      { type: 'subagent_finished', seq: 7, data: { ...r('r2'), ok: true } },
+      { type: 'subagent_message', seq: 8, data: { ...r('r1'), content: 'still one' } },
+    ]);
+    expect(bubbles(state).find((b) => b.content === 'still one')!.path).toEqual(['researcher']);
+    expect(concurrentSubagentRuns(state)).toBe(2);
+
+    // Once all have finished, the next delegation opens a fresh box.
+    state = replay(state, [
+      { type: 'subagent_finished', seq: 9, data: { ...r('r1'), ok: true } },
+      { type: 'subagent_finished', seq: 10, data: { ...r('r3'), ok: true } },
+      { type: 'message_assistant', seq: 11, data: { content: 'summary' } },
+      { type: 'subagent_started', seq: 12, data: { ...r('r4'), instruction: 'next' } },
+      { type: 'subagent_message', seq: 13, data: { ...r('r4'), content: 'from four' } },
+    ]);
+    expect(bubbles(state).find((b) => b.content === 'from four')!.path).toEqual(['researcher~4']);
+    expect(concurrentSubagentRuns(state)).toBe(1);
   });
 
   it('keeps concurrent subagents\' steps independent', () => {
