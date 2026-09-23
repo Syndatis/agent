@@ -21,6 +21,7 @@ import {
   type InstrumentationEvent,
 } from '../lib/instrumentation.js';
 import type { WorkspaceScope } from '../services/workspace/index.js';
+import type { ConnectionConfig } from '../types/connection.js';
 import type { StateGraphConfig } from '../types/state-machine.js';
 
 import type { HumanInputHandler } from './StateBasedAgentFactory.js';
@@ -249,6 +250,15 @@ export interface SpawnWorkflowOptions {
    * tool names, which is exactly where the narration is most wanted.
    */
   descriptiveMode?: boolean;
+  /**
+   * The connection the child's own states run on when they name none, and
+   * the one a `parallel: true` Foreach sizes its batches from
+   * (`maxParallel`). Without it a parallel loop silently degrades to
+   * sequential — which every persona-launched workflow did: the 260 sources
+   * of one internet-researcher run went one at a time on a connection that
+   * allows three.
+   */
+  defaultConnection?: ConnectionConfig;
 }
 
 /**
@@ -366,6 +376,7 @@ export async function spawnWorkflowOnExecutor(
       workspaceScope: options.workspaceScope,
       autoToolRoundLimit: childAutoToolRoundLimit,
       descriptiveMode: options.descriptiveMode,
+      defaultConnection: options.defaultConnection,
     });
     unregisterChild = options.registerChild?.(childAgent);
 

@@ -283,6 +283,34 @@ describe('runPersonaSubagent', () => {
     expect(resolved).toMatchObject({ ok: true, output: { mainConnection: 'c1' } });
   });
 
+  test("hands the persona's connection to its workflows as their default", async () => {
+    // A parallel Foreach sizes its batches from the default connection; a
+    // persona-launched workflow used to get none and ran every loop serially.
+    workflows.set('connection-workflow', {
+      name: 'connection-workflow',
+      version: '1.0.0',
+      initialState: 'done',
+      states: [{ type: 'End', name: 'done' }],
+    });
+    definePersona('p', { connectionId: 'c1', workflows: [{ workflowId: 'connection-workflow' }] });
+    const { StateBasedAgentFactory } = await import('../../src/agents/StateBasedAgentFactory.js');
+    const createAgent = vi.spyOn(StateBasedAgentFactory.prototype, 'createAgent');
+    currentExecutor = new FakeExecutor([
+      async (tools) => {
+        await tools.get('run_connection_workflow')!.executor({});
+        await tools.get('finalize')!.executor({ report: 'done' });
+        return 'done';
+      },
+    ]);
+
+    const { runPersonaSubagent } = await importRunner();
+    await runPersonaSubagent({ personaId: 'p', instruction: 'go' });
+
+    expect(createAgent).toHaveBeenCalled();
+    expect(createAgent.mock.calls[0][1]).toMatchObject({ defaultConnection: { id: 'c1' } });
+    createAgent.mockRestore();
+  });
+
   test('passes the instruction first, then nudges without new information', async () => {
     definePersona('p', { connectionId: 'c1' });
     currentExecutor = new FakeExecutor([

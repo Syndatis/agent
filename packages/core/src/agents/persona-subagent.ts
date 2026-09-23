@@ -552,6 +552,9 @@ export async function runPersonaSubagent(
             workflowChildren.add(child);
             return () => workflowChildren.delete(child);
           },
+          // The persona's own connection: what the workflow's states default
+          // to, and what a parallel loop sizes its batches from.
+          defaultConnection: connection ?? undefined,
         })) {
           addUnlessShadowed(target, wrap(tool));
         }

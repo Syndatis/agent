@@ -315,6 +315,8 @@ export class StateBasedAgentFactory {
         abortOnError: options.abortOnError ?? false,
         workingDirectory: options.workingDirectory,
         workspaceScope: options.workspaceScope,
+        // A delegated sub-workflow's parallel loops need a width too.
+        defaultConnection: options.defaultConnection,
       });
     };
 

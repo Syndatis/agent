@@ -82,6 +82,8 @@ export interface WorkflowToolContext {
    */
   answerAsHuman?: AnswerAsHuman;
   registerWorkflowChild?: SpawnWorkflowOptions['registerChild'];
+  /** Fallback-path only: the connection a spawned workflow's parallel loops size from. */
+  defaultConnection?: SpawnWorkflowOptions['defaultConnection'];
 }
 
 /** Sanitize a workflow id into a valid, readable tool-name segment. */
@@ -230,6 +232,7 @@ export function createWorkflowTools(
           descriptiveMode: ctx.descriptiveMode,
           answerAsHuman: ctx.answerAsHuman,
           registerChild: ctx.registerWorkflowChild,
+          defaultConnection: ctx.defaultConnection,
           delegatedRequest: request,
           humanInputHandler:
             !ctx.answerAsHuman && iterative && request
