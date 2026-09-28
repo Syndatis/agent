@@ -123,3 +123,60 @@ test('persists runner failures and concurrent session writes without nested SQLi
   expect((await store.getHistory('a')).externalState?.error).toBe('Login required');
   expect((await store.listActivity()).map((s) => s.id).sort()).toEqual(['a', 'b']);
 });
+
+test('while a run waits on background work the session is answerable, and a reply joins the same run', async () => {
+  const received: string[] = [];
+  const runner = vi.fn<CodingRunner>(async (run, emit) => {
+    for await (const text of run.input!) {
+      received.push(text);
+      if (received.length === 1) {
+        emit({ type: 'message_assistant', data: { content: 'Launched a reviewer.' } });
+        emit({ type: 'coding_turn_end', data: { background: ['Review the PR'] } });
+      } else {
+        emit({ type: 'message_assistant', data: { content: 'Still reviewing.' } });
+        run.input!.close();
+      }
+    }
+  });
+  const session = make('background', runner);
+  const run = session.sendMessage('Launch a reviewer');
+  await vi.waitFor(() => expect(session.status).toBe('completed'));
+  await vi.waitFor(async () => expect((await store.getHistory('background')).externalState?.background).toEqual(['Review the PR']));
+
+  // Not "already running": the reply goes into the live run.
+  await session.sendMessage('Is it done?');
+  await run;
+  expect(runner).toHaveBeenCalledTimes(1);
+  expect(received).toEqual(['Launch a reviewer', 'Is it done?']);
+  expect((session.getSnapshot().messages ?? []).map((m) => m.content)).toEqual([
+    'Launch a reviewer', 'Launched a reviewer.', 'Is it done?', 'Still reviewing.',
+  ]);
+  expect(session.status).toBe('completed');
+  expect((await store.getHistory('background')).externalState?.background).toBeUndefined();
+});
+
+test('a background task waking the agent makes the session busy again', async () => {
+  let wake!: () => void;
+  const woken = new Promise<void>((resolve) => { wake = resolve; });
+  const session = make('wake', async (_run, emit) => {
+    emit({ type: 'coding_turn_end', data: { background: ['Review the PR'] } });
+    await woken;
+    emit({ type: 'coding_turn_start', data: {} });
+    emit({ type: 'message_assistant', data: { content: 'The review is in.' } });
+  });
+  const run = session.sendMessage('Launch');
+  await vi.waitFor(() => expect(session.status).toBe('completed'));
+  wake();
+  await vi.waitFor(() => expect(session.getSnapshot().messages?.at(-1)?.content).toBe('The review is in.'));
+  await run;
+  expect(session.status).toBe('completed');
+});
+
+test('background work lost to a server restart is reported, not silently dropped', () => {
+  const resumed = new CodingSession('lost', { provider: 'claude-code', projectDirectory: dir }, store, {
+    messages: [], state: { status: 'completed', providerSessionId: 'p', background: ['Review the PR'] },
+  }, vi.fn<CodingRunner>());
+  sessions.push(resumed);
+  expect(resumed.status).toBe('interrupted');
+  expect(resumed.getSnapshot().error).toContain('Review the PR');
+});

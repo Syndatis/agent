@@ -7,7 +7,7 @@ import { decodeEventLog, encodeEventLog } from '../instrumentation/event-log.js'
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
-import { runCodingAgent, type CodingRunner } from '../services/coding/runner.js';
+import { CodingInput, runCodingAgent, type CodingRunner } from '../services/coding/runner.js';
 
 import { Session, SessionConflictError } from './Session.js';
 import type { SessionEvent, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
@@ -16,6 +16,8 @@ interface CodingState {
   providerSessionId?: string;
   status?: SessionStatus;
   error?: string;
+  /** Background work Claude Code was still doing when this was saved. */
+  background?: string[];
 }
 interface CodingSeed {
   messages: SessionMessage[];
@@ -34,6 +36,12 @@ export class CodingSession extends Session {
   private initialized: boolean;
   private controller?: AbortController;
   private active?: Promise<void>;
+  /**
+   * The live provider run. It outlives a turn while Claude Code has
+   * background work in flight; `idle` is true between its turns, when a new
+   * message goes into the same run instead of starting another.
+   */
+  private live?: { input: CodingInput; idle: boolean; background: string[] };
   private writes: Promise<void> = Promise.resolve();
   private checkpoint?: NodeJS.Timeout;
   private closed = false;
@@ -65,6 +73,13 @@ export class CodingSession extends Session {
       this.error = 'The server restarted during this turn. Review the transcript before continuing.';
       this.emit({ type: 'human_input_received', data: {} });
       this.emit({ type: 'done', data: { status: 'interrupted' } });
+    } else if (seed?.state?.background?.length) {
+      // The turn had ended, but the process running its background work
+      // went down with the server.
+      this.touch('interrupted');
+      this.error = `The server restarted while background work was still running (${seed.state.background.join('; ')}). ` +
+        'It was stopped; ask the agent to resume it.';
+      this.emit({ type: 'done', data: { status: 'interrupted' } });
     }
   }
 
@@ -84,7 +99,10 @@ export class CodingSession extends Session {
       messages: structuredClone(this.messages) as unknown as Array<Record<string, unknown>>,
       eventLog: encodeEventLog(this.sseInstrumentation.exportLog()),
       activityStatus: this.status,
-      externalState: { providerSessionId: this.providerSessionId, status: this.status, error: this.error },
+      externalState: {
+        providerSessionId: this.providerSessionId, status: this.status, error: this.error,
+        ...(this.live?.idle && this.live.background.length ? { background: this.live.background } : {}),
+      },
       projectId: this.params.projectId, taskId: this.params.taskId,
     };
     const next = this.writes.then(async () => {
@@ -99,8 +117,22 @@ export class CodingSession extends Session {
 
   sendMessage(content: string): Promise<void> {
     if (this.closed) throw new SessionConflictError('This session is closed.');
-    if (this.active) throw new SessionConflictError('This coding task is already running.');
     if (!content.trim()) throw new Error('A task prompt is required.');
+    if (this.live?.idle && this.active) {
+      // Between turns of a run still doing background work: the message goes
+      // to the same run. If the run closed its input just now, start afresh
+      // once it has wound down.
+      if (!this.live.input.push(content)) return this.active.then(() => this.sendMessage(content));
+      this.live.idle = false;
+      this.live.background = [];
+      this.error = undefined;
+      this.addMessage('user', content);
+      this.touch('running');
+      this.emit({ type: 'session_status', data: { status: 'running' } });
+      void this.persist().catch(() => {});
+      return this.active;
+    }
+    if (this.active) throw new SessionConflictError('This coding task is already running.');
     const directory = this.params.projectDirectory;
     const write = this.params.access === 'workspace-write';
     const contains = (parent: string, child: string) => parent === child || child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
@@ -122,12 +154,15 @@ export class CodingSession extends Session {
 
   private async runTurn(content: string): Promise<void> {
     const signal = this.controller!.signal;
+    const input = new CodingInput();
+    input.push(content);
+    this.live = { input, idle: false, background: [] };
     this.addMessage('user', content);
     this.emit({ type: 'session_status', data: { status: 'running' } });
     this.emit({ type: 'progress', data: { message: `Starting ${this.params.provider}` } });
     try {
       await this.persist();
-      await this.runner({ ...this.params, sessionId: this.id, prompt: content, providerSessionId: this.providerSessionId },
+      await this.runner({ ...this.params, sessionId: this.id, prompt: content, providerSessionId: this.providerSessionId, input },
         (event) => this.receive(event), (tool, input) => this.askPermission(tool, input, signal), signal,
         (prompt, options) => this.askQuestion(prompt, options, signal));
       this.touch(signal.aborted ? 'interrupted' : 'completed');
@@ -136,6 +171,8 @@ export class CodingSession extends Session {
       this.error = error instanceof Error ? error.message : String(error);
       if (!signal.aborted) this.emit({ type: 'error', data: { message: this.error } });
     } finally {
+      input.close();
+      this.live = undefined;
       if (this.checkpoint) clearTimeout(this.checkpoint);
       this.checkpoint = undefined;
       this.pending?.settle(null);
@@ -172,6 +209,24 @@ export class CodingSession extends Session {
       this.addMessage('assistant', String(data.content ?? ''));
     } else if (event.type === 'coding_result') {
       if (typeof data.text === 'string' && data.text && this.messages.at(-1)?.content !== data.text) this.addMessage('assistant', data.text);
+    } else if (event.type === 'coding_turn_end') {
+      // The agent's turn is over but its background work is not: the run
+      // stays open, and the session reads as finished so the user can reply.
+      if (this.live) {
+        this.live.idle = true;
+        this.live.background = Array.isArray(data.background) ? data.background.map(String) : [];
+      }
+      this.touch('completed');
+      this.emit({ type: 'human_input_received', data: {} });
+      this.emit({ type: 'done', data: { status: 'completed' } });
+    } else if (event.type === 'coding_turn_start') {
+      // A finished background task woke the agent (a message the user sent
+      // has already done this).
+      if (this.live?.idle) {
+        this.live.idle = false;
+        this.live.background = [];
+        this.touch('running');
+      }
     } else {
       this.emit(event);
     }
@@ -245,7 +300,10 @@ export class CodingSession extends Session {
     return true;
   }
 
-  interrupt(): void { this.controller?.abort(); }
+  interrupt(): void {
+    this.live?.input.close();
+    this.controller?.abort();
+  }
 
   async shutdown(): Promise<void> {
     this.closed = true;

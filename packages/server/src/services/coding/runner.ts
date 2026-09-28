@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { StringDecoder } from 'node:string_decoder';
 
-import { query, type Options, type UserDialogRequest, type UserDialogResult } from '@anthropic-ai/claude-agent-sdk';
+import { query, type HookCallback, type Options, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { reapChild, withParentDeathSignal } from '@syndatis-agent/core/lib/child-reaper';
 import type { CodingSessionParams, HumanInputOption, SessionEvent } from '@syndatis-agent/session-view';
 
@@ -14,6 +14,58 @@ export interface CodingRun extends CodingSessionParams {
   prompt: string;
   providerSessionId?: string;
   sessionId?: string;
+  /**
+   * The user messages of a live Claude Code run, `prompt` first. The caller
+   * keeps it to send more while the run waits on background work; without
+   * it the run takes `prompt` alone. Codex ignores it.
+   */
+  input?: CodingInput;
+}
+
+/**
+ * The user messages of one live Claude Code run. It stays open while Claude
+ * Code has background work in flight (a `run_in_background` subagent or
+ * shell): the CLI stops that work ten minutes after its stdin closes
+ * (`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`), and a finished task reports back
+ * by starting a turn of its own, which needs the input open to happen at all.
+ */
+export class CodingInput implements AsyncIterable<string> {
+  private queue: string[] = [];
+  private wake?: () => void;
+  private closed = false;
+  /** Called on every accepted push: a new message starts a turn. */
+  onPush?: () => void;
+
+  /** Queue a message; false once the run has closed its input. */
+  push(text: string): boolean {
+    if (this.closed) return false;
+    this.queue.push(text);
+    this.onPush?.();
+    this.wake?.();
+    return true;
+  }
+
+  close(): void {
+    this.closed = true;
+    this.wake?.();
+  }
+
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
+  async *[Symbol.asyncIterator](): AsyncGenerator<string> {
+    for (;;) {
+      const next = this.queue.shift();
+      if (next !== undefined) {
+        yield next;
+        continue;
+      }
+      if (this.closed) return;
+      await new Promise<void>((resolve) => { this.wake = resolve; });
+      this.wake = undefined;
+    }
+  }
 }
 export type CodingEmitter = (event: SessionEvent) => void;
 export type PermissionRequest = (tool: string, input: Record<string, unknown>) => Promise<boolean>;
@@ -31,9 +83,6 @@ export type CodingRunner = (
   signal: AbortSignal,
   askQuestion?: AskQuestion,
 ) => Promise<void>;
-
-/** The dialog_kind Claude Code emits for the AskUserQuestion tool (v0.3.x). */
-const ASK_USER_QUESTION_DIALOG = 'permission_ask_user_question';
 
 export function codexArgs(run: CodingRun, knowledge?: KnowledgeMcpLease): string[] {
   const args = ['exec', '-c', 'approval_policy="on-request"', '-c', 'approvals_reviewer="auto_review"', '-c', `sandbox_mode="${run.access ?? 'read-only'}"`];
@@ -58,46 +107,207 @@ export const runCodingAgent: CodingRunner = async (run, emit, permission, signal
 };
 
 /**
- * Turn an AskUserQuestion `request_user_dialog` into one interactive question
- * per asked question and fold the choices back into a permission result the
- * CLI can hand to the tool. Anything else — a dialog kind we did not opt into,
- * a malformed payload, or an aborted turn — resolves to `cancelled`, which is
- * exactly the CLI's own default, so it never does worse than the prior code.
+ * Relay Claude Code's `AskUserQuestion` tool as real multiple-choice
+ * questions. The SDK surfaces the tool through `canUseTool`; we ask each
+ * question and hand the choices back as `updatedInput.answers` — a map of
+ * question text → chosen label, the exact shape the tool expects (see the
+ * Agent SDK "Handle approvals and user input" docs). Returns null if the user
+ * dismissed a question, so the caller denies the tool call.
  */
-async function askUserQuestionDialog(
-  request: UserDialogRequest,
+async function answerQuestions(
+  input: Record<string, unknown>,
   askQuestion: AskQuestion,
-): Promise<UserDialogResult> {
-  if (request.dialogKind !== ASK_USER_QUESTION_DIALOG) return { behavior: 'cancelled' };
-  const payload = request.payload as { questions?: unknown; permissionResult?: unknown };
-  const questions = Array.isArray(payload.questions) ? payload.questions : [];
-  if (questions.length === 0) return { behavior: 'cancelled' };
-
-  const answered: unknown[] = [];
-  for (let qi = 0; qi < questions.length; qi++) {
-    const q = (isRecord(questions[qi]) ? questions[qi] : {}) as {
-      question?: unknown; header?: unknown; options?: unknown;
-    };
+): Promise<Record<string, unknown> | null> {
+  const questions = Array.isArray(input.questions) ? input.questions : [];
+  const answers: Record<string, string> = {};
+  for (const raw of questions) {
+    const q = isRecord(raw) ? raw : {};
     const rawOptions = Array.isArray(q.options) ? q.options : [];
     const options: HumanInputOption[] = rawOptions.map((o, oi) => ({
-      name: `q${qi}o${oi}`,
+      name: `o${oi}`,
       label: String((isRecord(o) && o.label) || `Option ${oi + 1}`),
       description: isRecord(o) && o.description ? String(o.description) : undefined,
     }));
-    if (options.length === 0) return { behavior: 'cancelled' };
+    if (options.length === 0) continue;
     const header = typeof q.header === 'string' && q.header ? `${q.header}: ` : '';
-    const prompt = `${header}${typeof q.question === 'string' ? q.question : 'Choose an option'}`;
-    const chosen = await askQuestion(prompt, options);
-    if (chosen === null) return { behavior: 'cancelled' };
-    const oi = options.findIndex((o) => o.name === chosen);
-    // Narrow the question to the option the user picked; the tool formats its
-    // `[User answered …]` result from what survives here.
-    answered.push({ ...(isRecord(questions[qi]) ? questions[qi] : {}), options: oi >= 0 ? [rawOptions[oi]] : rawOptions });
+    const questionText = typeof q.question === 'string' ? q.question : 'Choose an option';
+    const chosen = await askQuestion(`${header}${questionText}`, options);
+    if (chosen === null) return null;
+    const picked = options.find((o) => o.name === chosen);
+    answers[questionText] = picked ? picked.label : chosen;
+  }
+  return { questions, answers };
+}
+
+/**
+ * The run's input as SDK user messages. Streaming mode is also what keeps
+ * `canUseTool` awaited for AskUserQuestion (with the PreToolUse hook below) —
+ * with a plain string prompt the SDK auto-resolves the tool with empty
+ * answers and the question never reaches the user.
+ */
+async function* userMessages(input: CodingInput): AsyncGenerator<SDKUserMessage> {
+  for await (const text of input) yield { type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null };
+}
+
+/** Claude Code's subagent tool; `Task` is its former name. */
+const AGENT_TOOLS = new Set(['Agent', 'Task']);
+
+/**
+ * A finished background task always wakes the main agent with a turn of its
+ * own. If every task the run waits on has reported and no turn follows within
+ * this long, the run ends rather than holding the CLI open indefinitely.
+ */
+const BACKGROUND_SETTLE_GRACE_MS = 60_000;
+
+interface SubagentRun {
+  personaId: string;
+  personaName: string;
+  /** Launched with `run_in_background`: its end is a task notification, not the tool result. */
+  background: boolean;
+  finished: boolean;
+}
+
+/**
+ * Turns the SDK's message stream into session events. Messages carrying a
+ * `parent_tool_use_id` belong to the subagent that tool call started; they
+ * become `subagent_*` events keyed by that id, so the transcript shows them in
+ * the subagent's own box rather than as the main agent's steps.
+ */
+class ClaudeRelay {
+  readonly runs = new Map<string, SubagentRun>();
+  /** Task ids of background work the last finished turn left in flight. */
+  pending = new Set<string>();
+  private settled = new Set<string>();
+
+  constructor(private readonly emit: CodingEmitter) {}
+
+  assistant(parent: string | null, content: ReadonlyArray<Record<string, unknown>>): void {
+    if (parent) {
+      const run = this.ensureRun(parent);
+      for (const block of content) {
+        if (block.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+          this.emit({ type: 'subagent_message', data: { ...this.ids(parent, run), content: block.text } });
+        } else if (block.type === 'tool_use') {
+          this.noteAgentCall(block);
+          this.emit({ type: 'subagent_tool_call', data: { ...this.ids(parent, run), id: block.id, name: block.name, arguments: block.input } });
+        }
+      }
+      return;
+    }
+    for (const block of content) {
+      if (block.type === 'text') this.emit({ type: 'message_assistant', data: { content: block.text } });
+      if (block.type === 'tool_use') {
+        this.emit({ type: 'tool_call', data: { id: block.id, name: block.name, arguments: block.input } });
+        this.noteAgentCall(block);
+      }
+    }
   }
 
-  const base = isRecord(payload.permissionResult) ? payload.permissionResult : {};
-  return { behavior: 'completed', result: { ...base, behavior: 'allow', updatedInput: { questions: answered } } };
+  user(parent: string | null, content: unknown): void {
+    if (!Array.isArray(content)) return;
+    for (const block of content as Array<Record<string, unknown>>) {
+      if (block.type !== 'tool_result') continue;
+      const outcome = block.is_error ? { error: block.content } : { result: block.content };
+      if (parent) {
+        this.emit({ type: 'subagent_tool_result', data: { ...this.ids(parent, this.ensureRun(parent)), id: block.tool_use_id, ...outcome } });
+        continue;
+      }
+      this.emit({ type: 'tool_result', data: { id: block.tool_use_id, ...outcome } });
+      // A foreground subagent ends when its tool call returns.
+      const run = typeof block.tool_use_id === 'string' ? this.runs.get(block.tool_use_id) : undefined;
+      if (run && !run.background) this.finish(block.tool_use_id as string, !block.is_error, block.is_error ? String(block.content) : undefined);
+    }
+  }
+
+  system(message: Record<string, unknown>): void {
+    const toolUseId = typeof message.tool_use_id === 'string' ? message.tool_use_id : undefined;
+    const taskId = typeof message.task_id === 'string' ? message.task_id : undefined;
+    if (message.subtype === 'task_started' && toolUseId && typeof message.subagent_type === 'string') {
+      this.ensureRun(toolUseId, {
+        personaId: message.subagent_type,
+        personaName: typeof message.description === 'string' ? message.description : message.subagent_type,
+        instruction: typeof message.prompt === 'string' ? message.prompt : undefined,
+      });
+    } else if (message.subtype === 'task_notification') {
+      if (taskId) this.settled.add(taskId);
+      if (toolUseId && this.runs.has(toolUseId)) {
+        const ok = message.status === 'completed';
+        this.finish(toolUseId, ok, ok ? undefined : String(message.summary ?? message.status));
+      }
+    } else if (message.subtype === 'task_updated' && taskId) {
+      const status = (message.patch as { status?: string } | undefined)?.status;
+      if (status === 'completed' || status === 'failed' || status === 'killed') this.settled.add(taskId);
+    }
+  }
+
+  /** End every run still open, as failed with `error` when one is given. */
+  finishAll(error?: string): void {
+    for (const id of this.runs.keys()) this.finish(id, !error, error);
+  }
+
+  /** Whether every task the run is waiting on has reported. */
+  allPendingSettled(): boolean {
+    return [...this.pending].every((id) => this.settled.has(id));
+  }
+
+  /** Background subagents still running as far as this stream has seen. */
+  openBackgroundRuns(): string[] {
+    return [...this.runs].filter(([, run]) => run.background && !run.finished).map(([id]) => id);
+  }
+
+  private noteAgentCall(block: Record<string, unknown>): void {
+    if (!AGENT_TOOLS.has(String(block.name)) || typeof block.id !== 'string') return;
+    const input = isRecord(block.input) ? block.input : {};
+    const personaId = typeof input.subagent_type === 'string' && input.subagent_type ? input.subagent_type : 'general-purpose';
+    this.ensureRun(block.id, {
+      personaId,
+      personaName: typeof input.description === 'string' && input.description ? input.description : personaId,
+      instruction: typeof input.prompt === 'string' ? input.prompt : undefined,
+      background: input.run_in_background === true,
+    });
+  }
+
+  private ensureRun(
+    id: string,
+    seed: { personaId: string; personaName: string; instruction?: string; background?: boolean } = {
+      // Messages from a run this stream never saw start: one resumed from an
+      // earlier process with SendMessage.
+      personaId: 'subagent', personaName: 'Subagent', background: true,
+    },
+  ): SubagentRun {
+    const known = this.runs.get(id);
+    if (known) return known;
+    const run: SubagentRun = { personaId: seed.personaId, personaName: seed.personaName, background: seed.background ?? true, finished: false };
+    this.runs.set(id, run);
+    this.emit({ type: 'subagent_started', data: { ...this.ids(id, run), personaName: run.personaName, instruction: seed.instruction ?? run.personaName } });
+    return run;
+  }
+
+  private finish(id: string, ok: boolean, error?: string): void {
+    const run = this.runs.get(id);
+    if (!run || run.finished) return;
+    run.finished = true;
+    this.emit({ type: 'subagent_finished', data: { ...this.ids(id, run), ok, ...(error ? { error } : {}) } });
+  }
+
+  private ids(runId: string, run: SubagentRun): { runId: string; personaId: string } {
+    return { runId, personaId: run.personaId };
+  }
 }
+
+/**
+ * `permissionMode: 'auto'` resolves approvals before `canUseTool`, so
+ * AskUserQuestion would otherwise auto-resolve with empty answers and never
+ * reach the user. This PreToolUse hook forces just that tool to `ask` (routing
+ * it to `canUseTool`); every other tool keeps auto behaviour, and `continue`
+ * keeps the streaming channel open so the callback is awaited.
+ */
+const askUserQuestionHook: HookCallback = async (hookInput) => {
+  if ((hookInput as { tool_name?: string }).tool_name === 'AskUserQuestion') {
+    return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask' } };
+  }
+  return { continue: true };
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -105,6 +315,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 async function runClaude(run: CodingRun, emit: CodingEmitter, permission: PermissionRequest, signal: AbortSignal, knowledge: KnowledgeMcpLease, askQuestion?: AskQuestion): Promise<void> {
   let child: ChildProcess | undefined;
+  const input = run.input ?? new CodingInput();
+  if (!run.input) input.push(run.prompt);
+  // What the main agent left in flight when its turn ended, as Claude Code
+  // reports it to Stop hooks: the authoritative "done" vs "waiting for
+  // background work to wake it".
+  let stopBackground: Array<{ id: string; description?: string }> | undefined;
+  const stopHook: HookCallback = async (hookInput) => {
+    const tasks = (hookInput as { background_tasks?: Array<{ id: string; description?: string }> }).background_tasks;
+    stopBackground = Array.isArray(tasks) ? tasks : [];
+    return { continue: true };
+  };
   const options: Options = withClaudeKnowledge({
     spawnClaudeCodeProcess: (options) => {
       const command = withParentDeathSignal(options.command, options.args);
@@ -122,8 +343,16 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
     permissionMode: 'auto',
     settingSources: run.access === 'workspace-write' ? ['user', 'project', 'local'] : [],
     tools: run.access === 'workspace-write' ? undefined : ['Read', 'Glob', 'Grep'],
+    // Subagents' text as well as their tool calls, for their transcript boxes.
+    forwardSubagentText: true,
     canUseTool: async (name, input) => {
       if (signal.aborted) return { behavior: 'deny', message: 'Task stopped.' };
+      if (name === 'AskUserQuestion' && askQuestion) {
+        const updatedInput = await answerQuestions(input, askQuestion);
+        return updatedInput
+          ? { behavior: 'allow', updatedInput }
+          : { behavior: 'deny', message: 'The user dismissed the question.' };
+      }
       if (name.startsWith(`mcp__${KNOWLEDGE_MCP_NAME}__`)) return { behavior: 'allow', updatedInput: input };
       if (run.access !== 'workspace-write') {
         return ['Read', 'Glob', 'Grep'].includes(name)
@@ -134,49 +363,86 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
         ? { behavior: 'allow', updatedInput: input }
         : { behavior: 'deny', message: 'The user declined this operation.' };
     },
-    // Opt into the AskUserQuestion dialog so the CLI hands us the real
-    // questions/options instead of routing the tool through canUseTool (which
-    // could only show an allow/deny prompt). Declaring the kind is required —
-    // the CLI fails closed and emits nothing otherwise.
-    ...(askQuestion
-      ? {
-          supportedDialogKinds: [ASK_USER_QUESTION_DIALOG],
-          onUserDialog: (request: UserDialogRequest) => askUserQuestionDialog(request, askQuestion),
-        }
-      : {}),
+    hooks: {
+      Stop: [{ hooks: [stopHook] }],
+      // Force AskUserQuestion out of auto-approval and into canUseTool, and
+      // keep the streaming channel open so the callback is actually awaited.
+      ...(askQuestion ? { PreToolUse: [{ hooks: [askUserQuestionHook] }] } : {}),
+    },
     abortController: new AbortController(),
   }, knowledge);
   const abort = () => options.abortController!.abort();
   signal.addEventListener('abort', abort, { once: true });
   if (signal.aborted) abort();
-  let complete = false;
-  const stream = query({ prompt: run.prompt, options });
+
+  const relay = new ClaudeRelay(emit);
+  // A turn is open from a message until its result. The run ends when a turn
+  // closes with nothing left in the background.
+  let turnOpen = true;
+  let settleTimer: NodeJS.Timeout | undefined;
+  const clearSettle = () => { if (settleTimer) clearTimeout(settleTimer); settleTimer = undefined; };
+  const startTurn = () => {
+    clearSettle();
+    if (turnOpen) return;
+    turnOpen = true;
+    emit({ type: 'coding_turn_start', data: {} });
+  };
+  input.onPush = startTurn;
+  const checkSettled = () => {
+    if (turnOpen || settleTimer || !relay.allPendingSettled() || relay.openBackgroundRuns().length > 0) return;
+    settleTimer = setTimeout(() => input.close(), BACKGROUND_SETTLE_GRACE_MS);
+    settleTimer.unref?.();
+  };
+
+  const stream = query({ prompt: userMessages(input), options });
+  let failure: string | undefined;
   try {
     for await (const message of stream) {
       if ('session_id' in message) emit({ type: 'provider_session', data: { id: message.session_id } });
+      const parent = 'parent_tool_use_id' in message ? (message.parent_tool_use_id ?? null) : null;
       if (message.type === 'assistant') {
-        for (const block of message.message.content) {
-          if (block.type === 'text') emit({ type: 'message_assistant', data: { content: block.text } });
-          if (block.type === 'tool_use') emit({ type: 'tool_call', data: { id: block.id, name: block.name, arguments: block.input } });
-        }
+        // The main agent speaking after an idle stretch: a finished background
+        // task woke it.
+        if (!parent) startTurn();
+        relay.assistant(parent, message.message.content as unknown as Array<Record<string, unknown>>);
       }
-      if (message.type === 'user' && Array.isArray(message.message.content)) {
-        for (const block of message.message.content) {
-          if (block.type === 'tool_result') emit({ type: 'tool_result', data: {
-            id: block.tool_use_id, ...(block.is_error ? { error: block.content } : { result: block.content }),
-          } });
-        }
+      if (message.type === 'user') relay.user(parent, message.message.content);
+      if (message.type === 'system') {
+        relay.system(message as unknown as Record<string, unknown>);
+        checkSettled();
       }
       if (message.type === 'result') {
         if (message.subtype !== 'success' || message.is_error) {
           throw new Error('errors' in message ? message.errors.join('; ') : 'Claude Code reported an unsuccessful result.');
         }
-        complete = true;
+        turnOpen = false;
         emit({ type: 'coding_result', data: { text: message.result, costUsd: message.total_cost_usd, turns: message.num_turns } });
+        // The Stop hook's list when it ran; otherwise the background subagents
+        // this stream saw start and not finish.
+        const reported = stopBackground;
+        stopBackground = undefined;
+        relay.pending = new Set(reported?.map((t) => t.id) ?? []);
+        const waitingOn = reported
+          ? reported.map((t) => t.description || t.id)
+          : relay.openBackgroundRuns().map((id) => relay.runs.get(id)!.personaName);
+        if (waitingOn.length === 0) {
+          input.close();
+        } else {
+          emit({ type: 'coding_turn_end', data: { background: waitingOn } });
+          checkSettled();
+        }
       }
     }
-    if (!complete && !signal.aborted) throw new Error('Claude Code exited without a result.');
+    if (turnOpen && !signal.aborted) throw new Error('Claude Code exited without a result.');
+  } catch (error) {
+    failure = error instanceof Error ? error.message : String(error);
+    throw error;
   } finally {
+    // Close any subagent box still open: its work ended with the process.
+    relay.finishAll(signal.aborted ? 'Stopped with the session.' : failure);
+    clearSettle();
+    input.onPush = undefined;
+    input.close();
     signal.removeEventListener('abort', abort);
     stream.close();
     await reapChild(child);

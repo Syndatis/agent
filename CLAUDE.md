@@ -332,6 +332,39 @@ trips, not on tools. Three mechanisms run work side by side; each has a trap.
   Concurrent runs of one persona each get their own transcript box (events
   carry run ids); boxes hold their order while runs overlap.
 
+#### External coding sessions (Claude Code, Codex)
+
+`packages/server/src/sessions/CodingSession.ts` + `services/coding/runner.ts`.
+A chat whose provider is `claude-code` or `codex` drives that CLI rather than
+an executor. Claude Code runs through the Agent SDK's `query()` over a
+streaming input (`CodingInput`).
+
+- **A run can outlive a turn.** When Claude Code starts background work (an
+  `Agent` with `run_in_background`, a background shell, a Monitor), the run
+  keeps the CLI's stdin open. In print mode the CLI **kills** background tasks
+  10 minutes after stdin closes (`CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS`,
+  reported as "stopped by user"), and a finished task reports back by starting
+  a turn of its own, which also needs the input open. Before this, a
+  one-message input closed stdin after the first result, and every background
+  reviewer died at the 10-minute mark (session `sess_1000000000000_00000000`).
+- What is in flight comes from the **Stop hook's `background_tasks`**, Claude
+  Code's own answer to "done, or waiting for background work to wake it". The
+  run ends at a result with nothing left. If every awaited task has reported
+  and no turn follows within 60 s, the input closes anyway: a task started by a
+  subagent that has since finished wakes nobody.
+- Between turns the session reads `completed` (so the composer unlocks) while
+  the run stays live. A new message goes **into the same run**
+  (`CodingInput.push`) rather than starting another. A task waking the agent
+  flips it back to `running` (`coding_turn_start` / `coding_turn_end`, internal
+  runner → session events). A server restart while background work was in
+  flight is reported as `interrupted`, naming the work.
+- **Subagent messages carry `parent_tool_use_id`.** They become `subagent_*`
+  events with `runId` = the `Agent` call's id and `personaId` =
+  `subagent_type`, so the transcript nests them in their own box. Relaying
+  them as the parent's own steps made a background reviewer's work look like
+  the parent carrying on after it had said it was done. `forwardSubagentText`
+  is on, so the box has the subagent's text as well as its tool calls.
+
 Code navigation: `find_symbol` / `referencing_symbols` directory scans parse
 only files whose text contains the name (a whole-llama.cpp scan: 57 s → 0.4 s,
 identical results) and stop at 45 s with `truncated: true`.

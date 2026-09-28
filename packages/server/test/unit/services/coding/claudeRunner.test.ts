@@ -1,6 +1,6 @@
-import { query } from '@anthropic-ai/claude-agent-sdk';
+import { query, type Options } from '@anthropic-ai/claude-agent-sdk';
 
-import { runCodingAgent } from '../../../../src/services/coding/runner.js';
+import { CodingInput, runCodingAgent } from '../../../../src/services/coding/runner.js';
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: vi.fn() }));
 
@@ -53,46 +53,174 @@ test('a truncated SDK stream is an error, even when it produced text', async () 
 });
 
 const done = () => stream([{ type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: 0, num_turns: 1 }]);
+const ctx = { signal: new AbortController().signal, toolUseID: 't', requestId: 'r' };
 
-test('relays AskUserQuestion as a real question and folds the choice back into an allow result', async () => {
+test('relays AskUserQuestion through canUseTool and returns the chosen answers', async () => {
   vi.mocked(query).mockReturnValue(done() as never);
-  const askQuestion = vi.fn().mockResolvedValue('q0o1');
+  const askQuestion = vi.fn().mockResolvedValue('o1');
   await runCodingAgent({ provider: 'claude-code', projectDirectory: '/tmp', prompt: 'Ask', access: 'workspace-write' }, () => {}, async () => false, new AbortController().signal, askQuestion);
-  const options = vi.mocked(query).mock.calls[0][0].options! as { supportedDialogKinds?: string[]; onUserDialog?: (r: unknown) => Promise<unknown> };
-  expect(options.supportedDialogKinds).toEqual(['permission_ask_user_question']);
-  const result = await options.onUserDialog!({
-    dialogKind: 'permission_ask_user_question',
-    payload: {
-      permissionResult: { behavior: 'allow' },
-      questions: [{ question: 'Which lib?', header: 'Library', options: [{ label: 'date-fns', description: 'a' }, { label: 'luxon', description: 'b' }], multiSelect: false }],
-    },
-  });
+  const options = vi.mocked(query).mock.calls[0][0].options! as {
+    canUseTool: (n: string, i: unknown, c: unknown) => Promise<unknown>;
+    hooks?: { PreToolUse?: unknown };
+  };
+  // The tool is forced into canUseTool via a PreToolUse hook rather than auto-approved.
+  expect(options.hooks?.PreToolUse).toBeTruthy();
+  const questions = [{ question: 'Which lib?', header: 'Library', options: [{ label: 'date-fns', description: 'a' }, { label: 'luxon', description: 'b' }], multiSelect: false }];
+  const result = await options.canUseTool('AskUserQuestion', { questions }, ctx);
   expect(askQuestion).toHaveBeenCalledWith('Library: Which lib?', [
-    { name: 'q0o0', label: 'date-fns', description: 'a' },
-    { name: 'q0o1', label: 'luxon', description: 'b' },
+    { name: 'o0', label: 'date-fns', description: 'a' },
+    { name: 'o1', label: 'luxon', description: 'b' },
   ]);
   expect(result).toEqual({
-    behavior: 'completed',
-    result: { behavior: 'allow', updatedInput: { questions: [{ question: 'Which lib?', header: 'Library', options: [{ label: 'luxon', description: 'b' }], multiSelect: false }] } },
+    behavior: 'allow',
+    updatedInput: { questions, answers: { 'Which lib?': 'luxon' } },
   });
 });
 
-test('a dismissed AskUserQuestion cancels the dialog rather than answering', async () => {
+test('a dismissed AskUserQuestion denies the tool call', async () => {
   vi.mocked(query).mockReturnValue(done() as never);
   const askQuestion = vi.fn().mockResolvedValue(null);
   await runCodingAgent({ provider: 'claude-code', projectDirectory: '/tmp', prompt: 'Ask', access: 'workspace-write' }, () => {}, async () => false, new AbortController().signal, askQuestion);
-  const options = vi.mocked(query).mock.calls[0][0].options! as { onUserDialog?: (r: unknown) => Promise<unknown> };
-  const result = await options.onUserDialog!({
-    dialogKind: 'permission_ask_user_question',
-    payload: { questions: [{ question: 'Which?', options: [{ label: 'A' }, { label: 'B' }] }] },
-  });
-  expect(result).toEqual({ behavior: 'cancelled' });
+  const options = vi.mocked(query).mock.calls[0][0].options! as { canUseTool: (n: string, i: unknown, c: unknown) => Promise<{ behavior: string }> };
+  const result = await options.canUseTool('AskUserQuestion', { questions: [{ question: 'Which?', options: [{ label: 'A' }, { label: 'B' }] }] }, ctx);
+  expect(result.behavior).toBe('deny');
 });
 
-test('without an askQuestion callback the dialog path is left unwired', async () => {
+test('the PreToolUse hook forces AskUserQuestion to ask and lets other tools through', async () => {
+  vi.mocked(query).mockReturnValue(done() as never);
+  await runCodingAgent({ provider: 'claude-code', projectDirectory: '/tmp', prompt: 'Ask', access: 'workspace-write' }, () => {}, async () => false, new AbortController().signal, vi.fn());
+  const options = vi.mocked(query).mock.calls[0][0].options! as { hooks: { PreToolUse: Array<{ hooks: Array<(i: unknown) => Promise<unknown>> }> } };
+  const hook = options.hooks.PreToolUse[0].hooks[0];
+  expect(await hook({ tool_name: 'AskUserQuestion' })).toEqual({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask' } });
+  expect(await hook({ tool_name: 'Bash' })).toEqual({ continue: true });
+});
+
+test('without an askQuestion callback the AskUserQuestion routing is left unwired', async () => {
   vi.mocked(query).mockReturnValue(done() as never);
   await runCodingAgent({ provider: 'claude-code', projectDirectory: '/tmp', prompt: 'Ask', access: 'workspace-write' }, () => {}, async () => false, new AbortController().signal);
-  const options = vi.mocked(query).mock.calls[0][0].options! as { supportedDialogKinds?: string[]; onUserDialog?: unknown };
-  expect(options.supportedDialogKinds).toBeUndefined();
-  expect(options.onUserDialog).toBeUndefined();
+  const options = vi.mocked(query).mock.calls[0][0].options! as { hooks?: { PreToolUse?: unknown } };
+  expect(options.hooks?.PreToolUse).toBeUndefined();
+});
+
+/**
+ * A scripted SDK stream: each step is a message to yield, or a function run
+ * when the runner asks for the next message (so it sees the runner's state
+ * after the previous one). It reads the runner's input as the CLI would.
+ */
+type Step = Record<string, unknown> | ((ctx: { options: Options; input: AsyncIterator<unknown> }) => unknown);
+function scripted(steps: Step[]) {
+  vi.mocked(query).mockImplementation(({ prompt, options }) => {
+    const input = (prompt as AsyncIterable<unknown>)[Symbol.asyncIterator]();
+    return Object.assign((async function* () {
+      for (const step of steps) {
+        if (typeof step === 'function') await step({ options: options!, input });
+        else yield step;
+      }
+    })(), { close: vi.fn() }) as never;
+  });
+}
+const stop = (tasks: Array<{ id: string; description: string }>) => async ({ options }: { options: Options }) => {
+  const hook = (options.hooks!.Stop![0].hooks[0]);
+  await hook({ hook_event_name: 'Stop', background_tasks: tasks } as never, undefined, { signal: new AbortController().signal });
+};
+const ok = { type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: 0, num_turns: 1 };
+const agentCall = (input: Record<string, unknown>) => ({ type: 'assistant', parent_tool_use_id: null, message: { content: [
+  { type: 'tool_use', id: 'agent-1', name: 'Agent', input: { description: 'Review the PR', subagent_type: 'general-purpose', prompt: 'Review it.', ...input } },
+] } });
+
+test('a background subagent keeps the run open until it reports, and its work is filed under it', async () => {
+  const input = new CodingInput();
+  input.push('Launch a reviewer');
+  const emit = vi.fn();
+  scripted([
+    async ({ input: cli }) => expect((await cli.next()).value).toMatchObject({ message: { content: 'Launch a reviewer' } }),
+    agentCall({ run_in_background: true }),
+    { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'agent-1', content: 'Async agent launched' }] } },
+    { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'Launched.' }] } },
+    stop([{ id: 'task-1', description: 'Review the PR' }]),
+    ok,
+    // The turn is over; the reviewer is still working.
+    () => {
+      expect(input.isClosed).toBe(false);
+      expect(emit).toHaveBeenCalledWith({ type: 'coding_turn_end', data: { background: ['Review the PR'] } });
+    },
+    { type: 'assistant', parent_tool_use_id: 'agent-1', message: { content: [
+      { type: 'text', text: 'Reading the diff.' },
+      { type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: 'a.cpp' } },
+    ] } },
+    { type: 'user', parent_tool_use_id: 'agent-1', message: { content: [{ type: 'tool_result', tool_use_id: 'r1', content: 'int main' }] } },
+    { type: 'system', subtype: 'task_notification', task_id: 'task-1', tool_use_id: 'agent-1', status: 'completed', summary: 'done' },
+    // The notification wakes the main agent with a turn of its own.
+    { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'The review is in.' }] } },
+    stop([]),
+    ok,
+    async ({ input: cli }) => expect((await cli.next()).done).toBe(true),
+  ]);
+  await runCodingAgent({ provider: 'claude-code', projectDirectory: '/tmp', prompt: 'Launch a reviewer', input }, emit, async () => false, new AbortController().signal);
+
+  const events = emit.mock.calls.map(([e]) => e);
+  const run = { runId: 'agent-1', personaId: 'general-purpose' };
+  expect(events).toContainEqual({ type: 'subagent_started', data: { ...run, personaName: 'Review the PR', instruction: 'Review it.' } });
+  expect(events).toContainEqual({ type: 'subagent_message', data: { ...run, content: 'Reading the diff.' } });
+  expect(events).toContainEqual({ type: 'subagent_tool_call', data: { ...run, id: 'r1', name: 'Read', arguments: { file_path: 'a.cpp' } } });
+  expect(events).toContainEqual({ type: 'subagent_tool_result', data: { ...run, id: 'r1', result: 'int main' } });
+  expect(events).toContainEqual({ type: 'subagent_finished', data: { ...run, ok: true } });
+  // None of the reviewer's steps are reported as the main agent's.
+  expect(events.filter((e) => e.type === 'tool_call').map((e) => e.data.name)).toEqual(['Agent']);
+  expect(events.filter((e) => e.type === 'message_assistant').map((e) => e.data.content)).toEqual(['Launched.', 'The review is in.']);
+  expect(events.filter((e) => e.type === 'coding_turn_start')).toHaveLength(1);
+  expect(input.isClosed).toBe(true);
+});
+
+test('with nothing left in the background the input closes after the result', async () => {
+  const input = new CodingInput();
+  input.push('Quick question');
+  scripted([
+    { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'Answer.' }] } },
+    stop([]),
+    ok,
+    () => expect(input.isClosed).toBe(true),
+  ]);
+  const emit = vi.fn();
+  await runCodingAgent({ provider: 'claude-code', projectDirectory: '/tmp', prompt: 'Quick question', input }, emit, async () => false, new AbortController().signal);
+  expect(emit.mock.calls.some(([e]) => e.type === 'coding_turn_end')).toBe(false);
+});
+
+test('a foreground subagent ends with its tool result', async () => {
+  const emit = vi.fn();
+  scripted([
+    agentCall({}),
+    { type: 'assistant', parent_tool_use_id: 'agent-1', message: { content: [{ type: 'tool_use', id: 'g1', name: 'Grep', input: { pattern: 'x' } }] } },
+    { type: 'user', parent_tool_use_id: 'agent-1', message: { content: [{ type: 'tool_result', tool_use_id: 'g1', content: 'hit' }] } },
+    { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: 'agent-1', content: 'report' }] } },
+    stop([]),
+    ok,
+  ]);
+  await runCodingAgent({ provider: 'claude-code', projectDirectory: '/tmp', prompt: 'Look' }, emit, async () => false, new AbortController().signal);
+  const events = emit.mock.calls.map(([e]) => e);
+  const finished = events.findIndex((e) => e.type === 'subagent_finished');
+  expect(events[finished].data).toMatchObject({ runId: 'agent-1', ok: true });
+  expect(finished).toBeGreaterThan(events.findIndex((e) => e.type === 'tool_result' && e.data.id === 'agent-1'));
+});
+
+test('if every awaited task reported but no turn follows, the run ends after a grace period', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const input = new CodingInput();
+    input.push('Go');
+    scripted([
+      agentCall({ run_in_background: true }),
+      stop([{ id: 'task-1', description: 'Review the PR' }]),
+      ok,
+      { type: 'system', subtype: 'task_notification', task_id: 'task-1', tool_use_id: 'agent-1', status: 'completed', summary: 'done' },
+      () => {
+        expect(input.isClosed).toBe(false);
+        vi.advanceTimersByTime(60_000);
+        expect(input.isClosed).toBe(true);
+      },
+    ]);
+    await runCodingAgent({ provider: 'claude-code', projectDirectory: '/tmp', prompt: 'Go', input }, () => {}, async () => false, new AbortController().signal);
+  } finally {
+    vi.useRealTimers();
+  }
 });
