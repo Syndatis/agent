@@ -17,6 +17,7 @@ import {
   resolveKnowledgeConfig,
   setKnowledgeStoreForTests,
 } from '../../src/services/knowledge/index.js';
+import { runWithWorkspaceScope } from '../../src/services/workspace/scope-context.js';
 
 import { InMemoryKnowledgeStore } from './knowledgeStoreFake.js';
 
@@ -45,6 +46,33 @@ afterEach(async () => {
 });
 
 describe('knowledge-base plugin', () => {
+  it('enforces scope for entry ids and curation, and hides links to another scope', async () => {
+    const { kb } = await openKnowledgeBase();
+    const input = { type: 'project', subtype: 'test', topic: 'rules', title: 'Private fact', content: 'Private content' };
+    const other = await kb!.add({ ...input, scope: 'project', scopeId: 'other' });
+    const global = await kb!.add(input);
+    const scope = { projectId: 'mine', taskId: 'mine:default' };
+    await runWithWorkspaceScope(scope, async () => {
+      for (const [name, args] of [
+        ['kb_get', { id: other.id }],
+        ['kb_update', { id: other.id, content: 'overwrite', reason: 'test' }],
+        ['kb_retire', { id: other.id, reason: 'test' }],
+        ['kb_resolve', { winner_id: global.id, loser_ids: other.id, reason: 'test' }],
+        ['kb_merge', { ids: `${global.id},${other.id}`, title: 'merged', content: 'test', reason: 'test' }],
+        ['kb_flag_conflict', { ids: `${global.id},${other.id}`, title: 'conflict', content: 'test', conflict_note: 'test' }],
+      ] as Array<[string, Record<string, unknown>]>) {
+        expect(await run(name, args)).toMatchObject({ ok: false, error: expect.stringContaining('scope') });
+      }
+      expect((await kb!.get(other.id))?.status).toBe('active');
+      const local = await run('kb_add', { ...input, scope: 'task' });
+      expect(local.entry.scope).toBe('task:mine:default');
+    });
+    await kb!.update(global.id, { scope: 'project', scopeId: 'other' }, 'Private after review');
+    const old = await runWithWorkspaceScope(scope, () => run('kb_get', { id: global.id }));
+    expect(old.relations.supersededBy).toEqual([]);
+    expect(old.entry.supersededBy).toBeUndefined();
+  });
+
   it('splits its tools into read, write and curate abilities', () => {
     const { plugin } = tools();
     expect(plugin.abilities[KNOWLEDGE_READ_ABILITY]).toEqual(['kb_query', 'kb_get', 'kb_topics']);

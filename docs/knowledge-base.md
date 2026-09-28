@@ -1,5 +1,10 @@
 # The knowledge base
 
+Syndatis-launched Claude Code and Codex sessions access these same tools through
+the server's authenticated [knowledge MCP bridge](workspace-coordination.md#shared-knowledge-mcp).
+It supplies the usage protocol automatically and enforces the session's project
+and task scope over HTTPS/Streamable HTTP or legacy SSE.
+
 A shared, persistent store of what agents have established about libraries,
 tools, APIs, projects and conventions. It outlives sessions and projects, is
 read by every agent that carries the `knowledge-base` plugin, and is kept

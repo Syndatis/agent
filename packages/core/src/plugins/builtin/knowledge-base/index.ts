@@ -219,6 +219,20 @@ function visibleTo(): ScopeVisibility | undefined {
   return scope ? { projectId: scope.projectId, taskId: scope.taskId } : undefined;
 }
 
+function entryIsVisible(entry: KnowledgeEntry): boolean {
+  const scope = visibleTo();
+  return entry.scope === 'global'
+    || (entry.scope === 'project' && entry.scopeId === scope?.projectId)
+    || (entry.scope === 'task' && entry.scopeId === scope?.taskId);
+}
+
+async function requireVisibleEntries(kb: KnowledgeBase, ids: string[]): Promise<void> {
+  for (const id of ids) {
+    const entry = await kb.get(id);
+    if (!entry || !entryIsVisible(entry)) throw new Error('Knowledge entry is unavailable in this session scope.');
+  }
+}
+
 /**
  * Turn the scope an agent asked for into a scope and the id it applies to.
  * The agent says how broadly the claim holds; which project or task that is
@@ -320,7 +334,7 @@ const PATH_PARAMS = [
   { name: 'topic', type: 'string', description: "The subject: 'ggml', 'd3', 'cmake', a project name…", required: false },
 ];
 
-function makeTools(): Tool[] {
+function makeTools(originOverride?: string): Tool[] {
   const withBase = (run: (kb: KnowledgeBase, args: Record<string, unknown>) => Promise<string>) =>
     async (args: Record<string, unknown>): Promise<string> => {
       const { kb, error } = await openKnowledgeBase();
@@ -366,9 +380,19 @@ function makeTools(): Tool[] {
       const id = str(args.id);
       if (!id) return fail('`id` is required.');
       const entry = await kb.get(id);
-      if (!entry) return fail(`No knowledge entry with id ${id}.`);
+      if (!entry || !entryIsVisible(entry)) return fail('Knowledge entry is unavailable in this session scope.');
       const relations = await kb.relationsOf(id);
-      return ok({ entry: summariseEntry(entry, true), relations });
+      for (const key of ['supersededBy', 'supersedes', 'conflictsWith'] as const) {
+        const visible: string[] = [];
+        for (const relatedId of relations[key]) {
+          const related = await kb.get(relatedId);
+          if (related && entryIsVisible(related)) visible.push(relatedId);
+        }
+        relations[key] = visible;
+      }
+      const summary = summariseEntry(entry, true);
+      if (entry.supersededBy && !relations.supersededBy.includes(entry.supersededBy)) delete summary.supersededBy;
+      return ok({ entry: summary, relations });
     }),
   };
 
@@ -415,7 +439,7 @@ function makeTools(): Tool[] {
         evidence: str(args.evidence),
         confidence: confidence(args.confidence),
         tags: list(args.tags),
-        origin: origin(),
+        origin: originOverride ?? origin(),
         workingDirectory: workingDirectory(),
       });
       return ok({ entry: summariseEntry(entry, false) });
@@ -448,6 +472,7 @@ function makeTools(): Tool[] {
     executor: withBase(async (kb, args) => {
       const id = str(args.id);
       if (!id) return fail('`id` is required.');
+      await requireVisibleEntries(kb, [id]);
       const entry = await kb.update(
         id,
         {
@@ -460,7 +485,7 @@ function makeTools(): Tool[] {
           ...(str(args.scope) ? writeScope(args.scope) : {}),
         },
         str(args.reason) ?? '',
-        origin(),
+        originOverride ?? origin(),
       );
       return ok({ entry: summariseEntry(entry, false), supersedes: id });
     }),
@@ -476,6 +501,7 @@ function makeTools(): Tool[] {
     executor: withBase(async (kb, args) => {
       const id = str(args.id);
       if (!id) return fail('`id` is required.');
+      await requireVisibleEntries(kb, [id]);
       const entry = await kb.retire(id, str(args.reason) ?? '');
       return ok({ entry: summariseEntry(entry, false) });
     }),
@@ -514,7 +540,8 @@ function makeTools(): Tool[] {
       const winnerId = str(args.winner_id);
       const loserIds = list(args.loser_ids) ?? [];
       if (!winnerId) return fail('`winner_id` is required.');
-      const entry = await kb.resolve({ winnerId, loserIds, reason: str(args.reason) ?? '', origin: origin() });
+      await requireVisibleEntries(kb, [winnerId, ...loserIds]);
+      const entry = await kb.resolve({ winnerId, loserIds, reason: str(args.reason) ?? '', origin: originOverride ?? origin() });
       return ok({ entry: summariseEntry(entry, false), superseded: loserIds.filter((l) => l !== winnerId) });
     }),
   };
@@ -533,6 +560,7 @@ function makeTools(): Tool[] {
       { name: 'confidence', type: 'string', description: "'verified', 'likely' or 'unverified'; defaults to the strongest source.", required: false },
     ],
     executor: withBase(async (kb, args) => {
+      await requireVisibleEntries(kb, list(args.ids) ?? []);
       const entry = await kb.merge({
         ids: list(args.ids) ?? [],
         title: str(args.title) ?? '',
@@ -540,7 +568,7 @@ function makeTools(): Tool[] {
         evidence: str(args.evidence),
         confidence: confidence(args.confidence),
         reason: str(args.reason) ?? '',
-        origin: origin(),
+        origin: originOverride ?? origin(),
       });
       return ok({ entry: summariseEntry(entry, false) });
     }),
@@ -559,12 +587,13 @@ function makeTools(): Tool[] {
       { name: 'conflict_note', type: 'string', description: 'What is disputed and what would settle it — the message the user sees.', required: true },
     ],
     executor: withBase(async (kb, args) => {
+      await requireVisibleEntries(kb, list(args.ids) ?? []);
       const entry = await kb.flagConflict({
         ids: list(args.ids) ?? [],
         title: str(args.title) ?? '',
         content: str(args.content) ?? '',
         conflictNote: str(args.conflict_note) ?? '',
-        origin: origin(),
+        origin: originOverride ?? origin(),
       });
       return ok({ entry: summariseEntry(entry, true) });
     }),
@@ -587,8 +616,8 @@ function makeTools(): Tool[] {
   ];
 }
 
-export function createKnowledgeBasePlugin(): NativePlugin {
-  const tools = makeTools();
+export function createKnowledgeBasePlugin(originOverride?: string): NativePlugin {
+  const tools = makeTools(originOverride);
   return {
     name: KNOWLEDGE_PLUGIN_NAME,
     version: '1.0.0',

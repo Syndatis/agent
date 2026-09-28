@@ -1,0 +1,231 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import type { Server as HttpServer } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { configureKnowledgeBase, resolveKnowledgeConfig, setKnowledgeStoreForTests, openKnowledgeBase, closeKnowledgeBase } from '@syndatis-agent/core/services/knowledge/index';
+import type { KnowledgeStore, StoreObject, StoreRelation } from '@syndatis-agent/core/services/knowledge/types';
+import { WorkspaceRegistry, setWorkspaceRegistry } from '@syndatis-agent/core/services/workspace/index';
+import express from 'express';
+import request from 'supertest';
+
+import { createServerListener } from '../../../src/server/listener.js';
+import { runCodingAgent } from '../../../src/services/coding/runner.js';
+import { KnowledgeMcpBridge, knowledgeMcpBridge, KNOWLEDGE_MCP_PATH, resolveKnowledgeMcpUrl, type KnowledgeMcpLease } from '../../../src/services/KnowledgeMcpBridge.js';
+
+let directory: string;
+let bridge: KnowledgeMcpBridge;
+let registry: WorkspaceRegistry;
+let server: HttpServer;
+let endpoint: string;
+let app: express.Application;
+const clients: Client[] = [];
+const grants: KnowledgeMcpLease[] = [];
+const headers = (lease: KnowledgeMcpLease) => ({ Authorization: `Bearer ${lease.token}` });
+
+function memoryStore(): KnowledgeStore {
+  const types = new Set<string>();
+  const objects = new Map<string, StoreObject>();
+  const relations: StoreRelation[] = [];
+  return {
+    listObjectTypes: async () => [...types],
+    createObjectType: async (definition) => { types.add(definition.name); },
+    createRelationType: async () => {},
+    createEmbeddingDefinition: async () => {},
+    upsertObject: async (object) => { objects.set(`${object.object_type_name}:${object.id}`, object); return object; },
+    getObject: async (id, type) => objects.get(`${type}:${id}`) ?? null,
+    deleteObject: async (id, type) => objects.delete(`${type}:${id}`),
+    findObjects: async (type, filter, limit) => [...objects.values()].filter((object) => object.object_type_name === type
+      && Object.entries(filter).every(([key, value]) => object.properties[key] === value)).slice(0, limit),
+    addRelation: async (relation) => { relations.push(relation); return relation; },
+    findRelations: async (query) => relations.filter((relation) => (!query.relationType || relation.relation_type_name === query.relationType)
+      && (!query.sourceId || relation.source_object_instance_id === query.sourceId)
+      && (!query.targetId || relation.target_object_instance_id === query.targetId)).slice(0, query.limit),
+    findSimilar: async () => { throw new Error('Embeddings unavailable in transport fixture'); },
+    close: async () => {},
+  };
+}
+
+beforeEach(async () => {
+  directory = mkdtempSync(join(tmpdir(), 'knowledge-mcp-'));
+  registry = new WorkspaceRegistry(join(directory, 'workspace.json'));
+  registry.ensureDefaults();
+  registry.createProject({ name: 'Other' });
+  setWorkspaceRegistry(registry);
+  configureKnowledgeBase(resolveKnowledgeConfig({}, {}));
+  setKnowledgeStoreForTests(memoryStore());
+  bridge = new KnowledgeMcpBridge(() => endpoint);
+  app = express();
+  app.use(express.json());
+  app.use(KNOWLEDGE_MCP_PATH, bridge.router());
+  server = await new Promise<HttpServer>((resolve) => { const listening = app.listen(0, '127.0.0.1', () => resolve(listening)); });
+  endpoint = `http://127.0.0.1:${(server.address() as { port: number }).port}${KNOWLEDGE_MCP_PATH}`;
+});
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  await Promise.all(clients.splice(0).map((client) => client.close()));
+  await Promise.all(grants.splice(0).map((grant) => grant.close()));
+  await bridge.close();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  await closeKnowledgeBase();
+  setWorkspaceRegistry(null);
+  rmSync(directory, { recursive: true, force: true });
+});
+function issue(projectId = 'general') {
+  const lease = bridge.issue({ projectId, taskId: `${projectId}:default`, sessionId: `test-${projectId}`, provider: 'codex', projectDirectory: directory });
+  grants.push(lease);
+  return lease;
+}
+async function connect(lease: KnowledgeMcpLease) {
+  const client = new Client({ name: 'test-provider', version: '1.0.0' });
+  clients.push(client);
+  await client.connect(new StreamableHTTPClientTransport(new URL(endpoint), { requestInit: { headers: headers(lease) } }));
+  return client;
+}
+async function call(client: Client, name: string, args: Record<string, unknown> = {}) {
+  const result = await client.callTool({ name, arguments: args });
+  const content = result.content as Array<{ text: string }>;
+  return { ...JSON.parse(content[0].text), isError: result.isError };
+}
+
+test('Streamable HTTP exposes native tools, instructions, scoped reads and attributed writes', async () => {
+  const { kb } = await openKnowledgeBase();
+  const hidden = await kb!.add({ type: 'project', subtype: 'test', topic: 'private', title: 'Hidden', content: 'Other project only', scope: 'project', scopeId: 'other' });
+  const client = await connect(issue());
+  expect(client.getInstructions()).toContain('FIRST, on every new task');
+  expect((await client.listTools()).tools).toHaveLength(11);
+  const add = await call(client, 'kb_add', { type: 'library', subtype: 'test', topic: 'checks', title: 'Scoped fact', content: 'Verified fact', scope: 'task', confidence: 'verified' });
+  expect(add).toMatchObject({ ok: true, isError: false, entry: { scope: 'task:general:default' } });
+  const full = await call(client, 'kb_get', { id: add.entry.id });
+  expect(full.entry).toMatchObject({ origin: 'codex:test-general', learnedIn: directory });
+  expect((await call(client, 'kb_query')).entries.map((entry: { title: string }) => entry.title)).toEqual(['Scoped fact']);
+  expect(await call(client, 'kb_get', { id: hidden.id })).toMatchObject({ ok: false, isError: true });
+  expect(await call(client, 'kb_update', { id: hidden.id, reason: 'bad', content: 'overwrite' })).toMatchObject({ ok: false, isError: true });
+  await expect(call(client, 'kb_query', { includeAllScopes: true })).rejects.toThrow();
+  await expect(call(client, 'kb_query', { limit: 'all' })).rejects.toThrow();
+});
+
+test('credentials cannot be omitted, smuggled via a query, reused after a turn, or sent from a foreign origin', async () => {
+  const lease = issue();
+  expect((await fetch(endpoint)).status).toBe(401);
+  expect((await fetch(`${endpoint}?token=${lease.token}`)).status).toBe(401);
+  expect((await fetch(endpoint, { headers: { ...headers(lease), Origin: 'https://attacker.invalid' } })).status).toBe(403);
+  await request(app).get(KNOWLEDGE_MCP_PATH).set(headers(lease)).set('Host', 'attacker.invalid').expect(403);
+  const client = await connect(lease);
+  await lease.close();
+  await expect(client.listTools()).rejects.toThrow();
+  const abort = new AbortController();
+  const aborted = bridge.issue({ projectId: 'general', taskId: 'general:default', sessionId: 'aborted', provider: 'claude-code', projectDirectory: directory }, abort.signal);
+  abort.abort();
+  expect((await fetch(endpoint, { headers: headers(aborted) })).status).toBe(401);
+});
+
+test('legacy SSE authenticates GET and POST and binds each transport to its originating run', async () => {
+  const first = issue();
+  const other = issue('other');
+  const urls: string[] = [];
+  const client = new Client({ name: 'sse-test', version: '1' });
+  clients.push(client);
+  await client.connect(new SSEClientTransport(new URL(`${endpoint}/sse`), {
+    requestInit: { headers: headers(first) },
+    fetch: async (input, init) => {
+      urls.push(String(input));
+      return fetch(input, init);
+    },
+  }));
+  expect((await client.listTools()).tools.some((tool) => tool.name === 'kb_query')).toBe(true);
+  const messagesUrl = urls.find((url) => url.includes('/messages?'))!;
+  expect(messagesUrl).toBeTruthy();
+  const hijack = await fetch(messagesUrl, { method: 'POST', headers: { ...headers(other), 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'tools/list' }) });
+  expect(hijack.status).toBe(404);
+  const added = await call(client, 'kb_add', { type: 'project', subtype: 'test', topic: 'scope', title: 'Mine', content: 'Local', scope: 'project' });
+  expect(added.entry.scope).toBe('project:general');
+  const second = await connect(other);
+  expect((await call(second, 'kb_query')).entries).toEqual([]);
+});
+
+test('deleted scopes and an unavailable engine fail visibly', async () => {
+  const client = await connect(issue('other'));
+  configureKnowledgeBase(resolveKnowledgeConfig({ enabled: false }, {}));
+  expect(await call(client, 'kb_query')).toMatchObject({ ok: false, isError: true, error: expect.stringContaining('disabled') });
+  registry.deleteProject('other');
+  await expect(call(client, 'kb_query')).rejects.toThrow('scope');
+});
+
+test('a Codex subprocess receives working MCP configuration and renewed credentials on resume', async () => {
+  const leases: KnowledgeMcpLease[] = [];
+  vi.spyOn(knowledgeMcpBridge, 'issue').mockImplementation((context, signal) => {
+    const lease = bridge.issue(context, signal);
+    leases.push(lease);
+    grants.push(lease);
+    return lease;
+  });
+  const executable = join(directory, 'fake-codex');
+  writeFileSync(executable, `#!/usr/bin/env node
+let prompt = '';
+process.stdin.on('data', chunk => prompt += chunk);
+process.stdin.on('end', async () => {
+  try {
+    const config = process.argv.find(arg => arg.startsWith('mcp_servers.syndatis_knowledge='));
+    const url = JSON.parse(config.match(/url=("[^"]+")/)[1]);
+    const token = process.env.SYNDATIS_KB_MCP_TOKEN;
+    if (!config.includes('required=true') || config.includes(token) || !prompt.includes('FIRST, on every new task')) throw Error('Missing private configuration or instructions');
+    const response = await fetch(url, { method: 'POST', headers: {
+      Authorization: 'Bearer ' + token, Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json'
+    }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'kb_query', arguments: {} } }) });
+    const body = await response.text();
+    if (!response.ok || !body.includes('entries')) throw Error('Knowledge unavailable');
+    console.log(JSON.stringify({type: 'thread.started', thread_id: 'resumable'}));
+    console.log(JSON.stringify({type: 'item.completed', item: {type: 'agent_message', text: 'Knowledge connected'}}));
+    console.log(JSON.stringify({type: 'turn.completed'}));
+  } catch (error) { console.error(error); process.exitCode = 1; }
+});
+`, { mode: 0o700 });
+  vi.stubEnv('SYNDATIS_CODEX_BIN', executable);
+  for (const providerSessionId of [undefined, 'resumable']) {
+    const events = vi.fn();
+    await runCodingAgent({ provider: 'codex', sessionId: 'syndatis-session', projectDirectory: directory, prompt: 'Inspect', providerSessionId }, events, async () => false, new AbortController().signal);
+    expect(events).toHaveBeenCalledWith({ type: 'message_assistant', data: { content: 'Knowledge connected' } });
+    expect((await fetch(endpoint, { headers: headers(leases.at(-1)!) })).status).toBe(401);
+  }
+  expect(leases[0].token).not.toBe(leases[1].token);
+});
+
+test('supports certificate-verified HTTPS with SSE responses', async () => {
+  const cert = join(directory, 'cert.pem');
+  const key = join(directory, 'key.pem');
+  execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1'], { stdio: 'ignore' });
+  const tls = createServerListener(app, { SYNDATIS_TLS_CERT_FILE: cert, SYNDATIS_TLS_KEY_FILE: key });
+  await new Promise<void>((resolve) => tls.listen(0, '127.0.0.1', resolve));
+  endpoint = `https://127.0.0.1:${(tls.address() as { port: number }).port}${KNOWLEDGE_MCP_PATH}`;
+  const lease = issue();
+  try {
+    const result = await new Promise<{ type?: string; body: string }>((resolve, reject) => {
+      const request = httpsRequest(endpoint, { ca: readFileSync(cert), method: 'POST', headers: { ...headers(lease), Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json' } }, (response) => {
+        let body = '';
+        response.on('data', (chunk) => body += chunk);
+        response.on('end', () => resolve({ type: response.headers['content-type'], body }));
+      });
+      request.on('error', reject);
+      request.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'tls-test', version: '1' } } }));
+    });
+    expect(result.type).toContain('text/event-stream');
+    expect(result.body).toContain('syndatis_knowledge');
+    expect(result.body).toContain('Knowledge base');
+  } finally { await new Promise<void>((resolve) => tls.close(() => resolve())); }
+});
+
+test('only advertises secure remote endpoints and requires a complete TLS configuration', () => {
+  expect(resolveKnowledgeMcpUrl({})).toBe(`http://127.0.0.1:4040${KNOWLEDGE_MCP_PATH}`);
+  expect(resolveKnowledgeMcpUrl({ SYNDATIS_KB_MCP_URL: `https://example.test${KNOWLEDGE_MCP_PATH}` })).toContain('https://');
+  for (const url of [`http://remote.test${KNOWLEDGE_MCP_PATH}`, `https://user:secret@example.test${KNOWLEDGE_MCP_PATH}`, `https://example.test${KNOWLEDGE_MCP_PATH}?token=x`]) {
+    expect(() => resolveKnowledgeMcpUrl({ SYNDATIS_KB_MCP_URL: url })).toThrow();
+  }
+  expect(() => createServerListener(app, { SYNDATIS_TLS_CERT_FILE: '/missing' })).toThrow('both');
+});
