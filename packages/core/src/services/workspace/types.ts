@@ -13,9 +13,17 @@
  * of the user's own engine, its private decisions) is only valid inside it.
  */
 
+export type WorkStatus = 'planned' | 'active' | 'blocked' | 'done';
+
+export interface WorkStatusFields {
+  status?: WorkStatus;
+  statusNote?: string;
+  nextStep?: string;
+}
+
 export type KnowledgeScope = 'global' | 'project' | 'task';
 
-export interface Project {
+export interface Project extends WorkStatusFields {
   /** Stable slug, used as the knowledge scope id and in session rows. */
   id: string;
   name: string;
@@ -28,7 +36,7 @@ export interface Project {
   updatedAt: string;
 }
 
-export interface Task {
+export interface Task extends WorkStatusFields {
   /** `<projectId>:<slug>` — unique across projects, and readable in a log. */
   id: string;
   projectId: string;
@@ -56,7 +64,7 @@ export interface ProjectInput {
   description?: string;
 }
 
-export interface ProjectChanges {
+export interface ProjectChanges extends WorkStatusFields {
   name?: string;
   description?: string;
   archived?: boolean;

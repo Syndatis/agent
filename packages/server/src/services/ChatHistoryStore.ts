@@ -1,10 +1,13 @@
 import * as path from 'path';
 
 import { FileService } from '@syndatis-agent/core/services';
+import type { WorkspaceActivity } from '@syndatis-agent/session-view';
 import { Database, open } from 'sqlite';
 import sqlite3 from 'sqlite3';
 
 export interface ChatHistoryRecord {
+  activityStatus?: string;
+  externalState?: Record<string, unknown>;
   sessionId: string;
   modelName?: string;
   endpoint?: string;
@@ -66,6 +69,7 @@ export interface RecentChatSummary {
  */
 export class ChatHistoryStore {
   private db: Database | undefined;
+  private writes: Promise<void> = Promise.resolve();
   private readonly dbPath: string;
 
   constructor(dbPath?: string) {
@@ -112,6 +116,9 @@ export class ChatHistoryStore {
     if (!cols.some((c) => c.name === 'task_id')) {
       await this.db.exec(`ALTER TABLE chat_history ADD COLUMN task_id TEXT`);
     }
+    for (const column of ['activity_status', 'external_state']) {
+      if (!cols.some((c) => c.name === column)) await this.db.exec(`ALTER TABLE chat_history ADD COLUMN ${column} TEXT`);
+    }
     await this.db.exec(
       `CREATE INDEX IF NOT EXISTS idx_chat_scope ON chat_history (project_id, task_id)`,
     );
@@ -129,7 +136,13 @@ export class ChatHistoryStore {
    * or update the latest row's message_history when it is not (follow-up
    * turns). Matches the ported electron-app semantics.
    */
-  async write(record: ChatHistoryRecord): Promise<void> {
+  write(record: ChatHistoryRecord): Promise<void> {
+    const next = this.writes.then(() => this.writeRecord(record));
+    this.writes = next.catch(() => {});
+    return next;
+  }
+
+  private async writeRecord(record: ChatHistoryRecord): Promise<void> {
     const db = this.assertReady();
     const messages = JSON.stringify(
       (record.messages ?? []).filter((m: any) => m?.role !== 'step'),
@@ -198,6 +211,14 @@ export class ChatHistoryStore {
              LIMIT 1
            )`,
           [messages, executorHistory ?? null, record.sessionId],
+        );
+      }
+      if (record.activityStatus !== undefined || record.externalState !== undefined) {
+        await db.run(
+          `UPDATE chat_history SET activity_status = COALESCE(?, activity_status),
+             external_state = COALESCE(?, external_state)
+           WHERE id = (SELECT id FROM chat_history WHERE session_id = ? ORDER BY created_at DESC, id DESC LIMIT 1)`,
+          [record.activityStatus ?? null, record.externalState ? JSON.stringify(record.externalState) : null, record.sessionId],
         );
       }
       await db.run('COMMIT');
@@ -291,6 +312,10 @@ export class ChatHistoryStore {
      * then falls back to rebuilding the wire shape from `messages`.
      */
     executorMessages?: Array<Record<string, unknown>>;
+    activityStatus?: string;
+    externalState?: Record<string, unknown>;
+    createdAt?: string;
+    updatedAt?: string;
     projectId?: string;
     taskId?: string;
   }> {
@@ -301,11 +326,15 @@ export class ChatHistoryStore {
       title: string | null;
       event_log: string | null;
       executor_history: string | null;
+      activity_status: string | null;
+      external_state: string | null;
+      created_at: string;
+      updated_at: string;
       project_id: string | null;
       task_id: string | null;
     }>(
       `SELECT message_history, agent_config, title, event_log, executor_history,
-              project_id, task_id FROM chat_history
+              project_id, task_id, activity_status, external_state, created_at, updated_at FROM chat_history
          WHERE session_id = ?
          ORDER BY created_at DESC, id DESC
          LIMIT 1`,
@@ -345,6 +374,10 @@ export class ChatHistoryStore {
       title: row.title ?? undefined,
       eventLog: row.event_log ?? undefined,
       executorMessages,
+      activityStatus: row.activity_status ?? undefined,
+      externalState: row.external_state ? JSON.parse(row.external_state) : undefined,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
       projectId: row.project_id ?? undefined,
       taskId: row.task_id ?? undefined,
     };
@@ -398,7 +431,31 @@ export class ChatHistoryStore {
     }));
   }
 
+  async listActivity(limit = 2000): Promise<WorkspaceActivity[]> {
+    const rows = await this.assertReady().all<Array<WorkspaceActivity>>(
+      `WITH ranked AS (
+         SELECT *, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY updated_at DESC, id DESC) AS rank
+         FROM chat_history
+       ) SELECT session_id AS id,
+           COALESCE(json_extract(agent_config, '$.externalProvider'),
+             CASE WHEN json_extract(agent_config, '$.coordinator') = 1 THEN 'coordinator' ELSE 'chat' END) AS kind,
+           COALESCE(title, model_name, 'Chat') AS title,
+           COALESCE(project_id, 'general') AS projectId,
+           COALESCE(task_id, COALESCE(project_id, 'general') || ':default') AS taskId,
+           COALESCE(activity_status, 'idle') AS status, updated_at AS updatedAt,
+           json_extract(agent_config, '$.projectDirectory') AS projectDirectory,
+           COALESCE((SELECT substr(json_extract(value, '$.content'), 1, 1200)
+             FROM json_each(message_history)
+             WHERE json_extract(value, '$.role') = 'assistant' AND json_extract(value, '$.content') != ''
+             ORDER BY CAST(key AS INTEGER) DESC LIMIT 1), '') AS summary
+         FROM ranked WHERE rank = 1 ORDER BY updated_at DESC, id DESC LIMIT ?`,
+      Math.min(Math.max(1, limit), 2000),
+    );
+    return rows;
+  }
+
   async close(): Promise<void> {
+    await this.writes;
     if (this.db) {
       await this.db.close();
       this.db = undefined;

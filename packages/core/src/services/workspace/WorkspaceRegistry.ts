@@ -20,6 +20,7 @@ import type {
   Task,
   TaskChanges,
   TaskInput,
+  WorkStatusFields,
   WorkspaceScope,
   WorkspaceSnapshot,
 } from './types.js';
@@ -129,6 +130,7 @@ export class WorkspaceRegistry {
     if (changes.archived === true && project.builtin) {
       throw new Error(`The ${project.name} project cannot be archived — it is where unfiled sessions go.`);
     }
+    applyStatus(project, changes);
     if (changes.name !== undefined) project.name = requireName(changes.name);
     if (changes.description !== undefined) project.description = optionalText(changes.description, MAX_DESCRIPTION);
     if (changes.archived !== undefined) project.archived = changes.archived;
@@ -189,6 +191,7 @@ export class WorkspaceRegistry {
     if (changes.archived === true && task.builtin) {
       throw new Error(`The ${task.name} task cannot be archived — it is where a project's unfiled sessions go.`);
     }
+    applyStatus(task, changes);
     if (changes.name !== undefined) task.name = requireName(changes.name);
     if (changes.description !== undefined) task.description = optionalText(changes.description, MAX_DESCRIPTION);
     if (changes.archived !== undefined) task.archived = changes.archived;
@@ -319,6 +322,7 @@ function normalise(parsed: unknown): WorkspaceSnapshot {
           id: r.id,
           name: typeof r.name === 'string' && r.name.trim() ? r.name : r.id,
           description: typeof r.description === 'string' ? r.description : undefined,
+          ...normaliseStatus(r),
           archived: r.archived === true,
           builtin: r.builtin === true || r.id === GENERAL_PROJECT_ID,
           createdAt: typeof r.createdAt === 'string' ? r.createdAt : now,
@@ -338,6 +342,7 @@ function normalise(parsed: unknown): WorkspaceSnapshot {
           projectId: r.projectId,
           name: typeof r.name === 'string' && r.name.trim() ? r.name : r.id,
           description: typeof r.description === 'string' ? r.description : undefined,
+          ...normaliseStatus(r),
           archived: r.archived === true,
           builtin: r.builtin === true || r.id === defaultTaskId(r.projectId),
           createdAt: typeof r.createdAt === 'string' ? r.createdAt : now,
@@ -363,4 +368,21 @@ export function getWorkspaceRegistry(): WorkspaceRegistry {
 /** Point the process at another registry (tests, a second workspace). */
 export function setWorkspaceRegistry(registry: WorkspaceRegistry | null): void {
   instance = registry;
+}
+
+function applyStatus(target: Project | Task, changes: ProjectChanges): void {
+  if (changes.status !== undefined && !['planned', 'active', 'blocked', 'done'].includes(changes.status)) {
+    throw new Error('status must be planned, active, blocked, or done.');
+  }
+  if (changes.status !== undefined) target.status = changes.status;
+  if (changes.statusNote !== undefined) target.statusNote = optionalText(changes.statusNote, 2000);
+  if (changes.nextStep !== undefined) target.nextStep = optionalText(changes.nextStep, 1000);
+}
+
+function normaliseStatus(raw: WorkStatusFields): WorkStatusFields {
+  return {
+    status: raw.status && ['planned', 'active', 'blocked', 'done'].includes(raw.status) ? raw.status : undefined,
+    statusNote: typeof raw.statusNote === 'string' ? optionalText(raw.statusNote, 2000) : undefined,
+    nextStep: typeof raw.nextStep === 'string' ? optionalText(raw.nextStep, 1000) : undefined,
+  };
 }

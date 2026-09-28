@@ -186,3 +186,14 @@ describe('the file on disk', () => {
     expect(corrupt.listProjects({ includeArchived: true })).toEqual([]);
   });
 });
+
+it('status notes survive reload and invalid status cannot change a project', () => {
+  const project = registry.createProject({ name: 'Status example' });
+  const task = registry.createTask({ projectId: project.id, name: 'Implement' });
+  registry.updateProject(project.id, { status: 'active', statusNote: 'Implementation underway', nextStep: 'Run validation' });
+  registry.updateTask(task.id, { status: 'blocked', statusNote: 'Needs review' });
+  expect(() => registry.updateProject(project.id, { status: 'invalid' as never, name: 'Unexpected rename' })).toThrow('status must');
+  const restored = new WorkspaceRegistry(file);
+  expect(restored.getProject(project.id)).toMatchObject({ name: 'Status example', status: 'active', statusNote: 'Implementation underway', nextStep: 'Run validation' });
+  expect(restored.getTask(task.id)?.status).toBe('blocked');
+});

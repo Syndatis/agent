@@ -33,6 +33,7 @@ export interface WorkflowExecutionRow {
    * happens to be at restart time.
    */
   connectionId?: string | null;
+  executionSettings?: string | null;
   /** Short human-friendly label for the sidebar (auto-generated). */
   title?: string | null;
   updatedAt?: string | null;   // ISO-8601 — set every time the row is touched
@@ -49,6 +50,7 @@ export interface WorkflowExecutionRow {
 
 /** Compact summary returned by `listRecentWorkflows`, mirroring `RecentChatSummary`. */
 export interface RecentWorkflowSummary {
+  summary?: string;
   executionId: string;
   workflowPath: string;
   status: WorkflowExecutionRow['status'];
@@ -136,6 +138,7 @@ export class SessionStore {
       `ALTER TABLE workflow_executions ADD COLUMN title          TEXT`,
       `ALTER TABLE workflow_executions ADD COLUMN updated_at     TEXT`,
       `ALTER TABLE workflow_executions ADD COLUMN log_to_file    INTEGER`,
+      `ALTER TABLE workflow_executions ADD COLUMN execution_settings TEXT`,
       // A workflow run belongs to a project and task like any other session;
       // without these its history cannot be grouped with the chats.
       `ALTER TABLE workflow_executions ADD COLUMN project_id     TEXT`,
@@ -174,8 +177,8 @@ export class SessionStore {
       `INSERT INTO workflow_executions
          (execution_id, workflow_path, params, status, current_state, result, error,
           start_time, end_time, agent_snapshot, connection_id, title, updated_at, log_to_file,
-          project_id, task_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          project_id, task_id, execution_settings)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(execution_id) DO UPDATE SET
          workflow_path  = excluded.workflow_path,
          params         = excluded.params,
@@ -187,6 +190,7 @@ export class SessionStore {
          end_time       = excluded.end_time,
          agent_snapshot = excluded.agent_snapshot,
          connection_id  = excluded.connection_id,
+         execution_settings = COALESCE(excluded.execution_settings, workflow_executions.execution_settings),
          title          = excluded.title,
          updated_at     = excluded.updated_at,
          log_to_file    = excluded.log_to_file,
@@ -210,6 +214,7 @@ export class SessionStore {
       row.logToFile ? 1 : 0,
       row.projectId ?? null,
       row.taskId ?? null,
+      row.executionSettings ?? null,
     );
   }
 
@@ -291,6 +296,7 @@ export class SessionStore {
       // carry a `chat:<id>` title). Their rows are kept for chat restore but
       // must not clutter the workflow-history sidebar.
       `SELECT execution_id, workflow_path, status, current_state, title, start_time, updated_at,
+              substr(COALESCE(error, result, ''), 1, 1200) AS summary,
               project_id, task_id
          FROM workflow_executions
          WHERE title IS NULL OR title NOT LIKE 'chat:%'
@@ -299,6 +305,7 @@ export class SessionStore {
       capped,
     );
     return rows.map((r) => ({
+      summary: r.summary,
       executionId:  r.execution_id,
       workflowPath: r.workflow_path,
       status:       r.status,
@@ -328,6 +335,7 @@ export class SessionStore {
       endTime:       r.end_time,
       agentSnapshot: r.agent_snapshot ?? null,
       connectionId:  r.connection_id ?? null,
+      executionSettings: r.execution_settings ?? null,
       title:         r.title ?? null,
       updatedAt:     r.updated_at ?? null,
       logToFile:     r.log_to_file === 1,

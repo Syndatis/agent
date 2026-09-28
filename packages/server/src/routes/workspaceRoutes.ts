@@ -2,6 +2,7 @@ import {
   getWorkspaceRegistry,
   openKnowledgeBase,
   type DeletionResult,
+  type ProjectChanges,
 } from '@syndatis-agent/core/services';
 import { Router, type Response } from 'express';
 
@@ -254,12 +255,18 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
-function changes(body: unknown): { name?: string; description?: string; archived?: boolean } {
-  const raw = (body ?? {}) as { name?: unknown; description?: unknown; archived?: unknown };
+export function changes(body: unknown): ProjectChanges {
+  const raw = (body ?? {}) as Record<string, unknown>;
+  if (raw.status !== undefined && !['planned', 'active', 'blocked', 'done'].includes(String(raw.status))) {
+    throw new Error('status must be planned, active, blocked, or done.');
+  }
   return {
     ...(typeof raw.name === 'string' ? { name: raw.name } : {}),
     ...(typeof raw.description === 'string' ? { description: raw.description } : {}),
     ...(typeof raw.archived === 'boolean' ? { archived: raw.archived } : {}),
+    ...(raw.status !== undefined ? { status: raw.status as ProjectChanges['status'] } : {}),
+    ...(typeof raw.statusNote === 'string' ? { statusNote: raw.statusNote } : {}),
+    ...(typeof raw.nextStep === 'string' ? { nextStep: raw.nextStep } : {}),
   };
 }
 
@@ -270,7 +277,7 @@ function changes(body: unknown): { name?: string; description?: string; archived
  */
 function respond(res: Response, err: unknown, next: (e: unknown) => void): void {
   const message = err instanceof Error ? err.message : String(err);
-  if (/cannot be (deleted|archived)|is required|must contain/i.test(message)) {
+  if (/cannot be (deleted|archived)|is required|must contain|status must/i.test(message)) {
     res.status(409).json({ error: message });
     return;
   }

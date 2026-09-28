@@ -4,6 +4,7 @@ import { Router } from 'express';
 import { generateChatTitle } from '../services/chat-title.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { ChatSession } from '../sessions/ChatSession.js';
+import { CodingSession } from '../sessions/CodingSession.js';
 import type { SessionManager } from '../sessions/SessionManager.js';
 
 import { requireAuth } from './auth.js';
@@ -66,7 +67,7 @@ export function createChatHistoryRouter(
       // And the loaded session, if there is one: its knowledge writes go by
       // the scope it holds in memory, not by the row.
       const live = sessionManager.getSession(req.params.id);
-      if (live instanceof ChatSession) live.setScope(scope);
+      if (live instanceof ChatSession || live instanceof CodingSession) live.setScope(scope);
       res.status(200).json({ scope });
     } catch (err) {
       next(err);
@@ -101,7 +102,7 @@ export function createChatHistoryRouter(
       // ChatSession.setTitle persists to the same store. Otherwise write
       // straight through to history.
       const live = sessionManager.getSession(id);
-      if (live instanceof ChatSession) {
+      if (live instanceof ChatSession || live instanceof CodingSession) {
         await live.setTitle(trimmed);
       } else {
         await store.setTitle(id, trimmed);
@@ -180,7 +181,7 @@ export function createChatHistoryRouter(
       // will land on the next persist() of the live session via
       // ChatSession.setTitle below.
       await store.setTitle(id, title);
-      if (live instanceof ChatSession) {
+      if (live instanceof ChatSession || live instanceof CodingSession) {
         await live.setTitle(title);
       }
       res.status(200).json({ sessionId: id, title });
