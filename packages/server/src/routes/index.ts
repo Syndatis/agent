@@ -1,11 +1,13 @@
 import type { Application } from 'express';
 
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
+import { knowledgeMcpBridge, KNOWLEDGE_MCP_PATH } from '../services/KnowledgeMcpBridge.js';
 import type { SessionStore } from '../services/SessionStore.js';
 import type { SessionManager } from '../sessions/SessionManager.js';
 
 import { createChatHistoryRouter } from './chatHistoryRoutes.js';
 import { createConnectionsRouter } from './connectionsRoutes.js';
+import { createExecutorRouter } from './executorRoutes.js';
 import { createKnowledgeRouter } from './knowledgeRoutes.js';
 import { createMcpServersRouter } from './mcpServersRoutes.js';
 import { createModelRouter } from './modelRoutes.js';
@@ -35,7 +37,9 @@ export interface MountRoutesOptions {
  * dependencies through `options`.
  */
 export function mountRoutes(app: Application, options: MountRoutesOptions): void {
+  app.use(KNOWLEDGE_MCP_PATH, knowledgeMcpBridge.router());
   app.use('/api/connections', createConnectionsRouter());
+  app.use('/api/executors', createExecutorRouter());
   app.use('/api/personas', createPersonasRouter());
   app.use('/api/mcp-servers', createMcpServersRouter());
   app.use('/api/plugins', createPluginsRouter());

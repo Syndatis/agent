@@ -14,6 +14,13 @@ session cookie is emitted. Set `TRUST_PROXY` to a positive hop count, one of
 `loopback`, `linklocal`, or `uniquelocal`, or an explicit comma-separated
 IP/CIDR list when the deployment topology differs. Never use `TRUST_PROXY=true`.
 
+The Node listener also supports direct HTTPS when both `SYNDATIS_TLS_CERT_FILE`
+and `SYNDATIS_TLS_KEY_FILE` point to the certificate chain and private key. For
+Claude Code and Codex knowledge access, set `SYNDATIS_KB_MCP_URL` to the reachable
+HTTPS endpoint ending in `/api/mcp/knowledge`. See
+[Shared knowledge MCP](workspace-coordination.md#shared-knowledge-mcp) for
+transport, authentication, proxy, and local sidecar configuration.
+
 ## 1. Create Session
 
 Creates a new session for API interaction. Requires a valid API key.

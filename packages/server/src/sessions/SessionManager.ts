@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import { realpath, stat } from 'node:fs/promises';
+import path from 'node:path';
 
 import { wrapToolForDescriptive } from '@syndatis-agent/core/agents/descriptive-tool';
 import { createWorkflowTools, type WorkflowToolSpec } from '@syndatis-agent/core/agents/workflow-tools';
@@ -8,15 +10,21 @@ import { repairToolExchanges } from '@syndatis-agent/core/lib/history-repair';
 import { resolveProjectWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import { getNativePluginLoader } from '@syndatis-agent/core/plugins';
 import { getWorkspaceRegistry, ConnectionService, PersonaService, WorkflowService  } from '@syndatis-agent/core/services';
+import type { CodingSessionParams } from '@syndatis-agent/session-view';
 
 import { decodeEventLog } from '../instrumentation/event-log.js';
 import type { BufferedEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
+import { createCoordinatorTools, COORDINATOR_PROMPT } from '../services/coordinator-tools.js';
+import { applyExecutionSettings, executionSettings, validateCodingSettings } from '../services/execution-settings.js';
+import type { SessionStore } from '../services/SessionStore.js';
 import type { WorkflowManager } from '../services/WorkflowManager.js';
+import { WorkspaceOverview } from '../services/WorkspaceOverview.js';
 
 import { ChatSession } from './ChatSession.js';
 import { ChatWorkflowRunner } from './ChatWorkflowRunner.js';
+import { CodingSession } from './CodingSession.js';
 import { synthesizeEventLog } from './message-events.js';
 import type { Session } from './Session.js';
 import type { SessionEvent,
@@ -48,12 +56,16 @@ import { WorkflowSession } from './WorkflowSession.js';
 const CHAT_EVENT_HISTORY_CAP = 50_000;
 
 export class SessionManager {
+  private readonly resuming = new Map<string, Promise<Session | null>>();
   private readonly sessions = new Map<string, Session>();
   private readonly editorSessions = new Map<string, WorkflowEditorSession>();
   private readonly workflowManager: WorkflowManager;
   private readonly chatHistoryStore?: ChatHistoryStore;
 
-  constructor(workflowManager: WorkflowManager, chatHistoryStore?: ChatHistoryStore) {
+  readonly overview: WorkspaceOverview;
+
+  constructor(workflowManager: WorkflowManager, chatHistoryStore?: ChatHistoryStore, sessionStore?: SessionStore) {
+    this.overview = new WorkspaceOverview(this, chatHistoryStore, sessionStore);
     this.workflowManager = workflowManager;
     this.chatHistoryStore = chatHistoryStore;
     // Fire-and-forget: register built-in native plugins with the global
@@ -65,6 +77,7 @@ export class SessionManager {
   }
 
   async createChatSession(params: CreateChatSessionParams): Promise<string> {
+    if (params.coordinator === true) params = { ...params, systemPrompt: COORDINATOR_PROMPT, nativePlugins: ['knowledge-base'] };
     // Fall back to the starred default when the caller names no connection.
     // Lets a persona omit connectionId and simply track whatever the server
     // default is, instead of pinning a copy of it that silently goes stale.
@@ -79,10 +92,13 @@ export class SessionManager {
       );
     }
 
-    const connection = await ConnectionService.getConnection(connectionId);
-    if (!connection) {
+    const savedConnection = await ConnectionService.getConnection(connectionId);
+    if (!savedConnection) {
       throw new Error(`Connection '${connectionId}' not found.`);
     }
+
+    const selected = executionSettings(params);
+    const connection = { ...savedConnection, ...(selected.model ? { model: selected.model } : {}), ...(selected.effort ? { reasoningEffort: selected.effort } : {}) };
 
     const persona = params.personaId
       ? await PersonaService.getPersona(params.personaId)
@@ -108,6 +124,7 @@ export class SessionManager {
     const descriptiveMode = params.descriptiveMode !== false;
 
     const executor = await ConnectionService.createExecutor(connection);
+    applyExecutionSettings(executor, connection.provider, selected);
     const mcpClient = await this.attachToolSources(
       executor,
       params.mcpServers ?? [],
@@ -118,6 +135,7 @@ export class SessionManager {
       descriptiveMode,
     );
 
+    if (params.coordinator === true) this.attachCoordinator(executor);
     const id = this.generateId();
     const sse = new SSEStreamInstrumentation(CHAT_EVENT_HISTORY_CAP);
     // The user's own grouping, and the knowledge scope of every tool call in
@@ -138,6 +156,8 @@ export class SessionManager {
       historyStore: this.chatHistoryStore,
       workingDirectory,
       agentConfig: {
+        ...selected,
+        coordinator: params.coordinator === true,
         connectionId: connection.id,
         personaId: params.personaId,
         provider: connection.provider,
@@ -152,6 +172,7 @@ export class SessionManager {
       modelName: connection.model,
       endpoint: connection.baseUrl,
       mcpClient,
+      workspaceContext: params.coordinator === true ? () => this.coordinatorContext() : undefined,
       onInterrupt: (reason) => workflowRunner.cancelActive(reason),
     });
     workflowRunner.setEmitter((event) => session.pushEvent(event));
@@ -264,16 +285,20 @@ export class SessionManager {
   private async resumeChatSession(id: string): Promise<ChatSession | null> {
     if (!this.chatHistoryStore) return null;
     const history = await this.chatHistoryStore.getHistory(id);
-    if (!history || history.messages.length === 0) return null;
+    if (!history || !history.agentConfig) return null;
 
     const cfg = (history.agentConfig ?? {}) as Record<string, unknown>;
+    if (cfg.externalProvider === 'codex' || cfg.externalProvider === 'claude-code') return null;
     const connectionId = typeof cfg.connectionId === 'string' ? cfg.connectionId : undefined;
     if (!connectionId) return null;
 
-    const connection = await ConnectionService.getConnection(connectionId);
-    if (!connection) return null;
+    const savedConnection = await ConnectionService.getConnection(connectionId);
+    if (!savedConnection) return null;
+    const selected = executionSettings(cfg);
+    const connection = { ...savedConnection, ...(selected.model ? { model: selected.model } : {}), ...(selected.effort ? { reasoningEffort: selected.effort } : {}) };
 
     const executor = await ConnectionService.createExecutor(connection);
+    applyExecutionSettings(executor, connection.provider, selected);
     const mcpServers = Array.isArray(cfg.mcpServers) ? (cfg.mcpServers as string[]) : [];
     const nativePlugins = Array.isArray(cfg.nativePlugins) ? (cfg.nativePlugins as string[]) : [];
     const workflows = Array.isArray(cfg.workflows)
@@ -296,6 +321,8 @@ export class SessionManager {
       workflowRunner,
       descriptiveMode,
     );
+
+    if (cfg.coordinator === true) this.attachCoordinator(executor);
 
     // A transcript that ENDS with a user message means the assistant
     // turn never happened (the session died between the user-persist and
@@ -323,7 +350,9 @@ export class SessionManager {
     // resume, and since tool-heavy assistant turns often have empty
     // `content`, the model came back knowing almost nothing. Rebuild the
     // wire shape instead.
-    const systemPrompt = typeof cfg.systemPrompt === 'string' ? cfg.systemPrompt : undefined;
+    const systemPrompt = cfg.coordinator === true ? COORDINATOR_PROMPT
+      : typeof cfg.systemPrompt === 'string' ? cfg.systemPrompt : undefined;
+    if (cfg.coordinator === true) cfg.systemPrompt = systemPrompt;
     if (systemPrompt) executor.setSystemPrompt(systemPrompt);
     const exMsgs = executor.getMessages();
 
@@ -471,10 +500,12 @@ export class SessionManager {
       mcpClient,
       seedMessages,
       resumed: true,
+      savedActivity: { status: history.activityStatus, createdAt: history.createdAt, updatedAt: history.updatedAt },
       pendingUserMessage,
       personaId,
       allowedSubagents,
       descriptiveMode,
+      workspaceContext: cfg.coordinator === true ? () => this.coordinatorContext() : undefined,
       onInterrupt: (reason) => workflowRunner.cancelActive(reason),
     });
     workflowRunner.setEmitter((event) => session.pushEvent(event));
@@ -535,6 +566,7 @@ export class SessionManager {
           taskId: params.taskId,
         }),
         ...(connectionOverride ? { connectionOverride } : {}),
+        executionSettings: executionSettings(params),
         ...(params.descriptiveMode ? { descriptiveMode: true } : {}),
         // Only forward an explicit opt-OUT; the manager defaults it on.
         ...(params.logToFile === false ? { logToFile: false } : {}),
@@ -633,7 +665,7 @@ export class SessionManager {
    */
   async testRunEditorDraft(
     editorSessionId: string,
-    params: { params?: Record<string, unknown>; title?: string; connectionId?: string },
+    params: { params?: Record<string, unknown>; title?: string; connectionId?: string; model?: string; effort?: string },
   ): Promise<string> {
     const editor = this.editorSessions.get(editorSessionId);
     if (!editor) {
@@ -645,6 +677,7 @@ export class SessionManager {
       params: params.params,
       title: params.title ?? `Test run · ${editor.getSnapshot().draft.name}`,
       connectionId: params.connectionId,
+      ...executionSettings(params),
     });
   }
 
@@ -670,6 +703,16 @@ export class SessionManager {
   async getOrResumeSession(id: string): Promise<Session | null> {
     const live = this.sessions.get(id);
     if (live) return live;
+    const pending = this.resuming.get(id);
+    if (pending) return pending;
+    const resume = this.restoreSession(id).finally(() => this.resuming.delete(id));
+    this.resuming.set(id, resume);
+    return resume;
+  }
+
+  private async restoreSession(id: string): Promise<Session | null> {
+    const coding = await this.resumeCodingSession(id);
+    if (coding) return coding;
     const wf = await this.resumeWorkflowSession(id);
     if (wf) return wf;
     return await this.resumeChatSession(id);
@@ -727,6 +770,7 @@ export class SessionManager {
    */
   getPendingHumanInputEvent(sessionId: string): { type: string; data: Record<string, unknown> } | null {
     const session = this.sessions.get(sessionId);
+    if (session instanceof CodingSession) return session.getPendingInput() as { type: string; data: Record<string, unknown> } ?? null;
     const executionId =
       session instanceof WorkflowSession ? session.executionId : sessionId;
     return this.workflowManager.getPendingHumanInputEvent(executionId);
@@ -780,6 +824,59 @@ export class SessionManager {
     }
     this.sessions.delete(id);
     return true;
+  }
+
+  private async coordinatorContext(): Promise<string> {
+    const overview = await this.overview.get();
+    return JSON.stringify({ ...overview, sessions: overview.sessions.slice(0, 20), matchingSessions: overview.sessions.length });
+  }
+
+  private attachCoordinator(executor: LLMExecutor): void {
+    for (const tool of createCoordinatorTools(this)) executor.addTool(tool);
+    executor.setAutoPerformTool(true);
+  }
+
+  async createCodingSession(params: CodingSessionParams): Promise<string> {
+    if (!this.chatHistoryStore) throw new Error('Coding sessions require a history store.');
+    if (!['codex', 'claude-code'].includes(params.provider)) throw new Error('Unknown coding provider.');
+    if (!params.projectDirectory || !path.isAbsolute(params.projectDirectory)) throw new Error('An absolute project directory is required.');
+    if (params.access !== undefined && !['read-only', 'workspace-write'].includes(params.access)) throw new Error('Invalid coding task access.');
+    const directory = await realpath(params.projectDirectory);
+    if (!(await stat(directory)).isDirectory()) throw new Error('The project directory must be a directory.');
+    const registry = getWorkspaceRegistry();
+    registry.ensureDefaults();
+    if (params.projectId && !registry.getProject(params.projectId)) throw new Error('Project not found.');
+    const scope = registry.resolveScope(params);
+    if (params.taskId && scope.taskId !== params.taskId) throw new Error('Task does not belong to the selected project.');
+    const id = this.generateId();
+    const session = new CodingSession(id, {
+      provider: params.provider, projectDirectory: directory, ...scope,
+      access: params.access ?? 'read-only', title: params.title?.slice(0, 200), ...validateCodingSettings(params.provider, params),
+    }, this.chatHistoryStore);
+    await session.persist();
+    this.sessions.set(id, session);
+    return id;
+  }
+
+  private async resumeCodingSession(id: string): Promise<CodingSession | null> {
+    if (!this.chatHistoryStore) return null;
+    const history = await this.chatHistoryStore.getHistory(id);
+    const config = history.agentConfig;
+    if (!config || !['codex', 'claude-code'].includes(String(config.externalProvider))) return null;
+    const session = new CodingSession(id, {
+      ...(config as unknown as CodingSessionParams), title: history.title,
+      provider: config.externalProvider as CodingSessionParams['provider'],
+      ...getWorkspaceRegistry().resolveScope(history),
+    }, this.chatHistoryStore, {
+      messages: history.messages as unknown as SessionMessage[], eventLog: history.eventLog,
+      state: history.externalState, createdAt: history.createdAt, updatedAt: history.updatedAt,
+    });
+    this.sessions.set(id, session);
+    return session;
+  }
+
+  async shutdown(): Promise<void> {
+    await Promise.allSettled([...this.sessions.values()].map((session) => session.shutdown()));
   }
 
   private generateId(): string {

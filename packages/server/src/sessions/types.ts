@@ -27,12 +27,15 @@ export interface ChatWorkflowToolSpec {
 }
 
 export interface CreateChatSessionParams {
+  coordinator?: boolean;
   /**
    * Connection backing this chat. Optional: when omitted the server falls
    * back to the starred default (`DEFAULT_CONNECTION_ID`), which lets a
    * persona track that default instead of pinning a copy that goes stale.
    */
   connectionId?: string;
+  model?: string;
+  effort?: string;
   /**
    * Persona this chat was started from, when it was started from one. Used
    * to keep an agent out of its own subagent catalogue — an Orchestrator
@@ -108,6 +111,8 @@ export interface CreateWorkflowSessionParams {
    * different model than the editor's chat connection.
    */
   connectionId?: string;
+  model?: string;
+  effort?: string;
   /**
    * When true, every tool the LLM is offered for this execution is
    * wrapped to require a `wfDescription` string parameter — a short

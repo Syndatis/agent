@@ -1,5 +1,6 @@
 import { ConnectionService } from '@syndatis-agent/core/services';
 
+import { COORDINATOR_PROMPT } from '../../../src/services/coordinator-tools.js';
 import { SessionManager } from '../../../src/sessions/SessionManager.js';
 
 vi.mock('@syndatis-agent/core/services', () => ({
@@ -28,6 +29,9 @@ function fakeExecutor() {
     execute: vi.fn().mockResolvedValue({ content: '' }),
     executeStreaming: vi.fn().mockResolvedValue({ content: '' }),
     setSystemPrompt: vi.fn(),
+    setModel: vi.fn(),
+    setParams: vi.fn(),
+    getMessages: vi.fn(() => []),
     interrupt: vi.fn(),
     setInstrumentation: vi.fn(),
     addTool: vi.fn(),
@@ -54,6 +58,28 @@ describe('SessionManager', () => {
   beforeEach(() => vi.clearAllMocks());
 
   describe('createChatSession', () => {
+    test('applies and saves per-session model and effort without changing the connection', async () => {
+      const connection = { id: 'c', provider: 'openai', model: 'original' };
+      MockedConn.getConnection.mockResolvedValue(connection);
+      const executor = fakeExecutor();
+      MockedConn.createExecutor.mockResolvedValue(executor);
+      const store = { write: vi.fn().mockResolvedValue(undefined) } as any;
+      const manager = new SessionManager(fakeWorkflowManager(), store);
+      const id = await manager.createChatSession({ connectionId: 'c', model: 'chosen', effort: 'high' });
+      expect(executor.setModel).toHaveBeenCalledWith('chosen');
+      expect(executor.setParams).toHaveBeenCalledWith(expect.objectContaining({ reasoning_effort: 'high' }));
+      expect(manager.getSession(id)?.getSnapshot().metadata).toMatchObject({ model: 'chosen', effort: 'high' });
+      expect(connection.model).toBe('original');
+      await (manager.getSession(id) as any).persist();
+      expect(store.write).toHaveBeenCalledWith(expect.objectContaining({ agentConfig: expect.objectContaining({ model: 'chosen', effort: 'high' }) }));
+      store.getHistory = vi.fn().mockResolvedValue({ ...store.write.mock.calls[0][0], messages: [] });
+      const workflowManager = fakeWorkflowManager();
+      workflowManager.hydrateExecutionFromRow = vi.fn().mockResolvedValue(null);
+      const resumed = await new SessionManager(workflowManager, store).getOrResumeSession(id);
+      expect(resumed?.getSnapshot().metadata).toMatchObject({ model: 'chosen', effort: 'high' });
+      expect(MockedConn.createExecutor).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'chosen', reasoningEffort: 'high' }));
+    });
+
     test('throws when connection missing', async () => {
       MockedConn.getConnection.mockResolvedValue(null);
       const sm = new SessionManager(fakeWorkflowManager());
@@ -150,6 +176,30 @@ describe('SessionManager', () => {
   });
 
   describe('resumeChatSession — executor history seeding', () => {
+    test('refreshes coordinator policy on resume without discarding the saved conversation', async () => {
+      const exMsgs: any[] = [];
+      const executor = fakeExecutor();
+      executor.getMessages = vi.fn(() => exMsgs);
+      MockedConn.getConnection.mockResolvedValue({ id: 'c', provider: 'openai', model: 'm' });
+      MockedConn.createExecutor.mockResolvedValue(executor);
+      const wm = fakeWorkflowManager();
+      wm.hydrateExecutionFromRow = vi.fn().mockResolvedValue(null);
+      const saved = [{ role: 'user', content: 'Use Codex with its defaults for this task.' }, { role: 'assistant', content: 'Which directory?' }];
+      const store = {
+        getHistory: vi.fn().mockResolvedValue({
+          agentConfig: { connectionId: 'c', coordinator: true, systemPrompt: 'Old launch policy' },
+          messages: saved, executorMessages: saved,
+        }),
+        write: vi.fn().mockResolvedValue(undefined),
+      } as any;
+      const session = await new SessionManager(wm, store).getOrResumeSession('sess_coordinator');
+      expect(session).not.toBeNull();
+      expect(executor.setSystemPrompt).toHaveBeenLastCalledWith(COORDINATOR_PROMPT);
+      expect(executor.setSystemPrompt).not.toHaveBeenCalledWith('Old launch policy');
+      expect(exMsgs).toEqual(saved);
+      expect(executor.addTool).toHaveBeenCalledWith(expect.objectContaining({ name: 'workspace_launch' }));
+    });
+
     test('rebuilds tool calls in the executor wire shape (tool_calls + tool messages)', async () => {
       const exMsgs: any[] = [];
       const executor = fakeExecutor();
@@ -166,6 +216,9 @@ describe('SessionManager', () => {
       const store = {
         getHistory: vi.fn().mockResolvedValue({
           agentConfig: { connectionId: 'c' },
+          activityStatus: 'completed',
+          createdAt: '2026-09-20 10:00:00',
+          updatedAt: '2026-09-21 11:00:00',
           messages: [
             { role: 'system', content: 'sys' },
             { role: 'user', content: 'read foo.ts' },
@@ -193,6 +246,9 @@ describe('SessionManager', () => {
       const sm = new SessionManager(wm, store);
       const session = await sm.getOrResumeSession('sess_x');
       expect(session).not.toBeNull();
+      expect(session!.getSnapshot()).toMatchObject({
+        status: 'completed', createdAt: '2026-09-20T10:00:00.000Z', updatedAt: '2026-09-21T11:00:00.000Z',
+      });
 
       expect(exMsgs).toEqual([
         expect.objectContaining({ role: 'user', content: 'read foo.ts' }),

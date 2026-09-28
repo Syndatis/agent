@@ -1,0 +1,46 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { query } from '@anthropic-ai/claude-agent-sdk';
+
+import { claudeModels, codexModels, getExecutorModels } from '../../../src/services/ExecutorModels.js';
+
+vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: vi.fn() }));
+
+let directory: string;
+beforeEach(() => { directory = mkdtempSync(join(tmpdir(), 'model-catalog-')); });
+afterEach(() => { vi.unstubAllEnvs(); vi.clearAllMocks(); rmSync(directory, { recursive: true, force: true }); });
+
+test('Claude discovers model capabilities without sending a prompt and closes its query', async () => {
+  const close = vi.fn();
+  vi.mocked(query).mockReturnValue({ supportedModels: async () => [{ value: 'sonnet', displayName: 'Sonnet', supportedEffortLevels: ['low', 'high'] }], close } as never);
+  expect(await claudeModels()).toEqual([{ id: 'sonnet', name: 'Sonnet', efforts: ['low', 'high'] }]);
+  const { prompt, options } = vi.mocked(query).mock.calls[0][0];
+  expect(options).toMatchObject({ persistSession: false, strictMcpConfig: true, tools: [], settingSources: [] });
+  const iterator = (prompt as AsyncIterable<unknown>)[Symbol.asyncIterator]();
+  expect(await iterator.next()).toEqual({ done: true, value: undefined });
+  expect(close).toHaveBeenCalled();
+});
+
+test('Codex reads all model pages with their exact effort levels without starting a task', async () => {
+  const executable = join(directory, 'codex');
+  writeFileSync(executable, `#!/usr/bin/env node
+require('node:readline').createInterface({input:process.stdin}).on('line', line => {
+  const message = JSON.parse(line);
+  if (message.method === 'initialized') return;
+  if (message.method === 'initialize') { console.log(JSON.stringify({id:1,result:{}})); return; }
+  if (message.method !== 'model/list') throw Error('Unexpected task operation');
+  const second = !!message.params.cursor;
+  console.log(JSON.stringify({id:2,result:{data:[{model:second?'second-model':'first-model',displayName:'Available',supportedReasoningEfforts:[{reasoningEffort:'ultra'}],defaultReasoningEffort:'ultra'}],nextCursor:second?null:'page-2'}}));
+});
+`, { mode: 0o700 });
+  vi.stubEnv('SYNDATIS_CODEX_BIN', executable);
+  expect(await codexModels()).toEqual(['first-model', 'second-model'].map((id) => ({ id, name: 'Available', efforts: ['ultra'], defaultEffort: 'ultra' })));
+  expect((await getExecutorModels('codex')).defaultModel).toBe('gpt-6-sol');
+});
+
+test('keeps the configured Opus default available when discovery fails', async () => {
+  vi.mocked(query).mockImplementation(() => { throw new Error('Offline'); });
+  expect(await getExecutorModels('claude-code')).toMatchObject({ defaultModel: 'opus[1m]', models: [], warning: expect.any(String) });
+});

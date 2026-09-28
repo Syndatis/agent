@@ -1,6 +1,8 @@
 import type { Request } from 'express';
 import { Router } from 'express';
 
+import { executionSettings, validateCodingSettings } from '../services/execution-settings.js';
+import { SessionConflictError } from '../sessions/Session.js';
 import type { SessionManager } from '../sessions/SessionManager.js';
 import { initSSE } from '../types/external-agent.js';
 
@@ -25,13 +27,27 @@ export function createSessionsRouter(manager: SessionManager): Router {
     try {
       const { type, ...params } = req.body ?? {};
       if (!type || typeof type !== 'string') {
-        res.status(400).json({ error: 'type is required: "chat" | "workflow".' });
+        res.status(400).json({ error: 'type is required: "chat" | "workflow" | "coding".' });
         return;
       }
+      try {
+        if (type === 'coding') validateCodingSettings(params.provider, params);
+        else executionSettings(params);
+      } catch (error) { res.status(400).json({ error: (error as Error).message }); return; }
       let sessionId: string;
       switch (type) {
         case 'chat':
           sessionId = await manager.createChatSession(params);
+          break;
+        case 'coding':
+          if (!['claude-code', 'codex'].includes(params.provider)
+            || typeof params.projectDirectory !== 'string' || !params.projectDirectory.trim()
+            || (params.access !== undefined && !['read-only', 'workspace-write'].includes(params.access))
+            || ['projectId', 'taskId', 'model', 'title'].some((key) => params[key] !== undefined && typeof params[key] !== 'string')) {
+            res.status(400).json({ error: 'A coding provider, absolute projectDirectory, and valid access are required; optional fields must be strings.' });
+            return;
+          }
+          sessionId = await manager.createCodingSession(params);
           break;
         case 'workflow':
           sessionId = await manager.createWorkflowSession(params);
@@ -46,6 +62,15 @@ export function createSessionsRouter(manager: SessionManager): Router {
     }
   });
 
+  router.get('/overview', async (req, res, next) => {
+    try {
+      res.json(await manager.overview.get(
+        typeof req.query.projectId === 'string' ? req.query.projectId : undefined,
+        typeof req.query.taskId === 'string' ? req.query.taskId : undefined,
+      ));
+    } catch (error) { next(error); }
+  });
+
   router.get('/', (_req, res) => {
     res.status(200).json({ sessions: manager.listSessions() });
   });
@@ -54,7 +79,7 @@ export function createSessionsRouter(manager: SessionManager): Router {
     try {
       // Try in-memory first; fall back to rehydrating from sqlite history
       // so a chat opened from the sidebar after a server restart works.
-      const session = await manager.getOrResumeSession(req.params.id);
+      const session = manager.getSession(req.params.id) ?? await manager.getOrResumeSession(req.params.id);
       if (!session) {
         res.status(404).json({ error: `Session '${req.params.id}' not found.` });
         return;
@@ -67,14 +92,18 @@ export function createSessionsRouter(manager: SessionManager): Router {
 
   router.post('/:id/messages', async (req, res, next) => {
     try {
-      const session = manager.getSession(req.params.id);
+      const session = manager.getSession(req.params.id) ?? await manager.getOrResumeSession(req.params.id);
       if (!session) {
         res.status(404).json({ error: `Session '${req.params.id}' not found.` });
         return;
       }
       const { content, options } = req.body ?? {};
-      if (!content || typeof content !== 'string') {
+      if (typeof content !== 'string' || !content.trim()) {
         res.status(400).json({ error: 'content must be a non-empty string.' });
+        return;
+      }
+      if (session.status === 'running' || session.status === 'waiting-input') {
+        res.status(409).json({ error: 'Session is busy or awaiting input.' });
         return;
       }
       // Run asynchronously — return 202 once we've accepted the message.
@@ -84,6 +113,7 @@ export function createSessionsRouter(manager: SessionManager): Router {
       });
       res.status(202).json({ accepted: true });
     } catch (err) {
+      if (err instanceof SessionConflictError) { res.status(409).json({ error: err.message }); return; }
       next(err);
     }
   });
@@ -102,7 +132,7 @@ export function createSessionsRouter(manager: SessionManager): Router {
     const ok = session.provideInput(option, params);
     if (!ok) {
       res.status(409).json({
-        error: 'Session does not currently accept input (not a workflow or not awaiting input).',
+        error: 'Session does not currently accept input (not awaiting input).',
       });
       return;
     }

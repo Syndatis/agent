@@ -2,10 +2,14 @@ import crypto from 'crypto';
 
 import { query as claudeQuery } from '@anthropic-ai/claude-agent-sdk';
 import type { Options, SDKMessage, SDKResultMessage, SDKAssistantMessage } from '@anthropic-ai/claude-agent-sdk';
+import { getWorkspaceRegistry, type WorkspaceScope } from '@syndatis-agent/core/services';
 import { AgentConfig } from '@syndatis-agent/core/types/agent';
 import { NextFunction, Request, Response } from 'express';
 
 import { AgentBackendType } from '../core/AgentHandler.js';
+import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
+import { withClaudeKnowledge } from '../services/coding/knowledge.js';
+import { knowledgeMcpBridge } from '../services/KnowledgeMcpBridge.js';
 import {
   ClaudeCodeExtras,
   ClaudeCodeSession,
@@ -32,7 +36,7 @@ import { AgentHandlerBase } from './AgentHandlerBase.js';
  *   "config": { "provider": "anthropic" },
  *   "extras": {
  *     "allowedTools": ["Read", "Edit", "Bash", "Glob", "Grep"],
- *     "permissionMode": "acceptEdits",
+ *     "permissionMode": "auto",
  *     "systemPrompt": "You are a coding assistant.",
  *     "cwd": "/path/to/project",
  *     "model": "claude-sonnet-4-20250514",
@@ -66,6 +70,10 @@ export class ClaudeCodeAgentHandler extends AgentHandlerBase {
     try {
       const instanceId = crypto.randomUUID();
       const baseOptions = this.buildBaseOptions();
+      baseOptions.workspaceScope = getWorkspaceRegistry().resolveScope({
+        projectId: typeof req.body?.projectId === 'string' ? req.body.projectId : undefined,
+        taskId: typeof req.body?.taskId === 'string' ? req.body.taskId : undefined,
+      });
 
       const handoff = this.extractHandoff(req.body);
       if (handoff) {
@@ -268,7 +276,7 @@ Be concise but include important details like file paths, goals, and decisions m
     delete (options as any).pendingHandoffPrompt;
 
     try {
-      const q = claudeQuery({ prompt: summaryPrompt, options: options as Options });
+      const q = this.queryWithKnowledge(session, summaryPrompt, options as Options);
       let text = '';
       for await (const message of q) {
         const msg = message as SDKMessage;
@@ -325,13 +333,12 @@ Be concise but include important details like file paths, goals, and decisions m
    * Build the base Claude Code SDK Options object from the handler extras.
    */
   private buildBaseOptions(): Record<string, unknown> {
-    const opts: Record<string, unknown> = {};
+    const opts: Record<string, unknown> = { permissionMode: 'auto', model: DEFAULT_CODING_MODELS['claude-code'] };
 
     if (!this.extras) return opts;
 
     if (this.extras.allowedTools) opts.allowedTools = this.extras.allowedTools;
     if (this.extras.disallowedTools) opts.disallowedTools = this.extras.disallowedTools;
-    if (this.extras.permissionMode) opts.permissionMode = this.extras.permissionMode;
     if (this.extras.systemPrompt) opts.systemPrompt = this.extras.systemPrompt;
     if (this.extras.cwd) opts.cwd = this.extras.cwd;
     if (this.extras.model) opts.model = this.extras.model;
@@ -343,11 +350,6 @@ Be concise but include important details like file paths, goals, and decisions m
     if (this.extras.additionalDirectories) opts.additionalDirectories = this.extras.additionalDirectories;
     if (this.extras.debug) opts.debug = this.extras.debug;
     if (this.extras.effort) opts.effort = this.extras.effort;
-
-    // If bypassPermissions is set, we need to enable the safety flag
-    if (this.extras.permissionMode === 'bypassPermissions') {
-      opts.allowDangerouslySkipPermissions = true;
-    }
 
     return opts;
   }
@@ -366,7 +368,7 @@ Be concise but include important details like file paths, goals, and decisions m
 
     try {
       const options = this.buildQueryOptions(session);
-      const q = claudeQuery({ prompt: effectivePrompt, options: options as Options });
+      const q = this.queryWithKnowledge(session, effectivePrompt, options as Options);
 
       let resultText = '';
       let sessionId: string | undefined;
@@ -434,7 +436,7 @@ Be concise but include important details like file paths, goals, and decisions m
 
     try {
       const options = this.buildQueryOptions(session);
-      const q = claudeQuery({ prompt: effectivePrompt, options: options as Options });
+      const q = this.queryWithKnowledge(session, effectivePrompt, options as Options);
 
       for await (const message of q) {
         const msg = message as SDKMessage;
@@ -505,6 +507,7 @@ Be concise but include important details like file paths, goals, and decisions m
     };
     // Internal marker — must not reach the SDK.
     delete opts.pendingHandoffPrompt;
+    delete opts.workspaceScope;
 
     // If we have a previous session ID, resume it
     if (session.sdkSessionId) {
@@ -512,6 +515,24 @@ Be concise but include important details like file paths, goals, and decisions m
     }
 
     return opts;
+  }
+
+  private async *queryWithKnowledge(session: ClaudeCodeSession, prompt: string, options: Options): AsyncGenerator<SDKMessage> {
+    const scope = getWorkspaceRegistry().resolveScope(session.baseOptions.workspaceScope as WorkspaceScope | undefined);
+    const lease = knowledgeMcpBridge.issue({
+      ...scope, provider: 'claude-code', sessionId: session.instanceId,
+      projectDirectory: typeof options.cwd === 'string' ? options.cwd : process.cwd(),
+    }, options.abortController?.signal);
+    const cleanOptions = { ...options, model: options.model ?? DEFAULT_CODING_MODELS['claude-code'], permissionMode: 'auto' } as Options & { workspaceScope?: unknown };
+    delete cleanOptions.workspaceScope;
+    delete cleanOptions.allowDangerouslySkipPermissions;
+    let stream: ReturnType<typeof claudeQuery> | undefined;
+    try {
+      stream = claudeQuery({ prompt, options: withClaudeKnowledge(cleanOptions, lease) });
+      yield* stream;
+    } finally {
+      try { stream?.close(); } finally { await lease.close(); }
+    }
   }
 
   /**

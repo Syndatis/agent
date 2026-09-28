@@ -65,7 +65,7 @@ export interface ClaudeCodeExtras {
   allowedTools?: string[];
   /** Tools to always deny */
   disallowedTools?: string[];
-  /** Permission mode: 'default' | 'acceptEdits' | 'bypassPermissions' | 'plan' | 'dontAsk' | 'auto' */
+  /** Legacy configuration field; Syndatis launches Claude Code with auto permissions. */
   permissionMode?: string;
   /** Custom system prompt */
   systemPrompt?: string;

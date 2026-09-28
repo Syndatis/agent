@@ -15,10 +15,12 @@ import {
   type WorkspaceScope,
 } from '@syndatis-agent/core/services';
 import type { ConnectionConfig as CoreConnectionConfig } from '@syndatis-agent/core/types/connection';
+import type { ExecutionSettings } from '@syndatis-agent/session-view';
 
 import { WorkflowHumanInputHandler } from '../handlers/WorkflowHumanInputHandler.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 
+import { applyExecutionSettings, executionSettings } from './execution-settings.js';
 import type { SessionStore } from './SessionStore.js';
 import { WorkflowProgressNarrator } from './WorkflowProgressNarrator.js';
 
@@ -148,6 +150,7 @@ export class WorkflowManager {
     params: Record<string, unknown>,
     options: {
       connectionOverride?: ConnectionConfig;
+      executionSettings?: ExecutionSettings;
       descriptiveMode?: boolean;
       title?: string;
       logToFile?: boolean;
@@ -235,7 +238,8 @@ export class WorkflowManager {
       const usesAbilities = this.checkUsesAbilities(config);
 
       // Resolve which connection config to use for this execution.
-      const effectiveConnection = options.connectionOverride ?? this.connectionConfig;
+      const selected = executionSettings(options.executionSettings ?? {});
+      const effectiveConnection = { ...(options.connectionOverride ?? this.connectionConfig), ...(selected.model ? { model: selected.model } : {}), ...(selected.effort ? { reasoningEffort: selected.effort } : {}) };
 
       // Initialize MCP clients if abilities are used
       if (usesAbilities) {
@@ -418,6 +422,7 @@ export class WorkflowManager {
             startTime: execution.startTime.toISOString(),
             endTime: null,
             agentSnapshot: initialSnapshot,
+            executionSettings: JSON.stringify({ model: effectiveConnection.model, effort: effectiveConnection.reasoningEffort }),
             connectionId:
               (effectiveConnection as { id?: string; connectionId?: string }).id ??
               (effectiveConnection as { id?: string; connectionId?: string }).connectionId ??
@@ -514,7 +519,9 @@ export class WorkflowManager {
       };
     }
     const wrapper = mcpWrapper ?? new MCPClientWrapper(cfg.mcpServers ?? []);
-    return await PersonaExecutorFactory.createExecutor(personaConfig, wrapper);
+    const executor = await PersonaExecutorFactory.createExecutor(personaConfig, wrapper);
+    applyExecutionSettings(executor, cfg.provider, { model: cfg.model, effort: cfg.reasoningEffort });
+    return executor;
   }
 
   /**
@@ -1053,6 +1060,11 @@ export class WorkflowManager {
         } catch (err) {
           console.warn(`[WorkflowManager] Could not load persisted connection ${row.connectionId}:`, err);
         }
+      }
+
+      if (row.executionSettings) {
+        const selected = executionSettings(JSON.parse(row.executionSettings));
+        effectiveConnection = { ...effectiveConnection, ...(selected.model ? { model: selected.model } : {}), ...(selected.effort ? { reasoningEffort: selected.effort } : {}) };
       }
 
       // MCP: rebuild the same wrapper that would have been live.

@@ -1,0 +1,261 @@
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+
+import type { CodingSessionParams, HumanInputOption } from '@syndatis-agent/session-view';
+
+import { decodeEventLog, encodeEventLog } from '../instrumentation/event-log.js';
+import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
+import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
+import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
+import { runCodingAgent, type CodingRunner } from '../services/coding/runner.js';
+
+import { Session, SessionConflictError } from './Session.js';
+import type { SessionEvent, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
+
+interface CodingState {
+  providerSessionId?: string;
+  status?: SessionStatus;
+  error?: string;
+}
+interface CodingSeed {
+  messages: SessionMessage[];
+  eventLog?: string;
+  state?: CodingState;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+const activeDirectories = new Map<string, { directory: string; write: boolean }>();
+
+export class CodingSession extends Session {
+  private messages: SessionMessage[];
+  private providerSessionId?: string;
+  private error?: string;
+  private initialized: boolean;
+  private controller?: AbortController;
+  private active?: Promise<void>;
+  private writes: Promise<void> = Promise.resolve();
+  private checkpoint?: NodeJS.Timeout;
+  private closed = false;
+  private permissionQueue: Promise<unknown> = Promise.resolve();
+  // One pending human-input request at a time. `settle` resolves the awaiting
+  // caller with the chosen option's name (or null when aborted/dismissed);
+  // `valid` is the set of option names the caller will accept.
+  private pending?: { event: SessionEvent; settle: (option: string | null) => void; valid: Set<string> };
+
+  constructor(
+    id: string,
+    readonly params: CodingSessionParams,
+    private readonly history: ChatHistoryStore,
+    seed?: CodingSeed,
+    private readonly runner: CodingRunner = runCodingAgent,
+  ) {
+    super(id, 'chat', new SSEStreamInstrumentation(50_000));
+    this.params = { ...params, model: params.model ?? DEFAULT_CODING_MODELS[params.provider] };
+    this.messages = seed?.messages ?? [];
+    this.initialized = !!seed;
+    this.providerSessionId = seed?.state?.providerSessionId;
+    this._status = seed?.state?.status ?? 'idle';
+    this.error = seed?.state?.error;
+    if (seed?.createdAt) this.createdAt.setTime(parseDate(seed.createdAt));
+    if (seed?.updatedAt) this._updatedAt = new Date(parseDate(seed.updatedAt));
+    if (seed?.eventLog) this.sseInstrumentation.importLog(decodeEventLog(seed.eventLog));
+    if (this._status === 'running' || this._status === 'waiting-input') {
+      this.touch('interrupted');
+      this.error = 'The server restarted during this turn. Review the transcript before continuing.';
+      this.emit({ type: 'human_input_received', data: {} });
+      this.emit({ type: 'done', data: { status: 'interrupted' } });
+    }
+  }
+
+  getSnapshot(): SessionSnapshot {
+    return {
+      id: this.id, type: 'chat', title: this.params.title ?? this.params.provider,
+      status: this.status, createdAt: this.createdAt.toISOString(), updatedAt: this._updatedAt.toISOString(),
+      messages: [...this.messages], error: this.error,
+      metadata: { ...this.params, externalProvider: this.params.provider, providerSessionId: this.providerSessionId, hasEventLog: this.sseInstrumentation.exportLog().length > 0 },
+    };
+  }
+
+  persist(): Promise<void> {
+    const record = {
+      sessionId: this.id, title: this.params.title ?? this.params.provider,
+      modelName: this.params.model ?? this.params.provider,
+      messages: structuredClone(this.messages) as unknown as Array<Record<string, unknown>>,
+      eventLog: encodeEventLog(this.sseInstrumentation.exportLog()),
+      activityStatus: this.status,
+      externalState: { providerSessionId: this.providerSessionId, status: this.status, error: this.error },
+      projectId: this.params.projectId, taskId: this.params.taskId,
+    };
+    const next = this.writes.then(async () => {
+      await this.history.write({ ...record, ...(!this.initialized ? { agentConfig: {
+        ...this.params, externalProvider: this.params.provider,
+      } } : {}) });
+      this.initialized = true;
+    });
+    this.writes = next.catch(() => {});
+    return next;
+  }
+
+  sendMessage(content: string): Promise<void> {
+    if (this.closed) throw new SessionConflictError('This session is closed.');
+    if (this.active) throw new SessionConflictError('This coding task is already running.');
+    if (!content.trim()) throw new Error('A task prompt is required.');
+    const directory = this.params.projectDirectory;
+    const write = this.params.access === 'workspace-write';
+    const contains = (parent: string, child: string) => parent === child || child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
+    for (const [id, other] of activeDirectories) {
+      const overlap = contains(directory, other.directory) || contains(other.directory, directory);
+      if (overlap && (write || other.write)) throw new SessionConflictError(`Coding session ${id} is already using this directory. Wait for it or choose a separate checkout.`);
+    }
+    activeDirectories.set(this.id, { directory, write });
+    this.controller = new AbortController();
+    this.touch('running');
+    this.error = undefined;
+    this.active = this.runTurn(content).finally(() => {
+      activeDirectories.delete(this.id);
+      this.active = undefined;
+      this.controller = undefined;
+    });
+    return this.active;
+  }
+
+  private async runTurn(content: string): Promise<void> {
+    const signal = this.controller!.signal;
+    this.addMessage('user', content);
+    this.emit({ type: 'session_status', data: { status: 'running' } });
+    this.emit({ type: 'progress', data: { message: `Starting ${this.params.provider}` } });
+    try {
+      await this.persist();
+      await this.runner({ ...this.params, sessionId: this.id, prompt: content, providerSessionId: this.providerSessionId },
+        (event) => this.receive(event), (tool, input) => this.askPermission(tool, input, signal), signal,
+        (prompt, options) => this.askQuestion(prompt, options, signal));
+      this.touch(signal.aborted ? 'interrupted' : 'completed');
+    } catch (error) {
+      this.touch(signal.aborted ? 'interrupted' : 'error');
+      this.error = error instanceof Error ? error.message : String(error);
+      if (!signal.aborted) this.emit({ type: 'error', data: { message: this.error } });
+    } finally {
+      if (this.checkpoint) clearTimeout(this.checkpoint);
+      this.checkpoint = undefined;
+      this.pending?.settle(null);
+      this.pending = undefined;
+      this.emit({ type: 'human_input_received', data: {} });
+      this.emit({ type: 'done', data: { status: this.status } });
+      await this.persist();
+    }
+  }
+
+  setScope(scope: { projectId: string; taskId: string }): void {
+    this.params.projectId = scope.projectId;
+    this.params.taskId = scope.taskId;
+  }
+
+  async setTitle(title: string): Promise<void> {
+    await this.history.setTitle(this.id, title);
+    this.params.title = title;
+    this.emit({ type: 'title_updated', data: { title } });
+  }
+
+  private addMessage(role: 'user' | 'assistant', content: string): void {
+    const message: SessionMessage = { role, content, timestamp: new Date().toISOString() };
+    this.messages.push(message);
+    this.emit({ type: role === 'user' ? 'message_user' : 'message_assistant', data: message });
+  }
+
+  private receive(event: SessionEvent): void {
+    const data = event.data as Record<string, unknown>;
+    if (event.type === 'provider_session') {
+      if (typeof data.id !== 'string' || this.providerSessionId === data.id) return;
+      this.providerSessionId = data.id;
+    } else if (event.type === 'message_assistant') {
+      this.addMessage('assistant', String(data.content ?? ''));
+    } else if (event.type === 'coding_result') {
+      if (typeof data.text === 'string' && data.text && this.messages.at(-1)?.content !== data.text) this.addMessage('assistant', data.text);
+    } else {
+      this.emit(event);
+    }
+    this.touch();
+    this.emit({ type: 'session_status', data: { status: this.status } });
+    if (!this.checkpoint) this.checkpoint = setTimeout(() => {
+      this.checkpoint = undefined;
+      void this.persist().catch((error) => {
+        this.error = `Could not save the coding task: ${String(error)}`;
+        this.interrupt();
+      });
+    }, 250);
+  }
+
+  /**
+   * Queue one human-input round: emit a `human_input_required` event, park the
+   * turn as `waiting-input`, and resolve with the chosen option's `name` (or
+   * `null` on abort/dismiss). Serialised through `permissionQueue` so a run
+   * that fires several prompts asks them one at a time.
+   */
+  private requestInput(signal: AbortSignal, build: (id: string) => { prompt: string; options: HumanInputOption[] }): Promise<string | null> {
+    const request = this.permissionQueue.then(() => {
+      if (signal.aborted) return null;
+      const id = randomUUID();
+      return new Promise<string | null>((resolve) => {
+        let done = false;
+        const settle = (option: string | null) => {
+          if (done) return;
+          done = true;
+          signal.removeEventListener('abort', abort);
+          this.pending = undefined;
+          this.touch('running');
+          this.emit({ type: 'human_input_received', data: {} });
+          this.emit({ type: 'session_status', data: { status: 'running' } });
+          resolve(option);
+        };
+        const abort = () => settle(null);
+        const { prompt, options } = build(id);
+        const event: SessionEvent = { type: 'human_input_required', data: {
+          executionId: this.id, prompt, options,
+        } };
+        this.pending = { event, settle, valid: new Set(options.map((o) => o.name)) };
+        signal.addEventListener('abort', abort, { once: true });
+        this.touch('waiting-input');
+        this.emit(event);
+        void this.persist().catch(() => settle(null));
+      });
+    });
+    this.permissionQueue = request;
+    return request;
+  }
+
+  private async askPermission(tool: string, input: Record<string, unknown>, signal: AbortSignal): Promise<boolean> {
+    const chosen = await this.requestInput(signal, (id) => ({
+      prompt: `${tool}\n${JSON.stringify(input, null, 2)}`,
+      options: [{ name: `allow:${id}`, label: 'Allow once' }, { name: `deny:${id}`, label: 'Deny' }],
+    }));
+    return chosen !== null && chosen.startsWith('allow:');
+  }
+
+  private askQuestion(prompt: string, options: HumanInputOption[], signal: AbortSignal): Promise<string | null> {
+    return this.requestInput(signal, () => ({ prompt, options }));
+  }
+
+  getPendingInput(): SessionEvent | undefined { return this.pending?.event; }
+
+  provideInput(option: string): boolean {
+    const pending = this.pending;
+    if (!pending || !pending.valid.has(option)) return false;
+    pending.settle(option);
+    return true;
+  }
+
+  interrupt(): void { this.controller?.abort(); }
+
+  async shutdown(): Promise<void> {
+    this.closed = true;
+    this.interrupt();
+    await this.active;
+    await this.writes;
+    this.sseInstrumentation.closeAll();
+  }
+}
+
+function parseDate(value: string): number {
+  return Date.parse(value.includes('T') ? value : value.replace(' ', 'T') + 'Z');
+}

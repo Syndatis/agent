@@ -1,4 +1,9 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { query } from '@anthropic-ai/claude-agent-sdk';
+import { setWorkspaceRegistry, WorkspaceRegistry } from '@syndatis-agent/core/services';
 import type { Request, Response, NextFunction } from 'express';
 import type { Mock, MockedFunction } from 'vitest';
 
@@ -16,8 +21,13 @@ describe('ClaudeCodeAgentHandler', () => {
   let mockReq: Partial<Request>;
   let mockRes: Partial<Response>;
   let mockNext: NextFunction;
+  let directory: string;
 
   beforeEach(() => {
+    directory = mkdtempSync(join(tmpdir(), 'claude-handler-'));
+    const registry = new WorkspaceRegistry(join(directory, 'workspace.json'));
+    registry.ensureDefaults();
+    setWorkspaceRegistry(registry);
     handler = new ClaudeCodeAgentHandler();
     mockReq = {
       session: {} as Request['session'],
@@ -35,6 +45,10 @@ describe('ClaudeCodeAgentHandler', () => {
     };
     mockNext = vi.fn() as unknown as NextFunction;
     vi.clearAllMocks();
+  });
+  afterEach(() => {
+    setWorkspaceRegistry(null);
+    rmSync(directory, { recursive: true, force: true });
   });
 
   describe('properties', () => {
@@ -76,6 +90,7 @@ describe('ClaudeCodeAgentHandler', () => {
       const session = handler.getSession(response.agentInstanceId);
       expect(session).toBeDefined();
       expect(session!.instanceId).toBe(response.agentInstanceId);
+      expect(session!.baseOptions).toMatchObject({ model: 'opus[1m]' });
     });
   });
 
@@ -133,7 +148,7 @@ describe('ClaudeCodeAgentHandler', () => {
         } as any;
       })();
 
-      mockedQuery.mockReturnValue(mockGenerator as any);
+      mockedQuery.mockReturnValue(Object.assign(mockGenerator, { close: vi.fn() }) as any);
 
       await handler.executeCommand(mockReq as Request, mockRes as Response, mockNext);
 
@@ -145,7 +160,7 @@ describe('ClaudeCodeAgentHandler', () => {
       expect(response.numTurns).toBe(3);
     });
 
-    test('should pass correct options to query', async () => {
+    test('passes auto permissions to query even with an older configured permission mode', async () => {
       await handler.initialize(
         { provider: 'anthropic', selectedServerNames: [], systemPrompt: '' },
         {
@@ -173,7 +188,7 @@ describe('ClaudeCodeAgentHandler', () => {
         } as any;
       })();
 
-      mockedQuery.mockReturnValue(mockGenerator as any);
+      mockedQuery.mockReturnValue(Object.assign(mockGenerator, { close: vi.fn() }) as any);
 
       await handler.executeCommand(mockReq as Request, mockRes as Response, mockNext);
 
@@ -182,8 +197,8 @@ describe('ClaudeCodeAgentHandler', () => {
           prompt: 'test',
           options: expect.objectContaining({
             model: 'claude-sonnet-4-20250514',
-            allowedTools: ['Read', 'Edit'],
-            permissionMode: 'acceptEdits',
+            allowedTools: ['Read', 'Edit', 'mcp__syndatis_knowledge__*'],
+            permissionMode: 'auto',
             cwd: '/tmp/project',
             maxTurns: 10,
           }),
@@ -214,11 +229,12 @@ describe('ClaudeCodeAgentHandler', () => {
           num_turns: 1,
         } as any;
       })();
-      mockedQuery.mockReturnValue(mockGenerator1 as any);
+      mockedQuery.mockReturnValue(Object.assign(mockGenerator1, { close: vi.fn() }) as any);
 
       await handler.executeCommand(mockReq as Request, mockRes as Response, mockNext);
 
       // Second call should include resume
+      Object.assign(handler.getSession(instanceId)!.baseOptions, { permissionMode: 'bypassPermissions', allowDangerouslySkipPermissions: true });
       mockReq.body = { parameters: { instruction: 'second' }, stream: false };
 
       const mockGenerator2 = (async function* () {
@@ -231,12 +247,22 @@ describe('ClaudeCodeAgentHandler', () => {
           num_turns: 2,
         } as any;
       })();
-      mockedQuery.mockReturnValue(mockGenerator2 as any);
+      mockedQuery.mockReturnValue(Object.assign(mockGenerator2, { close: vi.fn() }) as any);
 
       await handler.executeCommand(mockReq as Request, mockRes as Response, mockNext);
 
       const secondCallOptions = mockedQuery.mock.calls[1][0].options as any;
       expect(secondCallOptions.resume).toBe('sdk-session-abc');
+      const firstOptions = mockedQuery.mock.calls[0][0].options!;
+      expect(firstOptions.permissionMode).toBe('auto');
+      expect(firstOptions.model).toBe('claude-sonnet-4-20250514');
+      expect(secondCallOptions.model).toBe('claude-sonnet-4-20250514');
+      expect(secondCallOptions.permissionMode).toBe('auto');
+      expect(secondCallOptions).not.toHaveProperty('allowDangerouslySkipPermissions');
+      expect(secondCallOptions.systemPrompt).toMatchObject({ append: expect.stringContaining('Knowledge base') });
+      expect(secondCallOptions.mcpServers.syndatis_knowledge.headers.Authorization)
+        .not.toBe((firstOptions.mcpServers!.syndatis_knowledge as any).headers.Authorization);
+      expect(secondCallOptions).not.toHaveProperty('workspaceScope');
     });
   });
 
@@ -262,7 +288,7 @@ describe('ClaudeCodeAgentHandler', () => {
       const mockGen = (async function* () {
         yield { type: 'result', subtype: 'success', result: 'ok', session_id: 's1', total_cost_usd: 0, num_turns: 1 } as any;
       })();
-      mockedQuery.mockReturnValue(mockGen as any);
+      mockedQuery.mockReturnValue(Object.assign(mockGen, { close: vi.fn() }) as any);
 
       await handler.executeCommand(mockReq as Request, mockRes as Response, mockNext);
       expect(mockedQuery).toHaveBeenCalledWith(

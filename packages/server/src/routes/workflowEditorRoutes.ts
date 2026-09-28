@@ -121,11 +121,12 @@ export function createWorkflowEditorRouter(manager: SessionManager): Router {
         res.status(404).json({ error: `Editor session '${req.params.id}' not found.` });
         return;
       }
-      const { params, title, connectionId } = req.body ?? {};
+      const { params, title, connectionId, model, effort } = req.body ?? {};
       const sessionId = await manager.testRunEditorDraft(req.params.id, {
         params: params && typeof params === 'object' ? (params as Record<string, unknown>) : undefined,
         title: typeof title === 'string' ? title : undefined,
         connectionId: typeof connectionId === 'string' ? connectionId : undefined,
+        model, effort,
       });
       res.status(201).json({ sessionId });
     } catch (err) {

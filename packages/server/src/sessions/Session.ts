@@ -100,3 +100,5 @@ export abstract class Session {
     return false;
   }
 }
+
+export class SessionConflictError extends Error {}

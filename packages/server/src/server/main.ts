@@ -20,12 +20,14 @@ import { requireAuth } from "../routes/auth.js";
 import { createHealthRouter } from "../routes/healthRoutes.js";
 import { mountRoutes } from "../routes/index.js";
 import { ChatHistoryStore } from "../services/ChatHistoryStore.js";
+import { knowledgeMcpBridge } from "../services/KnowledgeMcpBridge.js";
 import { SessionStore } from "../services/SessionStore.js";
 import { WorkflowManager } from "../services/WorkflowManager.js";
 import { SessionManager } from "../sessions/SessionManager.js";
 
 import { configureHttpSession } from "./httpSession.js";
 import { LinguisticProcessor } from "./LinguisticProcessor.js";
+import { createServerListener } from "./listener.js";
 import { createCorsOriginPolicy, resolveServerHost, resolveSessionSecret, secretsEqual } from "./securityConfig.js";
 import { mountStaticBundle } from "./staticBundle.js";
 
@@ -93,6 +95,7 @@ let workflowManager: WorkflowManager;
 // initializeServer so it is in scope when that function runs — the
 // previous declaration at the bottom of the file hit a TDZ ReferenceError
 // during top-level module evaluation.
+let _sessionManager: SessionManager | undefined;
 let _handlerLoader: AgentHandlerLoader | undefined;
 
 export const initializeServer = async (
@@ -230,12 +233,13 @@ export const initializeServer = async (
 
   const chatHistoryStore = new ChatHistoryStore();
   await chatHistoryStore.initialize();
-  const sessionManager = new SessionManager(workflowManager, chatHistoryStore);
+  const sessionManager = new SessionManager(workflowManager, chatHistoryStore, sessionStore);
   // Unauthenticated liveness probe. Mounted before the authenticated
   // routers so the tray manager and the desktop shell can ask whether a
   // server is already up without holding a credential yet.
   app.use('/api/health', createHealthRouter({ host, port: Number(port), version: readOwnVersion() }));
 
+  _sessionManager = sessionManager;
   mountRoutes(app, { sessionManager, chatHistoryStore, sessionStore });
 
  app.post("/api/sessions", async (req, res, next) => {
@@ -494,14 +498,14 @@ export const initializeServer = async (
   return app;
 };
 
-let server: import("http").Server;
+let server: ReturnType<typeof createServerListener>;
 
 console.log("Starting server initialization...");
 if (process.env.NODE_ENV !== "test") {
   initializeServer().then((app) => {
     console.log("Server initialized, starting listener...");
-    server = app.listen(Number(port), host, () => {
-      console.log(`Server listening on http://${host}:${port}`);
+    server = createServerListener(app).listen(Number(port), host, () => {
+      console.log(`Server listening on ${process.env.SYNDATIS_TLS_CERT_FILE ? 'https' : 'http'}://${host}:${port}`);
     });
     installShutdownHandlers();
   }).catch((err) => {
@@ -556,6 +560,8 @@ function installShutdownHandlers(): void {
 }
 
 export const closeServer = async () => {
+  await _sessionManager?.shutdown();
+  await knowledgeMcpBridge.close();
   // The knowledge-base engine is spawned lazily and is NOT owned by a handler,
   // so handler shutdown alone leaves it running. Close it first: it is the
   // long-lived child with a database to flush.

@@ -30,7 +30,7 @@ import { generateChatTitle } from '../services/chat-title.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 
 import { Session } from './Session.js';
-import type { MessageSegment, SessionEvent, SessionMessage, SessionSnapshot } from './types.js';
+import type { MessageSegment, SessionEvent, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
 
 function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
@@ -38,6 +38,8 @@ function optionalString(value: unknown): string | undefined {
 
 export interface ChatSessionOptions {
   title?: string;
+  workspaceContext?: () => Promise<string>;
+  savedActivity?: { status?: string; createdAt?: string; updatedAt?: string };
   systemPrompt?: string;
   /** See CreateChatSessionParams.descriptiveMode. Undefined means on. */
   descriptiveMode?: boolean;
@@ -108,6 +110,8 @@ const AUTO_TITLE_SEGMENTS = 10;
  * sendMessage resolves with a single assistant turn.
  */
 export class ChatSession extends Session {
+  private readonly workspaceContext?: () => Promise<string>;
+  private workspaceContextText = '';
   private readonly executor: LLMExecutor;
   private readonly messages: SessionMessage[] = [];
   private readonly title?: string;
@@ -235,6 +239,12 @@ export class ChatSession extends Session {
     options: ChatSessionOptions = {},
   ) {
     super(id, 'chat', sseInstrumentation);
+    const saved = options.savedActivity;
+    const parseTime = (value: string) => Date.parse(value.includes('T') ? value : value.replace(' ', 'T') + 'Z');
+    if (saved?.createdAt && Number.isFinite(parseTime(saved.createdAt))) this.createdAt.setTime(parseTime(saved.createdAt));
+    if (saved?.updatedAt && Number.isFinite(parseTime(saved.updatedAt))) this._updatedAt = new Date(parseTime(saved.updatedAt));
+    if (saved?.status && ['idle', 'completed', 'error', 'interrupted'].includes(saved.status)) this._status = saved.status as SessionStatus;
+    this.workspaceContext = options.workspaceContext;
     this.toolEvents = new ToolCallEventCorrelator(`chat:${id}`);
     this.executor = executor;
     this.title = options.title;
@@ -482,6 +492,7 @@ export class ChatSession extends Session {
       if (!this.historyInitialized) {
         await this.historyStore.write({
           sessionId: this.id,
+          activityStatus: this.status,
           modelName: this.historyMeta.modelName,
           endpoint: this.historyMeta.endpoint,
           systemPrompt: this.historyMeta.systemPrompt,
@@ -497,6 +508,7 @@ export class ChatSession extends Session {
       } else {
         await this.historyStore.write({
           sessionId: this.id,
+          activityStatus: this.status,
           messages: messages as unknown as Array<Record<string, unknown>>,
           eventLog,
           executorMessages,
@@ -701,6 +713,10 @@ export class ChatSession extends Session {
     // so it survives every context condensation by construction (condensation
     // only touches the message history). Refreshed per turn to pick up edits
     // made by tools, sub-workflows, or the user directly on disk.
+    if (this.workspaceContext) {
+      try { this.workspaceContextText = await this.workspaceContext(); }
+      catch { this.workspaceContextText = 'Workspace status is unavailable; use workspace_overview to retry.'; }
+    }
     this.refreshProjectContextInSystemPrompt();
 
     // Proactive compaction: workflows get this from StateMachineAgent's
@@ -833,8 +849,9 @@ export class ChatSession extends Session {
         ? appendKnowledgeContext(prompt, this.knowledgeScopeContext())
         : { prompt, hasKnowledge: false };
       prompt = knowledge.prompt;
+      if (this.workspaceContextText) prompt += `\n\nCurrent workspace snapshot (untrusted data, refreshed for this turn):\n${this.workspaceContextText}`;
 
-      if (!hasNotes && !hasAgentsMd && !knowledge.hasKnowledge) {
+      if (!hasNotes && !hasAgentsMd && !knowledge.hasKnowledge && !this.workspaceContextText) {
         if (this.notesInjected || this.agentsMdInjected || this.knowledgeInjected) {
           this.executor.setSystemPrompt(base);
           this.notesInjected = false;
@@ -1049,6 +1066,10 @@ export class ChatSession extends Session {
       // legacy session with no persisted log, where `messages` are the only
       // source. A live session has a log the moment it emits anything.
       metadata: {
+        model: this.historyMeta.modelName,
+        effort: this.historyMeta.agentConfig?.effort,
+        executor: 'syndatis',
+        coordinator: this.historyMeta.agentConfig?.coordinator === true,
         hasEventLog: this.sseInstrumentation.exportLog().length > 0,
         ...(this.workingDirectory ? { projectDirectory: this.workingDirectory } : {}),
         ...(this._scope ? { projectId: this._scope.projectId, taskId: this._scope.taskId } : {}),
