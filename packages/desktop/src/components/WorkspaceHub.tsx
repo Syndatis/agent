@@ -1,0 +1,234 @@
+import type { ConnectionConfig } from '@syndatis-agent/core/types';
+import type { ExecutionSettings, TaskExecutor, WorkStatus, WorkspaceActivity } from '@syndatis-agent/session-view';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+
+import {
+  createAgentSession, createProject, createTask, getConnections, getWorkspaceOverview,
+  sendSessionMessage, updateWorkStatus,
+  type Project, type Task, type WorkspaceOverviewData, type WorkspaceScope,
+} from '../lib/api';
+import { GENERAL_PROJECT_ID, defaultTaskId } from '../lib/workspace-scope';
+
+import DirectoryPicker from './DirectoryPicker';
+import ExecutionSelector from './ExecutionSelector';
+import styles from './WorkspaceHub.module.css';
+
+interface Props {
+  onOpenSession: (id: string) => void;
+  projectId?: string;
+  /** Open a new chat pre-filed under a scope — used by the per-task "chat" button. */
+  onNewChat?: (scope: WorkspaceScope) => void;
+}
+const statusLabels: Record<string, string> = {
+  untracked: 'Not set', planned: 'Planned', active: 'Active', blocked: 'Blocked', done: 'Done', idle: 'Idle',
+  running: 'Running', 'waiting-input': 'Needs input', completed: 'Run finished', interrupted: 'Interrupted', error: 'Failed',
+};
+const providerLabels: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', chat: 'Chat', workflow: 'Workflow', coordinator: 'Coordinator' };
+const busy = (session: WorkspaceActivity) => session.status === 'running' || session.status === 'waiting-input';
+const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+function Badge({ status }: { status: string }) {
+  return <span className={styles.badge} data-status={status}>{statusLabels[status] ?? status}</span>;
+}
+
+export default function WorkspaceHub({ onOpenSession, projectId: selectedProjectId, onNewChat }: Props) {
+  const [data, setData] = useState<WorkspaceOverviewData>();
+  const [error, setError] = useState('');
+  const projectId = selectedProjectId ?? '';
+  const [taskId, setTaskId] = useState('');
+  const [search, setSearch] = useState('');
+  const [sessionLimit, setSessionLimit] = useState(100);
+  useEffect(() => setSessionLimit(100), [projectId, taskId, search]);
+  // The selected project is owned by the sidebar now; drop any task filter
+  // when it changes so we never show a task from a different project.
+  useEffect(() => setTaskId(''), [projectId]);
+  const [archived, setArchived] = useState(false);
+  const [launching, setLaunching] = useState(false);
+  const [creating, setCreating] = useState<'task' | null>(null);
+  const [editing, setEditing] = useState<{ kind: 'projects' | 'tasks'; item: Project | Task }>();
+  const alive = useRef(true);
+  const pending = useRef(false);
+  const refresh = useCallback(async () => {
+    if (pending.current) return;
+    pending.current = true;
+    try {
+      const next = await getWorkspaceOverview();
+      if (alive.current) { setData(next); setError(''); }
+    } catch (err) { if (alive.current) setError(message(err)); }
+    finally { pending.current = false; }
+  }, []);
+  useEffect(() => {
+    alive.current = true;
+    void refresh();
+    const timer = setInterval(() => { if (!document.hidden) void refresh(); }, 5000);
+    return () => { alive.current = false; clearInterval(timer); };
+  }, [refresh]);
+  const projects = (data?.projects ?? []).filter((p) => archived || !p.archived);
+  const project = data?.projects.find((p) => p.id === projectId);
+  useEffect(() => { if (project?.archived) setArchived(true); }, [project?.id, project?.archived]);
+  const sessions = (data?.sessions ?? []).filter((s) => (!projectId || s.projectId === projectId)
+    && (!taskId || s.taskId === taskId)
+    && (archived || (!data?.projects.find((p) => p.id === s.projectId)?.archived && !data?.projects.flatMap((p) => p.tasks).find((t) => t.id === s.taskId)?.archived))
+    && `${s.title} ${s.summary} ${s.kind}`.toLowerCase().includes(search.toLowerCase()));
+  // Most-recently-active task first; a task with no sessions sorts to the end.
+  const lastActivity = (id: string) => (data?.sessions ?? [])
+    .filter((s) => s.taskId === id)
+    .reduce((max, s) => Math.max(max, timeValue(s.updatedAt)), 0);
+  const tasks = (project?.tasks.filter((t) => archived || !t.archived) ?? [])
+    .slice()
+    .sort((a, b) => lastActivity(b.id) - lastActivity(a.id) || a.name.localeCompare(b.name));
+
+  const chatScope: WorkspaceScope = projectId
+    ? { projectId, taskId: defaultTaskId(projectId) }
+    : { projectId: GENERAL_PROJECT_ID, taskId: defaultTaskId(GENERAL_PROJECT_ID) };
+
+  return <section className={styles.hub} aria-label="Workspace">
+    <header className={styles.header}>
+      <div><span className={styles.eyebrow}>SYNDATIS WORKSPACE</span><h1>{project?.name ?? 'All projects'}</h1></div>
+      <label className={styles.archive}><input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} /> Include archived</label>
+    </header>
+    {error && <div role="alert" className={styles.error}>{error} <button onClick={() => void refresh()}>Retry</button></div>}
+    {!data && !error && <p className={styles.loading}>Loading your workspace…</p>}
+    <main className={styles.overview}>
+      <div className={styles.titleRow}>
+        <div><p>{project?.description || 'Follow the work, understand what changed, and choose the next step.'}</p></div>
+        <div className={styles.titleActions}>
+          {onNewChat && <button onClick={() => onNewChat(chatScope)}>New chat</button>}
+          <button className={styles.primary} onClick={() => setLaunching(true)}>New task</button>
+        </div>
+      </div>
+      <div className={styles.metrics}>
+        <div><strong>{sessions.filter((s) => s.status === 'running').length}</strong><span>Running now</span></div>
+        <div><strong>{sessions.filter((s) => ['waiting-input', 'error', 'interrupted'].includes(s.status)).length}</strong><span>Need attention</span></div>
+        <div><strong>{project ? tasks.filter((t) => t.status === 'done').length : projects.filter((p) => p.status === 'active').length}</strong><span>{project ? 'Tasks completed' : 'Active projects'}</span></div>
+        <div><strong>{sessions.length}</strong><span>Sessions in view</span></div>
+      </div>
+      {project && <section className={styles.statusPanel}>
+        <div className={styles.sectionHeading}><h3>Project status</h3><button onClick={() => setEditing({ kind: 'projects', item: project })}>Update status</button></div>
+        <Badge status={project.status ?? 'untracked'} /><p>{project.statusNote || 'No status note yet. Record the outcome, evidence, or current blocker here.'}</p>
+        {project.nextStep && <p><strong>Next step</strong> {project.nextStep}</p>}
+        <small>Updated {formatTime(project.updatedAt)} · Status is recorded explicitly.</small>
+      </section>}
+      {project && <section>
+        <div className={styles.sectionHeading}><h3>Tasks</h3><div><button onClick={() => setTaskId('')} disabled={!taskId}>Show all sessions</button><button onClick={() => setCreating('task')}>+ New task</button></div></div>
+        <div className={styles.taskGrid}>{tasks.map((task) => {
+          const activity = data?.sessions.filter((s) => s.taskId === task.id) ?? [];
+          return <article key={task.id} className={`${styles.taskCard} ${taskId === task.id ? styles.selected : ''}`}>
+            <div className={styles.sectionHeading}><button className={styles.taskName} onClick={() => setTaskId(task.id)}>{task.name}</button><Badge status={task.status ?? 'untracked'} /></div>
+            <p>{task.statusNote || task.description || 'No status recorded yet.'}</p>
+            {task.nextStep && <small>Next: {task.nextStep}</small>}
+            <footer><button onClick={() => setTaskId(task.id)}>{activity.length} sessions · {activity.filter(busy).length} active</button><div>{onNewChat && <button onClick={() => onNewChat({ projectId: task.projectId, taskId: task.id })} title={`New chat about ${task.name}`}>Chat</button>}<button onClick={() => setEditing({ kind: 'tasks', item: task })}>Update</button></div></footer>
+          </article>;
+        })}</div>
+      </section>}
+      <section className={styles.activity}>
+        <div className={styles.sectionHeading}><h3>{taskId ? tasks.find((t) => t.id === taskId)?.name : 'Recent activity'}</h3><input aria-label="Search sessions" placeholder="Search sessions and outcomes…" value={search} onChange={(e) => setSearch(e.target.value)} /></div>
+        <p className={styles.caption}>Last responses from chats, workflows, and coding tasks. A finished run does not mark a task done.</p>
+        {sessions.length === 0 ? <div className={styles.empty}><h3>No sessions here yet</h3><p>Launch a task or start a chat to move this work forward.</p>{onNewChat && <button onClick={() => onNewChat(chatScope)}>Start a chat →</button>}</div>
+          : <div className={styles.sessionList}>{sessions.slice(0, sessionLimit).map((session) => <button className={styles.session} key={session.id} onClick={() => onOpenSession(session.id)}>
+            <div className={styles.sessionTop}><span className={styles.provider}>{providerLabels[session.kind] ?? session.kind}</span><strong>{session.title}</strong><Badge status={session.status} /><time>{formatTime(session.updatedAt)}</time></div>
+            <p>{session.summary || (busy(session) ? 'Working — open the session for live activity.' : 'No assistant response recorded yet.')}</p>
+            <small>{data?.projects.find((p) => p.id === session.projectId)?.name ?? session.projectId} / {data?.projects.flatMap((p) => p.tasks).find((t) => t.id === session.taskId)?.name ?? session.taskId}{session.projectDirectory ? ` · ${session.projectDirectory}` : ''}</small>
+          </button>)}</div>}
+        {sessions.length > sessionLimit && <button onClick={() => setSessionLimit((limit) => limit + 100)}>Show more sessions ({sessions.length - sessionLimit} remaining)</button>}
+        {data?.historyMayBeTruncated && <p className={styles.caption}>Showing up to {data.historyLimits.chats} saved chats and {data.historyLimits.workflows} workflow runs, plus live sessions.</p>}
+      </section>
+      <footer className={styles.refresh}>Refreshes every 5 seconds · {data ? `Updated ${formatTime(data.generatedAt)}` : 'Connecting…'} <button onClick={() => void refresh()}>Refresh now</button></footer>
+    </main>
+    {launching && <CodingLaunch projects={projects} projectId={projectId} taskId={taskId} onClose={() => setLaunching(false)} onCreated={(id) => { setLaunching(false); onOpenSession(id); }} />}
+    {creating && <CreateGrouping kind={creating} projectId={projectId} onClose={() => setCreating(null)} onCreated={async (id) => { setTaskId(id); setCreating(null); await refresh(); }} />}
+    {editing && <StatusEditor key={editing.item.id} {...editing} onClose={() => setEditing(undefined)} onSaved={async () => { setEditing(undefined); await refresh(); }} />}
+  </section>;
+}
+
+function Modal({ title, children, onClose }: { title: string; children: React.ReactNode; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => { ref.current?.showModal(); }, []);
+  return <dialog ref={ref} className={styles.modal} onCancel={onClose} aria-label={title}>
+    <div className={styles.sectionHeading}><h2>{title}</h2><button type="button" onClick={onClose} aria-label="Close">×</button></div>{children}
+  </dialog>;
+}
+
+function StatusEditor({ item, kind, onClose, onSaved }: { item: Project | Task; kind: 'projects' | 'tasks'; onClose: () => void; onSaved: () => Promise<void> }) {
+  const [status, setStatus] = useState<WorkStatus>(item.status ?? 'planned');
+  const [note, setNote] = useState(item.statusNote ?? '');
+  const [next, setNext] = useState(item.nextStep ?? '');
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  return <Modal title={`Update ${item.name}`} onClose={onClose}><form className={styles.form} onSubmit={async (e) => {
+    e.preventDefault(); setSaving(true); setError('');
+    try { await updateWorkStatus(kind, item.id, { status, statusNote: note, nextStep: next }); await onSaved(); }
+    catch (err) { setError(message(err)); } finally { setSaving(false); }
+  }}>
+    <label>Status<select value={status} onChange={(e) => setStatus(e.target.value as WorkStatus)}>{['planned', 'active', 'blocked', 'done'].map((s) => <option key={s} value={s}>{statusLabels[s]}</option>)}</select></label>
+    <label>Status note<textarea maxLength={2000} rows={4} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What has been done? What evidence or blockers matter?" /></label>
+    <label>Next step<input maxLength={1000} value={next} onChange={(e) => setNext(e.target.value)} /></label>
+    {error && <p role="alert" className={styles.error}>{error}</p>}<button className={styles.primary} disabled={saving}>{saving ? 'Saving…' : 'Save status'}</button>
+  </form></Modal>;
+}
+
+function CreateGrouping({ kind, projectId, onClose, onCreated }: { kind: 'project' | 'task'; projectId: string; onClose: () => void; onCreated: (id: string) => Promise<void> }) {
+  const [name, setName] = useState(''); const [description, setDescription] = useState(''); const [error, setError] = useState(''); const [saving, setSaving] = useState(false);
+  return <Modal title={`New ${kind}`} onClose={onClose}><form className={styles.form} onSubmit={async (e) => {
+    e.preventDefault(); setSaving(true);
+    try { const result = kind === 'project' ? await createProject(name, description) : await createTask(projectId, name, description); await onCreated(result.id); }
+    catch (err) { setError(message(err)); } finally { setSaving(false); }
+  }}><label>Name<input required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} /></label><label>Description<textarea maxLength={500} value={description} onChange={(e) => setDescription(e.target.value)} /></label>
+    {error && <p role="alert">{error}</p>}<button className={styles.primary} disabled={saving}>Create {kind}</button></form></Modal>;
+}
+
+function CodingLaunch({ projects, projectId: initialProject, taskId: initialTask, onClose, onCreated }: { projects: WorkspaceOverviewData['projects']; projectId: string; taskId: string; onClose: () => void; onCreated: (id: string) => void }) {
+  const [executor, setExecutor] = useState<TaskExecutor>('syndatis');
+  const [settings, setSettings] = useState<ExecutionSettings>({});
+  const [connections, setConnections] = useState<ConnectionConfig[]>([]);
+  const [connectionId, setConnectionId] = useState('');
+  useEffect(() => { let alive = true; getConnections().then((rows) => { if (alive) setConnections(rows); }).catch((err) => { if (alive) setError(message(err)); }); return () => { alive = false; }; }, []);
+  const [projectId, setProjectId] = useState(initialProject || 'general');
+  const [taskId, setTaskId] = useState(initialTask || `${initialProject || 'general'}:default`);
+  const [directory, setDirectory] = useState(''); const [prompt, setPrompt] = useState('');
+  const [access, setAccess] = useState<'read-only' | 'workspace-write'>('read-only');
+  const [error, setError] = useState(''); const [starting, setStarting] = useState(false);
+  const [createdId, setCreatedId] = useState<string>();
+  const tasks = projects.find((p) => p.id === projectId)?.tasks.filter((t) => !t.archived) ?? [];
+  return <Modal title="Launch task" onClose={onClose}><form className={styles.form} onSubmit={async (e) => {
+    e.preventDefault(); setStarting(true); setError('');
+    try {
+      const common = { projectId, taskId, projectDirectory: directory, ...settings, title: prompt.trim().slice(0, 100) };
+      const id = createdId ?? await createAgentSession(executor === 'syndatis'
+        ? { ...common, type: 'chat', connectionId: connectionId || undefined, nativePlugins: ['knowledge-base', 'file-system', 'shell-exec'] }
+        : { ...common, type: 'coding', provider: executor, access });
+      setCreatedId(id);
+      await sendSessionMessage(id, prompt); onCreated(id);
+    } catch (err) { setError(message(err)); } finally { setStarting(false); }
+  }}>
+    <p className={styles.caption}>Runs on the Syndatis server using its installed provider and login. Files are read or edited in the directory you choose.</p>
+    <fieldset disabled={starting || !!createdId}>
+    <ExecutionSelector executor={executor} onExecutorChange={setExecutor} settings={settings} onChange={setSettings} connections={connections} connectionId={connectionId} onConnectionChange={setConnectionId} />
+    {executor !== 'syndatis' && <label>Access<select value={access} onChange={(e) => setAccess(e.target.value as typeof access)}><option value="read-only">Read only</option><option value="workspace-write">Allow workspace changes</option></select></label>}
+    <div className={styles.fields}><label>Project<select value={projectId} onChange={(e) => { setProjectId(e.target.value); setTaskId(`${e.target.value}:default`); }}>{projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+    <label>Task<select value={taskId} onChange={(e) => setTaskId(e.target.value)}>{tasks.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label></div>
+    <label htmlFor="coding-directory">Working directory on server</label><DirectoryPicker id="coding-directory" value={directory} onChange={setDirectory} />
+    </fieldset>
+    <label>Assignment<textarea required rows={5} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Describe the task, success criteria, and constraints…" /></label>
+    <p className={styles.caption}>{executor === 'syndatis' ? 'Syndatis uses its native knowledge, file, and shell tools in the selected working directory.' : executor === 'claude-code' ? 'Claude uses Auto approval mode. Requests that still need your decision appear in the conversation. Read-only tasks expose Read, Glob, and Grep.' : 'Codex uses automatic approval review with the selected sandbox.'}</p>
+    <p className={styles.caption}>Shared knowledge is connected automatically. The agent can consult global knowledge and this project’s and task’s findings, and record what it learns.</p>
+    {error && <p role="alert" className={styles.error}>{error}{createdId && <button type="button" onClick={() => onCreated(createdId)}>Open created session</button>}</p>}
+    <button className={styles.primary} disabled={starting || !directory.trim() || !prompt.trim()}>{starting ? 'Starting…' : createdId ? 'Retry assignment' : 'Launch task'}</button>
+  </form></Modal>;
+}
+
+function parseTime(value: string): Date {
+  return new Date(value.includes('T') ? value : value.replace(' ', 'T') + 'Z');
+}
+
+/** Milliseconds for sorting; 0 when the timestamp is missing or unparseable. */
+function timeValue(value: string | undefined): number {
+  if (!value) return 0;
+  const ms = parseTime(value).getTime();
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
+function formatTime(value: string): string {
+  const date = parseTime(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}

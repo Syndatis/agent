@@ -13,7 +13,9 @@
   flex-direction: column;
   align-items: center;
   padding-top: 12px;
-  overflow: hidden;
+  gap: 4px;
+  overflow-x: hidden;
+  overflow-y: auto;
   color: #cfd9df;
 }
 
@@ -41,30 +43,47 @@
   transform: translateY(1px);
 }
 
-.actionBar {
-  display: flex;
-  justify-content: space-around;
-  padding: 6px;
-  background: var(--bg-sidebar-raised);
-  border-radius: var(--radius-md);
+/* One uniform grid for every top-level command: Project overview and
+   General chat sit alongside New Chat and the editors instead of in a
+   separate stacked nav. */
+.commandGrid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  width: 100%;
+  padding: 0 12px;
+  box-sizing: border-box;
 }
 
-.actionButton {
-  background: transparent;
-  border: none;
-  color: #b8c6ce;
-  cursor: pointer;
-  padding: 5px;
-  border-radius: var(--radius-sm);
+.commandButton {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 4px;
+  background: var(--bg-sidebar-raised);
+  border: none;
+  border-radius: var(--radius-sm);
+  color: #b8c6ce;
+  cursor: pointer;
   transition: color 0.15s ease, background-color 0.15s ease;
 }
 
-.actionButton:hover {
-  background: rgba(255, 255, 255, 0.08);
+.commandButton:hover {
+  background: rgba(255, 255, 255, 0.1);
   color: #ffffff;
+}
+
+.commandButton span {
+  font-size: 10px;
+  line-height: 1.2;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
 }
 
 /* ---- Recent chats section ----------------------------------------- */
@@ -224,4 +243,84 @@
 @keyframes pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.4; }
+}
+
+/* ---- Projects list ------------------------------------------------ */
+
+.projectsSection {
+  width: 100%;
+  min-width: 0;
+  margin-top: 10px;
+  padding: 0 12px;
+  box-sizing: border-box;
+}
+
+.projectList {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  width: 100%;
+}
+
+.projectRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  border-radius: var(--radius-sm);
+}
+
+.projectRow:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.projectButton {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 6px;
+  background: transparent;
+  border: none;
+  border-left: 2px solid transparent;
+  color: #e4ebef;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  font-size: var(--fs-base);
+}
+
+.projectButton:hover .projectName {
+  color: #ffffff;
+}
+
+.projectActive {
+  border-left-color: var(--primary);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.projectName {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.projectArchived {
+  flex: 0 0 auto;
+  font-size: var(--fs-xs);
+  color: #6f828d;
+  font-style: italic;
+}
+
+.projectsArchiveToggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 2px 0;
+  color: #8fa1ab;
+  font-size: var(--fs-xs);
+  cursor: pointer;
 }

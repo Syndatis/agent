@@ -32,9 +32,11 @@ const provideSpy = vi.fn(async (..._args: unknown[]) => undefined);
 const interruptSpy = vi.fn(async (..._args: unknown[]) => undefined);
 const deleteSpy = vi.fn(async (..._args: unknown[]) => undefined);
 const getSpy = vi.fn((..._args: unknown[]) => undefined);
+const workflowProjectSpy = vi.fn(async (_executionId: string) => 'general');
 let pushEvent: ((e: { type: string; data: unknown; timestamp?: string }) => void) | null = null;
 
 vi.mock('../../src/lib/api', () => ({
+  getWorkflowProjectId: (id: string) => workflowProjectSpy(id),
   sendSessionMessage: (id: string, content: string, options?: Record<string, unknown>) =>
     options === undefined ? sendSpy(id, content) : sendSpy(id, content, options),
   provideSessionInput: (id: string, option: string, params?: Record<string, unknown>) =>
@@ -69,6 +71,70 @@ afterEach(() => {
 });
 
 describe('AgentSessionView', () => {
+  it.each([undefined, 'codex', 'claude-code'])('links the session to its project dashboard for %s', async (externalProvider) => {
+    const open = vi.fn();
+    render(<AgentSessionView sessionId="project-chat" onOpenProject={open} session={{
+      id: 'project-chat', type: 'chat', status: 'completed', createdAt: '2026-09-27T12:00:00Z', updatedAt: '2026-09-27T12:00:00Z',
+      metadata: { projectId: 'demo-project', externalProvider }, messages: [],
+    }} />);
+    const link = screen.getByRole('link', { name: 'Project dashboard' });
+    expect(link.getAttribute('href')).toBe('/?project=demo-project');
+    fireEvent.click(link, { ctrlKey: true });
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.click(link);
+    expect(open).toHaveBeenCalledWith('demo-project');
+    await act(async () => { await Promise.resolve(); });
+  });
+
+  it('resolves a restored workflow project through its execution ID', async () => {
+    workflowProjectSpy.mockResolvedValueOnce('workflow-project');
+    render(<AgentSessionView sessionId="workflow-view" session={{
+      id: 'workflow-view', type: 'workflow', status: 'completed', createdAt: '2026-09-27T12:00:00Z', updatedAt: '2026-09-27T12:00:00Z',
+      metadata: { executionId: 'execution-42' },
+    }} />);
+    expect((await screen.findByRole('link', { name: 'Project dashboard' })).getAttribute('href')).toBe('/?project=workflow-project');
+    expect(workflowProjectSpy).toHaveBeenCalledWith('execution-42');
+  });
+
+  it('shows a launch as soon as its result arrives, without a final assistant message, and restores it on replay', async () => {
+    const open = vi.fn();
+    const snapshot = {
+      id: 'sess-coordinator', type: 'chat' as const, status: 'idle' as const,
+      createdAt: '2026-09-27T12:00:00Z', updatedAt: '2026-09-27T12:00:00Z',
+      metadata: { hasEventLog: true }, messages: [],
+    };
+    const events = [
+      { seq: 1, type: 'tool_call', data: { id: 'launch-1', name: 'workspace_launch', arguments: { kind: 'claude-code', title: 'Review the parser' } } },
+      { seq: 2, type: 'tool_result', data: { id: 'launch-1', name: 'workspace_launch', result: JSON.stringify({ sessionId: 'sess-child', status: 'running' }) } },
+    ];
+    const view = render(<AgentSessionView sessionId={snapshot.id} session={snapshot} onOpenSession={open} />);
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { pushEvent!(events[0]); });
+    expect(screen.queryByRole('link', { name: 'Open session: Review the parser' })).toBeNull();
+    await act(async () => { pushEvent!(events[1]); });
+    expect(screen.getByText('Session started · Claude Code')).toBeTruthy();
+    fireEvent.click(screen.getByRole('link', { name: 'Open session: Review the parser' }));
+    expect(open).toHaveBeenCalledWith('sess-child');
+    view.unmount();
+    render(<AgentSessionView sessionId={snapshot.id} session={snapshot} onOpenSession={open} />);
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { for (const event of [...events, ...events]) pushEvent!(event); });
+    expect(screen.getAllByRole('link', { name: 'Open session: Review the parser' })).toHaveLength(1);
+  });
+
+  it('restores a launch from a legacy saved transcript without an event log', async () => {
+    render(<AgentSessionView sessionId="sess-legacy" session={{
+      id: 'sess-legacy', type: 'chat', status: 'idle', createdAt: '2026-09-27T12:00:00Z', updatedAt: '2026-09-27T12:00:00Z',
+      messages: [{ role: 'assistant', content: '', timestamp: '2026-09-27T12:00:00Z', toolCalls: [{
+        id: 'launch-old', name: 'workspace_launch', arguments: { kind: 'chat', title: 'Investigate failure' },
+        result: JSON.stringify({ sessionId: 'sess-native', status: 'idle' }),
+      }] }],
+    }} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText('Session started · Syndatis')).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Open session: Investigate failure' }).getAttribute('href')).toBe('/?session=sess-native');
+  });
+
   it('renders assistant messages streamed over SSE and calls sendSessionMessage on submit', async () => {
     render(
       <AgentSessionView

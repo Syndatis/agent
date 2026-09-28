@@ -68,6 +68,22 @@ describe('desktop API client', () => {
     expect(init?.credentials).toBe('include');
   });
 
+  test.each([true, false])('resolves an old workflow dashboard with archived project present=%s', async (exists) => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (url) => new Response(JSON.stringify(
+      String(url).includes('/api/workflow-history/sessions/')
+        ? { execution: { projectId: 'archived-project' } }
+        : { projects: exists ? [{ id: 'archived-project', archived: true }] : [] },
+    ), { status: 200, headers: { 'content-type': 'application/json' } }));
+    vi.stubGlobal('fetch', fetchMock);
+    const api = await import('../../src/lib/api.js');
+    api.setServerUrl('http://127.0.0.1:4040');
+    await expect(api.getWorkflowProjectId('old-execution')).resolves.toBe(exists ? 'archived-project' : 'general');
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(expect.arrayContaining([
+      'http://127.0.0.1:4040/api/workflow-history/sessions/old-execution',
+      'http://127.0.0.1:4040/api/projects?includeArchived=1',
+    ]));
+  });
+
   test('performs one re-login and retries a protected request after 401', async () => {
     localStorage.setItem('syndatis.apiKey', 'fresh-key');
     const fetchMock = vi

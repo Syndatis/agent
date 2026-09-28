@@ -38,6 +38,18 @@ const replay = (state: ViewState, events: SessionEventLike[]): ViewState =>
 const assistants = (s: ViewState) =>
   s.entries.filter((e): e is Extract<Entry, { kind: 'assistant' }> => e.kind === 'assistant');
 
+it('renders intermediate coding responses without ending the provider turn', () => {
+  let state = replay(seedFromSnapshot(snapshot()), [
+    { type: 'session_status', data: { status: 'running' } },
+    { type: 'message_assistant', data: { content: 'Inspecting the files.' } },
+    { type: 'session_status', data: { status: 'running' } },
+  ]);
+  expect(state).toMatchObject({ status: 'running', sending: true });
+  expect(assistants(state).map(entry => entry.content)).toContain('Inspecting the files.');
+  state = applyEvent(state, { type: 'done', data: { status: 'completed' } });
+  expect(state).toMatchObject({ status: 'completed', sending: false });
+});
+
 describe('seedFromSnapshot', () => {
   it('materialises user and assistant transcript messages, skipping system', () => {
     const state = seedFromSnapshot(

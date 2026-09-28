@@ -1,9 +1,12 @@
+import Add from '@mui/icons-material/Add';
 import AddComment from '@mui/icons-material/AddComment';
 import AutoAwesome from '@mui/icons-material/AutoAwesome';
 import Build from '@mui/icons-material/Build';
+import Dashboard from '@mui/icons-material/Dashboard';
 import Delete from '@mui/icons-material/Delete';
 import ExpandLess from '@mui/icons-material/ExpandLess';
 import ExpandMore from '@mui/icons-material/ExpandMore';
+import Forum from '@mui/icons-material/Forum';
 import People from '@mui/icons-material/People';
 import PlayArrow from '@mui/icons-material/PlayArrow';
 import Schema from '@mui/icons-material/Schema';
@@ -12,6 +15,7 @@ import VpnKey from '@mui/icons-material/VpnKey';
 import React, { useEffect, useState } from 'react';
 
 import {
+  createProject,
   deleteWorkflowHistory,
   generateChatTitle,
   getRecentChats,
@@ -20,8 +24,14 @@ import {
   type ProjectWithTasks,
   type RecentChatSummary,
   type RecentWorkflowSummary,
+  type WorkspaceScope,
 } from '../lib/api';
-import { scopeLabel } from '../lib/workspace-scope';
+import {
+  GENERAL_PROJECT_ID,
+  defaultTaskId,
+  normalizeScopeName,
+  scopeLabel,
+} from '../lib/workspace-scope';
 
 import styles from './Sidebar.module.css';
 
@@ -29,6 +39,12 @@ type RecentChat = RecentChatSummary;
 type RecentWorkflow = RecentWorkflowSummary;
 
 export interface SidebarProps {
+  /** Open the workspace overview. `''` = All projects; `undefined` keeps the current selection. */
+  onOpenOverview?: (projectId?: string) => void;
+  /** Open a new chat pre-filed under a scope (general / project / project+task). */
+  onScopedChat?: (scope: WorkspaceScope) => void;
+  /** The project currently shown in the overview, so its row reads as selected. */
+  activeProjectId?: string;
   onNewChat?: () => void;
   onLoadChat?: (sessionId: string) => void;
   /**
@@ -60,8 +76,14 @@ export interface SidebarProps {
  *   - Chat list is sourced from /api/chat-history/sessions (via
  *     `getRecentChats`) which returns `sessionId`/`createdAt` (camelCase)
  *     — updated from the snake_case Electron shape.
+ *   - Projects live here now (they used to sit in the WorkspaceHub main pane):
+ *     picking one focuses the overview, and each row carries a "chat about
+ *     this project" shortcut.
  */
 const Sidebar: React.FC<SidebarProps> = ({
+  onOpenOverview,
+  onScopedChat,
+  activeProjectId,
   onNewChat,
   onLoadChat,
   onLoadWorkflow,
@@ -76,11 +98,13 @@ const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const [recentChats, setRecentChats] = useState<RecentChat[]>([]);
   /**
-   * Only needed to turn a chat's project/task ids into names. Archived rows
-   * are included: a chat filed under an archived project still has to say so
-   * rather than showing a bare slug.
+   * Drives both the Projects list and the project/task names on the chat
+   * rows. Archived rows are fetched so a chat filed under an archived project
+   * still names it rather than showing a bare slug; the Projects list hides
+   * them unless "Include archived" is on.
    */
   const [projects, setProjects] = useState<ProjectWithTasks[]>([]);
+  const [includeArchivedProjects, setIncludeArchivedProjects] = useState(false);
   const [loadingChats, setLoadingChats] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isHistoryCollapsed, setIsHistoryCollapsed] = useState(true);
@@ -88,7 +112,8 @@ const Sidebar: React.FC<SidebarProps> = ({
   const [recentWorkflows, setRecentWorkflows] = useState<RecentWorkflow[]>([]);
   const [loadingWorkflows, setLoadingWorkflows] = useState(true);
   const [workflowError, setWorkflowError] = useState<string | null>(null);
-  const [isWorkflowHistoryCollapsed, setIsWorkflowHistoryCollapsed] = useState(true);
+  /** Recent workflows start hidden — the section is opened on demand to keep the rail compact. */
+  const [workflowsHidden, setWorkflowsHidden] = useState(true);
   const [deletingWorkflowId, setDeletingWorkflowId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -106,9 +131,6 @@ const Sidebar: React.FC<SidebarProps> = ({
         setError(err instanceof Error ? err.message : 'Failed to load recent chats');
         setLoadingChats(false);
       });
-    // Names for the scope labels. A failure here must not blank the chat list
-    // it decorates, so it resolves to an empty listing and the rows fall back
-    // to their ids.
     listProjects(true)
       .then((rows) => {
         if (mounted) setProjects(rows);
@@ -167,6 +189,22 @@ const Sidebar: React.FC<SidebarProps> = ({
     else if (label) alert(`${label} coming in Phase 3d`);
   };
 
+  const handleCreateProject = async () => {
+    const name = normalizeScopeName(
+      typeof window !== 'undefined' && typeof window.prompt === 'function'
+        ? window.prompt('Name the new project')
+        : null,
+    );
+    if (!name) return;
+    try {
+      const created = await createProject(name);
+      setProjects((prev) => [...prev.filter((p) => p.id !== created.id), created]);
+      onOpenOverview?.(created.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create project');
+    }
+  };
+
   const handleDeleteWorkflow = async (executionId: string, e: React.MouseEvent) => {
     // stopPropagation so the trash click doesn't also open the run.
     e.stopPropagation();
@@ -187,9 +225,26 @@ const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const chatsToShow = isHistoryCollapsed ? recentChats.slice(0, 5) : recentChats;
-  const workflowsToShow = isWorkflowHistoryCollapsed
-    ? recentWorkflows.slice(0, 5)
-    : recentWorkflows;
+  const workflowsToShow = recentWorkflows.slice(0, 5);
+  const projectList = projects
+    .filter((p) => includeArchivedProjects || !p.archived)
+    .sort(
+      (a, b) =>
+        Number(b.id === GENERAL_PROJECT_ID) - Number(a.id === GENERAL_PROJECT_ID) ||
+        a.name.localeCompare(b.name),
+    );
+
+  const commands: Array<{ key: string; icon: React.ReactNode; label: string; onClick: () => void }> = [
+    { key: 'overview', icon: <Dashboard fontSize="small" />, label: 'Project overview', onClick: () => handleOpen(() => onOpenOverview?.(), 'Project overview') },
+    { key: 'general-chat', icon: <Forum fontSize="small" />, label: 'General chat', onClick: () => handleOpen(() => onScopedChat?.({ projectId: GENERAL_PROJECT_ID, taskId: defaultTaskId(GENERAL_PROJECT_ID) }), 'General chat') },
+    { key: 'new-chat', icon: <AddComment fontSize="small" />, label: 'New Chat', onClick: handleNewChat },
+    { key: 'workflow-runner', icon: <PlayArrow fontSize="small" />, label: 'Run Workflow', onClick: () => handleOpen(onOpenWorkflowRunner, 'Workflow Runner') },
+    { key: 'workflow-editor', icon: <Schema fontSize="small" />, label: 'Workflow Editor', onClick: () => handleOpen(onOpenWorkflowEditor, 'Workflow Editor') },
+    { key: 'connections', icon: <SettingsEthernet fontSize="small" />, label: 'Connection Editor', onClick: () => handleOpen(onOpenConnectionEditor, 'Connection Editor') },
+    { key: 'personas', icon: <People fontSize="small" />, label: 'Persona Editor', onClick: () => handleOpen(onOpenPersonaEditor, 'Persona Editor') },
+    { key: 'mcp', icon: <Build fontSize="small" />, label: 'MCP Server Editor', onClick: () => handleOpen(onOpenMcpEditor, 'MCP Server Editor') },
+    { key: 'api-keys', icon: <VpnKey fontSize="small" />, label: 'API Key Manager', onClick: () => handleOpen(onOpenApiKeyManager, 'API Key Manager') },
+  ];
 
   const formatStatusBadge = (status: RecentWorkflow['status']): { label: string; color: string } => {
     switch (status) {
@@ -205,52 +260,69 @@ const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <div className={styles.sidebar}>
-      <div className={styles.actionBar}>
-        <button className={styles.actionButton} onClick={handleNewChat} title="New Chat">
-          <AddComment fontSize="small" />
-        </button>
-        <button
-          className={styles.actionButton}
-          onClick={() => handleOpen(onOpenWorkflowEditor, 'Workflow Editor')}
-          title="Workflow Editor"
-        >
-          <Schema fontSize="small" />
-        </button>
-        <button
-          className={styles.actionButton}
-          onClick={() => handleOpen(onOpenConnectionEditor, 'Connection Editor')}
-          title="Connection Editor"
-        >
-          <SettingsEthernet fontSize="small" />
-        </button>
-        <button
-          className={styles.actionButton}
-          onClick={() => handleOpen(onOpenPersonaEditor, 'Persona Editor')}
-          title="Persona Editor"
-        >
-          <People fontSize="small" />
-        </button>
-        <button
-          className={styles.actionButton}
-          onClick={() => handleOpen(onOpenMcpEditor, 'MCP Server Editor')}
-          title="MCP Server Editor"
-        >
-          <Build fontSize="small" />
-        </button>
-        <button
-          className={styles.actionButton}
-          onClick={() => handleOpen(onOpenApiKeyManager, 'API Key Manager')}
-          title="API Key Manager"
-        >
-          <VpnKey fontSize="small" />
-        </button>
-        <button
-          className={styles.actionButton}
-          onClick={() => handleOpen(onOpenWorkflowRunner, 'Workflow Runner')}
-          title="Workflow Runner"
-        >
-          <PlayArrow fontSize="small" />
-        </button>
+      <div className={styles.commandGrid} aria-label="Commands">
+        {commands.map((c) => (
+          <button key={c.key} className={styles.commandButton} onClick={c.onClick} title={c.label}>
+            {c.icon}
+            <span>{c.label}</span>
+          </button>
+        ))}
+      </div>
+
+      <div className={styles.projectsSection}>
+        <div className={styles.historyHeader}>
+          <h3>Projects</h3>
+          <button
+            className={styles.historyToggle}
+            onClick={() => void handleCreateProject()}
+            aria-label="Create project"
+            title="Create project"
+          >
+            <Add fontSize="small" />
+          </button>
+        </div>
+        <ul className={styles.projectList}>
+          <li className={styles.projectRow}>
+            <button
+              type="button"
+              className={`${styles.projectButton} ${activeProjectId === '' ? styles.projectActive : ''}`}
+              onClick={() => onOpenOverview?.('')}
+              title="All projects"
+            >
+              <span className={styles.projectName}>All projects</span>
+            </button>
+          </li>
+          {projectList.map((p) => (
+            <li key={p.id} className={styles.projectRow}>
+              <button
+                type="button"
+                className={`${styles.projectButton} ${activeProjectId === p.id ? styles.projectActive : ''}`}
+                onClick={() => onOpenOverview?.(p.id)}
+                title={p.name}
+              >
+                <span className={styles.projectName}>{p.name}</span>
+                {p.archived && <span className={styles.projectArchived}>archived</span>}
+              </button>
+              <button
+                type="button"
+                className={styles.historyAction}
+                onClick={() => onScopedChat?.({ projectId: p.id, taskId: defaultTaskId(p.id) })}
+                title={`New chat about ${p.name}`}
+                aria-label={`New chat about ${p.name}`}
+              >
+                <AddComment fontSize="small" />
+              </button>
+            </li>
+          ))}
+        </ul>
+        <label className={styles.projectsArchiveToggle}>
+          <input
+            type="checkbox"
+            checked={includeArchivedProjects}
+            onChange={(e) => setIncludeArchivedProjects(e.target.checked)}
+          />
+          Include archived
+        </label>
       </div>
 
       <div className={styles.historySection}>
@@ -330,14 +402,14 @@ const Sidebar: React.FC<SidebarProps> = ({
           <h3>Recent Workflows</h3>
           <button
             className={styles.historyToggle}
-            onClick={() => setIsWorkflowHistoryCollapsed(!isWorkflowHistoryCollapsed)}
-            aria-label={isWorkflowHistoryCollapsed ? 'Show all workflows' : 'Collapse workflow list'}
-            title={isWorkflowHistoryCollapsed ? 'Show all workflows' : 'Collapse workflow list'}
+            onClick={() => setWorkflowsHidden(!workflowsHidden)}
+            aria-label={workflowsHidden ? 'Show recent workflows' : 'Hide recent workflows'}
+            title={workflowsHidden ? 'Show recent workflows' : 'Hide recent workflows'}
           >
-            {isWorkflowHistoryCollapsed ? <ExpandMore /> : <ExpandLess />}
+            {workflowsHidden ? <ExpandMore /> : <ExpandLess />}
           </button>
         </div>
-        {loadingWorkflows ? (
+        {!workflowsHidden && (loadingWorkflows ? (
           <div className={styles.historyEmpty}>Loading…</div>
         ) : workflowError ? (
           <div className={styles.historyError}>{workflowError}</div>
@@ -401,7 +473,7 @@ const Sidebar: React.FC<SidebarProps> = ({
               })
             )}
           </ul>
-        )}
+        ))}
       </div>
     </div>
   );

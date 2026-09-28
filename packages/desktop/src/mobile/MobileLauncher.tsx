@@ -4,8 +4,10 @@
  * prompt, MCP and plugin pickers are desktop work; a persona carries all of
  * that already.
  */
+import type { ExecutionSettings, TaskExecutor } from '@syndatis-agent/session-view';
 import React, { useEffect, useMemo, useState } from 'react';
 
+import ExecutionSelector from '../components/ExecutionSelector';
 import {
   createAgentSession,
   getConnections,
@@ -65,6 +67,9 @@ export const MobileLauncher: React.FC<{ onCreated: (id: string) => void; onCance
   onCreated,
   onCancel,
 }) => {
+  const [executor, setExecutor] = useState<TaskExecutor>('syndatis');
+  const [execution, setExecution] = useState<ExecutionSettings>({});
+  const [access, setAccess] = useState<'read-only' | 'workspace-write'>('read-only');
   const [mode, setMode] = useState<'chat' | 'workflow'>('chat');
   const [title, setTitle] = useState('');
   const [projects, setProjects] = useState<ProjectWithTasks[]>([]);
@@ -124,7 +129,10 @@ export const MobileLauncher: React.FC<{ onCreated: (id: string) => void; onCance
     try {
       rememberScope({ projectId, taskId });
       let id: string;
-      if (mode === 'chat') {
+      if (executor !== 'syndatis') {
+        if (!directory.trim()) throw new Error('Enter the working directory on the server.');
+        id = await createAgentSession({ type: 'coding', provider: executor, ...execution, access, projectDirectory: directory.trim(), projectId, taskId, title: title.trim() || undefined });
+      } else if (mode === 'chat') {
         if (!connectionId) throw new Error('Pick a connection.');
         if (!personaId) throw new Error('Pick a persona.');
         const dir = directory.trim();
@@ -139,6 +147,7 @@ export const MobileLauncher: React.FC<{ onCreated: (id: string) => void; onCance
           persona.systemPrompt?.trim() || (await getPersonaPrompt(personaId).catch(() => '')) || undefined;
         id = await createAgentSession({
           type: 'chat',
+          ...execution,
           connectionId,
           personaId,
           systemPrompt: prompt,
@@ -156,6 +165,7 @@ export const MobileLauncher: React.FC<{ onCreated: (id: string) => void; onCance
         if (missing.length) throw new Error(`Fill in: ${missing.map((p) => p.label ?? p.name).join(', ')}`);
         id = await createAgentSession({
           type: 'workflow',
+          ...execution,
           workflowId,
           params: coerceParams(wfParams, params),
           title: title.trim() || undefined,
@@ -190,7 +200,7 @@ export const MobileLauncher: React.FC<{ onCreated: (id: string) => void; onCance
               type="button"
               className={styles.segment}
               aria-pressed={mode === 'workflow'}
-              onClick={() => setMode('workflow')}
+              disabled={executor !== 'syndatis'} onClick={() => setMode('workflow')}
             >
               Workflow
             </button>
@@ -233,17 +243,11 @@ export const MobileLauncher: React.FC<{ onCreated: (id: string) => void; onCance
               ))}
             </select>
           </label>
-          <label className={styles.field}>
-            <span className={styles.label}>Connection</span>
-            <select className={styles.select} value={connectionId} onChange={(e) => setConnectionId(e.target.value)}>
-              {connections.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name || c.id}
-                </option>
-              ))}
-            </select>
-          </label>
-          {mode === 'chat' ? (
+          <ExecutionSelector executor={executor} onExecutorChange={(value) => { setExecutor(value); setMode('chat'); }} settings={execution} onChange={setExecution} connections={connections} connectionId={connectionId} onConnectionChange={setConnectionId} disabled={busy} />
+          {executor !== 'syndatis' ? <>
+            <label className={styles.field}>Working directory on server<input className={styles.input} value={directory} onChange={(e) => setDirectory(e.target.value)} required /></label>
+            <label className={styles.field}>Access<select className={styles.select} value={access} onChange={(e) => setAccess(e.target.value as typeof access)}><option value="read-only">Read only</option><option value="workspace-write">Allow workspace changes</option></select></label>
+          </> : mode === 'chat' ? (
             <>
               <label className={styles.field}>
                 <span className={styles.label}>Persona</span>

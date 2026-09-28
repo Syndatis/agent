@@ -9,6 +9,7 @@
  */
 
 import type { StateConfig } from '@syndatis-agent/core/types';
+import type { ExecutionSettings } from '@syndatis-agent/session-view';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { useShowReasoning } from '../hooks/useShowReasoning';
@@ -33,6 +34,7 @@ import {
 
 import AgentSessionView from './AgentSessionView';
 import DirectoryPicker from './DirectoryPicker';
+import ExecutionSelector from './ExecutionSelector';
 import Message from './Message';
 import Select from './Select';
 import { WorkflowStateModal } from './stateeditor/StateModal';
@@ -999,6 +1001,7 @@ const TestRunModal: React.FC<TestRunModalProps> = ({
     ),
   );
   const [runConnectionId, setRunConnectionId] = useState(editorConnectionId);
+  const [execution, setExecution] = useState<ExecutionSettings>({});
   const [submitting, setSubmitting] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
@@ -1042,6 +1045,7 @@ const TestRunModal: React.FC<TestRunModalProps> = ({
       const { sessionId } = await testRunWorkflowEditor(editorId, {
         params,
         connectionId: runConnectionId || undefined,
+        ...execution,
       });
       onLaunched(sessionId);
     } catch (err) {
@@ -1055,16 +1059,7 @@ const TestRunModal: React.FC<TestRunModalProps> = ({
     <div className={styles.modal} onClick={onClose}>
       <div className={styles.modalCard} onClick={(e) => e.stopPropagation()}>
         <h3>Test Run</h3>
-        <div className={styles.field}>
-          <label>Run with connection</label>
-          <Select
-            value={runConnectionId}
-            onChange={setRunConnectionId}
-            options={connections.map((c) => ({ value: c.id, label: `${c.name} (${c.provider})` }))}
-            disabled={submitting}
-            emptyLabel="No connections configured"
-          />
-        </div>
+        <ExecutionSelector executor="syndatis" settings={execution} onChange={setExecution} connections={connections} connectionId={runConnectionId} onConnectionChange={setRunConnectionId} disabled={submitting} nativeReason="State-machine workflows run on the Syndatis executor. These settings apply to the default workflow model; explicitly configured role connections keep their own models." />
         {fields.length > 0 && (
           <div className={styles.field}>
             <label>

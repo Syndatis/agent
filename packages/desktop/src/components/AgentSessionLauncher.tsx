@@ -10,10 +10,8 @@
  * the project says what body of work the session belongs to. Conflating them
  * is the easy mistake — several projects can live in one checkout.
  *
- * Task mode is intentionally disabled — the server-side TaskSession
- * adapter is in flight and not yet wired end-to-end.
  */
-
+import type { ExecutionSettings, TaskExecutor } from '@syndatis-agent/session-view';
 import React, { useEffect, useState } from 'react';
 
 import type {
@@ -58,6 +56,7 @@ import {
 
 import styles from './AgentSessionLauncher.module.css';
 import DirectoryPicker from './DirectoryPicker';
+import ExecutionSelector from './ExecutionSelector';
 import Select from './Select';
 import WorkflowParamInput from './WorkflowParamInput';
 import WorkflowToolsPicker, { buildWorkflowToolSpecs } from './WorkflowToolsPicker';
@@ -66,6 +65,13 @@ export type LauncherMode = 'chat' | 'workflow' | 'iterative';
 
 export interface AgentSessionLauncherProps {
   initialMode?: LauncherMode;
+  /**
+   * When provided (a project/task "chat" button), the launcher opens filed
+   * under this scope instead of the one remembered from the last launch.
+   * Re-applied whenever it changes so repeated clicks re-scope a
+   * still-mounted launcher.
+   */
+  initialScope?: WorkspaceScope;
   onCreated: (sessionId: string) => void;
   onCancel?: () => void;
   /**
@@ -79,10 +85,14 @@ export interface AgentSessionLauncherProps {
 
 const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
   initialMode = 'chat',
+  initialScope,
   onCreated,
   onCancel,
   connectionsVersion = 0,
 }) => {
+  const [executor, setExecutor] = useState<TaskExecutor>('syndatis');
+  const [settings, setSettings] = useState<ExecutionSettings>({});
+  const [access, setAccess] = useState<'read-only' | 'workspace-write'>('read-only');
   const [mode, setMode] = useState<LauncherMode>(initialMode);
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [personas, setPersonas] = useState<PersonaConfig[]>([]);
@@ -107,7 +117,7 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
    */
   const [projects, setProjects] = useState<ProjectWithTasks[]>([]);
   const [scope, setScope] = useState<WorkspaceScope>(() =>
-    resolveScopeSelection([], readRememberedScope()),
+    resolveScopeSelection([], initialScope ?? readRememberedScope()),
   );
   /** Registry ids of workflows the user chose to expose as chat tools. */
   const [chatWorkflowIds, setChatWorkflowIds] = useState<Set<string>>(new Set());
@@ -183,7 +193,7 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
         setNativePlugins(pl);
         setWorkflows(ws);
         setProjects(projs);
-        setScope(resolveScopeSelection(projs, readRememberedScope()));
+        setScope(resolveScopeSelection(projs, initialScope ?? readRememberedScope()));
         if (cs.length > 0 && !connectionId) setConnectionId(cs[0].id);
         if (root) setProjectDirectory((prev) => prev || root);
       })
@@ -198,6 +208,13 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
     // added connection appears without a full app reload.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connectionsVersion]);
+
+  // A project/task "chat" button can re-target a launcher that is already
+  // mounted; resolve the requested scope against whatever projects we hold.
+  useEffect(() => {
+    if (initialScope) setScope(resolveScopeSelection(projects, initialScope));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialScope]);
 
   const toggleMcpServer = (name: string) => {
     setSelectedMcpServers((prev) => {
@@ -274,7 +291,10 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
     setBusy(true);
     try {
       let params: CreateSessionParams;
-      if (mode === 'chat') {
+      if (executor !== 'syndatis') {
+        if (!projectDirectory.trim()) throw new Error('Please choose a working directory');
+        params = { type: 'coding', provider: executor, ...settings, access, projectDirectory: projectDirectory.trim(), ...scope, title: title.trim() || undefined };
+      } else if (mode === 'chat') {
         if (!connectionId) {
           throw new Error('Please select a connection');
         }
@@ -311,6 +331,7 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
 
         params = {
           type: 'chat',
+          ...settings,
           connectionId,
           ...(chatConfigMode === 'persona' ? { personaId } : {}),
           systemPrompt: resolvedPrompt,
@@ -364,6 +385,7 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
         const isIterative = mode === 'iterative';
         params = {
           type: 'workflow',
+          ...settings,
           workflowId,
           title: title.trim() || undefined,
           projectId: scope.projectId,
@@ -389,7 +411,7 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
       // Iterative: offer to save the first-run params as this workflow's
       // defaults when they differ from what's stored. Pause before
       // navigating so the user can choose.
-      if (mode === 'iterative') {
+      if (executor === 'syndatis' && mode === 'iterative') {
         const selectedWorkflow = workflows.find((w) => w.id === workflowId);
         const enteredParams = (params as { params?: Record<string, unknown> }).params ?? {};
         const currentDefaults = selectedWorkflow?.config.defaultParams ?? {};
@@ -477,7 +499,8 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
     <div className={styles.container}>
       <h2 className={styles.title}>New agent session</h2>
 
-      <div className={styles.typeRow}>
+      <ExecutionSelector executor={executor} onExecutorChange={(value) => { setExecutor(value); setMode('chat'); }} settings={settings} onChange={setSettings} connections={connections} connectionId={connectionId} onConnectionChange={setConnectionId} disabled={busy} />
+      {executor === 'syndatis' && <div className={styles.typeRow}>
         <div className={typeOptionClass('chat')} onClick={() => setMode('chat')}>
           <span className={styles.typeLabel}>Chat</span>
           <span className={styles.typeHint}>Free-form conversation</span>
@@ -490,7 +513,7 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
           <span className={styles.typeLabel}>Iterative</span>
           <span className={styles.typeHint}>Chat-driven workflow with memory</span>
         </div>
-      </div>
+      </div>}
 
       <div className={styles.field}>
         <label className={styles.fieldLabel} htmlFor="session-title">
@@ -547,32 +570,7 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
         </span>
       </div>
 
-      {(mode === 'chat' || mode === 'workflow') && (
-        <div className={styles.field}>
-          <label className={styles.fieldLabel} htmlFor="connection-picker">
-            Connection
-            {mode === 'workflow' && <span className={styles.typeHint}> (optional — workflow uses the server default when blank)</span>}
-          </label>
-          <Select
-            id="connection-picker"
-            value={connectionId}
-            onChange={setConnectionId}
-            placeholder={connections.length === 0 ? 'No connections found' : 'Select a connection'}
-            emptyLabel="No connections found"
-            options={[
-              ...(mode === 'workflow'
-                ? [{ value: '', label: '— server default —' }]
-                : []),
-              ...connections.map((c) => ({
-                value: c.id,
-                label: `${c.name} (${c.provider}/${c.model})`,
-              })),
-            ]}
-          />
-        </div>
-      )}
-
-      {mode === 'chat' && (
+      {executor === 'syndatis' && mode === 'chat' && (
         <>
           <div className={styles.field}>
             <label className={styles.fieldLabel} htmlFor="chat-project-dir">
@@ -740,7 +738,7 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
         </>
       )}
 
-      {(mode === 'workflow' || mode === 'iterative') && (
+      {executor === 'syndatis' && (mode === 'workflow' || mode === 'iterative') && (
         <>
           <div className={styles.field}>
             <label className={styles.fieldLabel} htmlFor="workflow-picker">
@@ -864,6 +862,11 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
         </>
       )}
 
+      {executor !== 'syndatis' && <>
+        <div className={styles.field}><label className={styles.fieldLabel} htmlFor="coding-project-dir">Working directory on server</label><DirectoryPicker id="coding-project-dir" value={projectDirectory} onChange={setProjectDirectory} /></div>
+        <div className={styles.field}><label className={styles.fieldLabel} htmlFor="coding-access">Access</label><select id="coding-access" className={styles.fieldInput} value={access} onChange={(e) => setAccess(e.target.value as typeof access)}><option value="read-only">Read only</option><option value="workspace-write">Allow workspace changes</option></select></div>
+        <p className={styles.typeHint}>Shared knowledge is connected automatically. Describe the assignment in the conversation after creating the session.</p>
+      </>}
       {error && <div className={styles.errorBanner}>{error}</div>}
 
       <div className={styles.actions}>

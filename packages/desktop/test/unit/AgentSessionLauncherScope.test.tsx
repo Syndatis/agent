@@ -67,6 +67,7 @@ let projectListing: ProjectWithTasks[] = [general];
 
 vi.mock('../../src/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/lib/api')>()),
+  getExecutorModels: async () => ({ models: [{ id: 'chosen-model', name: 'Chosen model', efforts: ['low', 'high'] }], efforts: ['low', 'high'] }),
   getConnections: async () => [
     { id: 'conn-1', name: 'Local', provider: 'ollama', model: 'llama' },
   ],
@@ -150,6 +151,33 @@ describe('AgentSessionLauncher — project and task', () => {
 
     render(<AgentSessionLauncher onCreated={() => {}} />);
     await screen.findByText('My RPG Engine');
+  });
+
+  test.each(['claude-code', 'codex'])('starts %s with the chosen model and effort', async (executor) => {
+    render(<AgentSessionLauncher onCreated={() => {}} />);
+    await screen.findByText('General');
+    fireEvent.change(screen.getByLabelText('Executor'), { target: { value: executor } });
+    await screen.findByRole('option', { name: 'Chosen model' });
+    fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'chosen-model' } });
+    fireEvent.change(screen.getByLabelText('Effort'), { target: { value: 'high' } });
+    fireEvent.click(screen.getByText('Create session'));
+    await waitFor(() => expect(createSessionSpy).toHaveBeenCalledWith(expect.objectContaining({ type: 'coding', provider: executor, model: 'chosen-model', effort: 'high', projectDirectory: '/devel/checkout' })));
+  });
+
+  test('switching executor clears model and effort and uses native settings for Syndatis', async () => {
+    render(<AgentSessionLauncher onCreated={() => {}} />);
+    await screen.findByRole('option', { name: 'Chosen model' });
+    fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'chosen-model' } });
+    fireEvent.change(screen.getByLabelText('Effort'), { target: { value: 'high' } });
+    fireEvent.change(screen.getByLabelText('Executor'), { target: { value: 'codex' } });
+    expect((screen.getByLabelText('Model') as HTMLSelectElement).value).toBe('');
+    expect((screen.getByLabelText('Effort') as HTMLSelectElement).value).toBe('');
+    fireEvent.change(screen.getByLabelText('Executor'), { target: { value: 'syndatis' } });
+    await screen.findByRole('option', { name: 'Chosen model' });
+    fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'chosen-model' } });
+    fireEvent.change(screen.getByLabelText('Effort'), { target: { value: 'low' } });
+    fireEvent.click(screen.getByText('Create session'));
+    await waitFor(() => expect(createSessionSpy).toHaveBeenCalledWith(expect.objectContaining({ type: 'chat', connectionId: 'conn-1', model: 'chosen-model', effort: 'low' })));
   });
 
   test('a scope is only remembered once the server accepted the session', async () => {

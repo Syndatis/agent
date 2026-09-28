@@ -634,6 +634,12 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       return state;
     }
 
+    case 'session_status': {
+      state.status = normaliseStatus(str(data.status));
+      state.sending = state.status === 'running';
+      return state;
+    }
+
     case 'done': {
       state.status = normaliseStatus(str((data as { status?: string }).status) || 'completed');
       state.sending = false;

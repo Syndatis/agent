@@ -6,3 +6,4 @@
  */
 export * from './transcript.js';
 export * from './session-wire.js';
+export * from './workspace.js';

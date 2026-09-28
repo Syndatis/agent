@@ -316,6 +316,8 @@ export function applySessionEvent(state: SessionViewState, event: SessionEvent):
   const execLog = pairedLog ?? (standaloneLog ? [...state.execLog, standaloneLog] : state.execLog);
 
   switch (event.type) {
+    case 'session_status':
+      return { ...state, execLog, liveStatus: data.status, sending: data.status === 'running' };
     case 'message_user':
     case 'token':
     case 'reasoning_token':

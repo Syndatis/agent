@@ -18,6 +18,21 @@ function event(type: string, data: Record<string, unknown> = {}, emitter?: strin
 }
 
 describe('desktop session event projection', () => {
+  it('keeps a coding turn active across intermediate messages and permission answers until done', () => {
+    let state = initialSessionViewState();
+    for (const next of [
+      event('session_status', { status: 'running' }),
+      event('message_assistant', { content: 'I will inspect the files.' }),
+      event('session_status', { status: 'running' }),
+      event('human_input_required', { prompt: 'Run tests?', options: [] }),
+      event('human_input_received'),
+      event('session_status', { status: 'running' }),
+    ]) state = applySessionEvent(state, next);
+    expect(state).toMatchObject({ liveStatus: 'running', sending: true, awaitingInput: false });
+    state = applySessionEvent(state, event('done', { status: 'completed' }));
+    expect(state).toMatchObject({ liveStatus: 'completed', sending: false });
+  });
+
   it('seeds a running snapshot as locked and does not let a stale seed undo a terminal event', () => {
     const running = seedSessionViewState(initialSessionViewState(), {
       currentState: 'research',

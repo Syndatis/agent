@@ -54,6 +54,7 @@ import {
 import styles from './AgentSessionView.module.css';
 import ExecutionLog from './ExecutionLog';
 import Message, { MessageTextBlock, ThinkingBlock } from './Message';
+import ProjectDashboardLink from './ProjectDashboardLink';
 import ProjectFolderView from './ProjectFolderView';
 import {
   SessionViewState,
@@ -61,6 +62,7 @@ import {
   initialSessionViewState,
   seedSessionViewState,
 } from './sessionEventReducer';
+import SessionLaunchNotice from './SessionLaunchNotice';
 import TranscriptTree from './TranscriptTree';
 import WorkflowGraphView from './WorkflowGraphView';
 import WorkflowOutputModal from './WorkflowOutputModal';
@@ -69,6 +71,8 @@ export interface AgentSessionViewProps {
   sessionId: string;
   session?: SessionSnapshot;
   onClosed?: (sessionId: string) => void;
+  onOpenSession?: (sessionId: string) => void;
+  onOpenProject?: (projectId: string) => void;
 }
 
 // ---- reducer action types ----------------------------------------
@@ -313,7 +317,8 @@ ChatComposer.displayName = 'ChatComposer';
 const SharedEntryRow: React.FC<{
   entry: SharedEntry;
   showReasoning: boolean;
-}> = ({ entry, showReasoning }) => {
+  onOpenSession?: (sessionId: string) => void;
+}> = ({ entry, showReasoning, onOpenSession }) => {
   if (entry.kind === 'narration') {
     return (
       <div data-testid="msg-narration" className={styles.narration}>
@@ -406,6 +411,7 @@ const SharedEntryRow: React.FC<{
     <ToolCallPanel
       key={tc.id}
       call={tc.error != null && tc.result === undefined ? { ...tc, result: tc.error } : tc}
+      onOpenSession={onOpenSession}
     />
   );
 
@@ -478,7 +484,8 @@ const SharedEntryRow: React.FC<{
 
 const ToolCallPanel: React.FC<{
   call: SharedToolCallEntry;
-}> = ({ call }) => {
+  onOpenSession?: (sessionId: string) => void;
+}> = ({ call, onOpenSession }) => {
   // Workflow tool calls (run_*) drive a live sub-window, so default them to
   // expanded; ordinary tool calls stay collapsed. The header ▾/▸ toggles the
   // whole panel — including the sub-window.
@@ -493,25 +500,28 @@ const ToolCallPanel: React.FC<{
   const statusText =
     call.status === 'pending' ? 'running…' : call.status === 'error' ? 'error' : 'done';
   return (
-    <div className={styles.toolPanel}>
-      <div className={styles.toolPanelHeader} onClick={() => setExpanded((e) => !e)}>
-        <span>{expanded ? '▾' : '▸'}</span>
-        <span className={styles.toolPanelName}>{call.name}</span>
-        <span className={styles.toolPanelStatus}>{statusText}</span>
-      </div>
-      {expanded && (
-        <div className={styles.toolPanelBody}>
-          <span className={styles.toolPanelLabel}>arguments</span>
-          {formatToolArgs(call.args) || '(none)'}
-          {call.result !== undefined && !isDelegatingCall && (
-            <>
-              <span className={styles.toolPanelLabel}>result</span>
-              {formatToolArgs(call.result)}
-            </>
-          )}
+    <>
+      <SessionLaunchNotice call={call} onOpenSession={onOpenSession} />
+      <div className={styles.toolPanel}>
+        <div className={styles.toolPanelHeader} onClick={() => setExpanded((e) => !e)}>
+          <span>{expanded ? '▾' : '▸'}</span>
+          <span className={styles.toolPanelName}>{call.name}</span>
+          <span className={styles.toolPanelStatus}>{statusText}</span>
         </div>
-      )}
-    </div>
+        {expanded && (
+          <div className={styles.toolPanelBody}>
+            <span className={styles.toolPanelLabel}>arguments</span>
+            {formatToolArgs(call.args) || '(none)'}
+            {call.result !== undefined && !isDelegatingCall && (
+              <>
+                <span className={styles.toolPanelLabel}>result</span>
+                {formatToolArgs(call.result)}
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </>
   );
 };
 
@@ -602,6 +612,8 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   sessionId,
   session: initialSession,
   onClosed,
+  onOpenSession,
+  onOpenProject,
 }) => {
   const [session, setSession] = useState<SessionSnapshot | null>(initialSession ?? null);
   const [loading, setLoading] = useState(!initialSession);
@@ -898,8 +910,8 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
     session.type === 'chat' && typeof (session.metadata as any)?.projectDirectory === 'string'
       ? ((session.metadata as any).projectDirectory as string)
       : null;
-  const showInput = session.type === 'chat' || (isIterative && state.awaitingInput);
-  const showHumanInputForm = isWorkflow && !isIterative && state.awaitingInput && state.humanInput;
+  const showInput = (session.type === 'chat' && !state.awaitingInput) || (isIterative && state.awaitingInput);
+  const showHumanInputForm = !isIterative && state.awaitingInput && state.humanInput;
   // Iterative workflows are a chat experience: render the chat transcript +
   // composer (like a persona chat), NOT the workflow graph/inspector view.
   // Only true (non-iterative) workflows get the workflow-graph layout.
@@ -908,12 +920,13 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   return (
     <div className={styles.container}>
       <div className={styles.topBar}>
-        <span className={`${styles.badge} ${typeBadgeClass}`}>{session.type}</span>
+        <ProjectDashboardLink session={session} onOpenProject={onOpenProject} />
+        <span className={`${styles.badge} ${typeBadgeClass}`}>{session.metadata?.externalProvider === 'claude-code' ? 'Claude Code' : session.metadata?.externalProvider === 'codex' ? 'Codex' : session.metadata?.coordinator ? 'Coordinator' : session.type}</span>
         <span className={styles.title}>
           {session.title ??
             (session.type === 'chat' ? 'Chat session' : session.id.slice(0, 8))}
         </span>
-        {session.type !== 'chat' && (
+        {(session.type !== 'chat' || !!session.metadata?.externalProvider) && (
           <span className={`${styles.statusBadge} ${statusBadgeClass}`}>{effectiveStatus}</span>
         )}
         {state.tokenUsage && (() => {
@@ -948,7 +961,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
             </span>
           );
         })()}
-        {session.type === 'chat' && (
+        {session.type === 'chat' && !session.metadata?.externalProvider && (
           <button
             className={`${styles.compactButton} ${compacting ? styles.compactButtonBusy : ''}`}
             onClick={handleCompact}
@@ -1033,7 +1046,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
           }
           // Chat sessions interrupt via the send/stop button next to the
           // composer (see the input area), so no top-bar Interrupt here.
-          if (session?.type === 'chat') return null;
+          if (session?.type === 'chat' && (!session.metadata?.externalProvider || !isLive)) return null;
           return (
             <button className={styles.barButton} onClick={handleInterrupt} title="Interrupt">
               Interrupt
@@ -1310,7 +1323,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
                 state={shared}
                 entries={visibleEntries}
                 renderEntry={(entry) => (
-                  <SharedEntryRow key={entry.id} entry={entry} showReasoning={showReasoning} />
+                  <SharedEntryRow key={entry.id} entry={entry} showReasoning={showReasoning} onOpenSession={onOpenSession} />
                 )}
               />
             )}

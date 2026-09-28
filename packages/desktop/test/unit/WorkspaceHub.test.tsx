@@ -1,0 +1,77 @@
+/** @vitest-environment jsdom */
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import React from 'react';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+
+import WorkspaceHub from '../../src/components/WorkspaceHub';
+import * as api from '../../src/lib/api';
+
+vi.mock('../../src/lib/api', () => ({
+  getWorkspaceOverview: vi.fn(), getConnections: vi.fn().mockResolvedValue([]),
+  getExecutorModels: vi.fn().mockResolvedValue({ models: [{ id: 'test-model', name: 'Test model', efforts: ['low', 'high'] }], efforts: ['low', 'high'] }),
+  createAgentSession: vi.fn().mockResolvedValue('created'), sendSessionMessage: vi.fn().mockResolvedValue(undefined),
+  updateWorkStatus: vi.fn().mockResolvedValue(undefined), createProject: vi.fn(), createTask: vi.fn(),
+}));
+const now = '2026-09-27T10:00:00Z';
+const project = { id: 'demo', name: 'Demo project', archived: false, builtin: false, createdAt: now, updatedAt: now, status: 'active' as const,
+  tasks: [{ id: 'demo:default', projectId: 'demo', name: 'Default', archived: false, builtin: true, createdAt: now, updatedAt: now, status: 'blocked' as const, statusNote: 'Review needed' }] };
+const overview = { generatedAt: now, projects: [project], historyLimits: { chats: 2000, workflows: 200 }, historyMayBeTruncated: false,
+  sessions: [{ id: 'session-1', kind: 'codex' as const, title: 'Fix the parser', status: 'completed', updatedAt: now, projectId: 'demo', taskId: 'demo:default', summary: 'Added UTF-8 handling and verified tests.' }] };
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(api.getWorkspaceOverview).mockResolvedValue(structuredClone(overview));
+  HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', ''); };
+});
+afterEach(cleanup);
+
+test('shows session outcomes and independent task status; opens the original session', async () => {
+  const open = vi.fn(); render(<WorkspaceHub onOpenSession={open} projectId="demo" />);
+  expect(await screen.findByText('Review needed')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /Fix the parser/ }));
+  expect(open).toHaveBeenCalledWith('session-1');
+  expect(screen.getByText('Blocked')).toBeTruthy();
+});
+
+test('opens the requested project dashboard, including archived projects', async () => {
+  vi.mocked(api.getWorkspaceOverview).mockResolvedValue({ ...overview, projects: [{ ...project, archived: true }] });
+  render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" />);
+  expect(await screen.findByRole('heading', { name: 'Demo project' })).toBeTruthy();
+  expect(screen.getByRole('heading', { name: 'Project status' })).toBeTruthy();
+  expect(await screen.findByRole('button', { name: /Fix the parser/ })).toBeTruthy();
+  expect((screen.getByRole('checkbox', { name: 'Include archived' }) as HTMLInputElement).checked).toBe(true);
+});
+
+test('launches with the selected task, provider, directory and read-only default', async () => {
+  const open = vi.fn(); render(<WorkspaceHub onOpenSession={open} projectId="demo" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'New task' }));
+  fireEvent.change(screen.getByLabelText('Executor'), { target: { value: 'codex' } });
+  await screen.findByRole('option', { name: 'Test model' });
+  fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'test-model' } });
+  fireEvent.change(screen.getByLabelText('Effort'), { target: { value: 'high' } });
+  fireEvent.change(screen.getByLabelText('Working directory on server'), { target: { value: '/tmp/checkout' } });
+  fireEvent.change(screen.getByLabelText('Assignment'), { target: { value: 'Review the parser' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Launch task' }));
+  await waitFor(() => expect(open).toHaveBeenCalledWith('created'));
+  expect(api.createAgentSession).toHaveBeenCalledWith(expect.objectContaining({ type: 'coding', provider: 'codex', projectId: 'demo', taskId: 'demo:default', access: 'read-only', model: 'test-model', effort: 'high', projectDirectory: '/tmp/checkout' }));
+  expect(api.sendSessionMessage).toHaveBeenCalledWith('created', 'Review the parser');
+});
+
+test('saves a project status and next step through the API', async () => {
+  render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Update status' }));
+  fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'blocked' } });
+  fireEvent.change(screen.getByLabelText('Status note'), { target: { value: 'Tests need attention' } });
+  fireEvent.change(screen.getByLabelText('Next step'), { target: { value: 'Fix CI' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save status' }));
+  await waitFor(() => expect(api.updateWorkStatus).toHaveBeenCalledWith('projects', 'demo', { status: 'blocked', statusNote: 'Tests need attention', nextStep: 'Fix CI' }));
+});
+
+test('per-task and header buttons open a new chat scoped to the right project/task', async () => {
+  const onNewChat = vi.fn();
+  render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" onNewChat={onNewChat} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Chat' }));
+  expect(onNewChat).toHaveBeenCalledWith({ projectId: 'demo', taskId: 'demo:default' });
+  onNewChat.mockClear();
+  fireEvent.click(screen.getByRole('button', { name: 'New chat' }));
+  expect(onNewChat).toHaveBeenCalledWith({ projectId: 'demo', taskId: 'demo:default' });
+});

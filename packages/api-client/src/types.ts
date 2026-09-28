@@ -1,3 +1,4 @@
+import type { CodingSessionParams, WorkStatusFields } from '@syndatis-agent/session-view';
 export type {
   SessionEvent,
   SessionMessage,
@@ -103,7 +104,7 @@ export interface RecentChatSummary {
  * project can span several, which is why `projectDirectory` and `projectId`
  * are separate fields everywhere they meet.
  */
-export interface Project {
+export interface Project extends WorkStatusFields {
   id: string;
   name: string;
   description?: string;
@@ -116,7 +117,7 @@ export interface Project {
 }
 
 /** A subject inside a project that spans more than one session. */
-export interface Task {
+export interface Task extends WorkStatusFields {
   /** `<projectId>:<slug>`, so it is unique across projects and readable in a log. */
   id: string;
   projectId: string;
@@ -151,7 +152,7 @@ export interface ScopeDeletionResult {
   movedTo: WorkspaceScope;
 }
 
-export interface ScopeChanges {
+export interface ScopeChanges extends WorkStatusFields {
   name?: string;
   description?: string;
   archived?: boolean;
@@ -185,9 +186,13 @@ export type ModelProvider =
   | 'openai-compatible';
 
 export type CreateSessionParams =
+  | ({ type: 'coding' } & CodingSessionParams)
   | {
       type: 'chat';
+      coordinator?: boolean;
       connectionId?: string;
+      model?: string;
+      effort?: string;
       personaId?: string;
       systemPrompt?: string;
       title?: string;
@@ -216,6 +221,8 @@ export type CreateSessionParams =
       params?: Record<string, unknown>;
       title?: string;
       connectionId?: string;
+      model?: string;
+      effort?: string;
       /**
        * The project and task this run is filed under. A workflow run is a
        * session like any other and its knowledge is scoped the same way;

@@ -5,6 +5,8 @@
  */
 import React, { useCallback, useEffect, useState } from 'react';
 
+import WorkspaceHub from '../components/WorkspaceHub';
+import { readProjectLink, readSessionLink, updateProjectLink, updateSessionLink } from '../lib/session-links';
 import { detectSpeechBackend, type SpeechBackend } from '../lib/speech';
 
 import styles from './mobile.module.css';
@@ -13,7 +15,7 @@ import { MobileSessions } from './MobileSessions';
 import { MobileSessionView } from './MobileSessionView';
 import { MobileSettings, SPEECH_LANGUAGE_KEY, readSpeechLanguage } from './MobileSettings';
 
-type Screen = { name: 'sessions' } | { name: 'session'; id: string } | { name: 'new' } | { name: 'settings' };
+type Screen = { name: 'sessions' } | { name: 'session'; id: string } | { name: 'workspace'; projectId: string } | { name: 'new' } | { name: 'settings' };
 
 const REASONING_KEY = 'syndatis.mobile.showReasoning';
 
@@ -44,7 +46,15 @@ function currentServerUrl(): string {
 export const MobileApp: React.FC<{ detectSpeech?: () => Promise<SpeechBackend> }> = ({
   detectSpeech = detectSpeechBackend,
 }) => {
-  const [screen, setScreen] = useState<Screen>({ name: 'sessions' });
+  const [screen, setScreen] = useState<Screen>(() => {
+    const id = readSessionLink();
+    const projectId = readProjectLink();
+    return id ? { name: 'session', id } : projectId ? { name: 'workspace', projectId } : { name: 'sessions' };
+  });
+  useEffect(() => {
+    if (screen.name === 'workspace') updateProjectLink(screen.projectId || null);
+    else updateSessionLink(screen.name === 'session' ? screen.id : null);
+  }, [screen]);
   const [speech, setSpeech] = useState<SpeechBackend | null>(null);
   const [speechLanguage, setSpeechLanguage] = useState(readSpeechLanguage);
   const [showReasoning, setShowReasoning] = useState(() => readFlag(REASONING_KEY));
@@ -84,7 +94,11 @@ export const MobileApp: React.FC<{ detectSpeech?: () => Promise<SpeechBackend> }
   // Android's back gesture pops history; keep the screen stack in it so
   // "back" leaves a session instead of closing the app.
   useEffect(() => {
-    const onPop = () => setScreen({ name: 'sessions' });
+    const onPop = () => {
+      const id = readSessionLink();
+      const projectId = readProjectLink();
+      setScreen(id ? { name: 'session', id } : projectId ? { name: 'workspace', projectId } : { name: 'sessions' });
+    };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
@@ -117,8 +131,15 @@ export const MobileApp: React.FC<{ detectSpeech?: () => Promise<SpeechBackend> }
           showReasoning={showReasoning}
           onToggleReasoning={toggleReasoning}
           onBack={goSessions}
+          onOpenProject={(projectId) => { push({ name: 'workspace', projectId }); }}
         />
       )}
+      {screen.name === 'workspace' && <div className={styles.screen}>
+        <header className={styles.topBar}><button type="button" className={styles.iconButton} onClick={goSessions} aria-label="Back to sessions">‹</button><div className={styles.topTitle}>Project dashboard</div></header>
+        <WorkspaceHub projectId={screen.projectId}
+          onNewChat={() => push({ name: 'new' })}
+          onOpenSession={(id) => push({ name: 'session', id })} />
+      </div>}
       {screen.name === 'new' && (
         <MobileLauncher onCreated={(id) => setScreen({ name: 'session', id })} onCancel={goSessions} />
       )}

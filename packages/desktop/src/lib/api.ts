@@ -34,7 +34,7 @@ import {
 import type { PersonaConfig } from '@syndatis-agent/core/services/PersonaService';
 import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import type { StateGraphConfig } from '@syndatis-agent/core/types/state-machine';
-import type { SessionEvent, SessionSnapshot } from '@syndatis-agent/session-view';
+import type { CodingSessionParams, WorkspaceActivity, WorkStatusFields, SessionEvent, SessionSnapshot  } from '@syndatis-agent/session-view';
 
 import { resolveFetch, usesNativeFetch } from './native-fetch';
 import { subscribeOverFetch } from './sse-fetch';
@@ -744,7 +744,7 @@ export async function saveWorkflowEditor(
 
 export async function testRunWorkflowEditor(
   id: string,
-  payload: { params?: Record<string, unknown>; title?: string; connectionId?: string },
+  payload: { params?: Record<string, unknown>; title?: string; connectionId?: string; model?: string; effort?: string },
 ): Promise<{ sessionId: string }> {
   return request(`/api/workflow-editor/${encodeURIComponent(id)}/test-run`, {
     method: 'POST',
@@ -777,9 +777,13 @@ export interface ChatWorkflowToolSpec {
 }
 
 export type CreateSessionParams =
+  | ({ type: 'coding' } & CodingSessionParams)
   | {
       type: 'chat';
-      connectionId: string;
+      coordinator?: boolean;
+      connectionId?: string;
+      model?: string;
+      effort?: string;
       /** Persona this chat runs as; delegation policy is resolved server-side. */
       personaId?: string;
       systemPrompt?: string;
@@ -810,6 +814,8 @@ export type CreateSessionParams =
       taskId?: string;
       /** See server CreateWorkflowSessionParams — runtime-only flag. */
       connectionId?: string;
+      model?: string;
+      effort?: string;
       descriptiveMode?: boolean;
       /** Opt-in: append the full run transcript to ~/.synagent/logs/<executionId>/transcript.jsonl. */
       logToFile?: boolean;
@@ -836,6 +842,11 @@ export async function createAgentSession(params: CreateSessionParams): Promise<s
     body: JSON.stringify(params),
   });
   return r.sessionId;
+}
+
+export async function getExecutorModels(executor: import('@syndatis-agent/session-view').TaskExecutor, connectionId?: string): Promise<import('@syndatis-agent/session-view').ExecutorModelCatalog> {
+  const query = connectionId ? `?connectionId=${encodeURIComponent(connectionId)}` : '';
+  return request(`/api/executors/${executor}/models${query}`);
 }
 
 export async function getAgentSession(id: string): Promise<SessionSnapshot> {
@@ -1121,6 +1132,14 @@ export async function getRecentWorkflows(limit: number = 50): Promise<RecentWork
   return r.sessions;
 }
 
+export async function getWorkflowProjectId(executionId: string): Promise<string> {
+  const [record, projects] = await Promise.all([
+    request<{ execution: { projectId?: string | null } }>(`/api/workflow-history/sessions/${encodeURIComponent(executionId)}`),
+    listProjects(true),
+  ]);
+  return projects.find((project) => project.id === record.execution.projectId)?.id ?? 'general';
+}
+
 export async function deleteWorkflowHistory(executionId: string): Promise<void> {
   await request(`/api/workflow-history/sessions/${encodeURIComponent(executionId)}`, {
     method: 'DELETE',
@@ -1133,4 +1152,20 @@ export async function resumeSession(sessionId: string): Promise<void> {
     method: 'POST',
     body: JSON.stringify({}),
   });
+}
+
+export interface WorkspaceOverviewData {
+  generatedAt: string;
+  projects: ProjectWithTasks[];
+  sessions: WorkspaceActivity[];
+  historyLimits: { chats: number; workflows: number };
+  historyMayBeTruncated: boolean;
+}
+
+export function getWorkspaceOverview(): Promise<WorkspaceOverviewData> {
+  return request('/api/agent-sessions/overview');
+}
+
+export async function updateWorkStatus(kind: 'projects' | 'tasks', id: string, fields: WorkStatusFields): Promise<void> {
+  await request(`/api/${kind}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(fields) });
 }

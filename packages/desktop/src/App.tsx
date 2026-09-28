@@ -14,19 +14,24 @@ import PersonaEditor from './components/PersonaEditor';
 import Sidebar from './components/Sidebar';
 import SystemPromptGenerator from './components/SystemPromptGenerator';
 import WorkflowEditor from './components/WorkflowEditor';
+import WorkspaceHub from './components/WorkspaceHub';
 import {
+  createAgentSession,
   deletePersona,
   duplicatePersona,
   ensureLoggedIn,
   getConnections,
   getLastLoginError,
   getPersonas,
+  getProjectRoot,
   hasStoredServerUrl,
   isTauriDesktop,
   probeServer,
   savePersona,
   updatePersona,
+  type WorkspaceScope,
 } from './lib/api';
+import { readProjectLink, readSessionLink, updateProjectLink, updateSessionLink } from './lib/session-links';
 import { isTauriMobile, resolveSurface } from './lib/surface';
 import MobileApp from './mobile/MobileApp';
 
@@ -34,7 +39,7 @@ import MobileApp from './mobile/MobileApp';
 // the unified AgentSessionView (Phase 3d); 'launcher' is the creation
 // wizard. The pre-3d AgentSelector → ServerClientInterface flow was
 // retired during Phase 5 when electron-app was deleted.
-type ViewMode = 'launcher' | 'session';
+type ViewMode = 'launcher' | 'session' | 'workspace';
 
 interface PersonaEditorWrapperProps {
   onClose: () => void;
@@ -188,9 +193,20 @@ export function App() {
   // the main shell until that round-trip completes so the first
   // request out of every component is already authenticated.
   const [authReady, setAuthReady] = useState(false);
-  const [viewMode, setViewMode] = useState<ViewMode>('launcher');
+  const [initialSessionId] = useState(readSessionLink);
+  const [viewMode, setViewMode] = useState<ViewMode>(initialSessionId ? 'session' : 'workspace');
+  const [workspaceProjectId, setWorkspaceProjectId] = useState(() => readProjectLink() ?? '');
   const [launcherMode, setLauncherMode] = useState<LauncherMode>('chat');
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  // When set, the launcher opens pre-filed under this scope (a project/task
+  // "chat" button). Cleared for the generic New Chat, which restores the
+  // launcher's remembered scope instead.
+  const [launcherScope, setLauncherScope] = useState<WorkspaceScope | undefined>(undefined);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(initialSessionId);
+  useEffect(() => {
+    if (surface !== 'desktop') return;
+    if (viewMode === 'workspace') updateProjectLink(workspaceProjectId || null);
+    else updateSessionLink(viewMode === 'session' ? activeSessionId : null);
+  }, [surface, viewMode, activeSessionId, workspaceProjectId]);
   const [showWorkflowEditor, setShowWorkflowEditor] = useState(false);
   const [showConnectionEditor, setShowConnectionEditor] = useState(false);
   const [showPersonaEditor, setShowPersonaEditor] = useState(false);
@@ -248,6 +264,18 @@ export function App() {
     setViewMode('session');
   }, []);
 
+  const handleOpenProject = useCallback((projectId: string) => {
+    setWorkspaceProjectId(projectId);
+    setViewMode('workspace');
+  }, []);
+
+  // Open the workspace overview, optionally focusing a project. `''` means
+  // "All projects"; `undefined` keeps whatever project is already selected.
+  const handleOpenOverview = useCallback((projectId?: string) => {
+    if (projectId !== undefined) setWorkspaceProjectId(projectId);
+    setViewMode('workspace');
+  }, []);
+
   const handleSessionClosed = useCallback(
     (sessionId: string) => {
       if (activeSessionId === sessionId) {
@@ -261,10 +289,58 @@ export function App() {
   );
 
   const openLauncher = useCallback((mode: LauncherMode) => {
+    setLauncherScope(undefined);
     setLauncherMode(mode);
     setActiveSessionId(null);
     setViewMode('launcher');
   }, []);
+
+  // Fallback for the quick-chat buttons: open the launcher in chat mode
+  // already filed under the requested scope, so the user can pick a
+  // connection/directory when we can't create one with defaults.
+  const openScopedChat = useCallback((scope: WorkspaceScope) => {
+    setLauncherScope(scope);
+    setLauncherMode('chat');
+    setActiveSessionId(null);
+    setViewMode('launcher');
+  }, []);
+
+  // Quick "chat about this" from a project/task/general button: create a chat
+  // straight away with sensible defaults (first connection, default project
+  // directory, knowledge + filesystem + code-nav tools, and subagent/
+  // orchestrator spawning), filed under the requested scope, and open it. If
+  // there is no connection or default directory to create from, fall back to
+  // the launcher so the user can supply them.
+  const startScopedChat = useCallback(
+    async (scope: WorkspaceScope) => {
+      try {
+        const [connections, root] = await Promise.all([
+          getConnections(),
+          getProjectRoot().catch(() => null),
+        ]);
+        const connectionId = connections[0]?.id;
+        if (!connectionId || !root) {
+          openScopedChat(scope);
+          return;
+        }
+        const sessionId = await createAgentSession({
+          type: 'chat',
+          connectionId,
+          projectDirectory: root,
+          projectId: scope.projectId,
+          taskId: scope.taskId,
+          nativePlugins: ['knowledge-base', 'file-system', 'code-structure', 'subagents'],
+        });
+        setChatListVersion((v) => v + 1);
+        handleOpenSession(sessionId);
+      } catch {
+        // Creation failed (e.g. server rejected the defaults) — let the user
+        // adjust and retry in the launcher rather than dropping the click.
+        openScopedChat(scope);
+      }
+    },
+    [openScopedChat, handleOpenSession],
+  );
 
   // Closing the Connection Editor may have added/edited/removed connections;
   // bump the version so the launcher (mounted behind the modal) re-fetches.
@@ -308,6 +384,9 @@ export function App() {
       <div className="ContentContainer">
         <div className="SidebarContainer">
           <Sidebar
+            onOpenOverview={handleOpenOverview}
+            onScopedChat={(scope) => void startScopedChat(scope)}
+            activeProjectId={viewMode === 'workspace' ? workspaceProjectId : undefined}
             onNewChat={() => openLauncher('chat')}
             onLoadChat={handleOpenSession}
             onLoadWorkflow={handleOpenSession}
@@ -322,9 +401,11 @@ export function App() {
           />
         </div>
         <div className="MainContentContainer">
+          {viewMode === 'workspace' && <WorkspaceHub onOpenSession={handleOpenSession} projectId={workspaceProjectId} onNewChat={(scope) => void startScopedChat(scope)} />}
           {viewMode === 'launcher' && (
             <AgentSessionLauncher
               initialMode={launcherMode}
+              initialScope={launcherScope}
               connectionsVersion={connectionsVersion}
               onCreated={(sid) => {
                 setChatListVersion((v) => v + 1);
@@ -336,6 +417,8 @@ export function App() {
             <AgentSessionView
               key={activeSessionId}
               sessionId={activeSessionId}
+              onOpenSession={handleOpenSession}
+              onOpenProject={handleOpenProject}
               onClosed={handleSessionClosed}
             />
           )}

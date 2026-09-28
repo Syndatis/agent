@@ -6,6 +6,7 @@
 import type { HumanInputOption, HumanInputRequest } from '@syndatis-agent/session-view';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import ProjectDashboardLink from '../components/ProjectDashboardLink';
 import type { SpeechBackend } from '../lib/speech';
 
 import { MicButton } from './MicButton';
@@ -22,6 +23,7 @@ export interface MobileSessionViewProps {
   showReasoning: boolean;
   onToggleReasoning: () => void;
   onBack: () => void;
+  onOpenProject?: (projectId: string) => void;
 }
 
 export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
@@ -31,6 +33,7 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
   showReasoning,
   onToggleReasoning,
   onBack,
+  onOpenProject,
 }) => {
   const stream = useSessionStream(sessionId);
   const { state } = stream;
@@ -87,6 +90,7 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
             {state.currentState ? ` · ${state.currentState}` : ''}
             {state.usage?.totalTokens != null ? ` · ${fmtTokens(state.usage.totalTokens)} tok` : ''}
           </span>
+          {stream.snapshot && <ProjectDashboardLink session={stream.snapshot} onOpenProject={onOpenProject} />}
         </div>
         {running && (
           <button type="button" className={styles.iconButton} onClick={() => void stream.interrupt()} aria-label="Stop the run">

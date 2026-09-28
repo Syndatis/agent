@@ -23,7 +23,7 @@ vi.mock('../../src/lib/api', () => ({
     updatedAt: '2026-09-21T00:00:00.000Z',
     title: 'Parser refactor',
     messages: [],
-    metadata: { projectDirectory: '/home/me/proj' },
+    metadata: { projectDirectory: '/home/me/proj', projectId: 'parser-project' },
   })),
   subscribeSession: vi.fn(async (_id: string, onEvent: (e: { type: string; data: unknown }) => void) => {
     pushEvent = onEvent;
@@ -100,6 +100,15 @@ afterEach(() => {
 });
 
 describe('MobileSessionView', () => {
+  it('opens the project dashboard from the session header', async () => {
+    const open = vi.fn();
+    render(<MobileSessionView sessionId="sess-1" speech={null} showReasoning={false} onToggleReasoning={() => {}} onBack={() => {}} onOpenProject={open} />);
+    const link = await screen.findByRole('link', { name: 'Project dashboard' });
+    expect(link.getAttribute('href')).toBe('/?project=parser-project');
+    fireEvent.click(link);
+    expect(open).toHaveBeenCalledWith('parser-project');
+  });
+
   it('shows the replay overlay until the server says the replay is over', async () => {
     render(
       <MobileSessionView sessionId="sess-1" speech={null} showReasoning={false} onToggleReasoning={() => {}} onBack={() => {}} />,
