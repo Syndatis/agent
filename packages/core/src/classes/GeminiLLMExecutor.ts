@@ -1,4 +1,4 @@
-import { GenerateContentConfig, GoogleGenAI } from '@google/genai';
+import { GenerateContentConfig, GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 import { InstrumentationEventType } from '../lib/instrumentation.js';
 
@@ -15,6 +15,11 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
         this.geminiClient = new GoogleGenAI({
             apiKey: apiKey ?? process.env.GEMINI_API_KEY ?? "no-key-provided",
         });
+    }
+
+    private thinkingConfig(includeThoughts = false): GenerateContentConfig['thinkingConfig'] {
+        const effort = this.params?.reasoning_effort;
+        return { includeThoughts: includeThoughts || !!effort, ...(effort ? { thinkingLevel: effort.toUpperCase() as ThinkingLevel } : {}) };
     }
 
     setDisallowEmptyContent(disallow: boolean) {
@@ -35,7 +40,7 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
             config: {
                 systemInstruction: { text: COMPACTION_SYSTEM_PROMPT },
                 maxOutputTokens: 2000,
-                thinkingConfig: { includeThoughts: false },
+                thinkingConfig: this.thinkingConfig(),
             },
         });
         return typeof response.text === 'string' ? response.text : undefined;
@@ -136,7 +141,7 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
             // Add tools if available
             ...(useStandardTools && { tools: [{ functionDeclarations: toolsToUse.map(t => this.toGeminiTool(t)) }] }),
             // Do not enable thinking by default
-            thinkingConfig: { includeThoughts: false },
+            thinkingConfig: this.thinkingConfig(),
         };
 
         const response = await this.geminiClient.models.generateContentStream({
@@ -269,7 +274,7 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
             // Add tools if available
             ...(useStandardTools && { tools: [{ functionDeclarations: toolsToUse.map(t => this.toGeminiTool(t)) }] }),
             // Enable thinking by default
-            thinkingConfig: { includeThoughts: false },
+            thinkingConfig: this.thinkingConfig(),
         };
 
         const response = await this.geminiClient.models.generateContent({
@@ -433,7 +438,7 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
                     // Add system instruction from system prompt (convert to ContentUnion)
                     ...(this.getSystemPrompt() && { systemInstruction: { text: this.getSystemPrompt()! } }),
                     // Enable thinking by default
-                    thinkingConfig: { includeThoughts: true },
+                    thinkingConfig: this.thinkingConfig(true),
                 },
             });
 

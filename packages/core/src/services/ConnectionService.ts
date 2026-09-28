@@ -5,6 +5,7 @@ import GeminiLLMExecutor from '../classes/GeminiLLMExecutor.js';
 import type { LLMExecutor } from '../classes/LLMExecutor.js';
 import MistralLLMExecutor from '../classes/MistralLLMExecutor.js';
 import OpenAILLMExecutor from '../classes/OpenAILLMExecutor.js';
+import { applyReasoningEffort } from '../lib/reasoning-effort.js';
 import type {
   ConnectionConfig,
   RetryPolicy
@@ -515,6 +516,8 @@ export class ConnectionService {
              : {}),
            top_p: 0.9
          });
+
+      applyReasoningEffort(executor, connectionConfig.provider, connectionConfig.reasoningEffort);
 
       // Enforce tool response size limit to prevent context overflow
       executor.setToolResponseLimit(15000);

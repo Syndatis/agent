@@ -73,6 +73,7 @@ export interface ConnectionConfig {
   apiKey?: string;
   /** Model name to use with this connection */
   model?: string;
+  reasoningEffort?: string;
   /** Connection timeout in milliseconds */
   timeout?: number;
   /**

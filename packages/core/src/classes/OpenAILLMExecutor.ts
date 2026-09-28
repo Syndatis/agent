@@ -219,6 +219,7 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
             ...(this.getStructuredOutput() ? { response_format: { type: "json_schema", "json_schema": (this.getStructuredOutput()! as unknown) as ResponseFormatJSONSchema.JSONSchema} } : {}),
             stream: true,
             ...this.params,
+            reasoning_effort: this.params?.reasoning_effort as ChatCompletionCreateParamsNonStreaming['reasoning_effort'],
         };
         let content = "";
         let finishReason: string | null = null;
@@ -518,6 +519,7 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
             ...(this.getStructuredOutput() ? { response_format: { type: "json_schema", "json_schema": (this.getStructuredOutput()! as unknown) as ResponseFormatJSONSchema.JSONSchema} } : {}),
             stream: false,
             ...this.params,
+            reasoning_effort: this.params?.reasoning_effort as ChatCompletionCreateParamsNonStreaming['reasoning_effort'],
         };
 
         let retryCount = 0;
@@ -798,6 +800,7 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
                 stream: false,
                 ...(this.getStructuredOutput() ? { response_format: { type: "json_schema", "json_schema": (this.getStructuredOutput()! as unknown) as ResponseFormatJSONSchema.JSONSchema} } : {}),
                 ...this.params,
+            reasoning_effort: this.params?.reasoning_effort as ChatCompletionCreateParamsNonStreaming['reasoning_effort'],
             }, {
                 signal: this.getAbortSignal()
             });

@@ -129,6 +129,12 @@ export default class AnthropicLLMExecutor extends BaseLLMExecutor {
         }
     }
 
+    private reasoningOptions(): Pick<Anthropic.MessageCreateParams, 'output_config' | 'thinking'> {
+        return this.params?.reasoning_effort
+            ? { output_config: { effort: this.params.reasoning_effort as Anthropic.OutputConfig['effort'] }, thinking: { type: 'adaptive' } }
+            : {};
+    }
+
     private async doExecPromptStreaming(
          convertedMessages: Anthropic.MessageParam[],
          chunkHandler: (chunk: StreamingChunk) => void
@@ -144,6 +150,7 @@ export default class AnthropicLLMExecutor extends BaseLLMExecutor {
              // payload) → unterminated JSON → the call loops forever.
              // Override per-connection via `maxCompletionTokens`.
              max_tokens: this.params?.max_completion_tokens ?? 64000,
+             ...this.reasoningOptions(),
              messages: convertedMessages,
              ...(useStandardTools ? { tools: toolsToUse.map(t => this.toAnthropicTool(t)) } : {}),
          };
@@ -324,6 +331,7 @@ export default class AnthropicLLMExecutor extends BaseLLMExecutor {
              model: this.params?.model ?? "claude-3-5-sonnet-20241022",
              // 64000 default — see doExecPromptStreaming for why 4096 is unsafe.
              max_tokens: this.params?.max_completion_tokens ?? 64000,
+             ...this.reasoningOptions(),
              messages: convertedMessages,
              ...(useStandardTools ? { tools: toolsToUse.map(t => this.toAnthropicTool(t)) } : {}),
          };
@@ -485,6 +493,7 @@ export default class AnthropicLLMExecutor extends BaseLLMExecutor {
                 model: this.params?.model ?? "claude-3-5-sonnet-20241022",
                 // 64000 default — see doExecPromptStreaming for why 4096 is unsafe.
                 max_tokens: this.params?.max_completion_tokens ?? 64000,
+             ...this.reasoningOptions(),
                 messages: this.convertMessagesToAnthropicFormat(messagesToSend),
             });
 

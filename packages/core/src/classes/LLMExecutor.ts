@@ -134,6 +134,7 @@ export type Message = NormalMessage | ToolCallMessage | ToolMessage | AgentReque
 
 export type LLMParams = {
     model?: string,
+    reasoning_effort?: string,
     temperature?: number,
     max_completion_tokens?: number,
     top_p?: number,
