@@ -27,7 +27,11 @@
     "kb_add",
     "kb_update",
     "fs_write",
-    "notes_append"
+    "notes_append",
+    "activity_log",
+    "activity_query",
+    "session_list",
+    "session_history"
   ],
   "workflows": [
     {

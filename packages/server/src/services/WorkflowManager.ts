@@ -6,6 +6,7 @@ import { MCPClientWrapper } from '@syndatis-agent/core/classes/MCPClientWrapper'
 import { PersonaExecutorFactory } from '@syndatis-agent/core/classes/PersonaExecutorFactory';
 import { ConsoleInstrumentation, LangfuseInstrumentation, CompoundInstrumentation, FileInstrumentation } from '@syndatis-agent/core/lib';
 import { Instrumentation, InstrumentationEvent, InstrumentationEventType } from '@syndatis-agent/core/lib/instrumentation';
+import { runWithSessionContext } from '@syndatis-agent/core/lib/session-context';
 import { resolveProjectWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import {
   ConnectionService,
@@ -626,7 +627,9 @@ export class WorkflowManager {
         execution.narrator.start();
       }
 
-      const result = await execution.agent.execute(execution.params);
+      // Tools the run calls (an activity-log entry, say) know which session they work for.
+      const result = await runWithSessionContext({ sessionId: execution.executionId, kind: 'workflow' },
+        () => execution.agent.execute(execution.params));
       // If `cancelWorkflow` ran during the agent's loop, the agent
       // unwinds via WorkflowInterruptedError → caught below. Reaching
       // here with status==='interrupted' would be a bug in the agent

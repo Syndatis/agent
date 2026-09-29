@@ -149,8 +149,8 @@ with three abilities:
 
 | ability | tools |
 |---|---|
-| `knowledge:read` | `kb_query` (by keys and/or a free-text `question`), `kb_get` (one entry with its history links), `kb_topics` (what is on file) |
-| `knowledge:write` | `kb_add`, `kb_update` (new version + reason), `kb_retire` |
+| `knowledge:read` | `kb_query` (by keys and/or a free-text `question`), `kb_get` (one entry with its history links), `kb_topics` (what is on file); `activity_query`, `session_list`, `session_history` (see *The activity log and session history*) |
+| `knowledge:write` | `kb_add`, `kb_update` (new version + reason), `kb_retire`; `activity_log` |
 | `knowledge:curate` | `kb_find_conflicts`, `kb_resolve`, `kb_merge`, `kb_flag_conflict`, `kb_pending_conflicts` |
 
 Every tool returns JSON with `ok`. A query result marks a conflict entry with
@@ -183,6 +183,47 @@ that decides whether it happens.
    Installed copies under `~/.synagent/workflows` and `~/.synagent/personas`
    are not overwritten on install; run `node packages/core/scripts/install.js
    --force-overwrite` to refresh them, or add the abilities by hand.
+
+## The activity log and session history
+
+Claims say what is true; the **activity log** says what sessions did and
+when. It is a category of the same base — `type` `activity-log`, filed as
+`activity-log/<projectId>/<taskId>`, task-scoped — so it shows up in the
+knowledge browser and is purged with its task, but it is a record, not a
+claim, and is kept apart from claims:
+
+- an agent's `kb_query` without a `type`, `kb_topics`, and the topic index in
+  the system prompt leave it out (a hundred log lines would crowd out every
+  answer); asking for `type: activity-log`, or the owner's view, shows it;
+- `kb_find_conflicts` never groups it: many entries on one task are a log,
+  not a conflict.
+
+`activity_log` writes one entry: a one-line summary, details, an outcome
+(`done` / `partial` / `failed` / `in-progress`), the time, the session id
+and kind, and the directory. The session comes from `getSessionContext()`
+(`packages/core/src/lib/session-context.ts`), which the server sets around a
+chat turn, a workflow run, and every tool call Claude Code or Codex makes
+through the knowledge MCP bridge. The protocol asks for one entry per piece
+of work, when it ends or stops partway.
+
+Alongside the log, `session_list` and `session_history` read the sessions
+themselves — native chats, workflow runs, and the Claude Code / Codex runs
+the server drives — from wherever the freshest copy is: a loaded session's
+buffer, the chat store's event log, or a workflow's
+`logs/<id>/transcript.jsonl`. `session_history` returns a timeline (who said
+what; with `detail: steps`, tool calls with their outcome, workflow state
+changes and subagents), the most recent items of a time window, with a
+cursor to page back. Core defines the contract
+(`services/session-history.ts`); the server registers the implementation
+(`SessionHistoryService`). Without it — the CLI, tests — the tools say so.
+
+**Who reads what.** Claim scoping stays strict. History follows another
+rule, because "what happened today" is a workspace question: a session in the
+**General** project (the workspace-level vantage point the coordinator also
+uses) reads every project's log and sessions; a session inside a project reads
+that project's, all of its tasks, and is refused anything else. A public PR's
+session never sees a private project's activity; a recap asked for in General
+sees it all.
 
 ## Talking to the base
 

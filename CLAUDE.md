@@ -358,6 +358,18 @@ streaming input (`CodingInput`).
   flips it back to `running` (`coding_turn_start` / `coding_turn_end`, internal
   runner → session events). A server restart while background work was in
   flight is reported as `interrupted`, naming the work.
+- **Where a run starts.** `run_coding_agent` (a chat delegating to Claude Code
+  / Codex) runs in the `directory` the call names (a worktree), else the
+  calling chat's working directory, else the project's `defaultDirectory` —
+  never the server's own cwd (`codingDelegateDirectory`). That fallback put
+  every delegate from a chat without a directory into this repository. The
+  VS Code extension opens a scoped chat in its project's default directory
+  before falling back to its workspace folder (which in code-server is this
+  checkout), and `workspace_launch` defaults to it too.
+- **Sharing a directory is allowed.** Two coding sessions in one checkout get
+  a transcript `notice`, not a refusal: the lock left sessions unresumable
+  while an unrelated long run (a benchmark in a worktree it merely started
+  from) held the directory.
 - **Subagent messages carry `parent_tool_use_id`.** They become `subagent_*`
   events with `runId` = the `Agent` call's id and `personaId` =
   `subagent_type`, so the transcript nests them in their own box. Relaying
@@ -398,6 +410,18 @@ identical results) and stop at 45 s with `truncated: true`.
   ask" look identical in a tree.
 - Tests use an in-memory store (`test/unit/knowledgeStoreFake.ts`); nothing
   in CI spawns the engine. Disable with `SYNDATIS_KB_DISABLED=1`.
+- **Activity log and session history** (`plugins/builtin/knowledge-base/activity.ts`).
+  `activity_log` files what a session did and when as `activity-log/<project>/<task>`
+  (task-scoped, attributed through `lib/session-context.ts`, which the server
+  sets around chat turns, workflow runs and MCP-bridge tool calls). It is a
+  record, not a claim: untyped `kb_query`, `kb_topics`, the prompt index and
+  `kb_find_conflicts` leave it out (`ACTIVITY_LOG_TYPE`). `session_list` /
+  `session_history` read chats, workflows and Claude Code / Codex runs
+  through `SessionHistoryService`, which core reaches via
+  `setSessionHistoryProvider`. **Reach is not claim scoping**: a session in
+  General reads the whole workspace, a project session only its own project
+  (all tasks). The recap that motivated this ran in General and could see
+  nothing but notes files. Details in `docs/knowledge-base.md`.
 
 #### Projects and tasks (the workspace registry)
 

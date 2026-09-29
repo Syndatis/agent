@@ -450,7 +450,8 @@ export class ChatHistoryStore {
   async listActivity(limit = 2000): Promise<WorkspaceActivity[]> {
     const rows = await this.assertReady().all<Array<WorkspaceActivity>>(
       `WITH ranked AS (
-         SELECT *, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY updated_at DESC, id DESC) AS rank
+         SELECT *, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY updated_at DESC, id DESC) AS rank,
+           MIN(created_at) OVER (PARTITION BY session_id) AS first_created
          FROM chat_history
        ) SELECT session_id AS id,
            COALESCE(json_extract(agent_config, '$.externalProvider'),
@@ -458,7 +459,7 @@ export class ChatHistoryStore {
            COALESCE(title, model_name, 'Chat') AS title,
            COALESCE(project_id, 'general') AS projectId,
            COALESCE(task_id, COALESCE(project_id, 'general') || ':default') AS taskId,
-           COALESCE(activity_status, 'idle') AS status, updated_at AS updatedAt,
+           COALESCE(activity_status, 'idle') AS status, updated_at AS updatedAt, first_created AS createdAt,
            json_extract(agent_config, '$.projectDirectory') AS projectDirectory,
            COALESCE((SELECT substr(json_extract(value, '$.content'), 1, 1200)
              FROM json_each(message_history)

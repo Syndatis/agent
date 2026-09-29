@@ -31,7 +31,11 @@
     "kb_get",
     "kb_topics",
     "kb_add",
-    "kb_update"
+    "kb_update",
+    "activity_log",
+    "activity_query",
+    "session_list",
+    "session_history"
   ],
   "workflows": [
     {

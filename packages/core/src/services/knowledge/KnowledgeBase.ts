@@ -45,6 +45,21 @@ export const CONFLICTS_WITH_RELATION_V1 = 'CONFLICTS_WITH';
 /** Grizabella's own default; changing it later invalidates every stored vector. */
 export const DEFAULT_EMBEDDING_MODEL = 'huggingface/mixedbread-ai/mxbai-embed-large-v1';
 
+/**
+ * The activity log: what sessions did and when, filed as
+ * `activity-log/<projectId>/<taskId>`. A record, not a claim — so an agent's
+ * untyped query, the topic index and consolidation leave it out (it would
+ * crowd claims out of every answer, and a hundred entries on one task are a
+ * log, not a conflict). Asking for the type, or the owner's view, shows it.
+ */
+export const ACTIVITY_LOG_TYPE = 'activity-log';
+
+/** Whether a read that did not name a type should skip activity-log entries. */
+function hidesActivity(query: { type?: string; includeAllScopes?: boolean }): (entry: KnowledgeEntry) => boolean {
+  if (query.type?.trim() || query.includeAllScopes) return () => true;
+  return (entry) => entry.type !== ACTIVITY_LOG_TYPE;
+}
+
 const CONFIDENCES: KnowledgeConfidence[] = ['verified', 'likely', 'unverified'];
 const SCOPES: KnowledgeScope[] = ['global', 'project', 'task'];
 const LIVE: KnowledgeStatus[] = ['active', 'conflict'];
@@ -287,7 +302,9 @@ export class KnowledgeBase {
     // can see" is a disjunction it cannot, so that one is filtered here.
     if (query.scope) filter.scope = normaliseScope(query.scope);
     if (query.scopeId?.trim()) filter.scope_id = query.scopeId.trim();
-    const visible = scopeFilter(query);
+    const scoped = scopeFilter(query);
+    const shown = hidesActivity(query);
+    const visible = (e: KnowledgeEntry) => scoped(e) && shown(e);
     const statuses: KnowledgeStatus[] = query.includeSuperseded ? ['active', 'conflict', 'superseded'] : LIVE;
 
     if (query.text?.trim()) {
@@ -349,9 +366,10 @@ export class KnowledgeBase {
     if (scope.scope) filter.scope = normaliseScope(scope.scope);
     if (scope.scopeId?.trim()) filter.scope_id = scope.scopeId.trim();
     const visible = scopeFilter(scope);
+    const shown = hidesActivity(scope);
     const live = (await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, filter))
       .map(fromObject)
-      .filter((e) => visible(e) && LIVE.includes(e.status));
+      .filter((e) => visible(e) && shown(e) && LIVE.includes(e.status));
     const index = new Map<string, KnowledgeTopic>();
     for (const e of live) {
       const key = `${e.type}/${e.subtype}/${e.topic}`;
@@ -542,9 +560,11 @@ export class KnowledgeBase {
     const filter = metadataFilter(scope);
     if (scope.scope) filter.scope = normaliseScope(scope.scope);
     const visible = scopeFilter(scope);
+    // Consolidation is for claims: never the activity log, unless asked by type.
+    const claims = (e: KnowledgeEntry) => !!scope.type?.trim() || e.type !== ACTIVITY_LOG_TYPE;
     const live = (await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, filter))
       .map(fromObject)
-      .filter((e) => visible(e) && LIVE.includes(e.status))
+      .filter((e) => visible(e) && claims(e) && LIVE.includes(e.status))
       .sort(byRecency);
 
     const grouped = new Map<string, ConflictGroup>();

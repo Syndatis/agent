@@ -5,6 +5,7 @@ import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
+import { runWithSessionContext } from '@syndatis-agent/core/lib/session-context';
 import { runWithWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import { createKnowledgeBasePlugin, KNOWLEDGE_PROTOCOL } from '@syndatis-agent/core/plugins/builtin/knowledge-base/index';
 import { getWorkspaceRegistry, runWithWorkspaceScope, type WorkspaceScope } from '@syndatis-agent/core/services';
@@ -13,7 +14,12 @@ import { Router, type Request, type Response } from 'express';
 export const KNOWLEDGE_MCP_PATH = '/api/mcp/knowledge';
 export const KNOWLEDGE_MCP_NAME = 'syndatis_knowledge';
 export const KNOWLEDGE_MCP_TOKEN_ENV = 'SYNDATIS_KB_MCP_TOKEN';
-const READ_TOOLS = new Set(['kb_query', 'kb_get', 'kb_topics', 'kb_find_conflicts', 'kb_pending_conflicts']);
+const READ_TOOLS = new Set([
+  'kb_query', 'kb_get', 'kb_topics', 'kb_find_conflicts', 'kb_pending_conflicts',
+  'activity_query', 'session_list', 'session_history',
+]);
+/** Writes that only add: nothing already on file is replaced or taken out of circulation. */
+const ADDITIVE_TOOLS = new Set(['kb_add', 'activity_log']);
 
 export interface KnowledgeMcpContext extends WorkspaceScope {
   sessionId: string;
@@ -118,7 +124,7 @@ export class KnowledgeMcpBridge {
         required: tool.parameters.filter((p) => p.required).map((p) => p.name),
         additionalProperties: false,
       },
-      annotations: { readOnlyHint: READ_TOOLS.has(tool.name), destructiveHint: !READ_TOOLS.has(tool.name) && tool.name !== 'kb_add', openWorldHint: false },
+      annotations: { readOnlyHint: READ_TOOLS.has(tool.name), destructiveHint: !READ_TOOLS.has(tool.name) && !ADDITIVE_TOOLS.has(tool.name), openWorldHint: false },
     }));
     const validators = definitions.map((definition) => validator.getValidator<Record<string, unknown>>(definition.inputSchema));
     const server = new Server({ name: KNOWLEDGE_MCP_NAME, version: '1.0.0' }, {
@@ -135,8 +141,9 @@ export class KnowledgeMcpBridge {
       if (index < 0) throw new McpError(ErrorCode.InvalidParams, 'Unknown knowledge tool.');
       const input = validators[index](request.params.arguments ?? {});
       if (!input.valid) throw new McpError(ErrorCode.InvalidParams, input.errorMessage);
-      const result = await runWithWorkspaceScope({ projectId, taskId }, () => runWithWorkingDirectory(projectDirectory,
-        () => tools[index].executor(input.data)));
+      const result = await runWithSessionContext({ sessionId: grant.context.sessionId, kind: grant.context.provider },
+        () => runWithWorkspaceScope({ projectId, taskId }, () => runWithWorkingDirectory(projectDirectory,
+          () => tools[index].executor(input.data))));
       const text = typeof result === 'string' ? result : result.content;
       let isError = false;
       try { isError = JSON.parse(text).ok === false; } catch { /* text result */ }

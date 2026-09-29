@@ -41,6 +41,8 @@ export interface WorkspaceActivity {
   taskId: string;
   status: string;
   updatedAt: string;
+  /** When the session began, where known. */
+  createdAt?: string;
   summary: string;
   projectDirectory?: string;
 }

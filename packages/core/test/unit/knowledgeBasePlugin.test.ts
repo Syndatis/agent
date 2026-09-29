@@ -75,8 +75,11 @@ describe('knowledge-base plugin', () => {
 
   it('splits its tools into read, write and curate abilities', () => {
     const { plugin } = tools();
-    expect(plugin.abilities[KNOWLEDGE_READ_ABILITY]).toEqual(['kb_query', 'kb_get', 'kb_topics']);
-    expect(plugin.abilities[KNOWLEDGE_WRITE_ABILITY]).toEqual(['kb_add', 'kb_update', 'kb_retire']);
+    // Reading history and the activity log ride with reading the base; logging activity with writing to it.
+    expect(plugin.abilities[KNOWLEDGE_READ_ABILITY]).toEqual([
+      'kb_query', 'kb_get', 'kb_topics', 'activity_query', 'session_list', 'session_history',
+    ]);
+    expect(plugin.abilities[KNOWLEDGE_WRITE_ABILITY]).toEqual(['kb_add', 'kb_update', 'kb_retire', 'activity_log']);
     expect(plugin.abilities[KNOWLEDGE_CURATE_ABILITY]).toEqual([
       'kb_find_conflicts', 'kb_resolve', 'kb_merge', 'kb_flag_conflict', 'kb_pending_conflicts',
     ]);

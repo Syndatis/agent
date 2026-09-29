@@ -99,7 +99,17 @@ test('Streamable HTTP exposes native tools, instructions, scoped reads and attri
   const hidden = await kb!.add({ type: 'project', subtype: 'test', topic: 'private', title: 'Hidden', content: 'Other project only', scope: 'project', scopeId: 'other' });
   const client = await connect(issue());
   expect(client.getInstructions()).toContain('FIRST, on every new task');
-  expect((await client.listTools()).tools).toHaveLength(11);
+  const listed = (await client.listTools()).tools;
+  expect(listed).toHaveLength(15);
+  const hints = Object.fromEntries(listed.map((t) => [t.name, t.annotations]));
+  expect(hints.session_history).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+  expect(hints.activity_log).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+  // What the run did, attributed to it: the bridge publishes the run as the session.
+  expect(await call(client, 'activity_log', { summary: 'Checked the bridge', outcome: 'done' }))
+    .toMatchObject({ ok: true, path: 'activity-log/general/general:default' });
+  const logged = await call(client, 'activity_query');
+  expect(logged.entries[0]).toMatchObject({ summary: 'Checked the bridge', session: 'test-general', outcome: 'done' });
+  expect(logged.entries[0].details).toContain('Session: test-general (codex)');
   const add = await call(client, 'kb_add', { type: 'library', subtype: 'test', topic: 'checks', title: 'Scoped fact', content: 'Verified fact', scope: 'task', confidence: 'verified' });
   expect(add).toMatchObject({ ok: true, isError: false, entry: { scope: 'task:general:default' } });
   const full = await call(client, 'kb_get', { id: add.entry.id });

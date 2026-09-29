@@ -5,7 +5,7 @@ import * as path from "path";
 
 import { MCPClientWrapper, OpenAILLMExecutor, PersonaExecutorFactory } from "@syndatis-agent/core/classes";
 import { initializeOpenTelemetry } from "@syndatis-agent/core/lib/LangfuseInstrumentation";
-import { closeKnowledgeBase, FileService } from "@syndatis-agent/core/services";
+import { closeKnowledgeBase, FileService, setSessionHistoryProvider } from "@syndatis-agent/core/services";
 import type { ConnectionConfig } from "@syndatis-agent/core/types/connection";
 import { registerHarnessProvider } from "@syndatis-agent/harness";
 import cors from "cors";
@@ -21,6 +21,7 @@ import { createHealthRouter } from "../routes/healthRoutes.js";
 import { mountRoutes } from "../routes/index.js";
 import { ChatHistoryStore } from "../services/ChatHistoryStore.js";
 import { knowledgeMcpBridge } from "../services/KnowledgeMcpBridge.js";
+import { SessionHistoryService } from "../services/SessionHistoryService.js";
 import { SessionStore } from "../services/SessionStore.js";
 import { WorkflowManager } from "../services/WorkflowManager.js";
 import { SessionManager } from "../sessions/SessionManager.js";
@@ -234,6 +235,9 @@ export const initializeServer = async (
   const chatHistoryStore = new ChatHistoryStore();
   await chatHistoryStore.initialize();
   const sessionManager = new SessionManager(workflowManager, chatHistoryStore, sessionStore);
+  // Serves session_list / session_history to agents: native ones in-process,
+  // Claude Code and Codex through the knowledge MCP bridge.
+  setSessionHistoryProvider(new SessionHistoryService(sessionManager, chatHistoryStore));
   // Unauthenticated liveness probe. Mounted before the authenticated
   // routers so the tray manager and the desktop shell can ask whether a
   // server is already up without holding a credential yet.

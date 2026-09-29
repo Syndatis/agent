@@ -28,6 +28,7 @@ export class WorkspaceOverview {
       ...registry.resolveScope({ projectId: workflow.projectId ?? undefined, taskId: workflow.taskId ?? undefined }),
       status: workflow.status === 'running' ? 'interrupted' : workflow.status === 'paused' ? 'waiting-input' : workflow.status,
       updatedAt: workflow.updatedAt ?? workflow.startTime,
+      createdAt: workflow.startTime,
       summary: workflow.summary ?? workflow.currentState ?? '',
     });
     for (const session of this.manager.listSessions()) {
@@ -41,6 +42,7 @@ export class WorkspaceOverview {
           : meta.coordinator ? 'coordinator' : session.type,
         title: session.title ?? previous?.title ?? session.id,
         ...scope, status: session.status, updatedAt: session.updatedAt,
+        createdAt: previous?.createdAt ?? session.createdAt,
         summary: session.error ?? last?.content.slice(0, 1200) ?? previous?.summary ?? '',
         projectDirectory: typeof meta.projectDirectory === 'string' ? meta.projectDirectory : previous?.projectDirectory,
       });

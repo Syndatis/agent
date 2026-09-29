@@ -8,6 +8,7 @@ import {
   type Instrumentation,
   type InstrumentationEvent,
 } from '@syndatis-agent/core/lib/instrumentation';
+import { runWithSessionContext } from '@syndatis-agent/core/lib/session-context';
 import {
   runWithSubagentHost,
   type SubagentEvent,
@@ -789,7 +790,7 @@ export class ChatSession extends Session {
       // into a streaming assistant bubble. The final message_assistant
       // emission below finalises that bubble (replacing its content with
       // the full server-side text and clearing the streaming flag).
-      const response = await runWithWorkspaceScope(this._scope, () => runWithWorkingDirectory(this.workingDirectory, () =>
+      const response = await runWithSessionContext({ sessionId: this.id, kind: 'chat' }, () => runWithWorkspaceScope(this._scope, () => runWithWorkingDirectory(this.workingDirectory, () =>
         runWithSubagentHost(this.subagentHost(), () =>
         this.executor.executeStreaming(content, (chunk) => {
           if (chunk.reasoning_delta) {
@@ -806,7 +807,7 @@ export class ChatSession extends Session {
           this.maybePersistProvisional();
         }),
         ),
-      ));
+      )));
       const turnTools = [...this.turnToolCalls.values()];
       // Persist ordered segments only when they add information over the
       // flat view — i.e. the turn actually interleaved (>1 segment). A
