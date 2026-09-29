@@ -366,6 +366,13 @@ streaming input (`CodingInput`).
   VS Code extension opens a scoped chat in its project's default directory
   before falling back to its workspace folder (which in code-server is this
   checkout), and `workspace_launch` defaults to it too.
+- **What a run is on.** `run_coding_agent` takes `model` and `effort`;
+  `resolveCodingModel` (`services/coding/models.ts`) maps what was asked for
+  (`astra`, `xHigh`) onto the CLI's own catalog (`gpt-6-astra`, `xhigh`) and
+  refuses an effort the model lacks, naming the choices. `list_coding_models`
+  lists them, and `list_subagents` names the coding agents and their models:
+  asked for "an Astra xHigh session", a chat searched personas, the base and
+  the repo for "Astra" and never found that it is a Codex model.
 - **Sharing a directory is allowed.** Two coding sessions in one checkout get
   a transcript `notice`, not a refusal: the lock left sessions unresumable
   while an unrelated long run (a benchmark in a worktree it merely started

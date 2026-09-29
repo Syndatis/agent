@@ -34,6 +34,27 @@ export const SUBAGENT_ABILITY = 'skill:subagent';
 export const MAX_PARALLEL_TASKS = 8;
 export const MAX_PARALLEL_WIDTH = 3;
 
+/**
+ * The external coding agents, for the catalogue: a model the user names ("an
+ * Astra session") is often one of theirs, not a persona, and a model looking
+ * for it looks here first. Empty where they cannot run.
+ */
+async function describeCodingAgents(host: ReturnType<typeof getSubagentHost>): Promise<string> {
+  if (!host?.runCodingAgent) return '';
+  const lines = ['External coding agents (run_coding_agent, not personas; pick model/effort from list_coding_models):'];
+  for (const [provider, label] of [['codex', 'Codex'], ['claude-code', 'Claude Code']] as const) {
+    let models = '';
+    try {
+      const catalog = host.codingModels ? await host.codingModels(provider) : undefined;
+      models = (catalog?.models ?? [])
+        .map((m) => `${m.id}${m.name && m.name !== m.id ? ` (${m.name})` : ''}${m.id === catalog?.defaultModel ? ' [default]' : ''}`)
+        .join(', ');
+    } catch { /* the listing is a hint; the tool still works without it */ }
+    lines.push(`- ${provider} (${label})${models ? ` — models: ${models}` : ''}`);
+  }
+  return lines.join('\n');
+}
+
 /** Render one catalogue entry as a readable block: who it is, then what it can do. */
 function describeCatalogueEntry(e: SubagentCatalogueEntry): string {
   const lines = [`- ${e.id} (${e.name})${e.description ? `: ${e.description}` : ''}`];
@@ -236,9 +257,13 @@ export function createSubagentsPlugin(): NativePlugin {
     parameters: [],
     executor: async (): Promise<string> => {
       try {
-        const entries = await listSpawnablePersonas(getSubagentHost());
-        if (entries.length === 0) return 'No personas are available as subagents in this session.';
-        return entries.map(describeCatalogueEntry).join('\n\n');
+        const host = getSubagentHost();
+        const entries = await listSpawnablePersonas(host);
+        const personas = entries.length === 0
+          ? 'No personas are available as subagents in this session.'
+          : entries.map(describeCatalogueEntry).join('\n\n');
+        const coding = await describeCodingAgents(host);
+        return coding ? `${personas}\n\n${coding}` : personas;
       } catch (err) {
         return `Could not list subagents: ${err instanceof Error ? err.message : String(err)}`;
       }
@@ -297,6 +322,23 @@ export function createSubagentsPlugin(): NativePlugin {
           "this chat's working directory, or its project's default directory.",
         required: false,
       },
+      {
+        name: 'model',
+        type: 'string',
+        description:
+          'The model to run on: an id or short name from list_coding_models (a name the user ' +
+          "used, like 'astra' or 'opus', is resolved against that list). Omit for the " +
+          "executor's default.",
+        required: false,
+      },
+      {
+        name: 'effort',
+        type: 'string',
+        description:
+          "Reasoning effort, from the model's list in list_coding_models (e.g. low, medium, " +
+          "high, xhigh, max). Omit for the model's default.",
+        required: false,
+      },
     ],
     executor: async (args: Record<string, unknown>): Promise<string> => {
       // Never throws: a failure comes back as something the calling model can read.
@@ -325,7 +367,9 @@ export function createSubagentsPlugin(): NativePlugin {
         if (directory && !path.isAbsolute(directory)) {
           return toolFailure('`directory` must be an absolute path.');
         }
-        const result = await host.runCodingAgent({ provider: providerRaw, instruction, access: accessRaw, title, directory });
+        const model = typeof args.model === 'string' && args.model.trim() ? args.model.trim() : undefined;
+        const effort = typeof args.effort === 'string' && args.effort.trim() ? args.effort.trim() : undefined;
+        const result = await host.runCodingAgent({ provider: providerRaw, instruction, access: accessRaw, title, directory, model, effort });
         if (!result.ok) {
           return toolFailure(result.error ?? 'The coding agent did not finish successfully.', {
             provider: providerRaw,
@@ -335,10 +379,47 @@ export function createSubagentsPlugin(): NativePlugin {
         return toolSuccess({
           provider: providerRaw,
           ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+          ...(result.model ? { model: result.model } : {}),
+          ...(result.effort ? { effort: result.effort } : {}),
           report: result.report ?? '',
         });
       } catch (err) {
         return toolFailure(`Could not run the coding agent: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+  };
+
+  const listCodingModels: Tool = {
+    name: 'list_coding_models',
+    description:
+      'List the models an external coding agent (Claude Code / Codex) can run on, with each ' +
+      "model's reasoning efforts and the executor's default — as the CLIs report them. Use it " +
+      'to pick run_coding_agent\'s `model` and `effort`, e.g. when the user names a model.',
+    parameters: [
+      {
+        name: 'provider',
+        type: 'string',
+        enum: ['claude-code', 'codex'],
+        description: 'Only this executor; both when omitted.',
+        required: false,
+      },
+    ],
+    executor: async (args: Record<string, unknown>): Promise<string> => {
+      try {
+        const host = getSubagentHost();
+        if (!host?.codingModels) {
+          return toolFailure("Coding agents aren't available in this session, so neither are their models.");
+        }
+        const asked = args.provider === undefined ? undefined : String(args.provider);
+        if (asked !== undefined && asked !== 'claude-code' && asked !== 'codex') {
+          return toolFailure("`provider` must be 'claude-code' or 'codex'.");
+        }
+        const providers = asked ? [asked as 'claude-code' | 'codex'] : (['codex', 'claude-code'] as const);
+        const catalogs: Record<string, unknown> = {};
+        for (const provider of providers) catalogs[provider] = await host.codingModels(provider);
+        return toolSuccess(catalogs);
+      } catch (err) {
+        return toolFailure(`Could not list coding models: ${err instanceof Error ? err.message : String(err)}`);
       }
     },
   };
@@ -349,11 +430,12 @@ export function createSubagentsPlugin(): NativePlugin {
     description:
       'Delegate assignments to other personas and receive their reports. Tools: run_subagent, ' +
       'run_subagents (several independent read-only assignments at once), list_subagents, and ' +
-      'run_coding_agent (delegate to an external Claude Code / Codex coding CLI). The ' +
+      'run_coding_agent (delegate to an external Claude Code / Codex coding CLI, on a model ' +
+      'from list_coding_models). The ' +
       'subagent runs autonomously and reports back via its `finalize` tool.',
     abilities: {
-      [SUBAGENT_ABILITY]: ['run_subagent', 'run_subagents', 'list_subagents', 'run_coding_agent'],
+      [SUBAGENT_ABILITY]: ['run_subagent', 'run_subagents', 'list_subagents', 'run_coding_agent', 'list_coding_models'],
     },
-    tools: [runSubagent, runSubagents, listSubagents, runCodingAgent],
+    tools: [runSubagent, runSubagents, listSubagents, runCodingAgent, listCodingModels],
   };
 }

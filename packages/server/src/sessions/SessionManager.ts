@@ -16,8 +16,10 @@ import { decodeEventLog } from '../instrumentation/event-log.js';
 import type { BufferedEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
+import { resolveCodingModel } from '../services/coding/models.js';
 import { createCoordinatorTools, COORDINATOR_PROMPT } from '../services/coordinator-tools.js';
 import { applyExecutionSettings, executionSettings, validateCodingSettings } from '../services/execution-settings.js';
+import { getExecutorModels } from '../services/ExecutorModels.js';
 import type { SessionStore } from '../services/SessionStore.js';
 import type { WorkflowManager } from '../services/WorkflowManager.js';
 import { WorkspaceOverview } from '../services/WorkspaceOverview.js';
@@ -153,6 +155,7 @@ export class SessionManager {
       allowedSubagents,
       allowAllSubagents: params.allowAllSubagents === true,
       delegateCoding: this.runCodingDelegate,
+      codingModels: (provider) => getExecutorModels(provider),
       descriptiveMode,
       systemPrompt: params.systemPrompt,
       historyStore: this.chatHistoryStore,
@@ -513,6 +516,7 @@ export class SessionManager {
       allowedSubagents,
       allowAllSubagents,
       delegateCoding: this.runCodingDelegate,
+      codingModels: (provider) => getExecutorModels(provider),
       descriptiveMode,
       workspaceContext: cfg.coordinator === true ? () => this.coordinatorContext() : undefined,
       onInterrupt: (reason) => workflowRunner.cancelActive(reason),
@@ -884,11 +888,15 @@ export class SessionManager {
       return { ok: false, error: `This chat has no working directory, and project '${req.scope?.projectId ?? 'general'}' `
         + 'has no default directory. Pass `directory`: the absolute path of the checkout the work belongs in.' };
     }
+    const chosen = await resolveCodingModel(req.provider, req.model, req.effort);
+    if (!chosen.ok) return { ok: false, error: `${chosen.error} (list_coding_models shows the choices)` };
     let id: string;
     try {
       id = await this.createCodingSession({
         provider: req.provider,
         projectDirectory,
+        ...(chosen.model ? { model: chosen.model } : {}),
+        ...(chosen.effort ? { effort: chosen.effort } : {}),
         access: req.access,
         title: req.title ?? `Delegated ${req.provider} task`,
         projectId: req.scope?.projectId,
@@ -902,7 +910,9 @@ export class SessionManager {
       return { ok: false, error: 'The coding session failed to start.', sessionId: id };
     }
     const personaId = req.provider;
-    const personaName = req.provider === 'claude-code' ? 'Claude Code' : 'Codex';
+    // The box says what it runs on, so "Astra, xhigh" is visible, not assumed.
+    const personaName = [req.provider === 'claude-code' ? 'Claude Code' : 'Codex', chosen.model, chosen.effort].filter(Boolean).join(' · ');
+    const choice = { ...(chosen.model ? { model: chosen.model } : {}), ...(chosen.effort ? { effort: chosen.effort } : {}) };
 
     // Forward the delegate's events to the parent as a nested subagent box, and
     // auto-answer any input prompt so an unattended run never hangs.
@@ -938,8 +948,8 @@ export class SessionManager {
       const ok = snapshot.status !== 'error';
       req.emit({ kind: 'finished', runId: id, personaId, ok, report, ...(ok ? {} : { error: snapshot.error }) });
       return ok
-        ? { ok: true, report, sessionId: id }
-        : { ok: false, error: snapshot.error ?? 'The coding agent did not finish successfully.', report, sessionId: id };
+        ? { ok: true, report, sessionId: id, ...choice }
+        : { ok: false, error: snapshot.error ?? 'The coding agent did not finish successfully.', report, sessionId: id, ...choice };
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
       req.emit({ kind: 'finished', runId: id, personaId, ok: false, error });

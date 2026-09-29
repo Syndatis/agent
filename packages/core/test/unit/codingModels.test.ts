@@ -1,0 +1,71 @@
+/**
+ * Choosing what an external coding agent runs on: `run_coding_agent` carries
+ * the model and effort a user asked for ("an Astra xHigh session"), and
+ * `list_coding_models` says what there is to choose from.
+ */
+import { describe, expect, it } from 'vitest';
+
+import { runWithSubagentHost, type SubagentHost } from '../../src/lib/subagent-host.js';
+import { createSubagentsPlugin } from '../../src/plugins/builtin/subagents/index.js';
+
+const run = (host: SubagentHost, name: string, args: Record<string, unknown>) => {
+  const tool = createSubagentsPlugin().tools.find((t) => t.name === name)!;
+  return runWithSubagentHost(host, () => tool.executor(args)).then((s) => JSON.parse(String(s)));
+};
+
+describe('run_coding_agent model and effort', () => {
+  it('passes them to the host and reports what actually ran', async () => {
+    let seen: Record<string, unknown> | undefined;
+    const host: SubagentHost = {
+      emit: () => {},
+      runCodingAgent: async (req) => { seen = req; return { ok: true, report: 'done', model: 'gpt-6-astra', effort: 'xhigh' }; },
+    };
+    const out = await run(host, 'run_coding_agent', { provider: 'codex', instruction: 'find a fix', model: 'astra', effort: 'xHigh' });
+    expect(seen).toMatchObject({ model: 'astra', effort: 'xHigh' });
+    expect(out).toMatchObject({ ok: true, model: 'gpt-6-astra', effort: 'xhigh' });
+  });
+});
+
+describe('list_coding_models', () => {
+  const catalog = { defaultModel: 'gpt-6-sol', models: [{ id: 'gpt-6-astra', name: 'GPT-6-Astra', efforts: ['high', 'xhigh'] }] };
+
+  it('lists one executor or both', async () => {
+    const asked: string[] = [];
+    const host: SubagentHost = { emit: () => {}, codingModels: async (p) => { asked.push(p); return catalog; } };
+    expect(await run(host, 'list_coding_models', { provider: 'codex' })).toMatchObject({ ok: true, codex: catalog });
+    expect(asked).toEqual(['codex']);
+    const both = await run(host, 'list_coding_models', {});
+    expect(Object.keys(both)).toEqual(expect.arrayContaining(['codex', 'claude-code']));
+  });
+
+  it('is a clean failure where coding agents cannot run, or for an unknown executor', async () => {
+    expect(await run({ emit: () => {} }, 'list_coding_models', {})).toMatchObject({ ok: false });
+    const host: SubagentHost = { emit: () => {}, codingModels: async () => catalog };
+    expect(await run(host, 'list_coding_models', { provider: 'gpt' })).toMatchObject({ ok: false });
+  });
+});
+
+describe('list_subagents', () => {
+  it('names the external coding agents and their models, so a model the user names is found', async () => {
+    const host: SubagentHost = {
+      emit: () => {},
+      runCodingAgent: async () => ({ ok: true }),
+      codingModels: async (p) => (p === 'codex'
+        ? { defaultModel: 'gpt-6-sol', models: [{ id: 'gpt-6-astra', name: 'GPT-6-Astra' }, { id: 'gpt-6-sol', name: 'GPT-6-Sol' }] }
+        : { models: [{ id: 'opus[1m]', name: 'Opus' }] }),
+      listPersonas: async () => [],
+    } as SubagentHost;
+    const tool = createSubagentsPlugin().tools.find((t) => t.name === 'list_subagents')!;
+    const text = String(await runWithSubagentHost(host, () => tool.executor({})));
+    expect(text).toContain('External coding agents');
+    expect(text).toContain('gpt-6-astra (GPT-6-Astra)');
+    expect(text).toContain('gpt-6-sol (GPT-6-Sol) [default]');
+    expect(text).toContain('opus[1m] (Opus)');
+  });
+
+  it('adds nothing where coding agents cannot run', async () => {
+    const tool = createSubagentsPlugin().tools.find((t) => t.name === 'list_subagents')!;
+    const text = String(await runWithSubagentHost({ emit: () => {} }, () => tool.executor({})));
+    expect(text).not.toContain('External coding agents');
+  });
+});

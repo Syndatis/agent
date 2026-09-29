@@ -138,7 +138,25 @@ export interface SubagentHost {
     title?: string;
     /** Where to run, when not this session's own directory (a worktree, say). */
     directory?: string;
-  }): Promise<{ ok: boolean; report?: string; sessionId?: string; error?: string }>;
+    /** A model id or short name from {@link SubagentHost.codingModels}; the executor's default when absent. */
+    model?: string;
+    /** Reasoning effort (`low` … `xhigh`, `max`); the model's default when absent. */
+    effort?: string;
+  }): Promise<{ ok: boolean; report?: string; sessionId?: string; error?: string; model?: string; effort?: string }>;
+
+  /**
+   * The models (and their reasoning efforts) an external coding agent can
+   * run on, as that CLI reports them. Lives on the host for the same reason
+   * `runCodingAgent` does; absent where coding agents cannot be spawned.
+   */
+  codingModels?(provider: 'claude-code' | 'codex'): Promise<CodingModelCatalog>;
+}
+
+export interface CodingModelCatalog {
+  defaultModel?: string;
+  models: Array<{ id: string; name?: string; efforts?: string[]; defaultEffort?: string }>;
+  efforts?: string[];
+  warning?: string;
 }
 
 /** Hard ceiling on nesting, independent of any host policy. */

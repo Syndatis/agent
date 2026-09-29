@@ -289,7 +289,7 @@ const INSTRUCTION =
   'Review the tensor-split allocation path in ggml-alloc.c: run your review-flow on it, ' +
   'then have the worker double-check the summary before you report.';
 
-const ORCHESTRATOR_TOOLS = ['finalize', 'give_up', 'list_subagents', 'run_coding_agent', 'run_review_flow', 'run_subagent', 'run_subagents'];
+const ORCHESTRATOR_TOOLS = ['finalize', 'give_up', 'list_coding_models', 'list_subagents', 'run_coding_agent', 'run_review_flow', 'run_subagent', 'run_subagents'];
 
 const ms = (key: string, value: string): Call => ({ name: 'memory_set', args: { key, value, wfDescription: `Store ${key}` } });
 const go = (name: string, args: Record<string, unknown> = {}): Call => ({ name, args: { wfDescription: `Take ${name}`, ...args } });

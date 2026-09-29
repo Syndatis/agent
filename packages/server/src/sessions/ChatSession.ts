@@ -52,10 +52,13 @@ export type ChatCodingDelegate = (req: {
   directory?: string;
   /** The chat's own working directory, when it has one. */
   projectDirectory?: string;
+  /** As asked for: an id or a short name, resolved by the delegate. */
+  model?: string;
+  effort?: string;
   scope?: WorkspaceScope;
   emit: (event: SubagentEvent) => void;
   registerCancel: (cancel: () => void) => () => void;
-}) => Promise<{ ok: boolean; report?: string; sessionId?: string; error?: string }>;
+}) => Promise<{ ok: boolean; report?: string; sessionId?: string; error?: string; model?: string; effort?: string }>;
 
 export interface ChatSessionOptions {
   title?: string;
@@ -126,6 +129,8 @@ export interface ChatSessionOptions {
   allowAllSubagents?: boolean;
   /** Runs an external coding agent for this chat's run_coding_agent tool. */
   delegateCoding?: ChatCodingDelegate;
+  /** The models those agents can run on, for list_coding_models. */
+  codingModels?: SubagentHost['codingModels'];
 }
 
 /** Auto-title a chat once this many user/assistant/tool-call segments exist. */
@@ -156,6 +161,7 @@ export class ChatSession extends Session {
   private readonly allowAllSubagents: boolean;
   /** Runs an external coding agent for run_coding_agent; absent when unsupported. */
   private readonly delegateCoding?: ChatCodingDelegate;
+  private readonly codingModels?: SubagentHost['codingModels'];
   /** Whether this chat's tool calls (and its subagents') narrate themselves. */
   private readonly descriptiveMode: boolean;
   /** Cancellers for subagents currently running inside a tool call. */
@@ -291,6 +297,7 @@ export class ChatSession extends Session {
     this.allowedSubagents = [...(options.allowedSubagents ?? [])];
     this.allowAllSubagents = options.allowAllSubagents === true;
     this.delegateCoding = options.delegateCoding;
+    this.codingModels = options.codingModels;
     this.descriptiveMode = options.descriptiveMode !== false;
     this.historyMeta = {
       agentConfig: options.agentConfig,
@@ -688,11 +695,14 @@ export class ChatSession extends Session {
               title: req.title,
               directory: req.directory,
               projectDirectory: this.workingDirectory,
+              model: req.model,
+              effort: req.effort,
               scope: this._scope,
               emit,
               registerCancel,
             })
         : undefined,
+      codingModels: delegateCoding ? this.codingModels : undefined,
     };
   }
 
