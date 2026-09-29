@@ -13,7 +13,7 @@ function fakeStore(overrides: Partial<{
   } as any;
 }
 
-function buildApp(store: any, authenticated = true): express.Application {
+function buildApp(store: any, authenticated = true, open: unknown[] = []): express.Application {
   const app = express();
   app.use(express.json());
   const stubSession: RequestHandler = (req, _res, next) => {
@@ -21,7 +21,7 @@ function buildApp(store: any, authenticated = true): express.Application {
     next();
   };
   app.use(stubSession);
-  app.use('/api/chat-history', createChatHistoryRouter(store, {} as never));
+  app.use('/api/chat-history', createChatHistoryRouter(store, { listSessions: () => open } as never));
   return app;
 }
 
@@ -40,6 +40,13 @@ describe('chatHistoryRoutes', () => {
       expect(res.status).toBe(200);
       expect(res.body.sessions).toHaveLength(1);
       expect(store.listRecent).toHaveBeenCalledWith(10);
+    });
+
+    test('lists an open chat that has no saved row yet', async () => {
+      const store = fakeStore({ listRecent: vi.fn().mockResolvedValue([{ sessionId: 's1', createdAt: '2026-04-17 10:00:00.000' }]) });
+      const fresh = { id: 's2', type: 'chat', status: 'idle', createdAt: '2026-04-18T09:00:00.000Z', updatedAt: '2026-04-18T09:00:00.000Z', metadata: { projectId: 'llama-cpp' } };
+      const res = await request(buildApp(store, true, [fresh])).get('/api/chat-history/sessions');
+      expect(res.body.sessions.map((c: { sessionId: string }) => c.sessionId)).toEqual(['s2', 's1']);
     });
 
     test('respects custom limit', async () => {

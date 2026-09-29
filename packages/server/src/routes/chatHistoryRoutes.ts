@@ -2,10 +2,11 @@ import { getWorkspaceRegistry } from '@syndatis-agent/core/services';
 import { Router } from 'express';
 
 import { generateChatTitle } from '../services/chat-title.js';
-import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
+import type { ChatHistoryStore, RecentChatSummary } from '../services/ChatHistoryStore.js';
 import { ChatSession } from '../sessions/ChatSession.js';
 import { CodingSession } from '../sessions/CodingSession.js';
 import type { SessionManager } from '../sessions/SessionManager.js';
+import type { SessionSnapshot } from '../sessions/types.js';
 
 import { requireAuth } from './auth.js';
 
@@ -30,7 +31,7 @@ export function createChatHistoryRouter(
     try {
       const raw = Number.parseInt(String(req.query.limit ?? '10'), 10);
       const limit = Number.isFinite(raw) && raw > 0 ? raw : 10;
-      const sessions = await store.listRecent(limit);
+      const sessions = withOpenChats(await store.listRecent(limit), sessionManager.listSessions()).slice(0, limit);
       res.status(200).json({ sessions });
     } catch (err) {
       next(err);
@@ -214,4 +215,36 @@ export function createChatHistoryRouter(
   });
 
   return router;
+}
+
+/**
+ * The saved chats plus any open chat not saved yet. A chat is written at its
+ * first message, so one started empty from a project or task button was
+ * missing from the list its client refreshes right after creating it — and
+ * nothing refreshed that list again once the first message went in.
+ */
+export function withOpenChats(saved: RecentChatSummary[], open: SessionSnapshot[]): RecentChatSummary[] {
+  const known = new Set(saved.map((chat) => chat.sessionId));
+  const unsaved: RecentChatSummary[] = open
+    .filter((session) => session.type === 'chat' && !known.has(session.id))
+    .map((session) => {
+      const meta = session.metadata ?? {};
+      const text = (key: string) => (typeof meta[key] === 'string' ? (meta[key] as string) : undefined);
+      return {
+        sessionId: session.id,
+        ...(session.title ? { title: session.title } : {}),
+        ...(text('model') ? { modelName: text('model') } : {}),
+        createdAt: session.createdAt,
+        updatedAt: session.updatedAt,
+        ...(text('projectDirectory') ? { projectDirectory: text('projectDirectory') } : {}),
+        ...(text('projectId') ? { projectId: text('projectId') } : {}),
+        ...(text('taskId') ? { taskId: text('taskId') } : {}),
+      };
+    });
+  return [...unsaved, ...saved].sort((a, b) => instant(b.updatedAt ?? b.createdAt) - instant(a.updatedAt ?? a.createdAt));
+}
+
+/** The store writes `2026-09-29 20:12:46.452` (UTC); a live session writes ISO. */
+function instant(value: string): number {
+  return Date.parse(value.includes('T') ? value : `${value.replace(' ', 'T')}Z`) || 0;
 }
