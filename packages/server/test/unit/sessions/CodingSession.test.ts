@@ -100,19 +100,23 @@ test('relays a multiple-choice question and returns the chosen option to the run
   expect(session.status).toBe('completed');
 });
 
-test('rejects simultaneous turns and overlapping writers, then releases the directory on stop', async () => {
+test('rejects a second turn in the same session, but lets another session share the directory with a notice', async () => {
   const wait: CodingRunner = async (_run, _emit, _permission, signal) => new Promise<void>((resolve) => {
     if (signal.aborted) resolve(); else signal.addEventListener('abort', () => resolve(), { once: true });
   });
   const first = make('writer', wait, 'workspace-write');
   const second = make('reader', async () => {});
+  const notices: unknown[] = [];
+  second.sseInstrumentation.setOnEventCallback((event) => {
+    if ((event as { type?: string }).type === 'notice') notices.push((event as { data?: unknown }).data);
+  });
   const turn = first.sendMessage('Change');
   expect(() => first.sendMessage('Again')).toThrow('already running');
-  expect(() => second.sendMessage('Inspect')).toThrow('already using');
-  first.interrupt();
-  await turn;
   await second.sendMessage('Inspect');
   expect(second.status).toBe('completed');
+  expect(notices).toEqual([expect.objectContaining({ level: 'info', message: expect.stringContaining('writer') })]);
+  first.interrupt();
+  await turn;
 });
 
 test('persists runner failures and concurrent session writes without nested SQLite transactions', async () => {

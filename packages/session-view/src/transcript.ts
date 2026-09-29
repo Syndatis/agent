@@ -602,6 +602,22 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       return state;
     }
 
+    case 'notice': {
+      // A remark about the run that is not a failure of it: shown where it
+      // happened, and the status is left alone.
+      const message = optStr(data.message);
+      if (!message) return state;
+      state.entries.push({
+        kind: 'notice',
+        id: nextId(),
+        ts,
+        level: data.level === 'error' ? 'error' : 'info',
+        content: message,
+        path: currentPath(state),
+      });
+      return state;
+    }
+
     case 'workflow_interrupted': {
       state.status = 'interrupted';
       state.sending = false;

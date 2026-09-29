@@ -136,14 +136,22 @@ export class CodingSession extends Session {
     const directory = this.params.projectDirectory;
     const write = this.params.access === 'workspace-write';
     const contains = (parent: string, child: string) => parent === child || child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
-    for (const [id, other] of activeDirectories) {
-      const overlap = contains(directory, other.directory) || contains(other.directory, directory);
-      if (overlap && (write || other.write)) throw new SessionConflictError(`Coding session ${id} is already using this directory. Wait for it or choose a separate checkout.`);
-    }
+    // Another coding session writing in the same checkout is worth knowing
+    // about, not a reason to refuse: native chats share directories freely,
+    // and a refusal left sessions unresumable while an unrelated long run
+    // (a benchmark in a worktree it merely started from) held the directory.
+    const sharing = [...activeDirectories]
+      .filter(([id, other]) => id !== this.id && (write || other.write)
+        && (contains(directory, other.directory) || contains(other.directory, directory)))
+      .map(([id]) => id);
     activeDirectories.set(this.id, { directory, write });
     this.controller = new AbortController();
     this.touch('running');
     this.error = undefined;
+    if (sharing.length) {
+      this.emit({ type: 'notice', data: { level: 'info', message:
+        `Also working in ${directory}: ${sharing.join(', ')}. Edits from both land in the same checkout.` } });
+    }
     this.active = this.runTurn(content).finally(() => {
       activeDirectories.delete(this.id);
       this.active = undefined;

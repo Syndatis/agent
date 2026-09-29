@@ -66,3 +66,17 @@ describe('execution errors inside a run', () => {
     expect(notices(state)).toEqual([]);
   });
 });
+
+describe('a notice event', () => {
+  it('shows a remark in the flow and leaves the run\'s status alone', () => {
+    let state: ViewState = initialState();
+    state = applyEvent(state, { type: 'session_status', seq: 1, data: { status: 'running' } });
+    state = applyEvent(state, { type: 'notice', seq: 2, data: { level: 'info', message: 'Also working in /repo: sess_x.' } });
+    expect(state.status).toBe('running');
+    expect(state.entries.at(-1)).toMatchObject({ kind: 'notice', level: 'info', content: 'Also working in /repo: sess_x.' });
+    // Without a message there is nothing to show.
+    const before = state.entries.length;
+    state = applyEvent(state, { type: 'notice', seq: 3, data: {} });
+    expect(state.entries).toHaveLength(before);
+  });
+});
