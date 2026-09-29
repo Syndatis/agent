@@ -97,6 +97,14 @@ describe('workspaceRoutes', () => {
       expect((await request(buildApp()).post('/api/projects').send({})).status).toBe(400);
       expect((await request(buildApp()).post('/api/projects/nope/tasks').send({ name: 'x' })).status).toBe(404);
     });
+
+    test('carries a default directory through creation', async () => {
+      const res = await request(buildApp())
+        .post('/api/projects')
+        .send({ name: 'Trellis', defaultDirectory: '/home/dev/trellis.cpp' });
+      expect(res.status).toBe(201);
+      expect(res.body.project.defaultDirectory).toBe('/home/dev/trellis.cpp');
+    });
   });
 
   describe('updating', () => {
@@ -117,6 +125,19 @@ describe('workspaceRoutes', () => {
     test('404s for what does not exist', async () => {
       expect((await request(buildApp()).patch('/api/projects/ghost').send({ name: 'x' })).status).toBe(404);
       expect((await request(buildApp()).patch('/api/tasks/ghost:task').send({ name: 'x' })).status).toBe(404);
+    });
+
+    test('sets and clears a project default directory', async () => {
+      const project = registry.createProject({ name: 'Repo' });
+      const set = await request(buildApp())
+        .patch(`/api/projects/${project.id}`)
+        .send({ defaultDirectory: '/srv/repo' });
+      expect(set.body.project.defaultDirectory).toBe('/srv/repo');
+      // Empty string is meaningful: it clears the default.
+      const cleared = await request(buildApp())
+        .patch(`/api/projects/${project.id}`)
+        .send({ defaultDirectory: '' });
+      expect(cleared.body.project.defaultDirectory).toBeUndefined();
     });
   });
 

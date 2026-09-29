@@ -108,6 +108,13 @@ export interface Project extends WorkStatusFields {
   id: string;
   name: string;
   description?: string;
+  /**
+   * Absolute path a chat filed under this project opens in by default (a
+   * project is usually tied to one repository). Still not the same as a
+   * session's own `projectDirectory`; it is the fallback a scoped chat uses
+   * before the global PROJECT_ROOT. Empty/unset means "no default".
+   */
+  defaultDirectory?: string;
   /** Hidden from the default view; its knowledge stays readable. */
   archived: boolean;
   /** The General project and each project's Default task cannot be removed. */

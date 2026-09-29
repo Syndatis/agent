@@ -51,12 +51,16 @@ export function createWorkspaceRouter(history: ChatHistoryStore): Router {
 
   router.post('/', (req, res, next) => {
     try {
-      const { name, description } = req.body ?? {};
+      const { name, description, defaultDirectory } = req.body ?? {};
       if (typeof name !== 'string' || !name.trim()) {
         res.status(400).json({ error: 'name is required.' });
         return;
       }
-      const project = registry().createProject({ name, description: optionalString(description) });
+      const project = registry().createProject({
+        name,
+        description: optionalString(description),
+        defaultDirectory: optionalString(defaultDirectory),
+      });
       res.status(201).json({ project, tasks: registry().listTasks(project.id) });
     } catch (err) {
       next(err);
@@ -263,6 +267,8 @@ export function changes(body: unknown): ProjectChanges {
   return {
     ...(typeof raw.name === 'string' ? { name: raw.name } : {}),
     ...(typeof raw.description === 'string' ? { description: raw.description } : {}),
+    // Empty string is meaningful here: it clears the project's default directory.
+    ...(typeof raw.defaultDirectory === 'string' ? { defaultDirectory: raw.defaultDirectory } : {}),
     ...(typeof raw.archived === 'boolean' ? { archived: raw.archived } : {}),
     ...(raw.status !== undefined ? { status: raw.status as ProjectChanges['status'] } : {}),
     ...(typeof raw.statusNote === 'string' ? { statusNote: raw.statusNote } : {}),

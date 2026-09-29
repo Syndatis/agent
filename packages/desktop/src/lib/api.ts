@@ -1076,14 +1076,31 @@ export async function listProjects(includeArchived = false): Promise<ProjectWith
 export async function createProject(
   name: string,
   description?: string,
+  defaultDirectory?: string,
 ): Promise<ProjectWithTasks> {
   const r = await request<{ project: Project; tasks: Task[] }>('/api/projects', {
     method: 'POST',
-    body: JSON.stringify({ name, description }),
+    body: JSON.stringify({ name, description, defaultDirectory }),
   });
   // The project and its freshly-minted Default task come back separately;
   // every caller here wants them together.
   return { ...r.project, tasks: r.tasks ?? [] };
+}
+
+/**
+ * Set (or clear with '') a project's default directory — the path a chat
+ * filed under it opens in. Persisted in the workspace registry. Returns the
+ * updated project.
+ */
+export async function setProjectDirectory(
+  projectId: string,
+  directory: string,
+): Promise<Project> {
+  const r = await request<{ project: Project }>(
+    `/api/projects/${encodeURIComponent(projectId)}`,
+    { method: 'PATCH', body: JSON.stringify({ defaultDirectory: directory }) },
+  );
+  return r.project;
 }
 
 export async function createTask(

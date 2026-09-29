@@ -27,6 +27,9 @@
 .statusPanel p { margin: 8px 0; }
 .statusPanel small { color: var(--text-secondary); font-size: 11px; }
 .statusPanel .sectionHeading { margin-bottom: 8px; }
+.statusPanel code { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12px; word-break: break-all; }
+.dirEditor { display: flex; flex-direction: column; gap: 10px; margin: 8px 0; }
+.dirActions { display: flex; gap: 8px; }
 .badge { display: inline-block; padding: 3px 8px; border-radius: 4px; background: #edf1f5; color: #52616b; font-size: 11px; font-weight: 700; white-space: nowrap; }
 .badge[data-status=running], .badge[data-status=active] { color: #265e82; background: #e6f0fa; }
 .badge[data-status=done], .badge[data-status=completed] { color: var(--success-text); background: var(--success-bg); }

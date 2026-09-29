@@ -21,11 +21,13 @@ import {
   duplicatePersona,
   ensureLoggedIn,
   getConnections,
+  getDefaultConnectionId,
   getLastLoginError,
   getPersonas,
   getProjectRoot,
   hasStoredServerUrl,
   isTauriDesktop,
+  listProjects,
   probeServer,
   savePersona,
   updatePersona,
@@ -306,19 +308,23 @@ export function App() {
   }, []);
 
   // Quick "chat about this" from a project/task/general button: create a chat
-  // straight away with sensible defaults (first connection, default project
-  // directory, knowledge + filesystem + code-nav tools, and subagent/
-  // orchestrator spawning), filed under the requested scope, and open it. If
-  // there is no connection or default directory to create from, fall back to
-  // the launcher so the user can supply them.
+  // straight away with sensible defaults (the connection the user starred as
+  // default, the default project directory, knowledge + filesystem + code-nav
+  // tools, and subagent/orchestrator spawning), filed under the requested
+  // scope, and open it. If no default connection is starred or there is no
+  // default directory, fall back to the launcher so the user can choose.
   const startScopedChat = useCallback(
     async (scope: WorkspaceScope) => {
       try {
-        const [connections, root] = await Promise.all([
-          getConnections(),
+        const [connectionId, globalRoot, projects] = await Promise.all([
+          getDefaultConnectionId().catch(() => null),
           getProjectRoot().catch(() => null),
+          listProjects(true).catch(() => []),
         ]);
-        const connectionId = connections[0]?.id;
+        // A project tied to a repository opens its chats there; fall back to
+        // the global PROJECT_ROOT when it has no default of its own.
+        const projectDir = projects.find((p) => p.id === scope.projectId)?.defaultDirectory;
+        const root = projectDir || globalRoot;
         if (!connectionId || !root) {
           openScopedChat(scope);
           return;

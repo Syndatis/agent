@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
   createAgentSession, createProject, createTask, getConnections, getWorkspaceOverview,
-  sendSessionMessage, updateWorkStatus,
+  sendSessionMessage, setProjectDirectory, updateWorkStatus,
   type Project, type Task, type WorkspaceOverviewData, type WorkspaceScope,
 } from '../lib/api';
 import { GENERAL_PROJECT_ID, defaultTaskId } from '../lib/workspace-scope';
@@ -46,6 +46,13 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
   const [launching, setLaunching] = useState(false);
   const [creating, setCreating] = useState<'task' | null>(null);
   const [editing, setEditing] = useState<{ kind: 'projects' | 'tasks'; item: Project | Task }>();
+  // Inline editor for the focused project's default directory.
+  const [editingDir, setEditingDir] = useState(false);
+  const [dirDraft, setDirDraft] = useState('');
+  const [savingDir, setSavingDir] = useState(false);
+  const [dirError, setDirError] = useState('');
+  // Drop the directory editor when the focused project changes.
+  useEffect(() => { setEditingDir(false); setDirError(''); }, [projectId]);
   const alive = useRef(true);
   const pending = useRef(false);
   const refresh = useCallback(async () => {
@@ -82,6 +89,17 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
     ? { projectId, taskId: defaultTaskId(projectId) }
     : { projectId: GENERAL_PROJECT_ID, taskId: defaultTaskId(GENERAL_PROJECT_ID) };
 
+  const saveDir = async () => {
+    if (!project) return;
+    setSavingDir(true); setDirError('');
+    try {
+      await setProjectDirectory(project.id, dirDraft.trim());
+      setEditingDir(false);
+      await refresh();
+    } catch (err) { setDirError(message(err)); }
+    finally { setSavingDir(false); }
+  };
+
   return <section className={styles.hub} aria-label="Workspace">
     <header className={styles.header}>
       <div><span className={styles.eyebrow}>SYNDATIS WORKSPACE</span><h1>{project?.name ?? 'All projects'}</h1></div>
@@ -108,6 +126,23 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
         <Badge status={project.status ?? 'untracked'} /><p>{project.statusNote || 'No status note yet. Record the outcome, evidence, or current blocker here.'}</p>
         {project.nextStep && <p><strong>Next step</strong> {project.nextStep}</p>}
         <small>Updated {formatTime(project.updatedAt)} · Status is recorded explicitly.</small>
+      </section>}
+      {project && <section className={styles.statusPanel}>
+        <div className={styles.sectionHeading}><h3>Project directory</h3>
+          {!editingDir && <button onClick={() => { setDirDraft(project.defaultDirectory ?? ''); setEditingDir(true); }}>{project.defaultDirectory ? 'Change' : 'Set directory'}</button>}
+        </div>
+        {editingDir
+          ? <div className={styles.dirEditor}>
+              <DirectoryPicker id="project-directory" value={dirDraft} onChange={setDirDraft} />
+              <div className={styles.dirActions}>
+                <button type="button" className={styles.primary} disabled={savingDir} onClick={() => void saveDir()}>{savingDir ? 'Saving…' : 'Save'}</button>
+                <button type="button" disabled={savingDir} onClick={() => { setEditingDir(false); setDirError(''); }}>Cancel</button>
+                {project.defaultDirectory && <button type="button" disabled={savingDir} onClick={() => { setDirDraft(''); }}>Clear</button>}
+              </div>
+              {dirError && <p role="alert" className={styles.error}>{dirError}</p>}
+            </div>
+          : <p>{project.defaultDirectory ? <code>{project.defaultDirectory}</code> : 'No default directory — chats for this project open in the global project root.'}</p>}
+        <small>Chats started for this project open here. Each session can still be repointed individually.</small>
       </section>}
       {project && <section>
         <div className={styles.sectionHeading}><h3>Tasks</h3><div><button onClick={() => setTaskId('')} disabled={!taskId}>Show all sessions</button><button onClick={() => setCreating('task')}>+ New task</button></div></div>

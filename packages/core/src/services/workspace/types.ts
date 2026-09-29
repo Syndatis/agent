@@ -28,6 +28,14 @@ export interface Project extends WorkStatusFields {
   id: string;
   name: string;
   description?: string;
+  /**
+   * Absolute path a chat/task filed under this project opens in by default —
+   * a project is usually tied to one repository. A project is still NOT a
+   * directory (`projectDirectory` is per-session and can differ), but a chat
+   * started for the project uses this before falling back to the global
+   * PROJECT_ROOT. Empty/unset means "no default, use PROJECT_ROOT".
+   */
+  defaultDirectory?: string;
   /** Hidden from the default view; its knowledge stays readable. */
   archived: boolean;
   /** The General project and each project's Default task cannot be removed. */
@@ -62,11 +70,14 @@ export interface WorkspaceScope {
 export interface ProjectInput {
   name: string;
   description?: string;
+  defaultDirectory?: string;
 }
 
 export interface ProjectChanges extends WorkStatusFields {
   name?: string;
   description?: string;
+  /** Empty string clears the default directory. */
+  defaultDirectory?: string;
   archived?: boolean;
 }
 

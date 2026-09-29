@@ -116,6 +116,42 @@ describe('deletion', () => {
   });
 });
 
+describe('default directory', () => {
+  it('stores a project default directory on create and survives reload', () => {
+    const project = registry.createProject({ name: 'Trellis', defaultDirectory: '/home/dev/trellis.cpp' });
+    expect(project.defaultDirectory).toBe('/home/dev/trellis.cpp');
+    const reloaded = new WorkspaceRegistry(file);
+    expect(reloaded.getProject(project.id)?.defaultDirectory).toBe('/home/dev/trellis.cpp');
+  });
+
+  it('updates and clears the directory (empty string means no default)', () => {
+    const project = registry.createProject({ name: 'Repo' });
+    expect(project.defaultDirectory).toBeUndefined();
+    registry.updateProject(project.id, { defaultDirectory: '/srv/repo' });
+    expect(registry.getProject(project.id)?.defaultDirectory).toBe('/srv/repo');
+    // An empty string clears it rather than storing a useless empty path.
+    registry.updateProject(project.id, { defaultDirectory: '' });
+    expect(registry.getProject(project.id)?.defaultDirectory).toBeUndefined();
+  });
+
+  it('trims a hand-edited directory and drops a blank one', () => {
+    writeFileSync(
+      file,
+      JSON.stringify({
+        projects: [
+          { id: 'a', name: 'A', defaultDirectory: '  /srv/a  ' },
+          { id: 'b', name: 'B', defaultDirectory: '   ' },
+        ],
+        tasks: [],
+      }),
+    );
+    const fresh = new WorkspaceRegistry(file);
+    fresh.ensureDefaults();
+    expect(fresh.getProject('a')?.defaultDirectory).toBe('/srv/a');
+    expect(fresh.getProject('b')?.defaultDirectory).toBeUndefined();
+  });
+});
+
 describe('resolveScope', () => {
   it('fills in General / Default when the session names nothing', () => {
     expect(registry.resolveScope(undefined)).toEqual({

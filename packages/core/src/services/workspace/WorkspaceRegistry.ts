@@ -34,6 +34,8 @@ export const DEFAULT_TASK_NAME = 'Default';
 
 const MAX_NAME = 80;
 const MAX_DESCRIPTION = 500;
+/** A filesystem path is kept verbatim (only trimmed); cap defensively. */
+const MAX_PATH = 1024;
 
 export function defaultTaskId(projectId: string): string {
   return `${projectId}:${DEFAULT_TASK_SLUG}`;
@@ -112,6 +114,7 @@ export class WorkspaceRegistry {
       id,
       name,
       description: optionalText(input.description, MAX_DESCRIPTION),
+      defaultDirectory: optionalText(input.defaultDirectory, MAX_PATH),
       archived: false,
       builtin: false,
       createdAt: now,
@@ -133,6 +136,7 @@ export class WorkspaceRegistry {
     applyStatus(project, changes);
     if (changes.name !== undefined) project.name = requireName(changes.name);
     if (changes.description !== undefined) project.description = optionalText(changes.description, MAX_DESCRIPTION);
+    if (changes.defaultDirectory !== undefined) project.defaultDirectory = optionalText(changes.defaultDirectory, MAX_PATH);
     if (changes.archived !== undefined) project.archived = changes.archived;
     project.updatedAt = new Date().toISOString();
     this.save(state);
@@ -322,6 +326,10 @@ function normalise(parsed: unknown): WorkspaceSnapshot {
           id: r.id,
           name: typeof r.name === 'string' && r.name.trim() ? r.name : r.id,
           description: typeof r.description === 'string' ? r.description : undefined,
+          defaultDirectory:
+            typeof r.defaultDirectory === 'string' && r.defaultDirectory.trim()
+              ? r.defaultDirectory.trim()
+              : undefined,
           ...normaliseStatus(r),
           archived: r.archived === true,
           builtin: r.builtin === true || r.id === GENERAL_PROJECT_ID,
