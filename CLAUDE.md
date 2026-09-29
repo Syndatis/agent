@@ -366,6 +366,13 @@ streaming input (`CodingInput`).
   VS Code extension opens a scoped chat in its project's default directory
   before falling back to its workspace folder (which in code-server is this
   checkout), and `workspace_launch` defaults to it too.
+- **At any depth.** `childHost` passes `runCodingAgent` / `codingModels`
+  down, so an orchestrator run as a subagent, or a coder under it, can start
+  a Codex / Claude Code session; a nested call runs in the child's working
+  directory unless it names one. A coding agent is a leaf, so this creates no
+  recursion. A read-only run (`run_subagents`) keeps the capability but is
+  refused `workspace-write`. Before, it stopped one level down, and the
+  orchestrator's prompt never mentioned it, so it was never used.
 - **What a run is on.** `run_coding_agent` takes `model` and `effort`;
   `resolveCodingModel` (`services/coding/models.ts`) maps what was asked for
   (`astra`, `xHigh`) onto the CLI's own catalog (`gpt-6-astra`, `xhigh`) and

@@ -22,6 +22,8 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+import { getExplicitWorkingDirectory } from './working-directory.js';
+
 /**
  * A progress signal from a running subagent, for the parent's UI.
  *
@@ -182,11 +184,19 @@ export function getSubagentHost(): SubagentHost | undefined {
  * Derive the host a child should see: one level deeper, attributed to the
  * child persona, and sharing the parent's event sink so a grandchild's
  * progress still reaches the same session.
+ *
+ * External coding agents are inherited too, at every depth: an orchestrator
+ * run as a subagent, or a coder it delegates to, can start a Codex or Claude
+ * Code session like the chat at the top can. Without it the orchestration
+ * tree stopped one level down. A coding agent is a leaf — it cannot call back
+ * into delegation — so passing it down creates no recursion. A child's call
+ * runs where the child works unless it names a directory.
  */
 export function childHost(
   parent: SubagentHost | undefined,
   personaId: string,
   childAllowed: string[] | undefined,
+  options: { readOnly?: boolean } = {},
 ): SubagentHost {
   const childPolicy = childAllowed ?? [];
   const allowed = parent?.allowed === undefined
@@ -201,5 +211,26 @@ export function childHost(
     // Inherited unchanged, so a chat that opted out of narration stays opted
     // out all the way down its delegation chain.
     descriptiveMode: parent?.descriptiveMode,
+    ...(parent?.runCodingAgent ? { runCodingAgent: codingAgentFor(parent.runCodingAgent.bind(parent), options.readOnly) } : {}),
+    ...(parent?.codingModels ? { codingModels: parent.codingModels.bind(parent) } : {}),
+  };
+}
+
+function codingAgentFor(
+  run: NonNullable<SubagentHost['runCodingAgent']>,
+  readOnly: boolean | undefined,
+): NonNullable<SubagentHost['runCodingAgent']> {
+  return async (req) => {
+    // A read-only run shares its checkout with parallel runs: its coding
+    // agents may read, not edit. Refused rather than downgraded, so the model
+    // knows the edit did not happen.
+    if (readOnly && req.access === 'workspace-write') {
+      return {
+        ok: false,
+        error: 'This assignment runs read-only alongside others in the same checkout, so its coding agents do too: ' +
+          'use access "read-only", and put the change in your report for the parent to make.',
+      };
+    }
+    return run({ ...req, directory: req.directory ?? getExplicitWorkingDirectory() });
   };
 }

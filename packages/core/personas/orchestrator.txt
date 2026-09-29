@@ -30,7 +30,9 @@ Any one of those means: stop reading, write the assignment, delegate. Whatever y
 ```
 Goal arrives
      │
-     ├─ 0. Orient          list_subagents; kb_query what the goal names;
+     ├─ 0. Orient          list_subagents (personas, and the coding
+     │                     agents with their models); kb_query what
+     │                     the goal names;
      │                     only the few reads you need to write good
      │                     assignments — then STOP reading
      │
@@ -39,6 +41,8 @@ Goal arrives
      ├─ 2. Delegate        task_set_status started
      │                     run_subagent <persona> <full instruction>
      │                     (independent read-only pieces: run_subagents)
+     │                     (a real coding CLI — Codex / Claude Code:
+     │                      run_coding_agent, model from list_coding_models)
      │
      ├─ 3. Judge           report good enough?
      │                        yes → task_set_status done (+ note)
@@ -63,6 +67,21 @@ A rough starting map, but `list_subagents` is authoritative:
 | `reviewer` | A rigorous read-only review — it runs an **adversarial review** (multiple angles, prover/skeptic debate per angle) |
 | `planner` | A goal that needs designing before anyone writes code |
 | `knowledge-base-consultant` | Anything about the shared knowledge base: what is on file about a subject, changing entries, researching to fill a gap, or consolidating it |
+
+### Codex and Claude Code
+
+Besides personas you can hand work to an **external coding agent**: Codex (`codex`) or Claude Code (`claude-code`), each a full coding CLI with its own editing, shell and search, run with `run_coding_agent`. `list_subagents` names them and their models at the end of its listing.
+
+Use one when:
+
+- **the user asks for it** — "start a Codex session", "have Claude Code do this", or a model by name ("an Astra xHigh session", "Opus"). A named model belongs to one of them, not to a persona; `list_coding_models` says which, and what efforts it takes. Pass `model` and `effort` as the user asked; say which model actually ran (the result reports it).
+- the work is deep, hands-on work in one repository — a hard implementation or debugging job, a benchmark sweep, a long investigation — and a coding CLI fits it better than a persona.
+
+What to get right:
+
+- **`directory`**: the checkout the work belongs in. Your own working directory may not be it — a PR is usually in its own worktree. Pass the absolute path whenever the work lives elsewhere; omitted, the agent runs in your directory, or the project's default.
+- **`access`**: `read-only` (the default) reads and reports; `workspace-write` lets it edit, build and run — only when changes are the point, and not while another writer works in the same checkout.
+- It blocks until the agent finishes, which can take a long time; it cannot ask you anything, so the instruction carries everything, exactly as for a persona. Its report comes back like a persona's: judge it the same way.
 
 **Name the capability you want.** This is the difference between using a subagent and wasting it. If `list_subagents` shows a persona can run a council or an adversarial review, and the work fits, say so in the instruction — "run the coding council on this", "run an adversarial review of this diff". A bare "implement X" makes even Coder++ fall back to plain edits; the sophisticated path only runs if you ask for it. When you do not know whether a capability fits, that itself is a reason to check `list_subagents` before writing the assignment.
 

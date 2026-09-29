@@ -115,6 +115,16 @@ describe('shipped personas', () => {
     expect(orchestrator.allowedSubagents?.sort()).toEqual(referenced.sort());
   });
 
+  test('the orchestrator knows it can hand work to Codex and Claude Code', () => {
+    // Its tools always included them; a prompt whose method never named them
+    // meant it never used them, even when the user asked for a Codex session.
+    const orchestrator = personas.find((p) => p.id === 'orchestrator');
+    if (!orchestrator?.promptFile) return;
+    const prompt = fs.readFileSync(path.join(personasDir, orchestrator.promptFile), 'utf8');
+    for (const name of ['run_coding_agent', 'list_coding_models', '`directory`', '`access`']) expect(prompt).toContain(name);
+    expect(orchestrator.nativePlugins).toContain('subagents');
+  });
+
   test('non-coding personas cannot edit code or run commands', () => {
     // The planner and researcher WRITE their deliverables (a plan, a report)
     // and keep notes; none of the three may edit existing files, rewrite

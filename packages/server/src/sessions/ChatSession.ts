@@ -684,8 +684,8 @@ export class ChatSession extends Session {
       descriptiveMode: this.descriptiveMode,
       registerCancel,
       // Delegate to an external coding agent (Claude Code / Codex). Absent when
-      // the session has no delegate — childHost never carries one, so a persona
-      // subagent cannot recurse into a coding agent.
+      // the session has no delegate. childHost passes it down, so subagents at
+      // any depth can start one too (a coding agent is a leaf: no recursion).
       runCodingAgent: delegateCoding
         ? (req) =>
             delegateCoding({
