@@ -42,6 +42,15 @@ export interface CreateChatSessionParams {
    * delegating to itself is a expensive way to achieve nothing.
    */
   personaId?: string;
+  /**
+   * Grant this chat the ability to spawn ANY configured persona as a subagent
+   * (orchestrator included). Subagent access is fail-closed by default — a
+   * chat with no persona gets an empty allow-list and cannot delegate — so a
+   * general/scoped chat that is meant to orchestrate must opt in explicitly.
+   * Maps to `SubagentHost.allowed = undefined` (all personas), which stays
+   * fresh as personas are added rather than snapshotting the list at creation.
+   */
+  allowAllSubagents?: boolean;
   systemPrompt?: string;
   title?: string;
   /**

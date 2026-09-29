@@ -878,6 +878,27 @@ describe('ChatSession — mid-turn durability', () => {
 
     expect(observed).toEqual(['planner', 'reviewer']);
   });
+
+  test('allowAllSubagents publishes undefined (any persona) instead of the allow-list', async () => {
+    // A general/scoped orchestrator chat opts into unrestricted delegation.
+    // Undefined means "any configured persona" downstream (listSpawnablePersonas
+    // treats it as no filter), and stays fresh as personas are added.
+    let observed: string[] | undefined = ['sentinel'];
+    const executor = fakeExecutor({
+      executeStreaming: vi.fn().mockImplementation(async () => {
+        observed = getSubagentHost()?.allowed;
+        return { content: 'done' };
+      }),
+    });
+    const session = new ChatSession('s-all', executor, new SSEStreamInstrumentation(), {
+      allowedSubagents: ['planner'],
+      allowAllSubagents: true,
+    });
+
+    await session.sendMessage('delegate');
+
+    expect(observed).toBeUndefined();
+  });
 });
 
 describe('ChatSession — notes and AGENTS.md together', () => {

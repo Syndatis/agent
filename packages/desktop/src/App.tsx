@@ -330,6 +330,10 @@ export function App() {
           projectId: scope.projectId,
           taskId: scope.taskId,
           nativePlugins: ['knowledge-base', 'file-system', 'code-structure', 'subagents'],
+          // A general/scoped chat is an orchestrator: let it delegate to any
+          // persona. Without this the subagents plugin loads but fails closed
+          // (no persona → empty allow-list → nothing spawnable).
+          allowAllSubagents: true,
         });
         setChatListVersion((v) => v + 1);
         handleOpenSession(sessionId);

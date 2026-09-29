@@ -98,6 +98,11 @@ export interface ChatSessionOptions {
   personaId?: string;
   /** Explicit delegation allow-list resolved from the stored persona. */
   allowedSubagents?: string[];
+  /**
+   * When true, this chat may spawn any configured persona (allow-list is
+   * ignored). See CreateChatSessionParams.allowAllSubagents.
+   */
+  allowAllSubagents?: boolean;
 }
 
 /** Auto-title a chat once this many user/assistant/tool-call segments exist. */
@@ -124,6 +129,8 @@ export class ChatSession extends Session {
   private readonly onInterrupt?: (reason?: string) => void;
   private readonly personaId?: string;
   private readonly allowedSubagents: string[];
+  /** When true, delegation is unrestricted: any configured persona is spawnable. */
+  private readonly allowAllSubagents: boolean;
   /** Whether this chat's tool calls (and its subagents') narrate themselves. */
   private readonly descriptiveMode: boolean;
   /** Cancellers for subagents currently running inside a tool call. */
@@ -257,6 +264,7 @@ export class ChatSession extends Session {
     this.onInterrupt = options.onInterrupt;
     this.personaId = options.personaId;
     this.allowedSubagents = [...(options.allowedSubagents ?? [])];
+    this.allowAllSubagents = options.allowAllSubagents === true;
     this.descriptiveMode = options.descriptiveMode !== false;
     this.historyMeta = {
       agentConfig: options.agentConfig,
@@ -629,8 +637,10 @@ export class ChatSession extends Session {
       selfPersonaId: this.personaId,
       // Fail closed. Loading the plugin in a custom chat is not enough to
       // grant access to every configured persona; the host persona must name
-      // the delegation targets explicitly.
-      allowed: this.allowedSubagents,
+      // the delegation targets explicitly. The exception is a chat that opted
+      // into `allowAllSubagents` (a general/scoped orchestrator chat): undefined
+      // means "any persona", and stays fresh as personas are added.
+      allowed: this.allowAllSubagents ? undefined : this.allowedSubagents,
       // Children narrate the way this chat does.
       descriptiveMode: this.descriptiveMode,
       registerCancel: (cancel: () => void) => {

@@ -786,6 +786,12 @@ export type CreateSessionParams =
       effort?: string;
       /** Persona this chat runs as; delegation policy is resolved server-side. */
       personaId?: string;
+      /**
+       * Let this chat spawn any configured persona (orchestrator included).
+       * Subagent access is fail-closed by default; a persona-less scoped/general
+       * chat that is meant to orchestrate must opt in here.
+       */
+      allowAllSubagents?: boolean;
       systemPrompt?: string;
       title?: string;
       mcpServers?: string[];

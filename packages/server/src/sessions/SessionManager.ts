@@ -151,6 +151,7 @@ export class SessionManager {
       personaId: params.personaId,
       scope,
       allowedSubagents,
+      allowAllSubagents: params.allowAllSubagents === true,
       descriptiveMode,
       systemPrompt: params.systemPrompt,
       historyStore: this.chatHistoryStore,
@@ -168,6 +169,8 @@ export class SessionManager {
         // Persisted so a resumed chat keeps narrating (or not) the way it
         // started, rather than snapping back to the default.
         descriptiveMode,
+        // Persisted so a resumed orchestrator chat keeps its delegation grant.
+        allowAllSubagents: params.allowAllSubagents === true,
       },
       modelName: connection.model,
       endpoint: connection.baseUrl,
@@ -309,6 +312,9 @@ export class SessionManager {
     const personaId = typeof cfg.personaId === 'string' ? cfg.personaId : undefined;
     const persona = personaId ? await PersonaService.getPersona(personaId) : null;
     const allowedSubagents = persona?.allowedSubagents ?? [];
+    // Persisted opt-in to unrestricted delegation (a scoped/general orchestrator
+    // chat). Absent on rows created before the field, and on persona chats.
+    const allowAllSubagents = cfg.allowAllSubagents === true;
     // Older rows predate the field; treat absence as the default (on).
     const descriptiveMode = cfg.descriptiveMode !== false;
     const workflowRunner = new ChatWorkflowRunner(this.workflowManager, connection);
@@ -504,6 +510,7 @@ export class SessionManager {
       pendingUserMessage,
       personaId,
       allowedSubagents,
+      allowAllSubagents,
       descriptiveMode,
       workspaceContext: cfg.coordinator === true ? () => this.coordinatorContext() : undefined,
       onInterrupt: (reason) => workflowRunner.cancelActive(reason),
