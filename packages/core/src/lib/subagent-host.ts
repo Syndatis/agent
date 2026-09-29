@@ -121,6 +121,24 @@ export interface SubagentHost {
    * the parent executor knows nothing about.
    */
   registerCancel?(cancel: () => void): () => void;
+
+  /**
+   * Delegate a self-contained assignment to an EXTERNAL coding agent
+   * (Claude Code or Codex), run it to completion in this session's working
+   * directory, and return its final report. Distinct from persona delegation:
+   * a coding agent is a CLI-driven session, not an LLMExecutor, so it lives on
+   * the server and this capability is injected by the host rather than built
+   * here. Absent when the host cannot spawn one (a persona subagent, the CLI,
+   * tests), in which case the tool reports the capability is unavailable.
+   */
+  runCodingAgent?(req: {
+    provider: 'claude-code' | 'codex';
+    instruction: string;
+    access?: 'read-only' | 'workspace-write';
+    title?: string;
+    /** Where to run, when not this session's own directory (a worktree, say). */
+    directory?: string;
+  }): Promise<{ ok: boolean; report?: string; sessionId?: string; error?: string }>;
 }
 
 /** Hard ceiling on nesting, independent of any host policy. */

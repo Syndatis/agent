@@ -22,7 +22,7 @@ import type { SessionStore } from '../services/SessionStore.js';
 import type { WorkflowManager } from '../services/WorkflowManager.js';
 import { WorkspaceOverview } from '../services/WorkspaceOverview.js';
 
-import { ChatSession } from './ChatSession.js';
+import { ChatSession, type ChatCodingDelegate } from './ChatSession.js';
 import { ChatWorkflowRunner } from './ChatWorkflowRunner.js';
 import { CodingSession } from './CodingSession.js';
 import { synthesizeEventLog } from './message-events.js';
@@ -152,6 +152,7 @@ export class SessionManager {
       scope,
       allowedSubagents,
       allowAllSubagents: params.allowAllSubagents === true,
+      delegateCoding: this.runCodingDelegate,
       descriptiveMode,
       systemPrompt: params.systemPrompt,
       historyStore: this.chatHistoryStore,
@@ -511,6 +512,7 @@ export class SessionManager {
       personaId,
       allowedSubagents,
       allowAllSubagents,
+      delegateCoding: this.runCodingDelegate,
       descriptiveMode,
       workspaceContext: cfg.coordinator === true ? () => this.coordinatorContext() : undefined,
       onInterrupt: (reason) => workflowRunner.cancelActive(reason),
@@ -865,6 +867,90 @@ export class SessionManager {
     return id;
   }
 
+  /**
+   * Run an external coding agent (Claude Code / Codex) to completion for a
+   * chat's `run_coding_agent` tool, and return its final report. The delegated
+   * CodingSession is a real, persisted, inspectable session filed under the
+   * caller's scope AND streamed inline as a nested subagent box.
+   *
+   * Unattended: read-only claude-code never prompts (it only exposes
+   * Read/Glob/Grep). A workspace-write delegate would otherwise block on
+   * `human_input_required` with nobody to answer, so we auto-approve its
+   * permission prompts here — the caller opted into workspace-write.
+   */
+  runCodingDelegate: ChatCodingDelegate = async (req) => {
+    const projectDirectory = codingDelegateDirectory(req);
+    if (!projectDirectory) {
+      return { ok: false, error: `This chat has no working directory, and project '${req.scope?.projectId ?? 'general'}' `
+        + 'has no default directory. Pass `directory`: the absolute path of the checkout the work belongs in.' };
+    }
+    let id: string;
+    try {
+      id = await this.createCodingSession({
+        provider: req.provider,
+        projectDirectory,
+        access: req.access,
+        title: req.title ?? `Delegated ${req.provider} task`,
+        projectId: req.scope?.projectId,
+        taskId: req.scope?.taskId,
+      } as CodingSessionParams);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+    const session = this.sessions.get(id);
+    if (!(session instanceof CodingSession)) {
+      return { ok: false, error: 'The coding session failed to start.', sessionId: id };
+    }
+    const personaId = req.provider;
+    const personaName = req.provider === 'claude-code' ? 'Claude Code' : 'Codex';
+
+    // Forward the delegate's events to the parent as a nested subagent box, and
+    // auto-answer any input prompt so an unattended run never hangs.
+    session.sseInstrumentation.setOnEventCallback((event) => {
+      try {
+        const { type, data } = event as unknown as { type?: string; data?: Record<string, unknown> };
+        const d = data ?? {};
+        if (type === 'human_input_required') {
+          const options = (session.getPendingInput()?.data as { options?: Array<{ name: string }> } | undefined)?.options ?? [];
+          const choice = options.find((o) => o.name.startsWith('allow:')) ?? options[0];
+          if (choice) session.provideInput(choice.name);
+        } else if (type === 'message_assistant') {
+          const content = String(d.content ?? '');
+          if (content) req.emit({ kind: 'message', runId: id, personaId, content });
+        } else if (type === 'tool_call') {
+          req.emit({ kind: 'tool_call', runId: id, personaId, id: String(d.id ?? ''), name: String(d.name ?? ''), arguments: d.arguments ?? d.input });
+        } else if (type === 'tool_result') {
+          req.emit({ kind: 'tool_result', runId: id, personaId, id: String(d.id ?? ''), name: String(d.name ?? ''), result: d.result, error: d.error });
+        } else if (type === 'progress') {
+          req.emit({ kind: 'progress', runId: id, personaId, phase: 'streaming', message: String(d.message ?? '') });
+        }
+      } catch {
+        /* forwarding/auto-approve must never break the delegated run */
+      }
+    });
+
+    const unregister = req.registerCancel(() => session.interrupt());
+    req.emit({ kind: 'started', runId: id, personaId, personaName, instruction: req.instruction });
+    try {
+      await session.sendMessage(req.instruction);
+      const snapshot = session.getSnapshot();
+      const report = [...(snapshot.messages ?? [])].reverse().find((m) => m.role === 'assistant')?.content ?? '';
+      const ok = snapshot.status !== 'error';
+      req.emit({ kind: 'finished', runId: id, personaId, ok, report, ...(ok ? {} : { error: snapshot.error }) });
+      return ok
+        ? { ok: true, report, sessionId: id }
+        : { ok: false, error: snapshot.error ?? 'The coding agent did not finish successfully.', report, sessionId: id };
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      req.emit({ kind: 'finished', runId: id, personaId, ok: false, error });
+      return { ok: false, error, sessionId: id };
+    } finally {
+      // Stop forwarding; the delegated session stays registered/inspectable.
+      session.sseInstrumentation.setOnEventCallback(() => {});
+      unregister();
+    }
+  };
+
   private async resumeCodingSession(id: string): Promise<CodingSession | null> {
     if (!this.chatHistoryStore) return null;
     const history = await this.chatHistoryStore.getHistory(id);
@@ -953,4 +1039,18 @@ function settleInterruptedTurn(session: ChatSession, log: BufferedEvent[]): void
   console.warn(
     `[SessionManager] Session '${session.id}' resumed mid-turn: closed ${orphans.length} orphaned subagent run(s).`,
   );
+}
+
+/**
+ * Where a delegated coding agent runs: the directory the tool call asked for
+ * (a worktree, another repository), else the calling chat's own working
+ * directory, else its project's default directory. Never the server's own
+ * working directory — that fallback put every delegate from a chat without a
+ * directory into this repository, whatever the project.
+ */
+export function codingDelegateDirectory(req: { directory?: string; projectDirectory?: string; scope?: { projectId?: string } }): string | undefined {
+  if (req.directory) return req.directory;
+  if (req.projectDirectory) return req.projectDirectory;
+  const projectId = req.scope?.projectId;
+  return projectId ? getWorkspaceRegistry().getProject(projectId)?.defaultDirectory : undefined;
 }

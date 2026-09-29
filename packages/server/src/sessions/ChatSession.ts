@@ -36,6 +36,26 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
 }
 
+/**
+ * Runs an external coding agent (Claude Code / Codex) on behalf of a chat's
+ * `run_coding_agent` tool and returns its report. Supplied by SessionManager,
+ * which owns CodingSession creation; ChatSession fills in its own working
+ * directory, scope, event sink and cancel registration.
+ */
+export type ChatCodingDelegate = (req: {
+  provider: 'claude-code' | 'codex';
+  instruction: string;
+  access: 'read-only' | 'workspace-write';
+  title?: string;
+  /** Asked for by the tool call: a worktree or another repository. */
+  directory?: string;
+  /** The chat's own working directory, when it has one. */
+  projectDirectory?: string;
+  scope?: WorkspaceScope;
+  emit: (event: SubagentEvent) => void;
+  registerCancel: (cancel: () => void) => () => void;
+}) => Promise<{ ok: boolean; report?: string; sessionId?: string; error?: string }>;
+
 export interface ChatSessionOptions {
   title?: string;
   workspaceContext?: () => Promise<string>;
@@ -103,6 +123,8 @@ export interface ChatSessionOptions {
    * ignored). See CreateChatSessionParams.allowAllSubagents.
    */
   allowAllSubagents?: boolean;
+  /** Runs an external coding agent for this chat's run_coding_agent tool. */
+  delegateCoding?: ChatCodingDelegate;
 }
 
 /** Auto-title a chat once this many user/assistant/tool-call segments exist. */
@@ -131,6 +153,8 @@ export class ChatSession extends Session {
   private readonly allowedSubagents: string[];
   /** When true, delegation is unrestricted: any configured persona is spawnable. */
   private readonly allowAllSubagents: boolean;
+  /** Runs an external coding agent for run_coding_agent; absent when unsupported. */
+  private readonly delegateCoding?: ChatCodingDelegate;
   /** Whether this chat's tool calls (and its subagents') narrate themselves. */
   private readonly descriptiveMode: boolean;
   /** Cancellers for subagents currently running inside a tool call. */
@@ -265,6 +289,7 @@ export class ChatSession extends Session {
     this.personaId = options.personaId;
     this.allowedSubagents = [...(options.allowedSubagents ?? [])];
     this.allowAllSubagents = options.allowAllSubagents === true;
+    this.delegateCoding = options.delegateCoding;
     this.descriptiveMode = options.descriptiveMode !== false;
     this.historyMeta = {
       agentConfig: options.agentConfig,
@@ -597,8 +622,7 @@ export class ChatSession extends Session {
    * executor does not unblock a tool call that is awaiting a child agent.
    */
   private subagentHost(): SubagentHost {
-    return {
-      emit: (event: SubagentEvent) => {
+    const emit = (event: SubagentEvent) => {
         try {
           this.emit({ type: `subagent_${event.kind}`, data: event });
           // A delegated assignment can run for tens of minutes inside a SINGLE
@@ -631,7 +655,14 @@ export class ChatSession extends Session {
         } catch {
           /* a broken SSE client must not fail the subagent */
         }
-      },
+    };
+    const registerCancel = (cancel: () => void) => {
+      this.subagentCancels.add(cancel);
+      return () => this.subagentCancels.delete(cancel);
+    };
+    const delegateCoding = this.delegateCoding;
+    return {
+      emit,
       // Keeps this agent out of its own catalogue, so an orchestrator
       // cannot delegate a task straight back to itself.
       selfPersonaId: this.personaId,
@@ -643,10 +674,24 @@ export class ChatSession extends Session {
       allowed: this.allowAllSubagents ? undefined : this.allowedSubagents,
       // Children narrate the way this chat does.
       descriptiveMode: this.descriptiveMode,
-      registerCancel: (cancel: () => void) => {
-        this.subagentCancels.add(cancel);
-        return () => this.subagentCancels.delete(cancel);
-      },
+      registerCancel,
+      // Delegate to an external coding agent (Claude Code / Codex). Absent when
+      // the session has no delegate — childHost never carries one, so a persona
+      // subagent cannot recurse into a coding agent.
+      runCodingAgent: delegateCoding
+        ? (req) =>
+            delegateCoding({
+              provider: req.provider,
+              instruction: req.instruction,
+              access: req.access ?? 'read-only',
+              title: req.title,
+              directory: req.directory,
+              projectDirectory: this.workingDirectory,
+              scope: this._scope,
+              emit,
+              registerCancel,
+            })
+        : undefined,
     };
   }
 

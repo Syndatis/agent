@@ -20,7 +20,7 @@ import type {
 import { logError, logInfo } from '../log';
 import { resolveProjectDirectory, type ServerLink } from '../server-link';
 
-import { pickChatScope, type ScopeMemory } from './workspace';
+import { pickChatScope, projectDefaultDirectory, type ScopeMemory } from './workspace';
 
 export async function newChat(link: ServerLink, memory: ScopeMemory): Promise<void> {
   const client = await link.requireClient();
@@ -91,6 +91,7 @@ export async function newChat(link: ServerLink, memory: ScopeMemory): Promise<vo
   const scope = await pickChatScope(client, memory);
   if (!scope) return;
   await memory.remember(scope);
+  const projectDirectory = (await projectDefaultDirectory(client, scope.projectId)) ?? resolveProjectDirectory();
 
   let params: CreateSessionParams;
 
@@ -105,7 +106,7 @@ export async function newChat(link: ServerLink, memory: ScopeMemory): Promise<vo
       undefined;
     params = chatParamsFromPersona(persona, {
       systemPrompt,
-      projectDirectory: resolveProjectDirectory(),
+      projectDirectory,
       scope,
     });
     logInfo(
@@ -121,7 +122,7 @@ export async function newChat(link: ServerLink, memory: ScopeMemory): Promise<vo
     params = {
       type: 'chat',
       connectionId: chosen.source.id,
-      projectDirectory: resolveProjectDirectory(),
+      projectDirectory,
       projectId: scope.projectId,
       taskId: scope.taskId,
       ...(tools.mcpServers.length > 0 ? { mcpServers: tools.mcpServers } : {}),

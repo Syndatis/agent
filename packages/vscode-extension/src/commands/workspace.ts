@@ -298,6 +298,17 @@ export async function pickChatScope(
   return pickScopeFrom(projects, { title: 'New chat', current: remembered.scope });
 }
 
+/**
+ * The directory a chat filed under `projectId` opens in: the project's own
+ * default, when it has one. Undefined otherwise, so the caller falls back to
+ * the configured directory or the workspace folder — which is this editor's
+ * checkout, and wrong for any project that lives elsewhere.
+ */
+export async function projectDefaultDirectory(client: SyndatisClient, projectId: string): Promise<string | undefined> {
+  const project = (await loadProjects(client)).find((p) => p.id === projectId);
+  return project?.defaultDirectory?.trim() || undefined;
+}
+
 /** Projects with their tasks, or nothing if the list cannot be read. */
 async function loadProjects(client: SyndatisClient): Promise<ProjectWithTasks[]> {
   return client.listProjects().catch((): ProjectWithTasks[] => []);

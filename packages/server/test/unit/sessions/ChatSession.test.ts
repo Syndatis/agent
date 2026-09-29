@@ -879,6 +879,44 @@ describe('ChatSession — mid-turn durability', () => {
     expect(observed).toEqual(['planner', 'reviewer']);
   });
 
+  test('run_coding_agent reaches the injected coding delegate with the chat\'s dir and scope', async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    let result: unknown;
+    const executor = fakeExecutor({
+      executeStreaming: vi.fn().mockImplementation(async () => {
+        result = await getSubagentHost()?.runCodingAgent?.({
+          provider: 'codex', instruction: 'fix the bug', access: 'workspace-write', title: 'T',
+        });
+        return { content: 'ok' };
+      }),
+    });
+    const session = new ChatSession('cs-delegate', executor, new SSEStreamInstrumentation(), {
+      workingDirectory: '/repo/here',
+      scope: { projectId: 'p1', taskId: 'p1:default' },
+      delegateCoding: async (req) => { calls.push(req); return { ok: true, report: 'fixed', sessionId: 'sess_z' }; },
+    });
+
+    await session.sendMessage('go');
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      provider: 'codex', instruction: 'fix the bug', access: 'workspace-write', title: 'T',
+      projectDirectory: '/repo/here', scope: { projectId: 'p1', taskId: 'p1:default' },
+    });
+    expect(typeof calls[0].emit).toBe('function');
+    expect(typeof calls[0].registerCancel).toBe('function');
+    expect(result).toMatchObject({ ok: true, report: 'fixed', sessionId: 'sess_z' });
+  });
+
+  test('run_coding_agent is unavailable when no coding delegate is injected', async () => {
+    let host: ReturnType<typeof getSubagentHost>;
+    const executor = fakeExecutor({
+      executeStreaming: vi.fn().mockImplementation(async () => { host = getSubagentHost(); return { content: 'ok' }; }),
+    });
+    await new ChatSession('cs-nodelegate', executor, new SSEStreamInstrumentation(), {}).sendMessage('go');
+    expect(host?.runCodingAgent).toBeUndefined();
+  });
+
   test('allowAllSubagents publishes undefined (any persona) instead of the allow-list', async () => {
     // A general/scoped orchestrator chat opts into unrestricted delegation.
     // Undefined means "any configured persona" downstream (listSpawnablePersonas

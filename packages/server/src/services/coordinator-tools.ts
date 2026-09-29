@@ -19,7 +19,7 @@ Use workspace_send for a follow-up after the session is at rest and workspace_st
 Never poll repeatedly in one turn. Background tasks continue independently; query again when the user asks.
 Only launch, stop, or change status when requested or necessary for the user's stated task. Do not publish, push, or authorize provider tool approvals on the user's behalf.
 Set project/task status with workspace_update only when supported by evidence or the user's instruction; include a short status note and next step.
-Keep scopes explicit: a directory is where work runs, a project/task is where it is filed. Never guess a directory or reuse another project's working context.`;
+Keep scopes explicit: a directory is where work runs, a project/task is where it is filed. Never guess a directory or reuse another project's working context; a project's default directory, when it has one, is used when you omit projectDirectory.`;
 
 const string = (name: string, required = false, description?: string): ToolParameter => ({ name, type: 'string', required, description });
 const scopeParams = [string('projectId'), string('taskId')];
@@ -97,12 +97,15 @@ export function createCoordinatorTools(manager: SessionManager): Tool[] {
         return input.taskId ? registry.updateTask(target.taskId, changes) : registry.updateProject(target.projectId, changes);
       }),
     tool('workspace_launch', 'Launch work after the user has selected the executor, model, and effort (or explicitly accepted their defaults). Ask about missing choices before calling this tool. Return immediately with the new session id. Coding tasks run on this server. Native chats require personaId. Choose read-only unless editing is requested.',
-      [{ ...string('kind', true), enum: ['claude-code', 'codex', 'chat', 'workflow'] }, ...scopeParams, string('projectDirectory', true), string('prompt', true), string('title'), string('personaId'), string('workflowId'), string('connectionId'), string('model'), string('effort', false, 'Reasoning effort supported by the selected executor and model; omit for its default.'),
+      [{ ...string('kind', true), enum: ['claude-code', 'codex', 'chat', 'workflow'] }, ...scopeParams,
+        string('projectDirectory', false, "Absolute path to work in. Omit to use the project's default directory; required when the project has none."), string('prompt', true), string('title'), string('personaId'), string('workflowId'), string('connectionId'), string('model'), string('effort', false, 'Reasoning effort supported by the selected executor and model; omit for its default.'),
         { ...string('access'), enum: ['read-only', 'workspace-write'] }, { name: 'params', type: 'object', required: false }], async (input) => {
         const selected = scope(input);
         const kind = required(input, 'kind');
         const prompt = required(input, 'prompt');
-        const projectDirectory = required(input, 'projectDirectory');
+        const projectDirectory = optional(input, 'projectDirectory')?.trim()
+          || getWorkspaceRegistry().getProject(selected.projectId)?.defaultDirectory;
+        if (!projectDirectory) throw new Error(`projectDirectory is required: project '${selected.projectId}' has no default directory.`);
         const title = optional(input, 'title') ?? prompt.slice(0, 100);
         let id: string;
         if (kind === 'codex' || kind === 'claude-code') {

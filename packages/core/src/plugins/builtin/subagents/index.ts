@@ -13,6 +13,8 @@
  * — a plugin tool receives only its params, and the loader is a process
  * singleton, so neither can live in this module's state.
  */
+import path from 'node:path';
+
 import {
   listSpawnablePersonas,
   personaConnection,
@@ -24,7 +26,7 @@ import { saveReportFiles } from '../../../lib/report-files.js';
 import { getSubagentHost } from '../../../lib/subagent-host.js';
 import { getExplicitWorkingDirectory } from '../../../lib/working-directory.js';
 import type { NativePlugin } from '../../types.js';
-import { toolFailure } from '../tool-response.js';
+import { toolFailure, toolSuccess } from '../tool-response.js';
 
 export const SUBAGENT_ABILITY = 'skill:subagent';
 
@@ -243,16 +245,115 @@ export function createSubagentsPlugin(): NativePlugin {
     },
   };
 
+  const runCodingAgent: Tool = {
+    name: 'run_coding_agent',
+    description:
+      'Delegate a self-contained coding assignment to an EXTERNAL coding agent — Claude Code ' +
+      '(`claude-code`) or Codex (`codex`) — running in this chat\'s working directory, and get ' +
+      'back its report. Use this instead of run_subagent when you want a real coding CLI (its ' +
+      'own editing/shell/search stack), not a native persona. It runs autonomously and cannot ' +
+      'ask you questions, so the instruction must carry everything. Defaults to read-only ' +
+      '(reads and reports only); pass access="workspace-write" to let it edit files. Blocks ' +
+      'until the agent finishes.',
+    parameters: [
+      {
+        name: 'provider',
+        type: 'string',
+        enum: ['claude-code', 'codex'],
+        description: 'Which coding CLI to run the assignment on.',
+        required: true,
+      },
+      {
+        name: 'instruction',
+        type: 'string',
+        description:
+          'The assignment, stated so it can be carried out with no follow-up questions: the ' +
+          'goal, the relevant paths and context, any constraints, and exactly what the report ' +
+          'should contain.',
+        required: true,
+      },
+      {
+        name: 'access',
+        type: 'string',
+        enum: ['read-only', 'workspace-write'],
+        description:
+          'read-only (default): the agent may read and report but not change files. ' +
+          'workspace-write: the agent may edit files and run tools; its permission prompts are ' +
+          'auto-approved for the delegated run, so only request it when changes are intended.',
+        required: false,
+      },
+      {
+        name: 'title',
+        type: 'string',
+        description: 'Short label for the delegated session, for the transcript.',
+        required: false,
+      },
+      {
+        name: 'directory',
+        type: 'string',
+        description:
+          'Absolute path of the checkout to run in, when the work lives somewhere other than ' +
+          "this chat's working directory — a worktree or a different repository. Omit to use " +
+          "this chat's working directory, or its project's default directory.",
+        required: false,
+      },
+    ],
+    executor: async (args: Record<string, unknown>): Promise<string> => {
+      // Never throws: a failure comes back as something the calling model can read.
+      try {
+        const host = getSubagentHost();
+        if (!host?.runCodingAgent) {
+          return toolFailure(
+            "Coding-agent delegation isn't available in this session (only a top-level chat can " +
+              'spawn Claude Code / Codex agents).',
+          );
+        }
+        const providerRaw = String(args.provider ?? '').trim();
+        if (providerRaw !== 'claude-code' && providerRaw !== 'codex') {
+          return toolFailure("`provider` must be 'claude-code' or 'codex'.");
+        }
+        const instruction = String(args.instruction ?? '').trim();
+        if (!instruction) {
+          return toolFailure('`instruction` is required — the coding agent cannot ask you what you meant.');
+        }
+        const accessRaw = args.access === undefined ? 'read-only' : String(args.access);
+        if (accessRaw !== 'read-only' && accessRaw !== 'workspace-write') {
+          return toolFailure("`access` must be 'read-only' or 'workspace-write'.");
+        }
+        const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
+        const directory = typeof args.directory === 'string' && args.directory.trim() ? args.directory.trim() : undefined;
+        if (directory && !path.isAbsolute(directory)) {
+          return toolFailure('`directory` must be an absolute path.');
+        }
+        const result = await host.runCodingAgent({ provider: providerRaw, instruction, access: accessRaw, title, directory });
+        if (!result.ok) {
+          return toolFailure(result.error ?? 'The coding agent did not finish successfully.', {
+            provider: providerRaw,
+            ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+          });
+        }
+        return toolSuccess({
+          provider: providerRaw,
+          ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+          report: result.report ?? '',
+        });
+      } catch (err) {
+        return toolFailure(`Could not run the coding agent: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+  };
+
   return {
     name: 'subagents',
     version: '0.1.0',
     description:
       'Delegate assignments to other personas and receive their reports. Tools: run_subagent, ' +
-      'run_subagents (several independent read-only assignments at once), list_subagents. The ' +
+      'run_subagents (several independent read-only assignments at once), list_subagents, and ' +
+      'run_coding_agent (delegate to an external Claude Code / Codex coding CLI). The ' +
       'subagent runs autonomously and reports back via its `finalize` tool.',
     abilities: {
-      [SUBAGENT_ABILITY]: ['run_subagent', 'run_subagents', 'list_subagents'],
+      [SUBAGENT_ABILITY]: ['run_subagent', 'run_subagents', 'list_subagents', 'run_coding_agent'],
     },
-    tools: [runSubagent, runSubagents, listSubagents],
+    tools: [runSubagent, runSubagents, listSubagents, runCodingAgent],
   };
 }
