@@ -47,11 +47,13 @@ import {
   resumeSession,
   provideSessionInput,
   sendSessionMessage,
+  setSessionWorkingDirectory,
   subscribeSession,
 } from '../lib/api';
 
 
 import styles from './AgentSessionView.module.css';
+import DirectoryPicker from './DirectoryPicker';
 import ExecutionLog from './ExecutionLog';
 import Message, { MessageTextBlock, ThinkingBlock } from './Message';
 import ProjectDashboardLink from './ProjectDashboardLink';
@@ -623,6 +625,11 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   const [shared, dispatchShared] = useSharedTranscript();
   const [sidePanelOpen, setSidePanelOpen] = useState(true);
   const [folderViewOpen, setFolderViewOpen] = useState(false);
+  // Editable working directory (chat sessions): where the file/shell tools run.
+  const [editingDir, setEditingDir] = useState(false);
+  const [dirDraft, setDirDraft] = useState('');
+  const [savingDir, setSavingDir] = useState(false);
+  const [dirError, setDirError] = useState<string | null>(null);
   const [showReasoning, setShowReasoning] = useShowReasoning();
   const [outputModalOpen, setOutputModalOpen] = useState(false);
 
@@ -808,6 +815,26 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
       setCompacting(false);
     }
   }, [sessionId]);
+
+  const handleSaveDir = useCallback(async () => {
+    const dir = dirDraft.trim();
+    if (!dir) return;
+    setSavingDir(true);
+    setDirError(null);
+    try {
+      const saved = await setSessionWorkingDirectory(sessionId, dir);
+      // Reflect it immediately: the folder browser, the project-context header,
+      // and the next turn's tools all read metadata.projectDirectory.
+      setSession((prev) =>
+        prev ? { ...prev, metadata: { ...(prev.metadata ?? {}), projectDirectory: saved } } : prev,
+      );
+      setEditingDir(false);
+    } catch (err) {
+      setDirError(err instanceof Error ? err.message : 'Failed to set the working directory');
+    } finally {
+      setSavingDir(false);
+    }
+  }, [dirDraft, sessionId]);
 
   const handleHumanInputSubmit = async (
     option: string,
@@ -1016,6 +1043,15 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
             {folderViewOpen ? 'Hide Files' : 'Show Files'}
           </button>
         )}
+        {session.type === 'chat' && !session.metadata?.externalProvider && (
+          <button
+            className={styles.barButton}
+            onClick={() => { setDirDraft(projectDir ?? ''); setDirError(null); setEditingDir((v) => !v); }}
+            title={projectDir ? `Working directory: ${projectDir}` : 'Set the working directory for this chat'}
+          >
+            {editingDir ? 'Cancel Dir' : 'Change Dir'}
+          </button>
+        )}
         {(() => {
           // Workflow sessions: replace Interrupt with Resume whenever
           // the run isn't actively progressing. 'running' and
@@ -1061,6 +1097,36 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
           Delete
         </button>
       </div>
+      {editingDir && session.type === 'chat' && !session.metadata?.externalProvider && (
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            padding: '8px 12px',
+            borderBottom: '1px solid var(--border-color)',
+            background: 'var(--bg-primary)',
+          }}
+        >
+          <label style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+            Working directory — the chat&apos;s file &amp; shell tools run here (applies to your next message)
+          </label>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <DirectoryPicker value={dirDraft} onChange={setDirDraft} placeholder="/path/to/project" />
+            </div>
+            <button
+              className={styles.barButton}
+              onClick={() => void handleSaveDir()}
+              disabled={savingDir || !dirDraft.trim() || effectiveStatus === 'running'}
+              title={effectiveStatus === 'running' ? 'Wait for the current turn to finish' : 'Save the working directory'}
+            >
+              {savingDir ? 'Saving…' : 'Save'}
+            </button>
+          </div>
+          {dirError && <div style={{ color: 'var(--error)', fontSize: 12 }}>{dirError}</div>}
+        </div>
+      )}
 
       {state.error && (
         <div className={styles.errorBanner} role="alert">

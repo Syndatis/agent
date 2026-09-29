@@ -1136,6 +1136,22 @@ export async function generateChatTitle(sessionId: string): Promise<string> {
   return r.title;
 }
 
+/**
+ * Repoint a chat's working directory (where its file/shell tools operate).
+ * Applies to the live session's next turn and persists for resume. Returns
+ * the directory the server stored.
+ */
+export async function setSessionWorkingDirectory(
+  sessionId: string,
+  directory: string,
+): Promise<string> {
+  const r = await request<{ directory: string }>(
+    `/api/chat-history/sessions/${encodeURIComponent(sessionId)}/working-directory`,
+    { method: 'PATCH', body: JSON.stringify({ directory }) },
+  );
+  return r.directory;
+}
+
 // ---- workflow history (persisted past workflow runs) ----
 
 export interface RecentWorkflowSummary {

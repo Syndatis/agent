@@ -74,6 +74,29 @@ export function createChatHistoryRouter(
     }
   });
 
+  /**
+   * Repoint a chat at a different working directory (where its file/shell tools
+   * operate). Persisted into agent_config.projectDirectory so a resume keeps it,
+   * and applied to the live session for its next turn. Knowledge scope is the
+   * project/task, not the directory, so it is unaffected.
+   */
+  router.patch('/sessions/:id/working-directory', async (req, res, next) => {
+    try {
+      const { directory } = req.body ?? {};
+      if (typeof directory !== 'string' || !directory.trim()) {
+        res.status(400).json({ error: 'directory must be a non-empty string.' });
+        return;
+      }
+      const dir = directory.trim();
+      await store.setWorkingDirectory(req.params.id, dir);
+      const live = sessionManager.getSession(req.params.id);
+      if (live instanceof ChatSession) live.setWorkingDirectory(dir);
+      res.status(200).json({ directory: dir });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get('/sessions/:id', async (req, res, next) => {
     try {
       const history = await store.getHistory(req.params.id);

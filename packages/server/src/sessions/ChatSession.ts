@@ -122,7 +122,7 @@ export class ChatSession extends Session {
   private readonly title?: string;
   private readonly historyStore?: ChatHistoryStore;
   private readonly mcpClient?: MCPClientWrapper;
-  private readonly workingDirectory?: string;
+  private workingDirectory?: string;
   /** The project and task this chat is filed under; see ChatSessionOptions.scope. */
   private _scope?: WorkspaceScope;
   private readonly pendingUserMessage?: string;
@@ -892,6 +892,18 @@ export class ChatSession extends Session {
    */
   setScope(scope: WorkspaceScope): void {
     this._scope = scope;
+    this.refreshProjectContextInSystemPrompt();
+  }
+
+  /**
+   * Repoint the chat at a different working directory. Takes effect on the
+   * next turn — each turn reads this via `runWithWorkingDirectory` — rescoping
+   * the file/shell tools and the project-context system-prompt section. The
+   * knowledge scope is the project/task (see `runWithWorkspaceScope`), not the
+   * directory, so knowledge queries are unaffected by this.
+   */
+  setWorkingDirectory(directory: string): void {
+    this.workingDirectory = directory;
     this.refreshProjectContextInSystemPrompt();
   }
 

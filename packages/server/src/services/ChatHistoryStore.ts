@@ -264,6 +264,22 @@ export class ChatHistoryStore {
   }
 
   /**
+   * The chat's working directory lives inside agent_config.projectDirectory
+   * (there is no column for it). `json_set` patches just that key so a resume
+   * picks up the new directory; COALESCE guards a row with no config yet.
+   */
+  async setWorkingDirectory(sessionId: string, directory: string): Promise<void> {
+    const db = this.assertReady();
+    await db.run(
+      `UPDATE chat_history
+         SET agent_config = json_set(COALESCE(agent_config, '{}'), '$.projectDirectory', ?),
+             updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+       WHERE session_id = ?`,
+      [directory, sessionId],
+    );
+  }
+
+  /**
    * Re-file every chat of the named tasks (or whole projects) onto one task.
    * Returns how many rows moved.
    */
