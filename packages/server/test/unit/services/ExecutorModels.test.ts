@@ -37,7 +37,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
 `, { mode: 0o700 });
   vi.stubEnv('SYNDATIS_CODEX_BIN', executable);
   expect(await codexModels()).toEqual(['first-model', 'second-model'].map((id) => ({ id, name: 'Available', efforts: ['ultra'], defaultEffort: 'ultra' })));
-  expect((await getExecutorModels('codex')).defaultModel).toBe('gpt-6-sol');
+  expect((await getExecutorModels('codex')).defaultModel).toBe('gpt-6.1-sol');
 });
 
 test('keeps the configured Opus default available when discovery fails', async () => {

@@ -22,7 +22,7 @@ test('uses automatic approval review, explicit sandbox and stdin for initial and
     for (const access of ['read-only', 'workspace-write'] as const) {
       expect(codexArgs({ ...run, providerSessionId, access })).toEqual([
         'exec', '-c', 'approval_policy="on-request"', '-c', 'approvals_reviewer="auto_review"', '-c', `sandbox_mode="${access}"`,
-        ...(providerSessionId ? ['resume', providerSessionId] : []), '--json', '--model', 'gpt-6-sol', '-',
+        ...(providerSessionId ? ['resume', providerSessionId] : []), '--json', '--model', 'gpt-6.1-sol', '-',
       ]);
     }
   }
