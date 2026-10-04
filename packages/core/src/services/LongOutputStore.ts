@@ -262,6 +262,62 @@ function prettyPrintJson(content: string): string {
   }
 }
 
+/** A multi-line string at least this long is also saved as its own text file. */
+const TEXT_FIELD_MIN_CHARS = 4_000;
+/** At most this many text files per spill: the longest values. */
+const MAX_TEXT_FIELDS = 6;
+
+export interface SpilledTextField {
+  /** Where the value sits in the document: `report`, `results[2].report`. */
+  field: string;
+  path: string;
+  lines: number;
+  chars: number;
+}
+
+/**
+ * The long multi-line string values of a JSON document, longest first. A
+ * delegate's report or a fetched page is one such value, and in the JSON
+ * spill it is ONE line however long it is: a line-range read returns all of
+ * it, only to be spilled again. Saved on its own with its real line breaks,
+ * it pages like any file. Values without line breaks gain nothing from this
+ * and are left to the JSON spill.
+ */
+function longTextValues(content: string): Array<{ field: string; text: string }> {
+  let root: unknown;
+  try {
+    root = JSON.parse(content);
+  } catch {
+    return [];
+  }
+  const found: Array<{ field: string; text: string }> = [];
+  const walk = (value: unknown, at: string, depth: number) => {
+    if (depth > 8) return;
+    if (typeof value === 'string') {
+      if (value.length >= TEXT_FIELD_MIN_CHARS && value.includes('\n')) found.push({ field: at || '(value)', text: value });
+    } else if (Array.isArray(value)) {
+      value.forEach((item, i) => walk(item, `${at}[${i}]`, depth + 1));
+    } else if (value && typeof value === 'object') {
+      for (const [key, item] of Object.entries(value)) walk(item, at ? `${at}.${key}` : key, depth + 1);
+    }
+  };
+  walk(root, '', 0);
+  return found.sort((a, b) => b.text.length - a.text.length).slice(0, MAX_TEXT_FIELDS);
+}
+
+async function persistTextFields(
+  content: string,
+  label: string | undefined,
+  directory: string | undefined,
+): Promise<SpilledTextField[]> {
+  const out: SpilledTextField[] = [];
+  for (const { field, text } of longTextValues(content)) {
+    const persisted = await persistWithFallback(text, `${label ?? 'tool'}-${field}`, directory);
+    if (persisted) out.push({ field, path: persisted.fullPath, lines: text.split('\n').length, chars: text.length });
+  }
+  return out;
+}
+
 /**
  * Recovery procedure for a spilled JSON tool result. The spill is readable
  * with the standard fs tools, but neither route is obvious: `fs_search`
@@ -356,6 +412,7 @@ export async function captureToolResult(
       options.directory,
     );
     const fullPath = persisted?.fullPath ?? null;
+    const textFields = fullPath ? await persistTextFields(content, options.label, options.directory) : [];
     // Window for the search-based recovery, derived from the budget rather
     // than hardcoded: a window wider than the budget is spilled again the
     // moment it is returned, and the budget is not always the production
@@ -367,7 +424,11 @@ export async function captureToolResult(
     // own 30,720-byte cap. A spill is longer than `maxChars` chars, so it is
     // certainly refused only while `maxChars` exceeds that cap.
     const fullReadRefused = maxChars > 30 * 1024;
-    const readHint = buildReadHint(window, fullReadRefused, persisted?.usedFallback ?? false);
+    const readHint = (textFields.length
+      ? 'Its long text values are ALSO saved as plain text, one file per value with its real line breaks — see _textFields ' +
+        '(field, path, lines). Read those with fs_read line ranges (e.g. start_line=1, end_line=300, then onward): no windowing needed. ' +
+        'What follows is only for the JSON file itself. '
+      : '') + buildReadHint(window, fullReadRefused, persisted?.usedFallback ?? false);
     const hasHint = fullPath !== null;
 
     const base = (withHint: boolean) => ({
@@ -377,6 +438,7 @@ export async function captureToolResult(
         : 'Tool result exceeded the inline budget and could not be persisted; only a head preview is shown.',
       _originalLength: content.length,
       _fullOutputPath: fullPath,
+      ...(textFields.length ? { _textFields: textFields } : {}),
       ...(withHint ? { _readHint: readHint } : {}),
     });
     // Size the preview against the SERIALIZED envelope, not the raw slice:

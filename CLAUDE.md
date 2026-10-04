@@ -380,6 +380,14 @@ streaming input (`CodingInput`).
   lists them, and `list_subagents` names the coding agents and their models:
   asked for "an Astra xHigh session", a chat searched personas, the base and
   the repo for "Astra" and never found that it is a Codex model.
+- **Long reports.** `run_coding_agent` saves the report under the CALLER's
+  `.synagent/reports/` (the agent may have run in a checkout the caller cannot
+  read) and returns a report over 30,000 chars as its start plus `savedTo`.
+  And `captureToolResult` saves each long multi-line string of a spilled
+  result as its own text file (`_textFields`): pretty-printed JSON keeps a
+  string on ONE line, so a line-range read of a 150 KB report returned the
+  whole line, which was spilled again. A chat looped on exactly that
+  (session `sess_1000000000000_00000000`).
 - **Sharing a directory is allowed.** Two coding sessions in one checkout get
   a transcript `notice`, not a refusal: the lock left sessions unresumable
   while an unrelated long run (a benchmark in a worktree it merely started

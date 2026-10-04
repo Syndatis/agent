@@ -55,6 +55,31 @@ async function describeCodingAgents(host: ReturnType<typeof getSubagentHost>): P
   return lines.join('\n');
 }
 
+/** A coding agent's report longer than this comes back as its head plus the saved file. */
+const REPORT_INLINE_MAX_CHARS = 30_000;
+const REPORT_HEAD_CHARS = 12_000;
+
+/**
+ * Save a coding agent's report under the CALLER's working directory — the one
+ * place the caller's file tools can read; the agent may have run in another
+ * checkout — and return it whole when short, else its head and the path.
+ * Returned whole, a 150 KB Codex report overflowed the tool-result budget,
+ * and the chat spent its next turns trying to page the spill.
+ */
+function codingReport(report: string, provider: string): Record<string, unknown> {
+  const saved = saveReportFiles(report, provider, getExplicitWorkingDirectory(), undefined);
+  if (!saved.autoPath) return { report };
+  if (report.length <= REPORT_INLINE_MAX_CHARS) return { report, savedTo: saved.autoPath };
+  const cut = report.lastIndexOf('\n', REPORT_HEAD_CHARS);
+  const head = report.slice(0, cut > REPORT_HEAD_CHARS / 2 ? cut : REPORT_HEAD_CHARS);
+  return {
+    report: head,
+    savedTo: saved.autoPath,
+    reportLength: { chars: report.length, lines: report.split('\n').length },
+    note: `The report is ${report.length} chars; above is its start. The whole report is in savedTo — read it with fs_read line ranges.`,
+  };
+}
+
 /** Render one catalogue entry as a readable block: who it is, then what it can do. */
 function describeCatalogueEntry(e: SubagentCatalogueEntry): string {
   const lines = [`- ${e.id} (${e.name})${e.description ? `: ${e.description}` : ''}`];
@@ -381,7 +406,7 @@ export function createSubagentsPlugin(): NativePlugin {
           ...(result.sessionId ? { sessionId: result.sessionId } : {}),
           ...(result.model ? { model: result.model } : {}),
           ...(result.effort ? { effort: result.effort } : {}),
-          report: result.report ?? '',
+          ...codingReport(result.report ?? '', providerRaw),
         });
       } catch (err) {
         return toolFailure(`Could not run the coding agent: ${err instanceof Error ? err.message : String(err)}`);
