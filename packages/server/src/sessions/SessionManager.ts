@@ -1041,10 +1041,24 @@ function settleInterruptedTurn(session: ChatSession, log: BufferedEvent[]): void
         runId,
         personaId,
         ok: false,
+        // Closes the box without a failure line: stored, a failure notice
+        // would be replayed on every reopen. The restart is reported once,
+        // by the ephemeral notice below.
+        interrupted: true,
         error: 'the session was interrupted before this run finished',
       },
     } as SessionEvent);
   }
+  session.pushEvent({
+    type: 'notice',
+    data: {
+      level: 'error',
+      ephemeral: true,
+      message: 'The server restarted while this session was running'
+        + (orphans.length ? `; ${orphans.length} subagent run(s) were cut off` : '')
+        + '. Review the transcript before continuing.',
+    },
+  } as SessionEvent);
   session.pushEvent({ type: 'done', data: { status: 'idle' } } as SessionEvent);
   console.warn(
     `[SessionManager] Session '${session.id}' resumed mid-turn: closed ${orphans.length} orphaned subagent run(s).`,

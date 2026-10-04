@@ -78,7 +78,8 @@ export type SubagentEvent =
       kind: 'progress';
       runId: string;
       personaId: string;
-      phase: 'streaming' | 'retry' | 'limit' | 'error';
+      /** `notice`: the executor stepped in (a result saved to a file, compaction, a loop guard). */
+      phase: 'streaming' | 'retry' | 'limit' | 'error' | 'notice';
       message: string;
       elapsedMs?: number;
       source?: string;

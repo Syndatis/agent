@@ -29,6 +29,7 @@ import {
   type Instrumentation,
   type InstrumentationEvent,
 } from '../lib/instrumentation.js';
+import { describeCompaction, describeToolSpill } from '../lib/run-notices.js';
 import {
   childHost,
   MAX_SUBAGENT_DEPTH,
@@ -777,6 +778,14 @@ function bridgeInstrumentation(host: SubagentHost, personaId: string, runId: str
             host.emit({ kind: 'progress', runId, personaId, phase: 'limit', message: reason });
             return;
           }
+          // Things the executor did that change what the agent sees: shown in
+          // its box like a stall, so a quiet stretch has a visible reason.
+          case InstrumentationEventType.ToolResponseTruncated:
+          case InstrumentationEventType.ContextCondensed:
+          case InstrumentationEventType.ExecutorNotice: {
+            host.emit({ kind: 'progress', runId, personaId, phase: 'notice', message: describeRunNotice(event) });
+            return;
+          }
           default:
             return;
         }
@@ -905,6 +914,12 @@ function makeWorkflowHostBridge(host: SubagentHost, personaId: string, runId: st
             });
             return;
           }
+          case InstrumentationEventType.ToolResponseTruncated:
+          case InstrumentationEventType.ContextCondensed:
+          case InstrumentationEventType.ExecutorNotice: {
+            host.emit({ kind: 'progress', runId, personaId, phase: 'notice', message: describeRunNotice(event), source: emitter });
+            return;
+          }
           case InstrumentationEventType.ToolUseFiltered: {
             const reason = str(data.reason);
             if (!reason?.includes('[AUTO_TOOL_LIMIT]')) return;
@@ -998,4 +1013,12 @@ function describeWorkspaceScope(): KnowledgeScopeContext | undefined {
   } catch {
     return { projectId: scope.projectId, taskId: scope.taskId };
   }
+}
+
+/** A run notice's user-facing line, whichever of the three events it is. */
+function describeRunNotice(event: { type: string; data?: unknown }): string {
+  const data = (event.data ?? {}) as Record<string, unknown>;
+  if (event.type === InstrumentationEventType.ToolResponseTruncated) return describeToolSpill(data);
+  if (event.type === InstrumentationEventType.ContextCondensed) return describeCompaction(data);
+  return typeof data.message === 'string' ? data.message : 'The executor stepped in.';
 }

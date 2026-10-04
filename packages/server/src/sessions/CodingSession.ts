@@ -3,7 +3,7 @@ import path from 'node:path';
 
 import type { CodingSessionParams, HumanInputOption } from '@syndatis-agent/session-view';
 
-import { decodeEventLog, encodeEventLog } from '../instrumentation/event-log.js';
+import { decodeEventLog, encodeEventLog, isEphemeralEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
@@ -71,6 +71,7 @@ export class CodingSession extends Session {
     if (this._status === 'running' || this._status === 'waiting-input') {
       this.touch('interrupted');
       this.error = 'The server restarted during this turn. Review the transcript before continuing.';
+      this.emit({ type: 'notice', data: { level: 'error', ephemeral: true, message: this.error } });
       this.emit({ type: 'human_input_received', data: {} });
       this.emit({ type: 'done', data: { status: 'interrupted' } });
     } else if (seed?.state?.background?.length) {
@@ -79,6 +80,7 @@ export class CodingSession extends Session {
       this.touch('interrupted');
       this.error = `The server restarted while background work was still running (${seed.state.background.join('; ')}). ` +
         'It was stopped; ask the agent to resume it.';
+      this.emit({ type: 'notice', data: { level: 'error', ephemeral: true, message: this.error } });
       this.emit({ type: 'done', data: { status: 'interrupted' } });
     }
   }
@@ -97,7 +99,9 @@ export class CodingSession extends Session {
       sessionId: this.id, title: this.params.title ?? this.params.provider,
       modelName: this.params.model ?? this.params.provider,
       messages: structuredClone(this.messages) as unknown as Array<Record<string, unknown>>,
-      eventLog: encodeEventLog(this.sseInstrumentation.exportLog()),
+      // Errors are reported live, not stored: replayed, a failure would be
+      // reported again on every reopen (see isEphemeralEvent).
+      eventLog: encodeEventLog(this.sseInstrumentation.exportLog().filter((e) => !isEphemeralEvent(e.event))),
       activityStatus: this.status,
       externalState: {
         providerSessionId: this.providerSessionId, status: this.status, error: this.error,

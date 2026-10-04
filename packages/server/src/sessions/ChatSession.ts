@@ -455,6 +455,22 @@ export class ChatSession extends Session {
       });
       return;
     }
+    // The executor saved a long tool result to a file, or stepped in on the
+    // agent's behalf (a loop guard, the round limit). Both change what the
+    // agent sees, so they are shown like a stall: the client renders a notice.
+    if (event.type === InstrumentationEventType.ToolResponseTruncated) {
+      const d: any = event.data ?? {};
+      this.emit({
+        type: 'tool_response_truncated',
+        data: { toolName: d.toolName, originalLength: d.originalLength, truncatedLength: d.truncatedLength, persistedTo: d.persistedTo },
+      });
+      return;
+    }
+    if (event.type === InstrumentationEventType.ExecutorNotice) {
+      const d: any = event.data ?? {};
+      this.emit({ type: 'executor_notice', data: { kind: d.kind, message: d.message } });
+      return;
+    }
     // Streaming liveness heartbeat (~every 30s mid-generation): lets the
     // user tell a long-running generation apart from a hung request.
     if (event.type === InstrumentationEventType.StreamingProgress) {

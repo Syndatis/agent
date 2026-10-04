@@ -286,6 +286,19 @@ Workflows are stored in `packages/cli/workflows/`. Connections are stored under 
   acknowledgement — the signature of a model retrying a call that never
   executes). A state visit is also capped at `DEFAULT_STATE_TOOL_ROUND_LIMIT`
   automatic tool rounds.
+- **The user sees when the executor steps in.** A long result saved to a file
+  (`tool_response_truncated`), a compaction, a loop guard's warning or refusal
+  and the round limit (`executor_notice`, `BaseLLMExecutor.notice`) all reach
+  the transcript as notices, from chats, workflows and persona subagents
+  alike (`lib/run-notices.ts` words them). Before, the guards changed what
+  the agent saw and nothing showed it.
+- **Errors are reported once, live.** `isEphemeralEvent` keeps `error` events
+  and notices marked `ephemeral` (a server restart cut a turn short) out of
+  every stored transcript, coding sessions included. The projection no longer
+  raises a session's stored error as the banner when its log is replayed. A
+  run a restart cut off closes as `interrupted`, without a stored failure line.
+  Before, a Codex failure and every "interrupted" closure replayed on each
+  reopen, and a failure showed twice (banner and flow).
 - Streaming stall watchdog (`OpenAILLMExecutor.doExecPromptStreaming`): a
   stream that goes quiet is aborted and retried as `[STREAM_STALL]`. The
   first token gets a longer allowance than later ones, and that allowance

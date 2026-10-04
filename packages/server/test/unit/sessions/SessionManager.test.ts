@@ -402,12 +402,18 @@ describe('SessionManager', () => {
       expect(session).not.toBeNull();
 
       const events = (session as any).sseInstrumentation.getRecentEvents(20) as Array<{ type: string; data: any }>;
-      const tail = events.slice(-2);
+      const tail = events.slice(-3);
+      // Closed without a stored failure line (`interrupted`); the restart is
+      // reported once, by a notice that is never saved into the transcript.
       expect(tail[0]).toMatchObject({
         type: 'subagent_finished',
-        data: { runId: 'r-cut', personaId: 'coder-plus-plus', ok: false, error: expect.stringMatching(/interrupted/) },
+        data: { runId: 'r-cut', personaId: 'coder-plus-plus', ok: false, interrupted: true, error: expect.stringMatching(/interrupted/) },
       });
-      expect(tail[1]).toMatchObject({ type: 'done', data: { status: 'idle' } });
+      expect(tail[1]).toMatchObject({
+        type: 'notice',
+        data: { level: 'error', ephemeral: true, message: expect.stringContaining('1 subagent run(s) were cut off') },
+      });
+      expect(tail[2]).toMatchObject({ type: 'done', data: { status: 'idle' } });
       // The run that had finished is not finished again.
       expect(events.filter((e) => e.type === 'subagent_finished' && e.data.runId === 'r-done')).toHaveLength(1);
     });

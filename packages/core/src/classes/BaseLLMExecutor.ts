@@ -413,6 +413,7 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             const reason =
                 `[AUTO_TOOL_LIMIT] Stopped after ${this.autoToolRoundLimit} automatic ` +
                 'tool round(s). Return the partial result instead of issuing more tools.';
+            this.notice('round_limit', `Stopped the agent after ${this.autoToolRoundLimit} automatic tool rounds; it was asked to return its partial result.`);
             for (const toolCall of toolCalls) {
                 this.instrumentation?.emit({
                     type: InstrumentationEventType.ToolUseFiltered,
@@ -679,6 +680,15 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         return true;
     }
 
+    /** Tell the user the executor stepped in (see InstrumentationEventType.ExecutorNotice). */
+    protected notice(kind: string, message: string): void {
+        this.instrumentation?.emit({
+            type: InstrumentationEventType.ExecutorNotice,
+            data: { kind, message },
+            emitter: this.getName(),
+        });
+    }
+
     /** What the agent gets back instead of running a refused call again. */
     private repeatRefusal(toolCall: ToolCall): string {
         return (
@@ -849,6 +859,7 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             // to act on it, and a throw would end its turn instead.
             if (this.isRepeatRefused(toolCall)) {
                 const refusal = this.repeatRefusal(toolCall);
+                this.notice('loop_guard', `Refused to run \`${toolCall.name}\` again: it had been called with the same arguments ${BaseLLMExecutor.REPEAT_REFUSE_AT} times, with the same result each time.`);
                 this.instrumentation?.emit({ type: InstrumentationEventType.ToolCallFinished, data: { toolCall: eventToolCall, result: refusal }, emitter: this.getName() });
                 return refusal;
             }
@@ -870,7 +881,15 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             }
             const rawText = typeof raw === 'string' ? raw : (raw.content ?? '');
             const repeats = this.noteRepeat(toolCall, rawText);
-            const nudges = this.loopNudge(toolCall, repeats) + this.noteStreak(toolCall, rawText);
+            const repeatNudge = this.loopNudge(toolCall, repeats);
+            const streakNudge = this.noteStreak(toolCall, rawText);
+            const nudges = repeatNudge + streakNudge;
+            if (repeatNudge) {
+                this.notice('loop_guard', `Warned the agent: \`${toolCall.name}\` was called ${repeats} times in a row with the same arguments and the same result.`);
+            }
+            if (streakNudge) {
+                this.notice('streak', `Warned the agent: \`${toolCall.name}\` was called ${this.streak.count} times in a row, each answered with only a short acknowledgement — it may be waiting on a tool that is not available.`);
+            }
 
             // Cap oversized tool responses so a single fat result
             // can't blow the LLM's context window. Two-stage: the new

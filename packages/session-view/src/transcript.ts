@@ -302,7 +302,6 @@ export function seedFromSnapshot(snapshot: SessionSnapshotLike): ViewState {
   state.title = snapshot.title ?? '';
   state.status = normaliseStatus(snapshot.status);
   state.currentState = snapshot.currentState;
-  state.error = snapshot.error;
   // Reconcile the composer lock with the authoritative status, so a re-seed
   // (reconnect, surface move) can never leave it stuck on "Sending" after the
   // run has already finished, nor unlocked while a turn is still in flight.
@@ -315,7 +314,11 @@ export function seedFromSnapshot(snapshot: SessionSnapshotLike): ViewState {
   // Only legacy sessions (no log) fall back to seeding from `messages`.
   const hasEventLog =
     (snapshot.metadata as { hasEventLog?: boolean } | undefined)?.hasEventLog === true;
+  // A failure recorded in the log is replayed in its place in the flow; raising
+  // it again as the banner reported it twice, and again on every reopen. The
+  // banner keeps it only when the log cannot carry it (a legacy session).
   if (hasEventLog) return state;
+  state.error = snapshot.error;
 
   for (const msg of snapshot.messages ?? []) {
     const key = transcriptKey(msg.role, msg.content, msg.timestamp);
@@ -483,7 +486,9 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       return state;
     }
 
-    case 'context_compacted': {
+    case 'context_compacted':
+    // The executor's own event, as a workflow run forwards it.
+    case 'context_condensed': {
       const marker: Extract<Entry, { kind: 'compaction' }> = {
         kind: 'compaction',
         id: nextId(),
@@ -599,6 +604,17 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       clearStreaming(state);
       state.workflowOutput = extractOutput(data.result);
       closeSteps(state, ROOT_CONTAINER);
+      return state;
+    }
+
+    // The executor saved a long tool result to a file, or stepped in (a loop
+    // guard, the round limit): shown like a stall, so the change in what the
+    // agent sees is visible and a long quiet stretch has a reason.
+    case 'tool_response_truncated':
+    case 'executor_notice': {
+      const message = event.type === 'tool_response_truncated' ? describeToolSpill(data) : optStr(data.message);
+      if (!message) return state;
+      state.entries.push({ kind: 'notice', id: nextId(), ts, level: 'info', content: message, path: currentPath(state) });
       return state;
     }
 
@@ -959,18 +975,23 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
           !entry.content.startsWith(`Subagent ${str(data.personaId)} is still generating`) ||
           entry.path?.[0] !== persona,
       );
-      state.entries.push({
-        kind: 'notice',
-        id: nextId(),
-        ts,
-        level: ok ? 'info' : 'error',
-        content: ok
-          ? `Subagent ${str(data.personaId)} finished${
-              data.report ? ` — reported ${String(data.report).length} chars` : ''
-            }`
-          : `Subagent ${str(data.personaId)} failed: ${optStr(data.error) ?? 'unknown error'}`,
-        path: persona ? [persona] : undefined,
-      });
+      // A run the server closed because a restart cut it off: the box closes,
+      // but no failure line — stored, it would be reported on every reopen; the
+      // restart itself is reported once, live.
+      if (data.interrupted !== true) {
+        state.entries.push({
+          kind: 'notice',
+          id: nextId(),
+          ts,
+          level: ok ? 'info' : 'error',
+          content: ok
+            ? `Subagent ${str(data.personaId)} finished${
+                data.report ? ` — reported ${String(data.report).length} chars` : ''
+              }`
+            : `Subagent ${str(data.personaId)} failed: ${optStr(data.error) ?? 'unknown error'}`,
+          path: persona ? [persona] : undefined,
+        });
+      }
       if (persona) closeSteps(state, persona);
       return state;
     }
@@ -1837,4 +1858,15 @@ export function removeOptimisticUser(state: ViewState, id: string): boolean {
     (entry) => entry.kind === 'user' && entry.pending === true,
   );
   return true;
+}
+
+/** The transcript line for a `tool_response_truncated` event (mirrors core's run-notices). */
+function describeToolSpill(data: Record<string, unknown>): string {
+  const count = (value: unknown) =>
+    typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString('en-US') : undefined;
+  const tool = optStr(data.toolName) ? `\`${optStr(data.toolName)}\`` : 'a tool';
+  const total = count(data.originalLength);
+  const shown = count(data.truncatedLength);
+  const where = optStr(data.persistedTo) ? ` Full output: ${optStr(data.persistedTo)}` : '';
+  return `Long result from ${tool}${total ? ` (${total} chars)` : ''} saved to a file; the agent sees ${shown ? `the first ${shown} chars` : 'a shortened copy'}.${where}`;
 }

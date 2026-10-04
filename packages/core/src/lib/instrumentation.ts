@@ -37,7 +37,13 @@ export enum InstrumentationEventType {
   // both silent-hang incidents (StepFun, Lemonade) were invisible
   // precisely because nothing was logged between tool_call_finished and
   // the next prompt_execution_finished.
-  StreamingProgress = 'streaming_progress'
+  StreamingProgress = 'streaming_progress',
+
+  // The executor stepped in on the agent's behalf: a loop guard refused or
+  // flagged a repeated call, or the automatic tool-round limit stopped it.
+  // `data: { kind, message }`, the message written for the user. These
+  // change what the agent sees, so the user should see them too.
+  ExecutorNotice = 'executor_notice'
 }
 
 export interface InstrumentationEvent<T = unknown> {
