@@ -2,14 +2,17 @@ import crypto from 'crypto';
 import { realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 
+import { ADHOC_WORKFLOW_TOOL_NAME, createAdhocWorkflowTool } from '@syndatis-agent/core/agents/adhoc-workflow-tool';
 import { wrapToolForDescriptive } from '@syndatis-agent/core/agents/descriptive-tool';
 import { createWorkflowTools, type WorkflowToolSpec } from '@syndatis-agent/core/agents/workflow-tools';
 import type { LLMExecutor, Tool  } from '@syndatis-agent/core/classes/LLMExecutor';
 import { MCPClientWrapper } from '@syndatis-agent/core/classes/MCPClientWrapper';
 import { repairToolExchanges } from '@syndatis-agent/core/lib/history-repair';
+import { getSessionContext } from '@syndatis-agent/core/lib/session-context';
 import { resolveProjectWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import { getNativePluginLoader } from '@syndatis-agent/core/plugins';
 import { getWorkspaceRegistry, ConnectionService, PersonaService, WorkflowService  } from '@syndatis-agent/core/services';
+import { getHardwareQueueProvider } from '@syndatis-agent/core/services/hardware-queue';
 import type { CodingSessionParams } from '@syndatis-agent/session-view';
 
 import { decodeEventLog } from '../instrumentation/event-log.js';
@@ -151,6 +154,7 @@ export class SessionManager {
     const session = new ChatSession(id, executor, sse, {
       title: params.title,
       personaId: params.personaId,
+      parentSessionId: params.parentSessionId,
       scope,
       allowedSubagents,
       allowAllSubagents: params.allowAllSubagents === true,
@@ -210,6 +214,26 @@ export class SessionManager {
     // a chat's plugin or MCP tools, so an orchestrator's own run_subagent
     // call showed up bare while the workflows it started were narrated.
     const wrap = (tool: Tool): Tool => (descriptiveMode ? wrapToolForDescriptive(tool) : tool);
+    // The ad-hoc (inline) workflow runner. A plain chat gets NO plugin tools
+    // unless the client asks for them, so this is added unconditionally —
+    // every chat, persona or not, can define and run a workflow inline.
+    // Added BEFORE the plugin loop so a session that also loads the
+    // `adhoc-workflow` plugin keeps this executor-bound copy (`addTool` does
+    // not dedupe and dispatch resolves by first match).
+    if (!executor.getTool(ADHOC_WORKFLOW_TOOL_NAME)) {
+      executor.addTool(
+        wrap(
+          createAdhocWorkflowTool({
+            executor,
+            workingDirectory,
+            descriptiveMode,
+            // Forward the child run's progress onto this chat's SSE stream.
+            instrumentation: executor.getInstrumentation?.() ?? undefined,
+          }),
+        ),
+      );
+      registered++;
+    }
     if (mcpServers.length > 0) {
       mcpClient = new MCPClientWrapper(mcpServers);
       try {
@@ -588,6 +612,8 @@ export class SessionManager {
         // only lived on the in-memory WorkflowSession and never
         // showed up in the sidebar (which reads from the DB).
         ...(params.title ? { title: params.title } : {}),
+        // The chat that launched this run, so the row nests under it.
+        ...(params.parentSessionId ? { parentSessionId: params.parentSessionId } : {}),
       },
     );
     const execution = this.workflowManager.getExecutionStatus(executionId);
@@ -607,7 +633,7 @@ export class SessionManager {
       executionId,
       target,
       execution.sseInstrumentation,
-      { title: params.title, iterative },
+      { title: params.title, iterative, parentSessionId: params.parentSessionId },
     );
     this.sessions.set(id, session);
     return id;
@@ -819,6 +845,12 @@ export class SessionManager {
     } catch (err) {
       console.warn(`[SessionManager] shutdown error for ${id}:`, err);
     }
+    // A deleted session must not pin a hardware-queue resource forever.
+    try {
+      getHardwareQueueProvider()?.releaseSession(id);
+    } catch (err) {
+      console.warn(`[SessionManager] hardware queue release error for ${id}:`, err);
+    }
     // Also drop the persisted row so the run/chat doesn't reappear in the
     // sidebar on the next refresh (the in-memory removal below is not enough):
     // workflow runs live in `executions`, chats in `chat_history`.
@@ -864,7 +896,9 @@ export class SessionManager {
     const id = this.generateId();
     const session = new CodingSession(id, {
       provider: params.provider, projectDirectory: directory, ...scope,
-      access: params.access ?? 'read-only', title: params.title?.slice(0, 200), ...validateCodingSettings(params.provider, params),
+      access: params.access ?? 'read-only', title: params.title?.slice(0, 200),
+      ...(params.parentSessionId ? { parentSessionId: params.parentSessionId } : {}),
+      ...validateCodingSettings(params.provider, params),
     }, this.chatHistoryStore);
     await session.persist();
     this.sessions.set(id, session);
@@ -901,6 +935,8 @@ export class SessionManager {
         title: req.title ?? `Delegated ${req.provider} task`,
         projectId: req.scope?.projectId,
         taskId: req.scope?.taskId,
+        // The chat whose run_coding_agent tool call is running right now.
+        parentSessionId: getSessionContext()?.sessionId,
       } as CodingSessionParams);
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -980,6 +1016,13 @@ export class SessionManager {
 
   async shutdown(): Promise<void> {
     await Promise.allSettled([...this.sessions.values()].map((session) => session.shutdown()));
+    // Drain the shared hardware queue: every waiter is rejected and every
+    // grant freed, so nothing outlives the process holding it.
+    try {
+      getHardwareQueueProvider()?.drain();
+    } catch {
+      /* best effort — the process is going away anyway */
+    }
   }
 
   private generateId(): string {

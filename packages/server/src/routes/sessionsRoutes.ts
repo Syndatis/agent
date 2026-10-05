@@ -8,6 +8,57 @@ import { initSSE } from '../types/external-agent.js';
 
 import { requireAuth } from './auth.js';
 
+/** Attachment MIME types the chat message route accepts. */
+const ALLOWED_ATTACHMENT_MIME = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'audio/wav',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/webm',
+  'audio/ogg',
+]);
+const MAX_ATTACHMENTS = 10;
+const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+const MAX_ATTACHMENT_TOTAL_BYTES = 20 * 1024 * 1024;
+
+/** Validate the `attachments` array of a chat message. Never throws. */
+export function validateAttachments(value: unknown): { ok: boolean; error?: string } {
+  if (value === undefined || value === null) return { ok: true };
+  if (!Array.isArray(value)) return { ok: false, error: 'attachments must be an array.' };
+  if (value.length > MAX_ATTACHMENTS) {
+    return { ok: false, error: `At most ${MAX_ATTACHMENTS} attachments per message.` };
+  }
+  let total = 0;
+  for (const item of value) {
+    if (!item || typeof item !== 'object') {
+      return { ok: false, error: 'Each attachment must be an object.' };
+    }
+    const a = item as Record<string, unknown>;
+    if (typeof a.data !== 'string' || !a.data) {
+      return { ok: false, error: 'Each attachment needs a base64 `data` string.' };
+    }
+    if (typeof a.mimeType !== 'string' || !ALLOWED_ATTACHMENT_MIME.has(a.mimeType)) {
+      return {
+        ok: false,
+        error: `Unsupported attachment type '${String(a.mimeType)}'. Allowed: ${[...ALLOWED_ATTACHMENT_MIME].join(', ')}.`,
+      };
+    }
+    // base64 length → decoded bytes (padding-aware enough for a cap).
+    const bytes = Math.floor((a.data.length * 3) / 4);
+    if (bytes > MAX_ATTACHMENT_BYTES) {
+      return { ok: false, error: `Attachment '${String(a.name ?? a.mimeType)}' exceeds the ${MAX_ATTACHMENT_BYTES / 1024 / 1024}MB per-file limit.` };
+    }
+    total += bytes;
+  }
+  if (total > MAX_ATTACHMENT_TOTAL_BYTES) {
+    return { ok: false, error: `Attachments exceed the ${MAX_ATTACHMENT_TOTAL_BYTES / 1024 / 1024}MB total limit.` };
+  }
+  return { ok: true };
+}
+
 /**
  * Unified /api/agent-sessions endpoints (Phase 2).
  *
@@ -97,9 +148,15 @@ export function createSessionsRouter(manager: SessionManager): Router {
         res.status(404).json({ error: `Session '${req.params.id}' not found.` });
         return;
       }
-      const { content, options } = req.body ?? {};
-      if (typeof content !== 'string' || !content.trim()) {
-        res.status(400).json({ error: 'content must be a non-empty string.' });
+      const { content, options, attachments } = req.body ?? {};
+      const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
+      if (typeof content !== 'string' || (!content.trim() && !hasAttachments)) {
+        res.status(400).json({ error: 'content must be a non-empty string (or attach a file).' });
+        return;
+      }
+      const attachmentCheck = validateAttachments(attachments);
+      if (!attachmentCheck.ok) {
+        res.status(400).json({ error: attachmentCheck.error });
         return;
       }
       if (session.status === 'running' || session.status === 'waiting-input') {
@@ -108,7 +165,7 @@ export function createSessionsRouter(manager: SessionManager): Router {
       }
       // Run asynchronously — return 202 once we've accepted the message.
       // The actual response arrives via SSE (message_assistant / done).
-      void session.sendMessage(content, options).catch((err) => {
+      void session.sendMessage(content, hasAttachments ? attachments : undefined, options).catch((err) => {
         console.warn(`[sessionsRoutes] sendMessage error for ${session.id}:`, err);
       });
       res.status(202).json({ accepted: true });

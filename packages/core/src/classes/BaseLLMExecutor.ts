@@ -11,7 +11,7 @@ import {
 } from "../lib/token-counting/TokenCalibrationStore.js";
 import type { TokenUsage, ContextLimitCheck, ContextCondensationResult, TokenTrackingStatus } from "../lib/token-counting/types.js";
 import { getEffectiveWorkingDirectory } from '../lib/working-directory.js';
-import type { RetryPolicy } from '../types/connection.js';
+import type { ConnectionModalities, RetryPolicy } from '../types/connection.js';
 import type {
     SegmentTokenHint,
     HistoryTokenComputationInput,
@@ -21,7 +21,7 @@ import {
     DEFAULT_MERGE_CONFIG
 } from "../types/tokenUsage.js";
 
-import type { AlternateToolProvider, AutoToolRoundState, LLMExecutor, LLMParams, Message, MessageImage, Response, Tool, ToolCall, ToolExecutionResult, ToolFilterResponse, StreamingChunk } from "./LLMExecutor.js";
+import type { AlternateToolProvider, AutoToolRoundState, LLMExecutor, LLMParams, Message, MessageAttachments, MessageImage, Response, Tool, ToolCall, ToolExecutionResult, ToolFilterResponse, StreamingChunk } from "./LLMExecutor.js";
 
 /**
  * Shared compaction prompts. Providers that override `summarizeMessages`
@@ -184,6 +184,54 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
     // call, a quarter of the window, which was the load-bearing reason
     // workflow runs kept overshooting after one fat tool result.
     protected maxToolResponseTokens: number = 4000;
+
+    /**
+     * Which input modalities this executor's model accepts, set from the
+     * connection's probed `modalities`. `undefined` = not probed (assume
+     * yes); an explicit `false` strips that content from a user turn and
+     * appends a note, so the model is told rather than silently blinded.
+     */
+    private modalities: ConnectionModalities | undefined;
+
+    /**
+     * Record the probed input modalities (see {@link LLMExecutor.setModalities}).
+     */
+    setModalities(modalities: ConnectionModalities | undefined): void {
+        this.modalities = modalities;
+    }
+
+    /**
+     * Apply the modality gate to a user turn: content the model cannot
+     * accept is dropped and a note appended to the prompt, so neither the
+     * provider 400s nor the model silently misses an attachment.
+     */
+    protected applyModalityGate(
+        prompt: string,
+        attachments: MessageAttachments | undefined,
+    ): { prompt: string; attachments: MessageAttachments | undefined } {
+        if (!attachments) return { prompt, attachments };
+        const notes: string[] = [];
+        let { images, audio } = attachments;
+        if (images && images.length > 0 && this.modalities?.image === false) {
+            notes.push(
+                `[${images.length} image(s) were attached but this model does not support image input — they were not sent.]`,
+            );
+            images = undefined;
+        }
+        if (audio && audio.length > 0 && this.modalities?.audio === false) {
+            notes.push(
+                `[${audio.length} audio clip(s) were attached but this model does not support audio input — they were not sent.]`,
+            );
+            audio = undefined;
+        }
+        const kept: MessageAttachments | undefined =
+            images || audio
+                ? { ...(images && images.length > 0 ? { images } : {}), ...(audio && audio.length > 0 ? { audio } : {}) }
+                : undefined;
+        const gatedPrompt =
+            notes.length > 0 ? `${prompt}${prompt ? "\n\n" : ""}${notes.join("\n")}` : prompt;
+        return { prompt: gatedPrompt, attachments: kept };
+    }
     private providerRetryPolicy: RetryPolicy | null = null;
 
     /**
@@ -719,13 +767,14 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
      * go through `execute`/`executeStreaming`, which add the empty-response
      * retry around it.
      */
-    protected async performExecute(_prompt: string): Promise<Response> {
+    protected async performExecute(_prompt: string, _attachments?: MessageAttachments): Promise<Response> {
         throw new Error(`${this.getName()} does not implement non-streaming execution.`);
     }
 
     protected async performExecuteStreaming(
         _prompt: string,
         _chunkHandler: (chunk: StreamingChunk) => void,
+        _attachments?: MessageAttachments,
     ): Promise<Response> {
         throw new Error(`${this.getName()} does not implement streaming execution.`);
     }
@@ -745,18 +794,21 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         return !(response.content ?? '').trim();
     }
 
-    async execute(prompt: string): Promise<Response> {
+    async execute(prompt: string, attachments?: MessageAttachments): Promise<Response> {
         this.beginTurn();
-        return this.withEmptyResponseRetry(() => this.withProviderRetry(() => this.performExecute(prompt)));
+        const gated = this.applyModalityGate(prompt, attachments);
+        return this.withEmptyResponseRetry(() => this.withProviderRetry(() => this.performExecute(gated.prompt, gated.attachments)));
     }
 
     async executeStreaming(
         prompt: string,
         chunkHandler: (chunk: StreamingChunk) => void,
+        attachments?: MessageAttachments,
     ): Promise<Response> {
         this.beginTurn();
+        const gated = this.applyModalityGate(prompt, attachments);
         return this.withEmptyResponseRetry(() =>
-            this.withProviderRetry(() => this.performExecuteStreaming(prompt, chunkHandler)),
+            this.withProviderRetry(() => this.performExecuteStreaming(gated.prompt, chunkHandler, gated.attachments)),
         );
     }
 

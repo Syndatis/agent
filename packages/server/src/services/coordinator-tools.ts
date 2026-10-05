@@ -1,4 +1,5 @@
 import type { Tool, ToolParameter } from '@syndatis-agent/core/classes/LLMExecutor';
+import { getSessionContext } from '@syndatis-agent/core/lib/session-context';
 import { ConnectionService, getWorkspaceRegistry, openKnowledgeBase, PersonaService, WorkflowService } from '@syndatis-agent/core/services';
 import type { CodingSessionParams } from '@syndatis-agent/session-view';
 
@@ -107,20 +108,23 @@ export function createCoordinatorTools(manager: SessionManager): Tool[] {
           || getWorkspaceRegistry().getProject(selected.projectId)?.defaultDirectory;
         if (!projectDirectory) throw new Error(`projectDirectory is required: project '${selected.projectId}' has no default directory.`);
         const title = optional(input, 'title') ?? prompt.slice(0, 100);
+        // The coordinator chat whose workspace_launch call is running now, so
+        // the launched session nests under it in the sessions tree.
+        const parentSessionId = getSessionContext()?.sessionId;
         let id: string;
         if (kind === 'codex' || kind === 'claude-code') {
-          id = await manager.createCodingSession({ ...selected, provider: kind, projectDirectory, title,
+          id = await manager.createCodingSession({ ...selected, provider: kind, projectDirectory, title, parentSessionId,
             access: (optional(input, 'access') ?? 'read-only') as CodingSessionParams['access'], model: optional(input, 'model'), effort: optional(input, 'effort') });
         } else if (kind === 'chat') {
           const personaId = required(input, 'personaId');
           const persona = await PersonaService.getPersona(personaId);
           if (!persona) throw new Error('Persona not found.');
-          id = await manager.createChatSession({ ...selected, personaId, projectDirectory, title,
+          id = await manager.createChatSession({ ...selected, personaId, projectDirectory, title, parentSessionId,
             connectionId: optional(input, 'connectionId') ?? persona.connectionId, model: optional(input, 'model'), effort: optional(input, 'effort'),
             systemPrompt: (await PersonaService.getPersonaSystemPrompt(personaId)) ?? undefined,
             nativePlugins: persona.nativePlugins, mcpServers: persona.mcpServers, workflows: persona.workflows });
         } else if (kind === 'workflow') {
-          id = await manager.createWorkflowSession({ ...selected, title, workflowId: required(input, 'workflowId'),
+          id = await manager.createWorkflowSession({ ...selected, title, parentSessionId, workflowId: required(input, 'workflowId'),
             connectionId: optional(input, 'connectionId'), model: optional(input, 'model'), effort: optional(input, 'effort'), params: { ...(input.params as Record<string, unknown> ?? {}), projectDirectory, instruction: prompt } });
           return { sessionId: id, status: 'started' };
         } else throw new Error('Unknown session kind.');

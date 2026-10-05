@@ -41,6 +41,13 @@ export interface ChatHistoryRecord {
    */
   projectId?: string;
   taskId?: string;
+  /**
+   * The session that spawned this one (a chat's run_coding_agent /
+   * workspace_launch child). There is no column for it — like
+   * projectDirectory it rides inside agent_config, written on the first
+   * (INSERT) write and read back with json_extract.
+   */
+  parentSessionId?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -57,6 +64,8 @@ export interface RecentChatSummary {
   /** The project and task it is filed under; absent on rows predating them. */
   projectId?: string;
   taskId?: string;
+  /** The session that spawned this one, when it was launched by another. */
+  parentSessionId?: string;
 }
 
 /**
@@ -156,9 +165,18 @@ export class ChatHistoryStore {
           ? null
           : JSON.stringify(record.executorMessages);
 
+    // The spawning session has no column of its own; like projectDirectory it
+    // lives inside agent_config, folded in on the INSERT write so a later
+    // follow-up turn (which carries no agentConfig) cannot overwrite it.
+    const agentConfig = record.agentConfig
+      ? (record.parentSessionId && record.agentConfig.parentSessionId === undefined
+          ? { ...record.agentConfig, parentSessionId: record.parentSessionId }
+          : record.agentConfig)
+      : record.agentConfig;
+
     await db.run('BEGIN TRANSACTION');
     try {
-      if (record.agentConfig) {
+      if (agentConfig) {
         await db.run(
           `INSERT INTO chat_history (
             session_id, model_name, endpoint, system_prompt, title, agent_config, message_history,
@@ -174,7 +192,7 @@ export class ChatHistoryStore {
             record.endpoint ?? null,
             record.systemPrompt ?? null,
             record.title ?? null,
-            JSON.stringify(record.agentConfig),
+            JSON.stringify(agentConfig),
             messages,
             record.eventLog ?? null,
             executorHistory ?? null,
@@ -416,6 +434,7 @@ export class ChatHistoryStore {
       agent_config: string | null;
       project_id: string | null;
       task_id: string | null;
+      parent_session_id: string | null;
     }>>(
       `WITH ranked AS (
          SELECT id, session_id, model_name, system_prompt, title, created_at,
@@ -427,7 +446,8 @@ export class ChatHistoryStore {
            FROM chat_history
        )
        SELECT session_id, model_name, system_prompt, title, created_at,
-              updated_at, agent_config, project_id, task_id
+              updated_at, agent_config, project_id, task_id,
+              json_extract(agent_config, '$.parentSessionId') AS parent_session_id
          FROM ranked
          WHERE session_rank = 1
          ORDER BY updated_at DESC, id DESC
@@ -444,6 +464,7 @@ export class ChatHistoryStore {
       projectDirectory: projectDirectoryOf(r.agent_config),
       projectId: r.project_id ?? undefined,
       taskId: r.task_id ?? undefined,
+      parentSessionId: r.parent_session_id ?? undefined,
     }));
   }
 
@@ -461,6 +482,7 @@ export class ChatHistoryStore {
            COALESCE(task_id, COALESCE(project_id, 'general') || ':default') AS taskId,
            COALESCE(activity_status, 'idle') AS status, updated_at AS updatedAt, first_created AS createdAt,
            json_extract(agent_config, '$.projectDirectory') AS projectDirectory,
+           json_extract(agent_config, '$.parentSessionId') AS parentSessionId,
            COALESCE((SELECT substr(json_extract(value, '$.content'), 1, 1200)
              FROM json_each(message_history)
              WHERE json_extract(value, '$.role') = 'assistant' AND json_extract(value, '$.content') != ''

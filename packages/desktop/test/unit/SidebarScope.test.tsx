@@ -75,4 +75,11 @@ describe('Sidebar — chat scope labels', () => {
     expect(await screen.findByText('Hit detection')).toBeTruthy();
     expect(screen.getByText('my-rpg-engine / my-rpg-engine:combat')).toBeTruthy();
   });
+
+  test('no longer renders a Recent Workflows section', async () => {
+    render(<Sidebar />);
+    // Wait for the chat list to settle so the sidebar has fully rendered.
+    expect(await screen.findByText('Hit detection')).toBeTruthy();
+    expect(screen.queryByText('Recent Workflows')).toBeNull();
+  });
 });

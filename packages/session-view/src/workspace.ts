@@ -31,6 +31,8 @@ export interface CodingSessionParams extends ExecutionSettings {
   taskId?: string;
   title?: string;
   access?: 'read-only' | 'workspace-write';
+  /** The session that spawned this one, when it was launched by another. */
+  parentSessionId?: string;
 }
 
 export interface WorkspaceActivity {
@@ -45,4 +47,6 @@ export interface WorkspaceActivity {
   createdAt?: string;
   summary: string;
   projectDirectory?: string;
+  /** The session that spawned this one, when it was launched by another. */
+  parentSessionId?: string;
 }

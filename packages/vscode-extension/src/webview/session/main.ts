@@ -17,6 +17,7 @@ import {
   visibleEntries,
   type Entry,
   type Segment,
+  type SessionAttachment,
   type SessionEventLike,
   type SessionSnapshotLike,
   type ToolCallEntry,
@@ -104,8 +105,13 @@ root.innerHTML = `
   </div>
   <section class="human-input" id="humanInput" hidden></section>
   <footer class="composer" id="composer" hidden>
+    <div class="attachment-chips" id="attachmentChips" hidden></div>
     <textarea id="input" rows="1" placeholder="Send a message…"></textarea>
-    <button id="send" class="send-button">Send</button>
+    <div class="composer-buttons">
+      <button id="attach" class="attach-button" title="Attach images or audio — or paste / drop them here">📎</button>
+      <button id="send" class="send-button">Send</button>
+    </div>
+    <input type="file" id="fileInput" accept="image/*,audio/*" multiple hidden>
   </footer>
 `;
 
@@ -131,6 +137,9 @@ const els = {
   composer: document.getElementById('composer')!,
   input: document.getElementById('input') as HTMLTextAreaElement,
   send: document.getElementById('send') as HTMLButtonElement,
+  attach: document.getElementById('attach') as HTMLButtonElement,
+  fileInput: document.getElementById('fileInput') as HTMLInputElement,
+  attachmentChips: document.getElementById('attachmentChips')!,
 };
 
 // ---- host messages ----
@@ -180,6 +189,30 @@ els.input.addEventListener('keydown', (e: KeyboardEvent) => {
   }
 });
 els.send.addEventListener('click', submitMessage);
+els.attach.addEventListener('click', () => els.fileInput.click());
+els.fileInput.addEventListener('change', () => {
+  addFiles(els.fileInput.files);
+  // Reset so picking the same file again still fires a change event.
+  els.fileInput.value = '';
+});
+els.input.addEventListener('paste', (e: ClipboardEvent) => {
+  const files = Array.from(e.clipboardData?.items ?? [])
+    .filter((item) => item.kind === 'file' && ATTACHMENT_MIME.test(item.type))
+    .map((item) => item.getAsFile())
+    .filter((f): f is File => f !== null);
+  if (files.length) {
+    e.preventDefault();
+    addFiles(files);
+  }
+});
+// Without preventDefault on dragover the webview refuses the drop outright.
+els.composer.addEventListener('dragover', (e: DragEvent) => {
+  e.preventDefault();
+});
+els.composer.addEventListener('drop', (e: DragEvent) => {
+  e.preventDefault();
+  addFiles(e.dataTransfer?.files ?? null);
+});
 els.interrupt.addEventListener('click', () => vscode.postMessage({ type: 'interrupt' }));
 els.compact.addEventListener('click', () => vscode.postMessage({ type: 'compact' }));
 els.detach.addEventListener('click', () => vscode.postMessage({ type: 'detach' }));
@@ -315,13 +348,99 @@ function scrollOwn(jump: () => void): void {
   jump();
 }
 
+// ---- attachments ----
+
+/** The server accepts images and audio only; anything else is not staged. */
+const ATTACHMENT_MIME = /^(image|audio)\//;
+/** The server caps a message at 10 files; enforce it here so the user sees why. */
+const MAX_ATTACHMENTS = 10;
+
+/** Files staged for the next message, in the wire's {data, mimeType, name?} shape. */
+let pendingAttachments: SessionAttachment[] = [];
+/** A transient note about the last rejected batch (cap exceeded, unreadable file). */
+let attachNote: string | undefined;
+let attachNoteTimer: number | undefined;
+
+function showAttachNote(text: string): void {
+  attachNote = text;
+  if (attachNoteTimer !== undefined) clearTimeout(attachNoteTimer);
+  attachNoteTimer = window.setTimeout(() => {
+    attachNoteTimer = undefined;
+    attachNote = undefined;
+    renderAttachmentChips();
+  }, 4000);
+  renderAttachmentChips();
+}
+
+/**
+ * Stage picked / pasted / dropped files. Each is read as a data URL and the
+ * `data:<mime>;base64,` prefix stripped — the wire wants raw base64.
+ */
+function addFiles(files: FileList | File[] | null): void {
+  if (!files) return;
+  const accepted: File[] = [];
+  for (const file of Array.from(files)) {
+    if (!ATTACHMENT_MIME.test(file.type)) continue;
+    if (pendingAttachments.length + accepted.length >= MAX_ATTACHMENTS) {
+      showAttachNote(`Up to ${MAX_ATTACHMENTS} attachments per message.`);
+      break;
+    }
+    accepted.push(file);
+  }
+  for (const file of accepted) {
+    const reader = new FileReader();
+    reader.addEventListener('load', () => {
+      const url = String(reader.result ?? '');
+      const comma = url.indexOf(',');
+      pendingAttachments.push({
+        data: comma >= 0 ? url.slice(comma + 1) : url,
+        mimeType: file.type,
+        name: file.name,
+      });
+      renderAttachmentChips();
+    });
+    reader.addEventListener('error', () => showAttachNote(`Could not read ${file.name}.`));
+    reader.readAsDataURL(file);
+  }
+}
+
+function attachmentChipHtml(a: SessionAttachment, index: number): string {
+  const remove = `<button class="chip-remove" data-attach-remove="${index}" title="Remove" aria-label="Remove attachment">✕</button>`;
+  return a.mimeType.startsWith('image/')
+    ? `<span class="attachment-chip"><img class="chip-thumb" src="data:${a.mimeType};base64,${a.data}" alt="${escapeHtml(a.name ?? 'attached image')}">${remove}</span>`
+    : `<span class="attachment-chip"><span class="chip-name">${escapeHtml(a.name ?? a.mimeType)}</span>${remove}</span>`;
+}
+
+function renderAttachmentChips(): void {
+  const note = attachNote ? `<span class="attachment-note">${escapeHtml(attachNote)}</span>` : '';
+  els.attachmentChips.innerHTML = pendingAttachments.map(attachmentChipHtml).join('') + note;
+  toggle(els.attachmentChips, pendingAttachments.length > 0 || attachNote !== undefined);
+}
+
+els.attachmentChips.addEventListener('click', (e: MouseEvent) => {
+  const btn = (e.target as HTMLElement).closest('button[data-attach-remove]');
+  if (!btn) return;
+  const index = Number(btn.getAttribute('data-attach-remove'));
+  if (Number.isInteger(index) && index >= 0 && index < pendingAttachments.length) {
+    pendingAttachments.splice(index, 1);
+    renderAttachmentChips();
+  }
+});
+
 function submitMessage(): void {
   const content = els.input.value.trim();
-  if (!content || state.sending) return;
+  // An attachment-only message is legal: empty text with files attached.
+  if ((!content && pendingAttachments.length === 0) || state.sending) return;
   els.input.value = '';
   autoGrow();
-  pushOptimisticUser(state, content);
-  vscode.postMessage({ type: 'send', content });
+  const attachments = pendingAttachments;
+  pendingAttachments = [];
+  attachNote = undefined;
+  renderAttachmentChips();
+  const images = attachments.filter((a) => a.mimeType.startsWith('image/'));
+  const audio = attachments.filter((a) => a.mimeType.startsWith('audio/'));
+  pushOptimisticUser(state, content, { images, audio });
+  vscode.postMessage({ type: 'send', content, attachments });
   scheduleRender();
 }
 
@@ -585,12 +704,36 @@ function deriveGroupLabel(key: string): string {
   return slash === -1 ? key : key.slice(slash + 1);
 }
 
+/**
+ * Real <img> thumbnails and audio filename chips for a user entry's
+ * attachments, above the message body. These must be dedicated elements, not
+ * markdown: the renderer escapes all HTML, so a data-URI image could never
+ * survive it.
+ */
+function attachmentsHtml(images?: SessionAttachment[], audio?: SessionAttachment[]): string {
+  const thumbs = (images ?? [])
+    .map(
+      (a) =>
+        `<img class="attachment-thumb" src="data:${a.mimeType};base64,${a.data}" alt="${escapeHtml(a.name ?? 'attached image')}">`,
+    )
+    .join('');
+  const files = (audio ?? [])
+    .map((a) => `<span class="attachment-file">${escapeHtml(a.name ?? a.mimeType)}</span>`)
+    .join('');
+  if (!thumbs && !files) return '';
+  return (
+    `${thumbs ? `<div class="attachment-thumbs">${thumbs}</div>` : ''}` +
+    `${files ? `<div class="attachment-files">${files}</div>` : ''}`
+  );
+}
+
 function entryHtml(entry: Entry): string {
   switch (entry.kind) {
     case 'user':
       return `
         <div class="bubble user${entry.pending ? ' pending' : ''}">
           <div class="role">you</div>
+          ${attachmentsHtml(entry.images, entry.audio)}
           <div class="body">${renderMarkdown(entry.content)}</div>
         </div>`;
 
@@ -830,6 +973,7 @@ function renderComposer(): void {
   const locked = state.sending || state.status === 'running';
   els.input.disabled = locked;
   els.send.disabled = locked;
+  els.attach.disabled = locked;
   els.send.textContent = locked ? 'Sending…' : 'Send';
   els.input.placeholder = state.iterative
     ? 'Describe the next iteration…'

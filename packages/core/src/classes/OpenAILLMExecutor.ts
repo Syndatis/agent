@@ -12,7 +12,7 @@ import type { RetryPolicy } from "../types/connection.js";
 import type { SegmentTokenHint } from "../types/tokenUsage.js";
 
 import BaseLLMExecutor, { COMPACTION_SYSTEM_PROMPT, COMPACTION_USER_PROMPT_PREFIX } from "./BaseLLMExecutor.js";
-import type { Message, MessageImage, NormalMessage, Response, Tool, ToolCall, ToolCallMessage, ToolExecutionResult, ToolMessage, StreamingChunk } from "./LLMExecutor.js";
+import type { Message, MessageAttachments, MessageAudio, MessageImage, NormalMessage, Response, Tool, ToolCall, ToolCallMessage, ToolExecutionResult, ToolMessage, StreamingChunk } from "./LLMExecutor.js";
 
 export default class OpenAILLMExecutor extends BaseLLMExecutor {
     protected baseUrl: string;
@@ -165,7 +165,7 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
         return [...this.tools];
     }
 
-    protected async performExecute(prompt: string): Promise<Response> {
+    protected async performExecute(prompt: string, attachments?: MessageAttachments): Promise<Response> {
         // Check for interruption before starting
         this.checkInterruptionAtStart();
         
@@ -178,8 +178,14 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
             }
             messagesToSend.push(...this.getDispatchableMessages());
 
-            this.messages.push({ role: "user", content: prompt });
-            messagesToSend.push({ role: "user", content: prompt });
+            const userTurn = (): NormalMessage => ({
+                role: "user",
+                content: prompt,
+                ...(attachments?.images?.length ? { images: attachments.images } : {}),
+                ...(attachments?.audio?.length ? { audio: attachments.audio } : {}),
+            });
+            this.messages.push(userTurn());
+            messagesToSend.push(userTurn());
 
             const convertedMessages = this.convertMessagesToOpenAIFormat(messagesToSend);
             const parsedResponse = await this.doExecPrompt(convertedMessages);
@@ -469,7 +475,8 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
 
     protected async performExecuteStreaming(
         prompt: string,
-        chunkHandler: (chunk: StreamingChunk) => void
+        chunkHandler: (chunk: StreamingChunk) => void,
+        attachments?: MessageAttachments,
     ): Promise<Response> {
         // Check for interruption before starting
         this.checkInterruptionAtStart();
@@ -482,8 +489,14 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
             }
             messagesToSend.push(...this.getDispatchableMessages());
 
-            this.messages.push({ role: "user", content: prompt });
-            messagesToSend.push({ role: "user", content: prompt });
+            const userTurn = (): NormalMessage => ({
+                role: "user",
+                content: prompt,
+                ...(attachments?.images?.length ? { images: attachments.images } : {}),
+                ...(attachments?.audio?.length ? { audio: attachments.audio } : {}),
+            });
+            this.messages.push(userTurn());
+            messagesToSend.push(userTurn());
 
             const convertedMessages = this.convertMessagesToOpenAIFormat(messagesToSend);
             const response = await this.doExecPromptStreaming(convertedMessages, chunkHandler);
@@ -832,6 +845,23 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
         }));
     }
 
+    /**
+     * Build OpenAI `input_audio` content parts from message audio. The API
+     * names formats (`wav`, `mp3`), not MIME types, so the subtype is
+     * normalised; anything unrecognised is sent as `wav`, which every
+     * OpenAI-compatible server accepts.
+     */
+    private toOpenAIAudioParts(clips: MessageAudio[]): ChatCompletionContentPart[] {
+        return clips.map(clip => {
+            const subtype = clip.mimeType.split("/")[1]?.toLowerCase() ?? "";
+            const format = subtype === "mp3" || subtype === "mpeg" ? "mp3" : "wav";
+            return {
+                type: "input_audio",
+                input_audio: { data: clip.data, format },
+            } as unknown as ChatCompletionContentPart;
+        });
+    }
+
     private convertMessagesToOpenAIFormat(messages: Message[]): ChatCompletionMessageParam[] {
         const retVal: ChatCompletionMessageParam[] = [];
         // OpenAI tool-role messages are text-only, so a tool that returned
@@ -872,10 +902,12 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
                     break;
                 case "user": {
                     const imgs = (message as NormalMessage).images;
-                    if (imgs && imgs.length > 0) {
+                    const clips = (message as NormalMessage).audio;
+                    if ((imgs && imgs.length > 0) || (clips && clips.length > 0)) {
                         const parts: ChatCompletionContentPart[] = [];
                         if (message.content) parts.push({ type: "text", text: message.content });
-                        parts.push(...this.toOpenAIImageParts(imgs));
+                        parts.push(...this.toOpenAIImageParts(imgs ?? []));
+                        parts.push(...this.toOpenAIAudioParts(clips ?? []));
                         retVal.push({ role: "user", content: parts });
                     } else {
                         retVal.push({ role: "user", content: message.content });

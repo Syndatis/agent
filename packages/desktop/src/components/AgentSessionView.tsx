@@ -30,7 +30,9 @@ import {
   type SessionEventLike,
   type ToolCallEntry as SharedToolCallEntry,
   type SessionSnapshotLike,
+  type SessionAttachment,
   type ViewState as SharedViewState,
+  sessionKindLabel,
 } from '@syndatis-agent/session-view';
 import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
@@ -56,6 +58,8 @@ import styles from './AgentSessionView.module.css';
 import DirectoryPicker from './DirectoryPicker';
 import ExecutionLog from './ExecutionLog';
 import Message, { MessageTextBlock, ThinkingBlock } from './Message';
+import { OUTLINE_ROOT_KEY, ancestorKeys } from './outline';
+import OutlineTree from './OutlineTree';
 import ProjectDashboardLink from './ProjectDashboardLink';
 import ProjectFolderView from './ProjectFolderView';
 import {
@@ -65,7 +69,7 @@ import {
   seedSessionViewState,
 } from './sessionEventReducer';
 import SessionLaunchNotice from './SessionLaunchNotice';
-import TranscriptTree from './TranscriptTree';
+import TranscriptTree, { buildTree } from './TranscriptTree';
 import WorkflowGraphView from './WorkflowGraphView';
 import WorkflowOutputModal from './WorkflowOutputModal';
 
@@ -140,7 +144,18 @@ function reducer(state: SessionViewState, action: ViewAction): SessionViewState 
 type SharedAction =
   | { type: 'event'; event: SessionEvent }
   | { type: 'seed'; snapshot: SessionSnapshot }
-  | { type: 'echo'; content: string }
+  | {
+      type: 'echo';
+      content: string;
+      /**
+       * Attachments the user sent with the message, split by kind. Passed
+       * straight through to `pushOptimisticUser` so the optimistic echo
+       * carries the same images/audio the server's `message_user` event
+       * will — the shared model settles the echo by matching content AND
+       * attachment counts, so a mismatch would double the bubble.
+       */
+      attachments?: { images?: SessionAttachment[]; audio?: SessionAttachment[] };
+    }
   | { type: 'rollback-echo'; id: string };
 
 interface SharedActionResult {
@@ -167,7 +182,10 @@ function applySharedAction(state: SharedViewState, action: SharedAction): Shared
       // The user's own message, shown immediately rather than after the server
       // round-trip. Deduped against the matching `message_user` event by the
       // shared model itself.
-      return { state, optimisticId: pushOptimisticUser(state, action.content) };
+      return {
+        state,
+        optimisticId: pushOptimisticUser(state, action.content, action.attachments),
+      };
     }
     case 'rollback-echo':
       removeOptimisticUser(state, action.id);
@@ -233,9 +251,16 @@ function formatToolArgs(args: unknown): string {
  * Markdown+Prism render in the transcript — which made typing lag scale
  * with conversation size (extremely, on long agentic sessions).
  */
+/**
+ * Client-side cap on attachments per message. The server enforces the same
+ * count (10) plus per-file and total byte caps; catching it here shows the
+ * limit in the composer instead of surfacing a 400 after the fact.
+ */
+const MAX_ATTACHMENTS = 10;
+
 const ChatComposer: React.FC<{
   sending: boolean;
-  onSend: (text: string) => void;
+  onSend: (text: string, attachments?: SessionAttachment[]) => void | Promise<void>;
   onInterrupt: () => void;
   /**
    * Pre-fill for the draft: a trailing user message the server stripped
@@ -245,29 +270,141 @@ const ChatComposer: React.FC<{
   initialText?: string;
 }> = React.memo(({ sending, onSend, onInterrupt, initialText }) => {
   const [text, setText] = useState('');
+  const [attachments, setAttachments] = useState<SessionAttachment[]>([]);
+  const [attachError, setAttachError] = useState<string | null>(null);
   useEffect(() => {
     if (initialText) setText((cur) => (cur ? cur : initialText));
-     
   }, [initialText]);
 
-  const send = () => {
+  /**
+   * Read picked / dropped / pasted files into base64 attachments. Only
+   * image/* and audio/* are taken (the server's allowed mimeTypes), the
+   * `data:<mime>;base64,` prefix is stripped (the wire contract wants raw
+   * base64), and the list is capped at MAX_ATTACHMENTS with a visible
+   * error rather than a silent drop.
+   */
+  const addFiles = useCallback(
+    (files: File[]) => {
+      const accepted = files.filter(
+        (f) => f.type.startsWith('image/') || f.type.startsWith('audio/'),
+      );
+      if (accepted.length === 0) return;
+      const room = MAX_ATTACHMENTS - attachments.length;
+      if (room <= 0) {
+        setAttachError(`Up to ${MAX_ATTACHMENTS} files per message.`);
+        return;
+      }
+      const taken = accepted.slice(0, room);
+      setAttachError(
+        taken.length < accepted.length ? `Up to ${MAX_ATTACHMENTS} files per message.` : null,
+      );
+      for (const file of taken) {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const url = typeof reader.result === 'string' ? reader.result : '';
+          const base64 = url.slice(url.indexOf(',') + 1);
+          setAttachments((prev) => [
+            ...prev,
+            { data: base64, mimeType: file.type, name: file.name },
+          ]);
+        };
+        reader.onerror = () => setAttachError(`Could not read ${file.name}.`);
+        reader.readAsDataURL(file);
+      }
+    },
+    [attachments],
+  );
+
+  const removeAttachment = useCallback((index: number) => {
+    setAttachments((prev) => prev.filter((_, i) => i !== index));
+    setAttachError(null);
+  }, []);
+
+  const send = async () => {
     const t = text.trim();
-    if (!t || sending) return;
+    if ((!t && attachments.length === 0) || sending) return;
     setText('');
-    onSend(t);
+    try {
+      await onSend(t, attachments.length > 0 ? attachments : undefined);
+      // Cleared only once the send succeeded — a failure keeps them so the
+      // message can be retried without re-picking the files.
+      setAttachments([]);
+      setAttachError(null);
+    } catch {
+      // handleSend already reported the error and rolled the echo back.
+    }
   };
 
   return (
-    <div className={styles.inputArea}>
+    <div
+      className={styles.inputArea}
+      onDragOver={(e) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        addFiles(Array.from(e.dataTransfer?.files ?? []));
+      }}
+    >
+      {attachError && <div className={styles.attachError}>{attachError}</div>}
+      {attachments.length > 0 && (
+        <div className={styles.attachmentChips}>
+          {attachments.map((a, i) => (
+            <div key={`${a.name ?? a.mimeType}-${i}`} className={styles.chip}>
+              {a.mimeType.startsWith('image/') ? (
+                <img
+                  className={styles.chipThumb}
+                  src={`data:${a.mimeType};base64,${a.data}`}
+                  alt={a.name ?? 'Attached image'}
+                />
+              ) : (
+                <span className={styles.chipThumb} aria-hidden="true">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
+                    <path
+                      d="M9 18V5l12-2v13"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    <circle cx="6" cy="18" r="3" stroke="currentColor" strokeWidth="2" />
+                    <circle cx="18" cy="16" r="3" stroke="currentColor" strokeWidth="2" />
+                  </svg>
+                </span>
+              )}
+              <span className={styles.chipName}>{a.name ?? a.mimeType}</span>
+              <button
+                type="button"
+                className={styles.chipRemove}
+                onClick={() => removeAttachment(i)}
+                title={`Remove ${a.name ?? 'attachment'}`}
+                aria-label={`Remove ${a.name ?? 'attachment'}`}
+              >
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
       <textarea
         className={styles.textarea}
         placeholder="Type a message… (Ctrl/Cmd+Enter to send)"
         value={text}
         onChange={(e) => setText(e.target.value)}
+        onPaste={(e) => {
+          const files = Array.from(e.clipboardData.files).filter(
+            (f) => f.type.startsWith('image/') || f.type.startsWith('audio/'),
+          );
+          if (files.length > 0) {
+            e.preventDefault();
+            addFiles(files);
+          }
+        }}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
             e.preventDefault();
-            send();
+            void send();
           }
         }}
         disabled={sending}
@@ -275,26 +412,52 @@ const ChatComposer: React.FC<{
       />
       <div className={styles.inputRow}>
         <span className={styles.hint}>Ctrl/Cmd+Enter to send</span>
-        {sending ? (
-          <button
-            className={`${styles.sendButton} ${styles.stopButton}`}
-            onClick={onInterrupt}
-            title="Stop the model"
-            data-testid="stop-button"
-          >
-            <span className={styles.spinner} aria-hidden="true" />
-            Working — Stop
-          </button>
-        ) : (
-          <button
-            className={styles.sendButton}
-            onClick={send}
-            disabled={text.trim() === ''}
-            data-testid="send-button"
-          >
-            Send
-          </button>
-        )}
+        <div className={styles.composerButtons}>
+          <label className={styles.attachButton} title="Attach images or audio">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span>Attach</span>
+            {/* The real picker: visually hidden, driven by the label. */}
+            <input
+              type="file"
+              accept="image/*,audio/*"
+              multiple
+              className={styles.hiddenFileInput}
+              onChange={(e) => {
+                addFiles(Array.from(e.target.files ?? []));
+                // Reset so picking the same file twice still fires a change.
+                e.target.value = '';
+              }}
+            />
+          </label>
+          {sending ? (
+            <button
+              className={`${styles.sendButton} ${styles.stopButton}`}
+              onClick={onInterrupt}
+              title="Stop the model"
+              data-testid="stop-button"
+            >
+              <span className={styles.spinner} aria-hidden="true" />
+              Working — Stop
+            </button>
+          ) : (
+            <button
+              className={styles.sendButton}
+              onClick={() => void send()}
+              disabled={text.trim() === '' && attachments.length === 0}
+              data-testid="send-button"
+            >
+              Send
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -386,8 +549,45 @@ const SharedEntryRow: React.FC<{
   }
 
   if (entry.kind === 'user') {
+    // Attached images/audio render as REAL elements above the bubble text —
+    // never as Markdown: Message.tsx deliberately suppresses model-authored
+    // `img` tags, and the user's own attachments are not model output.
+    const images = entry.images ?? [];
+    const audio = entry.audio ?? [];
     return (
       <div data-testid="msg-user">
+        {images.length > 0 && (
+          <div className={styles.attachmentThumbs}>
+            {images.map((img, i) => (
+              <img
+                key={`${img.name ?? 'image'}-${i}`}
+                className={styles.attachmentThumb}
+                src={`data:${img.mimeType};base64,${img.data}`}
+                alt={img.name ?? 'Attached image'}
+              />
+            ))}
+          </div>
+        )}
+        {audio.length > 0 && (
+          <div className={styles.attachmentThumbs}>
+            {audio.map((clip, i) => (
+              <span key={`${clip.name ?? 'audio'}-${i}`} className={styles.attachmentFileChip}>
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path
+                    d="M9 18V5l12-2v13"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <circle cx="6" cy="18" r="3" stroke="currentColor" strokeWidth="2" />
+                  <circle cx="18" cy="16" r="3" stroke="currentColor" strokeWidth="2" />
+                </svg>
+                {clip.name ?? 'Audio clip'}
+              </span>
+            ))}
+          </div>
+        )}
         <Message
           text={
             { content: entry.content } as unknown as import('@syndatis-agent/core/classes/LLMExecutor').Response
@@ -610,6 +810,9 @@ const HumanInputForm: React.FC<{
 
 // ---- main component -----------------------------------------------
 
+/** How long the stream may go quiet before an unmarked replay is taken as done. */
+const REPLAY_QUIET_MS = 1500;
+
 const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   sessionId,
   session: initialSession,
@@ -619,6 +822,11 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
 }) => {
   const [session, setSession] = useState<SessionSnapshot | null>(initialSession ?? null);
   const [loading, setLoading] = useState(!initialSession);
+  // The server replays the session's history into the SSE stream before live
+  // events. Gate the transcript on it so a freshly-opened session shows a
+  // loading screen (not a visible build-up) and then snaps to the newest
+  // message, instead of rendering mid-replay and never reaching the bottom.
+  const [replaying, setReplaying] = useState(true);
   const [state, dispatch] = useReducer(reducer, initialSessionViewState());
   // The transcript is rendered from this one; `state` still drives the
   // inspector panes. Both are fed the same events, from the same places.
@@ -632,6 +840,33 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   const [dirError, setDirError] = useState<string | null>(null);
   const [showReasoning, setShowReasoning] = useShowReasoning();
   const [outputModalOpen, setOutputModalOpen] = useState(false);
+  // The delegation-tree outline beside the chat transcript, and the box the
+  // user last jumped to from it (highlighted in its header).
+  const [outlineOpen, setOutlineOpen] = useState(true);
+  const [selectedGroupKey, setSelectedGroupKey] = useState<string | undefined>(undefined);
+  // Collapse state of the transcript's delegation boxes, owned HERE rather than
+  // in each GroupBox, so selecting an outline row can expand a target's
+  // ancestors in the same render that sets the selection — the target box is
+  // then already mounted when the scroll effect runs. Keyed per session by
+  // App.tsx (AgentSessionView is remounted on a session switch), so it resets.
+  const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(
+    () => new Set<string>(),
+  );
+  const toggleGroup = useCallback(
+    (key: string) =>
+      setCollapsedGroups((prev) => {
+        const next = new Set(prev);
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return next;
+      }),
+    [],
+  );
+  // Whether this session has any delegation at all (a subagent run or a workflow
+  // step). A plain chat has none, so it gets neither the outline pane nor the
+  // Outline toggle — both would be empty. Cheap: just the presence of keys.
+  const hasDelegation =
+    Object.keys(shared.subagentRuns).length > 0 || Object.keys(shared.stepInfo).length > 0;
 
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -708,11 +943,29 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   useEffect(() => {
     let unsub: (() => void) | undefined;
     let cancelled = false;
+    setReplaying(true);
+    // The server marks the end of its replay with a `replay_complete` event;
+    // failing that (an older server, a dropped stream), a pause in the flow of
+    // replayed events ends it too.
+    let quiet: ReturnType<typeof setTimeout> | undefined;
+    const settle = () => {
+      if (quiet) clearTimeout(quiet);
+      quiet = setTimeout(() => {
+        if (!cancelled) setReplaying(false);
+      }, REPLAY_QUIET_MS);
+    };
+    settle();
 
     subscribeSession(
       sessionId,
       (event) => {
         if (cancelled) return;
+        if ((event as { type?: string }).type === 'replay_complete') {
+          if (quiet) clearTimeout(quiet);
+          setReplaying(false);
+          return;
+        }
+        settle();
         dispatch({ type: 'event', event });
         dispatchShared({ type: 'event', event });
       },
@@ -736,9 +989,10 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
 
     return () => {
       cancelled = true;
+      if (quiet) clearTimeout(quiet);
       unsub?.();
     };
-     
+
   }, [dispatchShared, sessionId]);
 
   // --- transcript scrolling & truncation --------------------------
@@ -777,16 +1031,71 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
     }
   }, [shared.entries.length, shared]);
 
+  // On open: once loaded and the replay has settled, the transcript renders
+  // for the first time — snap it to the newest message. Two frames, because
+  // the entries (and their async-measured heights: code blocks, markdown)
+  // land on the commit after the gate lifts. This fires once per session.
+  useEffect(() => {
+    if (loading || replaying) return;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        const el = scrollRef.current;
+        if (!el) return;
+        el.scrollTop = el.scrollHeight;
+        atBottomRef.current = true;
+        setAtBottom(true);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
+  }, [sessionId, loading, replaying]);
+
+  // Scroll the transcript to the box picked in the outline. `handleOutlineSelect`
+  // has already expanded the target's ancestor boxes in the same state update
+  // that set `selectedGroupKey` (collapse is controlled here), so the target is
+  // mounted in the committed render this effect runs against — no reveal effect
+  // to race. Keyed on the selection + session only; the entries array is mutated
+  // in place, so it is never a useful dependency and would re-scroll on every token.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !selectedGroupKey) return;
+    if (selectedGroupKey === OUTLINE_ROOT_KEY) {
+      el.scrollTo({ top: 0 });
+      return;
+    }
+    el
+      .querySelector(`[data-group="${CSS.escape(selectedGroupKey)}"]`)
+      ?.scrollIntoView({ block: 'start' });
+  }, [selectedGroupKey, sessionId]);
+
   // --- actions ------------------------------------------------------
 
   // Draft text lives inside ChatComposer (local state) so keystrokes
   // don't re-render this whole component; we only receive the final text.
   const handleSend = useCallback(
-    async (text: string) => {
+    async (text: string, attachments?: SessionAttachment[]): Promise<void> => {
       dispatch({ type: 'setSending', sending: true });
-      const optimisticId = dispatchShared({ type: 'echo', content: text });
+      // The optimistic echo must carry the SAME images/audio the server's
+      // `message_user` event will: the shared model settles the echo by
+      // matching content AND attachment counts, so a mismatch would leave
+      // the bubble pending forever (or settle the wrong one).
+      const images = (attachments ?? []).filter((a) => a.mimeType.startsWith('image/'));
+      const audio = (attachments ?? []).filter((a) => a.mimeType.startsWith('audio/'));
+      const optimisticId = dispatchShared({
+        type: 'echo',
+        content: text,
+        attachments:
+          images.length > 0 || audio.length > 0 ? { images, audio } : undefined,
+      });
       try {
-        await sendSessionMessage(sessionId, text);
+        await sendSessionMessage(
+          sessionId,
+          text,
+          attachments && attachments.length > 0 ? attachments : undefined,
+        );
       } catch (err) {
         if (optimisticId) dispatchShared({ type: 'rollback-echo', id: optimisticId });
         dispatch({
@@ -794,6 +1103,9 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
           error: err instanceof Error ? err.message : 'Failed to send message',
         });
         dispatch({ type: 'setSending', sending: false });
+        // Rethrown so the composer keeps the draft attachments for a retry;
+        // the error itself is already on screen from the dispatch above.
+        throw err;
       }
     },
     [dispatchShared, sessionId],
@@ -916,7 +1228,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
     return styles.statusIdle;
   }, [effectiveStatus]);
 
-  if (loading) {
+  if (loading || replaying) {
     return <div className={styles.loadingContainer}>Loading session…</div>;
   }
 
@@ -1023,6 +1335,15 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
             title="Toggle the workflow inspector (state, memory, params) on the right"
           >
             {sidePanelOpen ? 'Hide Inspector' : 'Show Inspector'}
+          </button>
+        )}
+        {!showWorkflowView && hasDelegation && (
+          <button
+            className={styles.barButton}
+            onClick={() => setOutlineOpen((o) => !o)}
+            title="Show or hide the delegation tree"
+          >
+            Outline
           </button>
         )}
         <button
@@ -1358,41 +1679,84 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
       ? 0
       : Math.max(0, allEntries.length - TRANSCRIPT_TAIL);
     const visibleEntries = hiddenCount > 0 ? allEntries.slice(-TRANSCRIPT_TAIL) : allEntries;
+    // The outline is built from the SAME entries the transcript renders, so
+    // every outline row has a box on screen to scroll to. `hasGroupBoxes` is
+    // whether the CURRENTLY VISIBLE (tail-capped) slice has any delegation box —
+    // it gates only the "Main chat" caption. The outline pane itself is gated by
+    // `hasDelegation`, computed over the whole session above.
+    const hasGroupBoxes = buildTree(shared, visibleEntries).some((n) => n.kind === 'group');
+    const rootLabel =
+      session?.title ?? sessionKindLabel(shared.sessionType, shared.iterative);
+    // Selecting a row expands every ancestor box of the target in the SAME state
+    // update (so the box is mounted in the next committed render) and records the
+    // selection; a useEffect keyed on the selection then does the scroll.
+    const handleOutlineSelect = (key: string) => {
+      if (key !== OUTLINE_ROOT_KEY) {
+        setCollapsedGroups((prev) => {
+          const next = new Set(prev);
+          for (const ancestor of ancestorKeys(key)) next.delete(ancestor);
+          return next;
+        });
+      }
+      setSelectedGroupKey(key);
+    };
     return (
         <div className={styles.main}>
-          <div
-            className={styles.transcript}
-            ref={scrollRef}
-            data-testid="transcript"
-            onScroll={handleTranscriptScroll}
-          >
-            {hiddenCount > 0 && (
-              <button
-                className={styles.loadEarlier}
-                onClick={() => setShowFullTranscript(true)}
-              >
-                Load the {hiddenCount.toLocaleString()} earlier message
-                {hiddenCount === 1 ? '' : 's'} of this session
-              </button>
+          <div className={styles.chatWithOutline}>
+            {outlineOpen && hasDelegation && (
+              <aside className={styles.outline}>
+                <OutlineTree
+                  state={shared}
+                  entries={visibleEntries}
+                  rootLabel={rootLabel}
+                  selectedKey={selectedGroupKey}
+                  onSelect={handleOutlineSelect}
+                />
+              </aside>
             )}
-            {allEntries.length === 0 ? (
-              <div className={styles.emptyTranscript}>
-                {session?.type === 'chat'
-                  ? 'Start the conversation below.'
-                  : 'Waiting for session activity…'}
-              </div>
-            ) : (
-              /* Nesting comes from each entry's group path, so a sub-workflow's
-                 or subagent's work folds into its own box here rather than being
-                 threaded into a tool call by the desktop reducer. */
-              <TranscriptTree
-                state={shared}
-                entries={visibleEntries}
-                renderEntry={(entry) => (
-                  <SharedEntryRow key={entry.id} entry={entry} showReasoning={showReasoning} onOpenSession={onOpenSession} />
-                )}
-              />
-            )}
+            <div
+              className={styles.transcript}
+              ref={scrollRef}
+              data-testid="transcript"
+              onScroll={handleTranscriptScroll}
+            >
+              {hiddenCount > 0 && (
+                <button
+                  className={styles.loadEarlier}
+                  onClick={() => setShowFullTranscript(true)}
+                >
+                  Load the {hiddenCount.toLocaleString()} earlier message
+                  {hiddenCount === 1 ? '' : 's'} of this session
+                </button>
+              )}
+              {allEntries.length === 0 ? (
+                <div className={styles.emptyTranscript}>
+                  {session?.type === 'chat'
+                    ? 'Start the conversation below.'
+                    : 'Waiting for session activity…'}
+                </div>
+              ) : (
+                <>
+                  {/* Nesting comes from each entry's group path, so a sub-workflow's
+                      or subagent's work folds into its own box here rather than being
+                      threaded into a tool call by the desktop reducer. The "Main chat"
+                      caption (when there is a delegation box to tell apart) is placed
+                      by TranscriptTree, on the first un-nested turn rather than ahead
+                      of a leading delegation box on a tail-capped run. */}
+                  <TranscriptTree
+                    state={shared}
+                    entries={visibleEntries}
+                    selectedKey={selectedGroupKey}
+                    collapsedGroups={collapsedGroups}
+                    onToggle={toggleGroup}
+                    mainChatLabel={hasGroupBoxes ? 'Main chat' : undefined}
+                    renderEntry={(entry) => (
+                      <SharedEntryRow key={entry.id} entry={entry} showReasoning={showReasoning} onOpenSession={onOpenSession} />
+                    )}
+                  />
+                </>
+              )}
+            </div>
           </div>
 
           {!atBottom && (

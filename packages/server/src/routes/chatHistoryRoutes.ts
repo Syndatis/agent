@@ -239,6 +239,7 @@ export function withOpenChats(saved: RecentChatSummary[], open: SessionSnapshot[
         ...(text('projectDirectory') ? { projectDirectory: text('projectDirectory') } : {}),
         ...(text('projectId') ? { projectId: text('projectId') } : {}),
         ...(text('taskId') ? { taskId: text('taskId') } : {}),
+        ...(text('parentSessionId') ? { parentSessionId: text('parentSessionId') } : {}),
       };
     });
   return [...unsaved, ...saved].sort((a, b) => instant(b.updatedAt ?? b.createdAt) - instant(a.updatedAt ?? a.createdAt));

@@ -3,7 +3,7 @@ import { GenerateContentConfig, GoogleGenAI, ThinkingLevel } from '@google/genai
 import { InstrumentationEventType } from '../lib/instrumentation.js';
 
 import BaseLLMExecutor, { COMPACTION_SYSTEM_PROMPT, COMPACTION_USER_PROMPT_PREFIX } from "./BaseLLMExecutor.js";
-import type { Message, NormalMessage, Response, StreamingChunk, Tool, ToolCall, ToolCallMessage, ToolExecutionResult, ToolMessage } from "./LLMExecutor.js";
+import type { Message, MessageAttachments, NormalMessage, Response, StreamingChunk, Tool, ToolCall, ToolCallMessage, ToolExecutionResult, ToolMessage } from "./LLMExecutor.js";
 
 export default class GeminiLLMExecutor extends BaseLLMExecutor {
     protected geminiClient: GoogleGenAI;
@@ -50,7 +50,7 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
         return [...this.tools];
     }
 
-    protected async performExecute(prompt: string): Promise<Response> {
+    protected async performExecute(prompt: string, attachments?: MessageAttachments): Promise<Response> {
         // Check for interruption before starting
         this.checkInterruptionAtStart();
         
@@ -63,8 +63,14 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
             }
             messagesToSend.push(...this.messages);
 
-            this.messages.push({ role: "user", content: prompt });
-            messagesToSend.push({ role: "user", content: prompt });
+            const userTurn = (): NormalMessage => ({
+                role: "user",
+                content: prompt,
+                ...(attachments?.images?.length ? { images: attachments.images } : {}),
+                ...(attachments?.audio?.length ? { audio: attachments.audio } : {}),
+            });
+            this.messages.push(userTurn());
+            messagesToSend.push(userTurn());
 
             const convertedMessages = this.convertMessagesToGeminiFormat(messagesToSend);
             const parsedResponse = await this.doExecPrompt(convertedMessages);
@@ -88,7 +94,8 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
 
     protected async performExecuteStreaming(
         prompt: string,
-        chunkHandler: (chunk: StreamingChunk) => void
+        chunkHandler: (chunk: StreamingChunk) => void,
+        attachments?: MessageAttachments,
     ): Promise<Response> {
         // Check for interruption before starting
         this.checkInterruptionAtStart();
@@ -101,8 +108,14 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
             }
             messagesToSend.push(...this.messages);
 
-            this.messages.push({ role: "user", content: prompt });
-            messagesToSend.push({ role: "user", content: prompt });
+            const userTurn = (): NormalMessage => ({
+                role: "user",
+                content: prompt,
+                ...(attachments?.images?.length ? { images: attachments.images } : {}),
+                ...(attachments?.audio?.length ? { audio: attachments.audio } : {}),
+            });
+            this.messages.push(userTurn());
+            messagesToSend.push(userTurn());
 
             const convertedMessages = this.convertMessagesToGeminiFormat(messagesToSend);
             const response = await this.doExecPromptStreaming(convertedMessages, chunkHandler);
@@ -482,6 +495,11 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
                     const userParts: any[] = [{ text: message.content }];
                     for (const img of (message as NormalMessage).images ?? []) {
                         userParts.push({ inlineData: { mimeType: img.mimeType, data: img.data } });
+                    }
+                    // Gemini accepts audio the same way as images — inlineData
+                    // with an audio/* mimeType.
+                    for (const clip of (message as NormalMessage).audio ?? []) {
+                        userParts.push({ inlineData: { mimeType: clip.mimeType, data: clip.data } });
                     }
                     contents.push({ role: "user", parts: userParts });
                     break;

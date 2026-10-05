@@ -236,6 +236,8 @@ export class FormPanel {
           message: result.success
             ? (result.response ?? 'Connection succeeded.')
             : (result.error ?? 'Connection failed.'),
+          // The probed input modalities, when the test established them.
+          ...(result.modalities ? { modalities: result.modalities } : {}),
         });
       } else if (this.kind === 'mcpServer') {
         const result = await client.testMcpServer(value as McpServerConfig);

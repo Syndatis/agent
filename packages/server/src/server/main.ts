@@ -5,7 +5,7 @@ import * as path from "path";
 
 import { MCPClientWrapper, OpenAILLMExecutor, PersonaExecutorFactory } from "@syndatis-agent/core/classes";
 import { initializeOpenTelemetry } from "@syndatis-agent/core/lib/LangfuseInstrumentation";
-import { closeKnowledgeBase, FileService, setSessionHistoryProvider } from "@syndatis-agent/core/services";
+import { closeKnowledgeBase, FileService, RoundRobinHardwareQueue, setHardwareQueueProvider, setSessionHistoryProvider } from "@syndatis-agent/core/services";
 import type { ConnectionConfig } from "@syndatis-agent/core/types/connection";
 import { registerHarnessProvider } from "@syndatis-agent/harness";
 import cors from "cors";
@@ -238,6 +238,11 @@ export const initializeServer = async (
   // Serves session_list / session_history to agents: native ones in-process,
   // Claude Code and Codex through the knowledge MCP bridge.
   setSessionHistoryProvider(new SessionHistoryService(sessionManager, chatHistoryStore));
+  // The shared hardware-resource queue (gpu/cpu/disk): one round-robin
+  // scheduler per server process, reached by the `hardware_queue` tool from
+  // every session. SessionManager releases a session's grants when it is
+  // deleted, and closeServer drains the rest.
+  setHardwareQueueProvider(new RoundRobinHardwareQueue());
   // Unauthenticated liveness probe. Mounted before the authenticated
   // routers so the tray manager and the desktop shell can ask whether a
   // server is already up without holding a credential yet.

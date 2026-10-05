@@ -162,6 +162,12 @@ export class WorkflowManager {
        */
       workspaceScope?: WorkspaceScope;
       /**
+       * The session that launched this run (a chat's workspace_launch), so the
+       * persisted row can nest under it. Absent for a chat-internal workflow
+       * tool run and for a bare API start.
+       */
+      parentSessionId?: string;
+      /**
        * Extra raw-instrumentation sink for this execution. Added to the
        * execution's CompoundInstrumentation so a caller (e.g. a chat
        * workflow-tool) receives every AgentMessage / ToolCall / AgentProgress
@@ -432,6 +438,8 @@ export class WorkflowManager {
             // grouped with the chats rather than sitting outside the tree.
             projectId: workspaceScope?.projectId ?? null,
             taskId: workspaceScope?.taskId ?? null,
+            // The chat that launched this run, so it nests under it.
+            parentSessionId: options.parentSessionId ?? null,
             // Prefer the caller-supplied title (set via the launcher's
             // "Title" field, plumbed through SessionManager →
             // WorkflowManager). Fall back to the synthetic

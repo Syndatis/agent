@@ -21,7 +21,8 @@
     "researcher",
     "reviewer",
     "simplecoder",
-    "knowledge-base-consultant"
+    "knowledge-base-consultant",
+    "adhoc-workflow-runner"
   ],
   "workflows": []
 }

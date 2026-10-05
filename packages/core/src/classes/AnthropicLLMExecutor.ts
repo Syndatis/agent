@@ -4,7 +4,7 @@ import { InstrumentationEventType } from '../lib/instrumentation.js';
 import type { TokenUsage } from "../lib/token-counting/types.js";
 
 import BaseLLMExecutor, { COMPACTION_SYSTEM_PROMPT, COMPACTION_USER_PROMPT_PREFIX } from "./BaseLLMExecutor.js";
-import type { Message, NormalMessage, Response, Tool, ToolCall, ToolCallMessage, ToolExecutionResult, ToolMessage, StreamingChunk } from "./LLMExecutor.js";
+import type { Message, MessageAttachments, NormalMessage, Response, Tool, ToolCall, ToolCallMessage, ToolExecutionResult, ToolMessage, StreamingChunk } from "./LLMExecutor.js";
 
 /**
  * Normalise a user-entered Anthropic base URL into the form the SDK
@@ -74,7 +74,7 @@ export default class AnthropicLLMExecutor extends BaseLLMExecutor {
         return [...this.tools];
     }
 
-    protected async performExecute(prompt: string): Promise<Response> {
+    protected async performExecute(prompt: string, attachments?: MessageAttachments): Promise<Response> {
         // Stream by default. Anthropic's SDK REJECTS non-streaming requests
         // whose max_tokens implies a >10-minute worst case ("Streaming is
         // required for operations that may take longer than 10 minutes"),
@@ -83,12 +83,13 @@ export default class AnthropicLLMExecutor extends BaseLLMExecutor {
         // drive the streaming API internally and discard the deltas when the
         // caller only wants the final Response. Callers that DO want live
         // tokens call executeStreaming directly with their own handler.
-        return this.performExecuteStreaming(prompt, () => { /* discard deltas */ });
+        return this.performExecuteStreaming(prompt, () => { /* discard deltas */ }, attachments);
     }
 
     protected async performExecuteStreaming(
         prompt: string,
-        chunkHandler: (chunk: StreamingChunk) => void
+        chunkHandler: (chunk: StreamingChunk) => void,
+        attachments?: MessageAttachments,
     ): Promise<Response> {
         // Check for interruption before starting
         this.checkInterruptionAtStart();
@@ -101,8 +102,14 @@ export default class AnthropicLLMExecutor extends BaseLLMExecutor {
             }
             messagesToSend.push(...this.getDispatchableMessages());
 
-            this.messages.push({ role: "user", content: prompt });
-            messagesToSend.push({ role: "user", content: prompt });
+            const userTurn = (): NormalMessage => ({
+                role: "user",
+                content: prompt,
+                ...(attachments?.images?.length ? { images: attachments.images } : {}),
+                ...(attachments?.audio?.length ? { audio: attachments.audio } : {}),
+            });
+            this.messages.push(userTurn());
+            messagesToSend.push(userTurn());
 
             const convertedMessages = this.convertMessagesToAnthropicFormat(messagesToSend);
             const response = await this.doExecPromptStreaming(convertedMessages, chunkHandler);

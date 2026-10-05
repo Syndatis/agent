@@ -2,7 +2,7 @@ import type { Instrumentation } from '@syndatis-agent/core/lib/instrumentation';
 
 import type { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 
-import type { SessionEvent, SessionSnapshot, SessionStatus, SessionType } from './types.js';
+import type { SessionAttachment, SessionEvent, SessionSnapshot, SessionStatus, SessionType } from './types.js';
 
 /**
  * Per-token streaming events, excluded from transcripts.
@@ -88,7 +88,11 @@ export abstract class Session {
   }
 
   abstract getSnapshot(): SessionSnapshot;
-  abstract sendMessage(content: string, options?: Record<string, unknown>): Promise<void>;
+  abstract sendMessage(
+    content: string,
+    attachments?: SessionAttachment[],
+    options?: Record<string, unknown>,
+  ): Promise<void>;
   abstract interrupt(reason?: string): void;
   abstract shutdown(): Promise<void>;
 

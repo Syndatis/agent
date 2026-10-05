@@ -1,6 +1,6 @@
 import type { Instrumentation } from '../lib/instrumentation.js';
 import { ContextCondensationResult, ContextLimitCheck, TokenTrackingStatus } from '../lib/token-counting/types.js';
-import type { RetryPolicy } from '../types/connection.js';
+import type { ConnectionModalities, RetryPolicy } from '../types/connection.js';
 import { TokenUsage } from '../types/tokenUsage.js';
 
 export type ToolParameter = {
@@ -24,6 +24,28 @@ export type MessageImage = {
     data: string;
     /** e.g. "image/png", "image/jpeg". */
     mimeType: string;
+}
+
+/**
+ * An audio clip attached to a user message (the audio-input counterpart of
+ * {@link MessageImage}). Carried the same way — raw base64 plus a MIME type
+ * — so each provider can render it in its own format (OpenAI `input_audio`,
+ * Gemini `inlineData`). Providers without audio input simply drop it.
+ */
+export type MessageAudio = {
+    /** base64-encoded audio bytes (no `data:<mime>;base64,` prefix). */
+    data: string;
+    /** e.g. "audio/wav", "audio/mpeg". */
+    mimeType: string;
+}
+
+/**
+ * Multimodal input for one user turn. Everything is optional so a plain
+ * text call passes nothing and behaves exactly as before.
+ */
+export type MessageAttachments = {
+    images?: MessageImage[];
+    audio?: MessageAudio[];
 }
 
 /**
@@ -76,6 +98,12 @@ export type NormalMessage = {
      * content blocks at conversion time.
      */
     images?: MessageImage[],
+    /**
+     * Audio clips attached to this message (only meaningful on a `user`
+     * message). Rendered into the provider's audio content blocks at
+     * conversion time; providers without audio input drop them.
+     */
+    audio?: MessageAudio[],
     /**
      * Reasoning text that accompanied this message. Round-tripped to
      * providers that support interleaved thinking (e.g. Kimi K2.5,
@@ -241,21 +269,32 @@ export interface LLMExecutor {
     addMessage(message: Message): void;
     getMessages(): Message[];
     clearMessages(): void;
-    execute(prompt: string): Promise<Response>;
+    execute(prompt: string, attachments?: MessageAttachments): Promise<Response>;
     registerToolResponse(tool_call_id: string, toolResponse: string): Promise<Response>;
     setAlternateToolProvider(provider: AlternateToolProvider): void;
     setInstrumentation(instrumentation: Instrumentation | null): void;
     getInstrumentation?(): Instrumentation | null;
     setRetryPolicy?(policy: RetryPolicy): void;
     /**
+     * Record which input modalities this executor's model accepts, probed
+     * from the connection. When a modality is explicitly `false`, the
+     * executor strips that content from a user turn and appends a note
+     * saying it was not sent — a model that cannot see should be told,
+     * not silently blinded, and a provider 400 is the worst way to find
+     * out. Unset means "assume yes" (the pre-probe behaviour).
+     */
+    setModalities?(modalities: ConnectionModalities | undefined): void;
+    /**
      * Executes the prompt with streaming, calling chunkHandler for each chunk.
      * Reconstructs the full response and returns it as a Promise<Response>.
      * @param prompt The prompt to send to the LLM.
      * @param chunkHandler Callback for each streaming chunk.
+     * @param attachments Optional image/audio input for this turn.
      */
     executeStreaming(
         prompt: string,
-        chunkHandler: (chunk: StreamingChunk) => void
+        chunkHandler: (chunk: StreamingChunk) => void,
+        attachments?: MessageAttachments,
     ): Promise<Response>;
 
     /**

@@ -53,7 +53,10 @@ function fakeManager(overrides: Partial<{
 
 function buildApp(manager: any, authenticated = true): express.Application {
   const app = express();
-  app.use(express.json());
+  // Match the production body limit (main.ts) — the default 100kb would make
+  // the body parser reject a large attachment with a 413 before our own
+  // validation ever runs.
+  app.use(express.json({ limit: '50mb' }));
   const stubSession: RequestHandler = (req, _res, next) => {
     (req as any).session = authenticated ? { apiKey: 'k' } : {};
     next();
@@ -140,7 +143,7 @@ describe('sessionsRoutes', () => {
       expect(res.status).toBe(202);
       // Allow the async send to schedule
       await new Promise((r) => setImmediate(r));
-      expect(session.sendMessage).toHaveBeenCalledWith('hi', undefined);
+      expect(session.sendMessage).toHaveBeenCalledWith('hi', undefined, undefined);
     });
 
     test('400 on empty content', async () => {
@@ -150,6 +153,50 @@ describe('sessionsRoutes', () => {
         .post('/api/agent-sessions/s1/messages')
         .send({ content: '' });
       expect(res.status).toBe(400);
+    });
+
+    test('202 forwards attachments to session.sendMessage', async () => {
+      const session = fakeSession();
+      const manager = fakeManager({ getSession: vi.fn(() => session) });
+      const attachments = [{ data: 'QkFTRTY0', mimeType: 'image/png', name: 'pic.png' }];
+      const res = await request(buildApp(manager))
+        .post('/api/agent-sessions/s1/messages')
+        .send({ content: 'what is this?', attachments });
+      expect(res.status).toBe(202);
+      await new Promise((r) => setImmediate(r));
+      expect(session.sendMessage).toHaveBeenCalledWith('what is this?', attachments, undefined);
+    });
+
+    test('202 accepts an attachment-only message (empty content)', async () => {
+      const session = fakeSession();
+      const manager = fakeManager({ getSession: vi.fn(() => session) });
+      const res = await request(buildApp(manager))
+        .post('/api/agent-sessions/s1/messages')
+        .send({ content: '', attachments: [{ data: 'QkFTRTY0', mimeType: 'image/png' }] });
+      expect(res.status).toBe(202);
+    });
+
+    test('400 on a disallowed attachment mime type', async () => {
+      const session = fakeSession();
+      const manager = fakeManager({ getSession: vi.fn(() => session) });
+      const res = await request(buildApp(manager))
+        .post('/api/agent-sessions/s1/messages')
+        .send({ content: 'x', attachments: [{ data: 'QkFTRTY0', mimeType: 'application/pdf' }] });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(/Unsupported attachment type/);
+      expect(session.sendMessage).not.toHaveBeenCalled();
+    });
+
+    test('400 when attachments exceed the per-file size cap', async () => {
+      const session = fakeSession();
+      const manager = fakeManager({ getSession: vi.fn(() => session) });
+      // The cap is 8 MiB decoded; base64 inflates by 4/3, so 11.2M chars
+      // decodes to ~8.4M bytes — over it.
+      const res = await request(buildApp(manager))
+        .post('/api/agent-sessions/s1/messages')
+        .send({ content: 'x', attachments: [{ data: 'A'.repeat(11_200_000), mimeType: 'image/png' }] });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(/per-file limit/);
     });
 
     test('404 when session missing', async () => {

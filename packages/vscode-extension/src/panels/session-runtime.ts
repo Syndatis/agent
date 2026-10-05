@@ -15,7 +15,7 @@
  * is torn down and rebuilt — a hidden view, a window reload, a panel moved
  * between surfaces — re-seeds without replaying from the server.
  */
-import { sessionKindLabel } from '@syndatis-agent/session-view';
+import { sessionKindLabel, type SessionAttachment } from '@syndatis-agent/session-view';
 import * as vscode from 'vscode';
 
 import type { SseSubscription } from '../api/sse';
@@ -221,7 +221,14 @@ export class SessionRuntime {
 
       case 'send': {
         const content = String(message.content ?? '');
-        if (!content.trim()) return;
+        // Attachment-only messages are legal: empty text with files attached.
+        const attachments = Array.isArray(message.attachments)
+          ? (message.attachments as SessionAttachment[]).filter(
+              (a): a is SessionAttachment =>
+                typeof a === 'object' && a !== null && typeof a.data === 'string' && typeof a.mimeType === 'string',
+            )
+          : [];
+        if (!content.trim() && attachments.length === 0) return;
         // Never drop a send silently: the webview has already echoed the
         // message and locked its composer, so a silent return leaves it
         // "Sending…" for ever with nothing on the server. A link without a
@@ -231,9 +238,13 @@ export class SessionRuntime {
           this.reportActionError('send message', new Error(`not connected to the server (${this.link.current.status})`));
           return;
         }
-        logInfo(`Session ${this.sessionId}: sending ${content.length} chars.`);
+        logInfo(
+          `Session ${this.sessionId}: sending ${content.length} chars` +
+            (attachments.length ? ` with ${attachments.length} attachment(s)` : '') +
+            '.',
+        );
         try {
-          await client.sendMessage(this.sessionId, content);
+          await client.sendMessage(this.sessionId, content, attachments);
           logInfo(`Session ${this.sessionId}: send accepted.`);
         } catch (err) {
           logInfo(`Session ${this.sessionId}: send failed: ${err instanceof Error ? err.message : String(err)}`);

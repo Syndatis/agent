@@ -155,6 +155,61 @@ describe('ChatHistoryStore', () => {
     await store.close();
   });
 
+  test('a coding session written with a parentSessionId exposes it in listRecent and listActivity', async () => {
+    const store = new ChatHistoryStore(tmpDbPath('parent-coding'));
+    await store.initialize();
+
+    // Mirrors CodingSession.persist(): run_coding_agent / workspace_launch
+    // record the spawning session, and the params (incl. parentSessionId) are
+    // spread into agent_config on the first write.
+    await store.write({
+      sessionId: 'coder',
+      agentConfig: { externalProvider: 'codex', parentSessionId: 'host', projectDirectory: '/repo' },
+      messages: [{ role: 'assistant', content: 'done' }],
+    });
+
+    const recent = await store.listRecent(10);
+    expect(recent.find((r) => r.sessionId === 'coder')?.parentSessionId).toBe('host');
+
+    const activity = await store.listActivity();
+    expect(activity.find((a) => a.id === 'coder')?.parentSessionId).toBe('host');
+
+    await store.close();
+  });
+
+  test('a top-level parentSessionId is folded into agent_config on INSERT and survives a follow-up', async () => {
+    const store = new ChatHistoryStore(tmpDbPath('parent-chat'));
+    await store.initialize();
+
+    // ChatSession.persist() sets parentSessionId at the record level; the store
+    // folds it into agent_config on the INSERT.
+    await store.write({
+      sessionId: 'child',
+      agentConfig: { connectionId: 'c1' },
+      parentSessionId: 'parent',
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    // A follow-up turn carries no agentConfig and no parent — it must not erase it.
+    await store.write({
+      sessionId: 'child',
+      messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'yo' }],
+    });
+
+    const recent = await store.listRecent(10);
+    expect(recent.find((r) => r.sessionId === 'child')?.parentSessionId).toBe('parent');
+
+    await store.close();
+  });
+
+  test('a chat with no parent reads as a root (undefined)', async () => {
+    const store = new ChatHistoryStore(tmpDbPath('parent-root'));
+    await store.initialize();
+    await store.write({ sessionId: 'solo', agentConfig: { connectionId: 'c1' }, messages: [] });
+    const recent = await store.listRecent(10);
+    expect(recent.find((r) => r.sessionId === 'solo')?.parentSessionId).toBeUndefined();
+    await store.close();
+  });
+
   test('legacy write without an event log leaves it null and does not clobber on later updates', async () => {
     const store = new ChatHistoryStore(tmpDbPath('legacy'));
     await store.initialize();

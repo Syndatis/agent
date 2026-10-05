@@ -49,8 +49,16 @@
 .activity input, .chatToolbar select { padding: 9px 12px; background: var(--bg-primary); border: 1px solid var(--border-color); border-radius: 6px; min-width: 220px; }
 .sessionList { background: white; border: 1px solid var(--border-color); border-radius: 8px; overflow: hidden; }
 .sessionList .session { display: block; width: 100%; border: 0; border-bottom: 1px solid var(--border-light); border-radius: 0; padding: 17px 19px; text-align: left; }
+/* A spawned session is indented one step further in than its parent. */
+.sessionList .session { padding-left: calc(19px + var(--session-depth, 0) * 20px); }
 .sessionList .session:last-child { border-bottom: 0; }
 .sessionTop { display: flex; gap: 10px; align-items: center; }
+/* Disclosure toggle for a session that spawned others, and an aligning spacer for leaves. */
+.sessionCaret { flex: 0 0 auto; width: 16px; text-align: center; color: var(--text-secondary); cursor: pointer; user-select: none; }
+.sessionCaret:hover { color: var(--primary); }
+.sessionCaretSpacer { flex: 0 0 auto; width: 16px; }
+/* How many sessions this one spawned (whole subtree). */
+.sessionSize { flex: 0 0 auto; min-width: 18px; padding: 2px 6px; border-radius: 4px; background: #edf1f5; color: #52616b; font-size: 11px; font-weight: 700; text-align: center; }
 .sessionTop strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sessionTop time { font-size: 11px; color: var(--text-secondary); white-space: nowrap; }
 .provider { font-size: 10px; font-weight: 700; color: var(--secondary); text-transform: uppercase; letter-spacing: .3px; min-width: 72px; }

@@ -57,6 +57,25 @@ export function isLLMProvider(provider: Provider) {
 }
 
 /**
+ * Input modalities a connection's model was probed (or catalogued) to
+ * accept. Recorded on the connection so the clients can gate their
+ * attachment UI and the executors can avoid sending content the model
+ * cannot see.
+ */
+export interface ConnectionModalities {
+  /** The model accepts image input. */
+  image?: boolean;
+  /** The model accepts audio input. */
+  audio?: boolean;
+  /** When the answer was last established (ISO-8601). */
+  probedAt?: string;
+  /** How the answer was obtained. */
+  source?: 'probe' | 'catalog' | 'manual';
+  /** The provider's own words when the answer was "no" — evidence for the user. */
+  detail?: string;
+}
+
+/**
  * Configuration for an individual connection
  * Defines all the necessary parameters to establish and manage a connection
  */
@@ -102,6 +121,13 @@ export interface ConnectionConfig {
    * `--parallel <n>` slots, a remote provider's rate limits).
    */
   maxParallel?: number;
+  /**
+   * Input modalities this connection's model accepts, probed by testing the
+   * connection when it is added or saved (see `ConnectionService.probeModalities`).
+   * Unset means "not probed yet" — the executors then assume the content is
+   * acceptable, which is the pre-probe behaviour.
+   */
+  modalities?: ConnectionModalities;
   /** Retry policy for handling connection failures */
   retryPolicy?: RetryPolicy;
   /** Additional provider-specific settings and metadata */

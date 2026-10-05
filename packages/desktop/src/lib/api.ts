@@ -32,9 +32,9 @@ import {
   type WorkspaceScope,
 } from '@syndatis-agent/api-client';
 import type { PersonaConfig } from '@syndatis-agent/core/services/PersonaService';
-import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
+import type { ConnectionConfig, ConnectionModalities } from '@syndatis-agent/core/types/connection';
 import type { StateGraphConfig } from '@syndatis-agent/core/types/state-machine';
-import type { CodingSessionParams, WorkspaceActivity, WorkStatusFields, SessionEvent, SessionSnapshot  } from '@syndatis-agent/session-view';
+import type { CodingSessionParams, WorkspaceActivity, WorkStatusFields, SessionAttachment, SessionEvent, SessionSnapshot  } from '@syndatis-agent/session-view';
 
 import { resolveFetch, usesNativeFetch } from './native-fetch';
 import { subscribeOverFetch } from './sse-fetch';
@@ -449,7 +449,7 @@ export async function duplicateConnection(
 }
 export async function testConnection(
   config: ConnectionConfig,
-): Promise<{ success: boolean; error?: string; response?: string }> {
+): Promise<{ success: boolean; error?: string; response?: string; modalities?: ConnectionModalities }> {
   return request('/api/connections/test', {
     method: 'POST',
     body: JSON.stringify(config),
@@ -865,11 +865,19 @@ export async function getAgentSession(id: string): Promise<SessionSnapshot> {
 export async function sendSessionMessage(
   id: string,
   content: string,
+  attachments?: SessionAttachment[],
   options?: Record<string, unknown>,
 ): Promise<void> {
   await request(`/api/agent-sessions/${encodeURIComponent(id)}/messages`, {
     method: 'POST',
-    body: JSON.stringify({ content, options }),
+    // `attachments` rides the body only when there are any: the server
+    // validates the array (10 files, 8MB each, 20MB total) and rejects a
+    // violation with a 400, so an empty array would be pure noise.
+    body: JSON.stringify(
+      attachments && attachments.length > 0
+        ? { content, attachments, options }
+        : { content, options },
+    ),
   });
 }
 

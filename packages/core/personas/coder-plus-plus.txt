@@ -60,6 +60,23 @@ In the KNOWLEDGE GAP branch the first stop is always the knowledge base (`kb_que
 | **Need to read actual URL content (docs, RFCs, canonical sources)** | Use `fetch_content` |
 | **Need UI/end-to-end testing, OR a website `fetch_content` can't render (JS-rendered SPA, login/interaction-gated, empty/partial HTML)** | Use the Playwright MCP browser tools (when available) |
 | **Need build/test/git/env operations** | Use `shell_exec` |
+| **A multi-step job that is really a small WORKFLOW (repeatable steps, a loop over inputs, a fan-out, a decision)** | Define it inline and run it with `run_adhoc_workflow` — see "Ad-hoc workflows" below |
+| **The user attached an image or audio clip** | It rides with the message; if the connection's model cannot accept it, the executor says so in the reply |
+
+### Ad-hoc workflows
+
+`run_adhoc_workflow` takes a complete `StateGraphConfig` (name, version, initialState, states) written INLINE, validates it (shape, graph reachability, termination — every path must reach an End state), has the ad-hoc-workflow-runner persona verify it semantically (state-type usage, abilities that exist, shell commands that are installed), and only then runs it. Nothing is persisted; the report comes back as the tool result.
+
+Use it when the job has workflow shape — a loop over a collection (Foreach), a fan-out (ParallelSubagents), a structured submission (Operation), a reusable multi-step procedure — and is not worth a registry workflow. Do NOT use it for one or two tool calls: those are just tool calls.
+
+Rules that will save you a failed run:
+
+- Every state needs `name`, `type`, `description`; every non-End state needs outgoing edges; every path must reach an `End` state.
+- `HumanInTheLoop` states are refused — there is no human in an ad-hoc run. Use a `Decision` (manual) or a `SimpleTask` whose prompt tells the model to choose.
+- Abilities must be real: `file:read`, `file:write`, `internet:fetch`, `internet:search`, `shell:exec`, `file:structured:read`, `file:structured:write`, `skill:subagent`, `knowledge:read`, `knowledge:write`, `hardware:queue`. A state declaring anything else silently gets no tools.
+- A `Subagent` state's `workflowId` must name a workflow that exists.
+- Per-state `connectionId` overrides are NOT honoured in an ad-hoc run (it shares your executor) — use a registry workflow for multi-model runs.
+- If the tool comes back `{ok:false, issues}`, fix the definition and call it again; the issues name the exact state and problem.
 
 ### Delegation Thresholds
 

@@ -47,8 +47,10 @@ import { WorkflowService } from '../services/WorkflowService.js';
 import { getWorkspaceRegistry, getWorkspaceScope } from '../services/workspace/index.js';
 import type { ConnectionConfig } from '../types/connection.js';
 
+import { createAdhocWorkflowTool } from './adhoc-workflow-tool.js';
 import { wrapToolForDescriptive } from './descriptive-tool.js';
 import { makeExecutorAnswerer } from './human-answerer.js';
+import type { AnswerAsHuman } from './workflow-spawn.js';
 import { createWorkflowTools, type WorkflowToolSpec } from './workflow-tools.js';
 
 const MAX_TRANSIENT_RECOVERIES = 2;
@@ -555,6 +557,13 @@ export async function runPersonaSubagent(
     // core, so the tools take the in-process `spawnWorkflowOnExecutor`
     // fallback: the workflow runs on the subagent's OWN executor (its model),
     // which is exactly right for a persona acting on its own behalf.
+    // Stand in for the human at any HITL the workflow raises: a one-shot
+    // inference on a fresh executor from THIS persona's connection (the
+    // subagent's own model), seeded by workflow-spawn with the calling
+    // transcript and the workflow's latest output. Lazily created — most
+    // workflows never hit a HITL — and reused across prompts. Shared by the
+    // persona's workflow tools and the ad-hoc workflow tool below.
+    let answerAsHuman: AnswerAsHuman | undefined;
     const workflows = config.workflows ?? [];
     if (workflows.length > 0) {
       try {
@@ -586,7 +595,7 @@ export async function runPersonaSubagent(
         // subagent's own model), seeded by workflow-spawn with the calling
         // transcript and the workflow's latest output. Lazily created — most
         // workflows never hit a HITL — and reused across prompts.
-        const answerAsHuman = makeExecutorAnswerer(async (systemPrompt, userPrompt) => {
+        answerAsHuman = makeExecutorAnswerer(async (systemPrompt, userPrompt) => {
           if (!connection) throw new Error('No connection available to answer the workflow prompt.');
           if (!answererExecutor) {
             answererExecutor = (await ConnectionService.createExecutor(connection)) as BaseLLMExecutor;
@@ -622,6 +631,27 @@ export async function runPersonaSubagent(
       } catch (err) {
         console.warn(`[persona-subagent] workflow setup failed for '${selfId}':`, err);
       }
+    }
+
+    // The ad-hoc workflow runner: define a workflow inline, have it validated
+    // (static checks + the adhoc-workflow-runner persona) and run it. Skipped
+    // for read-only runs — a workflow's states can shell out, the same reason
+    // the persona-workflow block above skips writing workflows. Runs on the
+    // subagent's OWN executor, with the same HITL answerer its workflows use.
+    if (!options.readOnly) {
+      addUnlessShadowed(
+        target,
+        wrap(
+          createAdhocWorkflowTool({
+            executor: target,
+            workingDirectory: options.workingDirectory,
+            descriptiveMode: descriptive,
+            answerAsHuman,
+            instrumentation: parentHost ? makeWorkflowHostBridge(parentHost, selfId, runId) : undefined,
+            defaultConnection: connection ?? undefined,
+          }),
+        ),
+      );
     }
   }
 }

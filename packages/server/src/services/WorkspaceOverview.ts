@@ -30,6 +30,7 @@ export class WorkspaceOverview {
       updatedAt: workflow.updatedAt ?? workflow.startTime,
       createdAt: workflow.startTime,
       summary: workflow.summary ?? workflow.currentState ?? '',
+      parentSessionId: workflow.parentSessionId ?? undefined,
     });
     for (const session of this.manager.listSessions()) {
       const meta = session.metadata ?? {};
@@ -45,6 +46,7 @@ export class WorkspaceOverview {
         createdAt: previous?.createdAt ?? session.createdAt,
         summary: session.error ?? last?.content.slice(0, 1200) ?? previous?.summary ?? '',
         projectDirectory: typeof meta.projectDirectory === 'string' ? meta.projectDirectory : previous?.projectDirectory,
+        parentSessionId: typeof meta.parentSessionId === 'string' ? meta.parentSessionId : previous?.parentSessionId,
       });
     }
     return {

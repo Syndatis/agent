@@ -8,6 +8,7 @@
 
 export type {
   MessageSegment,
+  SessionAttachment,
   SessionEvent,
   SessionMessage,
   SessionSnapshot,
@@ -71,6 +72,11 @@ export interface CreateChatSessionParams {
   projectId?: string;
   taskId?: string;
   /**
+   * The session that spawned this chat (via workspace_launch), so the two
+   * form a tree rather than two sibling rows. Absent for a user-started chat.
+   */
+  parentSessionId?: string;
+  /**
    * Workflows to expose to this chat as inline tools. Each is loaded from
    * the workflow registry and registered as a `run_<workflowId>` tool that
    * runs the workflow synchronously on the chat's executor. `pinnedParams`
@@ -106,6 +112,11 @@ export interface CreateWorkflowSessionParams {
    */
   projectId?: string;
   taskId?: string;
+  /**
+   * The session that spawned this run (via workspace_launch), so the run
+   * nests under the chat that started it. Absent for an API-started run.
+   */
+  parentSessionId?: string;
 
   /** Filesystem path to a workflow JSON. One of workflowPath or workflowId is required. */
   workflowPath?: string;

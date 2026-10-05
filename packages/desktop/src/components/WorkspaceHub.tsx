@@ -7,6 +7,11 @@ import {
   sendSessionMessage, setProjectDirectory, updateWorkStatus,
   type Project, type Task, type WorkspaceOverviewData, type WorkspaceScope,
 } from '../lib/api';
+import {
+  buildSessionTree,
+  countDescendants,
+  type SessionTreeNode,
+} from '../lib/session-tree';
 import { GENERAL_PROJECT_ID, defaultTaskId } from '../lib/workspace-scope';
 
 import DirectoryPicker from './DirectoryPicker';
@@ -38,6 +43,8 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
   const [taskId, setTaskId] = useState('');
   const [search, setSearch] = useState('');
   const [sessionLimit, setSessionLimit] = useState(100);
+  // Which sessions are expanded to reveal the sessions they spawned.
+  const [expandedSessions, setExpandedSessions] = useState<Set<string>>(new Set());
   useEffect(() => setSessionLimit(100), [projectId, taskId, search]);
   // The selected project is owned by the sidebar now; drop any task filter
   // when it changes so we never show a task from a different project.
@@ -100,6 +107,57 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
     finally { setSavingDir(false); }
   };
 
+  const toggleSession = (id: string) => setExpandedSessions((prev) => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+
+  // Fold the filtered activity into a parent/child forest. A spawned session
+  // (coding / workflow / chat launched by another) is hidden until its parent
+  // is expanded; the "Show more" cap counts ROOTS, not the flattened list. A
+  // session whose parent fell outside this filtered slice reads as a root.
+  const sessionRoots = buildSessionTree(sessions);
+
+  const renderSessionNodes = (nodes: Array<SessionTreeNode<WorkspaceActivity>>, depth: number): React.ReactNode[] =>
+    nodes.flatMap((node) => {
+      const session = node.item;
+      const hasChildren = node.children.length > 0;
+      const expanded = expandedSessions.has(session.id);
+      const subtree = countDescendants(node);
+      const rows: React.ReactNode[] = [
+        <button className={styles.session} key={session.id} onClick={() => onOpenSession(session.id)}
+          aria-expanded={hasChildren ? expanded : undefined}
+          onKeyDown={(e) => {
+            // Folding lives on the row, which is the only focusable element here.
+            // A focusable caret nested inside a <button> is invalid HTML and an
+            // axe `nested-interactive` violation, and it was unreachable by Tab
+            // anyway; the caret below is a mouse affordance only.
+            if (!hasChildren) return;
+            if (e.key === 'ArrowRight' && !expanded) { e.preventDefault(); toggleSession(session.id); }
+            if (e.key === 'ArrowLeft' && expanded) { e.preventDefault(); toggleSession(session.id); }
+          }}
+          style={{ ['--session-depth' as string]: String(depth) } as React.CSSProperties}>
+          <div className={styles.sessionTop}>
+            {hasChildren
+              ? <span className={styles.sessionCaret} aria-hidden="true"
+                  onClick={(e) => { e.stopPropagation(); toggleSession(session.id); }}>
+                  {expanded ? '▾' : '▸'}
+                </span>
+              : <span className={styles.sessionCaretSpacer} aria-hidden="true" />}
+            <span className={styles.provider}>{providerLabels[session.kind] ?? session.kind}</span>
+            <strong>{session.title}</strong>
+            {hasChildren && <span className={styles.sessionSize} title={`${subtree} session${subtree === 1 ? '' : 's'} spawned from this one`}>{subtree}</span>}
+            <Badge status={session.status} /><time>{formatTime(session.updatedAt)}</time>
+          </div>
+          <p>{session.summary || (busy(session) ? 'Working — open the session for live activity.' : 'No assistant response recorded yet.')}</p>
+          <small>{data?.projects.find((p) => p.id === session.projectId)?.name ?? session.projectId} / {data?.projects.flatMap((p) => p.tasks).find((t) => t.id === session.taskId)?.name ?? session.taskId}{session.projectDirectory ? ` · ${session.projectDirectory}` : ''}</small>
+        </button>,
+      ];
+      if (hasChildren && expanded) rows.push(...renderSessionNodes(node.children, depth + 1));
+      return rows;
+    });
+
   return <section className={styles.hub} aria-label="Workspace">
     <header className={styles.header}>
       <div><span className={styles.eyebrow}>SYNDATIS WORKSPACE</span><h1>{project?.name ?? 'All projects'}</h1></div>
@@ -160,12 +218,8 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
         <div className={styles.sectionHeading}><h3>{taskId ? tasks.find((t) => t.id === taskId)?.name : 'Recent activity'}</h3><input aria-label="Search sessions" placeholder="Search sessions and outcomes…" value={search} onChange={(e) => setSearch(e.target.value)} /></div>
         <p className={styles.caption}>Last responses from chats, workflows, and coding tasks. A finished run does not mark a task done.</p>
         {sessions.length === 0 ? <div className={styles.empty}><h3>No sessions here yet</h3><p>Launch a task or start a chat to move this work forward.</p>{onNewChat && <button onClick={() => onNewChat(chatScope)}>Start a chat →</button>}</div>
-          : <div className={styles.sessionList}>{sessions.slice(0, sessionLimit).map((session) => <button className={styles.session} key={session.id} onClick={() => onOpenSession(session.id)}>
-            <div className={styles.sessionTop}><span className={styles.provider}>{providerLabels[session.kind] ?? session.kind}</span><strong>{session.title}</strong><Badge status={session.status} /><time>{formatTime(session.updatedAt)}</time></div>
-            <p>{session.summary || (busy(session) ? 'Working — open the session for live activity.' : 'No assistant response recorded yet.')}</p>
-            <small>{data?.projects.find((p) => p.id === session.projectId)?.name ?? session.projectId} / {data?.projects.flatMap((p) => p.tasks).find((t) => t.id === session.taskId)?.name ?? session.taskId}{session.projectDirectory ? ` · ${session.projectDirectory}` : ''}</small>
-          </button>)}</div>}
-        {sessions.length > sessionLimit && <button onClick={() => setSessionLimit((limit) => limit + 100)}>Show more sessions ({sessions.length - sessionLimit} remaining)</button>}
+          : <div className={styles.sessionList}>{renderSessionNodes(sessionRoots.slice(0, sessionLimit), 0)}</div>}
+        {sessionRoots.length > sessionLimit && <button onClick={() => setSessionLimit((limit) => limit + 100)}>Show more sessions ({sessionRoots.length - sessionLimit} remaining)</button>}
         {data?.historyMayBeTruncated && <p className={styles.caption}>Showing up to {data.historyLimits.chats} saved chats and {data.historyLimits.workflows} workflow runs, plus live sessions.</p>}
       </section>
       <footer className={styles.refresh}>Refreshes every 5 seconds · {data ? `Updated ${formatTime(data.generatedAt)}` : 'Connecting…'} <button onClick={() => void refresh()}>Refresh now</button></footer>

@@ -61,6 +61,10 @@
   @apply bg-[var(--error-bg)] border border-[var(--error-border)] text-[var(--error-text)];
 }
 
+.modalityLine {
+  @apply text-sm text-[var(--text-secondary)] mt-2 font-normal;
+}
+
 .buttonGroup {
   @apply flex justify-between items-center pt-6 border-t border-[var(--border-color)];
 }

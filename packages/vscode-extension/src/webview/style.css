@@ -679,6 +679,7 @@ pre.code:hover .copy-code {
 .composer {
   flex: 0 0 auto;
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: flex-end;
   padding: 10px 14px;
@@ -691,8 +692,92 @@ pre.code:hover .copy-code {
   min-height: 30px;
   max-height: 220px;
 }
+.composer-buttons {
+  display: flex;
+  gap: 8px;
+  flex: 0 0 auto;
+  align-items: flex-end;
+}
+.attach-button {
+  flex: 0 0 auto;
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+}
+.attach-button:hover:not(:disabled) {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
 .send-button {
   flex: 0 0 auto;
+}
+
+/* Pending attachments: a full-width row above the textarea. */
+.attachment-chips {
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.attachment-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 6px;
+  border: var(--border);
+  border-radius: var(--radius);
+  background: var(--vscode-editorWidget-background, transparent);
+  font-size: 0.82em;
+}
+.chip-thumb {
+  width: 26px;
+  height: 26px;
+  object-fit: cover;
+  border-radius: 3px;
+}
+.chip-name {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chip-remove {
+  padding: 0 4px;
+  font-size: 0.9em;
+  line-height: 1;
+  background: transparent;
+  color: inherit;
+  opacity: 0.7;
+}
+.chip-remove:hover:not(:disabled) {
+  background: transparent;
+  opacity: 1;
+}
+.attachment-note {
+  font-size: 0.82em;
+  color: var(--vscode-errorForeground);
+}
+
+/* Attachments inside a user bubble: thumbnails and filename chips. */
+.attachment-thumbs,
+.attachment-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.attachment-thumb {
+  max-width: 180px;
+  max-height: 140px;
+  border-radius: var(--radius);
+  border: var(--border);
+  object-fit: cover;
+}
+.attachment-file {
+  padding: 2px 8px;
+  border: var(--border);
+  border-radius: var(--radius);
+  font-size: 0.82em;
+  opacity: 0.85;
 }
 
 /* ---------- form controls ---------- */

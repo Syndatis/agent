@@ -14,7 +14,7 @@
  * `tool_call_finished` / `agent_response`. Both are normalised here.
  */
 
-import type { MessageSegment, SessionEvent, SessionSnapshot, SessionType } from './session-wire.js';
+import type { MessageSegment, SessionAttachment, SessionEvent, SessionSnapshot, SessionType } from './session-wire.js';
 
 export interface ToolCallEntry {
   id: string;
@@ -45,7 +45,7 @@ export type Segment = MessageSegment;
 export type GroupPath = string[];
 
 export type Entry =
-  | { kind: 'user'; id: string; ts: string; content: string; pending?: boolean }
+  | { kind: 'user'; id: string; ts: string; content: string; pending?: boolean; images?: SessionAttachment[]; audio?: SessionAttachment[] }
   | {
       kind: 'assistant';
       id: string;
@@ -321,7 +321,7 @@ export function seedFromSnapshot(snapshot: SessionSnapshotLike): ViewState {
   state.error = snapshot.error;
 
   for (const msg of snapshot.messages ?? []) {
-    const key = transcriptKey(msg.role, msg.content, msg.timestamp);
+    const key = transcriptKey(msg.role, msg.content, msg.timestamp, (msg.images?.length ?? 0) + (msg.audio?.length ?? 0));
     if (state.seen.has(key)) continue;
     state.seen.add(key);
     if (msg.role === 'user') {
@@ -330,6 +330,8 @@ export function seedFromSnapshot(snapshot: SessionSnapshotLike): ViewState {
         id: nextId(),
         ts: msg.timestamp,
         content: msg.content,
+        ...(msg.images?.length ? { images: msg.images } : {}),
+        ...(msg.audio?.length ? { audio: msg.audio } : {}),
       });
     } else if (msg.role === 'assistant') {
       // Restore the full turn, not just the final text: reasoning, the tool
@@ -376,10 +378,12 @@ function normaliseStatus(raw: string): LiveStatus {
  * Replay dedupe key. The server's clock and ours disagree, so the timestamp
  * is deliberately truncated to the second and the body to its first 60
  * characters — enough to identify a message, loose enough to survive the
- * round trip.
+ * round trip. The attachment count is part of the key: two image-only
+ * messages (empty text) in the same second would otherwise collide and the
+ * second would be silently dropped.
  */
-function transcriptKey(role: string, content: string, ts: string): string {
-  return `${role}:${ts.slice(0, 19)}:${content.slice(0, 60)}`;
+function transcriptKey(role: string, content: string, ts: string, attachments = 0): string {
+  return `${role}:${ts.slice(0, 19)}:${content.slice(0, 60)}:a${attachments}`;
 }
 
 // ---- reducer ----
@@ -414,22 +418,40 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       clearStaleNotices(state);
       const content = str(data.content);
       const stamp = str(data.timestamp) || ts;
-      const key = transcriptKey('user', content, stamp);
-      // Settle the optimistic echo we appended when the user hit send.
+      const images = attachmentList(data.images);
+      const audio = attachmentList(data.audio);
+      const key = transcriptKey('user', content, stamp, images.length + audio.length);
+      // Settle the optimistic echo we appended when the user hit send. The
+      // match includes the attachment counts: two identical captions must
+      // not settle each other's echo.
       const optimistic = lastIndexWhere(
         state.entries,
-        (e) => e.kind === 'user' && e.pending === true && e.content === content,
+        (e) =>
+          e.kind === 'user' &&
+          e.pending === true &&
+          e.content === content &&
+          (e.images?.length ?? 0) === images.length &&
+          (e.audio?.length ?? 0) === audio.length,
       );
       if (optimistic !== -1) {
         const entry = state.entries[optimistic] as Extract<Entry, { kind: 'user' }>;
         entry.pending = false;
         entry.ts = stamp;
+        if (images.length > 0) entry.images = images;
+        if (audio.length > 0) entry.audio = audio;
         state.seen.add(key);
         return state;
       }
       if (state.seen.has(key)) return state;
       state.seen.add(key);
-      state.entries.push({ kind: 'user', id: nextId(), ts: stamp, content });
+      state.entries.push({
+        kind: 'user',
+        id: nextId(),
+        ts: stamp,
+        content,
+        ...(images.length > 0 ? { images } : {}),
+        ...(audio.length > 0 ? { audio } : {}),
+      });
       return state;
     }
 
@@ -1817,6 +1839,28 @@ function str(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
+/**
+ * Read an attachment list (`images` / `audio`) off an event's data. Only
+ * well-formed entries survive: a malformed one is dropped rather than
+ * rendered as a broken thumbnail.
+ */
+function attachmentList(value: unknown): SessionAttachment[] {
+  if (!Array.isArray(value)) return [];
+  const out: SessionAttachment[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue;
+    const a = item as Record<string, unknown>;
+    if (typeof a.data !== 'string' || !a.data) continue;
+    if (typeof a.mimeType !== 'string' || !a.mimeType) continue;
+    out.push({
+      data: a.data,
+      mimeType: a.mimeType,
+      ...(typeof a.name === 'string' && a.name ? { name: a.name } : {}),
+    });
+  }
+  return out;
+}
+
 function shorten(text: string, max: number): string {
   const oneLine = text.replace(/\s+/g, ' ').trim();
   return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
@@ -1831,7 +1875,11 @@ function num(value: unknown): number | null {
 }
 
 /** Append the optimistic user echo shown the instant Send is pressed. */
-export function pushOptimisticUser(state: ViewState, content: string): string {
+export function pushOptimisticUser(
+  state: ViewState,
+  content: string,
+  attachments?: { images?: SessionAttachment[]; audio?: SessionAttachment[] },
+): string {
   // A new turn makes the previous run's abort/interrupt/error notice stale.
   clearStaleNotices(state);
   const id = nextId();
@@ -1841,6 +1889,8 @@ export function pushOptimisticUser(state: ViewState, content: string): string {
     ts: nowIso(),
     content,
     pending: true,
+    ...(attachments?.images?.length ? { images: attachments.images } : {}),
+    ...(attachments?.audio?.length ? { audio: attachments.audio } : {}),
   });
   state.sending = true;
   state.awaitingInput = undefined;

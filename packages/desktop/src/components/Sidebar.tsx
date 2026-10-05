@@ -2,8 +2,8 @@ import Add from '@mui/icons-material/Add';
 import AddComment from '@mui/icons-material/AddComment';
 import AutoAwesome from '@mui/icons-material/AutoAwesome';
 import Build from '@mui/icons-material/Build';
+import ChevronRight from '@mui/icons-material/ChevronRight';
 import Dashboard from '@mui/icons-material/Dashboard';
-import Delete from '@mui/icons-material/Delete';
 import ExpandLess from '@mui/icons-material/ExpandLess';
 import ExpandMore from '@mui/icons-material/ExpandMore';
 import Forum from '@mui/icons-material/Forum';
@@ -16,16 +16,18 @@ import React, { useEffect, useState } from 'react';
 
 import {
   createProject,
-  deleteWorkflowHistory,
   generateChatTitle,
   getRecentChats,
-  getRecentWorkflows,
   listProjects,
   type ProjectWithTasks,
   type RecentChatSummary,
-  type RecentWorkflowSummary,
   type WorkspaceScope,
 } from '../lib/api';
+import {
+  buildSessionTree,
+  countDescendants,
+  type SessionTreeNode,
+} from '../lib/session-tree';
 import {
   GENERAL_PROJECT_ID,
   defaultTaskId,
@@ -36,7 +38,6 @@ import {
 import styles from './Sidebar.module.css';
 
 type RecentChat = RecentChatSummary;
-type RecentWorkflow = RecentWorkflowSummary;
 
 export interface SidebarProps {
   /** Open the workspace overview. `''` = All projects; `undefined` keeps the current selection. */
@@ -47,12 +48,6 @@ export interface SidebarProps {
   activeProjectId?: string;
   onNewChat?: () => void;
   onLoadChat?: (sessionId: string) => void;
-  /**
-   * Open a persisted workflow run. Same session opener used by chats;
-   * the server's `getOrResumeSession` revives the in-memory session
-   * (rehydrating from agent_snapshot for interrupted runs).
-   */
-  onLoadWorkflow?: (executionId: string) => void;
   onOpenWorkflowEditor?: () => void;
   onOpenConnectionEditor?: () => void;
   onOpenPersonaEditor?: () => void;
@@ -60,8 +55,6 @@ export interface SidebarProps {
   onOpenApiKeyManager?: () => void;
   onOpenWorkflowRunner?: () => void;
   chatListVersion?: number;
-  /** Bumped by the parent whenever a workflow lifecycle event lands, so the section refetches. */
-  workflowListVersion?: number;
 }
 
 /**
@@ -86,7 +79,6 @@ const Sidebar: React.FC<SidebarProps> = ({
   activeProjectId,
   onNewChat,
   onLoadChat,
-  onLoadWorkflow,
   onOpenWorkflowEditor,
   onOpenConnectionEditor,
   onOpenPersonaEditor,
@@ -94,7 +86,6 @@ const Sidebar: React.FC<SidebarProps> = ({
   onOpenApiKeyManager,
   onOpenWorkflowRunner,
   chatListVersion,
-  workflowListVersion,
 }) => {
   const [recentChats, setRecentChats] = useState<RecentChat[]>([]);
   /**
@@ -109,12 +100,8 @@ const Sidebar: React.FC<SidebarProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [isHistoryCollapsed, setIsHistoryCollapsed] = useState(true);
   const [titlingId, setTitlingId] = useState<string | null>(null);
-  const [recentWorkflows, setRecentWorkflows] = useState<RecentWorkflow[]>([]);
-  const [loadingWorkflows, setLoadingWorkflows] = useState(true);
-  const [workflowError, setWorkflowError] = useState<string | null>(null);
-  /** Recent workflows start hidden — the section is opened on demand to keep the rail compact. */
-  const [workflowsHidden, setWorkflowsHidden] = useState(true);
-  const [deletingWorkflowId, setDeletingWorkflowId] = useState<string | null>(null);
+  /** Which root/child chats are expanded to reveal their spawned sessions. */
+  const [expandedChats, setExpandedChats] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     let mounted = true;
@@ -142,26 +129,6 @@ const Sidebar: React.FC<SidebarProps> = ({
       mounted = false;
     };
   }, [chatListVersion]);
-
-  useEffect(() => {
-    let mounted = true;
-    setLoadingWorkflows(true);
-    setWorkflowError(null);
-    getRecentWorkflows(50)
-      .then((rows) => {
-        if (!mounted) return;
-        setRecentWorkflows(rows);
-        setLoadingWorkflows(false);
-      })
-      .catch((err: unknown) => {
-        if (!mounted) return;
-        setWorkflowError(err instanceof Error ? err.message : 'Failed to load workflows');
-        setLoadingWorkflows(false);
-      });
-    return () => {
-      mounted = false;
-    };
-  }, [workflowListVersion]);
 
   const handleNewChat = () => {
     if (onNewChat) onNewChat();
@@ -205,27 +172,23 @@ const Sidebar: React.FC<SidebarProps> = ({
     }
   };
 
-  const handleDeleteWorkflow = async (executionId: string, e: React.MouseEvent) => {
-    // stopPropagation so the trash click doesn't also open the run.
-    e.stopPropagation();
-    if (deletingWorkflowId) return;
-    if (typeof window !== 'undefined' && !window.confirm('Delete this workflow run? This cannot be undone.')) {
-      return;
-    }
-    setDeletingWorkflowId(executionId);
-    try {
-      await deleteWorkflowHistory(executionId);
-      setRecentWorkflows((prev) => prev.filter((w) => w.executionId !== executionId));
-    } catch (err) {
-      console.warn('[Sidebar] deleteWorkflowHistory failed:', err);
-      setWorkflowError(err instanceof Error ? err.message : 'Failed to delete workflow run');
-    } finally {
-      setDeletingWorkflowId(null);
-    }
-  };
+  const toggleChatExpanded = (sessionId: string) =>
+    setExpandedChats((prev) => {
+      const next = new Set(prev);
+      if (next.has(sessionId)) next.delete(sessionId);
+      else next.add(sessionId);
+      return next;
+    });
 
-  const chatsToShow = isHistoryCollapsed ? recentChats.slice(0, 5) : recentChats;
-  const workflowsToShow = recentWorkflows.slice(0, 5);
+  // Fold the flat list into a tree by parentSessionId. A child (a spawned
+  // coding / workflow / chat session) is hidden until its parent is expanded;
+  // only top-level sessions show by default. The collapse toggle caps the
+  // ROOTS shown, not the whole flattened list.
+  type ChatTreeItem = RecentChat & { id: string };
+  const chatTree = buildSessionTree<ChatTreeItem>(
+    recentChats.map((chat) => ({ ...chat, id: chat.sessionId })),
+  );
+  const rootsToShow = isHistoryCollapsed ? chatTree.slice(0, 5) : chatTree;
   const projectList = projects
     .filter((p) => includeArchivedProjects || !p.archived)
     .sort(
@@ -246,17 +209,84 @@ const Sidebar: React.FC<SidebarProps> = ({
     { key: 'api-keys', icon: <VpnKey fontSize="small" />, label: 'API Key Manager', onClick: () => handleOpen(onOpenApiKeyManager, 'API Key Manager') },
   ];
 
-  const formatStatusBadge = (status: RecentWorkflow['status']): { label: string; color: string } => {
-    switch (status) {
-      case 'running':       return { label: 'running',     color: '#2f855a' };
-      case 'waiting-input' as never: return { label: 'waiting',  color: '#b7791f' };
-      case 'paused':        return { label: 'paused',      color: '#b7791f' };
-      case 'completed':     return { label: 'completed',   color: '#2c5282' };
-      case 'error':         return { label: 'error',       color: '#c53030' };
-      case 'interrupted':   return { label: 'interrupted', color: '#718096' };
-      default:              return { label: status,        color: '#4a5568' };
-    }
-  };
+  // Render a chat row and, when it is expanded, its spawned children indented
+  // beneath it. Returns a flat list of <li>s so they all live in one <ul>.
+  const renderChatNodes = (
+    nodes: Array<SessionTreeNode<ChatTreeItem>>,
+    depth: number,
+  ): React.ReactNode[] =>
+    nodes.flatMap((node) => {
+      const chat = node.item;
+      const dateLabel = new Date(chat.createdAt).toLocaleString(undefined, {
+        year: 'numeric',
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      const isTitling = titlingId === chat.sessionId;
+      const scope = scopeLabel(projects, chat);
+      const subtreeSize = countDescendants(node);
+      const hasChildren = node.children.length > 0;
+      const expanded = expandedChats.has(chat.sessionId);
+      const rows: React.ReactNode[] = [
+        <li
+          key={chat.sessionId}
+          className={styles.historyRow}
+          style={{ ['--chat-depth' as string]: String(depth) } as React.CSSProperties}
+        >
+          {hasChildren ? (
+            <button
+              type="button"
+              className={styles.historyCaret}
+              onClick={() => toggleChatExpanded(chat.sessionId)}
+              aria-expanded={expanded}
+              aria-label={expanded ? 'Collapse spawned sessions' : 'Expand spawned sessions'}
+              title={expanded ? 'Hide spawned sessions' : 'Show spawned sessions'}
+            >
+              {expanded ? <ExpandMore fontSize="small" /> : <ChevronRight fontSize="small" />}
+            </button>
+          ) : (
+            <span className={styles.historyCaretSpacer} aria-hidden="true" />
+          )}
+          <button
+            type="button"
+            className={styles.historyRowButton}
+            onClick={() => onLoadChat?.(chat.sessionId)}
+            title={`${chat.title ? `${chat.title} — ` : ''}${dateLabel} — ${scope}`}
+          >
+            <span className={styles.historyTitle}>{chat.title || dateLabel}</span>
+            {chat.title && <span className={styles.historySubtitle}>{dateLabel}</span>}
+            <span className={styles.historyScope}>{scope}</span>
+          </button>
+          {hasChildren && (
+            <span
+              className={styles.historySize}
+              title={`${subtreeSize} session${subtreeSize === 1 ? '' : 's'} spawned from this one`}
+            >
+              {subtreeSize}
+            </span>
+          )}
+          {!chat.title && (
+            <button
+              type="button"
+              className={styles.historyAction}
+              onClick={(e) => handleGenerateTitle(chat.sessionId, e)}
+              disabled={isTitling}
+              title="Generate a title for this chat"
+              aria-label="Generate title"
+            >
+              <AutoAwesome
+                fontSize="small"
+                className={isTitling ? styles.historyTitlingPulse : ''}
+              />
+            </button>
+          )}
+        </li>,
+      ];
+      if (hasChildren && expanded) rows.push(...renderChatNodes(node.children, depth + 1));
+      return rows;
+    });
 
   return (
     <div className={styles.sidebar}>
@@ -343,137 +373,15 @@ const Sidebar: React.FC<SidebarProps> = ({
           <div className={styles.historyError}>{error}</div>
         ) : (
           <ul className={styles.historyList}>
-            {chatsToShow.length === 0 ? (
+            {rootsToShow.length === 0 ? (
               <li key="no-chats" className={styles.historyEmpty}>
                 No recent chats
               </li>
             ) : (
-              chatsToShow.map((chat) => {
-                const dateLabel = new Date(chat.createdAt).toLocaleString(undefined, {
-                  year: 'numeric',
-                  month: 'short',
-                  day: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                });
-                const isTitling = titlingId === chat.sessionId;
-                const scope = scopeLabel(projects, chat);
-                return (
-                  <li key={chat.sessionId} className={styles.historyRow}>
-                    <button
-                      type="button"
-                      className={styles.historyRowButton}
-                      onClick={() => onLoadChat?.(chat.sessionId)}
-                      title={`${chat.title ? `${chat.title} — ` : ''}${dateLabel} — ${scope}`}
-                    >
-                      <span className={styles.historyTitle}>
-                        {chat.title || dateLabel}
-                      </span>
-                      {chat.title && (
-                        <span className={styles.historySubtitle}>{dateLabel}</span>
-                      )}
-                      <span className={styles.historyScope}>{scope}</span>
-                    </button>
-                    {!chat.title && (
-                      <button
-                        type="button"
-                        className={styles.historyAction}
-                        onClick={(e) => handleGenerateTitle(chat.sessionId, e)}
-                        disabled={isTitling}
-                        title="Generate a title for this chat"
-                        aria-label="Generate title"
-                      >
-                        <AutoAwesome
-                          fontSize="small"
-                          className={isTitling ? styles.historyTitlingPulse : ''}
-                        />
-                      </button>
-                    )}
-                  </li>
-                );
-              })
+              renderChatNodes(rootsToShow, 0)
             )}
           </ul>
         )}
-      </div>
-
-      <div className={styles.historySection}>
-        <div className={styles.historyHeader}>
-          <h3>Recent Workflows</h3>
-          <button
-            className={styles.historyToggle}
-            onClick={() => setWorkflowsHidden(!workflowsHidden)}
-            aria-label={workflowsHidden ? 'Show recent workflows' : 'Hide recent workflows'}
-            title={workflowsHidden ? 'Show recent workflows' : 'Hide recent workflows'}
-          >
-            {workflowsHidden ? <ExpandMore /> : <ExpandLess />}
-          </button>
-        </div>
-        {!workflowsHidden && (loadingWorkflows ? (
-          <div className={styles.historyEmpty}>Loading…</div>
-        ) : workflowError ? (
-          <div className={styles.historyError}>{workflowError}</div>
-        ) : (
-          <ul className={styles.historyList}>
-            {workflowsToShow.length === 0 ? (
-              <li key="no-workflows" className={styles.historyEmpty}>
-                No recent workflows
-              </li>
-            ) : (
-              workflowsToShow.map((wf) => {
-                const dateLabel = new Date(wf.updatedAt ?? wf.startTime).toLocaleString(undefined, {
-                  year: 'numeric',
-                  month: 'short',
-                  day: 'numeric',
-                  hour: '2-digit',
-                  minute: '2-digit',
-                });
-                const badge = formatStatusBadge(wf.status);
-                const titleText = wf.title || wf.workflowPath.split('/').pop() || wf.executionId;
-                return (
-                  <li key={wf.executionId} className={styles.historyRow}>
-                    <button
-                      type="button"
-                      className={styles.historyRowButton}
-                      onClick={() => onLoadWorkflow?.(wf.executionId)}
-                      title={`${titleText} — ${dateLabel} (${badge.label})`}
-                    >
-                      <span className={styles.historyTitle}>
-                        {titleText}
-                      </span>
-                      <span className={styles.historySubtitle}>
-                        <span
-                          style={{
-                            display: 'inline-block',
-                            padding: '0 6px',
-                            borderRadius: 8,
-                            fontSize: 9,
-                            marginRight: 6,
-                            background: badge.color,
-                            color: '#fff',
-                          }}
-                        >
-                          {badge.label}
-                        </span>
-                        {wf.currentState ? `${wf.currentState} · ` : ''}{dateLabel}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.historyAction}
-                      onClick={(e) => handleDeleteWorkflow(wf.executionId, e)}
-                      disabled={deletingWorkflowId === wf.executionId}
-                      title="Delete this workflow run"
-                      aria-label="Delete workflow run"
-                    >
-                      <Delete fontSize="small" />
-                    </button>
-                  </li>
-                );
-              })
-            )}
-          </ul>
-        ))}
       </div>
     </div>
   );

@@ -18,7 +18,7 @@ import { getHarnessCatalogue } from '@syndatis-agent/harness';
 
 import type { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 
-import type { SessionEvent, SessionMessage } from './types.js';
+import type { SessionAttachment, SessionEvent, SessionMessage } from './types.js';
 
 export interface WorkflowEditorSnapshot {
   id: string;
@@ -184,7 +184,7 @@ export class WorkflowEditorSession {
     };
   }
 
-  async sendMessage(content: string): Promise<void> {
+  async sendMessage(content: string, _attachments?: SessionAttachment[]): Promise<void> {
     if (!content?.trim()) throw new Error('Message content must be a non-empty string.');
     if (this.status === 'running') throw new Error('Editor is already processing a message.');
 

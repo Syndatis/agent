@@ -1,4 +1,4 @@
-import { ConnectionConfig } from '@syndatis-agent/core/types/connection';
+import { ConnectionConfig, type ConnectionModalities } from '@syndatis-agent/core/types/connection';
 import React, { useState, useEffect } from 'react';
 
 
@@ -7,11 +7,16 @@ import { fetchModels } from '../lib/api';
 import styles from './ConnectionForm.module.css';
 import Select from './Select';
 
+/** Render a probed modality: yes / no / not probed. */
+function modalityLabel(value: boolean | undefined): string {
+  return value === true ? 'yes' : value === false ? 'no' : 'not probed';
+}
+
 export interface ConnectionFormProps {
   connection?: ConnectionConfig | null;
   onSave: (config: ConnectionConfig) => Promise<void>;
   onCancel: () => void;
-  onTest?: (config: ConnectionConfig) => Promise<{ success: boolean; error?: string; response?: string }>;
+  onTest?: (config: ConnectionConfig) => Promise<{ success: boolean; error?: string; response?: string; modalities?: ConnectionModalities }>;
   isLoading?: boolean;
 }
 
@@ -59,7 +64,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
 
   const [errors, setErrors] = useState<FormErrors>({});
   const [isTesting, setIsTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ success: boolean; error?: string; response?: string } | null>(null);
+  const [testResult, setTestResult] = useState<{ success: boolean; error?: string; response?: string; modalities?: ConnectionModalities } | null>(null);
   const [availableModels, setAvailableModels] = useState<Array<{ id: string }>>([]);
   const [isLoadingModels, setIsLoadingModels] = useState(false);
 
@@ -667,6 +672,22 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
                   testResult.response ? `: “${testResult.response}”` : ''
                 }`
               : `✗ Connection test failed: ${testResult.error}`}
+            {testResult.success && testResult.modalities && (
+              <div className={styles.modalityLine}>
+                {`Input modalities — image: ${modalityLabel(testResult.modalities.image)}, audio: ${modalityLabel(testResult.modalities.audio)}`}
+                {testResult.modalities.probedAt
+                  ? ` (probed ${new Date(testResult.modalities.probedAt).toLocaleString()})`
+                  : ''}
+              </div>
+            )}
+          </div>
+        )}
+        {!testResult && connection?.modalities && (
+          <div className={styles.modalityLine}>
+            {`Stored input modalities — image: ${modalityLabel(connection.modalities.image)}, audio: ${modalityLabel(connection.modalities.audio)}`}
+            {connection.modalities.probedAt
+              ? ` (probed ${new Date(connection.modalities.probedAt).toLocaleString()})`
+              : ''}
           </div>
         )}
 

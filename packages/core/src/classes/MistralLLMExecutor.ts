@@ -78,7 +78,13 @@ export default class MistralLLMExecutor extends BaseLLMExecutor {
         return (await this.toResponse(response)).content;
     }
 
-    protected async performExecute(prompt: string): Promise<Response> {
+    protected async performExecute(prompt: string, _attachments?: import("./LLMExecutor.js").MessageAttachments): Promise<Response> {
+        // NOTE: the Mistral converter emits text-only message content, so
+        // image/audio attachments are not forwarded to the model here (would
+        // require Pixtral-style content chunks). The connection's probed
+        // `modalities` therefore records image/audio as unsupported for this
+        // provider, and the executor's modality gate strips the content with
+        // a note before it reaches this method.
         // Check for interruption before starting
         this.checkInterruptionAtStart();
         
@@ -138,8 +144,11 @@ export default class MistralLLMExecutor extends BaseLLMExecutor {
     }
 protected async performExecuteStreaming(
     prompt: string,
-    chunkHandler: (chunk: import("./LLMExecutor.js").StreamingChunk) => void
+    chunkHandler: (chunk: import("./LLMExecutor.js").StreamingChunk) => void,
+    _attachments?: import("./LLMExecutor.js").MessageAttachments
 ): Promise<Response> {
+    // See performExecute: Mistral renders text-only; attachments are dropped
+    // here and stripped with a note by the modality gate upstream.
     // Check for interruption before starting
     this.checkInterruptionAtStart();
     

@@ -2,7 +2,7 @@ import type { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstr
 import type { WorkflowManager } from '../services/WorkflowManager.js';
 
 import { Session } from './Session.js';
-import type { SessionSnapshot, SessionStatus } from './types.js';
+import type { SessionAttachment, SessionSnapshot, SessionStatus } from './types.js';
 
 export interface WorkflowSessionOptions {
   title?: string;
@@ -12,6 +12,8 @@ export interface WorkflowSessionOptions {
    * one iteration). Non-iterative workflows keep rejecting sendMessage.
    */
   iterative?: boolean;
+  /** The session that launched this run (via workspace_launch), when any. */
+  parentSessionId?: string;
 }
 
 /**
@@ -26,6 +28,7 @@ export class WorkflowSession extends Session {
   private readonly workflowPath: string;
   private readonly title?: string;
   public readonly iterative: boolean;
+  private readonly parentSessionId?: string;
 
   constructor(
     id: string,
@@ -41,10 +44,18 @@ export class WorkflowSession extends Session {
     this.workflowPath = workflowPath;
     this.title = options.title;
     this.iterative = options.iterative === true;
+    this.parentSessionId = options.parentSessionId;
     this.touch('running');
   }
 
-  async sendMessage(content: string): Promise<void> {
+  async sendMessage(content: string, attachments?: SessionAttachment[]): Promise<void> {
+    if (attachments && attachments.length > 0) {
+      // An iterative workflow delivers the message as a HumanInTheLoop
+      // PARAMETER — there is no channel for image/audio bytes on that path.
+      throw new Error(
+        'Workflow sessions cannot accept attachments: an iterative workflow delivers each message as a human-input parameter, which carries text only.',
+      );
+    }
     if (!this.iterative) {
       throw new Error(
         'WorkflowSession does not accept free-form messages. Use POST /api/agent-sessions/:id/input with { option, params? }.',
@@ -108,6 +119,7 @@ export class WorkflowSession extends Session {
         // the desktop side panel showed an empty graph because it reads
         // `session.metadata.workflowConfig`.
         workflowConfig: (exec as { workflowConfig?: unknown } | null)?.workflowConfig ?? null,
+        ...(this.parentSessionId ? { parentSessionId: this.parentSessionId } : {}),
       },
     };
   }

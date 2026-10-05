@@ -1,4 +1,4 @@
-import type { SessionSnapshot } from '@syndatis-agent/session-view';
+import type { SessionAttachment, SessionSnapshot } from '@syndatis-agent/session-view';
 
 import type {
   ConnectionConfig,
@@ -143,9 +143,15 @@ export class SyndatisClient {
     )).session;
   }
 
-  async sendMessage(id: string, content: string, options?: Record<string, unknown>): Promise<void> {
+  async sendMessage(
+    id: string,
+    content: string,
+    attachments?: SessionAttachment[],
+    options?: Record<string, unknown>,
+  ): Promise<void> {
     await this.request(`/api/agent-sessions/${encodeURIComponent(id)}/messages`, {
-      method: 'POST', body: JSON.stringify({ content, ...(options ?? {}) }),
+      method: 'POST',
+      body: JSON.stringify({ content, ...(attachments?.length ? { attachments } : {}), ...(options ?? {}) }),
     });
   }
 

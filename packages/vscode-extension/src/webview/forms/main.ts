@@ -78,9 +78,14 @@ window.addEventListener('message', (event: MessageEvent) => {
       }
       render();
       return;
-    case 'testResult':
-      setTestResult(msg.ok ? 'ok' : 'fail', String(msg.message ?? ''));
+    case 'testResult': {
+      const modalities = msg.modalities as { image?: boolean; audio?: boolean } | undefined;
+      const suffix = modalities
+        ? ` Input modalities — image: ${modalityWord(modalities.image)}, audio: ${modalityWord(modalities.audio)}.`
+        : '';
+      setTestResult(msg.ok ? 'ok' : 'fail', String(msg.message ?? '') + suffix);
       return;
+    }
     case 'saveFailed':
       setBusy(false);
       setTestResult('fail', String(msg.message ?? ''));
@@ -139,6 +144,9 @@ function fieldsFor(k: FormKind): Field[] {
           hint: 'Batch width for parallel Foreach loops. Unset or 1 = sequential.',
         },
         { key: 'timeout', label: 'Timeout (ms)', type: 'number' },
+        // Read-only: the probed input modalities stored on the connection.
+        // The text is computed at render time from `value.modalities`.
+        { key: '__modalities', label: 'Input modalities', type: 'info' },
       ];
 
     case 'persona':
@@ -209,6 +217,11 @@ function render(): void {
   bind(fields);
 }
 
+/** yes / no / not probed, for the read-only modalities row. */
+function modalityWord(value: boolean | undefined): string {
+  return value === true ? 'yes' : value === false ? 'no' : 'not probed';
+}
+
 function fieldHtml(field: Field): string {
   const locked = field.lockedInEdit && mode === 'edit';
   const invalid = errors[field.key] ? ' invalid' : '';
@@ -217,6 +230,20 @@ function fieldHtml(field: Field): string {
 
   let control: string;
   switch (field.type) {
+    case 'info': {
+      // Read-only informational row. The connection form uses it to show the
+      // probed input modalities stored on the connection being edited.
+      const modalities = (value as { modalities?: { image?: boolean; audio?: boolean; probedAt?: string } }).modalities;
+      const text =
+        field.key === '__modalities'
+          ? modalities
+            ? `image: ${modalityWord(modalities.image)}, audio: ${modalityWord(modalities.audio)}` +
+              (modalities.probedAt ? ` (probed ${new Date(modalities.probedAt).toLocaleString()})` : '')
+            : 'not probed yet — test the connection, or save it, to establish them.'
+          : (field.hint ?? '');
+      control = `<div class="hint" id="${id}">${escapeHtml(text)}</div>`;
+      break;
+    }
     case 'select': {
       const options = field.options ?? [];
       const current = raw != null ? String(raw) : '';

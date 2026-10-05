@@ -1,7 +1,9 @@
 import type { NativePluginFactory } from '../types.js';
 
+import { createAdhocWorkflowPlugin } from './adhoc-workflow/index.js';
 import { createCodeStructurePlugin } from './code-structure/index.js';
 import { createFileSystemPlugin } from './file-system/index.js';
+import { createHardwareQueuePlugin } from './hardware-queue/index.js';
 import { createKnowledgeBasePlugin } from './knowledge-base/index.js';
 import { createProjectNotesPlugin } from './project-notes/index.js';
 import { createShellExecPlugin } from './shell-exec/index.js';
@@ -18,4 +20,6 @@ export const BUILTIN_PLUGIN_FACTORIES: NativePluginFactory[] = [
   createTaskListPlugin,
   createSubagentsPlugin,
   createKnowledgeBasePlugin,
+  createHardwareQueuePlugin,
+  createAdhocWorkflowPlugin,
 ];

@@ -31,7 +31,7 @@ import { generateChatTitle } from '../services/chat-title.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 
 import { Session } from './Session.js';
-import type { MessageSegment, SessionEvent, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
+import type { MessageSegment, SessionAttachment, SessionEvent, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
 
 function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
@@ -131,6 +131,12 @@ export interface ChatSessionOptions {
   delegateCoding?: ChatCodingDelegate;
   /** The models those agents can run on, for list_coding_models. */
   codingModels?: SubagentHost['codingModels'];
+  /**
+   * The session that spawned this chat (via workspace_launch). Persisted into
+   * agent_config on the first write and surfaced in the snapshot metadata, so
+   * the sessions list can nest it under its parent.
+   */
+  parentSessionId?: string;
 }
 
 /** Auto-title a chat once this many user/assistant/tool-call segments exist. */
@@ -151,6 +157,8 @@ export class ChatSession extends Session {
   private readonly historyStore?: ChatHistoryStore;
   private readonly mcpClient?: MCPClientWrapper;
   private workingDirectory?: string;
+  /** The session that spawned this chat, when it was launched by another. */
+  private readonly parentSessionId?: string;
   /** The project and task this chat is filed under; see ChatSessionOptions.scope. */
   private _scope?: WorkspaceScope;
   private readonly pendingUserMessage?: string;
@@ -290,6 +298,7 @@ export class ChatSession extends Session {
     this.historyStore = options.historyStore;
     this.mcpClient = options.mcpClient;
     this.workingDirectory = options.workingDirectory;
+    this.parentSessionId = options.parentSessionId;
     this._scope = options.scope;
     this.pendingUserMessage = options.pendingUserMessage;
     this.onInterrupt = options.onInterrupt;
@@ -560,6 +569,7 @@ export class ChatSession extends Session {
           executorMessages,
           projectId: this._scope?.projectId,
           taskId: this._scope?.taskId,
+          parentSessionId: this.parentSessionId,
         });
         this.historyInitialized = true;
       } else {
@@ -739,12 +749,13 @@ export class ChatSession extends Session {
    */
   private activeTurn: Promise<void> | null = null;
 
-  async sendMessage(content: string): Promise<void> {
+  async sendMessage(content: string, attachments?: SessionAttachment[]): Promise<void> {
     if (this._status === 'running') {
       throw new Error('Chat session is already processing a message.');
     }
-    if (!content || typeof content !== 'string') {
-      throw new Error('Message content must be a non-empty string.');
+    const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
+    if ((!content || typeof content !== 'string' || !content.trim()) && !hasAttachments) {
+      throw new Error('Message content must be a non-empty string, or carry an attachment.');
     }
     // An interrupt (Stop) leaves the executor's interrupt flag SET so the
     // aborted turn's tool loop drains with [INTERRUPTED] sentinels — but it
@@ -760,7 +771,7 @@ export class ChatSession extends Session {
       // Some executors may not implement clearInterrupt cleanly; swallow.
     }
 
-    const turn = this.runTurn(content);
+    const turn = this.runTurn(content, attachments);
     this.activeTurn = turn;
     try {
       await turn;
@@ -769,11 +780,17 @@ export class ChatSession extends Session {
     }
   }
 
-  private async runTurn(content: string): Promise<void> {
+  private async runTurn(content: string, attachments?: SessionAttachment[]): Promise<void> {
+    // Split the wire attachments by kind: images ride the executor's vision
+    // path, audio its audio path; anything else is ignored here.
+    const images = (attachments ?? []).filter((a) => a.mimeType.startsWith('image/'));
+    const audio = (attachments ?? []).filter((a) => a.mimeType.startsWith('audio/'));
     const userMsg: SessionMessage = {
       role: 'user',
       content,
       timestamp: new Date().toISOString(),
+      ...(images.length > 0 ? { images } : {}),
+      ...(audio.length > 0 ? { audio } : {}),
     };
     this.messages.push(userMsg);
     this.countSegment();
@@ -831,7 +848,10 @@ export class ChatSession extends Session {
           // Durability checkpoint (throttled): a mid-turn crash restores
           // everything streamed up to the last checkpoint.
           this.maybePersistProvisional();
-        }),
+        },
+        images.length > 0 || audio.length > 0
+          ? { ...(images.length > 0 ? { images } : {}), ...(audio.length > 0 ? { audio } : {}) }
+          : undefined),
         ),
       )));
       const turnTools = [...this.turnToolCalls.values()];
@@ -1167,6 +1187,7 @@ export class ChatSession extends Session {
         hasEventLog: this.sseInstrumentation.exportLog().length > 0,
         ...(this.workingDirectory ? { projectDirectory: this.workingDirectory } : {}),
         ...(this._scope ? { projectId: this._scope.projectId, taskId: this._scope.taskId } : {}),
+        ...(this.parentSessionId ? { parentSessionId: this.parentSessionId } : {}),
         ...(this.pendingUserMessage ? { pendingUserMessage: this.pendingUserMessage } : {}),
       },
     };

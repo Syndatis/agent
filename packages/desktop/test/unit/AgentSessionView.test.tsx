@@ -14,6 +14,7 @@
  * hoisting is off — in that case the core behavior is still exercised
  * by sessionEventReducer.test.ts, which runs under node.
  */
+import type { SessionAttachment } from '@syndatis-agent/session-view';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest'; // eslint-disable-line import-x/order -- blank line below precedes deferred post-vi.mock() imports, not a real intra-group gap.
 
@@ -37,8 +38,15 @@ let pushEvent: ((e: { type: string; data: unknown; timestamp?: string }) => void
 
 vi.mock('../../src/lib/api', () => ({
   getWorkflowProjectId: (id: string) => workflowProjectSpy(id),
-  sendSessionMessage: (id: string, content: string, options?: Record<string, unknown>) =>
-    options === undefined ? sendSpy(id, content) : sendSpy(id, content, options),
+  sendSessionMessage: (
+    id: string,
+    content: string,
+    attachments?: SessionAttachment[],
+    options?: Record<string, unknown>,
+  ) =>
+    attachments === undefined && options === undefined
+      ? sendSpy(id, content)
+      : sendSpy(id, content, attachments, options),
   provideSessionInput: (id: string, option: string, params?: Record<string, unknown>) =>
     provideSpy(id, option, params),
   interruptSession: (id: string, reason?: string) => interruptSpy(id, reason),
@@ -47,6 +55,9 @@ vi.mock('../../src/lib/api', () => ({
   subscribeSession: vi.fn(
     async (_id: string, onEvent: (e: { type: string; data: unknown }) => void) => {
       pushEvent = onEvent;
+      // The real server ends its history replay with this marker; the view
+      // gates the transcript on it, so deliver it as the server would.
+      onEvent({ type: 'replay_complete', data: {} });
       return () => {
         pushEvent = null;
       };
@@ -303,6 +314,205 @@ describe('AgentSessionView', () => {
 
     expect(screen.queryByText(/message that never reached the server/)).toBeNull();
     expect(screen.getByRole('alert').textContent).toContain('network unavailable');
+  });
+
+  it('attaches a picked image and sends it with the message', async () => {
+    const view = render(
+      <AgentSessionView
+        sessionId="sess-attach"
+        session={{
+          id: 'sess-attach',
+          type: 'chat',
+          status: 'idle',
+          createdAt: '2026-04-17T00:00:00.000Z',
+          updatedAt: '2026-04-17T00:00:00.000Z',
+          title: 'Attachment chat',
+          messages: [],
+        }}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const fileInput = view.container.querySelector(
+      'input[type="file"]',
+    ) as HTMLInputElement;
+    expect(fileInput).toBeTruthy();
+    const file = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'pic.png', {
+      type: 'image/png',
+    });
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files: [file] } });
+      // FileReader resolves its load event on a later task; poll briefly
+      // rather than assuming a single macrotask is enough.
+      for (let i = 0; i < 20 && !screen.queryByText('pic.png'); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    });
+
+    // The pending chip shows the file name and a remove control.
+    expect(screen.getByText('pic.png')).toBeTruthy();
+    expect(screen.getByTitle('Remove pic.png')).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId('chat-input'), {
+      target: { value: 'look at this' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('send-button'));
+    });
+
+    const call = sendSpy.mock.calls[0] as unknown as [
+      string,
+      string,
+      Array<{ data: string; mimeType: string; name?: string }>,
+    ];
+    expect(call[0]).toBe('sess-attach');
+    expect(call[1]).toBe('look at this');
+    expect(call[2]).toHaveLength(1);
+    expect(call[2][0]).toMatchObject({ mimeType: 'image/png', name: 'pic.png' });
+    expect(call[2][0].data.length).toBeGreaterThan(0);
+
+    // Cleared after a successful send, and the optimistic echo carries the
+    // image into the transcript as a real <img> (not Markdown).
+    expect(screen.queryByTitle('Remove pic.png')).toBeNull();
+    expect((screen.getByAltText('pic.png') as HTMLImageElement).getAttribute('src')).toBe(
+      `data:image/png;base64,${call[2][0].data}`,
+    );
+  });
+
+  it('caps attachments at 10 files with a visible error', async () => {
+    const view = render(
+      <AgentSessionView
+        sessionId="sess-cap"
+        session={{
+          id: 'sess-cap',
+          type: 'chat',
+          status: 'idle',
+          createdAt: '2026-04-17T00:00:00.000Z',
+          updatedAt: '2026-04-17T00:00:00.000Z',
+          title: 'Cap chat',
+          messages: [],
+        }}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const fileInput = view.container.querySelector(
+      'input[type="file"]',
+    ) as HTMLInputElement;
+    const files = Array.from(
+      { length: 11 },
+      (_, i) => new File([new Uint8Array([i])], `f${i}.png`, { type: 'image/png' }),
+    );
+    await act(async () => {
+      fireEvent.change(fileInput, { target: { files } });
+      for (let i = 0; i < 20 && screen.queryAllByTitle(/^Remove f/).length < 10; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    });
+
+    expect(screen.getByText('Up to 10 files per message.')).toBeTruthy();
+    expect(screen.getAllByTitle(/^Remove f/)).toHaveLength(10);
+  });
+
+  it('settles the optimistic echo against the server message_user event without doubling', async () => {
+    // The trap the shared reducer guards: the echo carries the SAME
+    // attachments the server event will, so settlement matches on content
+    // AND attachment counts. A mismatch would leave the echo pending and
+    // push a second bubble for the same message.
+    const view = render(
+      <AgentSessionView
+        sessionId="sess-settle"
+        session={{
+          id: 'sess-settle',
+          type: 'chat',
+          status: 'idle',
+          createdAt: '2026-04-17T00:00:00.000Z',
+          updatedAt: '2026-04-17T00:00:00.000Z',
+          title: 'Settle chat',
+          messages: [],
+        }}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const fileInput = view.container.querySelector(
+      'input[type="file"]',
+    ) as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(fileInput, {
+        target: { files: [new File([new Uint8Array([9, 9])], 'echo.png', { type: 'image/png' })] },
+      });
+      for (let i = 0; i < 20 && !screen.queryByText('echo.png'); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    });
+    fireEvent.change(screen.getByTestId('chat-input'), {
+      target: { value: 'same caption' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('send-button'));
+    });
+    const sent = sendSpy.mock.calls[0] as unknown as [
+      string,
+      string,
+      Array<{ data: string; mimeType: string; name?: string }>,
+    ];
+
+    await act(async () => {
+      pushEvent!({
+        type: 'message_user',
+        data: {
+          content: 'same caption',
+          images: [{ data: sent[2][0].data, mimeType: 'image/png', name: 'echo.png' }],
+        },
+        timestamp: '2026-04-17T00:00:03.000Z',
+      });
+    });
+
+    expect(screen.getAllByTestId('msg-user')).toHaveLength(1);
+    expect(screen.getAllByAltText('echo.png')).toHaveLength(1);
+  });
+
+  it('renders attached images and audio from a message_user event', async () => {
+    render(
+      <AgentSessionView
+        sessionId="sess-render-attach"
+        session={{
+          id: 'sess-render-attach',
+          type: 'chat',
+          status: 'idle',
+          createdAt: '2026-04-17T00:00:00.000Z',
+          updatedAt: '2026-04-17T00:00:00.000Z',
+          title: 'Render attachments',
+          messages: [],
+        }}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      pushEvent!({
+        type: 'message_user',
+        data: {
+          content: 'see this',
+          images: [{ data: 'iVBORw==', mimeType: 'image/png', name: 'pic.png' }],
+          audio: [{ data: 'AAAA', mimeType: 'audio/wav', name: 'clip.wav' }],
+        },
+        timestamp: '2026-04-17T00:00:02.000Z',
+      });
+    });
+
+    const img = screen.getByAltText('pic.png') as HTMLImageElement;
+    expect(img.getAttribute('src')).toBe('data:image/png;base64,iVBORw==');
+    expect(screen.getByText('clip.wav')).toBeTruthy();
   });
 
   it('renders a failed tool call\u2019s error text', async () => {

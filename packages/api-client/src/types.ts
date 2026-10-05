@@ -1,5 +1,6 @@
 import type { CodingSessionParams, WorkStatusFields } from '@syndatis-agent/session-view';
 export type {
+  SessionAttachment,
   SessionEvent,
   SessionMessage,
   SessionSnapshot,
@@ -95,6 +96,8 @@ export interface RecentChatSummary {
   /** The project and task it is filed under; absent on rows predating them. */
   projectId?: string;
   taskId?: string;
+  /** The session that spawned this one, when it was launched by another. */
+  parentSessionId?: string;
 }
 
 /**

@@ -519,6 +519,81 @@ identical results) and stop at 45 s with `truncated: true`.
   URL host (these connections are configured as generic `openai-compatible`, so
   the provider field does not identify them).
 
+#### Input modalities (image / audio)
+
+- **Files**: `packages/core/src/types/connection.ts` (`ConnectionModalities`), `packages/core/src/services/ConnectionService.ts` (`probeModalities`)
+- A connection records which input modalities its model accepts in
+  `ConnectionConfig.modalities` (`{image?, audio?, probedAt?, source?}`). The
+  answer is established by TESTING the connection: `probeModalities` sends a
+  1×1 PNG (and a one-sample WAV where the provider's format allows audio) and
+  reads the verdict off the outcome — a 4xx naming the content is "no", a
+  5xx/timeout is "unknown" (never "no"). It runs on create/update
+  (`attachProbedModalities`, opt-out via `metadata.skipCapabilityProbe` or
+  `SYNDATIS_SKIP_CAPABILITY_PROBE=1`, never blocks a save) and on the explicit
+  `POST /api/connections/test`.
+- Catalog answers cover what our stack cannot render: Mistral's converter is
+  text-only by design (`image:false` would otherwise be a lie), and Anthropic's
+  Messages API has no audio input.
+- `createExecutor` feeds the answer to `executor.setModalities(...)`. The
+  executor's modality gate strips content the model cannot accept and appends a
+  note saying so — a model that cannot see is told, not silently blinded, and
+  the provider never 400s on it.
+- Transport: `MessageImage` / `MessageAudio` / `MessageAttachments` in
+  `LLMExecutor.ts`; `execute(prompt, attachments?)` and
+  `executeStreaming(prompt, chunkHandler, attachments?)`. OpenAI-family
+  executors render `image_url` / `input_audio` parts, Gemini `inlineData`,
+  Anthropic image blocks. The desktop composer and the VS Code webview composer
+  both attach files (button, paste, drop); the wire field is `attachments:
+  [{data, mimeType, name?}]` on `POST /api/agent-sessions/:id/messages`
+  (validated: 10 files, 8MB each, 20MB total, MIME allow-list).
+
+#### Ad-hoc workflows
+
+- **Files**: `packages/core/src/agents/adhoc-workflow-tool.ts`, `packages/core/src/services/AdhocWorkflowService.ts`, persona `packages/core/personas/adhoc-workflow-runner.{json,txt}`
+- `run_adhoc_workflow` lets a chat / Coder++ / Orchestrator agent define a
+  workflow INLINE (a `StateGraphConfig` passed as the `definition` argument)
+  and run it. Nothing is persisted.
+- Validation runs in three layers before anything executes: the shape linter
+  (`WorkflowService.validate`), reachability (`findDanglingStates`) plus
+  dangling edge targets, and `validateTermination` — reverse reachability from
+  the End states, so a graph whose only reachable states form a cycle is
+  refused (nothing else in the codebase checks this; `maxIterations` is the
+  runtime backstop). A failing definition comes back as `{ok:false, issues}`
+  naming the exact state.
+- The semantic pass is delegated to the `adhoc-workflow-runner` persona, which
+  carries the full format documentation in its prompt and a minimal tool set
+  (`fs_read`/`fs_search`/`fs_glob` + `shell_exec`, so it can TEST that a
+  command a prompt names actually exists). It returns the final definition in a
+  fenced json block; the tool re-validates it, then runs it in-process via
+  `spawnWorkflowOnExecutor`.
+- Guard rails: `HumanInTheLoop` states are refused (no human is present),
+  read-only runs refuse write-granting definitions, and per-state
+  `connectionId` overrides are NOT honoured (the run shares the caller's
+  executor) — use a registry workflow for multi-model runs.
+- Wiring: `SessionManager.attachToolSources` adds the tool to EVERY chat (a
+  plain chat gets no plugin tools otherwise); `attachPersonaTools` adds it to
+  every persona subagent except read-only ones; the `adhoc-workflow` native
+  plugin exposes it to workflow states under the `skill:adhoc-workflow`
+  ability.
+
+#### Hardware queue
+
+- **Files**: `packages/core/src/services/hardware-queue.ts`, plugin `packages/core/src/plugins/builtin/hardware-queue/`
+- One `RoundRobinHardwareQueue` per server process (registered at startup via
+  `setHardwareQueueProvider`, the same provider-slot pattern as
+  `setSessionHistoryProvider`), reached from any session by the `hardware_queue`
+  tool (`action: acquire|release|status`, ability `hardware:queue`).
+- Fairness is round-robin ACROSS sessions: each session's waiters form a FIFO
+  and a grant goes to the oldest waiter of the first session that is not the
+  one served last. Session A's tasks 1,2,3 and session B's 4,5 are granted
+  1,4,2,5,3 — first registered runs first, no session hogs the resource. A
+  resource has a capacity (default 1 slot); a waiter needing more slots than
+  are free is skipped, not partially served.
+- `acquire` blocks the tool call (the `state_machine_wait` precedent) with a
+  default 15-minute budget; on expiry it returns "still queued at position N"
+  rather than failing. `SessionManager.deleteSession` releases a dead
+  session's grants and rejects its waiters; `shutdown` drains the queue.
+
 #### MCP Integration
 
 - **File**: `packages/core/src/classes/MCPClientWrapper.ts`

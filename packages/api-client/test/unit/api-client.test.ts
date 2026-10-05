@@ -56,7 +56,7 @@ describe('SyndatisClient', () => {
     });
     const client = new SyndatisClient(transport);
 
-    await client.sendMessage('a/b', 'hello', { mode: 'careful' });
+    await client.sendMessage('a/b', 'hello', undefined, { mode: 'careful' });
     expect(transport).toHaveBeenCalledOnce();
   });
 

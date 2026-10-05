@@ -1,0 +1,61 @@
+import { open } from 'sqlite';
+import sqlite3 from 'sqlite3';
+
+import { SessionStore } from '../../../src/services/SessionStore.js';
+
+/**
+ * A workflow run launched by a chat records the chat that spawned it so the
+ * sessions list can nest the run under it. Like projectId/taskId, a later
+ * status/snapshot refresh (which carries no scope) must not erase it.
+ */
+describe('SessionStore — parent_session_id (session tree)', () => {
+  const base = {
+    executionId: 'exec-1',
+    workflowPath: 'wf.json',
+    params: '{}',
+    status: 'running' as const,
+    startTime: new Date().toISOString(),
+  };
+
+  test('a run upserted with a parent returns it from getWorkflow and listRecentWorkflows', async () => {
+    const db = await open({ filename: ':memory:', driver: sqlite3.Database });
+    try {
+      const store = new SessionStore(db);
+      await store.initialize();
+      await store.upsertWorkflow({ ...base, parentSessionId: 'chat-host' });
+
+      expect((await store.getWorkflow('exec-1'))?.parentSessionId).toBe('chat-host');
+      const recent = await store.listRecentWorkflows(10);
+      expect(recent.find((r) => r.executionId === 'exec-1')?.parentSessionId).toBe('chat-host');
+    } finally {
+      await db.close();
+    }
+  });
+
+  test('a later upsert without a parent does NOT erase it', async () => {
+    const db = await open({ filename: ':memory:', driver: sqlite3.Database });
+    try {
+      const store = new SessionStore(db);
+      await store.initialize();
+      await store.upsertWorkflow({ ...base, parentSessionId: 'chat-host' });
+      // A status/snapshot refresh from the run itself carries no parent.
+      await store.upsertWorkflow({ ...base, status: 'completed' });
+
+      expect((await store.getWorkflow('exec-1'))?.parentSessionId).toBe('chat-host');
+    } finally {
+      await db.close();
+    }
+  });
+
+  test('a run with no parent reads as a root (null)', async () => {
+    const db = await open({ filename: ':memory:', driver: sqlite3.Database });
+    try {
+      const store = new SessionStore(db);
+      await store.initialize();
+      await store.upsertWorkflow({ ...base });
+      expect((await store.getWorkflow('exec-1'))?.parentSessionId ?? null).toBeNull();
+    } finally {
+      await db.close();
+    }
+  });
+});

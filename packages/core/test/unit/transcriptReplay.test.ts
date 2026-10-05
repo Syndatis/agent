@@ -289,7 +289,7 @@ const INSTRUCTION =
   'Review the tensor-split allocation path in ggml-alloc.c: run your review-flow on it, ' +
   'then have the worker double-check the summary before you report.';
 
-const ORCHESTRATOR_TOOLS = ['finalize', 'give_up', 'list_coding_models', 'list_subagents', 'run_coding_agent', 'run_review_flow', 'run_subagent', 'run_subagents'];
+const ORCHESTRATOR_TOOLS = ['finalize', 'give_up', 'list_coding_models', 'list_subagents', 'run_adhoc_workflow', 'run_coding_agent', 'run_review_flow', 'run_subagent', 'run_subagents'];
 
 const ms = (key: string, value: string): Call => ({ name: 'memory_set', args: { key, value, wfDescription: `Store ${key}` } });
 const go = (name: string, args: Record<string, unknown> = {}): Call => ({ name, args: { wfDescription: `Take ${name}`, ...args } });
@@ -379,7 +379,8 @@ const transcript: Step[] = [
   },
   {
     who: 'worker (nested persona subagent): first turn',
-    tools: ['finalize', 'give_up'],
+    // Every persona subagent also carries the ad-hoc workflow runner.
+    tools: ['finalize', 'give_up', 'run_adhoc_workflow'],
     fresh: true,
     prompt: 'Double-check this summary against ggml-alloc.c',
     lastResult: '',

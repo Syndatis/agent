@@ -35,6 +35,21 @@ export const MAX_PARALLEL_TASKS = 8;
 export const MAX_PARALLEL_WIDTH = 3;
 
 /**
+ * Prepended to every `run_coding_agent` assignment. A native persona subagent
+ * inherits the "query the knowledge base first" protocol through its system
+ * prompt; an external coding CLI (Claude Code / Codex) does not — it only ever
+ * sees this instruction — so the reminder to consult the shared knowledge base
+ * for the project's architectural goals and conventions has to travel with it.
+ */
+export const CODING_KB_PREFACE =
+  'Two things about the shared knowledge base, both required. (1) BEFORE you plan or change ' +
+  "anything, query it (the kb_query tool) for this project's architectural goals, conventions, " +
+  'and prior decisions relevant to this task, and make your work consistent with what you find. ' +
+  '(2) AS you work and before you report, WRITE BACK what you established: record a durable new ' +
+  'finding with kb_add, and correct anything you found to be wrong or outdated with kb_update. ' +
+  'The knowledge base is meant to be kept current, not just read. Your assignment:';
+
+/**
  * The external coding agents, for the catalogue: a model the user names ("an
  * Astra session") is often one of theirs, not a persona, and a model looking
  * for it looks here first. Empty where they cannot run.
@@ -302,9 +317,12 @@ export function createSubagentsPlugin(): NativePlugin {
       '(`claude-code`) or Codex (`codex`) — running in this chat\'s working directory, and get ' +
       'back its report. Use this instead of run_subagent when you want a real coding CLI (its ' +
       'own editing/shell/search stack), not a native persona. It runs autonomously and cannot ' +
-      'ask you questions, so the instruction must carry everything. Defaults to read-only ' +
-      '(reads and reports only); pass access="workspace-write" to let it edit files. Blocks ' +
-      'until the agent finishes.',
+      'ask you questions, so the instruction must carry everything. The delegate is told to ' +
+      "consult the shared knowledge base for this project's architectural goals and conventions " +
+      'before it works AND to record what it learns back into it, so name any relevant KB topics ' +
+      'you already know of in the instruction. ' +
+      'Defaults to read-only (reads and reports only); pass access="workspace-write" to let it ' +
+      'edit files. Blocks until the agent finishes.',
     parameters: [
       {
         name: 'provider',
@@ -353,7 +371,9 @@ export function createSubagentsPlugin(): NativePlugin {
         description:
           'The model to run on: an id or short name from list_coding_models (a name the user ' +
           "used, like 'astra' or 'opus', is resolved against that list). Omit for the " +
-          "executor's default.",
+          "executor's default (Codex defaults to Sol 6.1 / gpt-6.1-sol). Do NOT reach for an " +
+          "expensive model such as 'astra' on your own initiative — pass it only when the user " +
+          'explicitly asked for that model by name; its cost is prohibitive.',
         required: false,
       },
       {
@@ -394,7 +414,15 @@ export function createSubagentsPlugin(): NativePlugin {
         }
         const model = typeof args.model === 'string' && args.model.trim() ? args.model.trim() : undefined;
         const effort = typeof args.effort === 'string' && args.effort.trim() ? args.effort.trim() : undefined;
-        const result = await host.runCodingAgent({ provider: providerRaw, instruction, access: accessRaw, title, directory, model, effort });
+        const result = await host.runCodingAgent({
+          provider: providerRaw,
+          instruction: `${CODING_KB_PREFACE}\n\n${instruction}`,
+          access: accessRaw,
+          title,
+          directory,
+          model,
+          effort,
+        });
         if (!result.ok) {
           return toolFailure(result.error ?? 'The coding agent did not finish successfully.', {
             provider: providerRaw,

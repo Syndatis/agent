@@ -399,7 +399,6 @@ export function App() {
             activeProjectId={viewMode === 'workspace' ? workspaceProjectId : undefined}
             onNewChat={() => openLauncher('chat')}
             onLoadChat={handleOpenSession}
-            onLoadWorkflow={handleOpenSession}
             onOpenWorkflowEditor={() => setShowWorkflowEditor(true)}
             onOpenConnectionEditor={() => setShowConnectionEditor(true)}
             onOpenPersonaEditor={() => setShowPersonaEditor(true)}
@@ -407,7 +406,6 @@ export function App() {
             onOpenApiKeyManager={() => setShowApiKeyManager(true)}
             onOpenWorkflowRunner={() => openLauncher('workflow')}
             chatListVersion={chatListVersion}
-            workflowListVersion={chatListVersion}
           />
         </div>
         <div className="MainContentContainer">

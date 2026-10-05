@@ -35,6 +35,8 @@ function fakeExecutor() {
     interrupt: vi.fn(),
     setInstrumentation: vi.fn(),
     addTool: vi.fn(),
+    // attachToolSources probes for the ad-hoc workflow tool before adding it.
+    getTool: vi.fn(() => undefined),
     setAutoPerformTool: vi.fn(),
   } as any;
 }

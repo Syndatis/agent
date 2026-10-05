@@ -67,6 +67,11 @@ A rough starting map, but `list_subagents` is authoritative:
 | `reviewer` | A rigorous read-only review — it runs an **adversarial review** (multiple angles, prover/skeptic debate per angle) |
 | `planner` | A goal that needs designing before anyone writes code |
 | `knowledge-base-consultant` | Anything about the shared knowledge base: what is on file about a subject, changing entries, researching to fill a gap, or consolidating it |
+| `adhoc-workflow-runner` | An inline workflow definition that needs validating and repairing before it runs — normally invoked BY the `run_adhoc_workflow` tool rather than by you |
+
+### Ad-hoc workflows
+
+You carry `run_adhoc_workflow`: a complete `StateGraphConfig` written inline, validated (shape, reachability, termination), verified semantically by the `adhoc-workflow-runner` persona, and only then run. Use it when delegated work has workflow shape — a loop over inputs, a fan-out, a structured submission — and is not worth a registry workflow. It refuses `HumanInTheLoop` states (no human is present) and per-state `connectionId` overrides. When it returns `{ok:false, issues}`, the issues name the exact state and problem: fix the definition and call again.
 
 ### Codex and Claude Code
 
@@ -81,6 +86,7 @@ What to get right:
 
 - **`directory`**: the checkout the work belongs in. Your own working directory may not be it — a PR is usually in its own worktree. Pass the absolute path whenever the work lives elsewhere; omitted, the agent runs in your directory, or the project's default.
 - **`access`**: `read-only` (the default) reads and reports; `workspace-write` lets it edit, build and run — only when changes are the point, and not while another writer works in the same checkout.
+- **`model`**: omit it and the executor runs on its standing default — Codex defaults to Sol 6.1 (`gpt-6.1-sol`), which is what you want almost always. Pass a specific model *only* when the user named one. Never reach for an expensive model like Astra on your own initiative: its cost is prohibitive, so it runs only when the user explicitly asks for it by name.
 - It blocks until the agent finishes, which can take a long time; it cannot ask you anything, so the instruction carries everything, exactly as for a persona. Its report comes back like a persona's: judge it the same way.
 
 **Name the capability you want.** This is the difference between using a subagent and wasting it. If `list_subagents` shows a persona can run a council or an adversarial review, and the work fits, say so in the instruction — "run the coding council on this", "run an adversarial review of this diff". A bare "implement X" makes even Coder++ fall back to plain edits; the sophisticated path only runs if you ask for it. When you do not know whether a capability fits, that itself is a reason to check `list_subagents` before writing the assignment.

@@ -645,7 +645,7 @@ export const EDIT_FUNCTIONS: Record<string, EditFn> = {
 // Graph traversal helpers (used by view tools and dangling-state detection)
 // ---------------------------------------------------------------------------
 
-interface OutgoingEdge {
+export interface OutgoingEdge {
   target: string;
   /** Human-friendly label: transition name, "repeat"/"finish", "complete", "<option>". */
   label: string;
@@ -653,7 +653,7 @@ interface OutgoingEdge {
   source: 'transition' | 'option' | 'foreachRepeat' | 'foreachFinish' | 'targetState' | 'errorTransition';
 }
 
-function getOutgoingEdges(state: StateConfig): OutgoingEdge[] {
+export function getOutgoingEdges(state: StateConfig): OutgoingEdge[] {
   const edges: OutgoingEdge[] = [];
   const sa = state as unknown as Record<string, unknown>;
   const transitions = sa.transitions as TransitionConfig[] | undefined;

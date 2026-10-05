@@ -24,6 +24,7 @@ import {
   SyndatisClient as SharedSyndatisClient,
   type RequestOptions,
 } from '@syndatis-agent/api-client';
+import type { SessionAttachment } from '@syndatis-agent/session-view';
 
 import { openSseStream, type SseSubscription } from './sse';
 import {
@@ -233,7 +234,7 @@ export class SyndatisClient {
 
   async testConnection(
     config: ConnectionConfig,
-  ): Promise<{ success: boolean; error?: string; response?: string }> {
+  ): Promise<{ success: boolean; error?: string; response?: string; modalities?: { image?: boolean; audio?: boolean; probedAt?: string; source?: string; detail?: string } }> {
     return this.request('/api/connections/test', {
       method: 'POST',
       body: JSON.stringify(config),
@@ -596,10 +597,20 @@ export class SyndatisClient {
     return r.session;
   }
 
-  async sendMessage(id: string, content: string, options?: Record<string, unknown>): Promise<void> {
+  async sendMessage(
+    id: string,
+    content: string,
+    attachments?: SessionAttachment[],
+    options?: Record<string, unknown>,
+  ): Promise<void> {
     await this.request(`/api/agent-sessions/${encodeURIComponent(id)}/messages`, {
       method: 'POST',
-      body: JSON.stringify({ content, options }),
+      // `attachments` rides along only when there are some: an attachment-only
+      // message is legal (empty content, files attached), and a text-only one
+      // should not carry the key at all.
+      body: JSON.stringify(
+        attachments?.length ? { content, attachments, options } : { content, options },
+      ),
     });
   }
 

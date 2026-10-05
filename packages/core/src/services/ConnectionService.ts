@@ -8,9 +8,10 @@ import OpenAILLMExecutor from '../classes/OpenAILLMExecutor.js';
 import { applyReasoningEffort } from '../lib/reasoning-effort.js';
 import type {
   ConnectionConfig,
+  ConnectionModalities,
   RetryPolicy
 } from '../types/connection.js';
-import { ConnectionStatus } from '../types/connection.js';
+import { ConnectionStatus, isLLMProvider } from '../types/connection.js';
 
 import {
   applyConnectionAdapters,
@@ -71,10 +72,14 @@ export class ConnectionService {
       // Set default values if not provided
       const completeConfig = this.ensureDefaults(config);
 
-      // Save the connection configuration
-      await FileService.saveConnectionConfig(config.id, completeConfig);
+      // Probe which input modalities the model accepts (non-fatal, opt-out)
+      // and persist the answer on the connection.
+      const probedConfig = await this.attachProbedModalities(completeConfig);
 
-      return completeConfig;
+      // Save the connection configuration
+      await FileService.saveConnectionConfig(config.id, probedConfig);
+
+      return probedConfig;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`Failed to create connection '${config.id}': ${message}`);
@@ -149,13 +154,17 @@ export class ConnectionService {
       }
 
       // Merge updates with existing configuration
-      const updatedConfig = { ...existingConfig, ...updates };
+      const mergedConfig = { ...existingConfig, ...updates };
 
       // Validate the updated configuration
-      const validation = await this.validateConnection(updatedConfig);
+      const validation = await this.validateConnection(mergedConfig);
       if (!validation.isValid) {
         throw new Error(`Connection validation failed: ${validation.errors.join(', ')}`);
       }
+
+      // Re-probe modalities when something that could change the answer moved
+      // (provider/model/endpoint/key), or when it was never probed.
+      const updatedConfig = await this.attachProbedModalities(mergedConfig, existingConfig);
 
       // Save the updated configuration
       await FileService.saveConnectionConfig(connectionId, updatedConfig);
@@ -312,7 +321,8 @@ export class ConnectionService {
    */
   static async testConnection(
     config: ConnectionConfig,
-  ): Promise<{ success: boolean; error?: string; response?: string }> {
+    options?: { probeModalities?: boolean },
+  ): Promise<{ success: boolean; error?: string; response?: string; modalities?: ConnectionModalities }> {
     // Basic shape validation first — a malformed config can't be tested.
     const validation = await this.validateConnection(config);
     if (!validation.isValid) {
@@ -358,10 +368,164 @@ export class ConnectionService {
             'The endpoint accepted the request but the model returned an empty response. Check the model name and that it is a chat/completions model.',
         };
       }
-      return { success: true, response: reply.length > 200 ? `${reply.slice(0, 200)}…` : reply };
+      // The endpoint answered a text prompt, so it is live — now ask which
+      // input modalities the model accepts (image, and audio where the
+      // provider's format allows it). Opt-out via `probeModalities: false`.
+      if (options?.probeModalities === false) {
+        return { success: true, response: reply.length > 200 ? `${reply.slice(0, 200)}…` : reply };
+      }
+      const modalities = await this.probeModalities(config).catch(() => undefined);
+      return {
+        success: true,
+        response: reply.length > 200 ? `${reply.slice(0, 200)}…` : reply,
+        ...(modalities ? { modalities } : {}),
+      };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return { success: false, error: message };
+    }
+  }
+
+  // ===============================================================================================
+  // INPUT-MODALITY PROBING
+  // ===============================================================================================
+
+  /** A 1×1 PNG — the smallest valid image payload (~70 bytes base64). */
+  private static readonly TINY_PNG_BASE64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+  /** A one-sample 8-bit PCM WAV — the smallest valid audio payload. */
+  private static tinyWavBase64(): string {
+    const sampleRate = 8000;
+    const data = Buffer.alloc(1, 128);
+    const header = Buffer.alloc(44);
+    header.write('RIFF', 0);
+    header.writeUInt32LE(36 + data.length, 4);
+    header.write('WAVE', 8);
+    header.write('fmt ', 12);
+    header.writeUInt32LE(16, 16);
+    header.writeUInt16LE(1, 20); // PCM
+    header.writeUInt16LE(1, 22); // mono
+    header.writeUInt32LE(sampleRate, 24);
+    header.writeUInt32LE(sampleRate, 28); // byte rate
+    header.writeUInt16LE(1, 32); // block align
+    header.writeUInt16LE(8, 34); // bits per sample
+    header.write('data', 36);
+    header.writeUInt32LE(data.length, 40);
+    return Buffer.concat([header, data]).toString('base64');
+  }
+
+  /**
+   * Ask the model which input modalities it accepts by actually SENDING one
+   * of each. The distinction that matters: a 4xx that names the content is a
+   * verdict ("this model cannot see"), while a 5xx, a timeout or a network
+   * error is NOT — collapsing them would record a working endpoint as
+   * text-only. Unknown answers stay `undefined`.
+   */
+  static async probeModalities(config: ConnectionConfig): Promise<ConnectionModalities> {
+    const provider = config.provider.toLowerCase();
+    const probedAt = new Date().toISOString();
+
+    // Speech providers have no chat modalities at all.
+    if (!isLLMProvider(config.provider)) {
+      return { probedAt, source: 'catalog' };
+    }
+
+    // Catalog answers for what our own stack cannot render: recording
+    // image:true for Mistral (whose converter is text-only by design) would
+    // be a lie, and Anthropic's Messages API has no audio input.
+    if (provider === 'mistral') {
+      return {
+        image: false,
+        audio: false,
+        probedAt,
+        source: 'catalog',
+        detail: 'The Mistral executor renders text-only message content.',
+      };
+    }
+
+    let executor: LLMExecutor;
+    try {
+      executor = await this.createExecutor(config);
+    } catch {
+      return { probedAt, source: 'probe' };
+    }
+
+    const modalities: ConnectionModalities = { probedAt, source: 'probe' };
+    modalities.image = await this.probeOneModality(executor, {
+      images: [{ data: this.TINY_PNG_BASE64, mimeType: 'image/png' }],
+    });
+    if (provider === 'anthropic') {
+      modalities.audio = false;
+    } else {
+      modalities.audio = await this.probeOneModality(executor, {
+        audio: [{ data: this.tinyWavBase64(), mimeType: 'audio/wav' }],
+      });
+    }
+    return modalities;
+  }
+
+  /**
+   * One modality probe: send a trivial prompt carrying the content and read
+   * the verdict off the outcome. `true` = accepted, `false` = refused with a
+   * client error, `undefined` = unknown (endpoint trouble).
+   */
+  private static async probeOneModality(
+    executor: LLMExecutor,
+    attachments: { images?: Array<{ data: string; mimeType: string }>; audio?: Array<{ data: string; mimeType: string }> },
+  ): Promise<boolean | undefined> {
+    const PROBE_TIMEOUT_MS = 15000;
+    try {
+      const response = await Promise.race([
+        executor.execute('Reply with just: OK', attachments),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`modality probe timed out after ${PROBE_TIMEOUT_MS / 1000}s`)), PROBE_TIMEOUT_MS),
+        ),
+      ]);
+      const reply = (response?.content ?? '').trim() || (response?.thinking ?? '').trim();
+      return reply.length > 0;
+    } catch (error) {
+      const err = error as { status?: number; message?: string };
+      if (typeof err.status === 'number' && err.status >= 400 && err.status < 500) {
+        // The endpoint understood the request and refused the content.
+        return false;
+      }
+      const message = err.message ?? String(error);
+      if (/image|vision|multimodal|audio|modality|content part|invalid_type|unsupported|bad request/i.test(message)) {
+        return false;
+      }
+      return undefined;
+    }
+  }
+
+  /**
+   * Probe-and-attach for the save paths. Never blocks a save: any failure
+   * leaves the config untouched. Opt out per-connection with
+   * `metadata.skipCapabilityProbe`, or globally with
+   * `SYNDATIS_SKIP_CAPABILITY_PROBE=1`.
+   */
+  private static async attachProbedModalities(
+    config: ConnectionConfig,
+    existing?: ConnectionConfig | null,
+  ): Promise<ConnectionConfig> {
+    if (!isLLMProvider(config.provider)) return config;
+    if (config.metadata?.skipCapabilityProbe === true) return config;
+    if (process.env.SYNDATIS_SKIP_CAPABILITY_PROBE === '1') return config;
+    // On update, re-probe only when something that could change the answer
+    // moved — otherwise a rename would re-run two network round trips.
+    if (existing?.modalities?.probedAt) {
+      const moved =
+        existing.provider !== config.provider ||
+        existing.model !== config.model ||
+        existing.baseUrl !== config.baseUrl ||
+        existing.apiKey !== config.apiKey;
+      if (!moved) return config;
+    }
+    try {
+      const modalities = await this.probeModalities(config);
+      return { ...config, modalities };
+    } catch {
+      return config;
     }
   }
 
@@ -501,6 +665,15 @@ export class ConnectionService {
         connectionConfig.contextWindow > 0
       ) {
         executor.setMaxContextSize(connectionConfig.contextWindow);
+      }
+
+      // Record the probed input modalities so the executor can gate content
+      // the model cannot accept (an image sent to a text-only model is a
+      // provider 400; the gate strips it with a note instead). Mirrors the
+      // contextWindow consumption above: unset means "not probed", and the
+      // executor then assumes the content is acceptable.
+      if (connectionConfig.modalities) {
+        executor.setModalities?.(connectionConfig.modalities);
       }
 
     // Set reasonable defaults for generation. NOTE: max_completion_tokens

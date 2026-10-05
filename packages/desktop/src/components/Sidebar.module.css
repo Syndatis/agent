@@ -159,10 +159,48 @@
   align-items: center;
   gap: 6px;
   padding: 5px 6px;
+  /* Nesting depth: a spawned child sits one step further in than its parent.
+     Driven by the inline `--chat-depth` set per row. */
+  padding-left: calc(6px + var(--chat-depth, 0) * 14px);
   border-radius: var(--radius-sm);
   /* Critical for truncation inside flex: the row's flex child has to
      be allowed to shrink below its intrinsic content width. */
   min-width: 0;
+}
+
+/* Disclosure toggle for a chat that spawned child sessions. */
+.historyCaret {
+  flex: 0 0 auto;
+  background: transparent;
+  border: none;
+  color: #8fa1ab;
+  cursor: pointer;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+}
+
+.historyCaret:hover {
+  color: var(--primary);
+}
+
+/* Keeps a leaf row's title aligned with rows that carry a caret. */
+.historyCaretSpacer {
+  flex: 0 0 auto;
+  width: 20px;
+}
+
+/* Subtree-size badge: how many sessions this one spawned (whole subtree). */
+.historySize {
+  flex: 0 0 auto;
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-sidebar-raised);
+  color: #8fa1ab;
+  font-size: var(--fs-xs);
+  text-align: center;
+  line-height: 18px;
 }
 
 .historyRow:hover {

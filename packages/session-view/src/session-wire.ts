@@ -23,6 +23,20 @@ export interface SessionToolCall {
   error?: unknown;
 }
 
+/**
+ * A file the user attached to a message (image or audio). Carried as raw
+ * base64 plus a MIME type — the same shape core's `MessageImage` uses — so
+ * the executor can render it into the provider's vision/audio format.
+ */
+export interface SessionAttachment {
+  /** base64 payload, WITHOUT a `data:` URL prefix. */
+  data: string;
+  /** e.g. "image/png", "audio/wav". */
+  mimeType: string;
+  /** Original file name, when the client knew it. */
+  name?: string;
+}
+
 export interface SessionMessage {
   role: 'user' | 'assistant' | 'system' | 'tool';
   content: string;
@@ -30,6 +44,10 @@ export interface SessionMessage {
   thinking?: string;
   toolCalls?: SessionToolCall[];
   segments?: MessageSegment[];
+  /** Images the user attached to this message (user messages only). */
+  images?: SessionAttachment[];
+  /** Audio clips the user attached to this message (user messages only). */
+  audio?: SessionAttachment[];
 }
 
 export interface SessionSnapshot {

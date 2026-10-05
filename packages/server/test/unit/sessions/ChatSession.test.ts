@@ -1022,3 +1022,51 @@ describe('ChatSession — AGENTS.md size cap', () => {
     expect(injected.length).toBeLessThan(30_000);
   });
 });
+
+describe('ChatSession — attachments', () => {
+  test('image/audio attachments reach executeStreaming and the user message', async () => {
+    const executor = fakeExecutor();
+    const session = new ChatSession('s1', executor, new SSEStreamInstrumentation());
+    const attachments = [
+      { data: 'QkFTRTY0', mimeType: 'image/png', name: 'pic.png' },
+      { data: 'UklGRgAAAAA=', mimeType: 'audio/wav', name: 'clip.wav' },
+    ];
+
+    await session.sendMessage('what is this?', attachments);
+
+    // The executor gets {images, audio} split by mime prefix, as the third arg.
+    expect(executor.executeStreaming).toHaveBeenCalledTimes(1);
+    const call = (executor.executeStreaming as any).mock.calls[0];
+    expect(call[0]).toBe('what is this?');
+    expect(call[2]).toEqual({
+      images: [{ data: 'QkFTRTY0', mimeType: 'image/png', name: 'pic.png' }],
+      audio: [{ data: 'UklGRgAAAAA=', mimeType: 'audio/wav', name: 'clip.wav' }],
+    });
+    // The stored user message carries them for the transcript + resume.
+    const user = session.getSnapshot().messages?.find((m) => m.role === 'user');
+    expect(user?.images).toEqual([{ data: 'QkFTRTY0', mimeType: 'image/png', name: 'pic.png' }]);
+    expect(user?.audio).toEqual([{ data: 'UklGRgAAAAA=', mimeType: 'audio/wav', name: 'clip.wav' }]);
+  });
+
+  test('an attachment-only message (empty content) is accepted', async () => {
+    const executor = fakeExecutor();
+    const session = new ChatSession('s1', executor, new SSEStreamInstrumentation());
+
+    await session.sendMessage('', [{ data: 'QkFTRTY0', mimeType: 'image/png' }]);
+
+    expect(executor.executeStreaming).toHaveBeenCalledTimes(1);
+    const call = (executor.executeStreaming as any).mock.calls[0];
+    expect(call[0]).toBe('');
+    expect(call[2]).toEqual({ images: [{ data: 'QkFTRTY0', mimeType: 'image/png' }] });
+  });
+
+  test('a text-only message passes no attachments argument', async () => {
+    const executor = fakeExecutor();
+    const session = new ChatSession('s1', executor, new SSEStreamInstrumentation());
+
+    await session.sendMessage('plain');
+
+    const call = (executor.executeStreaming as any).mock.calls[0];
+    expect(call[2]).toBeUndefined();
+  });
+});

@@ -11,7 +11,9 @@ export interface Field {
     | 'checkboxes'
     | 'lines'
     | 'model'
-    | 'workflows';
+    | 'workflows'
+    /** Read-only informational row (no control, never saved). */
+    | 'info';
   hint?: string;
   placeholder?: string;
   options?: string[];
