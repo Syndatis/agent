@@ -42,6 +42,8 @@ export class CodingSession extends Session {
    * message goes into the same run instead of starting another.
    */
   private live?: { input: CodingInput; idle: boolean; background: string[] };
+  /** See CodingRun.idleEndMs: set for an unattended (delegated) session. */
+  private idleEndMs?: number;
   private writes: Promise<void> = Promise.resolve();
   private checkpoint?: NodeJS.Timeout;
   private closed = false;
@@ -174,7 +176,8 @@ export class CodingSession extends Session {
     this.emit({ type: 'progress', data: { message: `Starting ${this.params.provider}` } });
     try {
       await this.persist();
-      await this.runner({ ...this.params, sessionId: this.id, prompt: content, providerSessionId: this.providerSessionId, input },
+      await this.runner({ ...this.params, sessionId: this.id, prompt: content, providerSessionId: this.providerSessionId, input,
+        ...(this.idleEndMs ? { idleEndMs: this.idleEndMs } : {}) },
         (event) => this.receive(event), (tool, input) => this.askPermission(tool, input, signal), signal,
         (prompt, options) => this.askQuestion(prompt, options, signal));
       this.touch(signal.aborted ? 'interrupted' : 'completed');
@@ -302,6 +305,13 @@ export class CodingSession extends Session {
   private askQuestion(prompt: string, options: HumanInputOption[], signal: AbortSignal): Promise<string | null> {
     return this.requestInput(signal, () => ({ prompt, options }));
   }
+
+  /**
+   * Nobody is watching this session: end a run that is only waiting on
+   * watchers, with no wakeup scheduled, after `ms` of nothing happening, so
+   * whoever is waiting for the run to finish is not kept waiting for ever.
+   */
+  endIdleRunsAfter(ms: number): void { this.idleEndMs = ms; }
 
   getPendingInput(): SessionEvent | undefined { return this.pending?.event; }
 

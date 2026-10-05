@@ -107,21 +107,34 @@ test('without an askQuestion callback the AskUserQuestion routing is left unwire
  * when the runner asks for the next message (so it sees the runner's state
  * after the previous one). It reads the runner's input as the CLI would.
  */
-type Step = Record<string, unknown> | ((ctx: { options: Options; input: AsyncIterator<unknown> }) => unknown);
+type StepCtx = { options: Options; input: AsyncIterator<unknown>; stream: { stopTask: ReturnType<typeof vi.fn> } };
+type Step = Record<string, unknown> | ((ctx: StepCtx) => unknown);
 function scripted(steps: Step[]) {
   vi.mocked(query).mockImplementation(({ prompt, options }) => {
     const input = (prompt as AsyncIterable<unknown>)[Symbol.asyncIterator]();
+    const controls = { close: vi.fn(), stopTask: vi.fn().mockResolvedValue(undefined) };
     return Object.assign((async function* () {
       for (const step of steps) {
-        if (typeof step === 'function') await step({ options: options!, input });
+        if (typeof step === 'function') await step({ options: options!, input, stream: controls });
         else yield step;
       }
-    })(), { close: vi.fn() }) as never;
+    })(), controls) as never;
   });
 }
-const stop = (tasks: Array<{ id: string; description: string }>) => async ({ options }: { options: Options }) => {
-  const hook = (options.hooks!.Stop![0].hooks[0]);
-  await hook({ hook_event_name: 'Stop', background_tasks: tasks } as never, undefined, { signal: new AbortController().signal });
+const stop = (tasks: Array<{ id: string; description: string; type?: string }>, crons: Array<Record<string, unknown>> = []) =>
+  async ({ options }: { options: Options }) => {
+    const hook = (options.hooks!.Stop![0].hooks[0]);
+    await hook({ hook_event_name: 'Stop', background_tasks: tasks, session_crons: crons } as never, undefined, { signal: new AbortController().signal });
+  };
+/** A one-shot wakeup's cron fields for `minutes` from now, as ScheduleWakeup encodes it. */
+/** A Monitor call and its result as Claude Code relays them; the Stop hook later reports the task as type `shell`. */
+const monitorStarted = (taskId: string) => [
+  { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'tool_use', id: `call-${taskId}`, name: 'Monitor', input: { command: 'tail -f log', persistent: true } }] } },
+  { type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: `call-${taskId}`, content: `Monitor started (task ${taskId}, persistent — runs until TaskStop or session end).` }] } },
+];
+const wakeupIn = (minutes: number) => {
+  const at = new Date(Date.now() + minutes * 60_000);
+  return `${at.getMinutes()} ${at.getHours()} ${at.getDate()} ${at.getMonth() + 1} *`;
 };
 const ok = { type: 'result', subtype: 'success', is_error: false, result: 'ok', total_cost_usd: 0, num_turns: 1 };
 const agentCall = (input: Record<string, unknown>) => ({ type: 'assistant', parent_tool_use_id: null, message: { content: [
@@ -220,6 +233,121 @@ test('if every awaited task reported but no turn follows, the run ends after a g
       },
     ]);
     await runCodingAgent({ provider: 'claude-code', projectDirectory: '/tmp', prompt: 'Go', input }, () => {}, async () => false, new AbortController().signal);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('a due wakeup is set off with a tick, so Claude Code fires its own copy, once', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const input = new CodingInput();
+    input.push('Watch the bench');
+    const emit = vi.fn();
+    const tickAck = { type: 'result', subtype: 'success', is_error: false, result: '', total_cost_usd: 0, num_turns: 0 };
+    scripted([
+      async ({ input: cli }) => expect((await cli.next()).value).toMatchObject({ message: { content: 'Watch the bench' } }),
+      { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'Checking again in a few minutes.' }] } },
+      stop([], [{ id: 'w1', schedule: wakeupIn(2), recurring: false, prompt: 'Check the bench log for ALL DONE.' }]),
+      ok,
+      async ({ input: cli }) => {
+        expect(input.isClosed).toBe(false);
+        expect(emit).toHaveBeenCalledWith({ type: 'coding_turn_end', data: { background: [expect.stringMatching(/^scheduled wakeup at /)] } });
+        vi.advanceTimersByTime(3 * 60_000);
+        // Not the prompt: a message that starts no turn, on receipt of which the CLI fires its due wakeup.
+        expect((await cli.next()).value).toMatchObject({ shouldQuery: false, message: { content: '[A scheduled wakeup is due.]' } });
+      },
+      tickAck, // the tick's own answer, which is not a turn
+      () => expect(input.isClosed).toBe(false),
+      { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'Bench done.' }] } },
+      stop([], []),
+      ok,
+      () => expect(input.isClosed).toBe(true),
+    ]);
+    await runCodingAgent({ provider: 'claude-code', projectDirectory: '/tmp', prompt: 'Watch the bench', input }, emit, async () => false, new AbortController().signal);
+    expect(emit).toHaveBeenCalledWith({ type: 'notice', data: { level: 'info', message: 'Scheduled wakeup: Check the bench log for ALL DONE.' } });
+    expect(emit.mock.calls.filter(([e]) => e.type === 'coding_turn_start')).toHaveLength(1);
+    expect(emit.mock.calls.filter(([e]) => e.type === 'coding_result').map(([e]) => e.data.text)).toEqual(['ok', 'ok']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('if no turn follows the ticks, the wakeup\'s prompt is sent', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const input = new CodingInput();
+    input.push('Go');
+    scripted([
+      async ({ input: cli }) => { await cli.next(); },
+      stop([], [{ id: 'w1', schedule: wakeupIn(1), recurring: false, prompt: 'Check now.' }]),
+      ok,
+      async ({ input: cli }) => {
+        vi.advanceTimersByTime(2 * 60_000 + 5_000);
+        for (let i = 0; i < 3; i++) {
+          expect((await cli.next()).value).toMatchObject({ shouldQuery: false });
+          vi.advanceTimersByTime(15_000);
+        }
+        expect((await cli.next()).value).toMatchObject({ message: { content: 'Check now.' } });
+      },
+      { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'Checked.' }] } },
+      stop([], []),
+      ok,
+      () => expect(input.isClosed).toBe(true),
+    ]);
+    await runCodingAgent({ provider: 'claude-code', projectDirectory: '/tmp', prompt: 'Go', input }, () => {}, async () => false, new AbortController().signal);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('an unattended run waiting only on a Monitor, with no wakeup, ends after the idle limit', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const input = new CodingInput();
+    input.push('Watch the log');
+    const emit = vi.fn();
+    scripted([
+      ...monitorStarted('m1'),
+      stop([{ id: 'm1', type: 'shell', description: 'Watch fn_iq3xxs progress' }]),
+      ok,
+      ({ stream }) => {
+        expect(input.isClosed).toBe(false);
+        vi.advanceTimersByTime(20 * 60_000);
+        expect(stream.stopTask).toHaveBeenCalledWith('m1');
+        expect(input.isClosed).toBe(true);
+      },
+    ]);
+    await runCodingAgent({ provider: 'claude-code', projectDirectory: '/tmp', prompt: 'Watch the log', input, idleEndMs: 20 * 60_000 }, emit, async () => false, new AbortController().signal);
+    expect(emit).toHaveBeenCalledWith({ type: 'notice', data: { level: 'info', message: expect.stringContaining('only Watch fn_iq3xxs progress still running') } });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('the idle limit waits for real background work, and for a scheduled wakeup', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    for (const [tasks, crons] of [
+      // A real background job (no Monitor call behind it) is work the agent waits on.
+      [[{ id: 'm1', type: 'shell', description: 'Watch' }, { id: 's1', type: 'shell', description: 'make bench' }], []],
+      [[{ id: 'm1', type: 'shell', description: 'Watch' }], [{ id: 'w1', schedule: wakeupIn(30), recurring: false, prompt: 'Check.' }]],
+    ] as const) {
+      const input = new CodingInput();
+      input.push('Go');
+      scripted([
+        ...monitorStarted('m1'),
+        stop([...tasks], [...crons]),
+        ok,
+        ({ stream }) => {
+          vi.advanceTimersByTime(25 * 60_000);
+          expect(stream.stopTask).not.toHaveBeenCalled();
+          expect(input.isClosed).toBe(false);
+          input.close();
+        },
+      ]);
+      await runCodingAgent({ provider: 'claude-code', projectDirectory: '/tmp', prompt: 'Go', input, idleEndMs: 20 * 60_000 }, () => {}, async () => false, new AbortController().signal);
+    }
   } finally {
     vi.useRealTimers();
   }

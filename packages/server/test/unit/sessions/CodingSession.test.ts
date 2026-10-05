@@ -184,3 +184,14 @@ test('background work lost to a server restart is reported, not silently dropped
   expect(resumed.status).toBe('interrupted');
   expect(resumed.getSnapshot().error).toContain('Review the PR');
 });
+
+test('an unattended session hands its runs the idle limit; an attended one does not', async () => {
+  const seen: Array<number | undefined> = [];
+  const runner: CodingRunner = async (run) => { seen.push(run.idleEndMs); };
+  const attended = make('attended', runner);
+  await attended.sendMessage('Go');
+  const unattended = make('unattended', runner);
+  unattended.endIdleRunsAfter(20 * 60_000);
+  await unattended.sendMessage('Go');
+  expect(seen).toEqual([undefined, 20 * 60_000]);
+});

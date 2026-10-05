@@ -945,6 +945,9 @@ export class SessionManager {
     if (!(session instanceof CodingSession)) {
       return { ok: false, error: 'The coding session failed to start.', sessionId: id };
     }
+    // Unattended: its caller waits for the run to end, so a run left waiting on
+    // nothing but a persistent Monitor must end rather than block it for ever.
+    session.endIdleRunsAfter(DELEGATE_IDLE_END_MS);
     const personaId = req.provider;
     // The box says what it runs on, so "Astra, xhigh" is visible, not assumed.
     const personaName = [req.provider === 'claude-code' ? 'Claude Code' : 'Codex', chosen.model, chosen.effort].filter(Boolean).join(' · ');
@@ -1107,6 +1110,14 @@ function settleInterruptedTurn(session: ChatSession, log: BufferedEvent[]): void
     `[SessionManager] Session '${session.id}' resumed mid-turn: closed ${orphans.length} orphaned subagent run(s).`,
   );
 }
+
+/**
+ * How long a delegated coding run may sit with its turn over, no wakeup
+ * scheduled and only Monitors running, before it is ended and its report
+ * returned. A Monitor marked persistent never ends on its own; the MMB
+ * delegate's kept its caller waiting an hour and a half.
+ */
+export const DELEGATE_IDLE_END_MS = 20 * 60_000;
 
 /**
  * Where a delegated coding agent runs: the directory the tool call asked for

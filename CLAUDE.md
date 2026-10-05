@@ -365,6 +365,23 @@ streaming input (`CodingInput`).
   run ends at a result with nothing left. If every awaited task has reported
   and no turn follows within 60 s, the input closes anyway: a task started by a
   subagent that has since finished wakes nobody.
+- **Wakeups are fired by the runner.** Claude Code fires a due
+  `ScheduleWakeup` / `CronCreate` wakeup only when it receives input. Driven by
+  the SDK it never receives any while idle, though the tool tells the model
+  "the harness re-invokes you". The runner reads `session_crons` from the Stop
+  hook (`services/coding/cron.ts` computes the fire time), keeps the run open,
+  and when one is due sends a `shouldQuery: false` tick (`CodingInput.tick`).
+  The CLI then fires its own copy, once. Submitting the prompt as well ran it
+  twice. If no turn follows three ticks, the prompt is sent. A tick's empty
+  result is not a turn. Seen in `sess_1000000000000_00000000`: a delegate
+  waited an hour and a half on a wakeup that never came.
+- **An unattended run does not wait on watchers for ever.**
+  `CodingSession.endIdleRunsAfter` (20 min for `run_coding_agent` delegates):
+  when a turn ends with no wakeup scheduled and only Monitors left, the run is
+  ended after that long with nothing happening, its Monitors stopped. Claude
+  Code reports a Monitor to the Stop hook as type `shell`, like real background
+  work, so Monitors are recognised from their own tool call and result. A real
+  background job still keeps the run open.
 - Between turns the session reads `completed` (so the composer unlocks) while
   the run stays live. A new message goes **into the same run**
   (`CodingInput.push`) rather than starting another. A task waking the agent

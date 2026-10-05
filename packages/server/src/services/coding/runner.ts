@@ -7,6 +7,7 @@ import type { CodingSessionParams, HumanInputOption, SessionEvent } from '@synda
 
 import { knowledgeMcpBridge, KNOWLEDGE_MCP_NAME, KNOWLEDGE_MCP_TOKEN_ENV, type KnowledgeMcpLease } from '../KnowledgeMcpBridge.js';
 
+import { nextCronFire } from './cron.js';
 import { DEFAULT_CODING_MODELS } from './defaults.js';
 import { withClaudeKnowledge } from './knowledge.js';
 
@@ -20,6 +21,13 @@ export interface CodingRun extends CodingSessionParams {
    * it the run takes `prompt` alone. Codex ignores it.
    */
   input?: CodingInput;
+  /**
+   * End the run when its turn has ended, no wakeup is scheduled, and only
+   * watchers (Monitors) are still running — after this long with nothing
+   * happening. For an unattended (delegated) run, whose caller waits for the
+   * run to end: a persistent Monitor never ends on its own.
+   */
+  idleEndMs?: number;
 }
 
 /**
@@ -30,7 +38,7 @@ export interface CodingRun extends CodingSessionParams {
  * by starting a turn of its own, which needs the input open to happen at all.
  */
 export class CodingInput implements AsyncIterable<string> {
-  private queue: string[] = [];
+  private queue: Array<{ text: string; query: boolean }> = [];
   private wake?: () => void;
   private closed = false;
   /** Called on every accepted push: a new message starts a turn. */
@@ -39,8 +47,20 @@ export class CodingInput implements AsyncIterable<string> {
   /** Queue a message; false once the run has closed its input. */
   push(text: string): boolean {
     if (this.closed) return false;
-    this.queue.push(text);
+    this.queue.push({ text, query: true });
     this.onPush?.();
+    this.wake?.();
+    return true;
+  }
+
+  /**
+   * Queue a message that starts no turn (`shouldQuery: false`). Receiving
+   * input is when Claude Code checks for a due wakeup — and fires it itself,
+   * once, with its own prompt — so this is how a due wakeup is set off.
+   */
+  tick(text: string): boolean {
+    if (this.closed) return false;
+    this.queue.push({ text, query: false });
     this.wake?.();
     return true;
   }
@@ -54,7 +74,8 @@ export class CodingInput implements AsyncIterable<string> {
     return this.closed;
   }
 
-  async *[Symbol.asyncIterator](): AsyncGenerator<string> {
+  /** Every queued message, ticks included, until the input closes. */
+  async *items(): AsyncGenerator<{ text: string; query: boolean }> {
     for (;;) {
       const next = this.queue.shift();
       if (next !== undefined) {
@@ -65,6 +86,11 @@ export class CodingInput implements AsyncIterable<string> {
       await new Promise<void>((resolve) => { this.wake = resolve; });
       this.wake = undefined;
     }
+  }
+
+  /** The messages that start turns. */
+  async *[Symbol.asyncIterator](): AsyncGenerator<string> {
+    for await (const item of this.items()) if (item.query) yield item.text;
   }
 }
 export type CodingEmitter = (event: SessionEvent) => void;
@@ -146,8 +172,17 @@ async function answerQuestions(
  * answers and the question never reaches the user.
  */
 async function* userMessages(input: CodingInput): AsyncGenerator<SDKUserMessage> {
-  for await (const text of input) yield { type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null };
+  for await (const { text, query } of input.items()) {
+    yield { type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, ...(query ? {} : { shouldQuery: false }) };
+  }
 }
+
+/** The tick sent when a wakeup is due; Claude Code merges it into the turn the wakeup starts. */
+const WAKEUP_TICK = '[A scheduled wakeup is due.]';
+/** How long to wait for the wakeup's turn after a tick before trying again. */
+const WAKEUP_RETRY_MS = 15_000;
+/** Ticks before giving up on Claude Code firing it and submitting the prompt ourselves. */
+const WAKEUP_TICKS = 3;
 
 /** Claude Code's subagent tool; `Task` is its former name. */
 const AGENT_TOOLS = new Set(['Agent', 'Task']);
@@ -313,17 +348,83 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
+/** A background task as the Stop hook reports it. */
+interface BackgroundTask {
+  id: string;
+  /** `shell`, `subagent`, `monitor`, `workflow`. */
+  type?: string;
+  description?: string;
+}
+
+/** A wakeup the agent scheduled, as the Stop hook reports it. */
+interface SessionCron {
+  id: string;
+  schedule: string;
+  recurring: boolean;
+  prompt: string;
+}
+
+/**
+ * Fires the wakeups Claude Code schedules. Under the Agent SDK nothing else
+ * does: the CLI reports them to the Stop hook and tells the model "the
+ * harness re-invokes you when the wakeup fires", but no turn ever comes —
+ * which is how a delegate that ended its turn to wait for a 270-second wakeup
+ * sat idle for an hour and a half. Each turn's report replaces the last; a
+ * one-shot wakeup fires once.
+ */
+class WakeupSchedule {
+  private timers = new Map<string, { at: Date; timer: NodeJS.Timeout }>();
+  private fired = new Set<string>();
+
+  constructor(private readonly fire: (cron: SessionCron) => void) {}
+
+  get size(): number {
+    return this.timers.size;
+  }
+
+  set(crons: SessionCron[]): void {
+    this.clear();
+    const now = new Date();
+    for (const cron of crons) {
+      if (!cron.recurring && this.fired.has(cron.id)) continue;
+      const at = nextCronFire(cron.schedule, new Date(now.getTime() - 60_000));
+      if (!at) continue;
+      // A little past the minute: Claude Code fires a wakeup only once it is due.
+      const timer = setTimeout(() => {
+        this.timers.delete(cron.id);
+        if (!cron.recurring) this.fired.add(cron.id);
+        this.fire(cron);
+      }, Math.max(0, at.getTime() - now.getTime()) + 2_000);
+      timer.unref?.();
+      this.timers.set(cron.id, { at, timer });
+    }
+  }
+
+  describe(): string[] {
+    return [...this.timers.values()].map(({ at }) =>
+      `scheduled wakeup at ${at.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`);
+  }
+
+  clear(): void {
+    for (const { timer } of this.timers.values()) clearTimeout(timer);
+    this.timers.clear();
+  }
+}
+
 async function runClaude(run: CodingRun, emit: CodingEmitter, permission: PermissionRequest, signal: AbortSignal, knowledge: KnowledgeMcpLease, askQuestion?: AskQuestion): Promise<void> {
   let child: ChildProcess | undefined;
   const input = run.input ?? new CodingInput();
   if (!run.input) input.push(run.prompt);
   // What the main agent left in flight when its turn ended, as Claude Code
   // reports it to Stop hooks: the authoritative "done" vs "waiting for
-  // background work to wake it".
-  let stopBackground: Array<{ id: string; description?: string }> | undefined;
+  // background work to wake it" — background tasks, and the wakeups it
+  // scheduled (ScheduleWakeup, CronCreate), which only the host can fire.
+  let stopBackground: BackgroundTask[] | undefined;
+  let stopCrons: SessionCron[] | undefined;
   const stopHook: HookCallback = async (hookInput) => {
-    const tasks = (hookInput as { background_tasks?: Array<{ id: string; description?: string }> }).background_tasks;
-    stopBackground = Array.isArray(tasks) ? tasks : [];
+    const reported = hookInput as { background_tasks?: BackgroundTask[]; session_crons?: SessionCron[] };
+    stopBackground = Array.isArray(reported.background_tasks) ? reported.background_tasks : [];
+    stopCrons = Array.isArray(reported.session_crons) ? reported.session_crons : [];
     return { continue: true };
   };
   const options: Options = withClaudeKnowledge({
@@ -376,6 +477,26 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
   if (signal.aborted) abort();
 
   const relay = new ClaudeRelay(emit);
+  // Which background tasks are Monitors. Claude Code reports a Monitor to the
+  // Stop hook as type `shell`, like a real background job, so the type cannot
+  // tell a watcher from work: it is recognised from the Monitor call itself.
+  const toolNames = new Map<string, string>();
+  const monitorTasks = new Set<string>();
+  const noteToolUses = (content: unknown) => {
+    if (!Array.isArray(content)) return;
+    for (const block of content as Array<Record<string, unknown>>) {
+      if (block.type === 'tool_use' && typeof block.id === 'string') toolNames.set(block.id, String(block.name));
+    }
+  };
+  const noteMonitorStarts = (content: unknown) => {
+    if (!Array.isArray(content)) return;
+    for (const block of content as Array<Record<string, unknown>>) {
+      if (block.type !== 'tool_result' || toolNames.get(String(block.tool_use_id)) !== 'Monitor') continue;
+      const text = typeof block.content === 'string' ? block.content : JSON.stringify(block.content ?? '');
+      const id = /Monitor started \(task ([\w-]+)/.exec(text)?.[1];
+      if (id) monitorTasks.add(id);
+    }
+  };
   // A turn is open from a message until its result. The run ends when a turn
   // closes with nothing left in the background.
   let turnOpen = true;
@@ -387,14 +508,55 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
     turnOpen = true;
     emit({ type: 'coding_turn_start', data: {} });
   };
-  input.onPush = startTurn;
+  // A due wakeup is set off with a tick, and Claude Code fires its own copy:
+  // submitting the prompt ourselves as well ran it twice ("launch the next
+  // jobs", twice). Only if no turn follows a few ticks is the prompt sent.
+  let ticksInFlight = 0;
+  let wakeRetry: NodeJS.Timeout | undefined;
+  const clearWakeRetry = () => { if (wakeRetry) clearTimeout(wakeRetry); wakeRetry = undefined; };
+  const setOff = (cron: SessionCron, attempt: number) => {
+    if (input.isClosed) return;
+    if (attempt > WAKEUP_TICKS) {
+      emit({ type: 'notice', data: { level: 'info', message: 'The scheduled wakeup did not start a turn; sending its prompt.' } });
+      input.push(cron.prompt);
+      return;
+    }
+    if (attempt === 1) emit({ type: 'notice', data: { level: 'info', message: `Scheduled wakeup: ${cron.prompt}` } });
+    ticksInFlight += 1;
+    input.tick(WAKEUP_TICK);
+    clearWakeRetry();
+    wakeRetry = setTimeout(() => { if (!turnOpen) setOff(cron, attempt + 1); }, WAKEUP_RETRY_MS);
+    wakeRetry.unref?.();
+  };
+  const wakeups = new WakeupSchedule((cron) => setOff(cron, 1));
   const checkSettled = () => {
-    if (turnOpen || settleTimer || !relay.allPendingSettled() || relay.openBackgroundRuns().length > 0) return;
+    if (turnOpen || settleTimer || wakeups.size > 0 || !relay.allPendingSettled() || relay.openBackgroundRuns().length > 0) return;
     settleTimer = setTimeout(() => input.close(), BACKGROUND_SETTLE_GRACE_MS);
     settleTimer.unref?.();
   };
+  let idleTimer: NodeJS.Timeout | undefined;
+  const clearIdle = () => { if (idleTimer) clearTimeout(idleTimer); idleTimer = undefined; };
 
   const stream = query({ prompt: userMessages(input), options });
+  // Only watchers left, nothing scheduled to wake the agent: an unattended
+  // run would otherwise wait on a persistent Monitor for ever, and so would
+  // its caller.
+  const armIdleEnd = (tasks: BackgroundTask[]) => {
+    clearIdle();
+    const watcherOnly = tasks.every((t) => t.type === 'monitor' || monitorTasks.has(t.id));
+    if (!run.idleEndMs || wakeups.size > 0 || tasks.length === 0 || !watcherOnly) return;
+    idleTimer = setTimeout(() => {
+      const minutes = Math.round(run.idleEndMs! / 60_000);
+      emit({ type: 'notice', data: { level: 'info', message:
+        `Ended this run: its turn had ended with only ${tasks.map((t) => t.description || t.id).join('; ')} still running ` +
+        `and no wakeup scheduled, and nothing happened for ${minutes} minute(s).` } });
+      for (const task of tasks) void stream.stopTask(task.id).catch(() => {});
+      input.close();
+    }, run.idleEndMs);
+    idleTimer.unref?.();
+  };
+  const startTurnAndWake = () => { clearIdle(); clearWakeRetry(); startTurn(); };
+  input.onPush = startTurnAndWake;
   let failure: string | undefined;
   try {
     for await (const message of stream) {
@@ -403,15 +565,28 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
       if (message.type === 'assistant') {
         // The main agent speaking after an idle stretch: a finished background
         // task woke it.
-        if (!parent) startTurn();
+        if (!parent) startTurnAndWake();
+        noteToolUses(message.message.content);
         relay.assistant(parent, message.message.content as unknown as Array<Record<string, unknown>>);
       }
-      if (message.type === 'user') relay.user(parent, message.message.content);
+      if (message.type === 'user') {
+        noteMonitorStarts(message.message.content);
+        relay.user(parent, message.message.content);
+      }
       if (message.type === 'system') {
+        const sys = message as unknown as Record<string, unknown>;
+        if (sys.subtype === 'task_started' && toolNames.get(String(sys.tool_use_id)) === 'Monitor' && typeof sys.task_id === 'string') {
+          monitorTasks.add(sys.task_id);
+        }
         relay.system(message as unknown as Record<string, unknown>);
         checkSettled();
       }
       if (message.type === 'result') {
+        // A tick's own answer: an empty result with no Stop hook, not a turn.
+        if (ticksInFlight > 0 && stopBackground === undefined && message.subtype === 'success' && !message.is_error && !message.result) {
+          ticksInFlight -= 1;
+          continue;
+        }
         if (message.subtype !== 'success' || message.is_error) {
           throw new Error('errors' in message ? message.errors.join('; ') : 'Claude Code reported an unsuccessful result.');
         }
@@ -421,15 +596,21 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
         // this stream saw start and not finish.
         const reported = stopBackground;
         stopBackground = undefined;
+        wakeups.set(stopCrons ?? []);
+        stopCrons = undefined;
         relay.pending = new Set(reported?.map((t) => t.id) ?? []);
-        const waitingOn = reported
-          ? reported.map((t) => t.description || t.id)
-          : relay.openBackgroundRuns().map((id) => relay.runs.get(id)!.personaName);
+        const waitingOn = [
+          ...(reported
+            ? reported.map((t) => t.description || t.id)
+            : relay.openBackgroundRuns().map((id) => relay.runs.get(id)!.personaName)),
+          ...wakeups.describe(),
+        ];
         if (waitingOn.length === 0) {
           input.close();
         } else {
           emit({ type: 'coding_turn_end', data: { background: waitingOn } });
           checkSettled();
+          armIdleEnd(reported ?? []);
         }
       }
     }
@@ -441,6 +622,9 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
     // Close any subagent box still open: its work ended with the process.
     relay.finishAll(signal.aborted ? 'Stopped with the session.' : failure);
     clearSettle();
+    clearIdle();
+    clearWakeRetry();
+    wakeups.clear();
     input.onPush = undefined;
     input.close();
     signal.removeEventListener('abort', abort);
