@@ -19,6 +19,9 @@
  *     may be a dead end. Without it, a graph whose only reachable states
  *     form a cycle passes every existing check and runs until
  *     `maxIterations` kills it.
+ *  4. `checkStateFields` — what each state type needs, named field by
+ *     field. A transition written `{to: "done"}` is no edge at all, so
+ *     without this the model was told its graph dead-ends and never why.
  *
  * The result is a static over-approximation: a `Decision` in `manual`
  * mode or an LLM-chosen transition is "reachable" in the graph sense but
@@ -27,6 +30,7 @@
 
 import type { StateGraphConfig } from '../types/state-machine.js';
 
+import { buildWorkflowFormatReference } from './WorkflowEditorPrompt.js';
 import {
   findDanglingStates,
   getOutgoingEdges,
@@ -102,6 +106,160 @@ export function validateTermination(config: StateGraphConfig): string[] {
   return issues;
 }
 
+const isText = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
+
+/** Where a model that wrote a transition's target under another name put it. */
+const TARGET_ALIASES = ['to', 'targetState', 'state', 'next', 'transition'];
+
+function checkTransitions(where: string, transitions: unknown): string[] {
+  if (transitions === undefined) return [];
+  if (!Array.isArray(transitions)) return [`${where}: "transitions" must be a list of {name, target}.`];
+  const issues: string[] = [];
+  transitions.forEach((t, i) => {
+    const label = `${where} transition #${i + 1}`;
+    if (!t || typeof t !== 'object') {
+      issues.push(`${label} is not an object — a transition is {name, target, description?, condition?}.`);
+      return;
+    }
+    const r = t as Record<string, unknown>;
+    if (!isText(r.target)) {
+      const alias = TARGET_ALIASES.find((k) => isText(r[k]));
+      issues.push(
+        `${label} has no "target"` +
+          (alias ? ` (it says "${alias}": ${JSON.stringify(r[alias])} — the field is "target")` : '') +
+          '. A transition is {name, target, description?, condition?}.',
+      );
+    }
+    if (!isText(r.name)) issues.push(`${label} has no "name" — the model takes a transition by calling it by name.`);
+  });
+  return issues;
+}
+
+function checkAbilities(where: string, abilities: unknown): string[] {
+  if (abilities === undefined) return [];
+  if (!Array.isArray(abilities) || abilities.some((a) => typeof a !== 'string')) {
+    return [`${where}: "abilities" is a list of strings such as "file:read".`];
+  }
+  const toolNames = (abilities as string[]).filter((a) => a !== '*' && !a.includes(':'));
+  if (toolNames.length === 0) return [];
+  return [
+    `${where} lists ${toolNames.map((a) => `"${a}"`).join(', ')} as abilities; those look like tool names. ` +
+      'Abilities are namespace:action — file:read, file:search, shell:exec, internet:fetch… (the ' +
+      '"showWorkflowDocs" action lists the ones available here).',
+  ];
+}
+
+function checkParallelAgents(where: string, agents: unknown): string[] {
+  const shape = '{label, prompt, outputKey, abilities?, connectionId?}';
+  if (!Array.isArray(agents) || agents.length === 0) {
+    return [`${where} has no "agents" — a list of ${shape}.`];
+  }
+  const issues: string[] = [];
+  const personas: number[] = [];
+  const keys = new Map<string, number>();
+  agents.forEach((a, i) => {
+    const label = `${where} agent #${i + 1}`;
+    if (!a || typeof a !== 'object') {
+      issues.push(`${label} is not an object — an agent is ${shape}.`);
+      return;
+    }
+    const r = a as Record<string, unknown>;
+    if ((isText(r.persona) || isText(r.instruction)) && !isText(r.prompt)) {
+      personas.push(i + 1);
+      return;
+    }
+    for (const field of ['label', 'prompt', 'outputKey']) {
+      if (!isText(r[field])) issues.push(`${label} has no "${field}" — an agent is ${shape}.`);
+    }
+    if (isText(r.outputKey)) {
+      const first = keys.get(r.outputKey);
+      if (first !== undefined) {
+        issues.push(`${label} writes outputKey "${r.outputKey}" like agent #${first}; one would overwrite the other.`);
+      } else {
+        keys.set(r.outputKey, i + 1);
+      }
+    }
+    issues.push(...checkAbilities(label, r.abilities));
+  });
+  if (personas.length > 0) {
+    issues.unshift(
+      `${where} agent${personas.length > 1 ? 's' : ''} #${personas.join(', #')} name a persona and an instruction, ` +
+        `but these agents are not personas: each is ${shape} and does its prompt with those abilities. ` +
+        'To run personas side by side, call run_subagents instead.',
+    );
+  }
+  return issues;
+}
+
+/**
+ * What each state needs that the graph checks cannot see, named field by
+ * field. Runs on the definition AS WRITTEN: normalisation backfills empty
+ * defaults (an empty Foreach collection, a blank targetState), which would
+ * turn a missing field into a silent no-op.
+ */
+export function checkStateFields(config: StateGraphConfig): string[] {
+  const issues: string[] = [];
+  for (const state of config.states) {
+    if (!state || typeof state !== 'object' || !isText(state.name)) continue;
+    const s = state as unknown as Record<string, unknown>;
+    const where = `State '${state.name}' (${String(s.type)})`;
+    const need = (field: string, what: string) => {
+      if (!isText(s[field])) issues.push(`${where} has no "${field}" — ${what}.`);
+    };
+    issues.push(...checkTransitions(where, s.transitions));
+    issues.push(...checkAbilities(where, s.abilities));
+    switch (state.type) {
+      case 'SimpleTask':
+        need('prompt', 'what the model does in this state');
+        break;
+      case 'Decision':
+        if (s.mode !== undefined && s.mode !== 'auto' && s.mode !== 'manual') {
+          issues.push(`${where}: "mode" is "auto" (decisionProvider + conditions) or "manual" (decisionPrompt).`);
+        }
+        break;
+      case 'Foreach':
+        if (!s.collectionProvider || typeof s.collectionProvider !== 'object') {
+          issues.push(`${where} has no "collectionProvider" — the provider that returns the list to iterate.`);
+        }
+        need('iteratorParam', 'the param each item is bound to');
+        need('repeatTransition', 'the worker state run for each item');
+        need('finishTransition', 'the state to go to when the list is done');
+        break;
+      case 'Operation':
+        need('prompt', 'what the model does in this state');
+        need('requiredTransition', 'the tool name the model must call to finish');
+        if (!Array.isArray(s.requiredParams)) {
+          issues.push(`${where} has no "requiredParams" — a list of {name, type, description, required}.`);
+        }
+        need('targetState', 'the state to go to once it is called');
+        break;
+      case 'Subagent':
+        need('workflowId', 'the registry workflow to run');
+        need('targetState', 'the state to go to when it finishes');
+        break;
+      case 'ParallelSubagents':
+        issues.push(...checkParallelAgents(where, s.agents));
+        need('targetState', 'the state to go to once every agent has reported');
+        break;
+      case 'End':
+        if (
+          s.outputParams !== undefined &&
+          !(Array.isArray(s.outputParams) && s.outputParams.every((p) => typeof p === 'string'))
+        ) {
+          issues.push(
+            `${where}: "outputParams" is a list of parameter names such as ["report"], not ` +
+              `${Array.isArray(s.outputParams) ? 'a list of non-strings' : s.outputParams && typeof s.outputParams === 'object' ? 'a map' : `a ${typeof s.outputParams}`}. ` +
+              'Name the params the run should return; set them earlier (an outputKey, parameterMappings).',
+          );
+        }
+        break;
+      default:
+        break;
+    }
+  }
+  return issues;
+}
+
 /** Whether the definition contains a HumanInTheLoop state. */
 export function containsHumanInTheLoop(config: StateGraphConfig): boolean {
   return config.states.some((s) => s.type === 'HumanInTheLoop');
@@ -150,6 +308,8 @@ export function validateAdhocWorkflowDefinition(input: unknown): AdhocWorkflowVa
       }
     }
   }
+
+  issues.push(...checkStateFields(raw));
 
   for (const name of findDanglingStates(config)) {
     issues.push(
@@ -202,6 +362,7 @@ export function buildValidatorInstruction(
   config: StateGraphConfig,
   validation: AdhocWorkflowValidation,
   workingDirectory?: string,
+  formatDocs?: string,
 ): string {
   const parts: string[] = [];
   parts.push(
@@ -214,7 +375,7 @@ export function buildValidatorInstruction(
     '- every state type is used correctly (required fields, edge semantics: transitions, HumanInTheLoop option transitions, Foreach repeat/finish, Operation/Subagent targetState);',
   );
   parts.push(
-    '- every ability a state declares is one the system can actually provide (file:read, file:write, internet:fetch, shell:exec, file:structured:*, skill:subagent, knowledge:*, hardware:queue);',
+    '- every ability a state declares is one the system can actually provide (the ability catalogue in the format reference below — a state with an unknown ability silently gets no tools);',
   );
   parts.push(
     '- every Subagent state\'s workflowId names a workflow that exists (list ~/.synagent/workflows or the repo\'s packages/core/workflows to check);',
@@ -248,5 +409,124 @@ export function buildValidatorInstruction(
     parts.push('');
     parts.push(`Static-check warnings: ${validation.warnings.join(' ')}`);
   }
+  if (formatDocs) {
+    parts.push('');
+    parts.push('The format reference (authoritative — it is generated from this deployment):');
+    parts.push('');
+    parts.push(formatDocs);
+  }
   return parts.join('\n');
+}
+
+/** What the ad-hoc docs list besides the format itself. */
+export interface AdhocDocsContext {
+  /** Connections a state or a ParallelSubagents agent may name by id. */
+  connections?: Array<{ id: string; name?: string; provider?: string; model?: string }>;
+  /** Registry workflows a Subagent state may run. */
+  workflows?: Array<{ id: string; description?: string }>;
+}
+
+/** The worked example in the docs; a test keeps it passing validation. */
+export const ADHOC_WORKFLOW_EXAMPLE: StateGraphConfig = {
+  name: 'survey',
+  version: '1.0.0',
+  initialState: 'explore',
+  inputParameters: [{ name: 'topic', type: 'string', required: true, description: 'What to survey' }],
+  states: [
+    {
+      type: 'ParallelSubagents',
+      name: 'explore',
+      description: 'Two read-only explorers at once',
+      agents: [
+        {
+          label: 'code',
+          prompt: 'Map how ${topic} is implemented in this checkout. Cite files and lines.',
+          abilities: ['file:read', 'file:search', 'file:list'],
+          outputKey: 'codeFindings',
+        },
+        {
+          label: 'web',
+          prompt: 'Find how other projects implement ${topic}. Cite your sources.',
+          abilities: ['internet:search', 'internet:fetch'],
+          outputKey: 'webFindings',
+        },
+      ],
+      targetState: 'write',
+    },
+    {
+      type: 'Operation',
+      name: 'write',
+      description: 'Merge the findings into one report',
+      prompt:
+        'Here:\n${codeFindings}\n\nElsewhere:\n${webFindings}\n\nWrite one report comparing them, ' +
+        'and hand it in with submit_report.',
+      abilities: [],
+      requiredTransition: 'submit_report',
+      requiredParams: [{ name: 'report', type: 'string', description: 'The whole report', required: true }],
+      targetState: 'end',
+    },
+    { type: 'End', name: 'end', description: 'Done', outputParams: ['report', 'codeFindings', 'webFindings'] },
+  ],
+};
+
+function listOr(lines: string[], none: string): string {
+  return lines.length > 0 ? lines.join('\n') : none;
+}
+
+/**
+ * The full documentation `run_adhoc_workflow` returns for its
+ * `showWorkflowDocs` action: how an ad-hoc run behaves, the connections and
+ * workflows a definition may name here, a worked example, and the workflow
+ * format reference the editor works from (with this deployment's abilities
+ * and harness nodes). A model that wrote run_subagents' persona shape into a
+ * ParallelSubagents state had nothing but a one-line list of state types.
+ */
+export function buildAdhocWorkflowDocs(ctx: AdhocDocsContext = {}): string {
+  const connections = listOr(
+    (ctx.connections ?? []).map((c) => {
+      const what = [c.provider, c.model].filter(Boolean).join(' ');
+      return `- ${c.id}${c.name && c.name !== c.id ? ` — ${c.name}` : ''}${what ? ` (${what})` : ''}`;
+    }),
+    '(none listed)',
+  );
+  const workflows = listOr(
+    (ctx.workflows ?? []).map((w) => {
+      const about = (w.description ?? '').split(/(?<=\.)\s/)[0].slice(0, 160);
+      return `- ${w.id}${about ? ` — ${about}` : ''}`;
+    }),
+    '(none listed)',
+  );
+  return [
+    '# Writing a workflow for run_adhoc_workflow',
+    '',
+    'Pass the whole StateGraphConfig as `definition`, and its inputs as `params`. The reference after the ' +
+      'example is the one the workflow editor works from: where it names an editor tool (set_input_parameters, ' +
+      'set_error_transition, …), write that field into the definition directly.',
+    '',
+    '== AD-HOC RUNS ==',
+    '- Before anything runs, the definition is checked (shape, each state\'s fields, reachability, termination), ' +
+      'then the adhoc-workflow-runner persona checks it semantically (abilities, workflow ids, commands that must ' +
+      'exist) and may repair it.',
+    '- `params` are the run\'s inputs: declare them in inputParameters and use them as ${name} in prompts. An ' +
+      'input of type projectDirectory you leave out is set to your working directory.',
+    '- No human is present: HumanInTheLoop is refused. Use a manual Decision, or a SimpleTask that decides.',
+    '- Every state runs on YOUR model unless it names a connectionId (a SimpleTask, Decision, Operation or ' +
+      'Subagent state, a parallel Foreach, or one ParallelSubagents agent). Connections here:',
+    connections,
+    '- A Subagent state\'s workflowId names a registry workflow. Workflows here:',
+    workflows,
+    '- What comes back: the End state\'s outputParams, one section each — so list there everything the caller ' +
+      'needs (every ParallelSubagents outputKey you want to see, the final report). Without outputParams the run ' +
+      'returns all of its parameters as JSON.',
+    '- To run several PERSONAS side by side, call run_subagents. A ParallelSubagents agent is a prompt with ' +
+      'abilities, not a persona.',
+    '- Nothing is saved: the definition lives as long as the run.',
+    '',
+    '== EXAMPLE: two explorers at once, then one report ==',
+    '```json',
+    JSON.stringify(ADHOC_WORKFLOW_EXAMPLE, null, 2),
+    '```',
+    '',
+    buildWorkflowFormatReference(),
+  ].join('\n');
 }

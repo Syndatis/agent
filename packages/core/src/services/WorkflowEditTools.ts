@@ -15,6 +15,9 @@ import {
   type StateType,
   type TransitionConfig,
   type HumanOption,
+  type OperationStateConfig,
+  type ParallelSubagentsStateConfig,
+  type SubagentStateConfig,
   type WorkflowParameter,
 } from '../types/state-machine.js';
 
@@ -63,8 +66,12 @@ export function normalizeStateConfig(state: StateConfig): StateConfig {
  */
 export function normalizeStateGraphConfig(config: StateGraphConfig): StateGraphConfig {
   if (!config?.states) return config;
+  // A model writes `"version": 1` as often as `"1.0.0"`; the strict guard
+  // wants a string, and the number carries the same meaning.
+  const version: unknown = config.version;
   return {
     ...config,
+    ...(typeof version === 'number' ? { version: String(version) } : {}),
     description: config.description ?? '',
     states: config.states.map((s) => normalizeStateConfig(s)),
   };
@@ -227,8 +234,7 @@ export function updateState(
           if (o.transition === args.name) o.transition = newName;
         }
       }
-      if (s.type === 'Operation' && s.targetState === args.name) s.targetState = newName;
-      if (s.type === 'Subagent' && s.targetState === args.name) s.targetState = newName;
+      if (hasTargetState(s) && s.targetState === args.name) s.targetState = newName;
     }
   }
   next.states[idx] = ensureDefaults({ ...next.states[idx], ...updates, name: newName } as StateConfig);
@@ -256,8 +262,7 @@ export function deleteState(current: StateGraphConfig, args: { name: string }): 
     if (s.type === 'HumanInTheLoop' && Array.isArray(s.options)) {
       s.options = s.options.filter((o) => o.transition !== args.name);
     }
-    if (s.type === 'Operation' && s.targetState === args.name) s.targetState = '';
-    if (s.type === 'Subagent' && s.targetState === args.name) s.targetState = '';
+    if (hasTargetState(s) && s.targetState === args.name) s.targetState = '';
   }
   if (next.initialState === args.name) {
     next.initialState = next.states[0]?.name ?? '';
@@ -325,7 +330,8 @@ export function addTransition(
       break;
     }
     case 'Operation':
-    case 'Subagent': {
+    case 'Subagent':
+    case 'ParallelSubagents': {
       state.targetState = t.target;
       break;
     }
@@ -532,7 +538,7 @@ export const TOOL_DESCRIPTORS: ToolDescriptor[] = [
     name: 'add_state',
     description: 'Append a new state to the workflow. The state must have a unique name and a known type. The `state` object accepts every field for its type (see `update_state` for the per-type field list).',
     parameters: [
-      { name: 'state', type: 'object', description: 'StateConfig payload. Always: type, name, description. Plus per type — SimpleTask: prompt, abilities[], transitions[]. Decision: mode("auto"|"manual"), decisionProvider (auto) | decisionPrompt+abilities (manual), transitions[]. Foreach: collectionProvider, iteratorParam, indexParam?, repeatTransition, finishTransition. HumanInTheLoop: prompt, options[], defaultOption?, notifications?, conversationId?, mode?("select"|"form"), cacheResponses?. Operation: prompt, requiredTransition, requiredParams[], targetState, abilities?. Subagent: workflowId, inputMappings?, returnParams?, outputMappings?, connectionId?, targetState. End: outputParams?, successMessage?. Any state also: historyMode?("clear"|"retain"|"spawn"), errorTransition? (prefer set_error_transition).', required: true },
+      { name: 'state', type: 'object', description: 'StateConfig payload. Always: type, name, description. Plus per type — SimpleTask: prompt, abilities[], transitions[]. Decision: mode("auto"|"manual"), decisionProvider (auto) | decisionPrompt+abilities (manual), transitions[]. Foreach: collectionProvider, iteratorParam, indexParam?, repeatTransition, finishTransition. HumanInTheLoop: prompt, options[], defaultOption?, notifications?, conversationId?, mode?("select"|"form"), cacheResponses?. Operation: prompt, requiredTransition, requiredParams[], targetState, abilities?. Subagent: workflowId, inputMappings?, returnParams?, outputMappings?, connectionId?, targetState. ParallelSubagents: agents[] (each {label, prompt, outputKey, abilities?, connectionId?, optional?}), targetState, maxChildIterations?. End: outputParams?, successMessage?. Any state also: historyMode?("clear"|"retain"|"spawn"), errorTransition? (prefer set_error_transition).', required: true },
       { name: 'setAsInitial', type: 'boolean', description: 'Mark this state as the initial state', required: false },
     ],
   },
@@ -541,7 +547,7 @@ export const TOOL_DESCRIPTORS: ToolDescriptor[] = [
     description: 'Patch an existing state by merging `updates` into it. Renames cascade across initialState and any transition targets. Use this to set any per-type field that lacks a dedicated tool.',
     parameters: [
       { name: 'name', type: 'string', description: 'Current name of the state to modify', required: true },
-      { name: 'updates', type: 'object', description: 'Partial StateConfig fields to merge in. Settable fields by type — SimpleTask: prompt, abilities[], transitions[]. Decision: mode, decisionProvider, decisionPrompt, abilities[], transitions[]. Foreach: collectionProvider, iteratorParam, indexParam, repeatTransition, finishTransition. HumanInTheLoop: prompt, options[], defaultOption, notifications[], conversationId, mode, cacheResponses. Operation: prompt, requiredTransition, requiredParams[], targetState, abilities[]. Subagent: workflowId, inputMappings, returnParams[], outputMappings, connectionId, targetState. End: outputParams[], successMessage. Any state: historyMode("clear"|"retain"|"spawn"), errorTransition (or use set_error_transition). NOTE: per-state `timeout` only applies to HumanInTheLoop; `maxRetries`/`spawnConfig` are not honored by the runtime — do not set them.', required: true },
+      { name: 'updates', type: 'object', description: 'Partial StateConfig fields to merge in. Settable fields by type — SimpleTask: prompt, abilities[], transitions[]. Decision: mode, decisionProvider, decisionPrompt, abilities[], transitions[]. Foreach: collectionProvider, iteratorParam, indexParam, repeatTransition, finishTransition. HumanInTheLoop: prompt, options[], defaultOption, notifications[], conversationId, mode, cacheResponses. Operation: prompt, requiredTransition, requiredParams[], targetState, abilities[]. Subagent: workflowId, inputMappings, returnParams[], outputMappings, connectionId, targetState. ParallelSubagents: agents[], targetState, maxChildIterations. End: outputParams[], successMessage. Any state: historyMode("clear"|"retain"|"spawn"), errorTransition (or use set_error_transition). NOTE: per-state `timeout` only applies to HumanInTheLoop; `maxRetries`/`spawnConfig` are not honored by the runtime — do not set them.', required: true },
     ],
   },
   {
@@ -553,7 +559,7 @@ export const TOOL_DESCRIPTORS: ToolDescriptor[] = [
   },
   {
     name: 'add_transition',
-    description: 'Add an outgoing transition to a state. For Foreach states pass foreachSlot=repeat|finish; Operation/Subagent set targetState.',
+    description: 'Add an outgoing transition to a state. For Foreach states pass foreachSlot=repeat|finish; Operation/Subagent/ParallelSubagents set targetState.',
     parameters: [
       { name: 'fromState', type: 'string', description: 'Source state name', required: true },
       { name: 'transition', type: 'object', description: 'Transition payload — { name, target, description?, llmVisible?, condition?, parameterMappings?, record? } where record:{ conversationId, role?("user"|"agent") } captures a message into a named bucket that survives historyMode:"clear". For HumanInTheLoop pass HumanOption fields { name, label, transition(target), description?, requiredParams?, parameterMappings? } where requiredParams are typed input fields { name, type("string"|"number"|"boolean"|"text"), label, placeholder?, required?, defaultValue? }.', required: true },
@@ -653,6 +659,18 @@ export interface OutgoingEdge {
   source: 'transition' | 'option' | 'foreachRepeat' | 'foreachFinish' | 'targetState' | 'errorTransition';
 }
 
+/**
+ * The state types whose one exit is `targetState`. Every place that follows
+ * or rewrites edges goes through this: ParallelSubagents was missing from the
+ * hand-written lists, so the ad-hoc validator refused every definition using
+ * it as a dead end, and the editor's rename/delete left its edge dangling.
+ */
+export function hasTargetState(
+  state: StateConfig,
+): state is OperationStateConfig | SubagentStateConfig | ParallelSubagentsStateConfig {
+  return state.type === 'Operation' || state.type === 'Subagent' || state.type === 'ParallelSubagents';
+}
+
 export function getOutgoingEdges(state: StateConfig): OutgoingEdge[] {
   const edges: OutgoingEdge[] = [];
   const sa = state as unknown as Record<string, unknown>;
@@ -673,9 +691,8 @@ export function getOutgoingEdges(state: StateConfig): OutgoingEdge[] {
     if (repeat) edges.push({ target: repeat, label: 'repeat', source: 'foreachRepeat' });
     if (finish) edges.push({ target: finish, label: 'finish', source: 'foreachFinish' });
   }
-  if ((state.type === 'Operation' || state.type === 'Subagent')) {
-    const target = (state as unknown as { targetState?: string }).targetState;
-    if (target) edges.push({ target, label: 'complete', source: 'targetState' });
+  if (hasTargetState(state) && state.targetState) {
+    edges.push({ target: state.targetState, label: 'complete', source: 'targetState' });
   }
   const errorTransition = sa.errorTransition as string | undefined;
   if (errorTransition) edges.push({ target: errorTransition, label: 'error', source: 'errorTransition' });
@@ -697,6 +714,7 @@ export function buildGraphDot(config: StateGraphConfig): string {
     HumanInTheLoop: '#48bb78',
     Operation: '#ed64a6',
     Subagent: '#7c5fc2',
+    ParallelSubagents: '#5a67d8',
     End: '#fc8181',
   };
   const safe = (id: string) => `"${id.replace(/"/g, '\\"')}"`;
@@ -861,7 +879,7 @@ export const VIEW_FUNCTIONS: Record<string, ViewFn> = {
         });
       }
     }
-    if ((state.type === 'Operation' || state.type === 'Subagent') && args.transitionName === 'complete') {
+    if (hasTargetState(state) && args.transitionName === 'complete') {
       return JSON.stringify({
         slot: 'targetState',
         target: (state as unknown as { targetState?: string }).targetState ?? null,

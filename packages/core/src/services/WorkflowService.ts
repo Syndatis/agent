@@ -244,6 +244,16 @@ export class WorkflowService {
     if (!config.name) issues.push('Workflow must have a "name"');
     if (!config.version) issues.push('Workflow must have a "version"');
     if (!config.initialState) issues.push('Workflow must have an "initialState"');
+    // The strict guard below only says "does not match"; name the field. A
+    // numeric version got exactly that, and nothing else, back.
+    for (const field of ['name', 'version', 'initialState'] as const) {
+      const value: unknown = config[field];
+      if (value && typeof value !== 'string') {
+        issues.push(
+          `Workflow "${field}" must be a string${field === 'version' ? ' such as "1.0.0"' : ''}, not the ${typeof value} ${JSON.stringify(value)}`,
+        );
+      }
+    }
     if (!Array.isArray(config.states)) {
       issues.push('Workflow must have a "states" array');
       return { isValid: issues.length === 0, issues };

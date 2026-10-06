@@ -236,6 +236,77 @@ describe('ParallelSubagents state', () => {
     expect(agent.getCurrentState()).toBe('END');
   });
 
+  it('an agent naming no connection runs on the default one, on an executor of its own', async () => {
+    // An ad-hoc workflow's agents usually name none: the caller's connection
+    // is the default, and it is never shared between agents.
+    const built: ReportingExecutor[] = [];
+    const lookup = vi.spyOn(ConnectionService, 'getConnection');
+    vi.spyOn(ConnectionService, 'createExecutor').mockImplementation(async (conn: any) => {
+      const exec = new ReportingExecutor(conn.id);
+      built.push(exec);
+      return exec as any;
+    });
+    const config: StateGraphConfig = {
+      name: 'default-connection-test',
+      version: '1.0.0',
+      initialState: 'explore',
+      maxIterations: 20,
+      states: [
+        {
+          type: 'ParallelSubagents',
+          name: 'explore',
+          description: 'two agents, no connections named',
+          agents: [
+            { label: 'one', prompt: 'explore', outputKey: 'first' },
+            { label: 'two', prompt: 'explore', outputKey: 'second' },
+          ],
+          targetState: 'END',
+        },
+        { type: 'End', name: 'END', description: 'done' },
+      ],
+    };
+    const base = new ReportingExecutor('BASE');
+    const agent = new StateBasedAgentFactory().createAgent(config, {
+      executor: base as any,
+      initialParams: {},
+      defaultConnection: { id: 'chatConn', name: 'chat', provider: 'openai' } as any,
+    });
+    await agent.execute({});
+
+    const params = agent.getStateParameters();
+    expect(params.get('first')).toBe('found by chatConn');
+    expect(params.get('second')).toBe('found by chatConn');
+    expect(built).toHaveLength(2);
+    expect(new Set(built).size).toBe(2);
+    expect(base.ran).toBe(false);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('an agent naming no connection fails, saying so, when the run has no default', async () => {
+    const config: StateGraphConfig = {
+      name: 'no-default-test',
+      version: '1.0.0',
+      initialState: 'explore',
+      maxIterations: 20,
+      states: [
+        {
+          type: 'ParallelSubagents',
+          name: 'explore',
+          description: 'no connection anywhere',
+          agents: [{ label: 'one', prompt: 'explore', outputKey: 'first' }],
+          targetState: 'END',
+        },
+        { type: 'End', name: 'END', description: 'done' },
+      ],
+    };
+    const agent = new StateBasedAgentFactory().createAgent(config, {
+      executor: new ReportingExecutor('BASE') as any,
+      initialParams: {},
+    });
+    await agent.execute({}).catch(() => undefined);
+    expect(String(agent.getStateParameters().get('first'))).toContain('names no connectionId and the run has no default connection');
+  });
+
   it('a failing agent does not abandon its still-running sibling (allSettled join)', async () => {
     // Regression: the join used Promise.all, so the secondary explorer
     // dying on a transient connection error at t+1.5s rejected the whole

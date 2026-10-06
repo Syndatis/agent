@@ -13,6 +13,7 @@ import { resolveProjectWorkingDirectory } from '@syndatis-agent/core/lib/working
 import { getNativePluginLoader } from '@syndatis-agent/core/plugins';
 import { getWorkspaceRegistry, ConnectionService, PersonaService, WorkflowService  } from '@syndatis-agent/core/services';
 import { getHardwareQueueProvider } from '@syndatis-agent/core/services/hardware-queue';
+import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import type { CodingSessionParams } from '@syndatis-agent/session-view';
 
 import { decodeEventLog } from '../instrumentation/event-log.js';
@@ -138,6 +139,7 @@ export class SessionManager {
       workingDirectory,
       workflowRunner,
       descriptiveMode,
+      connection,
     );
 
     if (params.coordinator === true) this.attachCoordinator(executor);
@@ -206,6 +208,7 @@ export class SessionManager {
     workingDirectory?: string,
     workflowRunner?: ChatWorkflowRunner,
     descriptiveMode: boolean = true,
+    connection?: ConnectionConfig,
   ): Promise<MCPClientWrapper | undefined> {
     let mcpClient: MCPClientWrapper | undefined;
     let registered = 0;
@@ -229,6 +232,9 @@ export class SessionManager {
             descriptiveMode,
             // Forward the child run's progress onto this chat's SSE stream.
             instrumentation: executor.getInstrumentation?.() ?? undefined,
+            // What a parallel Foreach sizes from and a ParallelSubagents agent
+            // naming no connection runs on: this chat's own.
+            defaultConnection: connection,
           }),
         ),
       );
@@ -354,6 +360,7 @@ export class SessionManager {
       workingDirectory,
       workflowRunner,
       descriptiveMode,
+      connection,
     );
 
     if (cfg.coordinator === true) this.attachCoordinator(executor);

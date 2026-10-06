@@ -1371,39 +1371,14 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
   private createParallelSubagentsState(config: ParallelSubagentsStateConfig): AgentState {
     const maxChildIterations = config.maxChildIterations ?? 30;
 
-    const runAgent = async (
+    // Minimal one-shot child: do the work with the granted (typically
+    // read-only) abilities, then commit findings via `report`.
+    const runOn = async (
       spec: ParallelAgentSpec,
-      params: Map<string, unknown>,
+      childExecutor: LLMExecutor,
       snapshot: Record<string, unknown>,
       parentAgent: StateMachineAgent,
-    ): Promise<{ outputKey: string; findings: unknown; skipped?: boolean }> => {
-      const { ConnectionService } = await import('../services/ConnectionService.js');
-      const connId = substituteParams(spec.connectionId, params).trim();
-      if (!connId || connId.includes('${')) {
-        // Optional participant whose connection wasn't supplied: skip it
-        // instead of failing the whole state, but still populate its
-        // outputKey so downstream `${outputKey}` references resolve.
-        if (spec.optional) {
-          return {
-            outputKey: spec.outputKey,
-            findings: `(skipped: the "${spec.label}" agent has no connection configured)`,
-            skipped: true,
-          };
-        }
-        throw new Error(
-          `ParallelSubagents state '${config.name}': agent '${spec.label}' has an unresolved connectionId '${spec.connectionId}'.`,
-        );
-      }
-      const conn = await ConnectionService.getConnection(connId);
-      if (!conn) {
-        throw new Error(
-          `ParallelSubagents state '${config.name}': connection '${connId}' (agent '${spec.label}') not found.`,
-        );
-      }
-      const childExecutor = await ConnectionService.createExecutor(conn);
-
-      // Minimal one-shot child: do the work with the granted (typically
-      // read-only) abilities, then commit findings via `report`.
+    ): Promise<{ outputKey: string; findings: unknown }> => {
       const childConfig: StateGraphConfig = {
         name: `${config.name}__${spec.label}`,
         version: '1.0.0',
@@ -1438,6 +1413,49 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
       });
       const childParams = childAgent.getStateParameters();
       return { outputKey: spec.outputKey, findings: childParams.get('findings') ?? '' };
+    };
+
+    const runAgent = async (
+      spec: ParallelAgentSpec,
+      params: Map<string, unknown>,
+      snapshot: Record<string, unknown>,
+      parentAgent: StateMachineAgent,
+    ): Promise<{ outputKey: string; findings: unknown; skipped?: boolean }> => {
+      const { ConnectionService } = await import('../services/ConnectionService.js');
+      if (!spec.connectionId?.trim()) {
+        // No connection named: the workflow's default one, on an executor of
+        // the agent's own (the parent's cannot be shared between agents).
+        const fallback = this.parentOptions?.defaultConnection;
+        if (!fallback) {
+          throw new Error(
+            `ParallelSubagents state '${config.name}': agent '${spec.label}' names no connectionId and the run has no default connection.`,
+          );
+        }
+        return runOn(spec, await ConnectionService.createExecutor(fallback), snapshot, parentAgent);
+      }
+      const connId = substituteParams(spec.connectionId, params).trim();
+      if (!connId || connId.includes('${')) {
+        // Optional participant whose connection wasn't supplied: skip it
+        // instead of failing the whole state, but still populate its
+        // outputKey so downstream `${outputKey}` references resolve.
+        if (spec.optional) {
+          return {
+            outputKey: spec.outputKey,
+            findings: `(skipped: the "${spec.label}" agent has no connection configured)`,
+            skipped: true,
+          };
+        }
+        throw new Error(
+          `ParallelSubagents state '${config.name}': agent '${spec.label}' has an unresolved connectionId '${spec.connectionId}'.`,
+        );
+      }
+      const conn = await ConnectionService.getConnection(connId);
+      if (!conn) {
+        throw new Error(
+          `ParallelSubagents state '${config.name}': connection '${connId}' (agent '${spec.label}') not found.`,
+        );
+      }
+      return runOn(spec, await ConnectionService.createExecutor(conn), snapshot, parentAgent);
     };
 
     const entryAction: EntryActionFunction = async (params, parentAgent) => {

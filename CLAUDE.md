@@ -570,23 +570,43 @@ identical results) and stop at 45 s with `truncated: true`.
 - `run_adhoc_workflow` lets a chat / Coder++ / Orchestrator agent define a
   workflow INLINE (a `StateGraphConfig` passed as the `definition` argument)
   and run it. Nothing is persisted.
-- Validation runs in three layers before anything executes: the shape linter
+- Validation runs in four layers before anything executes: the shape linter
   (`WorkflowService.validate`), reachability (`findDanglingStates`) plus
-  dangling edge targets, and `validateTermination` — reverse reachability from
+  dangling edge targets, `validateTermination` — reverse reachability from
   the End states, so a graph whose only reachable states form a cycle is
   refused (nothing else in the codebase checks this; `maxIterations` is the
-  runtime backstop). A failing definition comes back as `{ok:false, issues}`
-  naming the exact state.
-- The semantic pass is delegated to the `adhoc-workflow-runner` persona, which
-  carries the full format documentation in its prompt and a minimal tool set
-  (`fs_read`/`fs_search`/`fs_glob` + `shell_exec`, so it can TEST that a
-  command a prompt names actually exists). It returns the final definition in a
-  fenced json block; the tool re-validates it, then runs it in-process via
-  `spawnWorkflowOnExecutor`.
-- Guard rails: `HumanInTheLoop` states are refused (no human is present),
-  read-only runs refuse write-granting definitions, and per-state
-  `connectionId` overrides are NOT honoured (the run shares the caller's
-  executor) — use a registry workflow for multi-model runs.
+  runtime backstop) — and `checkStateFields`, each state type's fields by
+  name, on the definition AS WRITTEN (normalisation backfills empty defaults
+  that would run as silent no-ops). A failing definition comes back as
+  `{ok:false, issues}` naming the exact state and field, and pointing at the
+  docs. Every shipped run-once workflow must pass (`adhocWorkflow.test.ts`).
+- **`action: "showWorkflowDocs"`** returns the full documentation
+  (`buildAdhocWorkflowDocs`): how an ad-hoc run behaves, the connections and
+  workflows here, a worked example, and `WORKFLOW_FORMAT_REFERENCE` — the
+  workflow editor's own reference (`WorkflowEditorPrompt.ts`), with the live
+  ability catalogue and the harness nodes (`setHarnessCatalogueSource`,
+  registered by `registerHarnessProvider`). The validator persona gets the
+  same text with each request. Before, the format lived only in that
+  persona's prompt, which runs after the static checks pass: a chat that
+  wrote run_subagents' `{persona, instruction}` shape into a
+  ParallelSubagents state was told "does not match StateGraphConfig schema"
+  (a numeric `version`) and never what was wrong.
+- **`targetState` edges go through `hasTargetState`** (Operation, Subagent,
+  ParallelSubagents). ParallelSubagents was missing from the hand-written
+  lists, so every ad-hoc definition using it was refused as a dead end, and
+  the editor's rename/delete/add-transition skipped its edge.
+- The semantic pass is delegated to the `adhoc-workflow-runner` persona, with
+  a minimal tool set (`fs_read`/`fs_search`/`fs_glob` + `shell_exec`, so it
+  can TEST that a command a prompt names actually exists). It returns the
+  final definition in a fenced json block; the tool re-validates it, then
+  runs it in-process via `spawnWorkflowOnExecutor`.
+- **What comes back** is the End state's `outputParams`, one section each
+  (`runReport`); without them, every state parameter as JSON.
+- Guard rails: `HumanInTheLoop` states are refused (no human is present) and
+  read-only runs refuse write-granting definitions. States run on the
+  caller's executor unless they name a `connectionId`; a ParallelSubagents
+  agent naming none runs on the caller's connection (`defaultConnection`),
+  on an executor of its own.
 - Wiring: `SessionManager.attachToolSources` adds the tool to EVERY chat (a
   plain chat gets no plugin tools otherwise); `attachPersonaTools` adds it to
   every persona subagent except read-only ones; the `adhoc-workflow` native

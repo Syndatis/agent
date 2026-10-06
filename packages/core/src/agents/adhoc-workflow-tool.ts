@@ -24,9 +24,14 @@
  *     built from the default connection.
  *
  * Nothing is persisted: an ad-hoc workflow lives exactly as long as its
- * report. The executor is shared with the caller, so per-agent
- * `connectionId` overrides inside the definition are NOT honoured — use a
- * registry workflow for that.
+ * report. States run on the caller's executor unless they name a
+ * `connectionId`; a ParallelSubagents agent without one gets an executor of
+ * its own on the caller's connection (`defaultConnection`).
+ *
+ * `action: "showWorkflowDocs"` returns the full format documentation
+ * (`buildAdhocWorkflowDocs`) and runs nothing. Before it, the tool's own
+ * description was all a model had, and the format documentation sat in the
+ * validator persona's prompt — which only runs once the static checks pass.
  */
 
 import type { LLMExecutor, Tool } from '../classes/LLMExecutor.js';
@@ -35,12 +40,14 @@ import { saveReportFiles } from '../lib/report-files.js';
 import { getExplicitWorkingDirectory } from '../lib/working-directory.js';
 import {
   ADHOC_WORKFLOW_PERSONA_ID,
+  buildAdhocWorkflowDocs,
   buildValidatorInstruction,
   containsHumanInTheLoop,
   extractDefinitionFromReport,
   validateAdhocWorkflowDefinition,
 } from '../services/AdhocWorkflowService.js';
 import { ConnectionService } from '../services/ConnectionService.js';
+import { WorkflowService } from '../services/WorkflowService.js';
 import type { ConnectionConfig } from '../types/connection.js';
 
 import { spawnWorkflowOnExecutor, type AnswerAsHuman } from './workflow-spawn.js';
@@ -49,6 +56,10 @@ export const ADHOC_WORKFLOW_TOOL_NAME = 'run_adhoc_workflow';
 
 /** Reports longer than this are truncated inline; the file has the full text. */
 const INLINE_REPORT_CAP = 16_000;
+
+export const SHOW_WORKFLOW_DOCS = 'showWorkflowDocs';
+
+const DOCS_HINT = `The full format: call ${ADHOC_WORKFLOW_TOOL_NAME} with action "${SHOW_WORKFLOW_DOCS}".`;
 
 export interface AdhocWorkflowToolContext {
   /** The caller's executor — the workflow runs on it (preferred path). */
@@ -74,30 +85,87 @@ function fail(
   return JSON.stringify({ ok: false, error, ...extra });
 }
 
+/**
+ * The documentation for `showWorkflowDocs`, with the connections and
+ * workflows a definition may name. Either list failing to load leaves it
+ * out rather than failing the docs.
+ */
+async function workflowDocs(): Promise<string> {
+  const [connections, workflows] = await Promise.all([
+    ConnectionService.listConnections().catch(() => []),
+    WorkflowService.listWorkflows().catch(() => []),
+  ]);
+  return buildAdhocWorkflowDocs({
+    connections: connections.map((c) => ({ id: c.id, name: c.name, provider: c.provider, model: c.model })),
+    workflows: workflows.map((w) => ({ id: w.id, description: w.config.description })),
+  });
+}
+
+function section(name: string, value: unknown): string {
+  const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+  return `## ${name}\n\n${text}`;
+}
+
+/**
+ * What a run hands back. The run's `__result` is every state parameter as
+ * JSON; when the End state named outputParams (`__output`), those are the
+ * report — one section each, with the success message and any error summary.
+ */
+export function runReport(output: Record<string, unknown> | undefined): string {
+  const raw = output?.__result;
+  if (typeof raw !== 'string') return JSON.stringify(output ?? {}, null, 2);
+  let params: Record<string, unknown>;
+  try {
+    params = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return raw;
+  }
+  const chosen = params?.__output;
+  if (!chosen || typeof chosen !== 'object' || Object.keys(chosen).length === 0) return raw;
+  const parts: string[] = [];
+  if (typeof params.__successMessage === 'string' && params.__successMessage) parts.push(params.__successMessage);
+  for (const [name, value] of Object.entries(chosen as Record<string, unknown>)) parts.push(section(name, value));
+  if (typeof params.errorSummary === 'string' && params.errorSummary) parts.push(section('errors', params.errorSummary));
+  return parts.join('\n\n');
+}
+
 export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Tool {
   return {
     name: ADHOC_WORKFLOW_TOOL_NAME,
     description:
       'Define a workflow INLINE and run it, after validation. Pass the complete StateGraphConfig as ' +
-      '`definition` (an object, or a JSON string). The definition is checked first — shape, graph ' +
-      'reachability and termination (every path must reach an End state) — and then verified ' +
-      'semantically by the ad-hoc-workflow-runner persona (state-type usage, abilities that exist, ' +
-      'shell commands that are installed). Only a definition that passes both is run. Returns ' +
-      '{ok:true,output:{__result}} with the workflow’s report, or {ok:false,error,issues} with what ' +
-      'to fix. HumanInTheLoop states are refused (no human is present). Per-state connectionId ' +
-      'overrides are not honoured — use a registry workflow for multi-model runs.',
+      '`definition` (an object, or a JSON string). The definition is checked first — every state\'s ' +
+      'fields, graph reachability and termination (every path must reach an End state) — and then ' +
+      'verified semantically by the ad-hoc-workflow-runner persona (abilities that exist, shell ' +
+      'commands that are installed). Only a definition that passes both is run. Returns ' +
+      '{ok:true,output:{__result}} with the End state\'s outputParams as the report, or ' +
+      '{ok:false,error,issues} with what to fix. HumanInTheLoop states are refused (no human is ' +
+      `present). Call with action "${SHOW_WORKFLOW_DOCS}" (no definition) for the full documentation — ` +
+      'every state type\'s fields, transitions, providers, the abilities, connections and workflows ' +
+      'available here, and a worked example; read it before writing anything beyond SimpleTask → End. ' +
+      'To run several personas side by side, use run_subagents instead.',
     parameters: [
+      {
+        name: 'action',
+        type: 'string',
+        description:
+          `"run" (the default) validates and runs \`definition\`. "${SHOW_WORKFLOW_DOCS}" returns the full ` +
+          'workflow documentation and runs nothing.',
+        required: false,
+      },
       {
         name: 'definition',
         type: 'object',
         description:
-          'The complete StateGraphConfig: {name, version, initialState, states:[…]}. Eight state types: ' +
-          'SimpleTask (prompt, abilities, transitions), Foreach (collectionProvider, iteratorParam, ' +
-          'repeatTransition, finishTransition), Decision (mode, transitions), HumanInTheLoop (REFUSED ' +
-          'here), Operation (requiredTransition, requiredParams, targetState), Subagent (workflowId, ' +
-          'targetState), ParallelSubagents (agents, targetState), End (outputParams). Every state needs ' +
-          'name/type/description; every non-End state needs outgoing edges that reach an End.',
-        required: true,
+          'The complete StateGraphConfig: {name, version: "1.0.0", initialState, inputParameters?, states:[…]}. ' +
+          'Every state has type, name, description. A transition is {name, target}. SimpleTask: prompt, ' +
+          'abilities ["file:read", …], transitions. Decision: mode "auto"|"manual", decisionProvider or ' +
+          'decisionPrompt, transitions. Foreach: collectionProvider, iteratorParam, repeatTransition, ' +
+          'finishTransition. Operation: prompt, requiredTransition, requiredParams, targetState. Subagent: ' +
+          'workflowId, targetState. ParallelSubagents: agents [{label, prompt, outputKey, abilities?, ' +
+          'connectionId?}], targetState — agents are prompts, not personas. End: outputParams ["name", …]. ' +
+          `HumanInTheLoop is refused. Required unless action is "${SHOW_WORKFLOW_DOCS}".`,
+        required: false,
       },
       {
         name: 'params',
@@ -117,6 +185,15 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
     executor: async (args: Record<string, unknown>): Promise<string> => {
       const workingDirectory = ctx.workingDirectory ?? getExplicitWorkingDirectory();
       try {
+        const action = typeof args.action === 'string' && args.action.trim() ? args.action.trim() : 'run';
+        if (action.toLowerCase() === SHOW_WORKFLOW_DOCS.toLowerCase()) return await workflowDocs();
+        if (action !== 'run') {
+          return fail(`Unknown action '${action}'. Use "run" (the default) or "${SHOW_WORKFLOW_DOCS}".`, { stage: 'parse' });
+        }
+        if (args.definition === undefined || args.definition === null || args.definition === '') {
+          return fail(`\`definition\` is required to run a workflow. ${DOCS_HINT}`, { stage: 'parse' });
+        }
+
         // ---- 1. parse -------------------------------------------------------
         let definition: unknown = args.definition;
         if (typeof definition === 'string') {
@@ -134,7 +211,7 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
         const staticResult = validateAdhocWorkflowDefinition(definition);
         if (!staticResult.ok || !staticResult.config) {
           return fail(
-            `The workflow definition is not valid:\n- ${staticResult.issues.join('\n- ')}`,
+            `The workflow definition is not valid:\n- ${staticResult.issues.join('\n- ')}\n\n${DOCS_HINT}`,
             { stage: 'static-validation', issues: staticResult.issues },
           );
         }
@@ -169,7 +246,7 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
         const { getSubagentHost } = await import('../lib/subagent-host.js');
         const sub = await runPersonaSubagent({
           personaId: ADHOC_WORKFLOW_PERSONA_ID,
-          instruction: buildValidatorInstruction(config, staticResult, workingDirectory),
+          instruction: buildValidatorInstruction(config, staticResult, workingDirectory, await workflowDocs()),
           workingDirectory,
           host: getSubagentHost(),
         });
@@ -234,10 +311,7 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
           });
         }
 
-        const report =
-          typeof result.output?.__result === 'string'
-            ? (result.output.__result as string)
-            : JSON.stringify(result.output ?? {}, null, 2);
+        const report = runReport(result.output);
         const saved = saveReportFiles(report, 'adhoc-workflow', workingDirectory, args.save_report_to as string | undefined);
         const inline =
           report.length > INLINE_REPORT_CAP

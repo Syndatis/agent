@@ -6,7 +6,11 @@ import {
   addTransition,
   buildGraphDot,
   buildGraphOutline,
+  deleteState,
   findDanglingStates,
+  getOutgoingEdges,
+  normalizeStateGraphConfig,
+  updateState,
   setErrorTransition,
   setInputParameters,
   setOutputParameters,
@@ -159,6 +163,41 @@ describe('findDanglingStates', () => {
       ],
     };
     expect(findDanglingStates(c)).toEqual([]);
+  });
+
+  test('a ParallelSubagents state exits through its targetState — renamed and deleted with it', () => {
+    // Missing from every hand-written list, it read as a dead end: the ad-hoc
+    // validator refused any definition using it.
+    const c: StateGraphConfig = {
+      name: 't',
+      description: '',
+      version: '1.0.0',
+      initialState: 'explore',
+      states: [
+        {
+          type: 'ParallelSubagents',
+          name: 'explore',
+          description: '',
+          agents: [{ label: 'a', prompt: 'look', outputKey: 'found' }],
+          targetState: 'theEnd',
+        },
+        { type: 'End', name: 'theEnd', description: '' } as any,
+      ],
+    };
+    expect(findDanglingStates(c)).toEqual([]);
+    expect(getOutgoingEdges(c.states[0])).toEqual([{ target: 'theEnd', label: 'complete', source: 'targetState' }]);
+    const renamed = updateState(c, { name: 'theEnd', updates: { name: 'finish' } }).config;
+    expect((renamed.states[0] as { targetState: string }).targetState).toBe('finish');
+    const deleted = deleteState(c, { name: 'theEnd' }).config;
+    expect((deleted.states[0] as { targetState: string }).targetState).toBe('');
+    deleted.states.push({ type: 'End', name: 'again', description: '' } as any);
+    const added = addTransition(deleted, { fromState: 'explore', transition: { name: 'complete', target: 'again' } as never });
+    expect(added.success).toBe(true);
+    expect((added.config.states[0] as { targetState: string }).targetState).toBe('again');
+  });
+
+  test('a numeric version is read as the string it means', () => {
+    expect(normalizeStateGraphConfig({ ...baseConfig(), version: 1 as unknown as string }).version).toBe('1');
   });
 
   test('errorTransition counts as edge', () => {

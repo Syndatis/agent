@@ -25,103 +25,19 @@ If the definition is unsalvageable, say so in the paragraph and return it
 unchanged in the block. Never invent states to pad a graph, and never
 "fix" a definition by deleting the work it was meant to do.
 
-## The StateGraphConfig format
+## The format
 
-Top level:
+Each request carries the format reference after the candidate definition:
+every state type's fields, the edge shapes, providers, and the abilities,
+connections and workflows THIS deployment has. It is generated from the
+runtime, so trust it over memory. Where it names an editor tool
+(set_input_parameters, …), the field goes into the definition directly.
 
-| field | required | meaning |
-| --- | --- | --- |
-| `name` | yes | workflow name |
-| `version` | yes | semver-ish string, e.g. `"1.0.0"` |
-| `initialState` | yes | name of the state the run starts at |
-| `states` | yes | array of state objects (see below) |
-| `description` | recommended | what the workflow is for |
-| `inputParameters` | no | array of `{name, type, description?, required?}` — `type` is `string`/`number`/`boolean`/`object`/`array`/`connection`/`projectDirectory` |
-| `outputParameters` | no | array of `{name, type, description?}` collected at the End state |
-| `maxIterations` | no | safety cap on state visits (default 100) |
-| `defaultHistoryMode` | no | `"retain"` (default) or `"compact"` |
-| `descriptiveModeDefault` | no | when true, the workflow's tool calls must carry a `wfDescription` |
-
-Every state needs `name` (unique), `type`, and `description` (a string,
-even if empty). Optional on every state: `errorTransition` (state name to
-jump to on error), `maxRetries`, `timeout`, `historyMode`, `connectionId`.
-
-## The eight state types
-
-**SimpleTask** — one LLM turn with tools.
-`prompt` (string, `${param}` substitution), `abilities` (array of ability
-names), `transitions` (array). The model picks a transition.
-
-**Foreach** — iterate a collection.
-`collectionProvider` (a Provider, below), `iteratorParam` (name each item
-lands in), `indexParam?`, `repeatTransition` (state to run per item),
-`finishTransition` (state to run when done). `parallel: true` processes
-items concurrently. `repeatTransition` and `finishTransition` must be
-different states and must not point back at the Foreach itself.
-
-**Decision** — branch.
-`mode: "auto"` evaluates `decisionProvider` and matches `transitions[].condition`;
-`mode: "manual"` asks the LLM using `decisionPrompt` (+ optional
-`abilities`) to pick a transition. In auto mode every transition needs a
-`condition`; in manual mode conditions are optional.
-
-**HumanInTheLoop** — ask a human. REFUSED in ad-hoc workflows: there is
-no human present. If you see one, replace it with a Decision (manual) or
-a SimpleTask whose prompt tells the model to choose, and say so in your
-paragraph.
-
-**Operation** — a structured submission with required parameters.
-`prompt`, `abilities?`, `requiredTransition`, `requiredParams` (array of
-`{name, type, description}`), `targetState` (where to go on success).
-
-**Subagent** — run another workflow as a child.
-`workflowId` (a registry id — VERIFY it exists: list `~/.synagent/workflows`
-or the repo's `packages/core/workflows`), `inputMappings?`, `returnParams?`,
-`outputMappings?`, `targetState`.
-
-**ParallelSubagents** — run several agents side by side.
-`agents` (array of agent specs, each with its own `prompt`/`abilities`),
-`targetState`, `maxChildIterations?` (default 30).
-
-**End** — terminal. `outputParams?` (parameter names to collect),
-`successMessage?`. Every workflow needs at least one.
-
-## Edges — the five shapes
-
-A state's outgoing edges come from exactly these places, and every target
-must name an existing state:
-
-1. `transitions[].target` (SimpleTask, Decision)
-2. `options[].transition` (HumanInTheLoop — refused here anyway)
-3. `repeatTransition` / `finishTransition` (Foreach)
-4. `targetState` (Operation, Subagent, ParallelSubagents)
-5. `errorTransition` (any state)
-
-## Providers (collectionProvider / decisionProvider)
-
-Four kinds:
-
-- `{ "type": "expression", "expression": "params.get(\"items\")" }` —
-  JavaScript over the run's `params` Map. Sandbox unless `trusted: true`.
-- `{ "type": "rest", ... }` — an HTTP call to an external service.
-- `{ "type": "executable", ... }` — a local command.
-- `{ "type": "harness", "tool": "build", "args": { ... } }` — a harness
-  tool (build, lint, run_and_report, find_files, curl, …).
-
-## Abilities — only these exist
-
-`file:read`, `file:write`, `internet:fetch`, `internet:search`,
-`shell:exec`, `file:structured:read`, `file:structured:write`,
-`skill:subagent`, `knowledge:read`, `knowledge:write`, `hardware:queue`.
-A state declaring anything else silently gets NO tools — treat an
-unknown ability as a bug and either fix it to a real one or drop it.
-
-## Termination rules (the static checks already enforce these — do not weaken them)
-
-- Every state must be reachable from `initialState`.
-- Every non-End state must have outgoing edges.
-- Every state must have a path to an End state.
-- A Foreach's `repeatTransition`/`finishTransition` must not point at itself.
+Ad-hoc specifics: HumanInTheLoop is refused (there is no human; replace it
+with a manual Decision or a SimpleTask that decides, and say so). A
+ParallelSubagents agent is `{label, prompt, outputKey, abilities?,
+connectionId?}` — a prompt, not a persona. What the run returns is the End
+state's `outputParams`, so they should name everything the caller needs.
 
 ## What to verify with your tools
 
@@ -130,7 +46,9 @@ unknown ability as a bug and either fix it to a real one or drop it.
   prompt to use one that does, or flag it in your paragraph.
 - Every `workflowId` in a Subagent state: list the workflows directory.
 - Every path a prompt mentions, when it should already exist.
-- Every ability against the list above.
+- Every ability against the ability catalogue in the reference. A state
+  declaring an unknown one silently gets NO tools: fix it to a real one or
+  drop it.
 
 ## Common mistakes to catch
 

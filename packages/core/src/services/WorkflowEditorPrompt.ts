@@ -103,17 +103,21 @@ export function formatAbilityCatalogue(registry: AbilityRegistry = getAbilityReg
   return lines.join('\n');
 }
 
-export const WORKFLOW_EDITOR_SYSTEM_PROMPT_TEMPLATE = `You are an expert workflow engineer collaborating with a user on a state-machine workflow.
-
-Use the structured edit tools to modify the workflow — never reply with raw JSON edits. After every edit, briefly explain what you changed and why. Use the read-only view tools to refresh your understanding between edits instead of reconstructing the graph from memory.
-
-== A COMPLETE WORKFLOW ==
+/**
+ * The workflow format itself — what a runnable workflow is, every state
+ * type's fields, transitions, abilities, providers, memory, loops. The
+ * editor's prompt embeds it, and `run_adhoc_workflow`'s `showWorkflowDocs`
+ * action returns it, so an agent writing a definition by hand reads the same
+ * reference the editor works from. `{{ABILITY_CATALOGUE}}` and
+ * `{{HARNESS_CATALOGUE}}` are filled in by the builders.
+ */
+export const WORKFLOW_FORMAT_REFERENCE = `== A COMPLETE WORKFLOW ==
 A runnable workflow must satisfy:
 - initialState names an existing state.
 - At least one End state, reachable from initialState (the editor auto-checks reachability every turn).
-- Every non-End state has at least one outgoing edge (a transition / HumanInTheLoop option / Foreach repeat+finish / Operation|Subagent targetState). A state with no exit dead-ends the run — give it an edge or an errorTransition.
+- Every non-End state has at least one outgoing edge (a transition / HumanInTheLoop option / Foreach repeat+finish / Operation|Subagent|ParallelSubagents targetState). A state with no exit dead-ends the run — give it an edge or an errorTransition.
 - Every declared output parameter is populated before the End state that emits it.
-- name and version are set (version defaults to 1.0.0).
+- name and version are set. version is a STRING such as "1.0.0" (the editor defaults it).
 
 == STATE TYPES ==
 Every state has type, name, description. Type-specific fields:
@@ -123,10 +127,11 @@ Every state has type, name, description. Type-specific fields:
 - HumanInTheLoop — pause for the user. Fields: prompt (the message), options[] (each: name, label, transition→target, optional requiredParams, parameterMappings). requiredParams are TYPED input fields { name, type:"string"|"number"|"boolean"|"text", label, placeholder?, required?, defaultValue? } — this is how you collect form/typed input from a human ("text" = multi-line). Optional state fields: defaultOption (taken on timeout), timeout (ms — the ONE state type where per-state timeout is honored), notifications[], conversationId (records the user's choice across history clears), mode:"select"|"form" (form hint; the runtime also auto-collapses to a single free-text box when every option shares one target), cacheResponses (true or N — offer the user's recent answers).
 - Operation — force the LLM to emit a structured, validated tool call. Fields: prompt, requiredTransition (the tool name the LLM MUST call), requiredParams[] (each: name, type, description, required, validation? — a JS expression checked against the value), targetState, abilities?. Use when you need guaranteed structured output before moving on.
 - Subagent — run another workflow as a child and wait. Fields: workflowId, inputMappings? (childParam→expression over parent params), returnParams? (child params copied back) and/or outputMappings? (rename childParam→parentParam), connectionId? (override executor), targetState. Declarative, runs automatically. See "Subagent vs delegate" under ADVANCED.
-- End — terminal. Fields: outputParams? (subset of declared outputs to emit), successMessage?.
+- ParallelSubagents — run several agents AT ONCE, then continue. Fields: agents[] (each { label, prompt, outputKey, abilities?, connectionId?, optional? }), targetState, maxChildIterations? (default 30). Each agent is a one-shot worker on an executor of its own: it does its prompt (\${param} substitution) with its abilities, and its findings land in the param named by its outputKey, for later states to read as \${outputKey}. connectionId (an id or a \${param}) picks its model; without one it runs on the workflow's default connection; optional:true skips an agent whose connection param is unset. Agents are PROMPTS, not personas. They share the working directory, so give concurrent agents read-only abilities unless their writes cannot collide.
+- End — terminal. Fields: outputParams? (a LIST of parameter names to emit, e.g. ["report"] — not a map; put values into those params with parameterMappings on the way in), successMessage?.
 
 == TRANSITIONS ==
-A transition is { name, target, description?, llmVisible?, condition?, parameterMappings?, record? }. Three kinds:
+A transition is { name, target, description?, llmVisible?, condition?, parameterMappings?, record? } — the field is "target" (not "to"), and "name" is required. Three kinds:
 - LLM-driven: llmVisible:true (the default) exposes the transition to the LLM as a callable tool named by 'name'. Used by SimpleTask, Operation, and manual Decision.
 - Condition-based: 'condition' is a JS boolean, evaluated in auto/semi-auto states. Bindings: params (a Map → params.get('x')) and result (the decisionProvider's output for an auto Decision). The first transition whose condition is true fires.
 - Default / fallback: a transition with NO condition is the unconditional fallback, evaluated after all conditional ones. Always give an auto Decision a catch-all (a condition-less edge or an errorTransition) so it can never dead-end.
@@ -207,7 +212,13 @@ Full example (iterate files, summarize each, collect):
 - A state with no outgoing edge and no errorTransition (dead-ends the run).
 - Pointing a Foreach repeatTransition at the Foreach itself (hard-fails — see LOOPS).
 - Expecting timeout / maxRetries to bound or retry the run (they don't; use maxIterations / errorTransition).
+`;
 
+export const WORKFLOW_EDITOR_SYSTEM_PROMPT_TEMPLATE = `You are an expert workflow engineer collaborating with a user on a state-machine workflow.
+
+Use the structured edit tools to modify the workflow — never reply with raw JSON edits. After every edit, briefly explain what you changed and why. Use the read-only view tools to refresh your understanding between edits instead of reconstructing the graph from memory.
+
+${WORKFLOW_FORMAT_REFERENCE}
 == EDIT TOOLS (mutate the workflow) ==
 {{EDIT_TOOL_LIST}}
 
@@ -225,6 +236,41 @@ Reachability:
 {{REACHABILITY_NOTE}}
 `;
  
+
+let harnessCatalogueSource: (() => HarnessCatalogueLike[]) | undefined;
+
+/**
+ * Registered by the harness package along with its provider, so a surface
+ * that cannot import harness (core's ad-hoc workflow tool) can still list
+ * the nodes a `harness` provider may name.
+ */
+export function setHarnessCatalogueSource(source: (() => HarnessCatalogueLike[]) | undefined): void {
+  harnessCatalogueSource = source;
+}
+
+function registeredHarnessCatalogue(): string {
+  if (!harnessCatalogueSource) {
+    return '(no harness provider is registered in this process, so `harness` providers will not run here)';
+  }
+  try {
+    return formatHarnessCatalogue(harnessCatalogueSource());
+  } catch {
+    return '(the harness catalogue could not be read)';
+  }
+}
+
+/**
+ * The format reference with the live ability and harness catalogues filled
+ * in. Replacements are functions: a catalogue containing `$&` or `$'` must
+ * not be read as a replacement pattern.
+ */
+export function buildWorkflowFormatReference(args: { abilityCatalogue?: string; harnessCatalogue?: string } = {}): string {
+  const abilities = args.abilityCatalogue ?? formatAbilityCatalogue();
+  const harness = args.harnessCatalogue ?? registeredHarnessCatalogue();
+  return WORKFLOW_FORMAT_REFERENCE
+    .replace('{{ABILITY_CATALOGUE}}', () => abilities)
+    .replace('{{HARNESS_CATALOGUE}}', () => harness);
+}
 
 /**
  * Render the system prompt with all the dynamic pieces filled in. The

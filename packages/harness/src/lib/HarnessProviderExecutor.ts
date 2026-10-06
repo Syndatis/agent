@@ -25,6 +25,7 @@ import {
   successResult,
   failureResult,
 } from '@syndatis-agent/core/providers/ProviderExecutor';
+import { setHarnessCatalogueSource } from '@syndatis-agent/core/services/WorkflowEditorPrompt';
 import type {
   HarnessProvider,
   ProviderContext,
@@ -137,6 +138,9 @@ export function registerHarnessProvider(): HarnessProviderExecutor {
   if (registered && registeredExecutor) return registeredExecutor;
   registeredExecutor = new HarnessProviderExecutor();
   ProviderExecutorFactory.register('harness', registeredExecutor);
+  // So core's workflow docs (run_adhoc_workflow's showWorkflowDocs) can list
+  // the nodes a `harness` provider may name, without importing this package.
+  setHarnessCatalogueSource(getHarnessCatalogue);
   registered = true;
   return registeredExecutor;
 }

@@ -320,8 +320,10 @@ export interface ParallelAgentSpec {
   /**
    * Connection this agent runs on: a connection id or a `${param}`
    * reference resolved against the parent's params (e.g. `${mainConnection}`).
+   * Omitted, the agent runs on the workflow's default connection (an ad-hoc
+   * workflow's caller's, a registry run's chosen one).
    */
-  connectionId: string;
+  connectionId?: string;
   /**
    * Abilities granted to this agent. For a read-only "explore" phase,
    * declare only read abilities (file:read/search/list/structured,

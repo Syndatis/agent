@@ -161,8 +161,12 @@ const WorkflowGraphView: React.FC<WorkflowGraphViewProps> = ({
           if (tgt) targets.push(tgt);
         }
       }
-      if (s.type === 'Operation' && s.targetState) targets.push(s.targetState);
-      if (s.type === 'Subagent' && s.targetState) targets.push(s.targetState);
+      if (
+        (s.type === 'Operation' || s.type === 'Subagent' || s.type === 'ParallelSubagents') &&
+        s.targetState
+      ) {
+        targets.push(s.targetState);
+      }
       // Foreach states declare their forward edges out-of-band via
       // `repeatTransition` (back to the loop body) and
       // `finishTransition` (once the collection is exhausted). Without
@@ -417,7 +421,10 @@ const WorkflowGraphView: React.FC<WorkflowGraphViewProps> = ({
           }
         });
       }
-      if (state.type === 'Operation' && state.targetState) {
+      if (
+        (state.type === 'Operation' || state.type === 'Subagent' || state.type === 'ParallelSubagents') &&
+        state.targetState
+      ) {
         const stroke = isFromActive ? '#f687b3' : '#ed64a6';
         raw.push({
           id: `${state.name}-${state.targetState}-op`,

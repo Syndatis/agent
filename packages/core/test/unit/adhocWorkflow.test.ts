@@ -1,13 +1,19 @@
+import { readdirSync, readFileSync } from 'node:fs';
+
 import { describe, expect, test, vi } from 'vitest';
 
 import {
+  ADHOC_WORKFLOW_EXAMPLE,
   ADHOC_WORKFLOW_PERSONA_ID,
+  buildAdhocWorkflowDocs,
   buildValidatorInstruction,
   containsHumanInTheLoop,
   extractDefinitionFromReport,
   validateAdhocWorkflowDefinition,
   validateTermination,
 } from '../../src/services/AdhocWorkflowService.js';
+import { ConnectionService } from '../../src/services/ConnectionService.js';
+import { WorkflowService } from '../../src/services/WorkflowService.js';
 import type { StateGraphConfig } from '../../src/types/state-machine.js';
 
 // Mock the spawn helper and the persona runner (both hoisted above imports)
@@ -22,7 +28,7 @@ vi.mock('../../src/agents/persona-subagent.js', () => ({
 
 const { spawnWorkflowOnExecutor } = await import('../../src/agents/workflow-spawn.js');
 const { runPersonaSubagent } = await import('../../src/agents/persona-subagent.js');
-const { createAdhocWorkflowTool } = await import('../../src/agents/adhoc-workflow-tool.js');
+const { createAdhocWorkflowTool, runReport } = await import('../../src/agents/adhoc-workflow-tool.js');
 
 const spawnMock = spawnWorkflowOnExecutor as unknown as ReturnType<typeof vi.fn>;
 const personaMock = runPersonaSubagent as unknown as ReturnType<typeof vi.fn>;
@@ -322,5 +328,173 @@ describe('createAdhocWorkflowTool', () => {
     expect(out.ok).toBe(false);
     expect(out.stage).toBe('run');
     expect(out.error).toBe('state blew up');
+  });
+});
+
+/**
+ * The definition a chat sent on 2026-10-06 (strix-llama, "Decode
+ * Optimization and Profiling Plan"), prompts cut. It got back a bare
+ * "does not match StateGraphConfig schema" plus a dead end that was the
+ * validator's own bug, and never learned what it had written wrong.
+ */
+function chatAttempt(): Record<string, unknown> {
+  return {
+    name: 'decode-opt-wave1',
+    version: 1,
+    initialState: 'wave1',
+    inputParameters: [],
+    states: [
+      {
+        name: 'wave1',
+        type: 'ParallelSubagents',
+        description: 'Build master while researching decode paths',
+        agents: [
+          { persona: 'simplecoder', instruction: 'BUILD-ONLY TASK.' },
+          { persona: 'researcher', instruction: 'READ-ONLY RESEARCH.' },
+        ],
+        targetState: 'done',
+      },
+      { name: 'done', type: 'End', outputParams: { build: 'wave1.build', vllm: 'wave1.vllm' } },
+    ],
+  };
+}
+
+describe('what a model gets wrong, named', () => {
+  test("the chat's own attempt: each mistake by name, and no dead end that is not one", () => {
+    const text = validateAdhocWorkflowDefinition(chatAttempt()).issues.join('\n');
+    expect(text).toMatch(/agents #1, #2 name a persona and an instruction.*call run_subagents/);
+    expect(text).toMatch(/"outputParams" is a list of parameter names such as \["report"\], not a map\./);
+    expect(text).not.toMatch(/does not match StateGraphConfig schema/);
+    expect(text).not.toMatch(/unreachable|dead-ends|no path/);
+  });
+
+  test('a ParallelSubagents state exits through its targetState', () => {
+    expect(validateAdhocWorkflowDefinition(ADHOC_WORKFLOW_EXAMPLE).issues).toEqual([]);
+  });
+
+  test('every shipped run-once workflow passes the ad-hoc checks', () => {
+    const dir = new URL('../../workflows/', import.meta.url);
+    const files = readdirSync(dir).filter((f) => f.endsWith('.json'));
+    expect(files.length).toBeGreaterThan(5);
+    for (const file of files) {
+      const config = JSON.parse(readFileSync(new URL(file, dir), 'utf8'));
+      // An iterative workflow is one pass per chat message, with no End.
+      if (config.iterative) continue;
+      expect({ file, issues: validateAdhocWorkflowDefinition(config).issues }).toEqual({ file, issues: [] });
+    }
+  });
+
+  test('a numeric version is accepted; elsewhere the field is named', () => {
+    expect(validateAdhocWorkflowDefinition({ ...valid(), version: 1 }).issues).toEqual([]);
+    expect(WorkflowService.validate({ ...valid(), version: 1 as unknown as string }).issues).toEqual([
+      'Workflow "version" must be a string such as "1.0.0", not the number 1',
+    ]);
+  });
+
+  test('a transition with its target under another name is no edge, and says why', () => {
+    const def = valid();
+    (def.states[0] as unknown as { transitions: unknown[] }).transitions = [{ to: 'end' }];
+    const issues = validateAdhocWorkflowDefinition(def).issues;
+    expect(issues).toContain(
+      "State 'work' (SimpleTask) transition #1 has no \"target\" (it says \"to\": \"end\" — the field is \"target\"). A transition is {name, target, description?, condition?}.",
+    );
+    expect(issues.join('\n')).toMatch(/transition #1 has no "name"/);
+  });
+
+  test('tool names given as abilities are flagged', () => {
+    const def = valid();
+    (def.states[0] as unknown as { abilities: string[] }).abilities = ['fs_read', 'file:search'];
+    expect(validateAdhocWorkflowDefinition(def).issues.join('\n')).toMatch(/lists "fs_read" as abilities; those look like tool names/);
+  });
+
+  test('a field normalisation would backfill is named, not run as a no-op', () => {
+    const def = {
+      name: 'loop',
+      version: '1.0.0',
+      initialState: 'each',
+      states: [
+        { type: 'Foreach', name: 'each', description: '', repeatTransition: 'work', finishTransition: 'end' },
+        { ...valid().states[0], transitions: [{ name: 'next', target: 'each' }] },
+        { type: 'End', name: 'end', description: '' },
+      ],
+    };
+    const text = validateAdhocWorkflowDefinition(def).issues.join('\n');
+    expect(text).toMatch(/State 'each' \(Foreach\) has no "collectionProvider"/);
+    expect(text).toMatch(/State 'each' \(Foreach\) has no "iteratorParam"/);
+  });
+
+  test('two agents writing one outputKey', () => {
+    const def = structuredClone(ADHOC_WORKFLOW_EXAMPLE) as unknown as { states: Array<{ agents?: Array<{ outputKey: string }> }> };
+    def.states[0].agents![1].outputKey = 'codeFindings';
+    expect(validateAdhocWorkflowDefinition(def).issues.join('\n')).toMatch(/agent #2 writes outputKey "codeFindings" like agent #1/);
+  });
+});
+
+describe('the showWorkflowDocs action', () => {
+  test('returns the documentation and runs nothing', async () => {
+    personaMock.mockClear();
+    spawnMock.mockClear();
+    vi.spyOn(ConnectionService, 'listConnections').mockResolvedValueOnce([
+      { id: 'glm', name: 'GLM 5.3', provider: 'openai-compatible', model: 'glm-5.3', apiKey: 'secret' } as never,
+    ]);
+    vi.spyOn(WorkflowService, 'listWorkflows').mockResolvedValueOnce([
+      { id: 'research-council', config: { ...valid(), description: 'A read-only research council. More text.' } },
+    ]);
+    const docs = (await createAdhocWorkflowTool().executor({ action: 'showWorkflowDocs' })) as string;
+    expect(docs).toMatch(/^# Writing a workflow for run_adhoc_workflow/);
+    expect(docs).toContain('- glm — GLM 5.3 (openai-compatible glm-5.3)');
+    expect(docs).not.toContain('secret');
+    expect(docs).toContain('- research-council — A read-only research council.');
+    expect(docs).toContain('- ParallelSubagents — run several agents AT ONCE');
+    expect(docs).toContain('== ABILITIES ==');
+    expect(docs).toContain('**file:read**');
+    expect(personaMock).not.toHaveBeenCalled();
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  test('its worked example is the one that validates', () => {
+    const docs = buildAdhocWorkflowDocs();
+    const example = JSON.parse(/```json\n([\s\S]+?)\n```/.exec(docs)![1]);
+    expect(example).toEqual(ADHOC_WORKFLOW_EXAMPLE);
+  });
+
+  test('a refusal points at it, and so does a missing definition', async () => {
+    const tool = createAdhocWorkflowTool({ executor: {} as never });
+    const refused = JSON.parse((await tool.executor({ definition: chatAttempt() })) as string);
+    expect(refused.error).toMatch(/action "showWorkflowDocs"/);
+    const missing = JSON.parse((await tool.executor({})) as string);
+    expect(missing).toMatchObject({ ok: false, stage: 'parse' });
+    expect(missing.error).toMatch(/`definition` is required.*showWorkflowDocs/);
+    const unknown = JSON.parse((await tool.executor({ action: 'docs' })) as string);
+    expect(unknown.error).toMatch(/Unknown action 'docs'/);
+  });
+
+  test('the validator persona gets the same reference', async () => {
+    personaMock.mockReset();
+    personaMock.mockResolvedValue({ ok: false, persona: ADHOC_WORKFLOW_PERSONA_ID, error: 'unavailable', turns: 0 });
+    await createAdhocWorkflowTool({ executor: {} as never }).executor({ definition: valid() });
+    const instruction = personaMock.mock.calls[0][0].instruction as string;
+    expect(instruction).toContain('The format reference');
+    expect(instruction).toContain('== STATE TYPES ==');
+  });
+});
+
+describe('what a run hands back', () => {
+  test("the End state's outputParams, one section each", () => {
+    const params = {
+      prompt: 'internal',
+      codeFindings: 'in src/a.ts',
+      __output: { report: 'The report.', codeFindings: 'in src/a.ts', counts: { files: 2 } },
+      __successMessage: 'Surveyed.',
+    };
+    expect(runReport({ __result: JSON.stringify(params) })).toBe(
+      'Surveyed.\n\n## report\n\nThe report.\n\n## codeFindings\n\nin src/a.ts\n\n## counts\n\n{\n  "files": 2\n}',
+    );
+  });
+
+  test('without outputParams, every parameter as before', () => {
+    expect(runReport({ __result: '{"a":1}' })).toBe('{"a":1}');
+    expect(runReport({ __result: 'plain text' })).toBe('plain text');
+    expect(runReport({ x: 1 })).toBe('{\n  "x": 1\n}');
   });
 });
