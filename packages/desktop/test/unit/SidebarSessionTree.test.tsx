@@ -20,17 +20,24 @@ const general: ProjectWithTasks = {
   tasks: [],
 };
 
+type Row = { sessionId: string; title: string; createdAt: string; parentSessionId?: string };
+let rows: Row[] = [
+  { sessionId: 'parent', title: 'Parent chat', createdAt: '2026-01-02T03:04:05.000Z' },
+  {
+    sessionId: 'child',
+    title: 'Spawned coder',
+    createdAt: '2026-01-02T03:05:05.000Z',
+    parentSessionId: 'parent',
+  },
+];
+const asked: number[] = [];
+
 vi.mock('../../src/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/lib/api')>()),
-  getRecentChats: async () => [
-    { sessionId: 'parent', title: 'Parent chat', createdAt: '2026-01-02T03:04:05.000Z' },
-    {
-      sessionId: 'child',
-      title: 'Spawned coder',
-      createdAt: '2026-01-02T03:05:05.000Z',
-      parentSessionId: 'parent',
-    },
-  ],
+  getRecentChatTrees: async (roots: number) => {
+    asked.push(roots);
+    return rows;
+  },
   getRecentWorkflows: async () => [],
   listProjects: async () => [general],
 }));
@@ -60,5 +67,28 @@ describe('Sidebar — session tree', () => {
     // Collapsing hides it again.
     fireEvent.click(screen.getByLabelText('Collapse spawned sessions'));
     expect(screen.queryByText('Spawned coder')).toBeNull();
+  });
+
+  test('three chats collapsed, every fetched one expanded — sub-sessions do not count', async () => {
+    // Five chats, each with delegates listed ahead of the next chat: a row
+    // count filled up with one chat's delegates.
+    const at = (i: number) => `2026-01-02T03:${String(59 - i).padStart(2, '0')}:00.000Z`;
+    rows = [];
+    for (let chat = 1; chat <= 5; chat += 1) {
+      rows.push({ sessionId: `c${chat}`, title: `Chat ${chat}`, createdAt: at(chat * 10) });
+      for (let d = 1; d <= 4; d += 1) {
+        rows.push({ sessionId: `c${chat}d${d}`, title: `Delegate ${chat}.${d}`, createdAt: at(chat * 10 + d), parentSessionId: `c${chat}` });
+      }
+    }
+    render(<Sidebar />);
+    expect(await screen.findByText('Chat 1')).toBeTruthy();
+    expect(asked.at(-1)).toBe(20);
+    expect(screen.getByText('Chat 3')).toBeTruthy();
+    expect(screen.queryByText('Chat 4')).toBeNull();
+    expect(screen.queryByText('Delegate 1.1')).toBeNull();
+
+    fireEvent.click(screen.getByLabelText('Show all chats'));
+    expect(await screen.findByText('Chat 5')).toBeTruthy();
+    expect(screen.queryByText('Delegate 1.1')).toBeNull();
   });
 });

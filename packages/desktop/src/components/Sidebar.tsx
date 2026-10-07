@@ -17,7 +17,7 @@ import React, { useEffect, useState } from 'react';
 import {
   createProject,
   generateChatTitle,
-  getRecentChats,
+  getRecentChatTrees,
   listProjects,
   type ProjectWithTasks,
   type RecentChatSummary,
@@ -38,6 +38,10 @@ import {
 import styles from './Sidebar.module.css';
 
 type RecentChat = RecentChatSummary;
+
+/** Top-level chats fetched (each with its sub-sessions), and shown collapsed. */
+const RECENT_CHATS = 20;
+const RECENT_CHATS_COLLAPSED = 3;
 
 export interface SidebarProps {
   /** Open the workspace overview. `''` = All projects; `undefined` keeps the current selection. */
@@ -67,7 +71,7 @@ export interface SidebarProps {
  *   - "New Chat" now surfaces as a simple callback (`onNewChat`) — the old
  *     `resetAgent` IPC step is replaced by session creation in 3d.
  *   - Chat list is sourced from /api/chat-history/sessions (via
- *     `getRecentChats`) which returns `sessionId`/`createdAt` (camelCase)
+ *     `getRecentChatTrees`) which returns `sessionId`/`createdAt` (camelCase)
  *     — updated from the snake_case Electron shape.
  *   - Projects live here now (they used to sit in the WorkspaceHub main pane):
  *     picking one focuses the overview, and each row carries a "chat about
@@ -107,7 +111,9 @@ const Sidebar: React.FC<SidebarProps> = ({
     let mounted = true;
     setLoadingChats(true);
     setError(null);
-    getRecentChats(10)
+    // Counted in top-level chats: ten rows were once two chats and eight of
+    // their delegates, so the list showed two chats however it was expanded.
+    getRecentChatTrees(RECENT_CHATS)
       .then((chats) => {
         if (!mounted) return;
         setRecentChats(chats);
@@ -188,7 +194,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   const chatTree = buildSessionTree<ChatTreeItem>(
     recentChats.map((chat) => ({ ...chat, id: chat.sessionId })),
   );
-  const rootsToShow = isHistoryCollapsed ? chatTree.slice(0, 5) : chatTree;
+  const rootsToShow = isHistoryCollapsed ? chatTree.slice(0, RECENT_CHATS_COLLAPSED) : chatTree;
   const projectList = projects
     .filter((p) => includeArchivedProjects || !p.archived)
     .sort(

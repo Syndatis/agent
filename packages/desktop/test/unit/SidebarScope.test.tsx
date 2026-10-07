@@ -35,7 +35,7 @@ let listProjectsImpl: () => Promise<ProjectWithTasks[]> = async () => [rpg];
 
 vi.mock('../../src/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/lib/api')>()),
-  getRecentChats: async () => [
+  getRecentChatTrees: async () => [
     {
       sessionId: 's1',
       title: 'Hit detection',

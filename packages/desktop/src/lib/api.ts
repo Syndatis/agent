@@ -1136,6 +1136,18 @@ export async function getRecentChats(limit: number = 10): Promise<RecentChatSumm
   return r.sessions;
 }
 
+/**
+ * The `roots` most recently active top-level chats and every session under
+ * them. `limit` is for a server that predates `roots` (it ignores it): enough
+ * rows that the chats are not crowded out by their own sub-sessions.
+ */
+export async function getRecentChatTrees(roots: number): Promise<RecentChatSummary[]> {
+  const r = await request<{ sessions: RecentChatSummary[] }>(
+    `/api/chat-history/sessions?roots=${roots}&limit=${roots * 10}`,
+  );
+  return r.sessions;
+}
+
 export async function generateChatTitle(sessionId: string): Promise<string> {
   const r = await request<{ sessionId: string; title: string }>(
     `/api/chat-history/sessions/${encodeURIComponent(sessionId)}/title`,

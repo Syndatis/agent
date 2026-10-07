@@ -27,8 +27,19 @@ export function createChatHistoryRouter(
   const router = Router();
   router.use(requireAuth);
 
+  /**
+   * `?limit=N`: the N most recent sessions, sub-sessions included.
+   * `?roots=N` (wins over limit): the N most recently active top-level chats
+   * and every session under them — see `recentRoots`.
+   */
   router.get('/sessions', async (req, res, next) => {
     try {
+      const rootCount = Number.parseInt(String(req.query.roots ?? ''), 10);
+      if (Number.isFinite(rootCount) && rootCount > 0) {
+        const all = withOpenChats(await store.listRecent(RECENT_WINDOW), sessionManager.listSessions());
+        res.status(200).json({ sessions: recentRoots(all, rootCount) });
+        return;
+      }
       const raw = Number.parseInt(String(req.query.limit ?? '10'), 10);
       const limit = Number.isFinite(raw) && raw > 0 ? raw : 10;
       const sessions = withOpenChats(await store.listRecent(limit), sessionManager.listSessions()).slice(0, limit);
@@ -215,6 +226,42 @@ export function createChatHistoryRouter(
   });
 
   return router;
+}
+
+/** The store's own ceiling on a recent listing; what `?roots` selects from. */
+const RECENT_WINDOW = 2000;
+
+/**
+ * The `n` most recently active top-level sessions and every session under
+ * them, each chat followed by its sub-sessions. `chats` is newest first, and
+ * a chat's activity is its subtree's: one whose delegate just ran is recent.
+ * A capped row list let one chat's delegates fill it — the sidebar asked for
+ * ten rows and got two chats and eight of their sub-sessions. As in the
+ * sidebar's tree, a session whose parent is not listed is a root, and a parent
+ * chain that loops stops where it would repeat.
+ */
+export function recentRoots(chats: RecentChatSummary[], n: number): RecentChatSummary[] {
+  const byId = new Map(chats.map((chat) => [chat.sessionId, chat]));
+  const rootOf = (chat: RecentChatSummary): string => {
+    const seen = new Set([chat.sessionId]);
+    let cursor = chat;
+    while (cursor.parentSessionId && byId.has(cursor.parentSessionId) && !seen.has(cursor.parentSessionId)) {
+      seen.add(cursor.parentSessionId);
+      cursor = byId.get(cursor.parentSessionId)!;
+    }
+    return cursor.sessionId;
+  };
+  const roots = chats.map(rootOf);
+  const rank = new Map<string, number>();
+  for (const root of roots) {
+    if (rank.size >= n) break;
+    if (!rank.has(root)) rank.set(root, rank.size);
+  }
+  return chats
+    .map((chat, i) => ({ chat, i, rank: rank.get(roots[i]) }))
+    .filter((row): row is { chat: RecentChatSummary; i: number; rank: number } => row.rank !== undefined)
+    .sort((a, b) => a.rank - b.rank || a.i - b.i)
+    .map((row) => row.chat);
 }
 
 /**
