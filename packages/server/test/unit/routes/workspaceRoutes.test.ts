@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { WorkspaceRegistry, setWorkspaceRegistry } from '@syndatis-agent/core/services';
+import { RulesStore, WorkspaceRegistry, getRulesStore, setRulesStore, setWorkspaceRegistry } from '@syndatis-agent/core/services';
 import express, { type RequestHandler } from 'express';
 import request from 'supertest';
 
@@ -185,6 +185,21 @@ describe('workspaceRoutes', () => {
       expect(res.body.movedTo).toEqual({ projectId: 'general', taskId: 'general:default' });
       expect(registry.getProject(project.id)).toBeUndefined();
       expect(registry.getTask(task.id)).toBeUndefined();
+    });
+
+    test("takes its rules, so a project recreated under the name starts clean", async () => {
+      setRulesStore(new RulesStore(join(dir, 'rules.json')));
+      try {
+        const project = registry.createProject({ name: 'Gone' });
+        getRulesStore().set({ scope: 'project', projectId: project.id }, { text: 'Only for Gone.' });
+        getRulesStore().set({ scope: 'global' }, { text: 'Everywhere.' });
+        const res = await request(buildApp()).delete(`/api/projects/${project.id}`);
+        expect(res.body.rulesDeleted).toBe(1);
+        expect(getRulesStore().list({ scope: 'project', projectId: project.id })).toEqual([]);
+        expect(getRulesStore().list({ scope: 'global' })).toHaveLength(1);
+      } finally {
+        setRulesStore(null);
+      }
     });
 
     test('refuses the General project without purging anything first', async () => {

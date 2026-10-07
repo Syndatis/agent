@@ -1,4 +1,10 @@
+
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { query, type Options } from '@anthropic-ai/claude-agent-sdk';
+import { RulesStore, setRulesStore } from '@syndatis-agent/core/services';
 
 import { CodingInput, runCodingAgent } from '../../../../src/services/coding/runner.js';
 
@@ -30,6 +36,23 @@ test('uses the SDK, records the provider session, forwards tool activity, and cl
   expect(emit).toHaveBeenCalledWith({ type: 'provider_session', data: { id: 'claude-session' } });
   expect(emit).toHaveBeenCalledWith({ type: 'tool_result', data: { id: 't', result: 'readme' } });
   expect(source.close).toHaveBeenCalled();
+});
+
+test("the user's rules go into Claude Code's system prompt, ahead of the knowledge instructions", async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'claude-rules-'));
+  const store = new RulesStore(join(dir, 'rules.json'));
+  store.set({ scope: 'global' }, { id: 'tmp', text: 'No scripts in /tmp.' });
+  setRulesStore(store);
+  try {
+    vi.mocked(query).mockReturnValue(stream([{ type: 'result', subtype: 'success', is_error: false, result: 'ok', num_turns: 1 }]) as never);
+    await runCodingAgent({ provider: 'claude-code', projectDirectory: dir, prompt: 'Go', access: 'read-only' }, vi.fn(), async () => false, new AbortController().signal);
+    const append = (vi.mocked(query).mock.calls[0][0].options!.systemPrompt as { append: string }).append;
+    expect(append).toContain('- [tmp] No scripts in /tmp.');
+    expect(append.indexOf('</user-rules>')).toBeLessThan(append.indexOf('FIRST, on every new task'));
+  } finally {
+    setRulesStore(null);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('uses auto mode for new workspace tasks and retains the callback for escalations', async () => {

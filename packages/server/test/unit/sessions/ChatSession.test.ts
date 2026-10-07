@@ -4,7 +4,7 @@ import { join } from 'path';
 
 import { getSubagentHost } from '@syndatis-agent/core/lib/subagent-host';
 import { getEffectiveWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
-import { FileService, getWorkspaceScope } from '@syndatis-agent/core/services';
+import { FileService, getRulesStore, getWorkspaceScope, RulesStore, setRulesStore, setWorkspaceRegistry, WorkspaceRegistry } from '@syndatis-agent/core/services';
 
 import { decodeEventLog } from '../../../src/instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../../../src/instrumentation/SSEStreamInstrumentation.js';
@@ -331,6 +331,51 @@ describe('ChatSession — AGENTS.md injection', () => {
     });
     await session.sendMessage('q');
     expect((executor as any).setSystemPrompt).not.toHaveBeenCalled();
+  });
+});
+
+describe("ChatSession — the user's rules", () => {
+  test('ride the system prompt ahead of AGENTS.md: global, then the chat\'s project; refreshed each turn', async () => {
+    const fs = await import('fs');
+    const dir = mkdtempSync(join(tmpdir(), 'chat-rules-'));
+    fs.writeFileSync(join(dir, 'AGENTS.md'), '- use pnpm\n');
+    const registry = new WorkspaceRegistry(join(dir, 'workspace.json'));
+    registry.ensureDefaults();
+    const project = registry.createProject({ name: 'llama.cpp' });
+    setWorkspaceRegistry(registry);
+    setRulesStore(new RulesStore(join(dir, 'rules.json')));
+    try {
+      getRulesStore().set({ scope: 'global' }, { id: 'tmp', text: 'No scripts in /tmp.' });
+      getRulesStore().set({ scope: 'project', projectId: project.id }, { id: 'hip', text: 'Build with HIP.' });
+      const prompts: string[] = [];
+      const executor = fakeExecutor();
+      (executor as any).getSystemPrompt = vi.fn(() => 'BASE PROMPT');
+      (executor as any).setSystemPrompt = vi.fn((p: string) => prompts.push(p));
+      const session = new ChatSession('s1', executor, new SSEStreamInstrumentation(), {
+        workingDirectory: dir,
+        scope: { projectId: project.id, taskId: `${project.id}:default` },
+      });
+
+      await session.sendMessage('q');
+      const first = prompts.at(-1)!;
+      const at = (text: string) => first.indexOf(text);
+      expect(at('BASE PROMPT')).toBe(0);
+      expect(at('[tmp] No scripts in /tmp.')).toBeGreaterThan(0);
+      expect(at('[hip] Build with HIP.')).toBeGreaterThan(at('[tmp] No scripts in /tmp.'));
+      expect(at('Rules for the project "llama.cpp"')).toBeGreaterThan(0);
+      expect(at('<project-guidance source="AGENTS.md">')).toBeGreaterThan(at('[hip] Build with HIP.'));
+
+      getRulesStore().set({ scope: 'global' }, { id: 'tmp', text: 'Scripts go in .claude/.' });
+      await session.sendMessage('again');
+      const second = prompts.at(-1)!;
+      expect(second).toContain('[tmp] Scripts go in .claude/.');
+      expect(second).not.toContain('No scripts in /tmp.');
+      expect(second.split('<user-rules>')).toHaveLength(2);
+    } finally {
+      setRulesStore(null);
+      setWorkspaceRegistry(null);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

@@ -11,6 +11,7 @@ import { repairToolExchanges } from '@syndatis-agent/core/lib/history-repair';
 import { getSessionContext } from '@syndatis-agent/core/lib/session-context';
 import { resolveProjectWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import { getNativePluginLoader } from '@syndatis-agent/core/plugins';
+import { createRulesTools } from '@syndatis-agent/core/plugins/builtin/rules/index';
 import { getWorkspaceRegistry, ConnectionService, PersonaService, WorkflowService  } from '@syndatis-agent/core/services';
 import { getHardwareQueueProvider } from '@syndatis-agent/core/services/hardware-queue';
 import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
@@ -238,6 +239,14 @@ export class SessionManager {
           }),
         ),
       );
+      registered++;
+    }
+    // The user's global and project rules: every chat can list them, and
+    // add or change one when the user asks — "add a global rule: …" has to
+    // work wherever it is said, not only in chats that loaded a plugin.
+    for (const tool of createRulesTools({ write: true })) {
+      if (executor.getTool(tool.name)) continue;
+      executor.addTool(wrap(tool));
       registered++;
     }
     if (mcpServers.length > 0) {

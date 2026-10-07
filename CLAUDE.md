@@ -475,6 +475,34 @@ identical results) and stop at 45 s with `truncated: true`.
   (all tasks). The recap that motivated this ran in General and could see
   nothing but notes files. Details in `docs/knowledge-base.md`.
 
+#### Rules (global and project)
+
+- `packages/core/src/services/rules.ts` (store and prompt block), tools in
+  `plugins/builtin/rules/`. Stored in `~/.synagent/rules.json`
+  (`SYNDATIS_RULES_FILE` overrides it — every vitest config points it at an
+  empty temp path, since every prompt now reads it).
+- The user's standing instructions: **global** rules for every session,
+  **project** rules for every session filed under one workspace project. Not
+  knowledge (no claims, scopes or supersession) and not AGENTS.md (that is the
+  checkout's, shared with everyone who clones it).
+- Tools: `global_rule_set` / `project_rule_set` add a rule, or modify or
+  remove one by `id`; `global_rules_list` / `project_rules_list`. A project
+  rule defaults to the session's project, or names one by id or name. Every
+  chat carries all four; persona subagents carry the list tools, and the set
+  tools unless read-only (or curated out by `allowedNativeTools`); workflow
+  states get them through `rules:read` / `rules:write`.
+- **They go into the system prompt ahead of AGENTS.md** (`appendRules`):
+  chats (refreshed each turn, before notes and AGENTS.md), persona subagents,
+  each workflow executor before its first turn, and Claude Code / Codex runs
+  (ahead of the knowledge instructions: Claude Code's appended system prompt,
+  the head of Codex's input). A prompt that already carries the block (an
+  executor shared with the chat that started a workflow) is not given it
+  twice.
+- Deleting a project deletes its rules, before the registry entry, as with
+  its knowledge. A `rules.json` that does not parse reads as no rules and
+  refuses every write, so a write never replaces a file the user broke by
+  hand.
+
 #### Projects and tasks (the workspace registry)
 
 - `packages/core/src/services/workspace/`, stored in `~/.synagent/workspace.json`

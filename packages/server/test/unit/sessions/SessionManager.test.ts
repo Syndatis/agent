@@ -82,6 +82,15 @@ describe('SessionManager', () => {
       expect(MockedConn.createExecutor).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'chosen', reasoningEffort: 'high' }));
     });
 
+    test("every chat can list and set the user's rules, with no plugin asked for", async () => {
+      MockedConn.getConnection.mockResolvedValue({ id: 'c', provider: 'openai', model: 'm' });
+      const executor = fakeExecutor();
+      MockedConn.createExecutor.mockResolvedValue(executor);
+      await new SessionManager(fakeWorkflowManager(), { write: vi.fn() } as any).createChatSession({ connectionId: 'c' });
+      const added = executor.addTool.mock.calls.map(([tool]: [{ name: string }]) => tool.name);
+      expect(added).toEqual(expect.arrayContaining(['global_rule_set', 'global_rules_list', 'project_rule_set', 'project_rules_list']));
+    });
+
     test('throws when connection missing', async () => {
       MockedConn.getConnection.mockResolvedValue(null);
       const sm = new SessionManager(fakeWorkflowManager());

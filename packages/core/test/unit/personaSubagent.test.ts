@@ -383,6 +383,43 @@ describe('runPersonaSubagent', () => {
     }
   });
 
+  test("the user's rules come before AGENTS.md; changing one takes a run that may write", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'subagent-rules-'));
+    fs.writeFileSync(path.join(dir, 'AGENTS.md'), '- use pnpm\n');
+    const rulesFile = path.join(dir, 'rules.json');
+    fs.writeFileSync(rulesFile, JSON.stringify({ global: [{ id: 'tmp', text: 'No scripts in /tmp.' }], projects: {} }));
+    const previous = process.env.SYNDATIS_RULES_FILE;
+    process.env.SYNDATIS_RULES_FILE = rulesFile;
+    definePersona('p', { connectionId: 'c1' });
+    const offered: string[][] = [];
+    const script = () => [
+      async (tools: Map<string, Tool>) => {
+        offered.push([...tools.keys()]);
+        await tools.get('finalize')!.executor({ report: 'done' });
+        return 'done';
+      },
+    ];
+    try {
+      const { runPersonaSubagent } = await importRunner();
+      currentExecutor = new FakeExecutor(script());
+      await runPersonaSubagent({ personaId: 'p', instruction: 'go', workingDirectory: dir });
+      const prompt = currentExecutor.systemPrompt;
+      expect(prompt.indexOf('[tmp] No scripts in /tmp.')).toBeGreaterThan(-1);
+      expect(prompt.indexOf('[tmp] No scripts in /tmp.')).toBeLessThan(prompt.indexOf('<project-guidance'));
+      expect(offered[0]).toEqual(expect.arrayContaining(['global_rules_list', 'project_rules_list', 'global_rule_set', 'project_rule_set']));
+
+      currentExecutor = new FakeExecutor(script());
+      await runPersonaSubagent({ personaId: 'p', instruction: 'go', readOnly: true });
+      expect(offered[1]).toEqual(expect.arrayContaining(['global_rules_list', 'project_rules_list']));
+      expect(offered[1]).not.toContain('global_rule_set');
+      expect(offered[1]).not.toContain('project_rule_set');
+    } finally {
+      if (previous === undefined) delete process.env.SYNDATIS_RULES_FILE;
+      else process.env.SYNDATIS_RULES_FILE = previous;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('falls back to the closing message when finalize carries no report', async () => {
     definePersona('p', { connectionId: 'c1' });
     currentExecutor = new FakeExecutor([

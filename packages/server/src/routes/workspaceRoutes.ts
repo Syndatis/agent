@@ -1,4 +1,5 @@
 import {
+  getRulesStore,
   getWorkspaceRegistry,
   openKnowledgeBase,
   type DeletionResult,
@@ -106,6 +107,9 @@ export function createWorkspaceRouter(history: ChatHistoryStore): Router {
         res.status(503).json({ error: purge.error });
         return;
       }
+      // Its rules go with it, before the registry entry, for the same reason
+      // as the knowledge: a project recreated under the name would get them.
+      const rulesDeleted = getRulesStore().removeProject(project.id);
       const deleted = reg.deleteProject(project.id);
       // Its conversations move to where unfiled sessions live.
       const home = reg.resolveScope(undefined);
@@ -113,6 +117,7 @@ export function createWorkspaceRouter(history: ChatHistoryStore): Router {
       res.status(200).json({
         deleted,
         knowledgeDeleted: purge.deleted,
+        rulesDeleted,
         sessionsReassigned: reassigned,
         movedTo: home,
       });

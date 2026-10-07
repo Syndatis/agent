@@ -40,9 +40,11 @@ import { ToolCallEventCorrelator } from '../lib/ToolCallEventCorrelator.js';
 import { runWithWorkingDirectory } from '../lib/working-directory.js';
 import { appendKnowledgeContext, type KnowledgeScopeContext } from '../plugins/builtin/knowledge-base/index.js';
 import { appendProjectContext } from '../plugins/builtin/project-notes/index.js';
+import { createRulesTools } from '../plugins/builtin/rules/index.js';
 import { getNativePluginLoader } from '../plugins/NativePluginLoader.js';
 import { ConnectionService } from '../services/ConnectionService.js';
 import { PersonaService, type PersonaConfig } from '../services/PersonaService.js';
+import { appendRules } from '../services/rules.js';
 import { WorkflowService } from '../services/WorkflowService.js';
 import { getWorkspaceRegistry, getWorkspaceScope } from '../services/workspace/index.js';
 import type { ConnectionConfig } from '../types/connection.js';
@@ -266,7 +268,9 @@ export async function runPersonaSubagent(
   // attribute interleaved child activity to the right subagent.
   trySetName(executor, `subagent:${persona.name}`);
 
-  const protocolPrompt = `${basePrompt}\n\n${SUBAGENT_PROTOCOL}`;
+  // The user's rules come before the project's notes and AGENTS.md, as in a
+  // chat; a subagent runs in its parent's project (the inherited scope).
+  const protocolPrompt = appendRules(`${basePrompt}\n\n${SUBAGENT_PROTOCOL}`, getWorkspaceScope()?.projectId).prompt;
   const systemPrompt = options.workingDirectory
     ? appendProjectContext(protocolPrompt, options.workingDirectory).prompt
     : protocolPrompt;
@@ -652,6 +656,13 @@ export async function runPersonaSubagent(
           }),
         ),
       );
+    }
+
+    // The user's rules: anyone may read them; changing one takes a run that
+    // may write, and a persona whose tool list is curated must name the tool.
+    for (const tool of createRulesTools({ write: !options.readOnly })) {
+      const listed = !allowedNativeTools || allowedNativeTools.has(tool.name);
+      if (tool.name.endsWith('_list') || listed) addUnlessShadowed(target, wrap(tool));
     }
   }
 }

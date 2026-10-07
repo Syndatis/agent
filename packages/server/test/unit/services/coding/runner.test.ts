@@ -2,6 +2,8 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { RulesStore, setRulesStore } from '@syndatis-agent/core/services';
+
 import { codexArgs, runCodingAgent, type CodingRun } from '../../../../src/services/coding/runner.js';
 
 let dir: string;
@@ -47,6 +49,25 @@ test('consumes real process JSONL and preserves a split multibyte message', asyn
   await runCodingAgent(run, (e) => events.push(e), async () => false, new AbortController().signal);
   expect(events).toContainEqual({ type: 'provider_session', data: { id: 'provider-id' } });
   expect(events).toContainEqual({ type: 'message_assistant', data: { content: expect.stringContaining('User assignment:\n' + run.prompt) } });
+});
+
+test("the user's rules head Codex's input, before the knowledge instructions", async () => {
+  binary(`let prompt=''; process.stdin.on('data', b=>prompt+=b); process.stdin.on('end', ()=>{
+    process.stdout.write(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:prompt}})+'\\n');
+    process.stdout.write(JSON.stringify({type:'turn.completed'})+'\\n');
+  });`);
+  const store = new RulesStore(join(dir, 'rules.json'));
+  store.set({ scope: 'global' }, { id: 'tmp', text: 'No scripts in /tmp.' });
+  setRulesStore(store);
+  try {
+    const events: Array<{ type: string; data: { content?: string } }> = [];
+    await runCodingAgent(run, (e) => events.push(e as never), async () => false, new AbortController().signal);
+    const input = events.find((e) => e.type === 'message_assistant')!.data.content!;
+    expect(input.startsWith('<user-rules>\nGlobal rules (every session):\n- [tmp] No scripts in /tmp.')).toBe(true);
+    expect(input.indexOf('User assignment:')).toBeGreaterThan(input.indexOf('</user-rules>'));
+  } finally {
+    setRulesStore(null);
+  }
 });
 
 test.each([

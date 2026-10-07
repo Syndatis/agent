@@ -5,6 +5,7 @@ import { Instrumentation, InstrumentationEventType } from '../lib/instrumentatio
 import { runWithWorkingDirectory } from '../lib/working-directory.js';
 import { appendKnowledgeContext, type KnowledgeScopeContext } from '../plugins/builtin/knowledge-base/index.js';
 import { ConnectionService } from '../services/ConnectionService.js';
+import { appendRules } from '../services/rules.js';
 import { WorkflowMemoryStore } from '../services/WorkflowMemoryStore.js';
 import {
   getWorkspaceRegistry,
@@ -301,6 +302,8 @@ export default class StateMachineAgent extends LLMAgent {
     private workspaceScope: WorkspaceScope | undefined;
     /** The knowledge-base section is appended once per run, not per turn. */
     private knowledgeContextApplied = false;
+    /** Executors that already carry the user's rules — one per state connection. */
+    private readonly rulesApplied = new WeakSet<LLMExecutor>();
 
     // Descriptive mode: when on, every tool registered with the executor
     // is wrapped to require a `wfDescription` string parameter. The
@@ -787,6 +790,25 @@ export default class StateMachineAgent extends LLMAgent {
      * the tools were reachable and unused. Chats and persona subagents get the
      * same section through their own prompt composition.
      */
+    /**
+     * The user's standing rules (`services/rules.ts`) on the executor this
+     * turn runs on, once each: a state on its own connection has an executor
+     * of its own. One shared with the chat that started the run already
+     * carries them, and `appendRules` leaves it as it is.
+     */
+    private ensureRulesContext(): void {
+        try {
+            const executor = this.getExecutor();
+            if (this.rulesApplied.has(executor)) return;
+            this.rulesApplied.add(executor);
+            const scope = this.workspaceScope ?? getWorkspaceScope();
+            const { prompt, hasRules } = appendRules(executor.getSystemPrompt() ?? '', scope?.projectId);
+            if (hasRules) executor.setSystemPrompt(prompt);
+        } catch {
+            // A prompt section is not worth failing a run over.
+        }
+    }
+
     private ensureKnowledgeContext(): void {
         if (this.knowledgeContextApplied) return;
         this.knowledgeContextApplied = true;
@@ -1739,6 +1761,7 @@ export default class StateMachineAgent extends LLMAgent {
              // file:search / shell:exec, and any nested delegate subagent
              // that sets its own) resolves relative paths against the
              // workflow's target directory instead of the server's cwd.
+             this.ensureRulesContext();
              this.ensureKnowledgeContext();
              const result = await runWithWorkspaceScope(this.workspaceScope, () =>
                  runWithWorkingDirectory(this.workingDirectory, () =>

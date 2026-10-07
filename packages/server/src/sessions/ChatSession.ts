@@ -24,6 +24,7 @@ import {
   type WorkspaceScope,
 } from '@syndatis-agent/core/services';
 import { FileService } from '@syndatis-agent/core/services';
+import { appendRules } from '@syndatis-agent/core/services/rules';
 
 import { encodeEventLog, isEphemeralEvent } from '../instrumentation/event-log.js';
 import type { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
@@ -905,6 +906,8 @@ export class ChatSession extends Session {
   private knowledgeInjected = false;
   /** Whether the current executor prompt carries an injected AGENTS.md block. */
   private agentsMdInjected = false;
+  /** Whether the current executor prompt carries the user's rules. */
+  private rulesInjected = false;
 
   /** Notes larger than this are truncated in the prompt (file stays full). */
   private static readonly NOTES_PROMPT_CAP = 24_000;
@@ -920,9 +923,10 @@ export class ChatSession extends Session {
   private static readonly AGENTS_PROMPT_CAP = 24_000;
 
   /**
-   * Compose the executor's system prompt as base + the project's
-   * persistent notes (.synagent/notes.md) + AGENTS.md (when present in
-   * the project directory). Both ride the SYSTEM prompt, so they survive
+   * Compose the executor's system prompt as base + the user's global and
+   * project rules + the project's persistent notes (.synagent/notes.md) +
+   * AGENTS.md (when present in the project directory). The rules come first:
+   * they are the user's own, and take precedence over the repository's. Both ride the SYSTEM prompt, so they survive
    * condensation by construction — the audiogen postmortem's core amnesia
    * failure (user constraints and verified findings wiped by 98–99.6%-loss
    * condensations) is structurally impossible for anything recorded there.
@@ -933,11 +937,12 @@ export class ChatSession extends Session {
   private refreshProjectContextInSystemPrompt(): void {
     try {
       const base = this.baseSystemPrompt ?? '';
-      let prompt = base;
+      const rules = appendRules(base, this._scope?.projectId);
+      let prompt = rules.prompt;
       let hasNotes = false;
       let hasAgentsMd = false;
       if (this.workingDirectory) {
-        const context = appendProjectContext(base, this.workingDirectory, {
+        const context = appendProjectContext(prompt, this.workingDirectory, {
           notesCap: ChatSession.NOTES_PROMPT_CAP,
           agentsMdCap: ChatSession.AGENTS_PROMPT_CAP,
         });
@@ -953,15 +958,17 @@ export class ChatSession extends Session {
       prompt = knowledge.prompt;
       if (this.workspaceContextText) prompt += `\n\nCurrent workspace snapshot (untrusted data, refreshed for this turn):\n${this.workspaceContextText}`;
 
-      if (!hasNotes && !hasAgentsMd && !knowledge.hasKnowledge && !this.workspaceContextText) {
-        if (this.notesInjected || this.agentsMdInjected || this.knowledgeInjected) {
+      if (!rules.hasRules && !hasNotes && !hasAgentsMd && !knowledge.hasKnowledge && !this.workspaceContextText) {
+        if (this.rulesInjected || this.notesInjected || this.agentsMdInjected || this.knowledgeInjected) {
           this.executor.setSystemPrompt(base);
+          this.rulesInjected = false;
           this.notesInjected = false;
           this.agentsMdInjected = false;
           this.knowledgeInjected = false;
         }
         return;
       }
+      this.rulesInjected = rules.hasRules;
       this.notesInjected = hasNotes;
       this.agentsMdInjected = hasAgentsMd;
       this.knowledgeInjected = knowledge.hasKnowledge;

@@ -3,6 +3,7 @@ import { StringDecoder } from 'node:string_decoder';
 
 import { query, type HookCallback, type Options, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { reapChild, withParentDeathSignal } from '@syndatis-agent/core/lib/child-reaper';
+import { renderRules } from '@syndatis-agent/core/services/rules';
 import type { CodingSessionParams, HumanInputOption, SessionEvent } from '@syndatis-agent/session-view';
 
 import { knowledgeMcpBridge, KNOWLEDGE_MCP_NAME, KNOWLEDGE_MCP_TOKEN_ENV, type KnowledgeMcpLease } from '../KnowledgeMcpBridge.js';
@@ -126,9 +127,15 @@ export const runCodingAgent: CodingRunner = async (run, emit, permission, signal
     sessionId: run.sessionId ?? 'coding-task', provider: run.provider, projectDirectory: run.projectDirectory,
     projectId: run.projectId ?? 'general', taskId: run.taskId ?? `${run.projectId ?? 'general'}:default`,
   }, signal);
+  // The user's global and project rules go ahead of everything else we add:
+  // into Claude Code's system prompt, and at the head of Codex's input — the
+  // two places the knowledge instructions already reach.
+  let rules = '';
+  try { rules = renderRules(run.projectId); } catch { /* an unreadable rules file costs no run */ }
+  const lease = rules ? { ...knowledge, instructions: `${rules}\n\n${knowledge.instructions}` } : knowledge;
   try {
-    if (run.provider === 'codex') return await runCodex(run, emit, signal, knowledge);
-    return await runClaude(run, emit, permission, signal, knowledge, askQuestion);
+    if (run.provider === 'codex') return await runCodex(run, emit, signal, lease);
+    return await runClaude(run, emit, permission, signal, lease, askQuestion);
   } finally { await knowledge.close(); }
 };
 
