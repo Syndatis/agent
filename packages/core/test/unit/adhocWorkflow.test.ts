@@ -196,6 +196,23 @@ describe('extractDefinitionFromReport', () => {
   test('returns null when there is no definition block', () => {
     expect(extractDefinitionFromReport('I could not fix it.')).toBeNull();
     expect(extractDefinitionFromReport('')).toBeNull();
+    expect(extractDefinitionFromReport('Agents are {label, prompt}. {"unclosed": ')).toBeNull();
+  });
+
+  test('takes an unfenced definition, the way StepFun wrote it on three runs in a row', () => {
+    const definition = { name: 'live', version: '1.0.0', states: [{ name: 'a', prompt: 'say } and { and \\" quoted' }] };
+    const report = [
+      'Validated "live" ({label, prompt} agents are fine). CHANGED: version.',
+      '',
+      'FINAL DEFINITION:',
+      JSON.stringify(definition, null, 2),
+    ].join('\n');
+    expect(extractDefinitionFromReport(report)).toEqual(definition);
+  });
+
+  test('a fenced definition still wins over a bare one', () => {
+    const report = '```json\n{"name":"fenced","states":[]}\n```\nand also {"name":"bare","states":[]}';
+    expect(extractDefinitionFromReport(report)?.name).toBe('fenced');
   });
 });
 
@@ -207,6 +224,15 @@ describe('buildValidatorInstruction', () => {
     expect(instruction).toContain('/proj');
     expect(instruction).toContain('```json');
     expect(instruction).toContain('OUTPUT CONTRACT');
+  });
+
+  test('the reference comes first and the output contract last', () => {
+    // After the contract, ~25K chars of reference had a live persona write a
+    // long review with no json block, and the run was refused.
+    const instruction = buildValidatorInstruction(valid(), { ok: true, issues: [], warnings: [] }, '/proj', 'REFERENCE TEXT');
+    expect(instruction.indexOf('REFERENCE TEXT')).toBeLessThan(instruction.indexOf('The candidate definition:'));
+    expect(instruction.indexOf('The candidate definition:')).toBeLessThan(instruction.indexOf('OUTPUT CONTRACT'));
+    expect(instruction.trimEnd().endsWith('No headings, no lists of checks.')).toBe(true);
   });
 });
 
@@ -269,18 +295,40 @@ describe('createAdhocWorkflowTool', () => {
     expect(personaMock).not.toHaveBeenCalled();
   });
 
-  test('a persona report without a definition block fails at persona-validation', async () => {
+  test('a review without a definition means no repairs: it runs as submitted, the review attached', async () => {
+    // StepFun, live: "byte-identical apart from the version", and no block.
+    // Refusing that refused a definition the validator had called sound.
     personaMock.mockResolvedValue({
       ok: true,
       persona: ADHOC_WORKFLOW_PERSONA_ID,
-      report: 'I could not validate this.',
+      report: 'Verified states, edges and abilities. Nothing to change.',
       turns: 1,
     });
+    spawnMock.mockClear();
     const tool = createAdhocWorkflowTool({ executor: {} as never });
     const out = JSON.parse((await tool.executor({ definition: valid() })) as string);
-    expect(out.ok).toBe(false);
-    expect(out.stage).toBe('persona-validation');
-    expect(out.error).toMatch(/did not return a final definition/);
+    expect(out.ok).toBe(true);
+    expect(out.output.validatedBy).toBe(ADHOC_WORKFLOW_PERSONA_ID);
+    expect(out.output.validatorNote).toBe(
+      'The validator returned no revised definition, so the definition ran as submitted. Its review: ' +
+        'Verified states, edges and abilities. Nothing to change.',
+    );
+    expect(spawnMock.mock.calls[0][1]).toEqual(validateAdhocWorkflowDefinition(valid()).config);
+  });
+
+  test('a review opening with REFUSE stops the run', async () => {
+    personaMock.mockResolvedValue({
+      ok: true,
+      persona: ADHOC_WORKFLOW_PERSONA_ID,
+      report: '**REFUSE:** the prompt runs `rocm-smi`, which is not installed here.',
+      turns: 1,
+    });
+    spawnMock.mockClear();
+    const tool = createAdhocWorkflowTool({ executor: {} as never });
+    const out = JSON.parse((await tool.executor({ definition: valid() })) as string);
+    expect(out).toMatchObject({ ok: false, stage: 'persona-validation' });
+    expect(out.error).toMatch(/refused to run this definition:\n\*\*REFUSE:\*\* the prompt runs `rocm-smi`/);
+    expect(spawnMock).not.toHaveBeenCalled();
   });
 
   test('a persona-returned definition that still fails validation is rejected', async () => {
@@ -474,7 +522,7 @@ describe('the showWorkflowDocs action', () => {
     personaMock.mockResolvedValue({ ok: false, persona: ADHOC_WORKFLOW_PERSONA_ID, error: 'unavailable', turns: 0 });
     await createAdhocWorkflowTool({ executor: {} as never }).executor({ definition: valid() });
     const instruction = personaMock.mock.calls[0][0].instruction as string;
-    expect(instruction).toContain('The format reference');
+    expect(instruction).toContain('The workflow format reference');
     expect(instruction).toContain('== STATE TYPES ==');
   });
 });

@@ -15,8 +15,9 @@
  *  4. The validator persona (`adhoc-workflow-runner`) does the semantic
  *     pass the static checks cannot: correct state-type usage, abilities
  *     that exist, referenced workflows that exist, shell commands that
- *     are actually installed. It returns the final definition in a
- *     fenced json block.
+ *     are actually installed. A repaired definition comes back in a json
+ *     block (fenced or bare); no definition means no repairs, and a reply
+ *     opening with REFUSE stops the run.
  *  5. The final definition is re-validated statically, then run
  *     in-process on the caller's executor via `spawnWorkflowOnExecutor`
  *     (which snapshots and restores the executor around the run). Without
@@ -56,6 +57,12 @@ export const ADHOC_WORKFLOW_TOOL_NAME = 'run_adhoc_workflow';
 
 /** Reports longer than this are truncated inline; the file has the full text. */
 const INLINE_REPORT_CAP = 16_000;
+
+/** How much of the validator's review rides along when it changed nothing. */
+const VALIDATOR_NOTE_CAP = 2_000;
+
+/** The validator's veto: its reply opens with REFUSE (bold or not). */
+const REFUSAL = /^\W*REFUSE\b/i;
 
 export const SHOW_WORKFLOW_DOCS = 'showWorkflowDocs';
 
@@ -250,32 +257,39 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
           workingDirectory,
           host: getSubagentHost(),
         });
-        if (sub.ok) {
-          const extracted = extractDefinitionFromReport(sub.report);
-          if (!extracted) {
-            return fail(
-              'The validator persona did not return a final definition in a ```json fenced block, so ' +
-                'there is nothing safe to run.\n\nValidator report:\n' +
-                sub.report.slice(0, INLINE_REPORT_CAP),
-              { stage: 'persona-validation' },
-            );
-          }
-          const recheck = validateAdhocWorkflowDefinition(extracted);
-          if (!recheck.ok || !recheck.config) {
-            return fail(
-              'The validator persona returned a definition that still fails validation:\n- ' +
-                `${recheck.issues.join('\n- ')}`,
-              { stage: 'persona-validation', issues: recheck.issues },
-            );
-          }
-          config = recheck.config;
-          validatedBy = ADHOC_WORKFLOW_PERSONA_ID;
-        } else {
+        if (!sub.ok) {
           // The persona could not run (missing, depth limit, no connection).
           // The static checks DID run, so proceed — but say so.
           validatorNote =
             `Validator persona '${ADHOC_WORKFLOW_PERSONA_ID}' was unavailable (${sub.error}); ` +
             'the definition ran on static validation only.';
+        } else if (REFUSAL.test(sub.report)) {
+          return fail(`The validator persona refused to run this definition:\n${sub.report.slice(0, INLINE_REPORT_CAP)}`, {
+            stage: 'persona-validation',
+          });
+        } else {
+          validatedBy = ADHOC_WORKFLOW_PERSONA_ID;
+          const extracted = extractDefinitionFromReport(sub.report);
+          if (!extracted) {
+            // No block = no repairs: the definition runs as submitted. The
+            // block was never a veto (an unsalvageable one came back unchanged
+            // and ran); refusing on its absence refused a definition the
+            // validator had just called sound, because it saw no reason to
+            // repeat it.
+            validatorNote =
+              'The validator returned no revised definition, so the definition ran as submitted. Its review: ' +
+              sub.report.slice(0, VALIDATOR_NOTE_CAP);
+          } else {
+            const recheck = validateAdhocWorkflowDefinition(extracted);
+            if (!recheck.ok || !recheck.config) {
+              return fail(
+                'The validator persona returned a definition that still fails validation:\n- ' +
+                  `${recheck.issues.join('\n- ')}`,
+                { stage: 'persona-validation', issues: recheck.issues },
+              );
+            }
+            config = recheck.config;
+          }
         }
 
         // ---- 5. run ------------------------------------------------------------

@@ -597,9 +597,14 @@ identical results) and stop at 45 s with `truncated: true`.
   the editor's rename/delete/add-transition skipped its edge.
 - The semantic pass is delegated to the `adhoc-workflow-runner` persona, with
   a minimal tool set (`fs_read`/`fs_search`/`fs_glob` + `shell_exec`, so it
-  can TEST that a command a prompt names actually exists). It returns the
-  final definition in a fenced json block; the tool re-validates it, then
-  runs it in-process via `spawnWorkflowOnExecutor`.
+  can TEST that a command a prompt names actually exists). It returns a
+  repaired definition in a json block (fenced or bare), which the tool
+  re-validates; no definition means no repairs, and the definition runs as
+  submitted with the review attached; a reply opening `REFUSE:` stops the
+  run. The run itself goes in-process via `spawnWorkflowOnExecutor`. The
+  instruction puts the reference FIRST and the reply contract LAST: after
+  the contract, the reference had StepFun write long reviews with no block,
+  and refusing on a missing block refused definitions it had called sound.
 - **What comes back** is the End state's `outputParams`, one section each
   (`runReport`); without them, every state parameter as JSON.
 - Guard rails: `HumanInTheLoop` states are refused (no human is present) and

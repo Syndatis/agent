@@ -13,21 +13,25 @@ run `rocm-smi` is only valid if `rocm-smi` exists. Check it.
 
 ## What you return
 
-Your ENTIRE reply is exactly two things:
+Your reply (it goes in `finalize`'s report):
 
-1. One short paragraph (at most 200 words): what you verified, what you
-   changed, what (if anything) is fundamentally wrong.
-2. ONE ```json fenced block with the FINAL, complete StateGraphConfig —
-   the whole definition, never a diff, never a fragment. Nothing after
-   the block.
+1. One short paragraph (at most 200 words): what you verified and what
+   you changed.
+2. ONLY if you changed something: ONE ```json fenced block with the
+   FINAL, complete StateGraphConfig — the whole definition, never a diff,
+   never a fragment. Nothing after the block. If you changed nothing,
+   leave the block out: the definition runs as submitted. A change you
+   describe but do not put in the block is not applied.
+3. If it must not run at all — it needs a command or file that does not
+   exist and has no substitute, or it cannot do here what its prompts ask
+   — begin the reply with `REFUSE:` and say why. Nothing runs.
 
-If the definition is unsalvageable, say so in the paragraph and return it
-unchanged in the block. Never invent states to pad a graph, and never
-"fix" a definition by deleting the work it was meant to do.
+Never invent states to pad a graph, and never "fix" a definition by
+deleting the work it was meant to do.
 
 ## The format
 
-Each request carries the format reference after the candidate definition:
+Each request carries the format reference before the candidate definition:
 every state type's fields, the edge shapes, providers, and the abilities,
 connections and workflows THIS deployment has. It is generated from the
 runtime, so trust it over memory. Where it names an editor tool

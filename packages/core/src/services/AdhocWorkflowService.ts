@@ -329,10 +329,57 @@ export function validateAdhocWorkflowDefinition(input: unknown): AdhocWorkflowVa
   return { ok: true, issues: [], warnings, config };
 }
 
+function asDefinition(text: string): StateGraphConfig | null {
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object' && Array.isArray((parsed as { states?: unknown }).states)) {
+      return parsed as StateGraphConfig;
+    }
+  } catch {
+    // Not JSON.
+  }
+  return null;
+}
+
+/**
+ * The top-level `{…}` spans of `text`, brace-balanced with strings skipped
+ * (a `}` inside a prompt does not close anything). An unclosed one ends the
+ * scan.
+ */
+function objectSpans(text: string): string[] {
+  const spans: string[] = [];
+  let i = text.indexOf('{');
+  while (i >= 0) {
+    let depth = 0;
+    let inString = false;
+    let end = -1;
+    for (let j = i; j < text.length; j++) {
+      const c = text[j];
+      if (inString) {
+        if (c === '\\') j++;
+        else if (c === '"') inString = false;
+      } else if (c === '"') {
+        inString = true;
+      } else if (c === '{') {
+        depth++;
+      } else if (c === '}' && --depth === 0) {
+        end = j;
+        break;
+      }
+    }
+    if (end < 0) break;
+    spans.push(text.slice(i, end + 1));
+    i = text.indexOf('{', end + 1);
+  }
+  return spans;
+}
+
 /**
  * Pull the final definition out of the validator persona's report: the
- * LAST ```json fenced block. Returns null when there is none or it does
- * not parse.
+ * LAST ```json fenced block, or else the last bare JSON object with a
+ * `states` array. Returns null when there is neither. The bare form is not
+ * hypothetical: StepFun answered "FINAL DEFINITION:" and the JSON unfenced
+ * on three runs in a row, and a definition it had found sound was refused.
  */
 export function extractDefinitionFromReport(report: string): StateGraphConfig | null {
   if (!report) return null;
@@ -341,14 +388,13 @@ export function extractDefinitionFromReport(report: string): StateGraphConfig | 
   // closer and the real definition is never captured.
   const blocks = [...report.matchAll(/```[a-zA-Z]*[ \t]*\r?\n([\s\S]+?)```/g)];
   for (let i = blocks.length - 1; i >= 0; i--) {
-    try {
-      const parsed = JSON.parse(blocks[i][1]);
-      if (parsed && typeof parsed === 'object' && Array.isArray((parsed as { states?: unknown }).states)) {
-        return parsed as StateGraphConfig;
-      }
-    } catch {
-      // Not JSON — keep looking at earlier blocks.
-    }
+    const fenced = asDefinition(blocks[i][1]);
+    if (fenced) return fenced;
+  }
+  const bare = objectSpans(report);
+  for (let i = bare.length - 1; i >= 0; i--) {
+    const found = asDefinition(bare[i]);
+    if (found) return found;
   }
   return null;
 }
@@ -364,18 +410,30 @@ export function buildValidatorInstruction(
   workingDirectory?: string,
   formatDocs?: string,
 ): string {
+  // The reference comes FIRST and the output contract LAST. With ~25K chars
+  // of reference after the contract, the persona wrote a long review and no
+  // json block, and the tool refused a definition it had found correct.
   const parts: string[] = [];
+  if (formatDocs) {
+    parts.push('The workflow format reference (authoritative — it is generated from this deployment):');
+    parts.push('');
+    parts.push(formatDocs);
+    parts.push('');
+    parts.push('== YOUR TASK ==');
+    parts.push('');
+  }
   parts.push(
     'Validate and, if needed, repair the ad-hoc workflow definition below. It has already passed the ' +
-      'static checks (shape, reachability, termination) — your job is the semantic pass the checks cannot do.',
+      'static checks (shape, each state\'s fields, reachability, termination) — your job is the semantic ' +
+      'pass the checks cannot do.',
   );
   parts.push('');
-  parts.push('Verify, against the workflow format documentation in your system prompt:');
+  parts.push('Verify, against the format reference:');
   parts.push(
-    '- every state type is used correctly (required fields, edge semantics: transitions, HumanInTheLoop option transitions, Foreach repeat/finish, Operation/Subagent targetState);',
+    '- every state type is used correctly (required fields, edge semantics: transitions, HumanInTheLoop option transitions, Foreach repeat/finish, Operation/Subagent/ParallelSubagents targetState);',
   );
   parts.push(
-    '- every ability a state declares is one the system can actually provide (the ability catalogue in the format reference below — a state with an unknown ability silently gets no tools);',
+    '- every ability a state declares is one the system can actually provide (the ability catalogue in the reference — a state with an unknown ability silently gets no tools);',
   );
   parts.push(
     '- every Subagent state\'s workflowId names a workflow that exists (list ~/.synagent/workflows or the repo\'s packages/core/workflows to check);',
@@ -386,20 +444,13 @@ export function buildValidatorInstruction(
   parts.push('- prompts are concrete enough for a model to execute without asking questions.');
   parts.push('');
   parts.push(
-    'Repair what you can (missing fields, wrong edge names, impossible abilities, dead states). If the ' +
-      'definition is fundamentally unsalvageable, say so in one sentence and return it unchanged.',
+    'Repair what you can (missing fields, wrong edge names, impossible abilities, dead states). Refuse only ' +
+      'what must not run at all.',
   );
   if (workingDirectory) {
     parts.push('');
     parts.push(`The workflow will run with working directory: ${workingDirectory}`);
   }
-  parts.push('');
-  parts.push('OUTPUT CONTRACT — your entire reply must be exactly:');
-  parts.push('1. One short paragraph (at most 200 words) saying what you verified and what you changed.');
-  parts.push(
-    '2. ONE ```json fenced block containing the FINAL, complete StateGraphConfig — the whole definition, ' +
-      'not a diff, not a fragment. Nothing after the block.',
-  );
   parts.push('');
   parts.push('The candidate definition:');
   parts.push('```json');
@@ -409,12 +460,19 @@ export function buildValidatorInstruction(
     parts.push('');
     parts.push(`Static-check warnings: ${validation.warnings.join(' ')}`);
   }
-  if (formatDocs) {
-    parts.push('');
-    parts.push('The format reference (authoritative — it is generated from this deployment):');
-    parts.push('');
-    parts.push(formatDocs);
-  }
+  parts.push('');
+  parts.push('OUTPUT CONTRACT — your entire reply:');
+  parts.push('1. One short paragraph (at most 200 words) saying what you verified and what you changed.');
+  parts.push(
+    '2. ONLY IF YOU CHANGED SOMETHING: one ```json fenced block with the FINAL, complete StateGraphConfig — the ' +
+      'whole definition, not a diff, not a fragment — and nothing after it. Changed nothing: no block, and the ' +
+      'definition runs as submitted. A change you describe but do not put in the block is not applied.',
+  );
+  parts.push(
+    '3. If it must not run at all (it needs a command or file that does not exist and has no substitute, or ' +
+      'cannot do here what its prompts ask), begin the reply with "REFUSE:" and say why. Nothing runs.',
+  );
+  parts.push('No headings, no lists of checks.');
   return parts.join('\n');
 }
 
@@ -506,7 +564,7 @@ export function buildAdhocWorkflowDocs(ctx: AdhocDocsContext = {}): string {
     '== AD-HOC RUNS ==',
     '- Before anything runs, the definition is checked (shape, each state\'s fields, reachability, termination), ' +
       'then the adhoc-workflow-runner persona checks it semantically (abilities, workflow ids, commands that must ' +
-      'exist) and may repair it.',
+      'exist): it may repair it, or refuse it.',
     '- `params` are the run\'s inputs: declare them in inputParameters and use them as ${name} in prompts. An ' +
       'input of type projectDirectory you leave out is set to your working directory.',
     '- No human is present: HumanInTheLoop is refused. Use a manual Decision, or a SimpleTask that decides.',
