@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 
+import type { ToolExecutionResult } from '../../src/classes/LLMExecutor.js';
 import { createHardwareQueuePlugin } from '../../src/plugins/builtin/hardware-queue/index.js';
 import {
   DEFAULT_ACQUIRE_TIMEOUT_MS,
@@ -169,11 +170,15 @@ describe('RoundRobinHardwareQueue', () => {
   });
 });
 
+function toolText(result: string | ToolExecutionResult): string {
+  return typeof result === 'string' ? result : result.content;
+}
+
 describe('hardware_queue tool', () => {
   test('reports unavailability when no provider is registered', async () => {
     setHardwareQueueProvider(undefined);
     const tool = createHardwareQueuePlugin().tools[0];
-    const out = JSON.parse(await tool.executor({ action: 'status' }));
+    const out = JSON.parse(toolText(await tool.executor({ action: 'status' })));
     expect(out.ok).toBe(false);
     expect(out.error).toMatch(/No hardware queue is available/);
   });
@@ -184,23 +189,25 @@ describe('hardware_queue tool', () => {
     try {
       const tool = createHardwareQueuePlugin().tools[0];
       const acquired = JSON.parse(
-        await tool.executor({ action: 'acquire', resource: 'gpu', label: 'probe' }),
+        toolText(await tool.executor({ action: 'acquire', resource: 'gpu', label: 'probe' })),
       );
       expect(acquired.ok).toBe(true);
       expect(acquired.grant.resource).toBe('gpu');
       expect(acquired.grant.sessionId).toBe('anonymous'); // no session context in a unit test
 
-      const status = JSON.parse(await tool.executor({ action: 'status', resource: 'gpu' }));
+      const status = JSON.parse(
+        toolText(await tool.executor({ action: 'status', resource: 'gpu' })),
+      );
       expect(status.ok).toBe(true);
       expect(status.queues[0].holders[0].label).toBe('probe');
 
       const released = JSON.parse(
-        await tool.executor({ action: 'release', grant: acquired.grant.id }),
+        toolText(await tool.executor({ action: 'release', grant: acquired.grant.id })),
       );
       expect(released.ok).toBe(true);
       expect(q.status('gpu')[0].inUse).toBe(0);
 
-      const bad = JSON.parse(await tool.executor({ action: 'frobnicate' }));
+      const bad = JSON.parse(toolText(await tool.executor({ action: 'frobnicate' })));
       expect(bad.ok).toBe(false);
     } finally {
       setHardwareQueueProvider(undefined);
