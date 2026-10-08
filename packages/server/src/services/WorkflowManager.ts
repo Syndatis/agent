@@ -15,6 +15,7 @@ import {
   getWorkspaceScope,
   type WorkspaceScope,
 } from '@syndatis-agent/core/services';
+import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
 import type { ConnectionConfig as CoreConnectionConfig } from '@syndatis-agent/core/types/connection';
 import type { ExecutionSettings } from '@syndatis-agent/session-view';
 
@@ -710,6 +711,8 @@ export class WorkflowManager {
         } as any);
       }
     } finally {
+      // A grant does not outlive the run that took it.
+      releaseSessionHardware(execution.executionId);
       // Persist final outcome — and one last snapshot. For
       // 'interrupted' runs the snapshot is the load-bearing artifact
       // (a future resume reads it back via agent.fromJSON). For

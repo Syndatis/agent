@@ -406,13 +406,15 @@ describe('runPersonaSubagent', () => {
       const prompt = currentExecutor.systemPrompt;
       expect(prompt.indexOf('[tmp] No scripts in /tmp.')).toBeGreaterThan(-1);
       expect(prompt.indexOf('[tmp] No scripts in /tmp.')).toBeLessThan(prompt.indexOf('<project-guidance'));
-      expect(offered[0]).toEqual(expect.arrayContaining(['global_rules_list', 'project_rules_list', 'global_rule_set', 'project_rule_set']));
+      expect(offered[0]).toEqual(expect.arrayContaining(['global_rules_list', 'project_rules_list', 'global_rule_set', 'project_rule_set', 'hardware_queue']));
 
       currentExecutor = new FakeExecutor(script());
       await runPersonaSubagent({ personaId: 'p', instruction: 'go', readOnly: true });
       expect(offered[1]).toEqual(expect.arrayContaining(['global_rules_list', 'project_rules_list']));
       expect(offered[1]).not.toContain('global_rule_set');
       expect(offered[1]).not.toContain('project_rule_set');
+      // A read-only run executes nothing, so it has no use for the GPU queue.
+      expect(offered[1]).not.toContain('hardware_queue');
     } finally {
       if (previous === undefined) delete process.env.SYNDATIS_RULES_FILE;
       else process.env.SYNDATIS_RULES_FILE = previous;

@@ -419,3 +419,17 @@ export function setHardwareQueueProvider(next: HardwareQueueProvider | undefined
 export function getHardwareQueueProvider(): HardwareQueueProvider | undefined {
   return provider;
 }
+
+/**
+ * Free what a session still holds once the turn or run that took it is over.
+ * The tool asks agents to release the moment their work ends; this is the
+ * net under one that does not, whose grant would otherwise pin the resource
+ * until the session is deleted. Never throws; returns how many were freed.
+ */
+export function releaseSessionHardware(sessionId: string): number {
+  try {
+    return getHardwareQueueProvider()?.releaseSession(sessionId) ?? 0;
+  } catch {
+    return 0;
+  }
+}

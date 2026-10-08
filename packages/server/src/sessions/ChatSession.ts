@@ -24,6 +24,7 @@ import {
   type WorkspaceScope,
 } from '@syndatis-agent/core/services';
 import { FileService } from '@syndatis-agent/core/services';
+import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
 import { appendRules } from '@syndatis-agent/core/services/rules';
 
 import { encodeEventLog, isEphemeralEvent } from '../instrumentation/event-log.js';
@@ -895,6 +896,10 @@ export class ChatSession extends Session {
       this.touch('error');
       this.emit({ type: 'error', data: { error: message } });
       throw err;
+    } finally {
+      // A grant does not outlive the turn that took it (subagents included:
+      // they run inside it, under this session's id).
+      releaseSessionHardware(this.id);
     }
   }
 

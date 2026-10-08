@@ -100,8 +100,15 @@ test('Streamable HTTP exposes native tools, instructions, scoped reads and attri
   const client = await connect(issue());
   expect(client.getInstructions()).toContain('FIRST, on every new task');
   const listed = (await client.listTools()).tools;
-  expect(listed).toHaveLength(15);
+  expect(listed).toHaveLength(16);
   const hints = Object.fromEntries(listed.map((t) => [t.name, t.annotations]));
+  // The GPU queue, so a Claude Code / Codex delegate can take its turn: not a
+  // destructive call (Codex would ask first), and one wait stays under Codex's
+  // 60 s MCP timeout.
+  expect(hints.hardware_queue).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+  const queue = listed.find((t) => t.name === 'hardware_queue')!;
+  expect((queue.inputSchema.properties as Record<string, { description: string }>).timeout_seconds.description).toMatch(/at most 50/);
+  expect(client.getInstructions()).toContain('hardware_queue tool is the queue for the GPU every session shares');
   expect(hints.session_history).toMatchObject({ readOnlyHint: true, destructiveHint: false });
   expect(hints.activity_log).toMatchObject({ readOnlyHint: false, destructiveHint: false });
   // What the run did, attributed to it: the bridge publishes the run as the session.

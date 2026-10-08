@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
+import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
 import type { CodingSessionParams, HumanInputOption } from '@syndatis-agent/session-view';
 
 import { decodeEventLog, encodeEventLog, isEphemeralEvent } from '../instrumentation/event-log.js';
@@ -188,6 +189,8 @@ export class CodingSession extends Session {
     } finally {
       input.close();
       this.live = undefined;
+      // What the run took through the knowledge bridge, it gives back.
+      releaseSessionHardware(this.id);
       if (this.checkpoint) clearTimeout(this.checkpoint);
       this.checkpoint = undefined;
       this.pending?.settle(null);

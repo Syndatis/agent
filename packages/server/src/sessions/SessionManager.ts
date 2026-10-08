@@ -12,6 +12,7 @@ import { repairToolExchanges } from '@syndatis-agent/core/lib/history-repair';
 import { getSessionContext } from '@syndatis-agent/core/lib/session-context';
 import { resolveProjectWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import { getNativePluginLoader } from '@syndatis-agent/core/plugins';
+import { createHardwareQueueTool } from '@syndatis-agent/core/plugins/builtin/hardware-queue/index';
 import { createRulesTools } from '@syndatis-agent/core/plugins/builtin/rules/index';
 import { getWorkspaceRegistry, ConnectionService, PersonaService, WorkflowService  } from '@syndatis-agent/core/services';
 import { getHardwareQueueProvider } from '@syndatis-agent/core/services/hardware-queue';
@@ -248,6 +249,14 @@ export class SessionManager {
     for (const tool of createRulesTools({ write: true })) {
       if (executor.getTool(tool.name)) continue;
       executor.addTool(wrap(tool));
+      registered++;
+    }
+    // Its turn on the GPU, which every session shares: two chats benchmarking
+    // on it at once each measured the other, and neither could queue — the
+    // tool was reachable only through a plugin no chat or persona loaded.
+    const hardware = createHardwareQueueTool();
+    if (!executor.getTool(hardware.name)) {
+      executor.addTool(wrap(hardware));
       registered++;
     }
     if (mcpServers.length > 0) {

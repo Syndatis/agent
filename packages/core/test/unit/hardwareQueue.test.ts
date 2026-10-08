@@ -1,10 +1,12 @@
 import { describe, expect, test } from 'vitest';
 
 import type { ToolExecutionResult } from '../../src/classes/LLMExecutor.js';
-import { createHardwareQueuePlugin } from '../../src/plugins/builtin/hardware-queue/index.js';
+import { runWithSessionContext } from '../../src/lib/session-context.js';
+import { createHardwareQueuePlugin, createHardwareQueueTool } from '../../src/plugins/builtin/hardware-queue/index.js';
 import {
   DEFAULT_ACQUIRE_TIMEOUT_MS,
   HardwareQueueTimeoutError,
+  releaseSessionHardware,
   RoundRobinHardwareQueue,
   setHardwareQueueProvider,
 } from '../../src/services/hardware-queue.js';
@@ -212,5 +214,44 @@ describe('hardware_queue tool', () => {
     } finally {
       setHardwareQueueProvider(undefined);
     }
+  });
+
+  test('a capped tool answers "still queued" within its cap, and takes nothing it was not handed', async () => {
+    // Through the bridge Codex gives up on an MCP call after 60 s: a wait the
+    // queue kept longer would be granted to nobody.
+    const q = new RoundRobinHardwareQueue();
+    setHardwareQueueProvider(q);
+    try {
+      await q.acquire('holder', 'gpu');
+      const tool = createHardwareQueueTool({ maxWaitSeconds: 1 });
+      expect(tool.parameters.find((p) => p.name === 'timeout_seconds')!.description).toMatch(/default 1, at most 1/);
+      const started = Date.now();
+      const out = JSON.parse(toolText(await runWithSessionContext({ sessionId: 'codex-run', kind: 'codex' },
+        () => tool.executor({ action: 'acquire', resource: 'gpu', timeout_seconds: 900 }))));
+      expect(Date.now() - started).toBeLessThan(2500);
+      expect(out).toMatchObject({ ok: false, stillQueued: true, position: 0 });
+      expect(q.status('gpu')[0]).toMatchObject({ inUse: 1, waiters: [] });
+    } finally {
+      setHardwareQueueProvider(undefined);
+    }
+  });
+
+  test('tells the agent to take the GPU before a benchmark', () => {
+    expect(createHardwareQueueTool().description).toMatch(/BEFORE running anything that uses the GPU/);
+  });
+
+  test("releaseSessionHardware frees what a finished turn left held, and is safe with no queue", async () => {
+    const q = new RoundRobinHardwareQueue();
+    setHardwareQueueProvider(q);
+    try {
+      await q.acquire('chat-1', 'gpu');
+      await q.acquire('chat-2', 'cpu');
+      expect(releaseSessionHardware('chat-1')).toBe(1);
+      expect(q.status('gpu')[0].inUse).toBe(0);
+      expect(q.status('cpu')[0].inUse).toBe(1);
+    } finally {
+      setHardwareQueueProvider(undefined);
+    }
+    expect(releaseSessionHardware('chat-2')).toBe(0);
   });
 });

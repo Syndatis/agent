@@ -88,7 +88,7 @@ describe('SessionManager', () => {
       MockedConn.createExecutor.mockResolvedValue(executor);
       await new SessionManager(fakeWorkflowManager(), { write: vi.fn() } as any).createChatSession({ connectionId: 'c' });
       const added = executor.addTool.mock.calls.map(([tool]: [{ name: string }]) => tool.name);
-      expect(added).toEqual(expect.arrayContaining(['global_rule_set', 'global_rules_list', 'project_rule_set', 'project_rules_list']));
+      expect(added).toEqual(expect.arrayContaining(['global_rule_set', 'global_rules_list', 'project_rule_set', 'project_rules_list', 'hardware_queue']));
     });
 
     test('throws when connection missing', async () => {

@@ -17,15 +17,39 @@ function fail(message: string, extra: Record<string, unknown> = {}): string {
   return JSON.stringify({ ok: false, error: message, ...extra });
 }
 
+/** The tool's name, wherever it is offered. */
+export const HARDWARE_QUEUE_TOOL_NAME = 'hardware_queue';
+
+export interface HardwareQueueToolOptions {
+  /**
+   * Longest one acquire may wait before answering "still queued". An MCP
+   * client gives up on a call it has waited too long for (Codex after 60 s by
+   * default) while the queue would keep waiting for it, and a grant that then
+   * arrives is held by nobody — so the bridge to Claude Code / Codex caps it.
+   */
+  maxWaitSeconds?: number;
+}
+
 /**
  * The one tool of the plugin. `action` keeps the surface small for the
  * model: acquire blocks until the scheduler grants the resource, release
  * frees a grant (by id, or every grant this session holds on a resource),
  * status reports queue depth without waiting.
+ *
+ * Offered to every chat, to persona subagents that may run commands, and to
+ * Claude Code / Codex delegates through the knowledge bridge: two sessions
+ * benchmarking on one GPU each measured the other. A grant is released when
+ * the turn or run that took it ends, so a forgotten release cannot pin it.
  */
-const hardwareQueue: Tool = {
-  name: 'hardware_queue',
+export function createHardwareQueueTool(options: HardwareQueueToolOptions = {}): Tool {
+  const maxWait = Math.max(1, Math.min(MAX_TIMEOUT_SECONDS, options.maxWaitSeconds ?? MAX_TIMEOUT_SECONDS));
+  const defaultWait = Math.min(DEFAULT_TIMEOUT_SECONDS, maxWait);
+  return {
+  name: HARDWARE_QUEUE_TOOL_NAME,
   description:
+    'Take your turn on a shared machine resource. BEFORE running anything that uses the GPU — a benchmark, ' +
+    'a test suite, a model run — acquire "gpu" here, and release it the moment that work ends: numbers ' +
+    'measured while another session\'s job shares the GPU are worthless, and so are theirs. ' +
     'Queue for a shared hardware resource (gpu, cpu, disk, or any named resource) and wait until the ' +
     'scheduler grants it. The queue is shared by every session and grants round-robin ACROSS sessions, ' +
     'so no session hogs a resource: if session A queues tasks 1,2,3 and session B queues 4,5, they run ' +
@@ -56,7 +80,7 @@ const hardwareQueue: Tool = {
     {
       name: 'timeout_seconds',
       type: 'integer',
-      description: `How long to wait for a grant before reporting back (default ${DEFAULT_TIMEOUT_SECONDS}). On expiry the call returns "still queued" with the position — call again to keep waiting.`,
+      description: `How long to wait for a grant before reporting back (default ${defaultWait}, at most ${maxWait}). On expiry the call returns "still queued" with the position — call again to keep waiting.`,
       required: false,
     },
     {
@@ -89,8 +113,8 @@ const hardwareQueue: Tool = {
         if (!resource) return fail('`resource` is required for acquire (e.g. "gpu").');
         const slots = Math.max(1, Math.floor(Number(args.slots ?? 1) || 1));
         const timeoutSeconds = Math.min(
-          MAX_TIMEOUT_SECONDS,
-          Math.max(1, Math.floor(Number(args.timeout_seconds ?? DEFAULT_TIMEOUT_SECONDS) || DEFAULT_TIMEOUT_SECONDS)),
+          maxWait,
+          Math.max(1, Math.floor(Number(args.timeout_seconds ?? defaultWait) || defaultWait)),
         );
         try {
           const grant = await queue.acquire(sessionId, resource, {
@@ -143,6 +167,7 @@ const hardwareQueue: Tool = {
     }
   },
 };
+}
 
 export function createHardwareQueuePlugin(): NativePlugin {
   return {
@@ -152,8 +177,8 @@ export function createHardwareQueuePlugin(): NativePlugin {
       'Shared hardware-resource queue (gpu/cpu/disk) with round-robin fairness across sessions. ' +
       'Tools: hardware_queue (acquire / release / status).',
     abilities: {
-      [HARDWARE_QUEUE_ABILITY]: ['hardware_queue'],
+      [HARDWARE_QUEUE_ABILITY]: [HARDWARE_QUEUE_TOOL_NAME],
     },
-    tools: [hardwareQueue],
+    tools: [createHardwareQueueTool()],
   };
 }

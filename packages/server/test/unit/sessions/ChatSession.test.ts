@@ -4,7 +4,7 @@ import { join } from 'path';
 
 import { getSubagentHost } from '@syndatis-agent/core/lib/subagent-host';
 import { getEffectiveWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
-import { FileService, getRulesStore, getWorkspaceScope, RulesStore, setRulesStore, setWorkspaceRegistry, WorkspaceRegistry } from '@syndatis-agent/core/services';
+import { FileService, getRulesStore, getWorkspaceScope, RoundRobinHardwareQueue, RulesStore, setHardwareQueueProvider, setRulesStore, setWorkspaceRegistry, WorkspaceRegistry } from '@syndatis-agent/core/services';
 
 import { decodeEventLog } from '../../../src/instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../../../src/instrumentation/SSEStreamInstrumentation.js';
@@ -331,6 +331,30 @@ describe('ChatSession — AGENTS.md injection', () => {
     });
     await session.sendMessage('q');
     expect((executor as any).setSystemPrompt).not.toHaveBeenCalled();
+  });
+});
+
+describe('ChatSession — the hardware queue', () => {
+  test('a grant does not outlive the turn that took it, even when the turn fails', async () => {
+    const queue = new RoundRobinHardwareQueue();
+    setHardwareQueueProvider(queue);
+    try {
+      const executor = fakeExecutor();
+      let fail = false;
+      (executor as any).executeStreaming = vi.fn(async () => {
+        await queue.acquire('s-gpu', 'gpu');
+        if (fail) throw new Error('provider down');
+        return { content: 'measured' };
+      });
+      const session = new ChatSession('s-gpu', executor, new SSEStreamInstrumentation(), {});
+      await session.sendMessage('benchmark it');
+      expect(queue.status('gpu')[0].inUse).toBe(0);
+      fail = true;
+      await session.sendMessage('again').catch(() => undefined);
+      expect(queue.status('gpu')[0].inUse).toBe(0);
+    } finally {
+      setHardwareQueueProvider(undefined);
+    }
   });
 });
 

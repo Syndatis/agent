@@ -2,7 +2,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { RoundRobinHardwareQueue, setHardwareQueueProvider } from '@syndatis-agent/core/services';
 import type { CodingSessionParams, SessionMessage } from '@syndatis-agent/session-view';
+
 
 import { ChatHistoryStore } from '../../../src/services/ChatHistoryStore.js';
 import type { CodingRunner } from '../../../src/services/coding/runner.js';
@@ -194,4 +196,22 @@ test('an unattended session hands its runs the idle limit; an attended one does 
   unattended.endIdleRunsAfter(20 * 60_000);
   await unattended.sendMessage('Go');
   expect(seen).toEqual([undefined, 20 * 60_000]);
+});
+
+test('what a run took on the hardware queue it gives back when the run ends', async () => {
+  const queue = new RoundRobinHardwareQueue();
+  setHardwareQueueProvider(queue);
+  try {
+    // The agent takes the GPU through the knowledge bridge, under this
+    // session's id, and ends its run without releasing it.
+    const runner = vi.fn<CodingRunner>().mockImplementation(async (run) => {
+      await queue.acquire(run.sessionId!, 'gpu');
+    });
+    const session = make('held', runner);
+    await session.sendMessage('benchmark it');
+    expect(runner).toHaveBeenCalled();
+    expect(queue.status('gpu')[0].inUse).toBe(0);
+  } finally {
+    setHardwareQueueProvider(undefined);
+  }
 });

@@ -39,6 +39,7 @@ import {
 } from '../lib/subagent-host.js';
 import { ToolCallEventCorrelator } from '../lib/ToolCallEventCorrelator.js';
 import { runWithWorkingDirectory } from '../lib/working-directory.js';
+import { createHardwareQueueTool } from '../plugins/builtin/hardware-queue/index.js';
 import { appendKnowledgeContext, type KnowledgeScopeContext } from '../plugins/builtin/knowledge-base/index.js';
 import { appendProjectContext } from '../plugins/builtin/project-notes/index.js';
 import { createRulesTools } from '../plugins/builtin/rules/index.js';
@@ -673,6 +674,11 @@ export async function runPersonaSubagent(
       const listed = !allowedNativeTools || allowedNativeTools.has(tool.name);
       if (tool.name.endsWith('_list') || listed) addUnlessShadowed(target, wrap(tool));
     }
+
+    // Its turn on the GPU. A run that may execute commands may run a benchmark
+    // or a test suite; one that shares the GPU with another session's
+    // measures both wrong. Read-only runs execute nothing.
+    if (!options.readOnly) addUnlessShadowed(target, wrap(createHardwareQueueTool()));
   }
 }
 

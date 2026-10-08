@@ -663,6 +663,19 @@ identical results) and stop at 45 s with `truncated: true`.
   default 15-minute budget; on expiry it returns "still queued at position N"
   rather than failing. `SessionManager.deleteSession` releases a dead
   session's grants and rejects its waiters; `shutdown` drains the queue.
+- **Who has it.** Every chat (`attachToolSources`, like the rule tools),
+  persona subagents that may run commands, and Claude Code / Codex delegates
+  through the knowledge MCP bridge — where one wait is capped at 50 s
+  (`createHardwareQueueTool({ maxWaitSeconds })`): Codex abandons an MCP call
+  after 60 s, and a waiter the queue kept past that would be granted the GPU
+  with nobody holding it. Its description tells the agent to take the GPU
+  before a benchmark, a test suite or a model run. Until 2026-10-08 it was
+  reachable only through a plugin no chat or persona loaded, and two sessions
+  benchmarked on one GPU at once, each measuring the other.
+- **A grant does not outlive the turn or run that took it**
+  (`releaseSessionHardware`): a chat turn (its persona subagents run inside
+  it, under its id), a workflow run, a coding session's run. The agent is
+  asked to release at once; this is the net under one that forgets.
 
 #### MCP Integration
 
