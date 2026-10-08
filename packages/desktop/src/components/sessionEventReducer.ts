@@ -5,7 +5,7 @@
  * reducer owns only desktop inspector state: execution log, graph state,
  * workflow memory/params, human input, status, and output.
  */
-import type { HumanInputRequest, SessionStatus } from '@syndatis-agent/session-view';
+import { describeToolCall, type HumanInputRequest, type SessionStatus } from '@syndatis-agent/session-view';
 
 import type { SessionEvent } from '../lib/api';
 
@@ -131,12 +131,6 @@ export function prettyEmitter(emitter: string): string {
   return separator >= 0 ? emitter.slice(separator + 2) : emitter;
 }
 
-function readWfDescription(args: unknown): string | undefined {
-  if (!args || typeof args !== 'object') return undefined;
-  const value = (args as Record<string, unknown>).wfDescription;
-  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
-}
-
 function previewToolArgs(name: string | undefined, args: unknown): string | undefined {
   if (!args || typeof args !== 'object') return undefined;
   const object = args as Record<string, unknown>;
@@ -179,7 +173,7 @@ function toolLog(
     const id = String(toolCall?.id ?? data.id ?? data.toolCallId ?? nextLogId('tool'));
     const name = String(toolCall?.name ?? data.name ?? data.toolName ?? 'tool');
     const args = toolCall?.arguments ?? data.arguments ?? data.args;
-    const description = readWfDescription(args);
+    const description = describeToolCall(name, args);
     const row: ExecutionMessage = {
       id,
       timestamp: event.timestamp ? new Date(event.timestamp) : new Date(),
@@ -233,7 +227,7 @@ function toolLog(
     id: String(id ?? nextLogId('tool')),
     timestamp: event.timestamp ? new Date(event.timestamp) : new Date(),
     type: 'tool-call',
-    content: readWfDescription(args) ?? toolName,
+    content: describeToolCall(toolName, args) ?? toolName,
     toolPair: true,
     toolName,
     args,

@@ -7,6 +7,7 @@ import { wrapToolForDescriptive } from '@syndatis-agent/core/agents/descriptive-
 import { createWorkflowTools, type WorkflowToolSpec } from '@syndatis-agent/core/agents/workflow-tools';
 import type { LLMExecutor, Tool  } from '@syndatis-agent/core/classes/LLMExecutor';
 import { MCPClientWrapper } from '@syndatis-agent/core/classes/MCPClientWrapper';
+import { getCallDescription } from '@syndatis-agent/core/lib/call-description';
 import { repairToolExchanges } from '@syndatis-agent/core/lib/history-repair';
 import { getSessionContext } from '@syndatis-agent/core/lib/session-context';
 import { resolveProjectWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
@@ -995,7 +996,10 @@ export class SessionManager {
     });
 
     const unregister = req.registerCancel(() => session.interrupt());
-    req.emit({ kind: 'started', runId: id, personaId, personaName, instruction: req.instruction });
+    // Titled by what it is for: the delegation's title, else the call's own
+    // description — "Codex · high" alone said nothing about which run it was.
+    const description = req.title?.trim() || getCallDescription();
+    req.emit({ kind: 'started', runId: id, personaId, personaName, instruction: req.instruction, ...(description ? { description } : {}) });
     try {
       await session.sendMessage(req.instruction);
       const snapshot = session.getSnapshot();

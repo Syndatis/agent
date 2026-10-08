@@ -253,6 +253,7 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
         const { getSubagentHost } = await import('../lib/subagent-host.js');
         const sub = await runPersonaSubagent({
           personaId: ADHOC_WORKFLOW_PERSONA_ID,
+          description: `Check the workflow "${config.name}" before it runs`,
           instruction: buildValidatorInstruction(config, staticResult, workingDirectory, await workflowDocs()),
           workingDirectory,
           host: getSubagentHost(),

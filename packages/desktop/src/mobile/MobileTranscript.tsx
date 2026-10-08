@@ -12,6 +12,7 @@
  * screen of headings with counts and a pulsing dot on whatever is running.
  */
 import {
+  describeToolCall,
   isGroupVisible,
   stepMeter,
   visibleEntries,
@@ -147,10 +148,14 @@ const AssistantRow: React.FC<{ entry: Extract<Entry, { kind: 'assistant' }>; opt
 const ToolRow: React.FC<{ call: ToolCallEntry }> = ({ call }) => {
   const [open, setOpen] = useState(false);
   const body = call.error ?? call.result;
+  // What the agent said it was doing (or what the call touches), not the raw name.
+  const label = describeToolCall(call.name, call.args);
   return (
     <div className={styles.tool}>
       <button type="button" className={styles.toolHead} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-        <span className={styles.toolName}>{call.name}</span>
+        <span className={label ? styles.toolDesc : styles.toolName} title={label ? call.name : undefined}>
+          {label ?? call.name}
+        </span>
         <span className={styles.toolStatus} data-status={call.status}>
           {call.status}
         </span>

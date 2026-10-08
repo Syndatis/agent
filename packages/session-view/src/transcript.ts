@@ -1691,12 +1691,19 @@ function subagentSource(data: Record<string, unknown>): string {
  */
 const SUBAGENT_RUN_SEP = '~';
 
-/** Title a subagent's box, preferring the friendly name when one arrives. */
+/**
+ * Title a subagent's box: what the delegation is for, when it says (its
+ * `description` — the delegating call's own), then who runs it. "Codex · high"
+ * or "Researcher" alone did not say which of a dozen runs a box was.
+ */
 function labelSubagentRun(state: ViewState, key: string, data: Record<string, unknown>): void {
   const name = optStr(data.personaName);
-  // The name only rides on the `started` event; otherwise keep whatever we
-  // have, or fall back to the id.
-  if (name || !state.groupLabels[key]) state.groupLabels[key] = name ?? optStr(data.personaId) ?? key;
+  const description = optStr(data.description);
+  // Both only ride on the `started` event; otherwise keep whatever we have,
+  // or fall back to the id.
+  if (!name && !description && state.groupLabels[key]) return;
+  const who = name ?? optStr(data.personaId) ?? key;
+  state.groupLabels[key] = description && description !== who ? `${description} — ${who}` : who;
 }
 
 /**

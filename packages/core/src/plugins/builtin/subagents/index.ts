@@ -220,6 +220,10 @@ export function createSubagentsPlugin(): NativePlugin {
           properties: {
             persona: { type: 'string', description: 'Id of the persona to run.' },
             instruction: { type: 'string', description: 'The complete, self-contained assignment.' },
+            description: {
+              type: 'string',
+              description: 'One short line naming this assignment; it titles its box in the transcript.',
+            },
           },
           required: ['persona', 'instruction'],
         },
@@ -232,6 +236,8 @@ export function createSubagentsPlugin(): NativePlugin {
         const tasks = raw.map((t) => ({
           persona: String(t?.persona ?? '').trim(),
           instruction: String(t?.instruction ?? '').trim(),
+          // Each box its own title; the call's one description fits none of them.
+          description: typeof t?.description === 'string' ? t.description.trim() : '',
         }));
         if (tasks.length === 0) return toolFailure('`tasks` must list at least one assignment.');
         if (tasks.length > MAX_PARALLEL_TASKS) {
@@ -268,8 +274,8 @@ export function createSubagentsPlugin(): NativePlugin {
         const worker = async (): Promise<void> => {
           while (next < tasks.length) {
             const i = next++;
-            const { persona, instruction } = tasks[i];
-            const result = await runPersonaSubagent({ personaId: persona, instruction, workingDirectory, host, readOnly: true });
+            const { persona, instruction, description } = tasks[i];
+            const result = await runPersonaSubagent({ personaId: persona, instruction, description, workingDirectory, host, readOnly: true });
             if (result.ok) {
               const saved = saveReportFiles(result.report, persona, workingDirectory, undefined);
               results[i] = saved.autoPath ? { ...result, savedTo: saved.autoPath } : result;

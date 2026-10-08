@@ -8,6 +8,7 @@
 import {
   applyEvent,
   concurrentSubagentRuns,
+  describeToolCall,
   dismissNotice,
   isGroupVisible,
   stepMeter,
@@ -824,9 +825,10 @@ function toolHtml(tool: ToolCallEntry): string {
   const icon = tool.status === 'pending' ? '⋯' : tool.status === 'error' ? '✕' : '✓';
   const detail = tool.status === 'error' ? tool.error : tool.result;
 
-  // Descriptive-mode workflows inject a `wfDescription` arg — the LLM's own
-  // one-line summary of the call. Prefer it over the raw tool name as the label.
-  const wfDesc = readWfDescription(tool.args);
+  // The model's own one-line `wfDescription` when it wrote one; for a Claude
+  // Code / Codex call, its tool's own description or a short account of what
+  // it touches (`describeToolCall`). The raw name only when there is neither.
+  const wfDesc = describeToolCall(tool.name, tool.args);
   const label = wfDesc ?? tool.name;
 
   // Keep the head to a single label so it no longer wraps against inline args.
@@ -853,19 +855,6 @@ function toolHtml(tool: ToolCallEntry): string {
       </div>
       ${body}
     </div>`;
-}
-
-/**
- * The LLM's one-line description of a call, injected as a `wfDescription` arg by
- * descriptive-mode workflows (StateMachineAgent.wrapToolForDescriptive). Shown
- * in place of the raw tool name when present.
- */
-function readWfDescription(args: unknown): string | undefined {
-  if (!args || typeof args !== 'object') return undefined;
-  const v = (args as Record<string, unknown>).wfDescription;
-  if (typeof v !== 'string') return undefined;
-  const trimmed = v.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 /** Pretty-print a call's arguments for the hover tooltip, minus wfDescription. */

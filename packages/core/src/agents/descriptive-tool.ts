@@ -1,4 +1,5 @@
 import type { Tool } from '../classes/LLMExecutor.js';
+import { runWithCallDescription } from '../lib/call-description.js';
 
 /**
  * Wrap a tool so the model must supply a `wfDescription` — one sentence
@@ -40,7 +41,12 @@ export function wrapToolForDescriptive(tool: Tool): Tool {
         if (k === 'wfDescription') continue;
         rest[k] = v;
       }
-      return tool.executor(rest);
+      // Stripped from the arguments, but published: a delegation this call
+      // starts takes it as its box's title (`getCallDescription`).
+      const description = typeof args?.wfDescription === 'string' && args.wfDescription.trim()
+        ? args.wfDescription.trim()
+        : undefined;
+      return runWithCallDescription(description, () => tool.executor(rest));
     },
   };
   (wrapped as unknown as { __descriptiveWrapped: boolean }).__descriptiveWrapped = true;

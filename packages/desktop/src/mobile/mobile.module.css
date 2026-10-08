@@ -298,6 +298,15 @@
   font-family: ui-monospace, monospace;
   font-size: 12px;
 }
+.toolDesc {
+  font-size: 13px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
 .toolStatus {
   font-size: 11px;
   border-radius: 999px;

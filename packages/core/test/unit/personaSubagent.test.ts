@@ -500,6 +500,45 @@ describe('runPersonaSubagent', () => {
     ]));
   });
 
+  test("a delegation's box is titled by the call that started it, or by its own description", async () => {
+    definePersona('p', { connectionId: 'c1' });
+    const script = () => [
+      async (tools: Map<string, Tool>) => {
+        await tools.get('finalize')!.executor({ report: 'done' });
+        return 'done';
+      },
+    ];
+    const seen: SubagentEvent[] = [];
+    const host = { emit: (event: SubagentEvent) => seen.push(event) };
+    const { runPersonaSubagent } = await importRunner();
+    // Imported after resetModules, so it shares the runner's call context.
+    const { wrapToolForDescriptive } = await import('../../src/agents/descriptive-tool.js');
+    const delegate = wrapToolForDescriptive({
+      name: 'delegate',
+      description: 'start a delegation',
+      parameters: [{ name: 'description', type: 'string', description: 'own title', required: false }],
+      executor: async (args) => {
+        currentExecutor = new FakeExecutor(script());
+        await runPersonaSubagent({
+          personaId: 'p',
+          instruction: 'go',
+          host,
+          ...(typeof args.description === 'string' ? { description: args.description } : {}),
+        });
+        return 'ok';
+      },
+    });
+
+    await delegate.executor({ wfDescription: 'Check the box temperature' });
+    await delegate.executor({ wfDescription: 'Run three checks', description: 'Check the GPU clocks' });
+    await delegate.executor({ wfDescription: 'Run three checks', description: '' });
+    currentExecutor = new FakeExecutor(script());
+    await runPersonaSubagent({ personaId: 'p', instruction: 'go', host });
+
+    const started = seen.filter((e) => e.kind === 'started').map((e) => (e as { description?: string }).description);
+    expect(started).toEqual(['Check the box temperature', 'Check the GPU clocks', undefined, undefined]);
+  });
+
   test('stops after bounded transient-provider recoveries', async () => {
     definePersona('p', { connectionId: 'c1' });
     currentExecutor = new FakeExecutor([

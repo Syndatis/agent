@@ -24,6 +24,7 @@ import { randomUUID } from 'node:crypto';
 import type BaseLLMExecutor from '../classes/BaseLLMExecutor.js';
 import type { LLMExecutor, Tool } from '../classes/LLMExecutor.js';
 import { MCPClientWrapper } from '../classes/MCPClientWrapper.js';
+import { getCallDescription } from '../lib/call-description.js';
 import {
   InstrumentationEventType,
   type Instrumentation,
@@ -64,6 +65,12 @@ export type SubagentResult =
 export interface RunPersonaSubagentOptions {
   personaId: string;
   instruction: string;
+  /**
+   * What this delegation is for, in a line — the title of its box in the
+   * transcript. Defaults to the description of the tool call that started it
+   * (`run_subagent`'s wfDescription); '' for none.
+   */
+  description?: string;
   /** Absolute project directory the child's file/shell tools operate in. */
   workingDirectory?: string;
   host?: SubagentHost;
@@ -351,12 +358,14 @@ export async function runPersonaSubagent(
         answererExecutor?.interrupt(reason);
         for (const child of workflowChildren) child.requestInterrupt(reason);
       });
+      const description = options.description ?? getCallDescription();
       host.emit({
         kind: 'started',
         runId,
         personaId,
         personaName: persona.name,
         instruction,
+        ...(description ? { description } : {}),
       });
     }
 

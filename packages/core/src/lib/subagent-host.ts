@@ -35,7 +35,15 @@ import { getExplicitWorkingDirectory } from './working-directory.js';
  * reasoning trace so it is no longer stripped below the top-level agent.
  */
 export type SubagentEvent =
-  | { kind: 'started'; runId: string; personaId: string; personaName: string; instruction: string }
+  | {
+      kind: 'started';
+      runId: string;
+      personaId: string;
+      personaName: string;
+      instruction: string;
+      /** What this delegation is for, in a line: the box's title in the transcript. */
+      description?: string;
+    }
   | {
       kind: 'message';
       runId: string;
