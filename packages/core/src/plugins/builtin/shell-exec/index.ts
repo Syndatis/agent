@@ -2,6 +2,8 @@ import { spawn } from 'child_process';
 import * as path from 'path';
 
 import type { Tool } from '../../../classes/LLMExecutor.js';
+import { reapChild, reapProcessGroup } from '../../../lib/child-reaper.js';
+import { getToolAbortSignal, toolAbortReason } from '../../../lib/tool-abort.js';
 import { getEffectiveWorkingDirectory } from '../../../lib/working-directory.js';
 import type { NativePlugin } from '../../types.js';
 import { toolFailure as fail, toolSuccess as succeed } from '../tool-response.js';
@@ -65,21 +67,33 @@ function createShellExecTool(): Tool {
         }
       }
 
+      // Interrupting the executor aborts this (see lib/tool-abort). Before,
+      // nothing reached a running command: a subagent's benchmark loop kept
+      // launching llama-bench on the shared GPU after its chat was stopped.
+      const signal = getToolAbortSignal();
+      if (signal?.aborted) {
+        return fail('Command was not run: the call was interrupted', {
+          cwd,
+          command,
+          interrupted: true,
+          reason: toolAbortReason(signal),
+        });
+      }
+
       return await new Promise<string>((resolve) => {
         let stdout = '';
         let stderr = '';
-        let killed = false;
-        let exited = false;
+        let stoppedBy: 'timeout' | 'interrupt' | null = null;
+        let closed = false;
         const start = Date.now();
         // `detached: true` puts the shell (and its descendants) in
-        // their own process group whose pgid == child.pid. On timeout
-        // we signal the whole group with `process.kill(-pid, sig)`,
-        // killing the shell AND every grandchild it spawned
-        // (`perf report`, `head`, etc.). Without this, a command like
-        // `perf report | head -60` could leave `perf` running long
-        // after the shell received SIGTERM, because nothing was
-        // reading from its pipe — the parent's `close` event then
-        // never fires and the tool call hangs indefinitely.
+        // their own process group whose pgid == child.pid, so a timeout
+        // or an interrupt can kill the shell AND every grandchild it
+        // spawned (`perf report`, `head`, the command inside a `for`
+        // loop). Signalling the shell alone left those running: a
+        // `perf report | head -60` held its pipe open so `close` never
+        // fired and the call hung, and a loop went on to its next
+        // iteration.
         const child = spawn(command, {
           cwd,
           env: { ...process.env, ...envOverrides },
@@ -88,40 +102,26 @@ function createShellExecTool(): Tool {
           detached: process.platform !== 'win32',
         });
 
-        // Signal the entire process group on POSIX; on Windows fall
-        // back to direct child kill (no POSIX process groups exist).
-        const killGroup = (signal: NodeJS.Signals) => {
-          if (process.platform === 'win32') {
-            try { child.kill(signal); } catch { /* already gone */ }
-            return;
-          }
-          if (typeof child.pid !== 'number') return;
-          try {
-            // Negative pid = "send to the process group with this pgid".
-            process.kill(-child.pid, signal);
-          } catch (err) {
-            // ESRCH = group already gone (race with normal exit) —
-            // fine. Anything else: fall back to direct kill.
-            const code = (err as NodeJS.ErrnoException).code;
-            if (code !== 'ESRCH') {
-              try { child.kill(signal); } catch { /* already gone */ }
-            }
-          }
+        const stop = (why: 'timeout' | 'interrupt') => {
+          if (stoppedBy || closed || typeof child.pid !== 'number') return;
+          stoppedBy = why;
+          clearTimeout(timer);
+          // Windows has no process groups: only the shell can be signalled.
+          const reaped = process.platform === 'win32' ? reapChild(child) : reapProcessGroup(child.pid);
+          void reaped.then(() => {
+            // A process that left the group (setsid, a daemon) can still hold
+            // our pipes, and `close` waits for them.
+            setTimeout(() => {
+              if (closed) return;
+              child.stdout?.destroy();
+              child.stderr?.destroy();
+            }, 500).unref?.();
+          });
         };
+        const timer = setTimeout(() => stop('timeout'), timeoutMs);
+        const onAbort = () => stop('interrupt');
+        signal?.addEventListener('abort', onAbort, { once: true });
 
-        const timer = setTimeout(() => {
-          killed = true;
-          killGroup('SIGTERM');
-          // Escalate to SIGKILL if the process group is still alive
-          // 5s after SIGTERM. We track this via our own `exited`
-          // flag rather than `child.killed` — the latter goes true
-          // the moment kill() *sent* the signal, not when the
-          // process actually died, so the original guard was always
-          // false and SIGKILL never fired.
-          setTimeout(() => {
-            if (!exited) killGroup('SIGKILL');
-          }, 5000);
-        }, timeoutMs);
         child.stdout?.on('data', (chunk: Buffer | string) => {
           stdout += typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
           if (stdout.length > MAX_OUTPUT_CHARS * 2) stdout = stdout.slice(-MAX_OUTPUT_CHARS * 2);
@@ -132,47 +132,43 @@ function createShellExecTool(): Tool {
         });
         child.on('error', (err) => {
           clearTimeout(timer);
-          exited = true;
+          signal?.removeEventListener('abort', onAbort);
+          closed = true;
           resolve(fail(`spawn failed: ${err.message}`, { cwd, command }));
         });
         child.on('close', (code) => {
           clearTimeout(timer);
-          exited = true;
-          const elapsed = Date.now() - start;
+          signal?.removeEventListener('abort', onAbort);
+          closed = true;
           const out = truncate(stdout);
           const errOut = truncate(stderr);
-          if (killed) {
+          const report = {
+            cwd,
+            command,
+            exit_code: code,
+            elapsed_ms: Date.now() - start,
+            stdout: out.text,
+            stderr: errOut.text,
+            stdout_truncated: out.truncated,
+            stderr_truncated: errOut.truncated,
+            stdout_original_length: out.original_length,
+            stderr_original_length: errOut.original_length,
+          };
+          if (stoppedBy === 'interrupt') {
             resolve(
-              fail('Command timed out and was killed', {
-                cwd,
-                command,
-                exit_code: code,
-                elapsed_ms: elapsed,
-                stdout: out.text,
-                stderr: errOut.text,
-                stdout_truncated: out.truncated,
-                stderr_truncated: errOut.truncated,
-                stdout_original_length: out.original_length,
-                stderr_original_length: errOut.original_length,
-                timeout_ms: timeoutMs,
+              fail('Command was interrupted and killed', {
+                ...report,
+                interrupted: true,
+                reason: signal ? toolAbortReason(signal) : undefined,
               }),
             );
             return;
           }
-          resolve(
-            succeed({
-              cwd,
-              command,
-              exit_code: code ?? 0,
-              elapsed_ms: elapsed,
-              stdout: out.text,
-              stderr: errOut.text,
-              stdout_truncated: out.truncated,
-              stderr_truncated: errOut.truncated,
-              stdout_original_length: out.original_length,
-              stderr_original_length: errOut.original_length,
-            }),
-          );
+          if (stoppedBy === 'timeout') {
+            resolve(fail('Command timed out and was killed', { ...report, timeout_ms: timeoutMs }));
+            return;
+          }
+          resolve(succeed({ ...report, exit_code: code ?? 0 }));
         });
       });
     },

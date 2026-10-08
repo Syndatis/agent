@@ -18,13 +18,17 @@
  * Why not kill the process group? The MCP SDK hard-codes its spawn options and
  * does not pass `detached`, so the child lands in *our* group — `kill(-pid)`
  * would signal the server itself. Moving it to its own group after the fact
- * needs `setpgid(2)`, which Node does not expose.
+ * needs `setpgid(2)`, which Node does not expose. A command we spawn ourselves
+ * can be `detached` from the start, and {@link reapProcessGroup} is for that.
  */
 import { execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 
 /** How long a child gets to exit on SIGTERM before it is SIGKILLed. */
 const GRACE_MS = 2_000;
+
+/** How often a group being reaped is checked for members left. */
+const GROUP_POLL_MS = 50;
 
 let pdeathsigSupport: boolean | null = null;
 
@@ -123,6 +127,42 @@ export async function reapChild(
   } catch {
     /* already closed */
   }
+}
+
+/**
+ * Signal a whole process group and wait for it to empty, escalating if it
+ * will not.
+ *
+ * For a command spawned `detached`, whose group id is its pid. Signalling only
+ * a `sh -c` leaves the command it is running alive, and with it a loop's next
+ * iteration. Waits on the GROUP rather than the leader's `exit`: the shell
+ * dies at once while a child that ignores SIGTERM carries on. A zombie still
+ * counts as a member, so an empty group means everything in it was reaped.
+ */
+export async function reapProcessGroup(pgid: number, graceMs: number = GRACE_MS): Promise<void> {
+  if (!signalGroup(pgid, 'SIGTERM')) return;
+  if (await groupEmpties(pgid, graceMs)) return;
+  signalGroup(pgid, 'SIGKILL');
+  await groupEmpties(pgid, 1_000);
+}
+
+/** False when nothing in the group could be signalled: it is empty, or none of it is ours to signal. */
+function signalGroup(pgid: number, signal: NodeJS.Signals | 0): boolean {
+  try {
+    process.kill(-pgid, signal);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function groupEmpties(pgid: number, withinMs: number): Promise<boolean> {
+  const deadline = Date.now() + withinMs;
+  while (signalGroup(pgid, 0)) {
+    if (Date.now() >= deadline) return false;
+    await new Promise((resolve) => setTimeout(resolve, GROUP_POLL_MS));
+  }
+  return true;
 }
 
 /**

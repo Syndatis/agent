@@ -76,6 +76,7 @@ export type Tool = {
     name: string;
     description?: string;
     parameters: ToolParameter[];
+    /** A call that can stop early reads its abort signal with `getToolAbortSignal()` (lib/tool-abort). */
     executor: (params: Record<string, unknown>) => Promise<string | ToolExecutionResult>;
     cleanup?: () => Promise<void>;
     /**

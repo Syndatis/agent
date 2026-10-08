@@ -280,6 +280,14 @@ Workflows are stored in `packages/cli/workflows/`. Connections are stored under 
   missing required param) leaves the turn open so the model can fix it. Before,
   the model was asked for a follow-up in a finished state — 33 min of extra
   turns in two weeks, and models kept working there.
+- **An interrupt reaches a running tool.** `executeTool` runs each call under
+  an abort signal (`lib/tool-abort.ts`, read with `getToolAbortSignal()`) that
+  `interrupt()` aborts, chained to the enclosing call's signal, so stopping a
+  chat reaches its subagents' calls too. `shell_exec` kills the command's whole
+  process group on it (`reapProcessGroup`: SIGTERM, SIGKILL after 2 s) and
+  answers `interrupted: true`. Before, an interrupt aborted only the model
+  request: a subagent's `for … llama-bench` loop ran on after its chat read
+  idle (session `sess_1000000000000_00000000`).
 - Loop guards live in `BaseLLMExecutor.executeTool`: an exact-repeat guard
   (same tool, same arguments, same result) and a same-tool streak nudge
   (one non-read tool called 10+ times in a row, each answered with a short

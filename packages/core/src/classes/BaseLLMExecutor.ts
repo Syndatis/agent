@@ -10,6 +10,7 @@ import {
     getSharedTokenCalibrationStore,
 } from "../lib/token-counting/TokenCalibrationStore.js";
 import type { TokenUsage, ContextLimitCheck, ContextCondensationResult, TokenTrackingStatus } from "../lib/token-counting/types.js";
+import { getToolAbortSignal, runWithToolAbortSignal } from '../lib/tool-abort.js';
 import { getEffectiveWorkingDirectory } from '../lib/working-directory.js';
 import type { ConnectionModalities, RetryPolicy } from '../types/connection.js';
 import type {
@@ -156,6 +157,8 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
     protected isInterrupted = false;
     protected interruptReason: string | null = null;
     protected abortController: AbortController | null = null;
+    /** One per tool call in flight; {@link interrupt} aborts them (see lib/tool-abort). */
+    private readonly toolCallAborts = new Set<AbortController>();
 
     // Token tracking properties.
     //
@@ -319,7 +322,13 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             this.abortController.abort();
             this.abortController = null;
         }
-        
+        // And any tool call still running: the model request is not the only
+        // thing a turn waits on, and a command left running keeps working
+        // after the session reads idle.
+        for (const controller of this.toolCallAborts) {
+            controller.abort(new Error(this.interruptReason));
+        }
+
         this.instrumentation?.emit({
             type: InstrumentationEventType.PromptExecutionError,
             data: { error: this.interruptReason },
@@ -916,7 +925,7 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
                 return refusal;
             }
             this.repeatRefusals.delete(this.repeatKey(toolCall));
-            const raw = await tool.executor(toolCall.arguments);
+            const raw = await this.runAbortable(() => tool.executor(toolCall.arguments));
             if (BaseLLMExecutor.endsTurn(tool, raw)) this.turnEndRequestedBy = toolCall.name;
             const key = this.repeatKey(toolCall);
             if (BaseLLMExecutor.isMutationTool(toolCall.name)) {
@@ -973,6 +982,24 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         } catch (error) {
             this.instrumentation?.emit({ type: InstrumentationEventType.ToolCallFinished, data: { toolCall: eventToolCall, error }, emitter: this.getName() });
             throw error;
+        }
+    }
+
+    /**
+     * Run one tool call under a signal {@link interrupt} aborts. It is tied to
+     * the enclosing call's signal too: a subagent's commands run inside its
+     * parent's `run_subagent` call, so interrupting the parent reaches them
+     * even where nothing forwards the interrupt to the child's executor.
+     */
+    private async runAbortable<T>(fn: () => Promise<T>): Promise<T> {
+        const controller = new AbortController();
+        const enclosing = getToolAbortSignal();
+        const signal = enclosing ? AbortSignal.any([enclosing, controller.signal]) : controller.signal;
+        this.toolCallAborts.add(controller);
+        try {
+            return await runWithToolAbortSignal(signal, fn);
+        } finally {
+            this.toolCallAborts.delete(controller);
         }
     }
 
