@@ -597,6 +597,43 @@ describe('AgentSessionView', () => {
     expect(boxes[0].textContent).not.toContain('fs_read');
   });
 
+  it("labels a subagent's tool call with its wfDescription, keeping the name in the hover", async () => {
+    // The panel printed `call.name` alone, so a delegated Coder++ run read as
+    // a column of `shell_exec` though every call carried a description.
+    render(
+      <AgentSessionView
+        sessionId="sess-5"
+        session={{
+          id: 'sess-5',
+          type: 'chat',
+          status: 'running',
+          createdAt: '2026-04-17T00:00:00.000Z',
+          updatedAt: '2026-04-17T00:00:00.000Z',
+          title: 'Delegating chat',
+          messages: [],
+        }}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      pushEvent!({ type: 'subagent_started', data: { personaId: 'coder', personaName: 'Coder++' } });
+      pushEvent!({
+        type: 'subagent_tool_call',
+        data: {
+          personaId: 'coder',
+          id: 'c1',
+          name: 'shell_exec',
+          arguments: { wfDescription: 'Rebuild llama-bench', command: 'cmake --build build' },
+        },
+      });
+    });
+
+    const label = screen.getByText('Rebuild llama-bench');
+    expect(label.getAttribute('title')).toBe('shell_exec');
+  });
+
   it('nests a sub-workflow\u2019s work in its own box via the group path', async () => {
     // The desktop used to thread sub-workflow detail into its triggering tool
     // call by hand (SubworkflowPanel). On the shared model the nesting rides on

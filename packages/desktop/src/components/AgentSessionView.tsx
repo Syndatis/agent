@@ -18,6 +18,7 @@
 
 import {
   applyEvent as applySharedEvent,
+  describeToolCall,
   initialState as initialSharedState,
   pushOptimisticUser,
   removeOptimisticUser,
@@ -701,13 +702,22 @@ const ToolCallPanel: React.FC<{
     !!call.name?.startsWith('run_') && call.status !== 'error';
   const statusText =
     call.status === 'pending' ? 'running…' : call.status === 'error' ? 'error' : 'done';
+  // The model's own wfDescription, else a short account of what the call
+  // touches; the raw name only when there is neither, and in the hover.
+  const description = describeToolCall(call.name, call.args);
   return (
     <>
       <SessionLaunchNotice call={call} onOpenSession={onOpenSession} />
       <div className={styles.toolPanel}>
         <div className={styles.toolPanelHeader} onClick={() => setExpanded((e) => !e)}>
           <span>{expanded ? '▾' : '▸'}</span>
-          <span className={styles.toolPanelName}>{call.name}</span>
+          {description ? (
+            <span className={styles.toolPanelDesc} title={call.name}>
+              {description}
+            </span>
+          ) : (
+            <span className={styles.toolPanelName}>{call.name}</span>
+          )}
           <span className={styles.toolPanelStatus}>{statusText}</span>
         </div>
         {expanded && (
