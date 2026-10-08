@@ -18,6 +18,7 @@ import {
   type McpTransportKind,
 } from '../lib/mcp-transport.js';
 import { startPythonSandboxIPCProxy } from '../lib/mcp_extra_ipc.js';
+import { getToolAbortSignal, toolAbortReason } from '../lib/tool-abort.js';
 import { FileService } from '../services/FileService.js';
 import type { AbilityMapping } from '../types/ability.js';
 
@@ -69,6 +70,13 @@ function mcpDebug(...args: unknown[]): void {
   if (process.env.SYNDATIS_DEBUG_MCP === '1') {
     console.log(...args);
   }
+}
+
+/** An interrupted call, said as such: the SDK reports a cancel as a timeout. Not logged — it is not a failure. */
+function interruptedError(serverName: string, toolName: string, signal: AbortSignal, cause: unknown): Error {
+  const error = new Error(`MCP tool "${toolName}" on server "${serverName}" was interrupted: ${toolAbortReason(signal)}`);
+  (error as { cause?: unknown }).cause = cause;
+  return error;
 }
 
 /** Minimal parent environment inherited by stdio children. Secrets must be opted in per server. */
@@ -438,7 +446,7 @@ export class MCPClientWrapper {
       }
 
       const executor = async (params: Record<string, unknown>): Promise<string | ToolExecutionResult> => {
-        const result = await this.executeTool(serverName, toolInfo.name, params);
+        const result = await this.executeTool(serverName, toolInfo.name, params, { signal: getToolAbortSignal() });
         // Preserve image blocks (e.g. Playwright screenshots) as vision
         // content instead of stringifying them into an unreadable base64
         // blob; text-only results are JSON-stringified exactly as before.
@@ -522,7 +530,17 @@ export class MCPClientWrapper {
   // on first use, so we bump the per-call timeout to 5 minutes and let
   // progress notifications reset the clock. Callers can override
   // `SYNDATIS_MCP_TIMEOUT_MS` for slower environments.
-  public async executeTool(serverName: string, toolName: string, args: Record<string, unknown>): Promise<unknown> {
+  //
+  // `signal` is the calling tool call's (lib/tool-abort): an interrupt
+  // cancels the request (the SDK sends `notifications/cancelled`) instead of
+  // waiting up to that timeout for a result nobody will read.
+  public async executeTool(
+    serverName: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<unknown> {
+    const { signal } = options;
     const client = this.clients.get(serverName);
     if (!client) {
       const reason = this.connectErrors.get(serverName);
@@ -533,10 +551,11 @@ export class MCPClientWrapper {
     const timeout = Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : 300_000;
 
     const call = (c: MCPClient) =>
-      this.track(c, c.callTool({ name: toolName, arguments: args }, undefined, { timeout, resetTimeoutOnProgress: true }));
+      this.track(c, c.callTool({ name: toolName, arguments: args }, undefined, { timeout, resetTimeoutOnProgress: true, signal }));
     try {
       return await call(client);
     } catch (error) {
+      if (signal?.aborted) throw interruptedError(serverName, toolName, signal, error);
       // A remote server that restarted, or dropped an idle session, answers
       // the next call with "session not found" (404), and a closed event
       // stream leaves the client with no transport. In both cases the call
@@ -554,6 +573,7 @@ export class MCPClientWrapper {
         try {
           return await call(fresh);
         } catch (retryError) {
+          if (signal?.aborted) throw interruptedError(serverName, toolName, signal, retryError);
           console.error(`Error executing tool "${toolName}" on server "${serverName}" after reconnecting:`, retryError);
           throw retryError;
         }

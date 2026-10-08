@@ -24,6 +24,7 @@ import {
   redactUrl,
   transportKindOf,
 } from '../../src/lib/mcp-transport';
+import { runWithToolAbortSignal } from '../../src/lib/tool-abort';
 import { McpService } from '../../src/services/McpService';
 
 interface FakeServer {
@@ -32,6 +33,9 @@ interface FakeServer {
   seen: string[];
   authHeaders: Array<string | undefined>;
   echoCalls: number;
+  /** Calls of `wait`, which runs until the client cancels it, and how many saw that cancel. */
+  waitCalls: number;
+  waitsCancelled: number;
   /** Sessions opened (initialize requests accepted). */
   initializes: number;
   /** Forget every session (either protocol), as a restarted server would. */
@@ -55,6 +59,19 @@ function buildMcp(server: FakeServer): McpServer {
     async ({ text }) => {
       server.echoCalls += 1;
       return { content: [{ type: 'text', text: `echo:${text}` }] };
+    },
+  );
+  mcp.registerTool(
+    'wait',
+    { description: 'Run until cancelled', inputSchema: { note: z.string().optional() } },
+    async (_args, extra) => {
+      server.waitCalls += 1;
+      await new Promise<void>((resolve) => {
+        if (extra.signal.aborted) return resolve();
+        extra.signal.addEventListener('abort', () => resolve(), { once: true });
+      });
+      server.waitsCancelled += 1;
+      return { content: [{ type: 'text', text: 'cancelled' }] };
     },
   );
   return mcp;
@@ -81,6 +98,8 @@ async function startServer(mode: 'streamable' | 'sse', requiredToken?: string): 
     seen: [],
     authHeaders: [],
     echoCalls: 0,
+    waitCalls: 0,
+    waitsCancelled: 0,
     initializes: 0,
     forgetSessions: () => {
       sessions.clear();
@@ -213,6 +232,14 @@ async function freePort(): Promise<number> {
   return port;
 }
 
+async function until(condition: () => boolean): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error('condition never held');
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
 function text(result: unknown): string {
   return ((result as { content: Array<{ text: string }> }).content[0]).text;
 }
@@ -228,7 +255,7 @@ describe('MCP servers over HTTP', () => {
 
     expect(w.getConnectionError('remote')).toBeUndefined();
     expect(w.getTransportKind('remote')).toBe('http');
-    expect(w.getToolsForServer('remote')?.map((t) => t.name)).toEqual(['echo']);
+    expect(w.getToolsForServer('remote')?.map((t) => t.name)).toEqual(['echo', 'wait']);
     expect(text(await w.executeTool('remote', 'echo', { text: 'hi' }))).toBe('echo:hi');
     // Every request carried the expanded token.
     // Including the optional GET stream the client opens for server messages.
@@ -293,7 +320,7 @@ describe('MCP servers over HTTP', () => {
     // The network reason, not only Node's "fetch failed".
     expect(w.getConnectionError('nowhere')).toMatch(/MCP server 'nowhere'.*fetch failed: .*ECONNREFUSED/);
     expect(w.getConnectionError('odd')).toContain("unsupported MCP transport 'websocket'");
-    expect(w.getToolsForServer('good')?.length).toBe(1);
+    expect(w.getToolsForServer('good')?.length).toBe(2);
   });
 
   test('an sse entry pointed at a Streamable-HTTP-only server says which type to use', async () => {
@@ -412,6 +439,25 @@ describe('MCP servers over HTTP', () => {
     expect(error).toContain('the SSE fallback failed');
     expect(error).toContain('(HTTP 404)');
     expect(error).not.toContain('try "type"');
+  });
+
+  test('an interrupted call is cancelled on the server and reported as interrupted', async () => {
+    const server = await serve('streamable');
+    const w = wrapper();
+    await w.initializeClientsFromConfig({ servers: [{ name: 'slow', type: 'http', url: server.url }] });
+    const wait = w.getToolsForServer('slow')!.find((t) => t.name === 'wait')!;
+
+    // As BaseLLMExecutor.executeTool runs it: under the call's abort signal.
+    const controller = new AbortController();
+    const call = runWithToolAbortSignal(controller.signal, () => wait.executor({}));
+    await until(() => server.waitCalls === 1);
+    controller.abort(new Error('Stopped by the test'));
+
+    await expect(call).rejects.toThrow('MCP tool "wait" on server "slow" was interrupted: Stopped by the test');
+    await until(() => server.waitsCancelled === 1);
+    // An interrupt is not a dropped session: nothing reconnects or re-sends.
+    expect(server.initializes).toBe(1);
+    expect(server.waitCalls).toBe(1);
   });
 
   test('closing ends the Streamable HTTP session on the server', async () => {

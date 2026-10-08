@@ -285,7 +285,9 @@ Workflows are stored in `packages/cli/workflows/`. Connections are stored under 
   `interrupt()` aborts, chained to the enclosing call's signal, so stopping a
   chat reaches its subagents' calls too. `shell_exec` kills the command's whole
   process group on it (`reapProcessGroup`: SIGTERM, SIGKILL after 2 s) and
-  answers `interrupted: true`. Before, an interrupt aborted only the model
+  answers `interrupted: true`; an MCP tool call is cancelled (the SDK sends
+  the server `notifications/cancelled`) and fails as "was interrupted", with
+  no reconnect-and-resend. Before, an interrupt aborted only the model
   request: a subagent's `for … llama-bench` loop ran on after its chat read
   idle (session `sess_1000000000000_00000000`).
 - Loop guards live in `BaseLLMExecutor.executeTool`: an exact-repeat guard
