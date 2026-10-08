@@ -42,5 +42,5 @@ require('node:readline').createInterface({input:process.stdin}).on('line', line 
 
 test('keeps the configured Opus default available when discovery fails', async () => {
   vi.mocked(query).mockImplementation(() => { throw new Error('Offline'); });
-  expect(await getExecutorModels('claude-code')).toMatchObject({ defaultModel: 'opus[1m]', models: [], warning: expect.any(String) });
+  expect(await getExecutorModels('claude-code')).toMatchObject({ defaultModel: 'opus', models: [], warning: expect.any(String) });
 });

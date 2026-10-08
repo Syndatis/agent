@@ -75,7 +75,7 @@ test('HTTP coding lifecycle persists, restores once, and resumes the same provid
   expect((await store.getHistory(id)).messages).toEqual([]);
 });
 
-test.each([['codex', 'gpt-6.1-sol'], ['claude-code', 'opus[1m]']])('persists the %s model default and restores it without starting the provider', async (provider, model) => {
+test.each([['codex', 'gpt-6.1-sol'], ['claude-code', 'opus']])('persists the %s model default and restores it without starting the provider', async (provider, model) => {
   const first = setup();
   const creation = await request(first.app).post('/api/agent-sessions').send({
     type: 'coding', provider, projectDirectory: dir,

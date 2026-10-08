@@ -2,13 +2,20 @@ import type { Options } from '@anthropic-ai/claude-agent-sdk';
 
 import { KNOWLEDGE_MCP_NAME, type KnowledgeMcpLease } from '../KnowledgeMcpBridge.js';
 
+/** `extra` after whatever system prompt the options carry, in each shape the SDK takes. */
+function appended(base: Options['systemPrompt'], extra: string): Options['systemPrompt'] {
+  if (typeof base === 'string') return `${base}\n\n${extra}`;
+  if (Array.isArray(base)) return [...base, extra];
+  if (base?.type === 'custom') {
+    return { ...base, prompt: Array.isArray(base.prompt) ? [...base.prompt, extra] : `${base.prompt}\n\n${extra}` };
+  }
+  return { ...base, type: 'preset', preset: 'claude_code', append: `${base?.append ?? ''}\n\n${extra}` };
+}
+
 export function withClaudeKnowledge(options: Options, lease: KnowledgeMcpLease): Options {
-  const base = options.systemPrompt;
   return {
     ...options,
-    systemPrompt: typeof base === 'string' ? `${base}\n\n${lease.instructions}`
-      : Array.isArray(base) ? [...base, lease.instructions]
-        : { ...base, type: 'preset', preset: 'claude_code', append: `${base?.append ?? ''}\n\n${lease.instructions}` },
+    systemPrompt: appended(options.systemPrompt, lease.instructions),
     mcpServers: { ...options.mcpServers, [KNOWLEDGE_MCP_NAME]: {
       type: 'http', url: lease.url, headers: { Authorization: `Bearer ${lease.token}` },
     } },

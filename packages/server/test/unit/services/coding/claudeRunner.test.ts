@@ -61,7 +61,7 @@ test('uses auto mode for new workspace tasks and retains the callback for escala
   const permission = vi.fn().mockResolvedValue(false);
   await expect(runCodingAgent({ provider: 'claude-code', projectDirectory: '/tmp', prompt: 'Edit', access: 'workspace-write' }, () => {}, permission, new AbortController().signal)).rejects.toThrow('Authentication required');
   const options = vi.mocked(query).mock.calls[0][0].options!;
-  expect(options).toMatchObject({ permissionMode: 'auto', model: 'opus[1m]', settingSources: ['user', 'project', 'local'] });
+  expect(options).toMatchObject({ permissionMode: 'auto', model: 'opus', settingSources: ['user', 'project', 'local'] });
   expect(options.allowDangerouslySkipPermissions).toBeUndefined();
   const canUse = options.canUseTool!;
   const result = await canUse('Bash', { command: 'test' }, { signal: new AbortController().signal, toolUseID: 't', requestId: 'request-t' });

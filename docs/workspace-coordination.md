@@ -131,7 +131,7 @@ A shared selector appears in the workspace task dialog, regular session launcher
 and mobile launcher. Choose **Syndatis**, **Claude Code (CC)**, or **Codex** before
 starting. Syndatis also selects a saved connection. Model and effort are optional
 session overrides. New Codex tasks default to Sol (`gpt-6.1-sol`), and Claude Code
-tasks default to the catalog's Opus alias (`opus[1m]`). The server resolves and
+tasks default to the catalog's Opus alias (`opus`, Opus 5.5). The server resolves and
 persists the model when creating the session, and returns `defaultModel` in the
 catalog so the selector and coordinator use the same choice. Explicit selections
 take precedence and survive resume. Effort keeps its model default when omitted.

@@ -420,6 +420,13 @@ streaming input (`CodingInput`).
   lists them, and `list_subagents` names the coding agents and their models:
   asked for "an Astra xHigh session", a chat searched personas, the base and
   the repo for "Astra" and never found that it is a Codex model.
+- **Claude Code runs the CLI the Agent SDK bundles, not the installed one**
+  (`claudeCodeVersion` in the SDK's package.json), and its aliases
+  (`opus`, `fable`) resolve to whatever models that build knew. On SDK
+  0.3.199 every delegate ran Opus 4.8 while the installed 2.1.294 offered
+  Opus 5.5 and Fable 5.1. Keep `@anthropic-ai/claude-agent-sdk` (server, cli)
+  in step with the CLI; `.claude/claude-models/supported.mts` lists a build's
+  models. Codex is discovered from the installed `codex` binary.
 - **Long reports.** `run_coding_agent` saves the report under the CALLER's
   `.synagent/reports/` (the agent may have run in a checkout the caller cannot
   read) and returns a report over 30,000 chars as its start plus `savedTo`.

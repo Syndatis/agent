@@ -90,7 +90,7 @@ describe('ClaudeCodeAgentHandler', () => {
       const session = handler.getSession(response.agentInstanceId);
       expect(session).toBeDefined();
       expect(session!.instanceId).toBe(response.agentInstanceId);
-      expect(session!.baseOptions).toMatchObject({ model: 'opus[1m]' });
+      expect(session!.baseOptions).toMatchObject({ model: 'opus' });
     });
   });
 
