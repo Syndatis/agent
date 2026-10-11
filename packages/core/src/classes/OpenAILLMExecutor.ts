@@ -381,7 +381,7 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
                 // separate counter from transient retries, since each pass
                 // strictly shrinks the input. If compaction can't shrink any
                 // further, surface the original error.
-                if (overflowCompactions < 2 && this.isContextOverflowError(effective)) {
+                if (overflowCompactions < 2 && await this.looksLikeContextOverflow(effective)) {
                     overflowCompactions++;
                     if (await this.compactAfterOverflow(effective)) {
                         responseParams.messages =
@@ -569,7 +569,7 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
                 lastError = error;
                 // Context overflow: auto-compact and rebuild the payload
                 // (see the streaming path for rationale).
-                if (overflowCompactions < 2 && this.isContextOverflowError(error)) {
+                if (overflowCompactions < 2 && await this.looksLikeContextOverflow(error)) {
                     overflowCompactions++;
                     if (await this.compactAfterOverflow(error)) {
                         responseParams.messages =
@@ -1093,7 +1093,10 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
                 { role: 'user', content: COMPACTION_USER_PROMPT_PREFIX + transcript },
             ],
             stream: false,
-            max_completion_tokens: 2000,
+            // The summary itself is asked to stay under 1,500 tokens; the rest
+            // is room for a reasoning model's thinking, which counts against
+            // this cap and could leave no summary at 2,000.
+            max_completion_tokens: 8000,
         });
         const content = response.choices?.[0]?.message?.content;
         return typeof content === 'string' ? content : undefined;

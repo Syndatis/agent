@@ -792,6 +792,22 @@ Invariants, each covered by `test/unit/CompactionPreservesThread.test.ts`:
   reported a 46% saving and hid the bug above.
 - **The tail is sized in tokens, not messages.** A fixed count lets a few
   large recent turns eat the window and starve the summary budget.
+- **The plan is cut with the trigger's own yardstick.** Each message is
+  costed once by `countTokensForMessages` — content AND tool-call arguments
+  (`wireText`) — and the budget is converted from the provider's tokens to
+  ours by the calibration ratio before planning. The planner used to cost
+  content at length / 4 against the calibrated budget: a 1.3M-token chat
+  planned as fitting 524K, and five compactions removed ~60 tokens each
+  (`sess_1000000000000_00000000`, 2026-10-11). `CompactionFitsTheTarget.test.ts`
+  asserts a compaction reaches its target.
+- **A middle too big for one summary request is summarised in parts**
+  (`summaryChunkChars`: half the window, ~3 chars a token), oldest first, then
+  merged; a part that fails keeps an excerpt. Sent whole it overflowed the
+  summariser too, and the 2,000-character fallback read as a new task.
+- **A bare 400 past the window is an overflow** (`looksLikeContextOverflow`):
+  StepFun answers an over-long request with "400 The input you provided is
+  invalid", which no overflow wording matches; when our own estimate already
+  exceeds the window, the history is compacted and the request retried.
 - **The pending prompt is not stored.** `estimateWithCondensing` reserves its
   tokens but plans over the real history only; the caller appends it at
   dispatch, so including it here would show the model the same instruction

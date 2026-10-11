@@ -58,6 +58,22 @@ function canAnchor(message: Message | undefined): message is Message {
  * a tool run; that is fine — the anchor and the summary still carry the
  * thread, and the caller appends the pending prompt after them.
  */
+/**
+ * What a message puts on the wire: its text and, for an assistant turn, each
+ * tool call's name and arguments. Counting the text alone missed the bulk of
+ * a coding turn — a file written through a tool call is all arguments — so a
+ * history could read as fitting while its calls carried a third of it.
+ */
+function wireText(message: Message): string {
+  let text = 'content' in message && typeof message.content === 'string' ? message.content : '';
+  const calls = 'tool_calls' in message && Array.isArray(message.tool_calls) ? message.tool_calls : [];
+  for (const call of calls) {
+    const args = typeof call?.arguments === 'string' ? call.arguments : JSON.stringify(call?.arguments ?? {});
+    text += `\n${call?.name ?? ''}(${args})`;
+  }
+  return text;
+}
+
 function snapPastToolResults(messages: Message[], index: number): number {
   let cut = index;
   while (cut < messages.length && messages[cut]?.role === 'tool') cut++;
@@ -226,17 +242,15 @@ export class TikTokenService implements TokenService {
    */
   async countTokensForMessages(messages: Message[], model: string): Promise<number> {
     let totalTokens = 0;
-    
-    for (const message of messages) {
-      if ('content' in message && message.content) {
-        // Add overhead for role formatting
-        const roleOverhead = this.getRoleTokenOverhead(message.role);
-        const contentTokens = await this.countTokens(message.content, model);
-        totalTokens += roleOverhead + contentTokens;
-      }
-    }
-    
+    for (const message of messages) totalTokens += await this.countMessageTokens(message, model);
     return totalTokens;
+  }
+
+  /** One message: role overhead plus its wire text (content and tool calls). */
+  private async countMessageTokens(message: Message, model: string): Promise<number> {
+    const text = wireText(message);
+    if (!text) return 0;
+    return this.getRoleTokenOverhead(message.role) + await this.countTokens(text, model);
   }
 
   /**
@@ -282,35 +296,33 @@ export class TikTokenService implements TokenService {
     condensingPlan?: CondensingPlan;
   }> {
     // Create full conversation including new prompt
-    const fullMessages = [
-      ...messages,
-      { role: 'user', content: newPrompt }
-    ] as Message[];
-    
-    const estimatedTokens = await this.countTokensForMessages(fullMessages, model);
-    
+    // Each message is counted once, with the counter the caller's trigger
+    // uses, and the plan is cut from those same costs. The plan used to cost
+    // messages at content-length / 4 — no tool calls, no calibration — while
+    // the trigger used the real counter: a 1.3M-token history planned as
+    // fitting a 524K budget, and five compactions each removed ~60 tokens.
+    const costs: number[] = [];
+    for (const message of messages) costs.push(await this.countMessageTokens(message, model));
+    // Plan over the REAL history only. The prompt has not been sent yet;
+    // including it in the plan puts it into `this.messages`, and the
+    // executor then appends the same prompt again at dispatch — the model
+    // sees it twice. Reserve its tokens instead.
+    const promptTokens = newPrompt ? await this.countMessageTokens({ role: 'user', content: newPrompt } as Message, model) : 0;
+    const estimatedTokens = costs.reduce((a, b) => a + b, 0) + promptTokens;
+
     if (estimatedTokens <= maxContextSize) {
       return {
         estimatedTokens,
         needsCondensing: false
       };
     }
-    
-    // Plan over the REAL history only. `fullMessages` carries a synthetic
-    // message for the prompt that has not been sent yet; including it in the
-    // plan puts it into `this.messages`, and the executor then appends the
-    // same prompt again at dispatch — the model sees it twice. Reserve its
-    // tokens instead so the budget still accounts for it.
-    const promptTokens = await this.countTokensForMessages(
-      [{ role: 'user', content: newPrompt }] as Message[],
-      model,
-    );
+
     const condensingPlan = this.createCondensingPlan(
       messages,
-      model,
+      costs,
       Math.max(0, maxContextSize - promptTokens),
     );
-    
+
     return {
       estimatedTokens,
       needsCondensing: true,
@@ -329,11 +341,11 @@ export class TikTokenService implements TokenService {
    */
   private createCondensingPlan(
     messages: Message[],
-    model: string,
+    costs: number[],
     maxContextSize: number
   ): CondensingPlan {
     const anchorMessages = canAnchor(messages[0]) ? [messages[0]] : [];
-    const anchorTokens = this.estimateMessageTokensSync(anchorMessages, model);
+    const anchorTokens = anchorMessages.length ? costs[0] : 0;
 
     // Leave room for the summary that will replace the middle, or the tail
     // grows until there is nowhere to put it.
@@ -346,7 +358,7 @@ export class TikTokenService implements TokenService {
     let cut = messages.length;
     let tailTokens = 0;
     while (cut > anchorMessages.length) {
-      const cost = this.estimateMessageTokensSync([messages[cut - 1]], model);
+      const cost = costs[cut - 1];
       const taken = messages.length - cut;
       if (taken >= MIN_RECENT_MESSAGES && tailTokens + cost > tailBudget) break;
       tailTokens += cost;
@@ -365,23 +377,5 @@ export class TikTokenService implements TokenService {
       // compaction look to the agent like a brand-new task.
       strategy: 'summarize',
     };
-  }
-
-  /**
-   * Synchronous estimation for planning purposes (approximation)
-   */
-  private estimateMessageTokensSync(messages: Message[], _model: string): number {
-    let totalTokens = 0;
-    
-    for (const message of messages) {
-      if ('content' in message && message.content) {
-        const roleOverhead = this.getRoleTokenOverhead(message.role);
-        // Use rough estimation for planning
-        const contentTokens = Math.ceil(message.content.length / 4);
-        totalTokens += roleOverhead + contentTokens;
-      }
-    }
-    
-    return totalTokens;
   }
 }

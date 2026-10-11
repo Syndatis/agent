@@ -68,6 +68,27 @@ export class EmptyResponseError extends Error {
     }
 }
 
+/**
+ * Group transcript lines into chunks of at most `maxChars`, in order. A line
+ * longer than that is split across chunks rather than dropped.
+ */
+export function chunkTranscript(lines: string[], maxChars: number): string[] {
+    const chunks: string[] = [];
+    let current = '';
+    const flush = () => { if (current) { chunks.push(current); current = ''; } };
+    for (const line of lines) {
+        if (line.length > maxChars) {
+            flush();
+            for (let i = 0; i < line.length; i += maxChars) chunks.push(line.slice(i, i + maxChars));
+            continue;
+        }
+        if (current && current.length + 1 + line.length > maxChars) flush();
+        current = current ? `${current}\n${line}` : line;
+    }
+    flush();
+    return chunks.length ? chunks : [''];
+}
+
 export default abstract class BaseLLMExecutor implements LLMExecutor {
     protected messages: Message[] = [];
 
@@ -1526,8 +1547,17 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         this.lastPromptEstimateTokens = rawEstimate;
 
         const willExceedLimit = estimatedTokens > this.maxContextSize;
+        // The budget is in the provider's tokens; the plan is cut in ours. A
+        // plan against the uncalibrated budget kept a ~1.8×-too-large tail —
+        // with the history at twice the target, everything "fit" and nothing
+        // was summarised.
         const condensingPlan = willExceedLimit ?
-            await this.tokenService.estimateWithCondensing(this.messages, prompt || '', model, this.maxContextSize) :
+            await this.tokenService.estimateWithCondensing(
+                this.messages,
+                prompt || '',
+                model,
+                Math.floor(this.maxContextSize / (calibrationRatio > 0 ? calibrationRatio : 1)),
+            ) :
             undefined;
 
         return {
@@ -1674,6 +1704,26 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
     }
 
     /**
+     * Should a failed request be compacted for? When the provider says the
+     * input is too long in words we know — or when it refuses the request
+     * outright (HTTP 400) and our own estimate already exceeds the window.
+     * StepFun answers an over-long request with "400 The input you provided is
+     * invalid"; matched on words alone it was never compacted for, and a chat
+     * past its window failed every turn.
+     */
+    protected async looksLikeContextOverflow(err: unknown): Promise<boolean> {
+        if (this.isContextOverflowError(err)) return true;
+        const status = (err as { status?: unknown } | null)?.status;
+        if (status !== 400 || !this.maxContextSize) return false;
+        try {
+            const check = await this.checkContextLimit();
+            return check.estimatedTokens > this.maxContextSize;
+        } catch {
+            return false;
+        }
+    }
+
+    /**
      * Compute a compaction target (in OUR estimated tokens) after a
      * context-overflow rejection. Prefers the hard limit the provider
      * states in the error ("maximum context length is N tokens") over
@@ -1753,11 +1803,22 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         return null;
     }
 
+    /**
+     * Replace the middle of a too-long history with one summary message.
+     *
+     * A middle larger than one summary request can carry is summarised in
+     * parts sized to the window (`summaryChunkChars`), oldest first, and the
+     * parts' summaries are then merged. Sent whole, the near-million-token
+     * middle of a long chat overflowed the summariser as well, and the
+     * fallback kept its first 2,000 characters: the agent read that as a new
+     * task. A part that cannot be summarised keeps a short excerpt rather
+     * than sinking the rest.
+     */
     protected async summarizeMessages(messages: Message[], _strategy: string): Promise<Message> {
-        const combinedContent = messages
+        const lines = messages
             .filter(msg => 'content' in msg && msg.content && typeof msg.content === 'string')
-            .map(msg => `${msg.role}: ${(msg as any).content}`)
-            .join('\n');
+            .map(msg => `${msg.role}: ${(msg as any).content}`);
+        const combinedContent = lines.join('\n');
 
         const truncateFallback = (note: string): Message => ({
             role: 'user',
@@ -1770,12 +1831,41 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         if (combinedContent.trim().length === 0) return truncateFallback('empty transcript');
 
         try {
-            const summary = (await this.requestCompactionSummary(combinedContent))?.trim();
+            const chunks = chunkTranscript(lines, this.summaryChunkChars());
+            let summary: string | undefined;
+            if (chunks.length === 1) {
+                summary = (await this.requestCompactionSummary(chunks[0]))?.trim();
+            } else {
+                const parts: string[] = [];
+                for (let i = 0; i < chunks.length; i++) {
+                    let part: string | undefined;
+                    try {
+                        part = (await this.requestCompactionSummary(
+                            `[Part ${i + 1} of ${chunks.length} of one conversation, oldest first]\n${chunks[i]}`,
+                        ))?.trim();
+                    } catch (error) {
+                        console.warn(`[${this.getName()}] compaction summary of part ${i + 1}/${chunks.length} failed:`, error instanceof Error ? error.message : error);
+                    }
+                    parts.push(part || `(this part could not be summarised; it began:)\n${chunks[i].substring(0, 800)}`);
+                }
+                const joined = parts.map((part, i) => `## Part ${i + 1} of ${parts.length}\n${part}`).join('\n\n');
+                let merged: string | undefined;
+                try {
+                    merged = (await this.requestCompactionSummary(
+                        `[Summaries of ${parts.length} consecutive parts of one conversation, oldest first. ` +
+                            'Merge them into one summary of the whole conversation.]\n' + joined,
+                    ))?.trim();
+                } catch (error) {
+                    console.warn(`[${this.getName()}] merging ${parts.length} compaction summaries failed:`, error instanceof Error ? error.message : error);
+                }
+                summary = merged || joined;
+            }
             if (!summary) return truncateFallback('provider summary unavailable');
             return {
                 role: 'user',
                 content:
-                    `[Compacted conversation history — LLM-generated summary of ${messages.length} prior message(s)]\n` +
+                    `[Compacted conversation history — LLM-generated summary of ${messages.length} prior message(s)` +
+                    `${chunks.length > 1 ? `, summarised in ${chunks.length} parts` : ''}]\n` +
                     summary,
             };
         } catch (error) {
@@ -1783,6 +1873,18 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             console.warn(`[${this.getName()}] compaction summary failed (${message}); using deterministic truncation.`);
             return truncateFallback(`LLM summary failed: ${message}`);
         }
+    }
+
+    /**
+     * The most transcript one summary request carries: half the window (the
+     * provider's tokens, converted to ours), at a conservative 3 characters a
+     * token. Unknown window: 120K characters.
+     */
+    protected summaryChunkChars(): number {
+        const window = this.maxContextSize;
+        if (!window || window <= 0) return 120_000;
+        const ratio = this.calibrationStore.getRatio(this.getModel() || 'gpt-3.5-turbo') || 1;
+        return Math.max(8_000, Math.min(300_000, Math.floor((window / ratio) * 0.5 * 3)));
     }
 
     /** Provider-specific isolated one-shot summary request. */
