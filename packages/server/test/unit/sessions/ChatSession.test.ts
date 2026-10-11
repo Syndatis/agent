@@ -537,6 +537,22 @@ describe('ChatSession — token badge & on-demand compaction', () => {
     expect(badge.data.usagePercent).toBe(45);
   });
 
+  test('compactNow saves the compacted history at once, not at the next turn', async () => {
+    // A 1.5M-token chat took five minutes of summary calls to compact; held
+    // only in memory, a restart before its next turn would have undone it.
+    const store = { write: vi.fn().mockResolvedValue(undefined) } as any;
+    const compacted = [{ role: 'user', content: '[Compacted conversation history — summary]' }];
+    const executor = fakeExecutor();
+    (executor as any).getMaxContextSize = vi.fn(() => 200_000);
+    (executor as any).condenseContextIfNeeded = vi.fn().mockResolvedValue({ condensingApplied: true });
+    (executor as any).estimateTokensForMessages = vi.fn().mockResolvedValue(90_000);
+    (executor as any).getMessages = vi.fn(() => compacted);
+    const session = new ChatSession('s1', executor, new SSEStreamInstrumentation(), { historyStore: store });
+
+    expect((await session.compactNow()).ok).toBe(true);
+    expect(store.write).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', executorMessages: compacted }));
+  });
+
   test('compactNow without a configured budget halves the current estimate', async () => {
     const executor = fakeExecutor();
     (executor as any).getMaxContextSize = vi.fn(() => null);

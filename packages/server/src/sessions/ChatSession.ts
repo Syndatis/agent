@@ -1102,6 +1102,10 @@ export class ChatSession extends Session {
         this.emit({ type: 'progress', data: { message } });
         return { ok: true, message };
       }
+      // Save it now. The compacted history otherwise lived in memory until
+      // the next turn, so a restart in between threw away a compaction that
+      // had taken five minutes of summary calls (a 1.5M-token chat).
+      await this.persist();
       // The ContextCondensed relay already narrated the shrink; also
       // refresh the badge so the header reflects the new footprint
       // immediately instead of after the next turn.
