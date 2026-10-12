@@ -363,6 +363,19 @@ describe('createAdhocWorkflowTool', () => {
     expect(spawnMock).toHaveBeenCalledTimes(1);
   });
 
+  test("the run reports to the caller's relay as it is when the tool runs, not when it was built", async () => {
+    // A chat builds its tools, then installs its relay: the one taken at build
+    // time forwarded nowhere, and a whole workflow run never reached the chat.
+    personaMock.mockResolvedValue({ ok: false, persona: ADHOC_WORKFLOW_PERSONA_ID, error: 'unavailable', turns: 0 });
+    spawnMock.mockClear();
+    let current: { emit(): void } | undefined;
+    const tool = createAdhocWorkflowTool({ executor: {} as never, instrumentation: () => current });
+    const relay = { emit: () => {} };
+    current = relay;
+    await tool.executor({ definition: valid() });
+    expect(spawnMock.mock.calls[0][3].instrumentation).toBe(relay);
+  });
+
   test('a failed workflow run comes back as {ok:false, stage:"run"}', async () => {
     personaMock.mockResolvedValue({
       ok: true,

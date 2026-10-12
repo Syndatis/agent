@@ -73,8 +73,12 @@ export interface AdhocWorkflowToolContext {
   executor?: LLMExecutor;
   /** Working directory for the run and the validator persona. */
   workingDirectory?: string;
-  /** Forwarded to the child run so its progress reaches the caller's stream. */
-  instrumentation?: Instrumentation;
+  /**
+   * Forwarded to the child run so its progress reaches the caller's stream.
+   * A function is called when the tool runs: a chat installs its relay after
+   * its tools are built, so a relay taken at build time was the wrong one.
+   */
+  instrumentation?: Instrumentation | (() => Instrumentation | null | undefined);
   /** Require a `wfDescription` on the child's tool calls (narrated runs). */
   descriptiveMode?: boolean;
   /** Stand in for the human at HITL states; without one, HITL is refused. */
@@ -312,7 +316,7 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
         }
 
         const result = await spawnWorkflowOnExecutor(executor, config, inputs, {
-          instrumentation: ctx.instrumentation,
+          instrumentation: typeof ctx.instrumentation === 'function' ? ctx.instrumentation() ?? undefined : ctx.instrumentation,
           workingDirectory,
           descriptiveMode: ctx.descriptiveMode,
           answerAsHuman: ctx.answerAsHuman,

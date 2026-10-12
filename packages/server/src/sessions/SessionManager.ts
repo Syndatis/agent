@@ -233,8 +233,13 @@ export class SessionManager {
             executor,
             workingDirectory,
             descriptiveMode,
-            // Forward the child run's progress onto this chat's SSE stream.
-            instrumentation: executor.getInstrumentation?.() ?? undefined,
+            // Forward the child run's progress onto this chat's SSE stream —
+            // the relay as it is when the tool RUNS. Taken here, it was the
+            // executor's before ChatSession installed its own: a workflow
+            // replaces the executor's relay with one forwarding to this, so a
+            // whole run (and the chat's own model calls) went nowhere and the
+            // chat read "running" with nothing to show for an hour.
+            instrumentation: () => executor.getInstrumentation?.() ?? undefined,
             // What a parallel Foreach sizes from and a ParallelSubagents agent
             // naming no connection runs on: this chat's own.
             defaultConnection: connection,

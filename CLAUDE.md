@@ -657,6 +657,13 @@ identical results) and stop at 45 s with `truncated: true`.
   caller's executor unless they name a `connectionId`; a ParallelSubagents
   agent naming none runs on the caller's connection (`defaultConnection`),
   on an executor of its own.
+- **A run reports to the chat's relay as it is when the tool runs**
+  (`instrumentation` may be a function). The workflow agent replaces the
+  executor's relay with one forwarding to the tool's; taken when the chat's
+  tools were built — before ChatSession installs its relay — that forwarded
+  nowhere, and a whole ad-hoc run (with the chat's own model calls) never
+  reached the transcript or the server's session log: the chat read
+  "running" with nothing to show for it (2026-10-12).
 - Wiring: `SessionManager.attachToolSources` adds the tool to EVERY chat (a
   plain chat gets no plugin tools otherwise); `attachPersonaTools` adds it to
   every persona subagent except read-only ones; the `adhoc-workflow` native
@@ -693,6 +700,9 @@ identical results) and stop at 45 s with `truncated: true`.
   (`releaseSessionHardware`): a chat turn (its persona subagents run inside
   it, under its id), a workflow run, a coding session's run. The agent is
   asked to release at once; this is the net under one that forgets.
+- **Who holds what:** `GET /api/hardware-queue` lists each resource's
+  holders (session title, label, `heldMs`) and waiters. Before it, the only
+  way to ask was an agent's own tool call.
 
 #### MCP Integration
 

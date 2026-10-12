@@ -8,6 +8,7 @@ import type { SessionManager } from '../sessions/SessionManager.js';
 import { createChatHistoryRouter } from './chatHistoryRoutes.js';
 import { createConnectionsRouter } from './connectionsRoutes.js';
 import { createExecutorRouter } from './executorRoutes.js';
+import { createHardwareQueueRouter } from './hardwareQueueRoutes.js';
 import { createKnowledgeRouter } from './knowledgeRoutes.js';
 import { createMcpServersRouter } from './mcpServersRoutes.js';
 import { createModelRouter } from './modelRoutes.js';
@@ -51,6 +52,7 @@ export function mountRoutes(app: Application, options: MountRoutesOptions): void
   app.use('/api/workflows', createWorkflowsRouter());
   app.use('/api/workflow-editor', createWorkflowEditorRouter(options.sessionManager));
   app.use('/api/agent-sessions', createSessionsRouter(options.sessionManager));
+  app.use('/api/hardware-queue', createHardwareQueueRouter(options.sessionManager));
   app.use('/api/knowledge', createKnowledgeRouter());
   app.use('/api/projects', createWorkspaceRouter(options.chatHistoryStore));
   app.use('/api/tasks', createTasksRouter(options.chatHistoryStore));
