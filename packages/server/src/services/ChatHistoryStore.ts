@@ -298,6 +298,28 @@ export class ChatHistoryStore {
   }
 
   /**
+   * Point a chat at another connection (and, optionally, a model on it). A
+   * resume builds the executor from agent_config, so this is what moves the
+   * chat; model_name / endpoint follow for the history views. Returns the
+   * number of rows changed.
+   */
+  async setConnection(
+    sessionId: string,
+    to: { connectionId: string; provider: string; model: string | null; modelName: string | null; endpoint: string | null },
+  ): Promise<number> {
+    const db = this.assertReady();
+    const result = await db.run(
+      `UPDATE chat_history
+         SET agent_config = json_set(COALESCE(agent_config, '{}'), '$.connectionId', ?, '$.provider', ?, '$.model', ?),
+             model_name = ?, endpoint = ?,
+             updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+       WHERE session_id = ?`,
+      [to.connectionId, to.provider, to.model, to.modelName, to.endpoint, sessionId],
+    );
+    return result.changes ?? 0;
+  }
+
+  /**
    * Re-file every chat of the named tasks (or whole projects) onto one task.
    * Returns how many rows moved.
    */

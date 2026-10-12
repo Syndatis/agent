@@ -850,6 +850,48 @@ export class SessionManager {
     return Array.from(this.sessions.values()).map((s) => s.getSnapshot());
   }
 
+  /**
+   * Move a chat to another connection, and optionally a model on it: its
+   * saved settings change, and a loaded chat is dropped from memory so its
+   * next use rebuilds it on the new connection from its saved history (a
+   * loaded chat keeps the executor it was built with). Refused while a turn
+   * runs. StepFun ran out of credit mid-task; the chats had no way off it.
+   */
+  async switchChatConnection(
+    id: string,
+    connectionId: string,
+    model?: string,
+  ): Promise<{ ok: true; connectionId: string; model?: string } | { ok: false; status: number; error: string }> {
+    const connection = await ConnectionService.getConnection(connectionId);
+    if (!connection) return { ok: false, status: 404, error: `Connection '${connectionId}' not found.` };
+    if (!this.chatHistoryStore) return { ok: false, status: 503, error: 'No chat history store.' };
+    const live = this.sessions.get(id);
+    if (live && !(live instanceof ChatSession)) {
+      return { ok: false, status: 400, error: 'Only chats run on a connection; this session drives its own provider.' };
+    }
+    if (live && live.getSnapshot().status === 'running') {
+      return { ok: false, status: 409, error: 'A turn is in flight — stop it or wait for it to finish first.' };
+    }
+    const wanted = model?.trim() || undefined;
+    const changed = await this.chatHistoryStore.setConnection(id, {
+      connectionId,
+      provider: connection.provider,
+      model: wanted ?? null,
+      modelName: wanted ?? connection.model ?? null,
+      endpoint: connection.baseUrl ?? null,
+    });
+    if (changed === 0) return { ok: false, status: 404, error: `No saved chat '${id}'.` };
+    if (live) {
+      try {
+        await live.shutdown();
+      } catch (err) {
+        console.warn(`[SessionManager] shutdown error for ${id}:`, err);
+      }
+      this.sessions.delete(id);
+    }
+    return { ok: true, connectionId, ...(wanted ? { model: wanted } : {}) };
+  }
+
   async deleteSession(id: string): Promise<boolean> {
     const session = this.sessions.get(id);
     if (!session) {

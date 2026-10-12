@@ -91,6 +91,36 @@ describe('SessionManager', () => {
       expect(added).toEqual(expect.arrayContaining(['global_rule_set', 'global_rules_list', 'project_rule_set', 'project_rules_list', 'hardware_queue']));
     });
 
+    test('switchChatConnection moves an idle chat and unloads it so its next use rebuilds it', async () => {
+      MockedConn.getConnection.mockImplementation(async (id: string) =>
+        id === 'ds4flash' ? { id, provider: 'openai-compatible', model: 'deepseek-flash', baseUrl: 'https://gw/v1' } : { id: 'c', provider: 'openai', model: 'm' });
+      MockedConn.createExecutor.mockResolvedValue(fakeExecutor());
+      const store = { write: vi.fn().mockResolvedValue(undefined), setConnection: vi.fn().mockResolvedValue(1) } as any;
+      const manager = new SessionManager(fakeWorkflowManager(), store);
+      const id = await manager.createChatSession({ connectionId: 'c' });
+
+      expect(await manager.switchChatConnection(id, 'ds4flash', 'deepseek-v4.1-flash')).toEqual({ ok: true, connectionId: 'ds4flash', model: 'deepseek-v4.1-flash' });
+      expect(store.setConnection).toHaveBeenCalledWith(id, {
+        connectionId: 'ds4flash', provider: 'openai-compatible', model: 'deepseek-v4.1-flash', modelName: 'deepseek-v4.1-flash', endpoint: 'https://gw/v1',
+      });
+      expect(manager.getSession(id)).toBeNull();
+    });
+
+    test('switchChatConnection refuses a running chat, an unknown connection and a saved chat that is not there', async () => {
+      MockedConn.getConnection.mockImplementation(async (id: string) => (id === 'missing' ? null : { id, provider: 'openai', model: 'm' }));
+      MockedConn.createExecutor.mockResolvedValue(fakeExecutor());
+      const store = { write: vi.fn().mockResolvedValue(undefined), setConnection: vi.fn().mockResolvedValue(0) } as any;
+      const manager = new SessionManager(fakeWorkflowManager(), store);
+      const id = await manager.createChatSession({ connectionId: 'c' });
+      const live = manager.getSession(id) as any;
+      const snapshot = live.getSnapshot.bind(live);
+      live.getSnapshot = () => ({ ...snapshot(), status: 'running' });
+      expect(await manager.switchChatConnection(id, 'other')).toMatchObject({ ok: false, status: 409 });
+      expect(await manager.switchChatConnection(id, 'missing')).toMatchObject({ ok: false, status: 404 });
+      expect(await manager.switchChatConnection('sess_gone', 'other')).toMatchObject({ ok: false, status: 404, error: "No saved chat 'sess_gone'." });
+      expect(manager.getSession(id)).not.toBeNull();
+    });
+
     test('throws when connection missing', async () => {
       MockedConn.getConnection.mockResolvedValue(null);
       const sm = new SessionManager(fakeWorkflowManager());

@@ -245,6 +245,29 @@ export function createSessionsRouter(manager: SessionManager): Router {
     }
   });
 
+  /** Move a chat to another connection (and model): `{ connectionId, model? }`. */
+  router.patch('/:id/connection', async (req, res, next) => {
+    try {
+      const { connectionId, model } = req.body ?? {};
+      if (typeof connectionId !== 'string' || !connectionId.trim()) {
+        res.status(400).json({ error: 'connectionId is required.' });
+        return;
+      }
+      if (model !== undefined && typeof model !== 'string') {
+        res.status(400).json({ error: 'model must be a string.' });
+        return;
+      }
+      const result = await manager.switchChatConnection(req.params.id, connectionId.trim(), model);
+      if (!result.ok) {
+        res.status(result.status).json({ error: result.error });
+        return;
+      }
+      res.status(200).json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.post('/:id/interrupt', (req, res) => {
     const session = manager.getSession(req.params.id);
     if (!session) {

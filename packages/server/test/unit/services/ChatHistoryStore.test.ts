@@ -320,4 +320,27 @@ describe('ChatHistoryStore — compacted executor history survives a restart', (
     expect(history.executorMessages).toBeUndefined();
     await store.close();
   });
+
+  test('setConnection moves a chat to another connection and model, keeping the rest of its config', async () => {
+    const store = new ChatHistoryStore(tmpDbPath('connection'));
+    await store.initialize();
+    await store.write({
+      sessionId: 'moving',
+      modelName: 'step-5-preview',
+      agentConfig: { provider: 'openai-compatible', connectionId: 'stepfun', projectDirectory: '/devel/x', descriptiveMode: true },
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+    const changed = await store.setConnection('moving', {
+      connectionId: 'ds4flash', provider: 'openai-compatible', model: 'deepseek-v4.1-flash',
+      modelName: 'deepseek-v4.1-flash', endpoint: 'https://gateway/v1',
+    });
+    expect(changed).toBe(1);
+    const history = await store.getHistory('moving');
+    expect(history.agentConfig).toEqual({
+      provider: 'openai-compatible', connectionId: 'ds4flash', model: 'deepseek-v4.1-flash',
+      projectDirectory: '/devel/x', descriptiveMode: true,
+    });
+    expect(await store.setConnection('nobody', { connectionId: 'x', provider: 'p', model: null, modelName: null, endpoint: null })).toBe(0);
+    await store.close();
+  });
 });
