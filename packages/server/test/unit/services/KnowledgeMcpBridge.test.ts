@@ -109,6 +109,7 @@ test('Streamable HTTP exposes native tools, instructions, scoped reads and attri
   const queue = listed.find((t) => t.name === 'hardware_queue')!;
   expect((queue.inputSchema.properties as Record<string, { description: string }>).timeout_seconds.description).toMatch(/at most 50/);
   expect(client.getInstructions()).toContain('hardware_queue tool is the queue for the GPU every session shares');
+  expect(client.getInstructions()).toContain('Work on the NPU (XDNA) has its own queue: acquire "npu"');
   expect(hints.session_history).toMatchObject({ readOnlyHint: true, destructiveHint: false });
   expect(hints.activity_log).toMatchObject({ readOnlyHint: false, destructiveHint: false });
   // What the run did, attributed to it: the bridge publishes the run as the session.

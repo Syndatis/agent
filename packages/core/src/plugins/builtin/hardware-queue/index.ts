@@ -50,6 +50,7 @@ export function createHardwareQueueTool(options: HardwareQueueToolOptions = {}):
     'Take your turn on a shared machine resource. BEFORE running anything that uses the GPU — a benchmark, ' +
     'a test suite, a model run — acquire "gpu" here, and release it the moment that work ends: numbers ' +
     'measured while another session\'s job shares the GPU are worthless, and so are theirs. ' +
+    'Work on the NPU (XDNA) has its own queue: acquire "npu" for it, not "gpu". ' +
     'Queue for a shared hardware resource (gpu, cpu, disk, or any named resource) and wait until the ' +
     'scheduler grants it. The queue is shared by every session and grants round-robin ACROSS sessions, ' +
     'so no session hogs a resource: if session A queues tasks 1,2,3 and session B queues 4,5, they run ' +

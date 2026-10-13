@@ -238,6 +238,8 @@ describe('hardware_queue tool', () => {
 
   test('tells the agent to take the GPU before a benchmark', () => {
     expect(createHardwareQueueTool().description).toMatch(/BEFORE running anything that uses the GPU/);
+    // The NPU has its own queue: an NPU run waited behind a six-trial GPU campaign.
+    expect(createHardwareQueueTool().description).toContain('acquire "npu" for it, not "gpu"');
   });
 
   test("releaseSessionHardware frees what a finished turn left held, and is safe with no queue", async () => {
