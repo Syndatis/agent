@@ -824,6 +824,14 @@ Invariants, each covered by `test/unit/CompactionPreservesThread.test.ts`:
   summary names the file and the message range, and the agent reads it back
   with `fs_read` / `fs_search`. The summariser is also shown each step's tool
   calls: a step that only called tools has no text and was left out.
+- **Reasoning goes back without its loops** (`lib/reasoning-loops.ts`, the
+  OpenAI-compatible converter): every assistant step keeps its trace, minus
+  sentences repeated within that step. Looping reasoning in context makes the
+  next steps loop: replaying one compacted DeepSeek chat, 67–82% of the new
+  reasoning was repeats (one sample looped 20k characters and answered
+  nothing); with the kept steps' repeats removed, 0–3%. Stored histories, the
+  transcript and the history file keep the original. Anthropic's signed
+  thinking is never altered.
 - **Reasoning is sent back and counted.** Every executor round-trips an
   assistant turn's thinking, and `wireText` counts it. Uncounted, a DeepSeek
   chat's 1.9M characters of reasoning read as half the window while the

@@ -7,6 +7,7 @@ import { ChatCompletionChunk, ChatCompletionContentPart, ChatCompletionCreatePar
 import { isLocalEndpoint } from "../lib/endpoint-locality.js";
 import { getToolUse } from "../lib/extract.js"
 import { InstrumentationEventType } from "../lib/instrumentation.js";
+import { reasoningToSend } from "../lib/reasoning-loops.js";
 import type { TokenUsage } from "../lib/token-counting/types.js";
 import type { RetryPolicy } from "../types/connection.js";
 import type { SegmentTokenHint } from "../types/tokenUsage.js";
@@ -925,7 +926,9 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
                         content: (message as NormalMessage).content ?? undefined,
                         tool_calls: (message as ToolCallMessage).tool_calls?.map(t => this.toOpenAIToolCall(t)) ?? undefined,
                     };
-                    if (thinking) entry.reasoning_content = thinking;
+                    // Minus sentences repeated within the step: looping reasoning
+                    // sent back makes the next steps loop (lib/reasoning-loops).
+                    if (thinking) entry.reasoning_content = reasoningToSend(message, thinking);
                     retVal.push(entry);
                     break;
                 }
