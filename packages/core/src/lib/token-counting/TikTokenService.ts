@@ -376,11 +376,14 @@ export class TikTokenService implements TokenService {
     const room = Math.max(0, maxContextSize - anchorTokens - SUMMARY_TOKEN_RESERVE);
     const after: number[] = new Array(messages.length + 1).fill(0);
     for (let i = messages.length - 1; i >= 0; i--) after[i] = after[i + 1] + costs[i];
-    const fits = (i: number) => after[i] <= room;
+    // Keeping everything after the anchor summarises nothing, so needs no room for a summary.
+    const fits = (i: number) => after[i] <= (i === head ? Math.max(0, maxContextSize - anchorTokens) : room);
 
+    // The opening request opens a turn too: kept as the anchor, its turn's
+    // steps follow it in the tail (a cut at `head`) while it is recent.
     const opensTurn = (m: Message) => m.role === 'user' && !isCompactionSummary(m);
     const startsOf = (pick: (m: Message) => boolean) =>
-      messages.map((m, i) => (i >= head && pick(m) ? i : -1)).filter((i) => i >= 0);
+      [...new Set(messages.map((m, i) => (pick(m) ? Math.max(i, head) : -1)).filter((i) => i >= 0))];
 
     let cut = startsOf(opensTurn).slice(-RECENT_TURNS).find(fits)
       ?? startsOf((m) => m.role === 'assistant').slice(-RECENT_STEPS).find(fits);

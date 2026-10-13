@@ -1638,6 +1638,18 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
 
             const plan = check.condensingPlan;
             const anchorMessages = plan.anchorMessages ?? [];
+            // Nothing between the opening and the kept turns: there is nothing
+            // to summarise, and reporting a compaction would claim a change.
+            if (plan.summarizeMessages.length === 0) {
+                return {
+                    originalTokens: check.estimatedTokens,
+                    condensedTokens: check.estimatedTokens,
+                    condensingApplied: false,
+                    strategy: 'none',
+                    preservedMessageCount: this.messages.length,
+                    condensedMessageCount: 0
+                };
+            }
 
             // Assemble anchor -> replacement-for-the-middle -> tail, in that
             // order. The condensed history has to read oldest to newest: a

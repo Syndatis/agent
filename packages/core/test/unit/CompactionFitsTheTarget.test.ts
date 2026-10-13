@@ -244,6 +244,24 @@ describe('compaction keeps the opening, a summary and the last few turns', () =>
     expect(String(probe.getMessages()[1].content)).toMatch(/messages #9–#\d+ \(#1 is the opening request; #1–#8 are what earlier compactions moved there\)/);
   });
 
+  test('only the opening request and the newest exchange: not compacted, and no file written', async () => {
+    // Nothing lies between them to summarise; reporting a compaction would claim a change.
+    const probe = new Probe(2_000_000);
+    const file = join(dir, 'h.md');
+    probe.setHistoryArchivePath(file);
+    probe.seed([
+      { role: 'user', content: 'Read the log.' },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'r', name: 'fs_read', arguments: { path: 'run.log' } }] },
+      { role: 'tool', tool_call_id: 'r', content: 'line '.repeat(20_000) },
+    ] as Message[]);
+
+    const result = await probe.condenseContextIfNeeded('', { targetTokenLimit: (await probe.checkContextLimit()).estimatedTokens - 1 });
+
+    expect(result.condensingApplied).toBe(false);
+    expect(probe.getMessages()).toHaveLength(3);
+    expect(existsSync(file)).toBe(false);
+  });
+
   test('an executor with no file named writes beside the working directory default, here the test override', async () => {
     const probe = new Probe(2_000_000);
     probe.seed(chatOfTurns(5));

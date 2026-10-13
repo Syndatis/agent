@@ -513,9 +513,10 @@ describe('ChatSession — token badge & on-demand compaction', () => {
     expect(ev.data.maxContextSize).toBe(10_000);
   });
 
-  test('compactNow condenses toward half the budget and refreshes the badge', async () => {
+  test('compactNow aims at half the window when the chat is bigger, and refreshes the badge', async () => {
     const executor = fakeExecutor();
     (executor as any).getMaxContextSize = vi.fn(() => 200_000);
+    (executor as any).checkContextLimit = vi.fn().mockResolvedValue({ estimatedTokens: 150_000 });
     (executor as any).condenseContextIfNeeded = vi
       .fn()
       .mockResolvedValue({ condensingApplied: true });
@@ -544,6 +545,7 @@ describe('ChatSession — token badge & on-demand compaction', () => {
     const compacted = [{ role: 'user', content: '[Compacted conversation history — summary]' }];
     const executor = fakeExecutor();
     (executor as any).getMaxContextSize = vi.fn(() => 200_000);
+    (executor as any).checkContextLimit = vi.fn().mockResolvedValue({ estimatedTokens: 150_000 });
     (executor as any).condenseContextIfNeeded = vi.fn().mockResolvedValue({ condensingApplied: true });
     (executor as any).estimateTokensForMessages = vi.fn().mockResolvedValue(90_000);
     (executor as any).getMessages = vi.fn(() => compacted);
@@ -553,7 +555,21 @@ describe('ChatSession — token badge & on-demand compaction', () => {
     expect(store.write).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 's1', executorMessages: compacted }));
   });
 
-  test('compactNow without a configured budget halves the current estimate', async () => {
+  test('compactNow compacts a chat under half the window too, aiming just under its size', async () => {
+    // Aiming at half the window only, a press on a smaller chat was "nothing to compact".
+    const executor = fakeExecutor();
+    (executor as any).getMaxContextSize = vi.fn(() => 1_048_576);
+    (executor as any).checkContextLimit = vi.fn().mockResolvedValue({ estimatedTokens: 320_000 });
+    (executor as any).condenseContextIfNeeded = vi.fn().mockResolvedValue({ condensingApplied: true });
+    (executor as any).estimateTokensForMessages = vi.fn().mockResolvedValue(20_000);
+    (executor as any).getMessages = vi.fn(() => []);
+    const session = new ChatSession('s1', executor, new SSEStreamInstrumentation());
+
+    expect((await session.compactNow()).ok).toBe(true);
+    expect((executor as any).condenseContextIfNeeded).toHaveBeenCalledWith('', { targetTokenLimit: 319_999 });
+  });
+
+  test('compactNow without a configured budget aims just under the current estimate', async () => {
     const executor = fakeExecutor();
     (executor as any).getMaxContextSize = vi.fn(() => null);
     (executor as any).condenseContextIfNeeded = vi
@@ -566,8 +582,29 @@ describe('ChatSession — token badge & on-demand compaction', () => {
     const res = await session.compactNow();
     expect(res.ok).toBe(true);
     expect((executor as any).condenseContextIfNeeded).toHaveBeenCalledWith('', {
-      targetTokenLimit: 30_000,
+      targetTokenLimit: 59_999,
     });
+  });
+
+  test("compactNow's outcome is shown as a notice, and not stored", async () => {
+    // As `progress` events, which no client renders, the button did nothing visible.
+    const executor = fakeExecutor();
+    (executor as any).getMaxContextSize = vi.fn(() => null);
+    (executor as any).condenseContextIfNeeded = vi.fn().mockResolvedValue({ condensingApplied: false });
+    (executor as any).estimateTokensForMessages = vi.fn().mockResolvedValue(60_000);
+    (executor as any).getMessages = vi.fn(() => []);
+    const sse = new SSEStreamInstrumentation();
+    const session = new ChatSession('s1', executor, sse);
+
+    expect(await session.compactNow()).toEqual({ ok: true, message: expect.stringMatching(/^Nothing to compact/) });
+    (session as any)._status = 'running';
+    expect(await session.compactNow()).toEqual({ ok: false, message: expect.stringMatching(/a turn is in flight/) });
+
+    const notices = sse.getRecentEvents(20).filter((e: any) => e.type === 'notice').map((e: any) => e.data);
+    expect(notices).toEqual([
+      expect.objectContaining({ level: 'info', ephemeral: true, message: expect.stringMatching(/^Nothing to compact/) }),
+      expect.objectContaining({ level: 'error', ephemeral: true, message: expect.stringMatching(/a turn is in flight/) }),
+    ]);
   });
 
   test('executor ContextCondensed relays as a structured context_compacted event', () => {

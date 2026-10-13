@@ -1089,31 +1089,34 @@ export class ChatSession extends Session {
   }
 
   /**
-   * User-triggered compaction (the toolbar's compact icon). Same
-   * machinery as the automatic paths, but unconditional: targets half
-   * the configured budget, or half the CURRENT estimate when the
-   * connection declares no contextSize. Refuses mid-turn — compaction
-   * mutates the executor history a running turn is appending to.
+   * User-triggered compaction (the compact button). Unconditional: it aims
+   * just under the current size, or at half the window when that is lower,
+   * so a press always leaves the opening request, a summary and the last
+   * few turns. It aimed at half the window only, so a chat under that was
+   * "nothing to compact" — and that answer, like a refusal, went out as a
+   * `progress` event no client shows: the button did nothing visible. Each
+   * outcome is now a notice (shown, not stored). Refuses mid-turn —
+   * compaction mutates the executor history a running turn is appending to.
    */
   async compactNow(): Promise<{ ok: boolean; message: string }> {
+    const report = (ok: boolean, message: string) => {
+      this.emit({ type: 'notice', data: { level: ok ? 'info' : 'error', ephemeral: true, message } });
+      return { ok, message };
+    };
     if (this._status === 'running') {
-      return { ok: false, message: 'A turn is in flight — wait for it to finish first.' };
+      return report(false, 'Not compacted: a turn is in flight. Wait for it to finish, or stop it first.');
     }
     try {
       const budget = this.executor.getMaxContextSize?.() ?? null;
-      let targetTokenLimit: number;
-      if (budget && budget > 0) {
-        targetTokenLimit = Math.max(1024, Math.floor(budget * 0.5));
-      } else {
-        const est = await this.executor.estimateTokensForMessages(this.executor.getMessages());
-        targetTokenLimit = Math.max(1024, Math.floor(est / 2));
-      }
+      const current = budget && budget > 0
+        ? (await this.executor.checkContextLimit()).estimatedTokens
+        : await this.executor.estimateTokensForMessages(this.executor.getMessages());
+      const halfWindow = budget && budget > 0 ? Math.floor(budget * 0.5) : Number.POSITIVE_INFINITY;
+      const targetTokenLimit = Math.max(1024, Math.min(halfWindow, current - 1));
       this.emit({ type: 'progress', data: { message: 'Compacting context…' } });
       const result = await this.executor.condenseContextIfNeeded('', { targetTokenLimit });
       if (!result.condensingApplied) {
-        const message = 'Nothing to compact — the history already fits the target.';
-        this.emit({ type: 'progress', data: { message } });
-        return { ok: true, message };
+        return report(true, 'Nothing to compact: the conversation is only its opening request and its last few turns.');
       }
       // Save it now. The compacted history otherwise lived in memory until
       // the next turn, so a restart in between threw away a compaction that
@@ -1126,8 +1129,7 @@ export class ChatSession extends Session {
       return { ok: true, message: 'compacted' };
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      this.emit({ type: 'progress', data: { message: `Compaction failed: ${message}` } });
-      return { ok: false, message };
+      return report(false, `Compaction failed: ${message}`);
     }
   }
 

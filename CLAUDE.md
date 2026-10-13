@@ -807,6 +807,13 @@ Invariants, each covered by `test/unit/CompactionPreservesThread.test.ts`:
   recent messages by size. A tail sized to fill the budget kept half the
   window verbatim, so a long chat compacted only to grow back past the limit
   a few turns later.
+- **The compact button always compacts** (`ChatSession.compactNow`): it aims
+  just under the chat's size, or half the window when that is lower, and its
+  outcome (refused mid-turn, nothing to summarise, failed) is an ephemeral
+  `notice`. It aimed at half the window only, and answered with `progress`
+  events no client renders, so on a smaller chat the button did nothing
+  visible. A plan with nothing between the anchor and the tail is reported
+  as not applied.
 - **What is summarised is kept on disk.** Before summarising, the middle is
   appended to a Markdown history file (`lib/history-archive.ts`): numbered
   messages, reasoning, tool calls and results included, the opening request
