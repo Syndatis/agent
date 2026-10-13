@@ -1,9 +1,12 @@
+import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 
 import { extractFromTag } from "../lib/extract.js";
 import { convertToMarkdown } from '../lib/fileConverter.js';
+import { appendHistory, type ArchivedRange } from '../lib/history-archive.js';
 import type { Instrumentation } from '../lib/instrumentation.js';
 import { InstrumentationEventType } from '../lib/instrumentation.js';
+import { getSessionContext } from '../lib/session-context.js';
 import { TikTokenService } from "../lib/token-counting/TikTokenService.js";
 import {
     TokenCalibrationStore,
@@ -12,6 +15,7 @@ import {
 import type { TokenUsage, ContextLimitCheck, ContextCondensationResult, TokenTrackingStatus } from "../lib/token-counting/types.js";
 import { getToolAbortSignal, runWithToolAbortSignal } from '../lib/tool-abort.js';
 import { getEffectiveWorkingDirectory } from '../lib/working-directory.js';
+import { FileService } from '../services/FileService.js';
 import type { ConnectionModalities, RetryPolicy } from '../types/connection.js';
 import type {
     SegmentTokenHint,
@@ -1570,6 +1574,31 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         };
     }
 
+    /** Where compactions record the messages they move out of context; see {@link historyArchiveFile}. */
+    private historyArchivePath: string | null = null;
+    private readonly historyArchiveSuffix = randomBytes(4).toString('hex');
+
+    /**
+     * Name the file compactions write the summarised messages to. A chat sets
+     * one per session, so its file runs on across resumes; unset, an executor
+     * uses its own under the working directory.
+     */
+    setHistoryArchivePath(file: string | null): void {
+        this.historyArchivePath = file;
+    }
+
+    /**
+     * Under the working directory (`.synagent/history/`), beside the spilled
+     * tool results, so the agent's own file tools can read it.
+     * `SYNDATIS_HISTORY_DIR` overrides the directory (the test configs set it).
+     */
+    protected historyArchiveFile(): string {
+        if (this.historyArchivePath) return this.historyArchivePath;
+        const session = (getSessionContext()?.sessionId ?? 'run').replace(/[^\w.-]+/g, '_');
+        const dir = process.env.SYNDATIS_HISTORY_DIR || path.join(getEffectiveWorkingDirectory(), '.synagent', 'history');
+        return path.join(dir, `${session}-${this.historyArchiveSuffix}.md`);
+    }
+
     async condenseContextIfNeeded(
         prompt: string,
         options?: { targetTokenLimit?: number },
@@ -1618,12 +1647,21 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             const condensedMessages: Message[] = [...anchorMessages];
 
             if (plan.summarizeMessages.length > 0) {
+                // The full text goes to the history file first, so the summary
+                // can say where to read what it leaves out. An earlier summary
+                // in the middle is not recorded again: its messages already are.
+                const archived = await appendHistory(
+                    this.historyArchiveFile(),
+                    plan.summarizeMessages.filter((m) => !(m.role === 'user' && typeof m.content === 'string' && m.content.startsWith('[Compacted conversation history'))),
+                    anchorMessages,
+                    path.join(FileService.getSynagentDir(), 'logs', 'history'),
+                );
                 // Summarising is the only way the middle is ever replaced.
                 // `summarizeMessages` falls back to deterministic truncation
                 // when the provider call fails, so this always yields
                 // something rather than dropping the middle on the floor.
                 condensedMessages.push(
-                    await this.summarizeMessages(plan.summarizeMessages, plan.strategy),
+                    await this.summarizeMessages(plan.summarizeMessages, plan.strategy, archived),
                 );
             }
 
@@ -1814,16 +1852,28 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
      * task. A part that cannot be summarised keeps a short excerpt rather
      * than sinking the rest.
      */
-    protected async summarizeMessages(messages: Message[], _strategy: string): Promise<Message> {
+    protected async summarizeMessages(messages: Message[], _strategy: string, archived?: ArchivedRange | null): Promise<Message> {
+        // Text, and what each step called: a step that only called tools has
+        // no text, and leaving it out hid from the summariser what was done.
         const lines = messages
-            .filter(msg => 'content' in msg && msg.content && typeof msg.content === 'string')
-            .map(msg => `${msg.role}: ${(msg as any).content}`);
+            .map(msg => {
+                const content = typeof (msg as any).content === 'string' ? (msg as any).content : '';
+                const calls = ((msg as any).tool_calls ?? []) as Array<{ name: string; arguments: unknown }>;
+                const called = calls.map(c => `  → ${c.name}(${JSON.stringify(c.arguments ?? {}).slice(0, 300)})`).join('\n');
+                return content || called ? `${msg.role}: ${content}${called ? `\n${called}` : ''}` : '';
+            })
+            .filter(Boolean);
         const combinedContent = lines.join('\n');
+        const pointer = archived
+            ? `The full text of what this replaces — reasoning, tool calls and results included — is in ${archived.path}, ` +
+              `messages #${archived.from}–#${archived.to} (#1 is the opening request${archived.from > 1 ? `; #1–#${archived.from - 1} are what earlier compactions moved there` : ''}). ` +
+              `Read it with fs_read or search it with fs_search when you need a detail this summary leaves out.\n\n`
+            : '';
 
         const truncateFallback = (note: string): Message => ({
             role: 'user',
             content:
-                `[Compacted conversation history — ${note}]\n` +
+                `[Compacted conversation history — ${note}]\n` + pointer +
                 `${combinedContent.substring(0, 2000)}` +
                 `${combinedContent.length > 2000 ? '\n…[transcript truncated]…' : ''}`,
         });
@@ -1865,7 +1915,7 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
                 role: 'user',
                 content:
                     `[Compacted conversation history — LLM-generated summary of ${messages.length} prior message(s)` +
-                    `${chunks.length > 1 ? `, summarised in ${chunks.length} parts` : ''}]\n` +
+                    `${chunks.length > 1 ? `, summarised in ${chunks.length} parts` : ''}]\n` + pointer +
                     summary,
             };
         } catch (error) {

@@ -6,7 +6,7 @@
  * compactions removed ~60 tokens each, and the provider then refused every
  * turn with a 400 nothing recognised as an overflow.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -76,6 +76,18 @@ describe('compaction reaches its target', () => {
     );
   });
 
+  test('reasoning counts, in every turn: it is all sent back', async () => {
+    // Uncounted, 1.9M characters of it read as half the window while the
+    // provider counted a full one and refused every turn.
+    const tokens = new TikTokenService();
+    const thinking = 'step by step '.repeat(500);
+    const withIt = [{ role: 'user', content: 'q1' }, { role: 'assistant', content: 'a1', thinking }, { role: 'user', content: 'q2' }] as Message[];
+    const without = [{ role: 'user', content: 'q1' }, { role: 'assistant', content: 'a1' }, { role: 'user', content: 'q2' }] as Message[];
+    expect(await tokens.countTokensForMessages(withIt, MODEL)).toBeGreaterThan(
+      (await tokens.countTokensForMessages(without, MODEL)) + 1000,
+    );
+  });
+
   test('when the bulk is in tool calls and the provider counts 1.8× ours', async () => {
     const probe = new Probe(200_000);
     probe.seed(codingChat(40));
@@ -136,5 +148,108 @@ describe('chunkTranscript', () => {
     expect(chunkTranscript(['aaa', 'bbb', 'ccc'], 7)).toEqual(['aaa\nbbb', 'ccc']);
     expect(chunkTranscript(['a', 'x'.repeat(10), 'b'], 4)).toEqual(['a', 'xxxx', 'xxxx', 'xx', 'b']);
     expect(chunkTranscript([], 4)).toEqual(['']);
+  });
+});
+
+/** A chat of `turns` user turns, each a request, a reasoned tool call, its result and an answer. */
+function chatOfTurns(turns: number): Message[] {
+  const messages: Message[] = [];
+  for (let t = 1; t <= turns; t++) {
+    messages.push({ role: 'user', content: t === 1 ? 'Optimise the GEMV kernel.' : `Turn ${t}: carry on.` } as Message);
+    messages.push({
+      role: 'assistant', content: '', thinking: `plan for turn ${t} `.repeat(200),
+      tool_calls: [{ id: `t${t}`, name: 'shell_exec', arguments: { command: `bench --turn ${t}` } }],
+    } as Message);
+    messages.push({ role: 'tool', tool_call_id: `t${t}`, content: `turn ${t} result ${'measured '.repeat(450)}` } as Message);
+    messages.push({ role: 'assistant', content: `Turn ${t} done.` } as Message);
+  }
+  return messages;
+}
+
+describe('compaction keeps the opening, a summary and the last few turns', () => {
+  test('the rest goes to the history file, which the summary names', async () => {
+    const probe = new Probe(2_000_000);
+    const file = join(dir, 'history', 'sess_x.md');
+    probe.setHistoryArchivePath(file);
+    probe.seed(chatOfTurns(10));
+
+    // Ample room: the tail is still only the last three turns.
+    const result = await probe.condenseContextIfNeeded('', { targetTokenLimit: Math.floor((await probe.checkContextLimit()).estimatedTokens * 0.9) });
+
+    expect(result.condensingApplied).toBe(true);
+    const history = probe.getMessages();
+    expect(history[0].content).toBe('Optimise the GEMV kernel.');
+    const summary = String(history[1].content);
+    expect(summary).toMatch(/^\[Compacted conversation history/);
+    expect(summary).toContain(`is in ${file}, messages #1–#28`);
+    expect(history.slice(2).filter((m) => m.role === 'user').map((m) => m.content)).toEqual(['Turn 8: carry on.', 'Turn 9: carry on.', 'Turn 10: carry on.']);
+    expect(history[2].content).toBe('Turn 8: carry on.');
+
+    const recorded = readFileSync(file, 'utf8');
+    expect(recorded).toContain('### #1 · user\n\nOptimise the GEMV kernel.');
+    expect(recorded).toContain('### #28 · assistant');
+    expect(recorded).toContain('<reasoning>\nplan for turn 7');
+    expect(recorded).toContain('→ tool call `shell_exec` (t7)');
+    expect(recorded).toContain('### #27 · tool result (t7)');
+    expect(recorded).not.toContain('Turn 8: carry on.');
+  });
+
+  test('fewer turns when three do not fit, and the summariser sees what each step called', async () => {
+    const probe = new Probe(2_000_000);
+    probe.setHistoryArchivePath(join(dir, 'h.md'));
+    probe.seed(chatOfTurns(6));
+    const oneTurn = await new TikTokenService().countTokensForMessages(chatOfTurns(1), MODEL);
+
+    // Room for two turns and the summary's reserve (1,800), in the provider's tokens.
+    await probe.condenseContextIfNeeded('', { targetTokenLimit: Math.ceil((oneTurn * 2.5 + 1_800) * RATIO) });
+
+    const users = probe.getMessages().slice(2).filter((m) => m.role === 'user').map((m) => m.content);
+    expect(users).toEqual(['Turn 5: carry on.', 'Turn 6: carry on.']);
+    expect(probe.summaries[0]).toContain('→ shell_exec({"command":"bench --turn 2"})');
+  });
+
+  test('one long turn keeps its last few steps, with no result cut from its call', async () => {
+    const probe = new Probe(2_000_000);
+    probe.setHistoryArchivePath(join(dir, 'h.md'));
+    const steps = chatOfTurns(1).slice(0, 1);
+    for (let i = 0; i < 30; i++) {
+      steps.push({ role: 'assistant', content: '', tool_calls: [{ id: `s${i}`, name: 'fs_read', arguments: { path: `f${i}` } }] } as Message);
+      steps.push({ role: 'tool', tool_call_id: `s${i}`, content: `file ${i} ${'contents '.repeat(330)}` } as Message);
+    }
+    probe.seed(steps);
+
+    await probe.condenseContextIfNeeded('', { targetTokenLimit: Math.floor((await probe.checkContextLimit()).estimatedTokens * 0.9) });
+
+    const tail = probe.getMessages().slice(2);
+    expect(tail.filter((m) => m.role === 'assistant')).toHaveLength(6);
+    expect(tail[0].role).toBe('assistant');
+    expect((tail[0] as { tool_calls?: Array<{ id: string }> }).tool_calls?.[0].id).toBe('s24');
+  });
+
+  test('a later compaction appends to the same file, numbering on, without recording the earlier summary', async () => {
+    const probe = new Probe(2_000_000);
+    const file = join(dir, 'h.md');
+    probe.setHistoryArchivePath(file);
+    probe.seed(chatOfTurns(5));
+    const target = async () => ({ targetTokenLimit: Math.floor((await probe.checkContextLimit()).estimatedTokens * 0.9) });
+    await probe.condenseContextIfNeeded('', await target());
+    probe.seed([...probe.getMessages(), ...chatOfTurns(4).slice(4).map((m) => ({ ...m }))]);
+
+    await probe.condenseContextIfNeeded('', await target());
+
+    const recorded = readFileSync(file, 'utf8');
+    expect(recorded.match(/^## Compaction at /gm)).toHaveLength(2);
+    expect(recorded.match(/^### #(\d+) /gm)!.map((h) => Number(h.slice(5)))).toEqual(Array.from({ length: recorded.match(/^### #/gm)!.length }, (_, i) => i + 1));
+    expect(recorded).not.toContain('[Compacted conversation history');
+    expect(String(probe.getMessages()[1].content)).toMatch(/messages #9–#\d+ \(#1 is the opening request; #1–#8 are what earlier compactions moved there\)/);
+  });
+
+  test('an executor with no file named writes beside the working directory default, here the test override', async () => {
+    const probe = new Probe(2_000_000);
+    probe.seed(chatOfTurns(5));
+    await probe.condenseContextIfNeeded('', { targetTokenLimit: Math.floor((await probe.checkContextLimit()).estimatedTokens * 0.9) });
+    const named = /is in (\S+), messages/.exec(String(probe.getMessages()[1].content))![1];
+    expect(named.startsWith(process.env.SYNDATIS_HISTORY_DIR!)).toBe(true);
+    expect(existsSync(named)).toBe(true);
   });
 });

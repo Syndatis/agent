@@ -300,6 +300,7 @@ export class ChatSession extends Session {
     this.historyStore = options.historyStore;
     this.mcpClient = options.mcpClient;
     this.workingDirectory = options.workingDirectory;
+    this.syncHistoryArchive();
     this.parentSessionId = options.parentSessionId;
     this._scope = options.scope;
     this.pendingUserMessage = options.pendingUserMessage;
@@ -1008,7 +1009,19 @@ export class ChatSession extends Session {
    */
   setWorkingDirectory(directory: string): void {
     this.workingDirectory = directory;
+    this.syncHistoryArchive();
     this.refreshProjectContextInSystemPrompt();
+  }
+
+  /**
+   * One history file per chat, in its working directory, so the record a
+   * compaction leaves runs on across compactions and resumes, and the chat's
+   * own file tools can read it. A chat without a directory keeps the
+   * executor's default.
+   */
+  private syncHistoryArchive(): void {
+    if (!this.workingDirectory) return;
+    this.executor.setHistoryArchivePath?.(path.join(this.workingDirectory, '.synagent', 'history', `${this.id}.md`));
   }
 
   /**

@@ -22,6 +22,24 @@ const SUMMARY_TOKEN_RESERVE = 1800;
 const MIN_RECENT_MESSAGES = 2;
 
 /**
+ * The tail keeps the last few turns — a turn opens at a user message — and
+ * everything older goes into the summary, whatever room is left. A tail
+ * sized to fill the budget kept half the window verbatim, so a long chat
+ * compacted only to grow back past the limit a few turns later.
+ */
+const RECENT_TURNS = 3;
+
+/** Within one turn too long to keep whole: its last few assistant steps (each with its results). */
+const RECENT_STEPS = 6;
+
+/** The opening of a summary message, which marks it as derived rather than a turn. */
+export const COMPACTION_SUMMARY_PREFIX = '[Compacted conversation history';
+
+function isCompactionSummary(message: Message): boolean {
+  return message.role === 'user' && typeof message.content === 'string' && message.content.startsWith(COMPACTION_SUMMARY_PREFIX);
+}
+
+/**
  * May this message be pinned at the head on its own?
  *
  * Only if it carries no half of a tool exchange. An assistant `tool_calls`
@@ -59,13 +77,18 @@ function canAnchor(message: Message | undefined): message is Message {
  * thread, and the caller appends the pending prompt after them.
  */
 /**
- * What a message puts on the wire: its text and, for an assistant turn, each
- * tool call's name and arguments. Counting the text alone missed the bulk of
+ * What a message puts on the wire: its text, its reasoning (every executor
+ * sends an assistant turn's thinking back) and each tool call's name and
+ * arguments. Leaving the reasoning out undercounted a long DeepSeek chat by
+ * half: 1.9M characters of it took a request that read as 500k tokens past
+ * the 1M window, and nothing compacted. Counting the text alone missed the bulk of
  * a coding turn — a file written through a tool call is all arguments — so a
  * history could read as fitting while its calls carried a third of it.
  */
 function wireText(message: Message): string {
   let text = 'content' in message && typeof message.content === 'string' ? message.content : '';
+  const thinking = 'thinking' in message && typeof message.thinking === 'string' ? message.thinking : '';
+  if (thinking) text += `\n${thinking}`;
   const calls = 'tool_calls' in message && Array.isArray(message.tool_calls) ? message.tool_calls : [];
   for (const call of calls) {
     const args = typeof call?.arguments === 'string' ? call.arguments : JSON.stringify(call?.arguments ?? {});
@@ -246,7 +269,7 @@ export class TikTokenService implements TokenService {
     return totalTokens;
   }
 
-  /** One message: role overhead plus its wire text (content and tool calls). */
+  /** One message: role overhead plus its wire text (content, reasoning, tool calls). */
   private async countMessageTokens(message: Message, model: string): Promise<number> {
     const text = wireText(message);
     if (!text) return 0;
@@ -334,10 +357,11 @@ export class TikTokenService implements TokenService {
    * Split a too-large conversation into anchor / middle / tail.
    *
    * Every message lands in exactly one of the three, so nothing is discarded
-   * without at least passing through the summariser. The tail is sized by
-   * TOKENS rather than a fixed message count: a fixed count lets a handful of
-   * large recent turns consume the whole window, which then leaves no budget
-   * for the summary and silently drops the middle instead.
+   * without at least passing through the summariser (and the history file).
+   * The tail is the last few turns, as many of the last {@link RECENT_TURNS}
+   * as fit. When not even the current turn fits — one long tool loop — it is
+   * that turn's last few steps, and failing that its most recent messages by
+   * size.
    */
   private createCondensingPlan(
     messages: Message[],
@@ -345,33 +369,40 @@ export class TikTokenService implements TokenService {
     maxContextSize: number
   ): CondensingPlan {
     const anchorMessages = canAnchor(messages[0]) ? [messages[0]] : [];
-    const anchorTokens = anchorMessages.length ? costs[0] : 0;
+    const head = anchorMessages.length;
+    const anchorTokens = head ? costs[0] : 0;
 
-    // Leave room for the summary that will replace the middle, or the tail
-    // grows until there is nowhere to put it.
-    const tailBudget = Math.max(
-      0,
-      maxContextSize - anchorTokens - SUMMARY_TOKEN_RESERVE,
-    );
+    // Leave room for the summary that will replace the middle.
+    const room = Math.max(0, maxContextSize - anchorTokens - SUMMARY_TOKEN_RESERVE);
+    const after: number[] = new Array(messages.length + 1).fill(0);
+    for (let i = messages.length - 1; i >= 0; i--) after[i] = after[i + 1] + costs[i];
+    const fits = (i: number) => after[i] <= room;
 
-    // Walk backwards from the newest message, taking turns while they fit.
-    let cut = messages.length;
-    let tailTokens = 0;
-    while (cut > anchorMessages.length) {
-      const cost = costs[cut - 1];
-      const taken = messages.length - cut;
-      if (taken >= MIN_RECENT_MESSAGES && tailTokens + cost > tailBudget) break;
-      tailTokens += cost;
-      cut--;
+    const opensTurn = (m: Message) => m.role === 'user' && !isCompactionSummary(m);
+    const startsOf = (pick: (m: Message) => boolean) =>
+      messages.map((m, i) => (i >= head && pick(m) ? i : -1)).filter((i) => i >= 0);
+
+    let cut = startsOf(opensTurn).slice(-RECENT_TURNS).find(fits)
+      ?? startsOf((m) => m.role === 'assistant').slice(-RECENT_STEPS).find(fits);
+    if (cut === undefined) {
+      // Walk back from the newest message, taking messages while they fit.
+      cut = messages.length;
+      let tailTokens = 0;
+      while (cut > head) {
+        const cost = costs[cut - 1];
+        if (messages.length - cut >= MIN_RECENT_MESSAGES && tailTokens + cost > room) break;
+        tailTokens += cost;
+        cut--;
+      }
     }
 
     cut = snapPastToolResults(messages, cut);
     // The anchor is already kept; the tail must not reach back past it.
-    cut = Math.max(cut, anchorMessages.length);
+    cut = Math.max(cut, head);
 
     return {
       anchorMessages,
-      summarizeMessages: messages.slice(anchorMessages.length, cut),
+      summarizeMessages: messages.slice(head, cut),
       preserveMessages: messages.slice(cut),
       // Always summarise what is displaced. Dropping it outright is what made
       // compaction look to the agent like a brand-new task.

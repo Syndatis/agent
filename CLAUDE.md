@@ -768,7 +768,7 @@ them **in that order**:
 | --- | --- |
 | `anchorMessages` | the opening request, kept verbatim at the head |
 | `summarizeMessages` | the middle, replaced by one summary |
-| `preserveMessages` | the most recent turns, kept verbatim at the tail |
+| `preserveMessages` | the last few turns, kept verbatim at the tail |
 
 Invariants, each covered by `test/unit/CompactionPreservesThread.test.ts`:
 
@@ -800,11 +800,32 @@ Invariants, each covered by `test/unit/CompactionPreservesThread.test.ts`:
   calibrated before against a raw after manufactures a reduction out of the
   calibration ratio alone, which is how a compaction that removed *nothing*
   reported a 46% saving and hid the bug above.
-- **The tail is sized in tokens, not messages.** A fixed count lets a few
-  large recent turns eat the window and starve the summary budget.
+- **The tail is the last few turns, not whatever fits.** A turn opens at a
+  user message; the tail is as many of the last three (`RECENT_TURNS`) as fit
+  the budget. When not even the current turn fits (one long tool loop) it is
+  that turn's last six steps (`RECENT_STEPS`), and failing that its most
+  recent messages by size. A tail sized to fill the budget kept half the
+  window verbatim, so a long chat compacted only to grow back past the limit
+  a few turns later.
+- **What is summarised is kept on disk.** Before summarising, the middle is
+  appended to a Markdown history file (`lib/history-archive.ts`): numbered
+  messages, reasoning, tool calls and results included, the opening request
+  as #1, earlier summaries not recorded twice. A chat's file is
+  `<working dir>/.synagent/history/<session id>.md`, so it runs on across
+  compactions and resumes; another executor gets its own file in that folder
+  (`SYNDATIS_HISTORY_DIR` overrides it; the vitest configs set it). The
+  summary names the file and the message range, and the agent reads it back
+  with `fs_read` / `fs_search`. The summariser is also shown each step's tool
+  calls: a step that only called tools has no text and was left out.
+- **Reasoning is sent back and counted.** Every executor round-trips an
+  assistant turn's thinking, and `wireText` counts it. Uncounted, a DeepSeek
+  chat's 1.9M characters of reasoning read as half the window while the
+  gateway (which counts it when tools are present) saw over 1M tokens and
+  answered every turn with a bare 400 (`sess_1000000000000_00000000`,
+  2026-10-13).
 - **The plan is cut with the trigger's own yardstick.** Each message is
-  costed once by `countTokensForMessages` — content AND tool-call arguments
-  (`wireText`) — and the budget is converted from the provider's tokens to
+  costed once by `countTokensForMessages` — content, reasoning AND tool-call
+  arguments (`wireText`) — and the budget is converted from the provider's tokens to
   ours by the calibration ratio before planning. The planner used to cost
   content at length / 4 against the calibrated budget: a 1.3M-token chat
   planned as fitting 524K, and five compactions removed ~60 tokens each

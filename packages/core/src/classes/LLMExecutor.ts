@@ -335,6 +335,8 @@ export interface LLMExecutor {
     
     // Context management methods
     setMaxContextSize(size: number | null): void;
+    /** The file compactions record the messages they move out of context in (null: the executor's own default). */
+    setHistoryArchivePath?(file: string | null): void;
     getMaxContextSize(): number | null;
     checkContextLimit(prompt?: string): Promise<ContextLimitCheck>;
     /**
