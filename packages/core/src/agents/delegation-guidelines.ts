@@ -44,10 +44,15 @@ const KEYWORDS_SYSTEM =
   'testing, code review…), the technologies and tools (llama.cpp, test-backend-ops, rocprof, cuda kernel, npu…) and ' +
   'the deliverable (design, implementation, report…).';
 
+// Strict on purpose: asked whether "the work it describes is part of the
+// assignment", a model gave a UI implementation two optimization guidelines
+// (one about reusing oracle logits) because its brief mentioned tests.
 const RELEVANCE_SYSTEM =
   'You decide which standing guidelines apply to an assignment that is about to be delegated. A guideline applies ' +
-  'when the work it describes is part of the assignment. Reply with the numbers of the guidelines that apply, ' +
-  "comma-separated (e.g. '1, 3'), or 'none', and nothing else.";
+  'only when the assignment IS the kind of work the guideline is for: its area and its "applies to" keywords describe ' +
+  'what the assignment mainly does. A passing mention is not enough: an optimization guideline does not apply to a UI ' +
+  'or feature implementation just because that also runs tests. When in doubt, leave it out. Reply with the numbers ' +
+  "of the guidelines that apply, comma-separated (e.g. '1, 3'), or 'none', and nothing else.";
 
 const STOP_WORDS = new Set(
   ('the and for with that this from into your you are not but all any can its was were will would should could have has ' +
@@ -145,7 +150,7 @@ export async function withGuidelines(
     if (candidates.length === 0) return unchanged(`No guidelines matched this assignment (keywords: ${keywords.join(', ')}).`, keywords);
 
     const listing = candidates
-      .map((g, i) => `${i + 1}. ${g.title} [applies to: ${g.appliesTo.join(', ')}]\n   ${g.guideline}`)
+      .map((g, i) => `${i + 1}. ${g.title} [area: ${g.area}; applies to: ${g.appliesTo.join(', ')}]\n   ${g.guideline}`)
       .join('\n');
     const choiceAnswer = await ask(host, RELEVANCE_SYSTEM, `Assignment:\n${excerpt(instruction)}\n\nGuidelines:\n${listing}`);
     const chosen = choiceAnswer !== undefined

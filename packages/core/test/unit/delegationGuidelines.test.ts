@@ -124,7 +124,8 @@ describe('withGuidelines', () => {
     const guided = await inLlama(() => withGuidelines(PROFILE, host));
 
     expect(host.asked[0].user).toContain(PROFILE);
-    expect(host.asked[1].user).toMatch(/Assignment:\n[\s\S]*Guidelines:\n1\. /);
+    expect(host.asked[1].user).toMatch(/Assignment:\n[\s\S]*Guidelines:\n1\. .+\[area: \w+; applies to: /);
+    expect(host.asked[1].system).toMatch(/only when the assignment IS the kind of work/);
     expect(guided.keywords).toEqual(['profiling', 'optimization', 'kernel', 'rocprof', 'benchmark']);
     expect(guided.applied).toHaveLength(2);
     expect(guided.applied.map((g) => g.title)).not.toContain(GIT.title);
