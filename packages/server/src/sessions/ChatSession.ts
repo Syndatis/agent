@@ -712,6 +712,10 @@ export class ChatSession extends Session {
       // Children narrate the way this chat does.
       descriptiveMode: this.descriptiveMode,
       registerCancel,
+      // This chat's own model, asked on the side which guidelines fit a delegation.
+      ...(this.executor.requestOneShot
+        ? { askModel: (system: string, user: string, maxTokens?: number) => this.executor.requestOneShot!(system, user, maxTokens) }
+        : {}),
       // Delegate to an external coding agent (Claude Code / Codex). Absent when
       // the session has no delegate. childHost passes it down, so subagents at
       // any depth can start one too (a coding agent is a leaf: no recursion).

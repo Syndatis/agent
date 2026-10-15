@@ -492,6 +492,26 @@ identical results) and stop at 45 s with `truncated: true`.
   (all tasks). The recap that motivated this ran in General and could see
   nothing but notes files. Details in `docs/knowledge-base.md`.
 
+- **Guidelines** (`plugins/builtin/knowledge-base/guidelines.ts`,
+  `agents/delegation-guidelines.ts`): standing instructions for delegated
+  work, a knowledge-base type of their own (`guideline`; kept out of claim
+  queries, the topic index and consolidation, like the activity log). Global,
+  project- or task-scoped; each names the kinds of work it applies to
+  (`applies:<keyword>` tags). Agents add them with `guideline_add` and find
+  them with `guideline_search`; the owner can `POST /api/knowledge/guidelines`.
+  **Every delegation** (`run_subagent`, each `run_subagents` task,
+  `run_coding_agent`) runs `withGuidelines`: the delegating agent's own model
+  (`SubagentHost.askModel`, the executor's `requestOneShot`; a persona that
+  delegates asks its own model) extracts keywords, they search the visible
+  guidelines (semantic + keyword ranking), the model picks the ones that
+  apply, and those are appended under "## Guidelines for this assignment". The
+  run's box gets a notice naming them (`guidelinesNote`), the tool result
+  lists them (`guidelinesAdded`); without a model, word matching decides. No
+  guidelines in scope means no model calls; a base that is off changes
+  nothing. The vitest configs point `SYNDATIS_KB_COMMAND` nowhere and
+  `SYNDATIS_KB_DB_PATH` at a temp dir: every delegation in a test now looks
+  the base up, and must never start the engine on the real database.
+
 #### Rules (global and project)
 
 - `packages/core/src/services/rules.ts` (store and prompt block), tools in

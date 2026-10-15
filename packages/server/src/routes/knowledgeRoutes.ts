@@ -1,3 +1,4 @@
+import { addGuideline } from '@syndatis-agent/core/plugins/builtin/knowledge-base/guidelines';
 import {
   getWorkspaceRegistry,
   openKnowledgeBase,
@@ -148,6 +149,48 @@ export function createKnowledgeRouter(): Router {
    * other correction: the old text stays on file as history, which is why a
    * reason is required rather than optional.
    */
+  /**
+   * Add a guideline: a standing instruction appended to the delegations it
+   * fits. Body: { title, guideline, appliesTo (array or comma-separated),
+   * area?, scope ('global' default | 'project' | 'task'), scopeId (for
+   * project/task), why? }. Agents add them with `guideline_add`.
+   */
+  router.post('/guidelines', async (req, res, next) => {
+    try {
+      const { kb, error } = await openKnowledgeBase();
+      if (!kb) {
+        res.status(503).json({ error: error ?? 'The knowledge base is not available.' });
+        return;
+      }
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const scope = scopeOf(body.scope) ?? 'global';
+      if (scope !== 'global' && !str(body.scopeId)) {
+        res.status(400).json({ error: `scopeId is required for ${scope} scope.` });
+        return;
+      }
+      const appliesTo = Array.isArray(body.appliesTo)
+        ? body.appliesTo.map(String)
+        : typeof body.appliesTo === 'string' ? body.appliesTo.split(',') : [];
+      if (!str(body.title) || !str(body.guideline) || appliesTo.every((k) => !k.trim())) {
+        res.status(400).json({ error: 'title, guideline and appliesTo (the kinds of work it applies to) are required.' });
+        return;
+      }
+      const guideline = await addGuideline(kb, {
+        title: str(body.title)!,
+        guideline: str(body.guideline)!,
+        appliesTo,
+        area: str(body.area),
+        scope,
+        scopeId: str(body.scopeId),
+        why: str(body.why),
+        origin: 'user',
+      });
+      res.status(201).json({ guideline });
+    } catch (err) {
+      respond(res, err, next);
+    }
+  });
+
   router.patch('/entries/:id', async (req, res, next) => {
     try {
       const { kb, error } = await openKnowledgeBase();

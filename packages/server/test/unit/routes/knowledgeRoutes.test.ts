@@ -24,6 +24,7 @@ const kb = {
   update: vi.fn(),
   retire: vi.fn(),
   deleteEntry: vi.fn(),
+  add: vi.fn(),
 };
 const openKnowledgeBase = vi.fn();
 
@@ -64,6 +65,31 @@ function buildApp(authenticated = true): express.Application {
 describe('knowledgeRoutes', () => {
   test('requires auth', async () => {
     expect((await request(buildApp(false)).get('/api/knowledge/topics')).status).toBe(401);
+  });
+
+  test('adds a guideline as the user, filed as a guideline with its keywords', async () => {
+    kb.add.mockImplementation(async (input: Record<string, unknown>) => ({
+      id: 'g1', ...input, status: 'active', version: 1, createdAt: 'now', updatedAt: 'now',
+    }));
+    const res = await request(buildApp()).post('/api/knowledge/guidelines').send({
+      title: 'One correctness sample while iterating',
+      guideline: 'Check one sample, not four, until the final version.',
+      appliesTo: 'optimization, profiling',
+      area: 'optimization',
+      why: 'Exploratory runs spent hours on repeats.',
+    });
+    expect(res.status).toBe(201);
+    expect(kb.add).toHaveBeenCalledWith(expect.objectContaining({
+      scope: 'global', type: 'guideline', subtype: 'optimization', topic: 'optimization',
+      tags: ['applies:optimization', 'applies:profiling'], origin: 'user', evidence: 'Exploratory runs spent hours on repeats.',
+    }));
+    expect(res.body.guideline).toMatchObject({ id: 'g1', appliesTo: ['optimization', 'profiling'], scope: 'global' });
+  });
+
+  test('a guideline needs its text, its keywords, and a scope id outside global', async () => {
+    expect((await request(buildApp()).post('/api/knowledge/guidelines').send({ title: 't', guideline: 'g' })).status).toBe(400);
+    expect((await request(buildApp()).post('/api/knowledge/guidelines').send({ title: 't', guideline: 'g', appliesTo: ['x'], scope: 'project' })).status).toBe(400);
+    expect(kb.add).not.toHaveBeenCalled();
   });
 
   describe('when the engine is unreachable', () => {

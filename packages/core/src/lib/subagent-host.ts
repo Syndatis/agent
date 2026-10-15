@@ -161,6 +161,13 @@ export interface SubagentHost {
    * `runCodingAgent` does; absent where coding agents cannot be spawned.
    */
   codingModels?(provider: 'claude-code' | 'codex'): Promise<CodingModelCatalog>;
+  /**
+   * Ask the delegating agent's own model a small question on the side: one
+   * isolated request, its conversation untouched. Picks the guidelines that
+   * fit a delegation (agents/delegation-guidelines). Not inherited by
+   * {@link childHost}: a child that delegates asks its own model.
+   */
+  askModel?(system: string, user: string, maxTokens?: number): Promise<string | undefined>;
 }
 
 export interface CodingModelCatalog {

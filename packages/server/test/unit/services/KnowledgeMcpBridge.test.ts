@@ -100,7 +100,7 @@ test('Streamable HTTP exposes native tools, instructions, scoped reads and attri
   const client = await connect(issue());
   expect(client.getInstructions()).toContain('FIRST, on every new task');
   const listed = (await client.listTools()).tools;
-  expect(listed).toHaveLength(16);
+  expect(listed).toHaveLength(18);
   const hints = Object.fromEntries(listed.map((t) => [t.name, t.annotations]));
   // The GPU queue, so a Claude Code / Codex delegate can take its turn: not a
   // destructive call (Codex would ask first), and one wait stays under Codex's

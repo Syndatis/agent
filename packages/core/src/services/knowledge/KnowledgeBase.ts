@@ -54,10 +54,21 @@ export const DEFAULT_EMBEDDING_MODEL = 'huggingface/mixedbread-ai/mxbai-embed-la
  */
 export const ACTIVITY_LOG_TYPE = 'activity-log';
 
-/** Whether a read that did not name a type should skip activity-log entries. */
+/**
+ * Guidelines: standing instructions for delegated work ("in an optimization
+ * run, test only the kernels the change touches"), added to a subagent's
+ * instruction when they fit it (agents/delegation-guidelines). Instructions,
+ * not claims — kept out of the same places as the activity log.
+ */
+export const GUIDELINE_TYPE = 'guideline';
+
+/** The types that are not claims: untyped queries, the topic index and consolidation skip them. */
+const NON_CLAIM_TYPES = new Set([ACTIVITY_LOG_TYPE, GUIDELINE_TYPE]);
+
+/** Whether a read that did not name a type should skip the non-claim types. */
 function hidesActivity(query: { type?: string; includeAllScopes?: boolean }): (entry: KnowledgeEntry) => boolean {
   if (query.type?.trim() || query.includeAllScopes) return () => true;
-  return (entry) => entry.type !== ACTIVITY_LOG_TYPE;
+  return (entry) => !NON_CLAIM_TYPES.has(entry.type);
 }
 
 const CONFIDENCES: KnowledgeConfidence[] = ['verified', 'likely', 'unverified'];
@@ -560,8 +571,8 @@ export class KnowledgeBase {
     const filter = metadataFilter(scope);
     if (scope.scope) filter.scope = normaliseScope(scope.scope);
     const visible = scopeFilter(scope);
-    // Consolidation is for claims: never the activity log, unless asked by type.
-    const claims = (e: KnowledgeEntry) => !!scope.type?.trim() || e.type !== ACTIVITY_LOG_TYPE;
+    // Consolidation is for claims: never the activity log or guidelines, unless asked by type.
+    const claims = (e: KnowledgeEntry) => !!scope.type?.trim() || !NON_CLAIM_TYPES.has(e.type);
     const live = (await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, filter))
       .map(fromObject)
       .filter((e) => visible(e) && claims(e) && LIVE.includes(e.status))

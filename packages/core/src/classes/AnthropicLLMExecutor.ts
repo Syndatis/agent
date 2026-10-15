@@ -3,7 +3,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { InstrumentationEventType } from '../lib/instrumentation.js';
 import type { TokenUsage } from "../lib/token-counting/types.js";
 
-import BaseLLMExecutor, { COMPACTION_SYSTEM_PROMPT, COMPACTION_USER_PROMPT_PREFIX } from "./BaseLLMExecutor.js";
+import BaseLLMExecutor from "./BaseLLMExecutor.js";
 import type { Message, MessageAttachments, NormalMessage, Response, Tool, ToolCall, ToolCallMessage, ToolExecutionResult, ToolMessage, StreamingChunk } from "./LLMExecutor.js";
 
 /**
@@ -697,13 +697,13 @@ export default class AnthropicLLMExecutor extends BaseLLMExecutor {
         }
     }
 
-    protected async requestCompactionSummary(transcript: string): Promise<string | undefined> {
+    async requestOneShot(system: string, user: string, maxTokens = 2000): Promise<string | undefined> {
         const response = await this.anthropicClient.messages.create({
             model: this.params?.model ?? 'claude-3-5-sonnet-20241022',
-            max_tokens: 2000,
-            system: COMPACTION_SYSTEM_PROMPT,
+            max_tokens: maxTokens,
+            system,
             messages: [
-                { role: 'user', content: COMPACTION_USER_PROMPT_PREFIX + transcript },
+                { role: 'user', content: user },
             ],
         });
         return response.content

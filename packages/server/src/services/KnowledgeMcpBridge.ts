@@ -17,10 +17,10 @@ export const KNOWLEDGE_MCP_NAME = 'syndatis_knowledge';
 export const KNOWLEDGE_MCP_TOKEN_ENV = 'SYNDATIS_KB_MCP_TOKEN';
 const READ_TOOLS = new Set([
   'kb_query', 'kb_get', 'kb_topics', 'kb_find_conflicts', 'kb_pending_conflicts',
-  'activity_query', 'session_list', 'session_history',
+  'activity_query', 'session_list', 'session_history', 'guideline_search',
 ]);
 /** Writes that only add: nothing already on file is replaced or taken out of circulation. */
-const ADDITIVE_TOOLS = new Set(['kb_add', 'activity_log']);
+const ADDITIVE_TOOLS = new Set(['kb_add', 'activity_log', 'guideline_add']);
 /**
  * One acquire's longest wait through the bridge. Codex gives up on an MCP call
  * after 60 s by default; a waiter the queue kept after that would be granted

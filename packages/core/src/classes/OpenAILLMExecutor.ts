@@ -12,7 +12,7 @@ import type { TokenUsage } from "../lib/token-counting/types.js";
 import type { RetryPolicy } from "../types/connection.js";
 import type { SegmentTokenHint } from "../types/tokenUsage.js";
 
-import BaseLLMExecutor, { COMPACTION_SYSTEM_PROMPT, COMPACTION_USER_PROMPT_PREFIX } from "./BaseLLMExecutor.js";
+import BaseLLMExecutor from "./BaseLLMExecutor.js";
 import type { Message, MessageAttachments, MessageAudio, MessageImage, NormalMessage, Response, Tool, ToolCall, ToolCallMessage, ToolExecutionResult, ToolMessage, StreamingChunk } from "./LLMExecutor.js";
 
 export default class OpenAILLMExecutor extends BaseLLMExecutor {
@@ -1088,18 +1088,15 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
         };
     }
 
-    protected async requestCompactionSummary(transcript: string): Promise<string | undefined> {
+    async requestOneShot(system: string, user: string, maxTokens = 2000): Promise<string | undefined> {
         const response = await this.openai.chat.completions.create({
             model: this.params?.model ?? "gpt-5-mini",
             messages: [
-                { role: 'system', content: COMPACTION_SYSTEM_PROMPT },
-                { role: 'user', content: COMPACTION_USER_PROMPT_PREFIX + transcript },
+                { role: 'system', content: system },
+                { role: 'user', content: user },
             ],
             stream: false,
-            // The summary itself is asked to stay under 1,500 tokens; the rest
-            // is room for a reasoning model's thinking, which counts against
-            // this cap and could leave no summary at 2,000.
-            max_completion_tokens: 8000,
+            max_completion_tokens: maxTokens,
         });
         const content = response.choices?.[0]?.message?.content;
         return typeof content === 'string' ? content : undefined;

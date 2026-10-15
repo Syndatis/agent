@@ -335,6 +335,8 @@ export interface LLMExecutor {
     
     // Context management methods
     setMaxContextSize(size: number | null): void;
+    /** One isolated request to this executor's model (system + one user message), outside the conversation. */
+    requestOneShot?(system: string, user: string, maxTokens?: number): Promise<string | undefined>;
     /** The file compactions record the messages they move out of context in (null: the executor's own default). */
     setHistoryArchivePath?(file: string | null): void;
     getMaxContextSize(): number | null;

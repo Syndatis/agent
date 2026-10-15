@@ -10,8 +10,11 @@ export default defineConfig({
     globals: true,
     setupFiles: [],
     // Every chat, subagent and workflow prompt now reads the user's rules
-    // file; a test must neither see the real one nor write to it.
-    env: { SYNDATIS_RULES_FILE: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'rules.json'), SYNDATIS_HISTORY_DIR: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'history') },
+    // file; a test must neither see the real one nor write to it. Nor may a
+    // test start the knowledge engine on the real database: every delegation
+    // looks up guidelines, so the engine command points nowhere and its
+    // database at a temp path (tests install an in-memory store instead).
+    env: { SYNDATIS_RULES_FILE: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'rules.json'), SYNDATIS_HISTORY_DIR: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'history'), SYNDATIS_KB_COMMAND: 'syndatis-no-knowledge-engine-in-tests', SYNDATIS_KB_DB_PATH: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'knowledge') },
     // Discover unit + integration + workflow-integration tests.
     include: [
       'test/unit/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}',

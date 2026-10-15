@@ -2,7 +2,7 @@ import { GenerateContentConfig, GoogleGenAI, ThinkingLevel } from '@google/genai
 
 import { InstrumentationEventType } from '../lib/instrumentation.js';
 
-import BaseLLMExecutor, { COMPACTION_SYSTEM_PROMPT, COMPACTION_USER_PROMPT_PREFIX } from "./BaseLLMExecutor.js";
+import BaseLLMExecutor from "./BaseLLMExecutor.js";
 import type { Message, MessageAttachments, NormalMessage, Response, StreamingChunk, Tool, ToolCall, ToolCallMessage, ToolExecutionResult, ToolMessage } from "./LLMExecutor.js";
 
 export default class GeminiLLMExecutor extends BaseLLMExecutor {
@@ -30,16 +30,16 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
         return this.disallowEmptyContent;
     }
 
-    protected async requestCompactionSummary(transcript: string): Promise<string | undefined> {
+    async requestOneShot(system: string, user: string, maxTokens = 2000): Promise<string | undefined> {
         const response = await this.geminiClient.models.generateContent({
             model: this.params?.model ?? GeminiLLMExecutor.DEFAULT_MODEL,
             contents: [{
                 role: 'user',
-                parts: [{ text: COMPACTION_USER_PROMPT_PREFIX + transcript }],
+                parts: [{ text: user }],
             }],
             config: {
-                systemInstruction: { text: COMPACTION_SYSTEM_PROMPT },
-                maxOutputTokens: 2000,
+                systemInstruction: { text: system },
+                maxOutputTokens: maxTokens,
                 thinkingConfig: this.thinkingConfig(),
             },
         });

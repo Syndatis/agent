@@ -15,6 +15,7 @@
  */
 import path from 'node:path';
 
+import { withGuidelines, type GuidedInstruction } from '../../../agents/delegation-guidelines.js';
 import {
   listSpawnablePersonas,
   personaConnection,
@@ -119,6 +120,12 @@ function describeCatalogueEntry(e: SubagentCatalogueEntry): string {
  * list returned when an unknown persona is named.
  */
 
+/** What a delegation's result says about the guidelines it was given. */
+function guidelinesAdded(guided: GuidedInstruction): Record<string, unknown> {
+  if (guided.applied.length > 0) return { guidelinesAdded: guided.applied.map((g) => g.title), guidelines: guided.note };
+  return guided.note ? { guidelines: guided.note } : {};
+}
+
 export function createSubagentsPlugin(): NativePlugin {
   const runSubagent: Tool = {
     name: 'run_subagent',
@@ -175,11 +182,14 @@ export function createSubagentsPlugin(): NativePlugin {
         }
 
         const workingDirectory = getExplicitWorkingDirectory();
+        // The guidelines that fit this assignment go along with it.
+        const guided = await withGuidelines(instruction, host);
         const result = await runPersonaSubagent({
           personaId,
-          instruction,
+          instruction: guided.instruction,
           workingDirectory,
           host,
+          ...(guided.note ? { guidelinesNote: guided.note } : {}),
         });
 
         // The report is the subagent's whole deliverable, and as a tool result
@@ -187,9 +197,9 @@ export function createSubagentsPlugin(): NativePlugin {
         // workflow report, and say where it went.
         if (result.ok) {
           const saved = saveReportFiles(result.report, personaId, workingDirectory, undefined);
-          if (saved.autoPath) return JSON.stringify({ ...result, savedTo: saved.autoPath });
+          if (saved.autoPath) return JSON.stringify({ ...result, ...guidelinesAdded(guided), savedTo: saved.autoPath });
         }
-        return JSON.stringify(result);
+        return JSON.stringify({ ...result, ...guidelinesAdded(guided) });
       } catch (err) {
         return toolFailure(err instanceof Error ? err.message : String(err));
       }
@@ -275,12 +285,21 @@ export function createSubagentsPlugin(): NativePlugin {
           while (next < tasks.length) {
             const i = next++;
             const { persona, instruction, description } = tasks[i];
-            const result = await runPersonaSubagent({ personaId: persona, instruction, description, workingDirectory, host, readOnly: true });
+            const guided = await withGuidelines(instruction, host);
+            const result = await runPersonaSubagent({
+              personaId: persona,
+              instruction: guided.instruction,
+              description,
+              workingDirectory,
+              host,
+              readOnly: true,
+              ...(guided.note ? { guidelinesNote: guided.note } : {}),
+            });
             if (result.ok) {
               const saved = saveReportFiles(result.report, persona, workingDirectory, undefined);
-              results[i] = saved.autoPath ? { ...result, savedTo: saved.autoPath } : result;
+              results[i] = { ...result, ...guidelinesAdded(guided), ...(saved.autoPath ? { savedTo: saved.autoPath } : {}) };
             } else {
-              results[i] = result;
+              results[i] = { ...result, ...guidelinesAdded(guided) };
             }
           }
         };
@@ -420,9 +439,12 @@ export function createSubagentsPlugin(): NativePlugin {
         }
         const model = typeof args.model === 'string' && args.model.trim() ? args.model.trim() : undefined;
         const effort = typeof args.effort === 'string' && args.effort.trim() ? args.effort.trim() : undefined;
+        // The guidelines that fit this assignment go along with it; the coding
+        // session's opening message carries them under their own heading.
+        const guided = await withGuidelines(instruction, host);
         const result = await host.runCodingAgent({
           provider: providerRaw,
-          instruction: `${CODING_KB_PREFACE}\n\n${instruction}`,
+          instruction: `${CODING_KB_PREFACE}\n\n${guided.instruction}`,
           access: accessRaw,
           title,
           directory,
@@ -433,11 +455,13 @@ export function createSubagentsPlugin(): NativePlugin {
           return toolFailure(result.error ?? 'The coding agent did not finish successfully.', {
             provider: providerRaw,
             ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+            ...guidelinesAdded(guided),
           });
         }
         return toolSuccess({
           provider: providerRaw,
           ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+          ...guidelinesAdded(guided),
           ...(result.model ? { model: result.model } : {}),
           ...(result.effort ? { effort: result.effort } : {}),
           ...codingReport(result.report ?? '', providerRaw),

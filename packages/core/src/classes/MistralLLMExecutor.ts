@@ -9,7 +9,7 @@ import { InstrumentationEventType } from '../lib/instrumentation.js';
 import type { TokenUsage } from '../lib/token-counting/types.js';
 import { EnvService } from '../services/EnvService.js';
 
-import BaseLLMExecutor, { COMPACTION_SYSTEM_PROMPT, COMPACTION_USER_PROMPT_PREFIX } from './BaseLLMExecutor.js';
+import BaseLLMExecutor from './BaseLLMExecutor.js';
 import type { Message, NormalMessage, Response, Tool, ToolCall, ToolCallMessage, ToolExecutionResult, ToolMessage } from './LLMExecutor.js';
 
 type MistralMessage = ChatCompletionRequestMessage & { reasoning_content?: string };
@@ -66,14 +66,14 @@ export default class MistralLLMExecutor extends BaseLLMExecutor {
         };
     }
 
-    protected async requestCompactionSummary(transcript: string): Promise<string | undefined> {
+    async requestOneShot(system: string, user: string, maxTokens = 2000): Promise<string | undefined> {
         const response = await this.mistralClient.chat.complete({
             model: this.params.model || 'mistral-large-latest',
             messages: [
-                { role: 'system', content: COMPACTION_SYSTEM_PROMPT },
-                { role: 'user', content: COMPACTION_USER_PROMPT_PREFIX + transcript },
+                { role: 'system', content: system },
+                { role: 'user', content: user },
             ],
-            maxTokens: 2000,
+            maxTokens,
         });
         return (await this.toResponse(response)).content;
     }

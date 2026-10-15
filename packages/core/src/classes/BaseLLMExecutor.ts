@@ -1949,8 +1949,21 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         return Math.max(8_000, Math.min(300_000, Math.floor((window / ratio) * 0.5 * 3)));
     }
 
-    /** Provider-specific isolated one-shot summary request. */
-    protected async requestCompactionSummary(_transcript: string): Promise<string | undefined> {
+    /** The compaction summary: an isolated one-shot request to this executor's model. */
+    protected async requestCompactionSummary(transcript: string): Promise<string | undefined> {
+        // The summary itself is asked to stay under 1,500 tokens; the rest is
+        // room for a reasoning model's thinking, which counts against this cap.
+        return this.requestOneShot(COMPACTION_SYSTEM_PROMPT, COMPACTION_USER_PROMPT_PREFIX + transcript, 8000);
+    }
+
+    /**
+     * One isolated request to this executor's model: a system prompt and one
+     * user message, outside the conversation (its history, tools and
+     * instrumentation are untouched). For small judgements made on the side,
+     * like a compaction summary or which guidelines fit a delegation.
+     * Undefined when the provider has none.
+     */
+    async requestOneShot(_system: string, _user: string, _maxTokens = 2000): Promise<string | undefined> {
         return undefined;
     }
     

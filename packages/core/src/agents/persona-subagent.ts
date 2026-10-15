@@ -94,6 +94,11 @@ export interface RunPersonaSubagentOptions {
    * sort out.
    */
   readOnly?: boolean;
+  /**
+   * What the delegating side added to the instruction from the knowledge
+   * base's guidelines, shown in the run's box right after it opens.
+   */
+  guidelinesNote?: string;
 }
 
 /** Native tools a read-only run does not get: each changes the tree, or delegates to something that could. */
@@ -368,12 +373,17 @@ export async function runPersonaSubagent(
         instruction,
         ...(description ? { description } : {}),
       });
+      if (options.guidelinesNote) {
+        host.emit({ kind: 'progress', runId, personaId, phase: 'notice', message: options.guidelinesNote });
+      }
     }
 
     // The child runs with its own host (one level deeper) so that if it in
     // turn has the `subagents` plugin, its children are still bounded and
     // still stream to the same session.
     const nested = childHost(host, personaId, persona.allowedSubagents, { readOnly: options.readOnly });
+    // This persona's own delegations choose their guidelines with its own model.
+    if (executor.requestOneShot) nested.askModel = executor.requestOneShot.bind(executor);
 
     const result = await runWithWorkingDirectory(options.workingDirectory, () =>
       runWithSubagentHost(nested, async (): Promise<SubagentResult> => {
