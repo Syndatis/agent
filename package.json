@@ -20,7 +20,7 @@
     "check:boundaries": "node scripts/check-package-boundaries.mjs",
     "check:publish": "node scripts/check-publish.mjs",
     "dev": "concurrently -n server,desktop -c blue,magenta \"pnpm server:dev\" \"pnpm desktop:dev\"",
-    "dev:web": "concurrently -n server,web -c blue,green \"SIDECAR_AUTH_TOKEN=dev-web-token pnpm server:dev\" \"VITE_SYNDATIS_API_KEY=dev-web-token pnpm desktop:web:dev\"",
+    "dev:web": "concurrently --kill-others-on-fail -n server,web -c blue,green \"SIDECAR_AUTH_TOKEN=dev-web-token NODE_OPTIONS=--max-old-space-size=16384 pnpm server:dev\" \"VITE_SYNDATIS_API_KEY=dev-web-token pnpm desktop:web:dev\"",
     "server": "pnpm --filter @syndatis-agent/server start",
     "server:dev": "pnpm --filter @syndatis-agent/server dev",
     "server:build": "pnpm --filter @syndatis-agent/server build",
