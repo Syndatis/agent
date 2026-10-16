@@ -13,6 +13,13 @@ import { CodingInput, runCodingAgent, type CodingRunner } from '../services/codi
 import { Session, SessionConflictError } from './Session.js';
 import type { SessionEvent, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
 
+/**
+ * How soon after an event a coding session saves itself. Each save serializes
+ * the whole event log; 250 ms meant several multi-megabyte strings a second
+ * through a burst of tool calls.
+ */
+const CHECKPOINT_MS = 2_000;
+
 interface CodingState {
   providerSessionId?: string;
   status?: SessionStatus;
@@ -43,6 +50,8 @@ export class CodingSession extends Session {
    * message goes into the same run instead of starting another.
    */
   private live?: { input: CodingInput; idle: boolean; background: string[] };
+  /** The status last announced to clients; see {@link emitStatus}. */
+  private statusSent?: SessionStatus;
   /** See CodingRun.idleEndMs: set for an unattended (delegated) session. */
   private idleEndMs?: number;
   private writes: Promise<void> = Promise.resolve();
@@ -135,7 +144,7 @@ export class CodingSession extends Session {
       this.error = undefined;
       this.addMessage('user', content);
       this.touch('running');
-      this.emit({ type: 'session_status', data: { status: 'running' } });
+      this.emitStatus('running');
       void this.persist().catch(() => {});
       return this.active;
     }
@@ -173,7 +182,7 @@ export class CodingSession extends Session {
     input.push(content);
     this.live = { input, idle: false, background: [] };
     this.addMessage('user', content);
-    this.emit({ type: 'session_status', data: { status: 'running' } });
+    this.emitStatus('running');
     this.emit({ type: 'progress', data: { message: `Starting ${this.params.provider}` } });
     try {
       await this.persist();
@@ -249,14 +258,25 @@ export class CodingSession extends Session {
       this.emit(event);
     }
     this.touch();
-    this.emit({ type: 'session_status', data: { status: this.status } });
+    this.emitStatus();
     if (!this.checkpoint) this.checkpoint = setTimeout(() => {
       this.checkpoint = undefined;
       void this.persist().catch((error) => {
         this.error = `Could not save the coding task: ${String(error)}`;
         this.interrupt();
       });
-    }, 250);
+    }, CHECKPOINT_MS);
+  }
+
+  /**
+   * Announce the status, only when it changed. Sent after every event, it put
+   * 25,000 identical "running" events into one delegate's log: half of its
+   * 50,000-event history, and every one of them stored and replayed.
+   */
+  private emitStatus(status: SessionStatus = this.status): void {
+    if (status === this.statusSent) return;
+    this.statusSent = status;
+    this.emit({ type: 'session_status', data: { status } });
   }
 
   /**
@@ -278,7 +298,7 @@ export class CodingSession extends Session {
           this.pending = undefined;
           this.touch('running');
           this.emit({ type: 'human_input_received', data: {} });
-          this.emit({ type: 'session_status', data: { status: 'running' } });
+          this.emitStatus('running');
           resolve(option);
         };
         const abort = () => settle(null);
@@ -328,6 +348,14 @@ export class CodingSession extends Session {
   interrupt(): void {
     this.live?.input.close();
     this.controller?.abort();
+  }
+
+  isQuiescent(): boolean {
+    return !this.live && !this.pending && !this.checkpoint && this._status !== 'running' && this._status !== 'waiting-input';
+  }
+
+  async flush(): Promise<void> {
+    await this.persist();
   }
 
   async shutdown(): Promise<void> {

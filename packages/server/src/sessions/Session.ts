@@ -55,6 +55,24 @@ export abstract class Session {
     return this._status;
   }
 
+  /** When it last did anything. */
+  get lastActivityAt(): Date {
+    return this._updatedAt;
+  }
+
+  /**
+   * Nothing in flight: no turn, no pending question, no delegate running, no
+   * save scheduled. Such a session can leave memory and be rebuilt from the
+   * store when next used (SessionManager.unloadIdleSessions). Off unless a
+   * session type opts in.
+   */
+  isQuiescent(): boolean {
+    return false;
+  }
+
+  /** Save whatever is not saved yet, before the session leaves memory. */
+  async flush(): Promise<void> {}
+
   protected touch(status?: SessionStatus): void {
     if (status) this._status = status;
     this._updatedAt = new Date();

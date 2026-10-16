@@ -235,6 +235,8 @@ export const initializeServer = async (
   const chatHistoryStore = new ChatHistoryStore();
   await chatHistoryStore.initialize();
   const sessionManager = new SessionManager(workflowManager, chatHistoryStore, sessionStore);
+  // Idle sessions leave memory and come back from the store when next used.
+  sessionManager.startIdleUnloading();
   // Serves session_list / session_history to agents: native ones in-process,
   // Claude Code and Codex through the knowledge MCP bridge.
   setSessionHistoryProvider(new SessionHistoryService(sessionManager, chatHistoryStore));

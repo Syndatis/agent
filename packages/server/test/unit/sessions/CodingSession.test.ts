@@ -130,6 +130,24 @@ test('persists runner failures and concurrent session writes without nested SQLi
   expect((await store.listActivity()).map((s) => s.id).sort()).toEqual(['a', 'b']);
 });
 
+test('the status is announced when it changes, not after every event', async () => {
+  // After every event, one delegate's log held 25,000 identical "running" announcements.
+  const runner = vi.fn<CodingRunner>(async (_run, emit) => {
+    for (let i = 0; i < 20; i++) {
+      emit({ type: 'tool_call', data: { id: `t${i}`, name: 'command_execution', arguments: { command: 'ls' } } });
+      emit({ type: 'tool_result', data: { id: `t${i}`, name: 'command_execution', result: 'ok' } });
+    }
+  });
+  const session = make('status', runner);
+  await session.sendMessage('go');
+  const statuses = session.sseInstrumentation.exportLog()
+    .map((b) => b.event as { type: string; data?: { status?: string } })
+    .filter((e) => e.type === 'session_status')
+    .map((e) => e.data?.status);
+  expect(statuses.filter((s) => s === 'running')).toHaveLength(1);
+  expect(statuses.length).toBeLessThanOrEqual(3);
+});
+
 test('while a run waits on background work the session is answerable, and a reply joins the same run', async () => {
   const received: string[] = [];
   const runner = vi.fn<CodingRunner>(async (run, emit) => {
@@ -147,7 +165,8 @@ test('while a run waits on background work the session is answerable, and a repl
   const session = make('background', runner);
   const run = session.sendMessage('Launch a reviewer');
   await vi.waitFor(() => expect(session.status).toBe('completed'));
-  await vi.waitFor(async () => expect((await store.getHistory('background')).externalState?.background).toEqual(['Review the PR']));
+  // Saved at the next checkpoint (CHECKPOINT_MS, 2 s).
+  await vi.waitFor(async () => expect((await store.getHistory('background')).externalState?.background).toEqual(['Review the PR']), { timeout: 5_000 });
 
   // Not "already running": the reply goes into the live run.
   await session.sendMessage('Is it done?');

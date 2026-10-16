@@ -175,8 +175,9 @@ export function createSessionsRouter(manager: SessionManager): Router {
     }
   });
 
-  router.post('/:id/input', (req, res) => {
-    const session = manager.getSession(req.params.id);
+  router.post('/:id/input', async (req, res) => {
+    // An idle session may have left memory; bring it back rather than 404.
+    const session = manager.getSession(req.params.id) ?? await manager.getOrResumeSession(req.params.id);
     if (!session) {
       res.status(404).json({ error: `Session '${req.params.id}' not found.` });
       return;
@@ -226,7 +227,8 @@ export function createSessionsRouter(manager: SessionManager): Router {
 
   router.post('/:id/compact', async (req, res, next) => {
     try {
-      const session = manager.getSession(req.params.id);
+      // An idle session may have left memory; bring it back rather than 404.
+      const session = manager.getSession(req.params.id) ?? await manager.getOrResumeSession(req.params.id);
       if (!session) {
         res.status(404).json({ error: `Session '${req.params.id}' not found.` });
         return;
@@ -268,8 +270,9 @@ export function createSessionsRouter(manager: SessionManager): Router {
     }
   });
 
-  router.post('/:id/interrupt', (req, res) => {
-    const session = manager.getSession(req.params.id);
+  router.post('/:id/interrupt', async (req, res) => {
+    // An idle session may have left memory; bring it back rather than 404.
+    const session = manager.getSession(req.params.id) ?? await manager.getOrResumeSession(req.params.id);
     if (!session) {
       res.status(404).json({ error: `Session '${req.params.id}' not found.` });
       return;

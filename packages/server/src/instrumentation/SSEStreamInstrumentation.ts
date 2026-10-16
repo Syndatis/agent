@@ -2,6 +2,9 @@ import { Instrumentation, InstrumentationEvent } from '@syndatis-agent/core/lib/
 
 import type { BufferedEvent, SessionWireEvent } from './event-log.js';
 
+/** A session's buffered events stay under this many serialized bytes (32 MiB). */
+export const DEFAULT_MAX_BYTES = 32 * 1024 * 1024;
+
 interface SSEClient {
   executionId: string;
   res: any; // express.Response
@@ -40,13 +43,71 @@ export class SSEStreamInstrumentation implements Instrumentation {
    * every event now.
    */
   private clients: Map<string, Set<SSEClient>> = new Map();
+  /**
+   * The buffered events, oldest first, from {@link head} on. Dropping the
+   * oldest moves `head` instead of copying the array: at the cap, copying the
+   * whole buffer on every event made a burst of tool calls quadratic.
+   */
   private eventHistory: BufferedEvent[] = [];
+  /** Serialized size of each entry of {@link eventHistory}, aligned with it. */
+  private eventSizes: number[] = [];
+  private head = 0;
+  private bufferedBytes = 0;
   private maxHistory: number;
+  private maxBytes: number;
   private seq = 0;
   private onEventCallback?: (event: InstrumentationEvent) => void;
 
-  constructor(maxHistory: number = 500) {
+  /**
+   * @param maxHistory most events kept for replay and the stored log
+   * @param maxBytes most serialized bytes kept. Every loaded session holds its
+   *   buffer in memory: the count alone let one chat that mirrored its coding
+   *   delegates reach 105 MB of events, and the server ran out of heap.
+   */
+  constructor(maxHistory: number = 500, maxBytes: number = DEFAULT_MAX_BYTES) {
     this.maxHistory = maxHistory;
+    this.maxBytes = maxBytes;
+  }
+
+  /** The live part of the buffer, oldest first. */
+  private buffered(): BufferedEvent[] {
+    return this.head === 0 ? this.eventHistory : this.eventHistory.slice(this.head);
+  }
+
+  /** Append one entry, then drop the oldest past either limit (always keeping the newest). */
+  private keep(entry: BufferedEvent): void {
+    let size = 0;
+    try {
+      size = JSON.stringify(entry.event)?.length ?? 0;
+    } catch {
+      size = 0;
+    }
+    this.eventHistory.push(entry);
+    this.eventSizes.push(size);
+    this.bufferedBytes += size;
+    while (
+      this.eventHistory.length - this.head > 1 &&
+      (this.eventHistory.length - this.head > this.maxHistory || this.bufferedBytes > this.maxBytes)
+    ) {
+      this.bufferedBytes -= this.eventSizes[this.head];
+      this.head++;
+    }
+    // Reclaim the dropped prefix now and then, not per event.
+    if (this.head > 1024 && this.head * 2 > this.eventHistory.length) {
+      this.eventHistory = this.eventHistory.slice(this.head);
+      this.eventSizes = this.eventSizes.slice(this.head);
+      this.head = 0;
+    }
+  }
+
+  /** How many clients are attached to `executionId` (an idle session with none may be unloaded). */
+  public clientCount(executionId: string): number {
+    return this.clients.get(executionId)?.size ?? 0;
+  }
+
+  /** The buffer's current size, for diagnostics and tests. */
+  public bufferStats(): { events: number; bytes: number } {
+    return { events: this.eventHistory.length - this.head, bytes: this.bufferedBytes };
   }
 
   /**
@@ -62,7 +123,7 @@ export class SSEStreamInstrumentation implements Instrumentation {
    * @param limit Maximum number of events to return (default 100)
    */
   public getRecentEvents(limit: number = 100): SessionWireEvent[] {
-    const start = Math.max(0, this.eventHistory.length - limit);
+    const start = Math.max(this.head, this.eventHistory.length - limit);
     return this.eventHistory.slice(start).map((b) => b.event);
   }
 
@@ -72,7 +133,7 @@ export class SSEStreamInstrumentation implements Instrumentation {
    * transcript — the single source of truth a client rebuilds the tree from.
    */
   public exportLog(): BufferedEvent[] {
-    return this.eventHistory.map((b) => ({ seq: b.seq, event: b.event }));
+    return this.buffered().map((b) => ({ seq: b.seq, event: b.event }));
   }
 
   /**
@@ -82,7 +143,13 @@ export class SSEStreamInstrumentation implements Instrumentation {
    * tree with its original ids — making replay deterministic across restarts.
    */
   public importLog(entries: BufferedEvent[]): void {
-    this.eventHistory = entries.map((b) => ({ seq: b.seq, event: b.event }));
+    this.eventHistory = [];
+    this.eventSizes = [];
+    this.head = 0;
+    this.bufferedBytes = 0;
+    // Through the same limits as live events: a stored log written before
+    // the byte budget existed must not bring its whole size back into memory.
+    for (const b of entries) this.keep({ seq: b.seq, event: b.event });
     for (const { seq } of entries) {
       if (seq > this.seq) this.seq = seq;
     }
@@ -105,7 +172,7 @@ export class SSEStreamInstrumentation implements Instrumentation {
     if (!opts?.replayFilter) return;
     const since = opts.replaySince ?? 0;
     let replayed = 0;
-    for (const buffered of this.eventHistory) {
+    for (const buffered of this.buffered()) {
       if (buffered.seq <= since) continue;
       if (!opts.replayFilter(buffered.event)) continue;
       try {
@@ -209,10 +276,7 @@ export class SSEStreamInstrumentation implements Instrumentation {
     const seq = ++this.seq;
     const evType = (event as unknown as { type?: string })?.type;
     if (evType !== 'token' && evType !== 'reasoning_token') {
-      this.eventHistory.push({ seq, event });
-      if (this.eventHistory.length > this.maxHistory) {
-        this.eventHistory = this.eventHistory.slice(-this.maxHistory);
-      }
+      this.keep({ seq, event });
     }
     // Invoke callback if set
     if (this.onEventCallback) {

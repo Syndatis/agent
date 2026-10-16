@@ -1182,6 +1182,14 @@ export class ChatSession extends Session {
     this.emit({ type: 'progress', data: { interrupted: true, reason } });
   }
 
+  isQuiescent(): boolean {
+    return this._status !== 'running' && this._status !== 'waiting-input' && this.subagentCancels.size === 0;
+  }
+
+  async flush(): Promise<void> {
+    await this.persist();
+  }
+
   async shutdown(): Promise<void> {
     this.sseInstrumentation.closeAll();
     if (this.mcpClient) {

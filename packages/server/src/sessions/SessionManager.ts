@@ -35,6 +35,7 @@ import { ChatSession, type ChatCodingDelegate } from './ChatSession.js';
 import { ChatWorkflowRunner } from './ChatWorkflowRunner.js';
 import { CodingSession } from './CodingSession.js';
 import { synthesizeEventLog } from './message-events.js';
+import { mirrorPreview } from './mirror-preview.js';
 import type { Session } from './Session.js';
 import type { SessionEvent,
   ChatWorkflowToolSpec,
@@ -1040,9 +1041,10 @@ export class SessionManager {
           const content = String(d.content ?? '');
           if (content) req.emit({ kind: 'message', runId: id, personaId, content });
         } else if (type === 'tool_call') {
-          req.emit({ kind: 'tool_call', runId: id, personaId, id: String(d.id ?? ''), name: String(d.name ?? ''), arguments: d.arguments ?? d.input });
+          // A preview: the delegate's own session keeps the full call and result.
+          req.emit({ kind: 'tool_call', runId: id, personaId, id: String(d.id ?? ''), name: String(d.name ?? ''), arguments: mirrorPreview(d.arguments ?? d.input, id) });
         } else if (type === 'tool_result') {
-          req.emit({ kind: 'tool_result', runId: id, personaId, id: String(d.id ?? ''), name: String(d.name ?? ''), result: d.result, error: d.error });
+          req.emit({ kind: 'tool_result', runId: id, personaId, id: String(d.id ?? ''), name: String(d.name ?? ''), result: mirrorPreview(d.result, id), error: mirrorPreview(d.error, id) });
         } else if (type === 'progress') {
           req.emit({ kind: 'progress', runId: id, personaId, phase: 'streaming', message: String(d.message ?? '') });
         }
@@ -1093,7 +1095,72 @@ export class SessionManager {
     return session;
   }
 
+  /** An idle session nobody is watching leaves memory after this long. */
+  static readonly IDLE_UNLOAD_MS = 30 * 60_000;
+  private idleSweep?: NodeJS.Timeout;
+
+  /**
+   * Sweep idle sessions out of memory every `everyMs` (see
+   * {@link unloadIdleSessions}). Started by the server, not the constructor,
+   * so a test's manager leaves no timer behind.
+   */
+  startIdleUnloading(everyMs = 5 * 60_000, idleMs = SessionManager.IDLE_UNLOAD_MS): void {
+    if (this.idleSweep) return;
+    this.idleSweep = setInterval(() => {
+      void this.unloadIdleSessions(Date.now(), idleMs).catch((err) => console.warn('[SessionManager] idle unload failed:', err));
+    }, everyMs);
+    this.idleSweep.unref?.();
+  }
+
+  /**
+   * Drop from memory every session that has nothing in flight, no client
+   * attached, no running child and no activity for `idleMs`; it is saved
+   * first and rebuilt from the store when next used. A loaded session holds
+   * its whole event buffer, and nothing ever left: after 20 hours the 48
+   * sessions touched since the restart held 340 MB of events (more as
+   * objects) and the server ran out of heap. Returns the ids unloaded.
+   */
+  async unloadIdleSessions(now = Date.now(), idleMs = SessionManager.IDLE_UNLOAD_MS): Promise<string[]> {
+    const busyParents = new Set<string>();
+    for (const session of this.sessions.values()) {
+      if (session.isQuiescent()) continue;
+      const parent = (session.getSnapshot().metadata as { parentSessionId?: unknown } | undefined)?.parentSessionId;
+      if (typeof parent === 'string') busyParents.add(parent);
+    }
+    const unloaded: string[] = [];
+    for (const [id, session] of [...this.sessions]) {
+      if (!session.isQuiescent() || busyParents.has(id)) continue;
+      if (session.sseInstrumentation.clientCount(id) > 0) continue;
+      if (now - session.lastActivityAt.getTime() < idleMs) continue;
+      try {
+        await session.flush();
+      } catch (err) {
+        // One that cannot save stays loaded: dropping it would lose what is unsaved.
+        console.warn(`[SessionManager] not unloading ${id}: save failed:`, err);
+        continue;
+      }
+      // Woke up (a message, a client) while it was saving.
+      if (!session.isQuiescent() || this.sessions.get(id) !== session || session.sseInstrumentation.clientCount(id) > 0) continue;
+      try {
+        await session.shutdown();
+      } catch (err) {
+        console.warn(`[SessionManager] shutdown error while unloading ${id}:`, err);
+      }
+      try {
+        getHardwareQueueProvider()?.releaseSession(id);
+      } catch {
+        /* nothing held by an idle session; best effort */
+      }
+      this.sessions.delete(id);
+      unloaded.push(id);
+    }
+    if (unloaded.length > 0) console.log(`[SessionManager] unloaded ${unloaded.length} idle session(s): ${unloaded.join(', ')}`);
+    return unloaded;
+  }
+
   async shutdown(): Promise<void> {
+    if (this.idleSweep) clearInterval(this.idleSweep);
+    this.idleSweep = undefined;
     await Promise.allSettled([...this.sessions.values()].map((session) => session.shutdown()));
     // Drain the shared hardware queue: every waiter is rejected and every
     // grant freed, so nothing outlives the process holding it.

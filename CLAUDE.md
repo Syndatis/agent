@@ -355,6 +355,39 @@ trips, not on tools. Three mechanisms run work side by side; each has a trap.
   Concurrent runs of one persona each get their own transcript box (events
   carry run ids); boxes hold their order while runs overlap.
 
+#### Server memory: what a session keeps loaded
+
+The API server ran out of JavaScript heap after 20 hours (2026-10-16): every
+loaded session holds its event buffer (replayed to clients, serialized on each
+save), nothing ever left memory, and one chat held 105 MB of its coding
+delegates' command output. Now:
+
+- **The buffer has a byte budget** beside its event count
+  (`SSEStreamInstrumentation`, 32 MiB default): the oldest events go, the
+  newest always stays, and a stored log loaded on resume goes through the same
+  limits. Trimming moves a start index; copying the array per event at the
+  cap made a burst quadratic.
+- **A coding delegate's events reach its parent as previews**
+  (`sessions/mirror-preview.ts`, 4,000 chars per value, with a marker naming
+  the delegate's session, which keeps the full record).
+- **A coding session announces its status when it changes**: one after every
+  event put 25,000 identical "running" events into a delegate's log. It saves
+  2 s after an event, not 250 ms (each save serializes the whole log).
+- **Idle sessions leave memory** (`SessionManager.unloadIdleSessions`, swept
+  every 5 min from `main.ts`): nothing in flight (`Session.isQuiescent`), no
+  client attached, no running child, 30 min without activity — saved
+  (`flush`), shut down, dropped; `getOrResumeSession` rebuilds it. The
+  `input`, `compact` and `interrupt` routes resume rather than 404. The
+  in-memory list (`GET /api/agent-sessions`) no longer shows such sessions;
+  clients merge it with the stored history.
+- **`dev:web`** runs the server with `--max-old-space-size=16384`, and
+  `concurrently --kill-others-on-fail`, so a crashed server takes Vite down
+  and systemd restarts the service (before, Vite kept it "active").
+
+Still to do: saves re-serialize the whole event log; storing events
+incrementally (and replaying old ones from disk) would remove both that and
+the in-memory replay buffer.
+
 #### External coding sessions (Claude Code, Codex)
 
 `packages/server/src/sessions/CodingSession.ts` + `services/coding/runner.ts`.
