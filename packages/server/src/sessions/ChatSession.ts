@@ -27,11 +27,12 @@ import { FileService } from '@syndatis-agent/core/services';
 import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
 import { appendRules } from '@syndatis-agent/core/services/rules';
 
-import { encodeEventLog, isEphemeralEvent } from '../instrumentation/event-log.js';
+import type { BufferedEvent } from '../instrumentation/event-log.js';
 import type { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 import { generateChatTitle } from '../services/chat-title.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 
+import { EventJournal } from './event-journal.js';
 import { Session } from './Session.js';
 import type { MessageSegment, SessionAttachment, SessionEvent, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
 
@@ -176,6 +177,8 @@ export class ChatSession extends Session {
   private readonly descriptiveMode: boolean;
   /** Cancellers for subagents currently running inside a tool call. */
   private readonly subagentCancels = new Set<() => void>();
+  /** Writes this session's events to the store as they happen (absent without a store). */
+  private readonly journal?: EventJournal;
   private readonly historyMeta: {
     agentConfig?: Record<string, unknown>;
     modelName?: string;
@@ -298,6 +301,11 @@ export class ChatSession extends Session {
     this.title = options.title;
     this.currentTitle = options.title;
     this.historyStore = options.historyStore;
+    // Events go to the store as they happen; memory keeps a recent tail.
+    if (this.historyStore) {
+      this.journal = new EventJournal(this.historyStore, id, sseInstrumentation);
+      sseInstrumentation.attachJournal(this.journal);
+    }
     this.mcpClient = options.mcpClient;
     this.workingDirectory = options.workingDirectory;
     this.syncHistoryArchive();
@@ -519,30 +527,11 @@ export class ChatSession extends Session {
   private async doPersist(provisional?: SessionMessage): Promise<void> {
     if (!this.historyStore) return;
     const messages = provisional ? [...this.messages, provisional] : this.messages;
-    // The full renderable event log travels with every write so the persisted
-    // transcript tree stays in lockstep with the messages, and a resume can
-    // replay it deterministically. Token deltas are never buffered, so this is
-    // just the tree, not the streamed text.
-    // Execution errors are shown live, in the flow, where they happened — but
-    // they are a property of THAT run, not of the conversation. Persisting them
-    // would resurrect an old failure every time the chat is reopened, long after
-    // the retry succeeded or the user moved on. Live clients still receive them;
-    // only the stored transcript drops them.
-    let eventLog: string;
-    try {
-      eventLog = encodeEventLog(
-        this.sseInstrumentation.exportLog().filter((e) => !isEphemeralEvent(e.event)),
-      );
-    } catch (err) {
-      // Encoding sits OUTSIDE the write's try below, so a single throw here
-      // (a plugin returning a circular object as a tool result, say) used to
-      // reject `persistChain` for good: every later persist chains onto the
-      // rejected promise, so the session silently stops persisting and each
-      // `void this.persist(...)` becomes an unhandled rejection. Losing one
-      // checkpoint is recoverable; losing all of them is not.
-      console.warn(`[ChatSession ${this.id}] could not encode the event log:`, err);
-      return;
-    }
+    // The events are stored as they happen (EventJournal); a save makes
+    // sure the ones still pending are written with the messages. Execution
+    // errors are shown live but never stored: they are a property of THAT
+    // run, not of the conversation (isEphemeralEvent).
+    await this.journal?.flush().catch(() => {});
     // The executor's own history, as it stands AFTER any compaction this
     // turn. `messages` above is the display transcript and never shrinks —
     // resuming from it would discard every compaction the session has done
@@ -568,7 +557,6 @@ export class ChatSession extends Session {
           title: this.currentTitle,
           agentConfig: this.historyMeta.agentConfig ?? {},
           messages: messages as unknown as Array<Record<string, unknown>>,
-          eventLog,
           executorMessages,
           projectId: this._scope?.projectId,
           taskId: this._scope?.taskId,
@@ -580,7 +568,6 @@ export class ChatSession extends Session {
           sessionId: this.id,
           activityStatus: this.status,
           messages: messages as unknown as Array<Record<string, unknown>>,
-          eventLog,
           executorMessages,
         });
       }
@@ -1182,7 +1169,12 @@ export class ChatSession extends Session {
     this.emit({ type: 'progress', data: { interrupted: true, reason } });
   }
 
-  isQuiescent(): boolean {
+  /** Store events that were never recorded live (a log synthesized for a legacy chat on resume). */
+  async storeEvents(entries: BufferedEvent[]): Promise<void> {
+    await this.journal?.writeAll(entries).catch((err) => console.warn(`[ChatSession ${this.id}] could not store events:`, err));
+  }
+
+    isQuiescent(): boolean {
     return this._status !== 'running' && this._status !== 'waiting-input' && this.subagentCancels.size === 0;
   }
 
@@ -1191,6 +1183,7 @@ export class ChatSession extends Session {
   }
 
   async shutdown(): Promise<void> {
+    await this.journal?.flush().catch(() => {});
     this.sseInstrumentation.closeAll();
     if (this.mcpClient) {
       try {

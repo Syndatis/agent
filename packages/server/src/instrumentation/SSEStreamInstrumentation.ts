@@ -1,5 +1,7 @@
 import { Instrumentation, InstrumentationEvent } from '@syndatis-agent/core/lib/instrumentation';
 
+import type { EventJournalPort } from '../sessions/event-journal.js';
+
 import type { BufferedEvent, SessionWireEvent } from './event-log.js';
 
 /** A session's buffered events stay under this many serialized bytes (32 MiB). */
@@ -8,7 +10,13 @@ export const DEFAULT_MAX_BYTES = 32 * 1024 * 1024;
 interface SSEClient {
   executionId: string;
   res: any; // express.Response
+  /** Being replayed history: live events wait in `queue` so they cannot overtake it. */
+  replaying?: boolean;
+  queue?: BufferedEvent[];
 }
+
+/** Stored events read per round trip while replaying the part no longer in memory. */
+const REPLAY_PAGE = 2_000;
 
 /** Options for replaying buffered events to a (re)connecting client. */
 export interface RegisterClientOptions {
@@ -55,6 +63,14 @@ export class SSEStreamInstrumentation implements Instrumentation {
   private bufferedBytes = 0;
   private maxHistory: number;
   private maxBytes: number;
+  /**
+   * Where the session's events are stored, when they are. With one attached,
+   * the buffer is only a recent tail: it drops an old event only once the
+   * store has it, and a client is replayed the older part from the store.
+   */
+  private journal?: EventJournalPort;
+  /** Every recorded seq up to here is in the store (see {@link markPersisted}). */
+  private persistedThrough = 0;
   private seq = 0;
   private onEventCallback?: (event: InstrumentationEvent) => void;
 
@@ -85,9 +101,15 @@ export class SSEStreamInstrumentation implements Instrumentation {
     this.eventHistory.push(entry);
     this.eventSizes.push(size);
     this.bufferedBytes += size;
+    this.trim();
+  }
+
+  /** Drop the oldest past either limit: always keeping the newest, and never one the store lacks. */
+  private trim(): void {
     while (
       this.eventHistory.length - this.head > 1 &&
-      (this.eventHistory.length - this.head > this.maxHistory || this.bufferedBytes > this.maxBytes)
+      (this.eventHistory.length - this.head > this.maxHistory || this.bufferedBytes > this.maxBytes) &&
+      (!this.journal || this.eventHistory[this.head].seq <= this.persistedThrough)
     ) {
       this.bufferedBytes -= this.eventSizes[this.head];
       this.head++;
@@ -98,6 +120,18 @@ export class SSEStreamInstrumentation implements Instrumentation {
       this.eventSizes = this.eventSizes.slice(this.head);
       this.head = 0;
     }
+  }
+
+  /** Store this session's events through `journal` (see {@link journal}). */
+  public attachJournal(journal: EventJournalPort): void {
+    this.journal = journal;
+  }
+
+  /** The store now has every event up to `seq`; older ones may leave memory. */
+  public markPersisted(seq: number): void {
+    if (seq <= this.persistedThrough) return;
+    this.persistedThrough = seq;
+    this.trim();
   }
 
   /** How many clients are attached to `executionId` (an idle session with none may be unloaded). */
@@ -142,17 +176,18 @@ export class SSEStreamInstrumentation implements Instrumentation {
    * keep climbing. Used on resume so `/stream` replays the full historical
    * tree with its original ids — making replay deterministic across restarts.
    */
-  public importLog(entries: BufferedEvent[]): void {
+  public importLog(entries: BufferedEvent[], options: { persisted?: boolean } = {}): void {
     this.eventHistory = [];
     this.eventSizes = [];
     this.head = 0;
     this.bufferedBytes = 0;
     // Through the same limits as live events: a stored log written before
     // the byte budget existed must not bring its whole size back into memory.
+    const last = entries.reduce((max, b) => Math.max(max, b.seq), 0);
+    // Loaded from the store: all of it is there already.
+    if (options.persisted) this.persistedThrough = Math.max(this.persistedThrough, last);
     for (const b of entries) this.keep({ seq: b.seq, event: b.event });
-    for (const { seq } of entries) {
-      if (seq > this.seq) this.seq = seq;
-    }
+    if (last > this.seq) this.seq = last;
   }
 
   /**
@@ -161,7 +196,13 @@ export class SSEStreamInstrumentation implements Instrumentation {
    * the filter are written to the client immediately (with their original
    * ids), before any live events.
    */
-  public registerClient(executionId: string, res: any, opts?: RegisterClientOptions): void {
+  /**
+   * Attach a client and, with `replayFilter`, replay what it has not seen:
+   * the part no longer in memory from the store (with a journal attached),
+   * then the buffer, then anything recorded meanwhile, in order, before live
+   * events flow. Without a replay the client is live at once.
+   */
+  public async registerClient(executionId: string, res: any, opts?: RegisterClientOptions): Promise<void> {
     const client: SSEClient = { executionId, res };
     let set = this.clients.get(executionId);
     if (!set) {
@@ -170,21 +211,49 @@ export class SSEStreamInstrumentation implements Instrumentation {
     }
     set.add(client);
     if (!opts?.replayFilter) return;
+    const filter = opts.replayFilter;
     const since = opts.replaySince ?? 0;
+    client.replaying = true;
+    client.queue = [];
+    let last = since;
     let replayed = 0;
-    for (const buffered of this.buffered()) {
-      if (buffered.seq <= since) continue;
-      if (!opts.replayFilter(buffered.event)) continue;
+    const write = (buffered: BufferedEvent): boolean => {
+      if (buffered.seq <= last) return true;
+      last = buffered.seq;
+      if (!filter(buffered.event)) return true;
       try {
         res.write(`id: ${buffered.seq}\ndata: ${JSON.stringify(buffered.event)}\n\n`);
         replayed++;
+        return true;
       } catch {
-        set.delete(client);
-        return;
+        set!.delete(client);
+        return false;
+      }
+    };
+    if (this.journal) {
+      // The part memory no longer holds, page by page; the buffer keeps
+      // everything the store does not have, so there is no gap.
+      for (;;) {
+        const firstInMemory = this.eventHistory[this.head]?.seq ?? this.seq + 1;
+        if (last + 1 >= firstInMemory) break;
+        let older: BufferedEvent[];
+        try {
+          older = await this.journal.readOlder(last, firstInMemory, REPLAY_PAGE);
+        } catch (err) {
+          console.warn(`[SSE→client ${executionId}] could not read stored events:`, err);
+          break;
+        }
+        for (const b of older) if (!write(b)) return;
+        if (older.length < REPLAY_PAGE) break;
       }
     }
+    for (const buffered of this.buffered()) if (!write(buffered)) return;
+    // Recorded while the store was being read: also in the buffer, so mostly already written.
+    for (const queued of client.queue) if (!write(queued)) return;
+    client.queue = undefined;
+    client.replaying = false;
     if (replayed > 0) {
-      console.log(`[SSE→client ${executionId}] replayed ${replayed} buffered event(s) (since #${since})`);
+      console.log(`[SSE→client ${executionId}] replayed ${replayed} event(s) (since #${since})`);
     }
     // Mark where the replay ends and live events begin. Replayed entries
     // arrive exactly as they did live — bubbles open, delegations in flight —
@@ -197,11 +266,6 @@ export class SSEStreamInstrumentation implements Instrumentation {
     }
   }
 
-  /**
-   * Unregister a client. With `res` supplied, removes ONLY that
-   * connection (a tab closing must not tear down other viewers);
-   * without it, removes every client for the id (workflow teardown).
-   */
   public unregisterClient(executionId: string, res?: any): void {
     if (res === undefined) {
       this.clients.delete(executionId);
@@ -258,6 +322,10 @@ export class SSEStreamInstrumentation implements Instrumentation {
 
   /** Write one framed SSE event; unregister the client on a broken pipe. */
   private writeToClient(client: SSEClient, seq: number, event: SessionWireEvent): void {
+    if (client.replaying) {
+      client.queue?.push({ seq, event });
+      return;
+    }
     try {
       client.res.write(`id: ${seq}\ndata: ${JSON.stringify(event)}\n\n`);
     } catch (error) {
@@ -277,6 +345,7 @@ export class SSEStreamInstrumentation implements Instrumentation {
     const evType = (event as unknown as { type?: string })?.type;
     if (evType !== 'token' && evType !== 'reasoning_token') {
       this.keep({ seq, event });
+      this.journal?.record({ seq, event });
     }
     // Invoke callback if set
     if (this.onEventCallback) {

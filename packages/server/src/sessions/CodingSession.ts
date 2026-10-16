@@ -4,12 +4,13 @@ import path from 'node:path';
 import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
 import type { CodingSessionParams, HumanInputOption } from '@syndatis-agent/session-view';
 
-import { decodeEventLog, encodeEventLog, isEphemeralEvent } from '../instrumentation/event-log.js';
+import type { BufferedEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
 import { CodingInput, runCodingAgent, type CodingRunner } from '../services/coding/runner.js';
 
+import { EventJournal, SESSION_MEMORY_BYTES, SESSION_MEMORY_EVENTS } from './event-journal.js';
 import { Session, SessionConflictError } from './Session.js';
 import type { SessionEvent, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
 
@@ -29,7 +30,8 @@ interface CodingState {
 }
 interface CodingSeed {
   messages: SessionMessage[];
-  eventLog?: string;
+  /** The newest stored events (the rest stay in the store and are replayed from it). */
+  events?: BufferedEvent[];
   state?: CodingState;
   createdAt?: string;
   updatedAt?: string;
@@ -62,6 +64,8 @@ export class CodingSession extends Session {
   // caller with the chosen option's name (or null when aborted/dismissed);
   // `valid` is the set of option names the caller will accept.
   private pending?: { event: SessionEvent; settle: (option: string | null) => void; valid: Set<string> };
+  /** Writes this session's events to the store as they happen. */
+  private readonly journal: EventJournal;
 
   constructor(
     id: string,
@@ -70,7 +74,10 @@ export class CodingSession extends Session {
     seed?: CodingSeed,
     private readonly runner: CodingRunner = runCodingAgent,
   ) {
-    super(id, 'chat', new SSEStreamInstrumentation(50_000));
+    super(id, 'chat', new SSEStreamInstrumentation(SESSION_MEMORY_EVENTS, SESSION_MEMORY_BYTES));
+    // Events go to the store as they happen; memory keeps a recent tail.
+    this.journal = new EventJournal(history, id, this.sseInstrumentation);
+    this.sseInstrumentation.attachJournal(this.journal);
     this.params = { ...params, model: params.model ?? DEFAULT_CODING_MODELS[params.provider] };
     this.messages = seed?.messages ?? [];
     this.initialized = !!seed;
@@ -79,7 +86,7 @@ export class CodingSession extends Session {
     this.error = seed?.state?.error;
     if (seed?.createdAt) this.createdAt.setTime(parseDate(seed.createdAt));
     if (seed?.updatedAt) this._updatedAt = new Date(parseDate(seed.updatedAt));
-    if (seed?.eventLog) this.sseInstrumentation.importLog(decodeEventLog(seed.eventLog));
+    if (seed?.events?.length) this.sseInstrumentation.importLog(seed.events, { persisted: true });
     if (this._status === 'running' || this._status === 'waiting-input') {
       this.touch('interrupted');
       this.error = 'The server restarted during this turn. Review the transcript before continuing.';
@@ -111,9 +118,6 @@ export class CodingSession extends Session {
       sessionId: this.id, title: this.params.title ?? this.params.provider,
       modelName: this.params.model ?? this.params.provider,
       messages: structuredClone(this.messages) as unknown as Array<Record<string, unknown>>,
-      // Errors are reported live, not stored: replayed, a failure would be
-      // reported again on every reopen (see isEphemeralEvent).
-      eventLog: encodeEventLog(this.sseInstrumentation.exportLog().filter((e) => !isEphemeralEvent(e.event))),
       activityStatus: this.status,
       externalState: {
         providerSessionId: this.providerSessionId, status: this.status, error: this.error,
@@ -122,6 +126,9 @@ export class CodingSession extends Session {
       projectId: this.params.projectId, taskId: this.params.taskId,
     };
     const next = this.writes.then(async () => {
+      // The events are stored as they happen; a save writes any still pending.
+      // Errors are reported live, never stored (isEphemeralEvent).
+      await this.journal.flush().catch(() => {});
       await this.history.write({ ...record, ...(!this.initialized ? { agentConfig: {
         ...this.params, externalProvider: this.params.provider,
       } } : {}) });

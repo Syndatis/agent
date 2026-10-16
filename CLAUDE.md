@@ -358,21 +358,27 @@ trips, not on tools. Three mechanisms run work side by side; each has a trap.
 #### Server memory: what a session keeps loaded
 
 The API server ran out of JavaScript heap after 20 hours (2026-10-16): every
-loaded session holds its event buffer (replayed to clients, serialized on each
-save), nothing ever left memory, and one chat held 105 MB of its coding
-delegates' command output. Now:
+loaded session held its whole event log in memory, serialized it again on
+each save, and nothing ever left memory. Now:
 
-- **The buffer has a byte budget** beside its event count
-  (`SSEStreamInstrumentation`, 32 MiB default): the oldest events go, the
-  newest always stays, and a stored log loaded on resume goes through the same
-  limits. Trimming moves a start index; copying the array per event at the
-  cap made a burst quadratic.
-- **A coding delegate's events reach its parent as previews**
-  (`sessions/mirror-preview.ts`, 4,000 chars per value, with a marker naming
-  the delegate's session, which keeps the full record).
+- **Events are stored one by one as they happen** (`session_events` table in
+  the chat database: session, seq, type, event JSON; `EventJournal` batches
+  appends every 500 ms and on each save). Nothing is capped or truncated: the
+  store keeps every event, a delegate's full tool calls and results included
+  (in the parent's log too). A legacy `event_log` column is moved into rows
+  the first time its session is touched, then cleared.
+- **Memory keeps a recent tail** (`SESSION_MEMORY_EVENTS` 5,000 /
+  `SESSION_MEMORY_BYTES` 16 MiB per journaled session), and never drops an
+  event the store does not have yet (`markPersisted`). A client opening a
+  session is replayed the older part from the store, page by page, then the
+  tail; live events wait until the replay has caught up, so nothing arrives
+  out of order. Resume loads the tail; `settleInterruptedTurn` reads every
+  run start/finish from the store (a cut-off run's start can be long out of
+  the tail); `session_history` reads the store plus whatever is not written
+  yet.
 - **A coding session announces its status when it changes**: one after every
   event put 25,000 identical "running" events into a delegate's log. It saves
-  2 s after an event, not 250 ms (each save serializes the whole log).
+  2 s after an event, not 250 ms.
 - **Idle sessions leave memory** (`SessionManager.unloadIdleSessions`, swept
   every 5 min from `main.ts`): nothing in flight (`Session.isQuiescent`), no
   client attached, no running child, 30 min without activity — saved
@@ -380,13 +386,10 @@ delegates' command output. Now:
   `input`, `compact` and `interrupt` routes resume rather than 404. The
   in-memory list (`GET /api/agent-sessions`) no longer shows such sessions;
   clients merge it with the stored history.
-- **`dev:web`** runs the server with `--max-old-space-size=16384`, and
-  `concurrently --kill-others-on-fail`, so a crashed server takes Vite down
-  and systemd restarts the service (before, Vite kept it "active").
-
-Still to do: saves re-serialize the whole event log; storing events
-incrementally (and replaying old ones from disk) would remove both that and
-the in-memory replay buffer.
+- **`dev:web`** runs `concurrently --kill-others-on-fail`, so a crashed server
+  takes Vite down and systemd restarts the service (before, Vite kept it
+  "active"). The heap limit is Node's default: a larger one interfered with
+  the memory checks that gate loading the big models.
 
 #### External coding sessions (Claude Code, Codex)
 

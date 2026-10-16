@@ -1,13 +1,11 @@
 /**
  * What the server keeps in memory per session. A loaded session held its whole
- * event buffer, parents held full copies of their coding delegates' command
- * output, a delegate announced "running" after every event, and no session
- * ever left memory: after 20 hours the API server ran out of heap.
+ * event buffer, a delegate announced "running" after every event, and no
+ * session ever left memory: after 20 hours the API server ran out of heap.
  */
 import { ConnectionService } from '@syndatis-agent/core/services';
 
 import { SSEStreamInstrumentation } from '../../../src/instrumentation/SSEStreamInstrumentation.js';
-import { mirrorPreview, MIRROR_PREVIEW_CHARS } from '../../../src/sessions/mirror-preview.js';
 import { SessionManager } from '../../../src/sessions/SessionManager.js';
 
 vi.mock('@syndatis-agent/core/services', async (importOriginal) => {
@@ -58,32 +56,6 @@ describe('the event buffer', () => {
     expect(sse.clientCount('other')).toBe(0);
     sse.unregisterClient('s', res);
     expect(sse.clientCount('s')).toBe(0);
-  });
-});
-
-describe('a delegate in its parent', () => {
-  it('is a preview: a long string is cut with a marker naming where the full value is', () => {
-    const long = 'line\n'.repeat(5_000);
-    const preview = mirrorPreview(long, 'sess_d') as string;
-    expect(preview.length).toBeLessThan(MIRROR_PREVIEW_CHARS + 200);
-    expect(preview.startsWith(long.slice(0, MIRROR_PREVIEW_CHARS))).toBe(true);
-    expect(preview).toMatch(/\[… 21,000 more characters; the full value is in the delegate's own session, sess_d\]$/);
-  });
-
-  it('keeps an object\'s shape, so a call stays readable, and leaves small values alone', () => {
-    const args = { command: `bash -lc 'cat <<EOF\n${'y'.repeat(20_000)}\nEOF'`, cwd: '/devel/x' };
-    const preview = mirrorPreview(args, 'sess_d') as { command: string; cwd: string };
-    expect(preview.cwd).toBe('/devel/x');
-    expect(preview.command.startsWith("bash -lc 'cat <<EOF")).toBe(true);
-    expect(preview.command).toContain('sess_d');
-    expect(mirrorPreview({ command: 'ls' }, 'sess_d')).toEqual({ command: 'ls' });
-    expect(mirrorPreview(undefined, 'sess_d')).toBeUndefined();
-  });
-
-  it('falls back to the start of the JSON when many small fields add up', () => {
-    const many = Object.fromEntries(Array.from({ length: 2_000 }, (_, i) => [`k${i}`, 'v'.repeat(20)]));
-    const preview = mirrorPreview(many, 'sess_d') as { _preview: string };
-    expect(preview._preview.length).toBeLessThan(MIRROR_PREVIEW_CHARS + 200);
   });
 });
 

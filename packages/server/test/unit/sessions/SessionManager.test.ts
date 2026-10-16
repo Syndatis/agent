@@ -24,6 +24,16 @@ vi.mock('@syndatis-agent/core/services', () => ({
 
 const MockedConn = ConnectionService as unknown as Record<string, ReturnType<typeof vi.fn>>;
 
+/** The event methods a stand-in store needs: events are stored one by one (session_events). */
+function eventStore(log: Array<{ seq: number; event: { type: string; data?: unknown } }> = []) {
+  return {
+    appendEvents: vi.fn().mockResolvedValue(undefined),
+    readEvents: vi.fn().mockResolvedValue(log),
+    readEventTail: vi.fn().mockResolvedValue(log),
+    readEventsOfTypes: vi.fn(async (_id: string, types: string[]) => log.filter((b) => types.includes(b.event.type))),
+  };
+}
+
 function fakeExecutor() {
   return {
     execute: vi.fn().mockResolvedValue({ content: '' }),
@@ -65,7 +75,7 @@ describe('SessionManager', () => {
       MockedConn.getConnection.mockResolvedValue(connection);
       const executor = fakeExecutor();
       MockedConn.createExecutor.mockResolvedValue(executor);
-      const store = { write: vi.fn().mockResolvedValue(undefined) } as any;
+      const store = { ...eventStore(), write: vi.fn().mockResolvedValue(undefined) } as any;
       const manager = new SessionManager(fakeWorkflowManager(), store);
       const id = await manager.createChatSession({ connectionId: 'c', model: 'chosen', effort: 'high' });
       expect(executor.setModel).toHaveBeenCalledWith('chosen');
@@ -95,7 +105,7 @@ describe('SessionManager', () => {
       MockedConn.getConnection.mockImplementation(async (id: string) =>
         id === 'ds4flash' ? { id, provider: 'openai-compatible', model: 'deepseek-flash', baseUrl: 'https://gw/v1' } : { id: 'c', provider: 'openai', model: 'm' });
       MockedConn.createExecutor.mockResolvedValue(fakeExecutor());
-      const store = { write: vi.fn().mockResolvedValue(undefined), setConnection: vi.fn().mockResolvedValue(1) } as any;
+      const store = { ...eventStore(), write: vi.fn().mockResolvedValue(undefined), setConnection: vi.fn().mockResolvedValue(1) } as any;
       const manager = new SessionManager(fakeWorkflowManager(), store);
       const id = await manager.createChatSession({ connectionId: 'c' });
 
@@ -109,7 +119,7 @@ describe('SessionManager', () => {
     test('switchChatConnection refuses a running chat, an unknown connection and a saved chat that is not there', async () => {
       MockedConn.getConnection.mockImplementation(async (id: string) => (id === 'missing' ? null : { id, provider: 'openai', model: 'm' }));
       MockedConn.createExecutor.mockResolvedValue(fakeExecutor());
-      const store = { write: vi.fn().mockResolvedValue(undefined), setConnection: vi.fn().mockResolvedValue(0) } as any;
+      const store = { ...eventStore(), write: vi.fn().mockResolvedValue(undefined), setConnection: vi.fn().mockResolvedValue(0) } as any;
       const manager = new SessionManager(fakeWorkflowManager(), store);
       const id = await manager.createChatSession({ connectionId: 'c' });
       const live = manager.getSession(id) as any;
@@ -226,7 +236,7 @@ describe('SessionManager', () => {
       const wm = fakeWorkflowManager();
       wm.hydrateExecutionFromRow = vi.fn().mockResolvedValue(null);
       const saved = [{ role: 'user', content: 'Use Codex with its defaults for this task.' }, { role: 'assistant', content: 'Which directory?' }];
-      const store = {
+      const store = { ...eventStore(),
         getHistory: vi.fn().mockResolvedValue({
           agentConfig: { connectionId: 'c', coordinator: true, systemPrompt: 'Old launch policy' },
           messages: saved, executorMessages: saved,
@@ -254,7 +264,7 @@ describe('SessionManager', () => {
       MockedConn.createExecutor.mockResolvedValue(executor);
       const wm = fakeWorkflowManager();
       wm.hydrateExecutionFromRow = vi.fn().mockResolvedValue(null);
-      const store = {
+      const store = { ...eventStore(),
         getHistory: vi.fn().mockResolvedValue({
           agentConfig: { connectionId: 'c' },
           activityStatus: 'completed',
@@ -351,7 +361,7 @@ describe('SessionManager', () => {
         { role: 'assistant', content: 'turn 59' },
       ];
 
-      const store = {
+      const store = { ...eventStore(),
         getHistory: vi.fn().mockResolvedValue({
           agentConfig: { connectionId: 'c' },
           messages: transcript,
@@ -384,7 +394,7 @@ describe('SessionManager', () => {
       MockedConn.createExecutor.mockResolvedValue(executor);
       const wm = fakeWorkflowManager();
       wm.hydrateExecutionFromRow = vi.fn().mockResolvedValue(null);
-      const store = {
+      const store = { ...eventStore(),
         getHistory: vi.fn().mockResolvedValue({
           agentConfig: { connectionId: 'c' },
           messages: [{ role: 'user', content: 'fill the knowledge base' }],
@@ -429,13 +439,13 @@ describe('SessionManager', () => {
         { seq: 4, event: { type: 'subagent_started', data: { runId: 'r-cut', personaId: 'coder-plus-plus' } } },
         { seq: 5, event: { type: 'subagent_tool_call', data: { runId: 'r-cut', personaId: 'coder-plus-plus', name: 'fs_read' } } },
       ];
-      const store = {
+      const store = { ...eventStore(),
         getHistory: vi.fn().mockResolvedValue({
           agentConfig: { connectionId: 'c' },
           messages: [{ role: 'user', content: 'go' }],
-          eventLog: JSON.stringify(log),
         }),
         write: vi.fn().mockResolvedValue(undefined),
+        ...eventStore(log),
       } as any;
 
       const sm = new SessionManager(wm, store);
@@ -472,13 +482,13 @@ describe('SessionManager', () => {
         { seq: 3, event: { type: 'done', data: { status: 'idle' } } },
         { seq: 4, event: { type: 'title_updated', data: { title: 'T' } } },
       ];
-      const store = {
+      const store = { ...eventStore(),
         getHistory: vi.fn().mockResolvedValue({
           agentConfig: { connectionId: 'c' },
           messages: [{ role: 'user', content: 'go' }, { role: 'assistant', content: 'ok' }],
-          eventLog: JSON.stringify(log),
         }),
         write: vi.fn().mockResolvedValue(undefined),
+        ...eventStore(log),
       } as any;
 
       const sm = new SessionManager(wm, store);
@@ -500,7 +510,7 @@ describe('SessionManager', () => {
       MockedConn.createExecutor.mockResolvedValue(executor);
       const wm = fakeWorkflowManager();
       wm.hydrateExecutionFromRow = vi.fn().mockResolvedValue(null);
-      const store = {
+      const store = { ...eventStore(),
         getHistory: vi.fn().mockResolvedValue({
           agentConfig: { connectionId: 'c' },
           messages: [
@@ -528,7 +538,7 @@ describe('SessionManager', () => {
       MockedConn.createExecutor.mockResolvedValue(executor);
       const wm = fakeWorkflowManager();
       wm.hydrateExecutionFromRow = vi.fn().mockResolvedValue(null);
-      const store = {
+      const store = { ...eventStore(),
         getHistory: vi.fn().mockResolvedValue({
           agentConfig: { connectionId: 'c' },
           messages: [

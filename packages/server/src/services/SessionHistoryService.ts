@@ -23,7 +23,7 @@ import {
 } from '@syndatis-agent/core/services';
 import type { WorkspaceActivity } from '@syndatis-agent/session-view';
 
-import { decodeEventLog } from '../instrumentation/event-log.js';
+import type { BufferedEvent } from '../instrumentation/event-log.js';
 import type { SessionManager } from '../sessions/SessionManager.js';
 
 import type { ChatHistoryStore } from './ChatHistoryStore.js';
@@ -74,17 +74,18 @@ export class SessionHistoryService implements SessionHistoryProvider {
 
   private async events(id: string, kind: string): Promise<RawEvent[]> {
     const live = this.manager.getSession(id);
-    if (live && kind !== 'workflow') {
-      const buffered = live.sseInstrumentation.exportLog().map(fromBuffered);
-      if (buffered.length) return buffered;
-    }
     if (kind !== 'workflow' && this.store) {
-      const stored = await this.store.getHistory(id).catch(() => undefined);
-      const events = decodeEventLog(stored?.eventLog).map(fromBuffered);
+      // The whole history is in the store; a live session's memory holds only
+      // a recent tail, plus whatever it has not written yet.
+      const stored = await this.store.readEvents(id).catch(() => [] as BufferedEvent[]);
+      const storedThrough = stored.length ? stored[stored.length - 1].seq : 0;
+      const unwritten = live ? live.sseInstrumentation.exportLog().filter((b) => b.seq > storedThrough) : [];
+      const events = [...stored, ...unwritten].map(fromBuffered);
       if (events.length) return events;
+      const history = await this.store.getHistory(id).catch(() => undefined);
       // A row older than the event log still has its messages.
-      if (stored?.messages.length) {
-        return stored.messages.map((m) => ({
+      if (history?.messages.length) {
+        return history.messages.map((m) => ({
           at: typeof m.timestamp === 'string' ? m.timestamp : undefined,
           type: m.role === 'user' ? 'message_user' : 'message_assistant',
           data: m,

@@ -41,10 +41,12 @@ test('persists provider identity, transcript and tool events and resumes the pro
   const saved = await store.getHistory('one');
   expect(saved.externalState?.providerSessionId).toBe('provider-123');
   expect(saved.activityStatus).toBe('completed');
-  expect(saved.eventLog).toContain('git status');
+  // Events are stored one by one in session_events, not as one JSON column.
+  const stored = await store.readEvents('one');
+  expect(JSON.stringify(stored)).toContain('git status');
   expect((await store.listActivity())[0]).toMatchObject({ kind: 'codex', summary: 'Verified the checkout.', status: 'completed' });
   const runner = vi.fn<CodingRunner>().mockResolvedValue(undefined);
-  const resumed = new CodingSession('one', first.params, store, { messages: saved.messages as unknown as SessionMessage[], state: saved.externalState, eventLog: saved.eventLog }, runner);
+  const resumed = new CodingSession('one', first.params, store, { messages: saved.messages as unknown as SessionMessage[], state: saved.externalState, events: await store.readEventTail('one', 100) }, runner);
   sessions.push(resumed);
   await resumed.sendMessage('Continue');
   expect(runner.mock.calls[0][0].providerSessionId).toBe('provider-123');

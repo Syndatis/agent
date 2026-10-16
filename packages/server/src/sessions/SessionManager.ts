@@ -19,7 +19,6 @@ import { getHardwareQueueProvider } from '@syndatis-agent/core/services/hardware
 import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import type { CodingSessionParams } from '@syndatis-agent/session-view';
 
-import { decodeEventLog } from '../instrumentation/event-log.js';
 import type { BufferedEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
@@ -34,8 +33,8 @@ import { WorkspaceOverview } from '../services/WorkspaceOverview.js';
 import { ChatSession, type ChatCodingDelegate } from './ChatSession.js';
 import { ChatWorkflowRunner } from './ChatWorkflowRunner.js';
 import { CodingSession } from './CodingSession.js';
+import { SESSION_MEMORY_BYTES, SESSION_MEMORY_EVENTS } from './event-journal.js';
 import { synthesizeEventLog } from './message-events.js';
-import { mirrorPreview } from './mirror-preview.js';
 import type { Session } from './Session.js';
 import type { SessionEvent,
   ChatWorkflowToolSpec,
@@ -55,15 +54,6 @@ import { WorkflowSession } from './WorkflowSession.js';
  * execution pool and persistence layer.
  *
  */
-
-/**
- * Event-history cap for chat sessions. Chats persist and replay their full
- * renderable event log (token deltas excluded), so this is deliberately large
- * — high enough to retain the whole tree for any realistic conversation, while
- * still bounding memory on a pathological run. A resumed session's restored log
- * must fit under this or its oldest events would be trimmed on the next emit.
- */
-const CHAT_EVENT_HISTORY_CAP = 50_000;
 
 export class SessionManager {
   private readonly resuming = new Map<string, Promise<Session | null>>();
@@ -148,7 +138,7 @@ export class SessionManager {
 
     if (params.coordinator === true) this.attachCoordinator(executor);
     const id = this.generateId();
-    const sse = new SSEStreamInstrumentation(CHAT_EVENT_HISTORY_CAP);
+    const sse = new SSEStreamInstrumentation(SESSION_MEMORY_EVENTS, SESSION_MEMORY_BYTES);
     // The user's own grouping, and the knowledge scope of every tool call in
     // this chat. Unknown or absent ids resolve to General / Default rather
     // than failing the creation.
@@ -536,15 +526,25 @@ export class SessionManager {
       };
     });
 
-    const sse = new SSEStreamInstrumentation(CHAT_EVENT_HISTORY_CAP);
+    const sse = new SSEStreamInstrumentation(SESSION_MEMORY_EVENTS, SESSION_MEMORY_BYTES);
     // Restore the persisted transcript tree so `/stream` replays it verbatim
     // (original seq ids and all), before the session emits anything new. This
     // is what makes a resumed session's replay deterministic and complete.
     // A legacy chat has no persisted log, so synthesize one from its messages
     // — otherwise its first new turn would flip `hasEventLog` on with only that
     // turn recorded, and a re-open would drop everything before it.
-    const restoredLog = decodeEventLog(history.eventLog);
-    sse.importLog(restoredLog.length > 0 ? restoredLog : synthesizeEventLog(seedMessages));
+    // The newest events come back into memory; the rest stay in the store and
+    // are replayed from it (EventJournal). A legacy chat with none stored gets
+    // a log synthesized from its messages, stored once the session exists.
+    const storedTail = this.chatHistoryStore ? await this.chatHistoryStore.readEventTail(id, SESSION_MEMORY_EVENTS) : [];
+    const synthesized = storedTail.length > 0 ? [] : synthesizeEventLog(seedMessages);
+    if (storedTail.length > 0) sse.importLog(storedTail, { persisted: true });
+    else sse.importLog(synthesized);
+    // Every run's start and finish, however old: a run cut off by a crash is
+    // closed below, and its start may be long out of the tail.
+    const runEvents = this.chatHistoryStore
+      ? await this.chatHistoryStore.readEventsOfTypes(id, ['subagent_started', 'subagent_finished'])
+      : synthesized;
     const session = new ChatSession(id, executor, sse, {
       // The title lives in its own column and is updated by setTitle()
       // (LLM-generated titles, manual renames) WITHOUT rewriting
@@ -579,7 +579,8 @@ export class SessionManager {
     });
     workflowRunner.setEmitter((event) => session.pushEvent(event));
     this.sessions.set(id, session);
-    settleInterruptedTurn(session, restoredLog);
+    if (synthesized.length > 0) await session.storeEvents(synthesized);
+    settleInterruptedTurn(session, storedTail.length > 0 ? storedTail : synthesized, runEvents);
     console.log(`[SessionManager] Resumed chat session '${id}' from history (${seedMessages.length} message(s)).`);
     return session;
   }
@@ -1041,10 +1042,9 @@ export class SessionManager {
           const content = String(d.content ?? '');
           if (content) req.emit({ kind: 'message', runId: id, personaId, content });
         } else if (type === 'tool_call') {
-          // A preview: the delegate's own session keeps the full call and result.
-          req.emit({ kind: 'tool_call', runId: id, personaId, id: String(d.id ?? ''), name: String(d.name ?? ''), arguments: mirrorPreview(d.arguments ?? d.input, id) });
+          req.emit({ kind: 'tool_call', runId: id, personaId, id: String(d.id ?? ''), name: String(d.name ?? ''), arguments: d.arguments ?? d.input });
         } else if (type === 'tool_result') {
-          req.emit({ kind: 'tool_result', runId: id, personaId, id: String(d.id ?? ''), name: String(d.name ?? ''), result: mirrorPreview(d.result, id), error: mirrorPreview(d.error, id) });
+          req.emit({ kind: 'tool_result', runId: id, personaId, id: String(d.id ?? ''), name: String(d.name ?? ''), result: d.result, error: d.error });
         } else if (type === 'progress') {
           req.emit({ kind: 'progress', runId: id, personaId, phase: 'streaming', message: String(d.message ?? '') });
         }
@@ -1088,7 +1088,8 @@ export class SessionManager {
       provider: config.externalProvider as CodingSessionParams['provider'],
       ...getWorkspaceRegistry().resolveScope(history),
     }, this.chatHistoryStore, {
-      messages: history.messages as unknown as SessionMessage[], eventLog: history.eventLog,
+      messages: history.messages as unknown as SessionMessage[],
+      events: await this.chatHistoryStore.readEventTail(id, SESSION_MEMORY_EVENTS),
       state: history.externalState, createdAt: history.createdAt, updatedAt: history.updatedAt,
     });
     this.sessions.set(id, session);
@@ -1220,9 +1221,9 @@ export function endedMidTurn(log: BufferedEvent[]): boolean {
  * is, every child it had running stays "running" forever and its last bubble
  * keeps streaming. Close them out with the events the run would have emitted.
  */
-function settleInterruptedTurn(session: ChatSession, log: BufferedEvent[]): void {
-  const orphans = orphanedSubagentRuns(log);
-  if (orphans.length === 0 && !endedMidTurn(log)) return;
+function settleInterruptedTurn(session: ChatSession, tail: BufferedEvent[], runEvents: BufferedEvent[]): void {
+  const orphans = orphanedSubagentRuns(runEvents);
+  if (orphans.length === 0 && !endedMidTurn(tail)) return;
   for (const { runId, personaId } of orphans) {
     session.pushEvent({
       type: 'subagent_finished',

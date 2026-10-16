@@ -5,6 +5,11 @@ import type { WorkspaceActivity } from '@syndatis-agent/session-view';
 import { Database, open } from 'sqlite';
 import sqlite3 from 'sqlite3';
 
+import { decodeEventLog, type BufferedEvent, type SessionWireEvent } from '../instrumentation/event-log.js';
+
+/** Rows per INSERT: four parameters each, well under SQLite's variable limit. */
+const EVENT_INSERT_CHUNK = 200;
+
 export interface ChatHistoryRecord {
   activityStatus?: string;
   externalState?: Record<string, unknown>;
@@ -131,6 +136,112 @@ export class ChatHistoryStore {
     await this.db.exec(
       `CREATE INDEX IF NOT EXISTS idx_chat_scope ON chat_history (project_id, task_id)`,
     );
+    // A session's events, one row each, appended as they happen. The whole
+    // log used to be one JSON column rewritten on every save: a chat's 105 MB
+    // log was serialized again at each checkpoint, and the server kept it all
+    // in memory to do so.
+    await this.db.exec(`
+      CREATE TABLE IF NOT EXISTS session_events (
+        session_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        event TEXT NOT NULL,
+        PRIMARY KEY (session_id, seq)
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS idx_session_events_type ON session_events (session_id, type);
+    `);
+  }
+
+  /** Sessions whose legacy `event_log` column has been moved into `session_events` this process. */
+  private migratedEventLogs = new Set<string>();
+
+  /**
+   * Move a row's legacy `event_log` JSON into `session_events`, once: the
+   * rows are inserted (idempotently), then the column is cleared. A crash in
+   * between only repeats the insert next time.
+   */
+  private async migrateEventLog(sessionId: string): Promise<void> {
+    if (this.migratedEventLogs.has(sessionId)) return;
+    const db = this.assertReady();
+    const row = await db.get<{ event_log: string | null }>(
+      `SELECT event_log FROM chat_history WHERE session_id = ? AND event_log IS NOT NULL
+       ORDER BY created_at DESC, id DESC LIMIT 1`,
+      [sessionId],
+    );
+    if (row?.event_log) {
+      await this.insertEvents(sessionId, decodeEventLog(row.event_log));
+      await db.run(`UPDATE chat_history SET event_log = NULL WHERE session_id = ?`, [sessionId]);
+    }
+    this.migratedEventLogs.add(sessionId);
+  }
+
+  /** Insert or replace events, a chunk per statement (each atomic; no transaction on the shared connection). */
+  private async insertEvents(sessionId: string, entries: BufferedEvent[]): Promise<void> {
+    const db = this.assertReady();
+    for (let i = 0; i < entries.length; i += EVENT_INSERT_CHUNK) {
+      const chunk = entries.slice(i, i + EVENT_INSERT_CHUNK);
+      const params: unknown[] = [];
+      for (const { seq, event } of chunk) params.push(sessionId, seq, event.type, JSON.stringify(event));
+      await db.run(
+        `INSERT OR REPLACE INTO session_events (session_id, seq, type, event) VALUES ${chunk.map(() => '(?, ?, ?, ?)').join(', ')}`,
+        params,
+      );
+    }
+  }
+
+  private static parseEvents(rows: Array<{ seq: number; event: string }>): BufferedEvent[] {
+    const out: BufferedEvent[] = [];
+    for (const { seq, event } of rows) {
+      try {
+        out.push({ seq, event: JSON.parse(event) as SessionWireEvent });
+      } catch {
+        /* a row that does not parse is skipped, not fatal */
+      }
+    }
+    return out;
+  }
+
+  /** Append a session's new events (an event already stored under its seq is replaced). */
+  async appendEvents(sessionId: string, entries: BufferedEvent[]): Promise<void> {
+    if (entries.length === 0) return;
+    await this.migrateEventLog(sessionId);
+    await this.insertEvents(sessionId, entries);
+  }
+
+  /** A session's stored events with `afterSeq < seq < beforeSeq`, oldest first, at most `limit`. */
+  async readEvents(
+    sessionId: string,
+    options: { afterSeq?: number; beforeSeq?: number; limit?: number } = {},
+  ): Promise<BufferedEvent[]> {
+    await this.migrateEventLog(sessionId);
+    const rows = await this.assertReady().all<Array<{ seq: number; event: string }>>(
+      `SELECT seq, event FROM session_events WHERE session_id = ? AND seq > ? AND seq < ?
+       ORDER BY seq ASC LIMIT ?`,
+      [sessionId, options.afterSeq ?? 0, options.beforeSeq ?? Number.MAX_SAFE_INTEGER, options.limit ?? -1],
+    );
+    return ChatHistoryStore.parseEvents(rows);
+  }
+
+  /** A session's newest `limit` stored events, oldest first. */
+  async readEventTail(sessionId: string, limit: number): Promise<BufferedEvent[]> {
+    await this.migrateEventLog(sessionId);
+    const rows = await this.assertReady().all<Array<{ seq: number; event: string }>>(
+      `SELECT seq, event FROM session_events WHERE session_id = ? ORDER BY seq DESC LIMIT ?`,
+      [sessionId, limit],
+    );
+    return ChatHistoryStore.parseEvents(rows.reverse());
+  }
+
+  /** A session's stored events of the given types, oldest first. */
+  async readEventsOfTypes(sessionId: string, types: string[]): Promise<BufferedEvent[]> {
+    if (types.length === 0) return [];
+    await this.migrateEventLog(sessionId);
+    const rows = await this.assertReady().all<Array<{ seq: number; event: string }>>(
+      `SELECT seq, event FROM session_events WHERE session_id = ? AND type IN (${types.map(() => '?').join(', ')})
+       ORDER BY seq ASC`,
+      [sessionId, ...types],
+    );
+    return ChatHistoryStore.parseEvents(rows);
   }
 
   private assertReady(): Database {
@@ -352,6 +463,7 @@ export class ChatHistoryStore {
   async deleteChat(sessionId: string): Promise<number> {
     const db = this.assertReady();
     const res = await db.run(`DELETE FROM chat_history WHERE session_id = ?`, [sessionId]);
+    await db.run(`DELETE FROM session_events WHERE session_id = ?`, [sessionId]);
     return (res as { changes?: number } | undefined)?.changes ?? 0;
   }
 

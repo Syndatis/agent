@@ -50,7 +50,9 @@ beforeEach(() => {
     getSession: () => null,
   } as unknown as SessionManager;
   const store = {
-    getHistory: async (id: string) => (id === 'sess_code' ? { messages: [], agentConfig: null, eventLog: JSON.stringify(codingLog) } : { messages: [], agentConfig: null }),
+    getHistory: async () => ({ messages: [], agentConfig: null }),
+    // Events are stored one by one (session_events).
+    readEvents: async (id: string) => (id === 'sess_code' ? codingLog : []),
   } as unknown as ChatHistoryStore;
   service = new SessionHistoryService(manager, store, dir);
 });

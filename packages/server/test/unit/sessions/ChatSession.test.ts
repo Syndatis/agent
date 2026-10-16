@@ -6,7 +6,6 @@ import { getSubagentHost } from '@syndatis-agent/core/lib/subagent-host';
 import { getEffectiveWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import { FileService, getRulesStore, getWorkspaceScope, RoundRobinHardwareQueue, RulesStore, setHardwareQueueProvider, setRulesStore, setWorkspaceRegistry, WorkspaceRegistry } from '@syndatis-agent/core/services';
 
-import { decodeEventLog } from '../../../src/instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../../../src/instrumentation/SSEStreamInstrumentation.js';
 import { ChatSession } from '../../../src/sessions/ChatSession.js';
 
@@ -228,7 +227,7 @@ describe('ChatSession', () => {
   });
 
   test('persists to the historyStore: first call creates row, next call updates', async () => {
-    const store = { write: vi.fn().mockResolvedValue(undefined) } as any;
+    const store = { write: vi.fn().mockResolvedValue(undefined), appendEvents: vi.fn().mockResolvedValue(undefined) } as any;
     const executor = fakeExecutor({
       executeStreaming: vi.fn().mockResolvedValue({ content: 'a' }),
     });
@@ -541,7 +540,7 @@ describe('ChatSession — token badge & on-demand compaction', () => {
   test('compactNow saves the compacted history at once, not at the next turn', async () => {
     // A 1.5M-token chat took five minutes of summary calls to compact; held
     // only in memory, a restart before its next turn would have undone it.
-    const store = { write: vi.fn().mockResolvedValue(undefined) } as any;
+    const store = { write: vi.fn().mockResolvedValue(undefined), appendEvents: vi.fn().mockResolvedValue(undefined) } as any;
     const compacted = [{ role: 'user', content: '[Compacted conversation history — summary]' }];
     const executor = fakeExecutor();
     (executor as any).getMaxContextSize = vi.fn(() => 200_000);
@@ -770,7 +769,7 @@ describe('ChatSession — proactive context compaction', () => {
 
 describe('ChatSession — mid-turn durability', () => {
   test('a failing turn persists the partial assistant content instead of losing it', async () => {
-    const store = { write: vi.fn().mockResolvedValue(undefined) } as any;
+    const store = { write: vi.fn().mockResolvedValue(undefined), appendEvents: vi.fn().mockResolvedValue(undefined) } as any;
     const executor = fakeExecutor({
       executeStreaming: vi.fn().mockImplementation(async (_p: string, h: any) => {
         h({ reasoning_delta: 'let me think ' });
@@ -798,7 +797,7 @@ describe('ChatSession — mid-turn durability', () => {
   });
 
   test('streaming checkpoints write a provisional assistant message mid-turn', async () => {
-    const store = { write: vi.fn().mockResolvedValue(undefined) } as any;
+    const store = { write: vi.fn().mockResolvedValue(undefined), appendEvents: vi.fn().mockResolvedValue(undefined) } as any;
     let midTurnWrites = 0;
     const executor = fakeExecutor({
       executeStreaming: vi.fn().mockImplementation(async (_p: string, h: any) => {
@@ -825,66 +824,37 @@ describe('ChatSession — mid-turn durability', () => {
     expect(assistants[0].content).toBe('chunk one and done');
   });
 
-  test('a subagent’s progress checkpoints the turn while its parent tool call is still open', async () => {
+  test('a subagent’s progress is stored while its parent tool call is still open', async () => {
     // A delegated assignment runs for tens of minutes inside ONE parent tool
-    // call, and the parent's `ToolCallFinished` — the only other checkpoint —
-    // does not fire until the child is done. Without a checkpoint on the
-    // child's own events, a long run lived only in the SSE replay buffer and a
-    // restart mid-run lost all of it.
-    const store = { write: vi.fn().mockResolvedValue(undefined) } as any;
-    let startCheckpoint: any;
-    let finishCheckpoint: any;
+    // call, and the parent's `ToolCallFinished` does not fire until the child
+    // is done. Its events are stored as they happen (session_events), so a
+    // restart mid-run loses none of them.
+    const store = { write: vi.fn().mockResolvedValue(undefined), appendEvents: vi.fn().mockResolvedValue(undefined) } as any;
+    const stored = () => store.appendEvents.mock.calls.flatMap((c: any[]) => c[1]).map((b: any) => b.event);
     const executor = fakeExecutor({
       executeStreaming: vi.fn().mockImplementation(async (_p: string, h: any) => {
-        h({ delta: 'delegating' }); // opens the turn (and consumes the throttle window)
-        await new Promise((r) => setTimeout(r, 10));
-        const before = store.write.mock.calls.length;
+        h({ delta: 'delegating' });
         const host = getSubagentHost();
         expect(host).toBeDefined();
         host!.emit({ kind: 'started', runId: 'run-r', personaId: 'researcher', personaName: 'R', instruction: 'go' });
-        await vi.waitFor(() => expect(store.write.mock.calls.length).toBeGreaterThan(before));
-        startCheckpoint = store.write.mock.calls.at(-1)![0];
-        host!.emit({
-          kind: 'tool_call',
-          runId: 'run-r',
-          personaId: 'researcher',
-          id: 'call-1',
-          name: 'fs_read',
-          arguments: { path: 'notes.md' },
-        });
+        await vi.waitFor(() => expect(stored()).toEqual(expect.arrayContaining([
+          expect.objectContaining({ type: 'subagent_started', data: expect.objectContaining({ runId: 'run-r', personaId: 'researcher' }) }),
+        ])), { timeout: 3_000 });
+        host!.emit({ kind: 'tool_call', runId: 'run-r', personaId: 'researcher', id: 'call-1', name: 'fs_read', arguments: { path: 'notes.md' } });
         host!.emit({ kind: 'finished', runId: 'run-r', personaId: 'researcher', ok: true, report: 'the report' });
-        await vi.waitFor(() => expect(store.write.mock.calls.length).toBeGreaterThan(before + 1));
-        finishCheckpoint = store.write.mock.calls.at(-1)![0];
+        await vi.waitFor(() => expect(stored()).toEqual(expect.arrayContaining([
+          expect.objectContaining({ type: 'subagent_tool_call', data: expect.objectContaining({ runId: 'run-r', id: 'call-1' }) }),
+          expect.objectContaining({ type: 'subagent_finished', data: expect.objectContaining({ runId: 'run-r', report: 'the report' }) }),
+        ])), { timeout: 3_000 });
         return { content: 'delegating and done' };
       }),
     });
-    const session = new ChatSession('s1', executor, new SSEStreamInstrumentation(), {
-      historyStore: store,
-    });
+    const session = new ChatSession('s1', executor, new SSEStreamInstrumentation(), { historyStore: store });
 
     await session.sendMessage('q');
-
-    const startedEvents = decodeEventLog(startCheckpoint.eventLog).map((entry) => entry.event);
-    expect(startedEvents).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        type: 'subagent_started',
-        data: expect.objectContaining({ runId: 'run-r', personaId: 'researcher' }),
-      }),
-    ]));
-
-    // The forced finish checkpoint contains the whole meaningful child log,
-    // not merely an additional write with an uninspected payload.
-    const finishedEvents = decodeEventLog(finishCheckpoint.eventLog).map((entry) => entry.event);
-    expect(finishedEvents).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        type: 'subagent_tool_call',
-        data: expect.objectContaining({ runId: 'run-r', id: 'call-1' }),
-      }),
-      expect.objectContaining({
-        type: 'subagent_finished',
-        data: expect.objectContaining({ runId: 'run-r', report: 'the report' }),
-      }),
-    ]));
+    // Each event is stored once, under its own seq.
+    const seqs = store.appendEvents.mock.calls.flatMap((c: any[]) => c[1]).map((b: any) => b.seq);
+    expect(new Set(seqs).size).toBe(seqs.length);
   });
 
   test('the transcript file captures the whole subagent tree, not just the parent', async () => {
