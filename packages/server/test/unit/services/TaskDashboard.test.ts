@@ -1,0 +1,344 @@
+/**
+ * The dashboard: a task is a top-level session with everything it spawned.
+ * Running and paused tasks, pause / resume with the record of where each
+ * delegate stood, a server restart recorded the same way, a status report
+ * from the default connection, the activity timeline with the git pushes
+ * made from the checkouts a task worked in, and the dashboard's own chat.
+ */
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { ConnectionService, FileService, getWorkspaceRegistry, setWorkspaceRegistry, WorkspaceRegistry } from '@syndatis-agent/core/services';
+import type { TaskPauseRecord } from '@syndatis-agent/session-view';
+
+import type { SessionWireEvent } from '../../../src/instrumentation/event-log.js';
+import { ACTIVITY_BUCKET_MS, ChatHistoryStore } from '../../../src/services/ChatHistoryStore.js';
+import { gitCommonDir, parsePushReflog, resetGitPushCache } from '../../../src/services/git-pushes.js';
+import { bucketSpans, resumeMessage, TaskDashboard } from '../../../src/services/TaskDashboard.js';
+
+let dir: string;
+let store: ChatHistoryStore;
+
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'task-dashboard-'));
+  setWorkspaceRegistry(new WorkspaceRegistry(join(dir, 'workspace.json')));
+  getWorkspaceRegistry().ensureDefaults();
+  store = new ChatHistoryStore(join(dir, 'chat.db'));
+  await store.initialize();
+  resetGitPushCache();
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await store.close();
+  setWorkspaceRegistry(null);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const NOW = Date.parse('2026-10-19T12:00:00.000Z');
+const at = (minutesAgo: number) => new Date(NOW - minutesAgo * 60_000).toISOString();
+
+interface Fake {
+  id: string;
+  type?: string;
+  status: string;
+  title?: string;
+  parent?: string;
+  coordinator?: boolean;
+  provider?: string;
+  directory?: string;
+  updatedAt?: string;
+  events?: SessionWireEvent[];
+  messages?: Array<{ role: string; content: string; timestamp: string }>;
+}
+
+/** A stand-in session manager over fake live sessions. */
+function manager(fakes: Fake[]) {
+  const order: string[] = [];
+  const sessions = new Map(fakes.map((fake) => {
+    const session = {
+      id: fake.id,
+      get status() { return fake.status; },
+      interrupt: vi.fn(() => { order.push(fake.id); fake.status = 'interrupted'; }),
+      sendMessage: vi.fn(async () => {}),
+      getSnapshot: () => ({
+        id: fake.id,
+        type: fake.type ?? 'chat',
+        status: fake.status,
+        title: fake.title ?? fake.id,
+        createdAt: at(120),
+        updatedAt: fake.updatedAt ?? at(5),
+        messages: fake.messages ?? [],
+        metadata: {
+          ...(fake.parent ? { parentSessionId: fake.parent } : {}),
+          ...(fake.coordinator ? { coordinator: true } : {}),
+          ...(fake.provider ? { externalProvider: fake.provider } : {}),
+          ...(fake.directory ? { projectDirectory: fake.directory } : {}),
+        },
+      }),
+      sseInstrumentation: { getRecentEvents: (n: number) => (fake.events ?? []).slice(-n) },
+    };
+    return [fake.id, session] as const;
+  }));
+  return {
+    order,
+    sessions,
+    listSessions: () => [...sessions.values()].map((s) => s.getSnapshot()),
+    getSession: (id: string) => sessions.get(id) ?? null,
+    getOrResumeSession: async (id: string) => sessions.get(id) ?? null,
+    resumeWorkflow: vi.fn(async () => true),
+    createChatSession: vi.fn(async () => 'sess_dashboard'),
+  };
+}
+
+describe('tasks', () => {
+  it('are top-level sessions with what they spawned; a coordinator launches tasks of its own', async () => {
+    const m = manager([
+      { id: 'root', status: 'running', title: 'Optimize the kernel', updatedAt: at(9) },
+      { id: 'delegate', status: 'running', parent: 'root', provider: 'codex', title: 'Run the benchmark', updatedAt: at(2) },
+      { id: 'coord', status: 'idle', coordinator: true, title: 'Dashboard' },
+      { id: 'launched', status: 'waiting-input', parent: 'coord', title: 'Review the PR', updatedAt: at(1) },
+      { id: 'idle', status: 'completed', title: 'Done already' },
+    ]);
+    const data = await new TaskDashboard(m as never, store).get(24, NOW);
+    expect(data.running.map((t) => t.id)).toEqual(['launched', 'root']);
+    expect(data.running[0].state).toBe('needs-input');
+    expect(data.running[1]).toMatchObject({ state: 'running', active: [{ id: 'delegate', kind: 'codex', title: 'Run the benchmark' }] });
+    expect(data.paused).toEqual([]);
+  });
+
+  it('a delegate running under a task that has left memory shows that task', async () => {
+    await store.write({ sessionId: 'stored', agentConfig: {}, title: 'Long campaign', messages: [] });
+    const m = manager([{ id: 'worker', status: 'running', parent: 'stored', title: 'Worker' }]);
+    const data = await new TaskDashboard(m as never, store).get(24, NOW);
+    expect(data.running).toHaveLength(1);
+    expect(data.running[0]).toMatchObject({ id: 'stored', title: 'Long campaign', active: [{ id: 'worker' }] });
+  });
+});
+
+describe('pause and resume', () => {
+  const working = (): Fake[] => [
+    { id: 'root', status: 'running', title: 'GLM profiling', messages: [{ role: 'assistant', content: 'Delegated the wide-MTP run.', timestamp: at(20) }] },
+    {
+      id: 'child', status: 'running', parent: 'root', provider: 'codex', title: 'Measure wide MTP',
+      events: [
+        { type: 'subagent_message', data: { content: 'The reference arm is on the deep prompt.' } },
+        { type: 'tool_call', data: { name: 'shell_exec', arguments: { wfDescription: 'Run the Q4_1 checks', command: 'x' } } },
+      ],
+    },
+  ];
+
+  it('pausing stops the task first, then what runs under it, and records where each stood', async () => {
+    const m = manager(working());
+    const dashboard = new TaskDashboard(m as never, store);
+    const record = await dashboard.pause('root', NOW);
+    expect(m.order).toEqual(['root', 'child']);
+    expect(record).toMatchObject({ sessionId: 'root', reason: 'user', stopped: [{ id: 'child', title: 'Measure wide MTP' }] });
+    expect(record.stopped[0].lastReported).toBe('last said "The reference arm is on the deep prompt."; last step shell_exec: Run the Q4_1 checks');
+    expect(record.summary).toBe('Delegated the wide-MTP run.');
+    const data = await dashboard.get(24, NOW);
+    expect(data.running).toEqual([]);
+    expect(data.paused).toMatchObject([{ id: 'root', state: 'paused', pause: { reason: 'user' } }]);
+  });
+
+  it('resuming sends the task that record, then forgets it', async () => {
+    const m = manager(working());
+    const dashboard = new TaskDashboard(m as never, store);
+    await dashboard.pause('root', NOW);
+    const { message } = await dashboard.resume('root', 'Keep -lzm on.');
+    const sent = (m.sessions.get('root')!.sendMessage.mock.calls as unknown as string[][])[0][0];
+    expect(sent).toBe(message);
+    expect(sent).toMatch(/^The user paused this task at 2026-10-19 12:00 UTC and has now resumed it\./);
+    expect(sent).toContain('- "Measure wide MTP" (child, Codex): last said "The reference arm is on the deep prompt."');
+    expect(sent).toMatch(/The user adds: Keep -lzm on\.$/);
+    expect((await dashboard.get(24, NOW)).paused).toEqual([]);
+    await expect(dashboard.resume('root')).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('a task running again is no longer paused; one still running cannot be resumed', async () => {
+    const fakes = working();
+    const m = manager(fakes);
+    const dashboard = new TaskDashboard(m as never, store);
+    await dashboard.pause('root', NOW);
+    fakes[0].status = 'running';
+    await expect(dashboard.resume('root')).rejects.toMatchObject({ status: 409 });
+    expect((await dashboard.get(24, NOW)).running.map((t) => t.id)).toEqual(['root']);
+    expect(await store.listPauses()).toEqual([]);
+  });
+
+  it('only a top-level session can be paused', async () => {
+    const dashboard = new TaskDashboard(manager(working()) as never, store);
+    await expect(dashboard.pause('child')).rejects.toMatchObject({ status: 404, message: expect.stringMatching(/part of another task/) });
+  });
+
+  it('a workflow run resumes as a run', async () => {
+    const m = manager([{ id: 'exec_1', type: 'workflow', status: 'running', title: 'Nightly review' }]);
+    const dashboard = new TaskDashboard(m as never, store);
+    await dashboard.pause('exec_1', NOW);
+    expect(await dashboard.resume('exec_1')).toEqual({ accepted: true });
+    expect(m.resumeWorkflow).toHaveBeenCalledWith('exec_1');
+  });
+
+  it('a stopping server records what was running, and keeps what the user paused', async () => {
+    const m = manager([...working(), { id: 'other', status: 'running', title: 'Paused earlier' }, { id: 'quiet', status: 'idle' }]);
+    const dashboard = new TaskDashboard(m as never, store);
+    await store.savePause('other', at(30), { sessionId: 'other', reason: 'user' });
+    expect(await dashboard.recordRestart(NOW)).toEqual(['root']);
+    const pauses = await store.listPauses<TaskPauseRecord>();
+    expect(pauses.find((p) => p.sessionId === 'root')?.record).toMatchObject({ reason: 'restart', stopped: [{ id: 'child' }] });
+    expect(pauses.find((p) => p.sessionId === 'other')?.record.reason).toBe('user');
+  });
+
+  it('says which kind of stop it was', () => {
+    const record: TaskPauseRecord = {
+      sessionId: 's', title: 't', kind: 'chat', projectId: 'general', taskId: 'general:default',
+      pausedAt: '2026-10-19T08:05:00.000Z', reason: 'restart', stopped: [],
+    };
+    expect(resumeMessage(record)).toBe(
+      'The server restarted at 2026-10-19 08:05 UTC while this task was running, and the user has now resumed it.\n\nNothing else was running under it. Carry on from where you stopped.',
+    );
+  });
+});
+
+describe('timeline', () => {
+  it('merges nearby buckets into spans', () => {
+    expect(bucketSpans([10, 11, 13, 20, 13], 1)).toEqual([[10, 14], [20, 21]]);
+    expect(bucketSpans([])).toEqual([]);
+  });
+
+  it('shows when each task was active, by project, with the pushes made from where it worked', async () => {
+    const registry = getWorkspaceRegistry();
+    const project = registry.createProject({ name: 'Llama' });
+    const repo = join(dir, 'llama');
+    const worktree = join(dir, 'llama-wt');
+    mkdirSync(join(repo, '.git', 'logs', 'refs', 'remotes', 'origin', 'feature'), { recursive: true });
+    mkdirSync(join(repo, '.git', 'worktrees', 'wt'), { recursive: true });
+    writeFileSync(join(repo, '.git', 'worktrees', 'wt', 'commondir'), '../..\n');
+    mkdirSync(worktree, { recursive: true });
+    writeFileSync(join(worktree, '.git'), `gitdir: ${join(repo, '.git', 'worktrees', 'wt')}\n`);
+    const pushedAt = Math.floor((NOW - 40 * 60_000) / 1000);
+    writeFileSync(join(repo, '.git', 'logs', 'refs', 'remotes', 'origin', 'feature', 'mmq'),
+      `${'a'.repeat(40)} ${'b'.repeat(40)} Someone <s@example.com> ${pushedAt} +0200\tupdate by push\n` +
+      `${'b'.repeat(40)} ${'c'.repeat(40)} Someone <s@example.com> ${pushedAt + 60} +0200\tfetch: fast-forward\n`);
+    expect(await gitCommonDir(worktree)).toBe(join(repo, '.git'));
+
+    await store.write({ sessionId: 'task', agentConfig: { projectDirectory: worktree }, projectId: project.id, title: 'MMQ tuning', messages: [] });
+    await store.write({ sessionId: 'sub', agentConfig: { parentSessionId: 'task', projectDirectory: worktree }, projectId: project.id, title: 'Bench', messages: [] });
+    const event = (minutesAgo: number) => ({ type: 'tool_call', data: {}, timestamp: at(minutesAgo) });
+    await store.appendEvents('task', [{ seq: 1, event: event(60) }, { seq: 2, event: event(52) }]);
+    await store.appendEvents('sub', [{ seq: 1, event: event(45) }, { seq: 2, event: event(180) }]);
+
+    const { timeline } = await new TaskDashboard(manager([]) as never, store).get(24, NOW);
+    expect(timeline).toMatchObject({ from: NOW - 24 * 3_600_000, to: NOW, bucketMs: ACTIVITY_BUCKET_MS });
+    expect(timeline.lanes).toHaveLength(1);
+    const lane = timeline.lanes[0];
+    expect(lane).toMatchObject({ projectId: project.id, name: 'Llama' });
+    expect(lane.rows.map((r) => r.id)).toEqual(['task']);
+    const bucket = (minutesAgo: number) => Math.floor((NOW - minutesAgo * 60_000) / ACTIVITY_BUCKET_MS) * ACTIVITY_BUCKET_MS;
+    expect(lane.rows[0].spans).toEqual([[bucket(180), bucket(180) + ACTIVITY_BUCKET_MS], [bucket(60), bucket(45) + ACTIVITY_BUCKET_MS]]);
+    expect(lane.pushes).toEqual([expect.objectContaining({
+      at: pushedAt * 1000, repo: 'llama', remote: 'origin', branch: 'feature/mmq', sha: 'b'.repeat(40), deleted: false, taskId: 'task', taskTitle: 'MMQ tuning',
+    })]);
+  });
+
+  it('reads only pushes from a reflog, and marks a deleted branch', () => {
+    const text = `${'a'.repeat(40)} ${'0'.repeat(40)} A <a@b> 2000 +0000\tupdate by push\n${'a'.repeat(40)} ${'b'.repeat(40)} A <a@b> 1000 +0000\tupdate by push\n`;
+    expect(parsePushReflog(text, '/r/.git', 'origin/x', 1_500_000)).toEqual([
+      { repo: '/r/.git', at: 2_000_000, remote: 'origin', branch: 'x', sha: '', deleted: true },
+    ]);
+  });
+});
+
+describe('status report', () => {
+  it('asks the default connection about the task and what runs under it, once at a time', async () => {
+    const m = manager([
+      { id: 'root', status: 'running', title: 'PR172', events: [
+        { type: 'message_user', data: { content: 'Verify the rebase.' }, timestamp: at(30) },
+        { type: 'tool_call', data: { name: 'run_coding_agent', arguments: { wfDescription: 'Collect results' } }, timestamp: at(29) },
+        { type: 'progress', data: { message: 'LLM call started' } },
+      ] },
+      { id: 'child', status: 'running', parent: 'root', title: 'Collect PR172 results', events: [
+        { type: 'subagent_message', data: { content: 'Both runs still in progress.' }, timestamp: at(3) },
+      ] },
+    ]);
+    vi.spyOn(ConnectionService, 'getDefaultConnectionId').mockReturnValue('default');
+    vi.spyOn(ConnectionService, 'getConnection').mockResolvedValue({ id: 'default', name: 'DS Flash', model: 'deepseek' } as never);
+    let release!: () => void;
+    const requestOneShot = vi.fn(async () => {
+      await new Promise<void>((resolve) => { release = resolve; });
+      return '<think>hm</think>- Waiting on CI.';
+    });
+    vi.spyOn(ConnectionService, 'createExecutor').mockResolvedValue({ requestOneShot } as never);
+
+    const dashboard = new TaskDashboard(m as never, store);
+    const first = dashboard.statusReport('root');
+    const second = dashboard.statusReport('root');
+    await vi.waitFor(() => expect(requestOneShot).toHaveBeenCalledTimes(1));
+    release();
+    const report = await first;
+    expect(await second).toBe(report);
+    expect(report).toMatchObject({ text: '- Waiting on CI.', connection: 'DS Flash', model: 'deepseek' });
+    const [, digest] = requestOneShot.mock.calls[0] as unknown as [string, string];
+    expect(digest).toContain('Task: "PR172", a chat session (root)');
+    expect(digest).toContain('user: Verify the rebase.');
+    expect(digest).toContain('→ run_coding_agent: Collect results');
+    expect(digest).not.toContain('LLM call started');
+    expect(digest).toMatch(/## Running under it: "Collect PR172 results"[\s\S]*says: Both runs still in progress\./);
+    expect((await dashboard.get(24, NOW)).running[0].report).toEqual(report);
+  });
+
+  it('says so when no default connection is set', async () => {
+    vi.spyOn(ConnectionService, 'getDefaultConnectionId').mockReturnValue(undefined);
+    const dashboard = new TaskDashboard(manager([{ id: 'root', status: 'running' }]) as never, store);
+    await expect(dashboard.statusReport('root')).rejects.toMatchObject({ status: 409 });
+  });
+});
+
+describe('the dashboard chat', () => {
+  it('is a coordinator in a directory of its own, kept while it can be resumed', async () => {
+    vi.spyOn(FileService, 'getSynagentDir').mockReturnValue(dir);
+    const m = manager([]);
+    const dashboard = new TaskDashboard(m as never, store);
+    const [a, b] = await Promise.all([dashboard.chat(), dashboard.chat()]);
+    expect(a).toBe('sess_dashboard');
+    expect(b).toBe(a);
+    expect(m.createChatSession).toHaveBeenCalledTimes(1);
+    expect(m.createChatSession).toHaveBeenCalledWith({
+      coordinator: true, title: 'Dashboard', projectId: 'general', taskId: 'general:default', projectDirectory: join(dir, 'dashboard'),
+    });
+    // Gone (never written to, then a restart): a new one.
+    await dashboard.chat();
+    expect(m.createChatSession).toHaveBeenCalledTimes(2);
+    m.sessions.set('sess_dashboard', m.sessions.get('x') ?? ({} as never));
+    await dashboard.chat();
+    expect(m.createChatSession).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('the store', () => {
+  it('keeps activity per bucket as events arrive, and fills in what came before', async () => {
+    const t = (minutesAgo: number) => ({ type: 'x', data: {}, timestamp: at(minutesAgo) });
+    await store.appendEvents('s', [{ seq: 1, event: t(10) }, { seq: 2, event: t(9) }, { seq: 3, event: { type: 'x', data: {} } }]);
+    await store.write({ sessionId: 'legacy', agentConfig: {}, messages: [], eventLog: JSON.stringify([{ seq: 1, event: t(400) }]) });
+    const since = Math.floor((NOW - 24 * 3_600_000) / ACTIVITY_BUCKET_MS);
+    expect((await store.readActivity(since)).map((a) => a.sessionId)).toEqual(['s']);
+    expect(await store.backfillActivity(NOW - 86_400_000)).toBeGreaterThan(0);
+    expect(await store.backfillActivity()).toBe(0);
+    const rows = await store.readActivity(since);
+    expect(rows.find((a) => a.sessionId === 'legacy')?.bucket).toBe(Math.floor((NOW - 400 * 60_000) / ACTIVITY_BUCKET_MS));
+    expect(rows.filter((a) => a.sessionId === 's')).toHaveLength(new Set([10, 9].map((m) => Math.floor((NOW - m * 60_000) / ACTIVITY_BUCKET_MS))).size);
+  });
+
+  it('reads session heads, and deleting a chat removes its pause and activity', async () => {
+    await store.write({ sessionId: 'a', agentConfig: { externalProvider: 'codex', parentSessionId: 'p', projectDirectory: '/x' }, title: 'A', messages: [] });
+    expect(await store.listSessionHeads(['a', 'missing'])).toEqual([expect.objectContaining({
+      id: 'a', kind: 'codex', title: 'A', projectId: 'general', taskId: 'general:default', parentSessionId: 'p', projectDirectory: '/x',
+    })]);
+    await store.savePause('a', at(1), { sessionId: 'a' });
+    await store.appendEvents('a', [{ seq: 1, event: { type: 'x', data: {}, timestamp: at(1) } }]);
+    await store.deleteChat('a');
+    expect(await store.listPauses()).toEqual([]);
+    expect(await store.readActivity(0)).toEqual([]);
+  });
+});

@@ -7,7 +7,7 @@ working location; choosing one does not create or identify a project.
 
 ## User flow
 
-1. Open **Project overview** in the sidebar. Select a project, inspect its tasks,
+1. Select a project under **Projects** in the sidebar (or **All projects**), inspect its tasks,
    and open any session to read the original transcript. The activity list combines
    native chats, native workflows, Claude Code, and Codex.
    Every session header has a **Project dashboard** link back to its project's
@@ -25,6 +25,17 @@ working location; choosing one does not create or identify a project.
    model connection. It receives a fresh overview before each user turn and can
    query knowledge, inspect sessions, create groupings, update status, and launch,
    follow up on, or stop work. Its child sessions are independently inspectable.
+5. **Dashboard** (sidebar) shows every running and paused task across the projects,
+   newest activity first; a task is a top-level session with everything it started.
+   **Get status** has the default connection's model summarise the task's recent
+   records without touching it. **Pause** stops the task and everything under it and
+   records where each delegate stood; **Resume** (optionally with a note) sends the
+   task that record. A server that stops with tasks running records them the same
+   way, so they wait under Paused. The **timeline** shows when each task was active,
+   by project, with the git pushes made from the checkouts it worked in. The
+   dashboard's own chat is a coordinator filed under General, outside any project's
+   directory; it can list, pause and resume tasks as well as launch work
+   (`?view=dashboard` reopens the dashboard).
 
 The coordinator returns after launching work; it does not keep a model turn busy
 polling. The overview refreshes every five seconds while visible. Ask the chat for

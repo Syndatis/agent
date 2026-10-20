@@ -50,3 +50,109 @@ export interface WorkspaceActivity {
   /** The session that spawned this one, when it was launched by another. */
   parentSessionId?: string;
 }
+
+/**
+ * The dashboard's view of the work: a **task** is a top-level session and
+ * everything it spawned (a coordinator's launches are tasks of their own).
+ */
+export type DashboardTaskState = 'running' | 'needs-input' | 'paused';
+
+export interface DashboardSessionRef {
+  id: string;
+  title: string;
+  kind: string;
+  status: string;
+  updatedAt: string;
+}
+
+/** A task the user paused, or that a server restart stopped while it ran. */
+export interface TaskPauseRecord {
+  sessionId: string;
+  title: string;
+  kind: string;
+  projectId: string;
+  taskId: string;
+  pausedAt: string;
+  reason: 'user' | 'restart';
+  /** Its own latest message when it stopped, shortened. */
+  summary?: string;
+  /** What was running under it when it stopped, and where each stood. */
+  stopped: Array<DashboardSessionRef & { lastReported?: string }>;
+}
+
+/** A quick status report on a task, written by the default connection's model. */
+export interface TaskStatusReport {
+  text: string;
+  generatedAt: string;
+  connection: string;
+  model?: string;
+}
+
+export interface DashboardTask {
+  id: string;
+  title: string;
+  kind: string;
+  projectId: string;
+  taskId: string;
+  /** The top-level session's own status. */
+  status: string;
+  state: DashboardTaskState;
+  lastActivityAt: string;
+  createdAt?: string;
+  /** Its latest assistant message, shortened. */
+  summary: string;
+  projectDirectory?: string;
+  /** Sessions running under it now, newest activity first. */
+  active: DashboardSessionRef[];
+  pause?: TaskPauseRecord;
+  report?: TaskStatusReport;
+}
+
+export interface TimelineRow {
+  id: string;
+  title: string;
+  kind: string;
+  projectId: string;
+  taskId: string;
+  /** Its dashboard state, or the top-level session's status when it is neither running nor paused. */
+  state: string;
+  /** When it (or anything under it) was active: [start, end] in epoch ms. */
+  spans: Array<[number, number]>;
+  lastActivityAt: number;
+}
+
+export interface TimelinePush {
+  at: number;
+  /** The repository's directory name. */
+  repo: string;
+  remote: string;
+  branch: string;
+  sha: string;
+  subject?: string;
+  deleted: boolean;
+  /** The task whose sessions were working in that repository at the time, if one was. */
+  taskId?: string;
+  taskTitle?: string;
+}
+
+export interface TimelineLane {
+  projectId: string;
+  name: string;
+  rows: TimelineRow[];
+  pushes: TimelinePush[];
+}
+
+export interface DashboardTimeline {
+  from: number;
+  to: number;
+  bucketMs: number;
+  lanes: TimelineLane[];
+}
+
+export interface DashboardData {
+  generatedAt: string;
+  projects: Array<{ id: string; name: string; tasks: Array<{ id: string; name: string }> }>;
+  running: DashboardTask[];
+  paused: DashboardTask[];
+  timeline: DashboardTimeline;
+}

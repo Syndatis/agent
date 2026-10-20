@@ -10,6 +10,26 @@ import { decodeEventLog, type BufferedEvent, type SessionWireEvent } from '../in
 /** Rows per INSERT: four parameters each, well under SQLite's variable limit. */
 const EVENT_INSERT_CHUNK = 200;
 
+/** A session's activity is kept as the buckets of this many milliseconds it had events in. */
+export const ACTIVITY_BUCKET_MS = 5 * 60_000;
+
+/** Set once the activity of events stored before `session_activity` existed has been filled in. */
+const ACTIVITY_BACKFILL_KEY = 'activity_backfill';
+
+/** The newest stored row of a session, without its transcript. */
+export interface SessionHead {
+  id: string;
+  kind: string;
+  title: string;
+  projectId: string;
+  taskId: string;
+  status: string;
+  updatedAt: string;
+  createdAt: string;
+  projectDirectory?: string;
+  parentSessionId?: string;
+}
+
 export interface ChatHistoryRecord {
   activityStatus?: string;
   externalState?: Record<string, unknown>;
@@ -150,6 +170,25 @@ export class ChatHistoryStore {
       ) WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS idx_session_events_type ON session_events (session_id, type);
     `);
+    // When each session was doing something (the dashboard's timeline), the
+    // dashboard's paused tasks, and a few values the server keeps for itself.
+    await this.db.exec(`
+      CREATE TABLE IF NOT EXISTS session_activity (
+        session_id TEXT NOT NULL,
+        bucket INTEGER NOT NULL,
+        PRIMARY KEY (session_id, bucket)
+      ) WITHOUT ROWID;
+      CREATE INDEX IF NOT EXISTS idx_session_activity_bucket ON session_activity (bucket);
+      CREATE TABLE IF NOT EXISTS task_pauses (
+        session_id TEXT PRIMARY KEY,
+        paused_at TEXT NOT NULL,
+        record TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS app_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `);
   }
 
   /** Sessions whose legacy `event_log` column has been moved into `session_events` this process. */
@@ -187,6 +226,138 @@ export class ChatHistoryStore {
         params,
       );
     }
+    const buckets = new Set<number>();
+    for (const { event } of entries) {
+      const at = Date.parse(event.timestamp ?? '');
+      if (Number.isFinite(at)) buckets.add(Math.floor(at / ACTIVITY_BUCKET_MS));
+    }
+    if (buckets.size > 0) {
+      const rows = [...buckets];
+      await db.run(
+        `INSERT OR IGNORE INTO session_activity (session_id, bucket) VALUES ${rows.map(() => '(?, ?)').join(', ')}`,
+        rows.flatMap((bucket) => [sessionId, bucket]),
+      );
+    }
+  }
+
+  /**
+   * Fill in the activity of events stored before `session_activity` existed,
+   * once: from `session_events`, and from the legacy `event_log` column of
+   * sessions updated since `sinceMs` (default: the last 30 days). A session
+   * at a time, so other queries are not held up for long.
+   */
+  async backfillActivity(sinceMs = Date.now() - 30 * 86_400_000): Promise<number> {
+    const db = this.assertReady();
+    if (await this.getState(ACTIVITY_BACKFILL_KEY)) return 0;
+    const bucketSeconds = ACTIVITY_BUCKET_MS / 1000;
+    const bucketOf = (json: string) =>
+      `CAST(CAST(strftime('%s', json_extract(${json})) AS INTEGER) / ${bucketSeconds} AS INTEGER)`;
+    let done = 0;
+    const stored = await db.all<Array<{ session_id: string }>>(`SELECT DISTINCT session_id FROM session_events`);
+    for (const { session_id: id } of stored) {
+      await db.run(
+        `INSERT OR IGNORE INTO session_activity (session_id, bucket)
+         SELECT DISTINCT session_id, ${bucketOf(`event, '$.timestamp'`)} FROM session_events
+         WHERE session_id = ? AND json_extract(event, '$.timestamp') IS NOT NULL`,
+        [id],
+      );
+      done += 1;
+    }
+    const since = new Date(sinceMs).toISOString().replace('T', ' ').slice(0, 19);
+    const legacy = await db.all<Array<{ session_id: string }>>(
+      `SELECT DISTINCT session_id FROM chat_history WHERE event_log IS NOT NULL AND updated_at >= ?`,
+      [since],
+    );
+    for (const { session_id: id } of legacy) {
+      await db.run(
+        `INSERT OR IGNORE INTO session_activity (session_id, bucket)
+         SELECT DISTINCT c.session_id, ${bucketOf(`j.value, '$.event.timestamp'`)}
+         FROM chat_history c, json_each(c.event_log) j
+         WHERE c.session_id = ? AND c.event_log IS NOT NULL AND json_extract(j.value, '$.event.timestamp') IS NOT NULL`,
+        [id],
+      );
+      done += 1;
+    }
+    await this.setState(ACTIVITY_BACKFILL_KEY, new Date().toISOString());
+    return done;
+  }
+
+  /** Each session's activity buckets from `sinceBucket` on. */
+  async readActivity(sinceBucket: number): Promise<Array<{ sessionId: string; bucket: number }>> {
+    return this.assertReady().all<Array<{ sessionId: string; bucket: number }>>(
+      `SELECT session_id AS sessionId, bucket FROM session_activity WHERE bucket >= ? ORDER BY session_id, bucket`,
+      [sinceBucket],
+    );
+  }
+
+  /** The newest stored row of each of these sessions, without its transcript. */
+  async listSessionHeads(ids: string[]): Promise<SessionHead[]> {
+    const db = this.assertReady();
+    const heads = new Map<string, SessionHead>();
+    const unique = [...new Set(ids)];
+    for (let i = 0; i < unique.length; i += EVENT_INSERT_CHUNK) {
+      const chunk = unique.slice(i, i + EVENT_INSERT_CHUNK);
+      const rows = await db.all<Array<SessionHead & { projectDirectory: string | null; parentSessionId: string | null }>>(
+        `SELECT session_id AS id,
+           COALESCE(json_extract(agent_config, '$.externalProvider'),
+             CASE WHEN json_extract(agent_config, '$.coordinator') = 1 THEN 'coordinator' ELSE 'chat' END) AS kind,
+           COALESCE(title, model_name, 'Chat') AS title,
+           COALESCE(project_id, 'general') AS projectId,
+           COALESCE(task_id, COALESCE(project_id, 'general') || ':default') AS taskId,
+           COALESCE(activity_status, 'idle') AS status, updated_at AS updatedAt, created_at AS createdAt,
+           json_extract(agent_config, '$.projectDirectory') AS projectDirectory,
+           json_extract(agent_config, '$.parentSessionId') AS parentSessionId
+         FROM chat_history WHERE session_id IN (${chunk.map(() => '?').join(', ')}) ORDER BY id ASC`,
+        chunk,
+      );
+      for (const row of rows) {
+        heads.set(row.id, {
+          ...row,
+          projectDirectory: row.projectDirectory ?? undefined,
+          parentSessionId: row.parentSessionId ?? undefined,
+        });
+      }
+    }
+    return [...heads.values()];
+  }
+
+  /** Record (or replace) a paused task. The record is the caller's, stored as JSON. */
+  async savePause(sessionId: string, pausedAt: string, record: unknown): Promise<void> {
+    await this.assertReady().run(
+      `INSERT OR REPLACE INTO task_pauses (session_id, paused_at, record) VALUES (?, ?, ?)`,
+      [sessionId, pausedAt, JSON.stringify(record)],
+    );
+  }
+
+  /** Every paused task, most recently paused first. */
+  async listPauses<T = unknown>(): Promise<Array<{ sessionId: string; pausedAt: string; record: T }>> {
+    const rows = await this.assertReady().all<Array<{ session_id: string; paused_at: string; record: string }>>(
+      `SELECT session_id, paused_at, record FROM task_pauses ORDER BY paused_at DESC`,
+    );
+    const out: Array<{ sessionId: string; pausedAt: string; record: T }> = [];
+    for (const row of rows) {
+      try {
+        out.push({ sessionId: row.session_id, pausedAt: row.paused_at, record: JSON.parse(row.record) as T });
+      } catch {
+        /* a record that does not parse is skipped */
+      }
+    }
+    return out;
+  }
+
+  /** Forget a paused task. True when there was one. */
+  async deletePause(sessionId: string): Promise<boolean> {
+    const res = await this.assertReady().run(`DELETE FROM task_pauses WHERE session_id = ?`, [sessionId]);
+    return ((res as { changes?: number } | undefined)?.changes ?? 0) > 0;
+  }
+
+  async getState(key: string): Promise<string | undefined> {
+    const row = await this.assertReady().get<{ value: string }>(`SELECT value FROM app_state WHERE key = ?`, [key]);
+    return row?.value;
+  }
+
+  async setState(key: string, value: string): Promise<void> {
+    await this.assertReady().run(`INSERT OR REPLACE INTO app_state (key, value) VALUES (?, ?)`, [key, value]);
   }
 
   private static parseEvents(rows: Array<{ seq: number; event: string }>): BufferedEvent[] {
@@ -464,6 +635,8 @@ export class ChatHistoryStore {
     const db = this.assertReady();
     const res = await db.run(`DELETE FROM chat_history WHERE session_id = ?`, [sessionId]);
     await db.run(`DELETE FROM session_events WHERE session_id = ?`, [sessionId]);
+    await db.run(`DELETE FROM session_activity WHERE session_id = ?`, [sessionId]);
+    await db.run(`DELETE FROM task_pauses WHERE session_id = ?`, [sessionId]);
     return (res as { changes?: number } | undefined)?.changes ?? 0;
   }
 

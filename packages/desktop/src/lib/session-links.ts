@@ -17,6 +17,7 @@ export function readSessionLink(): string | null {
 export function updateSessionLink(sessionId: string | null): void {
   const url = new URL(window.location.href);
   url.searchParams.delete('project');
+  url.searchParams.delete('view');
   if (sessionId) url.searchParams.set('session', sessionId);
   else url.searchParams.delete('session');
   try { window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`); }
@@ -38,8 +39,23 @@ export function readProjectLink(): string | null {
 export function updateProjectLink(projectId: string | null): void {
   const url = new URL(window.location.href);
   url.searchParams.delete('session');
+  url.searchParams.delete('view');
   if (projectId) url.searchParams.set('project', projectId);
   else url.searchParams.delete('project');
+  try { window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`); }
+  catch { /* Some embedded webviews do not expose browser history. */ }
+}
+
+/** `?view=dashboard`: the dashboard was open, so a reload returns to it. */
+export function readDashboardLink(): boolean {
+  return new URLSearchParams(window.location.search).get('view') === 'dashboard';
+}
+
+export function updateDashboardLink(): void {
+  const url = new URL(window.location.href);
+  url.searchParams.delete('session');
+  url.searchParams.delete('project');
+  url.searchParams.set('view', 'dashboard');
   try { window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`); }
   catch { /* Some embedded webviews do not expose browser history. */ }
 }

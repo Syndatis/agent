@@ -34,7 +34,7 @@ import {
 import type { PersonaConfig } from '@syndatis-agent/core/services/PersonaService';
 import type { ConnectionConfig, ConnectionModalities } from '@syndatis-agent/core/types/connection';
 import type { StateGraphConfig } from '@syndatis-agent/core/types/state-machine';
-import type { CodingSessionParams, WorkspaceActivity, WorkStatusFields, SessionAttachment, SessionEvent, SessionSnapshot  } from '@syndatis-agent/session-view';
+import type { CodingSessionParams, DashboardData, TaskPauseRecord, TaskStatusReport, WorkspaceActivity, WorkStatusFields, SessionAttachment, SessionEvent, SessionSnapshot  } from '@syndatis-agent/session-view';
 
 import { resolveFetch, usesNativeFetch } from './native-fetch';
 import { subscribeOverFetch } from './sse-fetch';
@@ -1227,4 +1227,34 @@ export function getWorkspaceOverview(): Promise<WorkspaceOverviewData> {
 
 export async function updateWorkStatus(kind: 'projects' | 'tasks', id: string, fields: WorkStatusFields): Promise<void> {
   await request(`/api/${kind}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(fields) });
+}
+
+// ---- dashboard -----------------------------------------------------------------
+
+/** Running and paused tasks across every project, and the activity timeline of the last `hours`. */
+export function getDashboard(hours = 24): Promise<DashboardData> {
+  return request(`/api/dashboard?hours=${encodeURIComponent(String(hours))}`);
+}
+
+/** The dashboard's own coordinator chat, created on first use. */
+export async function getDashboardChat(): Promise<string> {
+  const { sessionId } = await request<{ sessionId: string }>('/api/dashboard/chat', { method: 'POST', body: '{}' });
+  return sessionId;
+}
+
+/** Stop a task and everything running under it, recording where each stood. */
+export async function pauseTask(sessionId: string): Promise<TaskPauseRecord> {
+  const { pause } = await request<{ pause: TaskPauseRecord }>(`/api/dashboard/tasks/${encodeURIComponent(sessionId)}/pause`, { method: 'POST', body: '{}' });
+  return pause;
+}
+
+/** Resume a paused task; it is sent where it stood, plus the note. */
+export async function resumeTask(sessionId: string, note?: string): Promise<void> {
+  await request(`/api/dashboard/tasks/${encodeURIComponent(sessionId)}/resume`, { method: 'POST', body: JSON.stringify(note ? { note } : {}) });
+}
+
+/** A quick status report on a task from the default connection's model. */
+export async function getTaskStatusReport(sessionId: string): Promise<TaskStatusReport> {
+  const { report } = await request<{ report: TaskStatusReport }>(`/api/dashboard/tasks/${encodeURIComponent(sessionId)}/status`, { method: 'POST', body: '{}' });
+  return report;
 }

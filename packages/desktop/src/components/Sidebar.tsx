@@ -46,6 +46,8 @@ const RECENT_CHATS_COLLAPSED = 3;
 export interface SidebarProps {
   /** Open the workspace overview. `''` = All projects; `undefined` keeps the current selection. */
   onOpenOverview?: (projectId?: string) => void;
+  /** Open the dashboard: every task across the projects, its timeline, and the dashboard's chat. */
+  onOpenDashboard?: () => void;
   /** Open a new chat pre-filed under a scope (general / project / project+task). */
   onScopedChat?: (scope: WorkspaceScope) => void;
   /** The project currently shown in the overview, so its row reads as selected. */
@@ -79,6 +81,7 @@ export interface SidebarProps {
  */
 const Sidebar: React.FC<SidebarProps> = ({
   onOpenOverview,
+  onOpenDashboard,
   onScopedChat,
   activeProjectId,
   onNewChat,
@@ -204,7 +207,8 @@ const Sidebar: React.FC<SidebarProps> = ({
     );
 
   const commands: Array<{ key: string; icon: React.ReactNode; label: string; onClick: () => void }> = [
-    { key: 'overview', icon: <Dashboard fontSize="small" />, label: 'Project overview', onClick: () => handleOpen(() => onOpenOverview?.(), 'Project overview') },
+    // A project's overview is its row in Projects below; this is every task's.
+    { key: 'dashboard', icon: <Dashboard fontSize="small" />, label: 'Dashboard', onClick: () => handleOpen(onOpenDashboard, 'Dashboard') },
     { key: 'general-chat', icon: <Forum fontSize="small" />, label: 'General chat', onClick: () => handleOpen(() => onScopedChat?.({ projectId: GENERAL_PROJECT_ID, taskId: defaultTaskId(GENERAL_PROJECT_ID) }), 'General chat') },
     { key: 'new-chat', icon: <AddComment fontSize="small" />, label: 'New Chat', onClick: handleNewChat },
     { key: 'workflow-runner', icon: <PlayArrow fontSize="small" />, label: 'Run Workflow', onClick: () => handleOpen(onOpenWorkflowRunner, 'Workflow Runner') },

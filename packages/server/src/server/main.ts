@@ -237,6 +237,12 @@ export const initializeServer = async (
   const sessionManager = new SessionManager(workflowManager, chatHistoryStore, sessionStore);
   // Idle sessions leave memory and come back from the store when next used.
   sessionManager.startIdleUnloading();
+  // The dashboard timeline's activity for events stored before it was kept (once, in the background).
+  setTimeout(() => {
+    void chatHistoryStore.backfillActivity()
+      .then((n) => { if (n > 0) console.log(`[main] filled in the activity of ${n} session(s)`); })
+      .catch((err) => console.warn('[main] activity backfill failed:', err));
+  }, 15_000).unref();
   // Serves session_list / session_history to agents: native ones in-process,
   // Claude Code and Codex through the knowledge MCP bridge.
   setSessionHistoryProvider(new SessionHistoryService(sessionManager, chatHistoryStore));

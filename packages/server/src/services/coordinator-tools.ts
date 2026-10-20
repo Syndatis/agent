@@ -17,6 +17,7 @@ Honor choices already given for this task or an explicit standing preference wit
 The defaultModel reported by workspace_models is the configured standing model preference for that executor. Use it when the user has not requested a different model; still consult the user about missing executor or effort choices.
 Discover personas, workflows and connections with workspace_catalog, and available model/effort choices with workspace_models. For Syndatis, resolve the connection and persona or workflow needed for the task. If the selected model has no adjustable effort, explain that instead of asking for an unsupported setting. Omit model or effort only when the user chose its default. Once these choices are settled, launch bounded work with workspace_launch. Its result is displayed as a session-started card with a link in the general chat.
 Use workspace_send for a follow-up after the session is at rest and workspace_stop when the user requests a stop.
+A task is a top-level session with everything it spawned; the sessions you launch are tasks of their own. workspace_tasks lists the running and paused tasks. Pause one with workspace_pause (it stops the task and what runs under it, and records where each stood) and resume it with workspace_resume (it is sent that record) only when the user asks.
 Never poll repeatedly in one turn. Background tasks continue independently; query again when the user asks.
 Only launch, stop, or change status when requested or necessary for the user's stated task. Do not publish, push, or authorize provider tool approvals on the user's behalf.
 Set project/task status with workspace_update only when supported by evidence or the user's instruction; include a short status note and next step.
@@ -137,6 +138,24 @@ export function createCoordinatorTools(manager: SessionManager): Tool[] {
       if (['running', 'waiting-input'].includes(session.status)) throw new Error('Session is busy or awaiting user approval.');
       void session.sendMessage(required(input, 'prompt')).catch((error) => console.warn(`[coordinator] ${session.id}:`, error));
       return { sessionId: session.id, status: 'accepted' };
+    }, true),
+    tool('workspace_tasks', 'List the running and paused tasks (a top-level session with everything it spawned), newest activity first.', [], async () => {
+      const { running, paused } = await manager.dashboard.get(24);
+      const brief = (t: (typeof running)[number]) => ({
+        id: t.id, title: t.title, kind: t.kind, projectId: t.projectId, taskId: t.taskId, state: t.state,
+        lastActivityAt: t.lastActivityAt, summary: t.summary.slice(0, 600),
+        runningUnder: t.active.map((a) => ({ id: a.id, title: a.title, kind: a.kind, status: a.status })),
+        ...(t.pause ? { pausedAt: t.pause.pausedAt, pauseReason: t.pause.reason, stopped: t.pause.stopped } : {}),
+      });
+      return { running: running.map(brief), paused: paused.map(brief) };
+    }),
+    tool('workspace_pause', 'Pause a task when the user asks: stops the top-level session and everything running under it, and records where each stood.', [string('sessionId', true)], async (input) => {
+      const record = await manager.dashboard.pause(required(input, 'sessionId'));
+      return { paused: record.sessionId, stopped: record.stopped.map((s) => ({ id: s.id, title: s.title })) };
+    }),
+    tool('workspace_resume', 'Resume a paused task when the user asks: it is sent when it stopped and where what ran under it stood, plus an optional note.', [string('sessionId', true), string('note')], async (input) => {
+      await manager.dashboard.resume(required(input, 'sessionId'), optional(input, 'note'));
+      return { resumed: required(input, 'sessionId') };
     }, true),
     tool('workspace_stop', 'Stop a running session when requested by the user.', [string('sessionId', true)], async (input) => {
       const session = manager.getSession(required(input, 'sessionId'));

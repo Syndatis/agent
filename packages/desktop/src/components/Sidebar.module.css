@@ -43,9 +43,9 @@
   transform: translateY(1px);
 }
 
-/* One uniform grid for every top-level command: Project overview and
-   General chat sit alongside New Chat and the editors instead of in a
-   separate stacked nav. */
+/* One uniform grid for every top-level command: Dashboard and General
+   chat sit alongside New Chat and the editors instead of in a separate
+   stacked nav. */
 .commandGrid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

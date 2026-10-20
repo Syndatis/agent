@@ -355,6 +355,41 @@ trips, not on tools. Three mechanisms run work side by side; each has a trap.
   Concurrent runs of one persona each get their own transcript box (events
   carry run ids); boxes hold their order while runs overlap.
 
+#### Dashboard: every task across the projects
+
+`services/TaskDashboard.ts` (server), `/api/dashboard`, and
+`components/TaskDashboard.tsx` + `DashboardTimeline.tsx` (desktop), opened by
+the sidebar's **Dashboard** command. It replaced "Project overview": a
+project's overview is its row under Projects.
+
+- **A task is a top-level session and everything it spawned** (parent links
+  walked up through the store). A coordinator chat is not a task; what it
+  launches are tasks of their own.
+- **Pause** interrupts the task first, so it does not react to its delegates
+  stopping by relaunching them, then everything still running under it, and
+  stores where each delegate stood (`task_pauses`). **Resume** sends the task
+  that record plus an optional note: the nudge that used to be written by hand
+  after each restart. A message the user writes to a paused task clears it.
+- **A stopping server records its running tasks the same way**
+  (`SessionManager.shutdown` → `recordRestart`, reason `restart`), so after a
+  restart they wait under Paused with a Resume button.
+- **Get status** has the default connection's model (`requestOneShot`) report
+  from a digest of the task's recent conversation and steps and of what runs
+  under it. The task is not touched. One request per task at a time.
+- **Timeline**: `session_activity` holds, per session, the 5-minute buckets it
+  had events in, written with each event batch. Events stored before it existed
+  are filled in once, in the background (`backfillActivity`). **Git pushes**
+  come from git's own record: a push logs "update by push" in the
+  remote-tracking ref's reflog (`git-pushes.ts`). A push is credited to the task
+  active in that repository within 30 min of it.
+- Built from live sessions plus transcript-free store reads
+  (`listSessionHeads`): ~0.1 s, where the workspace overview takes ~3.5 s. The
+  coordinator's per-turn context uses it too.
+- **The dashboard chat** is a coordinator filed under General, working in
+  `~/.synagent/dashboard` rather than any project's directory; its id is kept
+  in `app_state`. Coordinator tools gained `workspace_tasks`,
+  `workspace_pause` and `workspace_resume`.
+
 #### Server memory: what a session keeps loaded
 
 The API server ran out of JavaScript heap after 20 hours (2026-10-16): every

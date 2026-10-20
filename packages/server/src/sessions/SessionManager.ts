@@ -27,6 +27,7 @@ import { createCoordinatorTools, COORDINATOR_PROMPT } from '../services/coordina
 import { applyExecutionSettings, executionSettings, validateCodingSettings } from '../services/execution-settings.js';
 import { getExecutorModels } from '../services/ExecutorModels.js';
 import type { SessionStore } from '../services/SessionStore.js';
+import { TaskDashboard } from '../services/TaskDashboard.js';
 import type { WorkflowManager } from '../services/WorkflowManager.js';
 import { WorkspaceOverview } from '../services/WorkspaceOverview.js';
 
@@ -63,9 +64,11 @@ export class SessionManager {
   private readonly chatHistoryStore?: ChatHistoryStore;
 
   readonly overview: WorkspaceOverview;
+  readonly dashboard: TaskDashboard;
 
   constructor(workflowManager: WorkflowManager, chatHistoryStore?: ChatHistoryStore, sessionStore?: SessionStore) {
     this.overview = new WorkspaceOverview(this, chatHistoryStore, sessionStore);
+    this.dashboard = new TaskDashboard(this, chatHistoryStore, sessionStore);
     this.workflowManager = workflowManager;
     this.chatHistoryStore = chatHistoryStore;
     // Fire-and-forget: register built-in native plugins with the global
@@ -946,9 +949,24 @@ export class SessionManager {
     return true;
   }
 
+  /**
+   * What a coordinator chat is told before each turn: the projects, and the
+   * running and paused tasks. (The full overview took seconds to build.)
+   */
   private async coordinatorContext(): Promise<string> {
-    const overview = await this.overview.get();
-    return JSON.stringify({ ...overview, sessions: overview.sessions.slice(0, 20), matchingSessions: overview.sessions.length });
+    const { generatedAt, running, paused } = await this.dashboard.get(24);
+    const registry = getWorkspaceRegistry();
+    const projects = registry.listProjects().map(({ id, name, status, statusNote, nextStep, defaultDirectory }) => ({
+      id, name, status, statusNote, nextStep, defaultDirectory,
+      tasks: registry.listTasks(id).map((t) => ({ id: t.id, name: t.name, status: t.status })),
+    }));
+    const task = (t: (typeof running)[number]) => ({
+      id: t.id, title: t.title, kind: t.kind, projectId: t.projectId, taskId: t.taskId, state: t.state,
+      lastActivityAt: t.lastActivityAt, summary: t.summary.slice(0, 400),
+      runningUnder: t.active.map((a) => ({ id: a.id, title: a.title, kind: a.kind })),
+      ...(t.pause ? { pausedAt: t.pause.pausedAt, pauseReason: t.pause.reason } : {}),
+    });
+    return JSON.stringify({ generatedAt, projects, runningTasks: running.map(task), pausedTasks: paused.map(task) });
   }
 
   private attachCoordinator(executor: LLMExecutor): void {
@@ -1162,6 +1180,13 @@ export class SessionManager {
   async shutdown(): Promise<void> {
     if (this.idleSweep) clearInterval(this.idleSweep);
     this.idleSweep = undefined;
+    // Before the sessions stop: what was running is recorded, for the dashboard to resume.
+    try {
+      const recorded = await this.dashboard.recordRestart();
+      if (recorded.length > 0) console.log(`[SessionManager] recorded ${recorded.length} running task(s) to resume: ${recorded.join(', ')}`);
+    } catch (err) {
+      console.warn('[SessionManager] could not record the running tasks:', err);
+    }
     await Promise.allSettled([...this.sessions.values()].map((session) => session.shutdown()));
     // Drain the shared hardware queue: every waiter is rejected and every
     // grant freed, so nothing outlives the process holding it.

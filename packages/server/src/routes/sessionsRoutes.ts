@@ -168,6 +168,8 @@ export function createSessionsRouter(manager: SessionManager): Router {
       void session.sendMessage(content, hasAttachments ? attachments : undefined, options).catch((err) => {
         console.warn(`[sessionsRoutes] sendMessage error for ${session.id}:`, err);
       });
+      // Written to by the user: a task paused on the dashboard is running again.
+      void manager.dashboard?.clearPause(session.id);
       res.status(202).json({ accepted: true });
     } catch (err) {
       if (err instanceof SessionConflictError) { res.status(409).json({ error: err.message }); return; }

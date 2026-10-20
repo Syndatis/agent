@@ -13,6 +13,7 @@ import MCPServerEditor from './components/MCPServerEditor';
 import PersonaEditor from './components/PersonaEditor';
 import Sidebar from './components/Sidebar';
 import SystemPromptGenerator from './components/SystemPromptGenerator';
+import TaskDashboard from './components/TaskDashboard';
 import WorkflowEditor from './components/WorkflowEditor';
 import WorkspaceHub from './components/WorkspaceHub';
 import {
@@ -33,15 +34,16 @@ import {
   updatePersona,
   type WorkspaceScope,
 } from './lib/api';
-import { readProjectLink, readSessionLink, updateProjectLink, updateSessionLink } from './lib/session-links';
+import { readDashboardLink, readProjectLink, readSessionLink, updateDashboardLink, updateProjectLink, updateSessionLink } from './lib/session-links';
 import { isTauriMobile, resolveSurface } from './lib/surface';
 import MobileApp from './mobile/MobileApp';
 
 // ViewMode: which root view the main panel is showing. 'session' is
 // the unified AgentSessionView (Phase 3d); 'launcher' is the creation
 // wizard. The pre-3d AgentSelector → ServerClientInterface flow was
-// retired during Phase 5 when electron-app was deleted.
-type ViewMode = 'launcher' | 'session' | 'workspace';
+// retired during Phase 5 when electron-app was deleted. 'workspace' is a
+// project's overview (or all projects'); 'dashboard' is every task's.
+type ViewMode = 'launcher' | 'session' | 'workspace' | 'dashboard';
 
 interface PersonaEditorWrapperProps {
   onClose: () => void;
@@ -196,7 +198,7 @@ export function App() {
   // request out of every component is already authenticated.
   const [authReady, setAuthReady] = useState(false);
   const [initialSessionId] = useState(readSessionLink);
-  const [viewMode, setViewMode] = useState<ViewMode>(initialSessionId ? 'session' : 'workspace');
+  const [viewMode, setViewMode] = useState<ViewMode>(initialSessionId ? 'session' : readDashboardLink() ? 'dashboard' : 'workspace');
   const [workspaceProjectId, setWorkspaceProjectId] = useState(() => readProjectLink() ?? '');
   const [launcherMode, setLauncherMode] = useState<LauncherMode>('chat');
   // When set, the launcher opens pre-filed under this scope (a project/task
@@ -207,6 +209,7 @@ export function App() {
   useEffect(() => {
     if (surface !== 'desktop') return;
     if (viewMode === 'workspace') updateProjectLink(workspaceProjectId || null);
+    else if (viewMode === 'dashboard') updateDashboardLink();
     else updateSessionLink(viewMode === 'session' ? activeSessionId : null);
   }, [surface, viewMode, activeSessionId, workspaceProjectId]);
   const [showWorkflowEditor, setShowWorkflowEditor] = useState(false);
@@ -395,6 +398,7 @@ export function App() {
         <div className="SidebarContainer">
           <Sidebar
             onOpenOverview={handleOpenOverview}
+            onOpenDashboard={() => setViewMode('dashboard')}
             onScopedChat={(scope) => void startScopedChat(scope)}
             activeProjectId={viewMode === 'workspace' ? workspaceProjectId : undefined}
             onNewChat={() => openLauncher('chat')}
@@ -409,6 +413,7 @@ export function App() {
           />
         </div>
         <div className="MainContentContainer">
+          {viewMode === 'dashboard' && <TaskDashboard onOpenSession={handleOpenSession} onOpenProject={handleOpenProject} />}
           {viewMode === 'workspace' && <WorkspaceHub onOpenSession={handleOpenSession} projectId={workspaceProjectId} onNewChat={(scope) => void startScopedChat(scope)} />}
           {viewMode === 'launcher' && (
             <AgentSessionLauncher
