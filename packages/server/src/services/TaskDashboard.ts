@@ -284,13 +284,15 @@ export class TaskDashboard {
     const registry = getWorkspaceRegistry();
     for (const run of await this.workflows.listRecentWorkflows(200)) {
       const start = ms(run.startTime);
-      const end = run.status === 'running' ? now : Math.max(start, ms(run.updatedAt ?? run.startTime));
-      if (end < from) continue;
+      // Stored as running but not loaded is a run a restart cut off, months ago perhaps: it ended at its last update.
+      const end = Math.max(start, ms(run.updatedAt ?? run.startTime));
       const live = nodes.get(run.executionId);
       if (live) {
-        live.interval = [start, isBusy(live) ? now : end];
+        if (isBusy(live)) live.interval = [start, now];
+        else if (end >= from) live.interval = [start, end];
         continue;
       }
+      if (end < from) continue;
       nodes.set(run.executionId, {
         id: run.executionId,
         kind: 'workflow',

@@ -242,6 +242,21 @@ describe('timeline', () => {
     })]);
   });
 
+  it('a workflow run stored as running but not loaded ends at its last update', async () => {
+    const run = (id: string, startedMinutesAgo: number, updatedMinutesAgo: number) => ({
+      executionId: id, workflowPath: 'w.json', title: id, status: 'running' as const,
+      startTime: at(startedMinutesAgo), updatedAt: at(updatedMinutesAgo),
+    });
+    const workflows = { listRecentWorkflows: async () => [run('exec_july', 140 * 24 * 60, 140 * 24 * 60 - 30), run('exec_cut', 120, 60)] };
+    const { timeline, running } = await new TaskDashboard(manager([]) as never, store, workflows as never).get(24, NOW);
+    expect(running).toEqual([]);
+    const rows = timeline.lanes.flatMap((l) => l.rows);
+    expect(rows.map((r) => r.id)).toEqual(['exec_cut']);
+    expect(rows[0]).toMatchObject({ state: 'interrupted' });
+    const [[, end]] = rows[0].spans;
+    expect(end).toBeLessThanOrEqual(NOW - 55 * 60_000);
+  });
+
   it('reads only pushes from a reflog, and marks a deleted branch', () => {
     const text = `${'a'.repeat(40)} ${'0'.repeat(40)} A <a@b> 2000 +0000\tupdate by push\n${'a'.repeat(40)} ${'b'.repeat(40)} A <a@b> 1000 +0000\tupdate by push\n`;
     expect(parsePushReflog(text, '/r/.git', 'origin/x', 1_500_000)).toEqual([
