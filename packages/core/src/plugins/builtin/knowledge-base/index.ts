@@ -35,7 +35,7 @@ import {
   type KnowledgeTopic,
   type ScopeVisibility,
 } from '../../../services/knowledge/index.js';
-import { getWorkspaceScope, type WorkspaceScope } from '../../../services/workspace/index.js';
+import { GENERAL_PROJECT_ID, getWorkspaceScope, type WorkspaceScope } from '../../../services/workspace/index.js';
 import type { NativePlugin } from '../../types.js';
 
 import { ACTIVITY_READ_TOOLS, ACTIVITY_WRITE_TOOLS, makeActivityTools } from './activity.js';
@@ -47,6 +47,8 @@ export const KNOWLEDGE_CURATE_ABILITY = 'knowledge:curate';
 
 export const KNOWLEDGE_PLUGIN_NAME = 'knowledge-base';
 
+/** Topics kb_topics lists for one area before saying how many more there are. */
+const TOPICS_SHOWN = 150;
 /** Characters of the topic index appended to a system prompt. */
 const INDEX_PROMPT_CAP = 1_500;
 /** How long a rendered topic index is reused before it is refreshed. */
@@ -58,13 +60,13 @@ export const KNOWLEDGE_PROTOCOL = `## Knowledge base
 
 A shared, persistent knowledge base holds what agents have verified about libraries, tools, APIs, projects and conventions, filed by type / subtype / topic (for example \`library/ml/ggml\`, \`library/web/d3\`, \`tool/build/cmake\`, \`project/<name>/<area>\`). It outlives this session and is read by every other agent. Two steps are not optional:
 
-1. FIRST, on every new task: \`kb_query\` each library, tool, API or subsystem the task names (by type/subtype/topic, or with a \`question\`), before reading code or searching the web for it. What comes back was verified by another agent; use it. An entry marked UNRESOLVED CONFLICT carries two positions nobody could settle — treat it as a warning and verify before depending on either.
+1. FIRST, on every new task: \`kb_query\` each library, tool, API or subsystem the task names (with a \`question\`, or by type/subtype/topic), before reading code or searching the web for it. What comes back was verified by another agent; use it. A question returns only entries relevant to it, so an empty answer means nothing on file is: carry on without it. An entry marked UNRESOLVED CONFLICT carries two positions nobody could settle — treat it as a warning and verify before depending on either.
 2. LAST, before you report: \`kb_add\` each durable thing you established that was not on file — the claim itself (what is true, for which version, with what caveats), the evidence, and an honest confidence. When an entry turns out wrong or outdated, \`kb_update\` it and say why; the old version is kept as history.
 
 Every entry has a SCOPE, which decides where it is valid and who can read it. Pick it when you record:
 
-- \`global\` (the default, and usually right): true anywhere. Knowledge ABOUT a particular public project is global — how llama.cpp's allocator works is true for everyone who reads that code.
-- \`project\`: true only inside the project this session belongs to — its own conventions, its private decisions, its deployment details.
+- \`project\` (the default in a project): true only inside the project this session belongs to — its own conventions, its private decisions, its deployment details, and anything tied to this machine or checkout: paths, branches and forks, runs and their numbers, CI state.
+- \`global\` (say so explicitly): true anywhere. Knowledge ABOUT a public library, tool or project is global — how llama.cpp's allocator works is true for everyone who reads that code. A global entry may not name local paths, sessions or hosts; every project reads it, so file only what holds beyond this one.
 - \`task\`: the working knowledge of this task, the subject spanning these sessions — what has been tried, what the current shape of the problem is.
 
 A query returns global knowledge plus this session's project and task; nothing from another project ever reaches you.
@@ -95,19 +97,38 @@ function scopeKey(scope: ScopeVisibility | undefined): string {
   return `${scope?.projectId ?? ''}|${scope?.taskId ?? ''}`;
 }
 
-/** Render the live topic index compactly: `library/ml: ggml (4), llama.cpp (7); …`. */
+/**
+ * Render the live topic index compactly: this project's and task's topics by
+ * name (`library/ml: ggml (4)`), then the rest as areas with entry counts
+ * (`library/ml 262`). Listing every global topic stopped fitting long ago.
+ */
 export function renderTopicIndex(topics: KnowledgeTopic[], cap: number = INDEX_PROMPT_CAP): string {
   if (topics.length === 0) return '(nothing on file yet)';
   const byKind = new Map<string, string[]>();
   for (const t of topics) {
+    if (!t.own) continue;
     const kind = `${t.type}/${t.subtype}`;
-    const label = `${t.topic} (${t.count}${t.conflicts ? `, ${t.conflicts} in conflict` : ''})`;
+    const label = `${t.topic} (${t.own}${t.conflicts ? `, ${t.conflicts} in conflict` : ''})`;
     byKind.set(kind, [...(byKind.get(kind) ?? []), label]);
   }
-  const lines = [...byKind.entries()].map(([kind, labels]) => `${kind}: ${labels.join(', ')}`);
-  let out = lines.join('; ');
+  const own = [...byKind.entries()].map(([kind, labels]) => `${kind}: ${labels.join(', ')}`).join('; ');
+  const areas = topicAreas(topics).map((a) => `${a.area} ${a.entries}`).join(', ');
+  let out = `${own ? `this project and task — ${own}. ` : ''}Everywhere, by area (ask kb_query a question, or kb_topics with a type): ${areas}`;
   if (out.length > cap) out = `${out.slice(0, cap - 1)}…`;
   return out;
+}
+
+/** Topics grouped into type/subtype areas, largest first. */
+export function topicAreas(topics: KnowledgeTopic[]): Array<{ area: string; topics: number; entries: number }> {
+  const areas = new Map<string, { area: string; topics: number; entries: number }>();
+  for (const t of topics) {
+    const area = `${t.type}/${t.subtype}`;
+    const a = areas.get(area) ?? { area, topics: 0, entries: 0 };
+    a.topics += 1;
+    a.entries += t.count;
+    areas.set(area, a);
+  }
+  return [...areas.values()].sort((a, b) => b.entries - a.entries || a.area.localeCompare(b.area));
 }
 
 /** Fetch the topic index from the base and cache the rendering. */
@@ -165,7 +186,7 @@ export function appendKnowledgeContext(
     void refreshKnowledgeIndex(visible).catch(() => undefined);
   }
   if (cache && !cache.available) return { prompt: basePrompt, hasKnowledge: false };
-  const index = cache?.text ? `\n\nTopics currently on file here: ${cache.text}` : '';
+  const index = cache?.text ? `\n\nKnowledge on file: ${cache.text}` : '';
   // Naming the project and task is what makes 'project' and 'task' scope
   // usable: the agent picks how broadly a claim holds, and has to know what
   // it would be choosing.
@@ -257,7 +278,12 @@ async function requireVisibleEntries(kb: KnowledgeBase, ids: string[]): Promise<
  */
 function writeScope(value: unknown): { scope?: KnowledgeScope; scopeId?: string } {
   const asked = str(value)?.toLowerCase();
-  if (!asked || asked === 'global') return { scope: 'global' };
+  if (!asked) {
+    // Not said: the session's own project; global only where there is none to file under.
+    const own = sessionScope();
+    return own && own.projectId !== GENERAL_PROJECT_ID ? { scope: 'project', scopeId: own.projectId } : { scope: 'global' };
+  }
+  if (asked === 'global') return { scope: 'global' };
   if (asked !== 'project' && asked !== 'task') {
     throw new Error(`\`scope\` must be 'global', 'project' or 'task' (got '${asked}').`);
   }
@@ -270,6 +296,28 @@ function writeScope(value: unknown): { scope?: KnowledgeScope; scopeId?: string 
   return asked === 'project'
     ? { scope: 'project', scopeId: scope.projectId }
     : { scope: 'task', scopeId: scope.taskId };
+}
+
+/**
+ * What ties a claim to this machine or this session — a local path, a session
+ * id, a LAN address. Such a claim is not true anywhere else, so it may not be
+ * filed globally. (`/opt` and `/usr` are left alone: they name installs, which
+ * hold on any machine with the same setup.)
+ */
+const LOCAL_DETAIL = /(?:^|[\s`'"(=:])((?:\/(?:devel|home|media|mnt|tmp|root)\/|~\/)[^\s`'")]*)|\b(sess_\d{10,}_[0-9a-f]+)\b|\b(192\.168\.\d{1,3}\.\d{1,3})\b/;
+
+/** The first local detail in a would-be global claim, if any. */
+export function localDetail(...texts: Array<string | undefined>): string | undefined {
+  for (const text of texts) {
+    const match = text ? LOCAL_DETAIL.exec(text) : null;
+    if (match) return (match[1] ?? match[2] ?? match[3]).trim();
+  }
+  return undefined;
+}
+
+function refuseLocalGlobal(detail: string): string {
+  return `A global entry is read by every project, and this one names '${detail}', which is only true on this machine or in this session. ` +
+    "Record it with scope 'project' (or 'task'), or restate the claim without it if it really holds anywhere.";
 }
 
 /** A read's scope narrowing: absent means everything this session can see. */
@@ -286,8 +334,9 @@ const SCOPE_PARAM = {
   name: 'scope',
   type: 'string',
   description:
-    "Where the claim is valid: 'global' (default — true anywhere, including facts about a public project), " +
-    "'project' (only inside this session's project), 'task' (working knowledge of this task).",
+    "Where the claim is valid: 'project' (the default in a project: only inside this session's project, and anything " +
+    "tied to this machine or checkout), 'task' (working knowledge of this task), 'global' (say so: true anywhere, " +
+    'including facts about a public library, tool or project; no local paths, sessions or hosts).',
   required: false,
 } as const;
 
@@ -309,6 +358,7 @@ export function summariseEntry(e: KnowledgeEntry, full: boolean): Record<string,
     updated: e.updatedAt,
     content: full ? e.content : excerpt(e.content, 600),
   };
+  if (e.relevance !== undefined) out.relevance = e.relevance;
   if (e.status !== 'active') out.status = e.status;
   if (e.status === 'conflict') {
     out.warning = `UNRESOLVED CONFLICT — ${e.conflictNote ?? 'two positions; nobody has settled this yet'}`;
@@ -367,7 +417,9 @@ function makeTools(originOverride?: string): Tool[] {
     description:
       'Look up what the shared knowledge base holds about a subject BEFORE relying on how a library, tool, API or ' +
       'project behaves. Filter by type/subtype/topic (exact, case-insensitive), ask a free-text question, or both. ' +
-      'Returns current entries only; an entry with a warning is an unresolved conflict. Call kb_topics to see what is on file.',
+      'Returns current entries only; an entry with a warning is an unresolved conflict. A question returns only entries ' +
+      'relevant to it (each with its relevance), and none when nothing is. With neither a question nor a filter it returns ' +
+      "this project's and task's own entries. Call kb_topics to see what is on file.",
     parameters: [
       ...PATH_PARAMS,
       { name: 'question', type: 'string', description: 'What you want to know, in plain words; matched by meaning.', required: false },
@@ -375,16 +427,30 @@ function makeTools(originOverride?: string): Tool[] {
       { name: 'limit', type: 'integer', description: 'Max entries (default 8, max 50).', required: false },
     ],
     executor: withBase(async (kb, args) => {
+      const question = str(args.question);
+      const scope = readScope(args.scope);
+      const filters = { type: str(args.type), subtype: str(args.subtype), topic: str(args.topic), scope, visibleTo: visibleTo() };
+      // Neither a question nor a filter: the reader's own knowledge, never a slice of the whole global pool.
+      const ownOnly = !question && !filters.type && !filters.subtype && !filters.topic && scope !== 'global';
+      // A named topic is what the reader asked for; the question only ranks it.
+      const minRelevance = question && !filters.topic ? getKnowledgeConfig().minRelevance : undefined;
       const entries = await kb.query({
-        type: str(args.type),
-        subtype: str(args.subtype),
-        topic: str(args.topic),
-        text: str(args.question),
-        scope: readScope(args.scope),
-        visibleTo: visibleTo(),
+        ...filters,
+        text: question,
+        minRelevance,
+        ownOnly,
         limit: typeof args.limit === 'number' ? args.limit : undefined,
       });
-      return ok({ count: entries.length, entries: entries.map((e) => summariseEntry(e, false)) });
+      const result: Record<string, unknown> = { count: entries.length, entries: entries.map((e) => summariseEntry(e, false)) };
+      if (question && entries.length === 0) {
+        const [closest] = minRelevance === undefined ? [] : await kb.query({ ...filters, text: question, limit: 1 });
+        result.note = closest
+          ? `Nothing on file is relevant to that question (the closest, "${closest.title}", has relevance ${closest.relevance ?? '?'}). Carry on without it, and record what you establish.`
+          : 'Nothing on file matches that question. Carry on without it, and record what you establish.';
+      } else if (ownOnly) {
+        result.note = `This project's and task's own knowledge${entries.length ? '' : ' (none yet)'}. Global knowledge comes back for a question or a type/subtype/topic; kb_topics shows what areas exist.`;
+      }
+      return ok(result);
     }),
   };
 
@@ -414,16 +480,30 @@ function makeTools(originOverride?: string): Tool[] {
 
   const kbTopics: Tool = {
     name: 'kb_topics',
-    description: 'List what the knowledge base has on file: every type/subtype/topic with its entry count. Narrow by type and/or subtype.',
+    description:
+      "See what the knowledge base has on file. Without arguments: this project's and task's topics, and the rest " +
+      'as areas (type/subtype) with their sizes. With a type (and subtype): the topics in that area.',
     parameters: [...PATH_PARAMS.slice(0, 2), SCOPE_FILTER_PARAM],
     executor: withBase(async (kb, args) => {
-      const topics = await kb.topics({
-        type: str(args.type),
-        subtype: str(args.subtype),
-        scope: readScope(args.scope),
-        visibleTo: visibleTo(),
+      const type = str(args.type);
+      const subtype = str(args.subtype);
+      const scope = readScope(args.scope);
+      const topics = await kb.topics({ type, subtype, scope, visibleTo: visibleTo() });
+      if (type || subtype || scope) {
+        const shown = topics.slice(0, TOPICS_SHOWN);
+        return ok({
+          count: topics.length,
+          topics: shown,
+          ...(topics.length > shown.length
+            ? { more: topics.length - shown.length, note: 'Narrow by subtype, or ask kb_query a question.' }
+            : {}),
+        });
+      }
+      return ok({
+        here: topics.filter((t) => t.own).map(({ type: t, subtype: s, topic, own, conflicts }) => ({ path: `${t}/${s}/${topic}`, entries: own, ...(conflicts ? { conflicts } : {}) })),
+        everywhere: topicAreas(topics),
+        note: "'here' is this project's and task's own knowledge. 'everywhere' is all of it, by area: pass a type (and subtype) to list an area's topics, or ask kb_query a question.",
       });
-      return ok({ count: topics.length, topics });
     }),
   };
 
@@ -445,8 +525,11 @@ function makeTools(originOverride?: string): Tool[] {
       SCOPE_PARAM,
     ],
     executor: withBase(async (kb, args) => {
+      const where = writeScope(args.scope);
+      const detail = where.scope === 'global' ? localDetail(str(args.title), str(args.content)) : undefined;
+      if (detail) return fail(refuseLocalGlobal(detail));
       const entry = await kb.add({
-        ...writeScope(args.scope),
+        ...where,
         type: str(args.type) ?? '',
         subtype: str(args.subtype) ?? '',
         topic: str(args.topic) ?? '',
@@ -489,6 +572,12 @@ function makeTools(originOverride?: string): Tool[] {
       const id = str(args.id);
       if (!id) return fail('`id` is required.');
       await requireVisibleEntries(kb, [id]);
+      const refile = str(args.scope) ? writeScope(args.scope) : {};
+      if (refile.scope === 'global') {
+        const current = await kb.get(id);
+        const detail = localDetail(str(args.title) ?? current?.title, str(args.content) ?? current?.content);
+        if (detail) return fail(refuseLocalGlobal(detail));
+      }
       const entry = await kb.update(
         id,
         {
@@ -498,7 +587,7 @@ function makeTools(originOverride?: string): Tool[] {
           confidence: confidence(args.confidence),
           tags: list(args.tags),
           topic: str(args.topic),
-          ...(str(args.scope) ? writeScope(args.scope) : {}),
+          ...refile,
         },
         str(args.reason) ?? '',
         originOverride ?? origin(),

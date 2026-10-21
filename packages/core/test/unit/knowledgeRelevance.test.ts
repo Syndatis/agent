@@ -1,0 +1,140 @@
+/**
+ * As the base grows, an agent gets what is relevant to it and no more: a
+ * question returns only entries above a relevance floor (and says so when
+ * none are), a project's own knowledge is not crowded out by another
+ * project's, unfiltered reads return the reader's own knowledge plus a map of
+ * the rest, and new knowledge is filed under the project unless it is said to
+ * be global — which it may not be when it names this machine or session.
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { createKnowledgeBasePlugin, localDetail, resetKnowledgeIndexCache } from '../../src/plugins/builtin/knowledge-base/index.js';
+import {
+  closeKnowledgeBase,
+  configureKnowledgeBase,
+  getKnowledgeBase,
+  resolveKnowledgeConfig,
+  setKnowledgeStoreForTests,
+} from '../../src/services/knowledge/index.js';
+import { runWithWorkspaceScope } from '../../src/services/workspace/scope-context.js';
+
+import { InMemoryKnowledgeStore } from './knowledgeStoreFake.js';
+
+async function run(name: string, args: Record<string, unknown>): Promise<Record<string, any>> {
+  const tool = createKnowledgeBasePlugin().tools.find((t) => t.name === name)!;
+  const result = await tool.executor(args);
+  return JSON.parse(typeof result === 'string' ? result : result.content);
+}
+
+const voter = { projectId: 'earlyvote', taskId: 'earlyvote:default' };
+const llama = { projectId: 'llama-cpp', taskId: 'llama-cpp:default' };
+const general = { projectId: 'general', taskId: 'general:default' };
+const inVoter = <T>(fn: () => Promise<T>) => runWithWorkspaceScope(voter, fn);
+const inLlama = <T>(fn: () => Promise<T>) => runWithWorkspaceScope(llama, fn);
+
+beforeEach(() => {
+  configureKnowledgeBase(resolveKnowledgeConfig({}, {}));
+  setKnowledgeStoreForTests(new InMemoryKnowledgeStore());
+  resetKnowledgeIndexCache();
+});
+
+afterEach(async () => {
+  await closeKnowledgeBase();
+  setKnowledgeStoreForTests(null);
+});
+
+const claim = (topic: string, title: string, content: string, scope = 'global') =>
+  ({ type: 'library', subtype: 'ml', topic, title, content, scope });
+
+describe('a question', () => {
+  it('gets only entries relevant to it, each with its relevance', async () => {
+    await inLlama(() => run('kb_add', claim('ggml', 'ggml allocator reshape views', 'The ggml graph allocator reuses reshape views.')));
+    await inLlama(() => run('kb_add', claim('ggml', 'Winter soup', 'A winter soup recipe, written while ggml compiled.')));
+    const found = await inLlama(() => run('kb_query', { question: 'ggml graph allocator reshape views' }));
+    expect(found.entries.map((e: { title: string }) => e.title)).toEqual(['ggml allocator reshape views']);
+    expect(found.entries[0].relevance).toBeGreaterThanOrEqual(0.74);
+  });
+
+  it('that nothing on file answers gets nothing, and is told the closest', async () => {
+    await inLlama(() => run('kb_add', claim('trellis', 'trellis.cpp image to 3D', 'trellis.cpp turns an image into a GLB mesh with counties of triangles.')));
+    const none = await inVoter(() => run('kb_query', { question: 'US counties early vote statistics by state' }));
+    expect(none.count).toBe(0);
+    expect(none.note).toMatch(/^Nothing on file is relevant to that question \(the closest, "trellis\.cpp image to 3D", has relevance 0\.\d+\)/);
+    const nothing = await inVoter(() => run('kb_query', { question: 'sourdough bread' }));
+    expect(nothing.note).toMatch(/^Nothing on file matches that question/);
+  });
+
+  it("finds the reader's entry when other projects' entries crowd the nearest ones", async () => {
+    for (let i = 0; i < 60; i += 1) {
+      await inLlama(() => run('kb_add', claim('mmq', `MMQ q8_0 kernel tuning note ${i}`, 'MMQ q8_0 kernel tuning on gfx1151', 'project')));
+    }
+    await inVoter(() => run('kb_add', claim('mmq', 'MMQ q8_0 kernel tuning', 'MMQ q8_0 kernel tuning on gfx1151 for this project', 'project')));
+    const found = await inVoter(() => run('kb_query', { question: 'MMQ q8_0 kernel tuning on gfx1151' }));
+    expect(found.entries.map((e: { title: string }) => e.title)).toEqual(['MMQ q8_0 kernel tuning']);
+  });
+
+  it('naming a topic is ranking, not filtering', async () => {
+    await inLlama(() => run('kb_add', claim('ggml', 'Winter soup', 'A winter soup recipe.')));
+    const ranked = await inLlama(() => run('kb_query', { topic: 'ggml', question: 'graph allocator' }));
+    expect(ranked.count).toBe(0);
+    await inLlama(() => run('kb_add', claim('ggml', 'Allocator', 'The graph allocator, briefly.')));
+    expect((await inLlama(() => run('kb_query', { topic: 'ggml', question: 'graph allocator soup' }))).count).toBe(2);
+  });
+
+  it('without a floor (guidelines, the owner) still returns the nearest', async () => {
+    await inLlama(() => run('kb_add', claim('trellis', 'trellis.cpp image to 3D', 'trellis.cpp turns an image into a mesh of counties and triangles.')));
+    const kb = getKnowledgeBase()!;
+    const nearest = await kb.query({ text: 'US counties early vote', visibleTo: voter });
+    expect(nearest.map((e) => e.title)).toEqual(['trellis.cpp image to 3D']);
+    expect(nearest[0].relevance).toBeLessThan(0.74);
+  });
+});
+
+describe('unfiltered reads', () => {
+  beforeEach(async () => {
+    await inLlama(() => run('kb_add', claim('ggml', 'Global ggml fact', 'ggml fact.')));
+    await inLlama(() => run('kb_add', claim('d3', 'Global d3 fact', 'd3 fact.')));
+    await inVoter(() => run('kb_add', claim('pandas', 'Our pandas convention', 'Use pyarrow dtypes.', 'project')));
+  });
+
+  it("kb_query returns the project's own knowledge, not a slice of the global pool", async () => {
+    const own = await inVoter(() => run('kb_query', {}));
+    expect(own.entries.map((e: { title: string }) => e.title)).toEqual(['Our pandas convention']);
+    expect(own.note).toMatch(/^This project's and task's own knowledge\. Global knowledge comes back for a question/);
+    const asked = await inVoter(() => run('kb_query', { scope: 'global' }));
+    expect(asked.entries.map((e: { title: string }) => e.title).sort()).toEqual(['Global d3 fact', 'Global ggml fact']);
+  });
+
+  it("kb_topics lists the project's topics and the rest as areas; a type lists that area", async () => {
+    const map = await inVoter(() => run('kb_topics', {}));
+    expect(map.here).toEqual([{ path: 'library/ml/pandas', entries: 1 }]);
+    expect(map.everywhere).toEqual([{ area: 'library/ml', topics: 3, entries: 3 }]);
+    const area = await inVoter(() => run('kb_topics', { type: 'library', subtype: 'ml' }));
+    expect(area.topics.map((t: { topic: string }) => t.topic)).toEqual(['d3', 'ggml', 'pandas']);
+  });
+});
+
+describe('filing', () => {
+  it("goes under the session's project unless said otherwise; in General, global", async () => {
+    expect((await inVoter(() => run('kb_add', { type: 'convention', subtype: 'data', topic: 'csv', title: 'CSV dialect', content: 'Semicolons.' }))).entry.scope).toBe('project:earlyvote');
+    expect((await inVoter(() => run('kb_add', { ...claim('d3', 'd3 v7 joins', 'selection.join replaces enter/exit.'), scope: 'global' }))).entry.scope).toBe('global');
+    expect((await runWithWorkspaceScope(general, () => run('kb_add', { type: 'api', subtype: 'android', topic: 'alarms', title: 'Exact alarms', content: 'Need a permission.' }))).entry.scope).toBe('global');
+  });
+
+  it('a global entry may not name this machine or session', async () => {
+    const refused = await inVoter(() => run('kb_add', { ...claim('ggml', 'Build', 'Build in /home/dev/llama.cpp with -DGGML_HIP=ON.'), scope: 'global' }));
+    expect(refused).toMatchObject({ ok: false, error: expect.stringMatching(/names '\/devel\/tools\/llama\.cpp'/) });
+    expect((await inVoter(() => run('kb_add', { ...claim('ggml', 'Build', 'Build in /home/dev/llama.cpp.'), scope: 'project' }))).ok).toBe(true);
+    const local = await inVoter(() => run('kb_add', { ...claim('ggml', 'Local build', 'Built in ~/src/x.'), scope: 'project' }));
+    const refiled = await inVoter(() => run('kb_update', { id: local.entry.id, reason: 'broader', scope: 'global' }));
+    expect(refiled).toMatchObject({ ok: false });
+  });
+
+  it('knows local detail from a general claim', () => {
+    expect(localDetail('Ran it in sess_1000000000000_00000000.')).toBe('sess_1000000000000_00000000');
+    expect(localDetail('Served on 192.0.2.20:2222.')).toBe('192.0.2.20');
+    expect(localDetail('ROCm lives in /opt/rocm/lib; headers in /usr/include.')).toBeUndefined();
+    expect(localDetail('Version 10.0.1.2 of the driver.')).toBeUndefined();
+    expect(localDetail('See `/home/x/notes.md`.')).toBe('/home/x/notes.md');
+  });
+});

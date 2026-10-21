@@ -80,8 +80,9 @@ describe('activity_log', () => {
       await logAs(llama, 'sess_a', 'Second step');
       expect((await run('kb_query', { question: 'step' })).count).toBe(0);
       expect((await run('kb_query', {})).entries.map((e: { title: string }) => e.title)).toEqual(['claim']);
-      expect((await run('kb_topics', {})).topics.map((t: { type: string; topic: string }) => `${t.type}/${t.topic}`))
-        .toEqual(['library/ggml']);
+      const topics = await run('kb_topics', {});
+      expect(topics.here.map((t: { path: string }) => t.path)).toEqual(['library/ml/ggml']);
+      expect(topics.everywhere).toEqual([{ area: 'library/ml', topics: 1, entries: 1 }]);
       // Two entries on one task are a log, not a conflict to consolidate.
       expect((await run('kb_find_conflicts', {})).groups).toEqual([]);
       // Asked for by type, it is there.

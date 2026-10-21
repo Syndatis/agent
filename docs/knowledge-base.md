@@ -36,11 +36,45 @@ Every entry carries one, and it decides who can read it.
 | `project` | inside one of the user's projects | that project's id |
 | `task` | for one task — a PR, a feature, a research question | that task's id |
 
-**Knowledge ABOUT a project is usually global.** How llama.cpp's allocator
+**Knowledge ABOUT a public project is global.** How llama.cpp's allocator
 works is true for anyone who reads that code, so it belongs to everyone;
 `project` scope is for what is only true *inside* the user's own project — its
-conventions, its private decisions. Getting this backwards is the easy mistake,
-which is why the default is `global` and the prompt section says so.
+conventions, its private decisions, and anything tied to this machine or
+checkout (paths, branches and forks, runs and their numbers, CI state).
+
+**The default is the session's project** (global in the General project), and
+global has to be said. It used to be the other way round, and a year of
+working notes went global: in October 2026 at least 270 of 1,416 global
+entries named local paths, forks, sessions or particular runs, and every new
+project read them. A global entry (added, or re-filed with `kb_update`) that
+names a local path (`/devel/…`, `/home/…`, `/media/…`, `/mnt/…`, `/tmp/…`,
+`~/…`), a session id or a LAN address is refused, with the reason.
+
+### Reading only what is relevant
+
+The base is read by every session, and it grows; nothing an agent reads
+returns all of it.
+
+- **A question gets only relevant entries** (`kb_query` with `question`), each
+  with its `relevance` (0–1; `1 − distance / 607`, roughly the cosine
+  similarity, since the engine stores every vector at norm 17.42 and searches
+  by squared L2). The floor is 0.74 (`minRelevance`; `SYNDATIS_KB_MIN_RELEVANCE`
+  overrides it), calibrated on the live base: a question it can answer had its
+  best hit at 0.77–0.88, an unrelated one (cooking, tax law, election data) at
+  0.53–0.67. When nothing passes, the answer says so and names the closest
+  entry. Naming a `topic` turns the floor off: the reader asked for that topic.
+- **The store cannot filter by scope or type while it searches**, so it is
+  asked for more than wanted; a gated search that found too few looks wider
+  (×4, up to 800) until enough visible entries pass, the candidates fall below
+  the floor, or the store runs out. Before, another project's entries could
+  fill the nearest 52 and leave the reader with nothing.
+- **Unfiltered reads are the reader's own**: `kb_query` with neither a question
+  nor a filter returns this project's and task's entries; `kb_topics` without
+  a type lists those topics and the rest as areas (`library/ml`, 262 entries);
+  with a type it lists that area's topics (150 at most). The topic index in the
+  system prompt has the same shape.
+- Callers that rank on their own (guideline matching, the owner's
+  `/api/knowledge` view) set no floor and get the nearest entries as before.
 
 A query returns global knowledge plus the reader's own project and task, and
 nothing else: one project's knowledge never reaches another. A caller outside

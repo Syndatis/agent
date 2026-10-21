@@ -46,6 +46,17 @@ export const CONFLICTS_WITH_RELATION_V1 = 'CONFLICTS_WITH';
 export const DEFAULT_EMBEDDING_MODEL = 'huggingface/mixedbread-ai/mxbai-embed-large-v1';
 
 /**
+ * Calibrated on the live base (2026-10-21, mxbai-embed-large-v1, 4,800
+ * vectors): the best hit for a question the base can answer sat at relevance
+ * 0.77–0.88, for an unrelated one (cooking, tax law, election statistics) at
+ * 0.53–0.67; within an answer, hits past ~0.74 stop being about the subject.
+ * The engine stores every vector at norm 17.42 and searches by squared L2, so
+ * distance = 607 · (1 − cosine).
+ */
+export const DEFAULT_MIN_RELEVANCE = 0.74;
+export const DEFAULT_SIMILARITY_SCALE = 607.15;
+
+/**
  * The activity log: what sessions did and when, filed as
  * `activity-log/<projectId>/<taskId>`. A record, not a claim — so an agent's
  * untyped query, the topic index and consolidation leave it out (it would
@@ -93,7 +104,12 @@ const SUPERSEDED_SEARCH_TEXT = '[superseded]';
 
 export interface KnowledgeBaseOptions {
   embeddingModel?: string;
+  /** relevance = 1 − distance / this (see DEFAULT_SIMILARITY_SCALE). */
+  similarityScale?: number;
 }
+
+/** The widest a relevance-gated search looks before giving up on finding more. */
+const MAX_SIMILAR_FETCH = 800;
 
 export interface ResolveInput {
   winnerId: string;
@@ -315,22 +331,14 @@ export class KnowledgeBase {
     if (query.scopeId?.trim()) filter.scope_id = query.scopeId.trim();
     const scoped = scopeFilter(query);
     const shown = hidesActivity(query);
-    const visible = (e: KnowledgeEntry) => scoped(e) && shown(e);
+    const visible = (e: KnowledgeEntry) => scoped(e) && shown(e) && (!query.ownOnly || e.scope !== 'global');
     const statuses: KnowledgeStatus[] = query.includeSuperseded ? ['active', 'conflict', 'superseded'] : LIVE;
 
     if (query.text?.trim()) {
       const text = query.text.trim();
       if (!this.similarityUnavailable) {
         try {
-          const candidates = await this.store.findSimilar(
-            KNOWLEDGE_EMBEDDING,
-            text,
-            Math.min(limit * SIMILARITY_OVERFETCH + SIMILARITY_OVERFETCH_FLOOR, MAX_QUERY_LIMIT * SIMILARITY_OVERFETCH),
-          );
-          return candidates
-            .map(fromObject)
-            .filter((e) => matches(e, filter) && visible(e) && statuses.includes(e.status))
-            .slice(0, limit);
+          return await this.similar(text, limit, query.minRelevance, (e) => matches(e, filter) && visible(e) && statuses.includes(e.status));
         } catch (err) {
           // A store without a working similarity search (an older engine, a
           // missing embedding model) still holds the entries: fall back to
@@ -361,6 +369,36 @@ export class KnowledgeBase {
       .slice(0, limit);
   }
 
+  /**
+   * The entries nearest a question that `keep` accepts, with their relevance.
+   * The store cannot filter by scope or type while it searches, so it is asked
+   * for more than wanted; with a relevance floor, a search that found too few
+   * looks wider (other projects' knowledge can crowd out the reader's) until
+   * enough are found, the candidates fall below the floor, or the store has
+   * no more. Without a floor it is one search, as before.
+   */
+  private async similar(
+    text: string,
+    limit: number,
+    minRelevance: number | undefined,
+    keep: (e: KnowledgeEntry) => boolean,
+  ): Promise<KnowledgeEntry[]> {
+    const scale = this.options.similarityScale ?? DEFAULT_SIMILARITY_SCALE;
+    let fetch = Math.min(limit * SIMILARITY_OVERFETCH + SIMILARITY_OVERFETCH_FLOOR, MAX_QUERY_LIMIT * SIMILARITY_OVERFETCH);
+    for (;;) {
+      const candidates = (await this.store.findSimilar(KNOWLEDGE_EMBEDDING, text, fetch)).map((o) => withRelevance(o, scale));
+      const kept = candidates.filter((e) => keep(e) && (minRelevance === undefined || e.relevance === undefined || e.relevance >= minRelevance));
+      const farthest = candidates.at(-1)?.relevance;
+      const done = minRelevance === undefined
+        || kept.length >= limit
+        || candidates.length < fetch
+        || (farthest !== undefined && farthest < minRelevance)
+        || fetch >= MAX_SIMILAR_FETCH;
+      if (done) return kept.slice(0, limit);
+      fetch = Math.min(fetch * 4, MAX_SIMILAR_FETCH);
+    }
+  }
+
   /** The live (type, subtype, topic) index — what is on file, at a glance. */
   async topics(
     scope: {
@@ -384,8 +422,9 @@ export class KnowledgeBase {
     const index = new Map<string, KnowledgeTopic>();
     for (const e of live) {
       const key = `${e.type}/${e.subtype}/${e.topic}`;
-      const t = index.get(key) ?? { type: e.type, subtype: e.subtype, topic: e.topic, count: 0, conflicts: 0, updatedAt: '' };
+      const t = index.get(key) ?? { type: e.type, subtype: e.subtype, topic: e.topic, count: 0, own: 0, conflicts: 0, updatedAt: '' };
       t.count += 1;
+      if (e.scope !== 'global') t.own = (t.own ?? 0) + 1;
       if (e.status === 'conflict') t.conflicts += 1;
       if (e.updatedAt > t.updatedAt) t.updatedAt = e.updatedAt;
       index.set(key, t);
@@ -786,6 +825,14 @@ function toObject(entry: KnowledgeEntry): StoreObject {
       updated_at: entry.updatedAt,
     },
   };
+}
+
+/** An entry from a similarity search, with how relevant the engine found it. */
+function withRelevance(obj: StoreObject, scale: number): KnowledgeEntry {
+  const entry = fromObject(obj);
+  const distance = Number(obj.properties?._similarity_score);
+  if (Number.isFinite(distance)) entry.relevance = Math.round(Math.max(0, Math.min(1, 1 - distance / scale)) * 100) / 100;
+  return entry;
 }
 
 export function fromObject(obj: StoreObject): KnowledgeEntry {

@@ -1,6 +1,6 @@
 import type { Tool, ToolParameter } from '@syndatis-agent/core/classes/LLMExecutor';
 import { getSessionContext } from '@syndatis-agent/core/lib/session-context';
-import { ConnectionService, getWorkspaceRegistry, openKnowledgeBase, PersonaService, WorkflowService } from '@syndatis-agent/core/services';
+import { ConnectionService, getKnowledgeConfig, getWorkspaceRegistry, openKnowledgeBase, PersonaService, WorkflowService } from '@syndatis-agent/core/services';
 import type { CodingSessionParams } from '@syndatis-agent/session-view';
 
 import { ChatSession } from '../sessions/ChatSession.js';
@@ -85,7 +85,7 @@ export function createCoordinatorTools(manager: SessionManager): Tool[] {
       const visibleTo = scope(input);
       const access = await openKnowledgeBase();
       if (!access.kb) return { available: false, error: access.error ?? 'Knowledge base is disabled.' };
-      return { available: true, scope: visibleTo, entries: await access.kb.query({ text: required(input, 'question'), visibleTo, limit: 8 }) };
+      return { available: true, scope: visibleTo, entries: await access.kb.query({ text: required(input, 'question'), visibleTo, limit: 8, minRelevance: getKnowledgeConfig().minRelevance }) };
     }),
     tool('workspace_create', 'Create a project or a task. Supply projectId to create a task inside that project.', [string('name', true), string('projectId'), string('description')], async (input) => {
       const registry = getWorkspaceRegistry();

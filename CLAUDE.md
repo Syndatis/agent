@@ -572,6 +572,12 @@ identical results) and stop at 45 s with `truncated: true`.
   protocol ("query before relying, record after") rides the system prompt of
   every chat and persona subagent carrying the plugin. `knowledge-consolidator`
   is the maintenance workflow.
+- **Agents read only what is relevant** (details in the docs): a question
+  returns entries above a calibrated relevance floor (0.74), looking wider when
+  other projects' entries crowd the nearest; unfiltered `kb_query` /
+  `kb_topics` return the reader's own knowledge plus a map of the rest by area.
+  `kb_add` files under the session's project unless told `global`, and refuses
+  a global entry naming a local path, session or LAN host.
 - **Two views.** Agents read it through their tools, scoped to their session.
   The user reads it through `/api/knowledge`, which is NOT scope-filtered —
   the base is theirs — and which answers 503 with a reason when the engine is

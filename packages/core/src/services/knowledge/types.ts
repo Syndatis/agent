@@ -70,6 +70,12 @@ export interface KnowledgeEntry {
   note?: string;
   createdAt: string;
   updatedAt: string;
+  /**
+   * How close the entry is to the question it answered (0–1), when it came
+   * from a free-text query: 1 − distance / the embedding's scale, so roughly
+   * the cosine similarity. Absent otherwise.
+   */
+  relevance?: number;
 }
 
 export interface NewKnowledgeEntry {
@@ -130,6 +136,15 @@ export interface KnowledgeQuery {
   topic?: string;
   /** Free text: a question or a description; matched semantically. */
   text?: string;
+  /**
+   * With `text`: leave out entries less relevant than this (0–1, see
+   * `KnowledgeEntry.relevance`), searching wider until enough relevant ones
+   * the reader may see are found. An agent's question sets it; without it the
+   * nearest entries come back however far they are.
+   */
+  minRelevance?: number;
+  /** Only the reader's own project and task, not global knowledge. */
+  ownOnly?: boolean;
   limit?: number;
   includeSuperseded?: boolean;
 }
@@ -140,6 +155,8 @@ export interface KnowledgeTopic {
   topic: string;
   /** Live entries (active + conflict). */
   count: number;
+  /** Of those, the ones filed under the reader's own project or task. */
+  own?: number;
   conflicts: number;
   updatedAt: string;
 }

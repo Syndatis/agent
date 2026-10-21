@@ -14,7 +14,7 @@ import path from 'node:path';
 import { FileService } from '../FileService.js';
 
 import { GrizabellaClient } from './GrizabellaClient.js';
-import { DEFAULT_EMBEDDING_MODEL, KnowledgeBase } from './KnowledgeBase.js';
+import { DEFAULT_EMBEDDING_MODEL, DEFAULT_MIN_RELEVANCE, DEFAULT_SIMILARITY_SCALE, KnowledgeBase } from './KnowledgeBase.js';
 import type { KnowledgeStore } from './types.js';
 
 export * from './KnowledgeBase.js';
@@ -30,6 +30,10 @@ export interface KnowledgeBaseConfig {
   embeddingModel: string;
   startupTimeoutMs?: number;
   requestTimeoutMs?: number;
+  /** An agent's question gets entries at least this relevant (0–1); see KnowledgeQuery.minRelevance. */
+  minRelevance: number;
+  /** The embedding's distance scale: relevance = 1 − distance / scale. */
+  similarityScale: number;
 }
 
 export const DEFAULT_KB_COMMAND = 'grizabella-mcp';
@@ -54,6 +58,8 @@ export function resolveKnowledgeConfig(
     embeddingModel: str(pluginConfig.embeddingModel) ?? DEFAULT_EMBEDDING_MODEL,
     startupTimeoutMs: num(pluginConfig.startupTimeoutMs),
     requestTimeoutMs: num(pluginConfig.requestTimeoutMs),
+    minRelevance: num(Number(env.SYNDATIS_KB_MIN_RELEVANCE)) ?? num(pluginConfig.minRelevance) ?? DEFAULT_MIN_RELEVANCE,
+    similarityScale: num(pluginConfig.similarityScale) ?? DEFAULT_SIMILARITY_SCALE,
   };
 }
 
@@ -80,7 +86,7 @@ export function getKnowledgeConfig(): KnowledgeBaseConfig {
 /** For tests: use an in-memory store instead of a spawned server. */
 export function setKnowledgeStoreForTests(testStore: KnowledgeStore | null): void {
   store = testStore;
-  instance = testStore ? new KnowledgeBase(testStore, { embeddingModel: getKnowledgeConfig().embeddingModel }) : null;
+  instance = testStore ? new KnowledgeBase(testStore, { embeddingModel: getKnowledgeConfig().embeddingModel, similarityScale: getKnowledgeConfig().similarityScale }) : null;
   lastFailure = null;
 }
 
@@ -97,7 +103,7 @@ export function getKnowledgeBase(): KnowledgeBase | null {
       startupTimeoutMs: cfg.startupTimeoutMs,
       requestTimeoutMs: cfg.requestTimeoutMs,
     });
-    instance = new KnowledgeBase(store, { embeddingModel: cfg.embeddingModel });
+    instance = new KnowledgeBase(store, { embeddingModel: cfg.embeddingModel, similarityScale: cfg.similarityScale });
   }
   return instance;
 }

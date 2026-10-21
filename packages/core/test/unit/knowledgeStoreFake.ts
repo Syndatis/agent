@@ -120,7 +120,9 @@ export class InMemoryKnowledgeStore implements KnowledgeStore {
       .filter(({ score }) => score > 0)
       .sort((a, b) => b.score - a.score)
       .slice(0, limit)
-      .map(({ o }) => o);
+      // As the engine does: the distance rides along as `_similarity_score`
+      // (squared L2 on its scaled vectors, i.e. 607 · (1 − cosine)).
+      .map(({ o, score }) => ({ ...o, properties: { ...o.properties, _similarity_score: 607.15 * (1 - score) } }));
   }
 
   async close(): Promise<void> {

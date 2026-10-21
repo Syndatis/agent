@@ -160,11 +160,14 @@ describe('knowledge-base plugin', () => {
 describe('the system-prompt section', () => {
   it('renders the topic index compactly', () => {
     expect(renderTopicIndex([])).toBe('(nothing on file yet)');
+    // The reader's own topics by name; everything, as areas by size.
     expect(renderTopicIndex([
-      { type: 'library', subtype: 'ml', topic: 'ggml', count: 4, conflicts: 1, updatedAt: '' },
-      { type: 'library', subtype: 'ml', topic: 'llama.cpp', count: 7, conflicts: 0, updatedAt: '' },
-      { type: 'library', subtype: 'web', topic: 'd3', count: 2, conflicts: 0, updatedAt: '' },
-    ])).toBe('library/ml: ggml (4, 1 in conflict), llama.cpp (7); library/web: d3 (2)');
+      { type: 'library', subtype: 'ml', topic: 'ggml', count: 4, own: 2, conflicts: 1, updatedAt: '' },
+      { type: 'library', subtype: 'ml', topic: 'llama.cpp', count: 7, own: 0, conflicts: 0, updatedAt: '' },
+      { type: 'library', subtype: 'web', topic: 'd3', count: 2, own: 0, conflicts: 0, updatedAt: '' },
+    ])).toBe('this project and task — library/ml: ggml (2, 1 in conflict). Everywhere, by area (ask kb_query a question, or kb_topics with a type): library/ml 11, library/web 2');
+    expect(renderTopicIndex([{ type: 'library', subtype: 'web', topic: 'd3', count: 2, conflicts: 0, updatedAt: '' }]))
+      .toBe('Everywhere, by area (ask kb_query a question, or kb_topics with a type): library/web 2');
     expect(renderTopicIndex([{ type: 'a', subtype: 'b', topic: 'x'.repeat(50), count: 1, conflicts: 0, updatedAt: '' }], 20)).toHaveLength(20);
   });
 
@@ -177,7 +180,7 @@ describe('the system-prompt section', () => {
 
     await refreshKnowledgeIndex();
     const after = appendKnowledgeContext('BASE');
-    expect(after.prompt).toContain('Topics currently on file here: library/ml: ggml (1)');
+    expect(after.prompt).toContain('Knowledge on file: Everywhere, by area (ask kb_query a question, or kb_topics with a type): library/ml 1');
   });
 
   it('leaves the prompt alone when the base is off or unavailable', async () => {
