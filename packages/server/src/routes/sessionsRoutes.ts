@@ -2,6 +2,7 @@ import type { Request } from 'express';
 import { Router } from 'express';
 
 import { executionSettings, validateCodingSettings } from '../services/execution-settings.js';
+import { ChatSession } from '../sessions/ChatSession.js';
 import { SessionConflictError } from '../sessions/Session.js';
 import type { SessionManager } from '../sessions/SessionManager.js';
 import { initSSE } from '../types/external-agent.js';
@@ -177,6 +178,33 @@ export function createSessionsRouter(manager: SessionManager): Router {
     }
   });
 
+  // A top-level chat's goal: set it, change its state, or clear it (state "off").
+  router.put('/:id/goal', async (req, res, next) => {
+    try {
+      const session = manager.getSession(req.params.id) ?? await manager.getOrResumeSession(req.params.id);
+      if (!session) {
+        res.status(404).json({ error: `Session '${req.params.id}' not found.` });
+        return;
+      }
+      if (!(session instanceof ChatSession)) {
+        res.status(400).json({ error: 'Only a chat can have a goal.' });
+        return;
+      }
+      const { state, text } = req.body ?? {};
+      if (!['on', 'paused', 'aborted', 'realized', 'off'].includes(state) || (text !== undefined && typeof text !== 'string')) {
+        res.status(400).json({ error: 'state must be one of on, paused, aborted, realized, off; text, when given, a string.' });
+        return;
+      }
+      try {
+        res.json({ goal: await session.setGoal({ state, text }, 'user') });
+      } catch (err) {
+        res.status(400).json({ error: (err as Error).message });
+      }
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.post('/:id/input', async (req, res) => {
     // An idle session may have left memory; bring it back rather than 404.
     const session = manager.getSession(req.params.id) ?? await manager.getOrResumeSession(req.params.id);
@@ -321,9 +349,19 @@ export function createSessionsRouter(manager: SessionManager): Router {
       typeof lastEventId === 'string' && /^\d+$/.test(lastEventId)
         ? parseInt(lastEventId, 10)
         : 0;
-    session.sseInstrumentation.registerClient(session.id, res, {
+    const onClose = () => {
+      // Only THIS connection — other tabs viewing the session live on.
+      session.sseInstrumentation.unregisterClient(session.id, res);
+    };
+    req.on('close', onClose);
+    res.on('close', onClose);
+
+    // The replay reads older events from the store, so it is awaited: what
+    // follows must arrive after it, not in the middle of the history.
+    await session.sseInstrumentation.registerClient(session.id, res, {
       replaySince,
       replayFilter: () => true,
+      replayStatus: () => session.status,
     });
 
     // Belt-and-suspenders: if this run is paused awaiting human input,
@@ -334,16 +372,9 @@ export function createSessionsRouter(manager: SessionManager): Router {
     // input form. Sourced from the authoritative pending-input map.
     // Emitted last so it wins over any stale state in the replayed history.
     const pendingInputEvent = manager.getPendingHumanInputEvent(session.id);
-    if (pendingInputEvent) {
+    if (pendingInputEvent && !res.writableEnded) {
       res.write(`data: ${JSON.stringify(pendingInputEvent)}\n\n`);
     }
-
-    const onClose = () => {
-      // Only THIS connection — other tabs viewing the session live on.
-      session.sseInstrumentation.unregisterClient(session.id, res);
-    };
-    req.on('close', onClose);
-    res.on('close', onClose);
   });
 
   return router;

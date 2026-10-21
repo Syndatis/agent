@@ -18,6 +18,7 @@ import path from 'node:path';
 import type { LLMExecutor } from '@syndatis-agent/core/classes/LLMExecutor';
 import { ConnectionService, FileService, getWorkspaceRegistry } from '@syndatis-agent/core/services';
 import type {
+  ChatGoal,
   DashboardData,
   DashboardSessionRef,
   DashboardTask,
@@ -68,6 +69,7 @@ interface Node {
   summary: string;
   /** A workflow run's [start, end], which has no event buckets. */
   interval?: [number, number];
+  goal?: ChatGoal;
 }
 
 interface Tree {
@@ -241,6 +243,7 @@ export class TaskDashboard {
         updatedAt: Math.max(ms(snapshot.updatedAt), ms(lastEvent)),
         live: true,
         summary: snapshot.error ? clip(snapshot.error, 600) : lastAssistant(snapshot.messages),
+        goal: meta.goal as ChatGoal | undefined,
       });
     }
     return nodes;
@@ -261,6 +264,7 @@ export class TaskDashboard {
       updatedAt: ms(head.updatedAt),
       live: false,
       summary: '',
+      goal: head.goal,
     };
   }
 
@@ -350,6 +354,7 @@ export class TaskDashboard {
       active: busy.filter((n) => n.id !== root.id).sort((a, b) => b.updatedAt - a.updatedAt).map(TaskDashboard.ref),
       pause,
       report: this.reports.get(root.id),
+      ...(root.goal ? { goal: { text: root.goal.text, state: root.goal.state, outcome: root.goal.outcome, stoppedAt: root.goal.stoppedAt } } : {}),
     };
   }
 
@@ -606,6 +611,10 @@ export class TaskDashboard {
     await this.store?.deletePause(id);
     void session.sendMessage(message).catch((err) => console.warn(`[TaskDashboard] resume ${id}:`, err));
     return { accepted: true, message };
+  }
+
+  async isPaused(id: string): Promise<boolean> {
+    return (await this.pauses()).has(id);
   }
 
   /** The user wrote to a paused task themselves: it is no longer paused. */

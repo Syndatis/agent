@@ -656,6 +656,12 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       return state;
     }
 
+    case 'goal_updated': {
+      const content = goalNotice(data as { goal?: { text?: string; state?: string; outcome?: string; stoppedAt?: string } | null; previousState?: string; by?: string });
+      if (content) state.entries.push({ kind: 'notice', id: nextId(), ts, level: 'info', content, path: currentPath(state) });
+      return state;
+    }
+
     case 'workflow_interrupted': {
       state.status = 'interrupted';
       state.sending = false;
@@ -689,6 +695,15 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
     }
 
     case 'session_status': {
+      state.status = normaliseStatus(str(data.status));
+      state.sending = state.status === 'running';
+      return state;
+    }
+
+    // The end of the server's replay carries the session's actual status: a
+    // replayed log alone cannot (a failed turn's error is not stored).
+    case 'replay_complete': {
+      if (!str(data.status)) return state;
       state.status = normaliseStatus(str(data.status));
       state.sending = state.status === 'running';
       return state;
@@ -1926,4 +1941,29 @@ function describeToolSpill(data: Record<string, unknown>): string {
   const shown = count(data.truncatedLength);
   const where = optStr(data.persistedTo) ? ` Full output: ${optStr(data.persistedTo)}` : '';
   return `Long result from ${tool}${total ? ` (${total} chars)` : ''} saved to a file; the agent sees ${shown ? `the first ${shown} chars` : 'a shortened copy'}.${where}`;
+}
+
+/** The transcript line for a goal change (set, paused, met, unreachable, cleared, held after a stop). */
+export function goalNotice(data: {
+  goal?: { text?: string; state?: string; outcome?: string; stoppedAt?: string } | null;
+  previousState?: string;
+  by?: string;
+}): string {
+  const goal = data.goal;
+  if (!goal) return 'Goal cleared.';
+  const text = goal.text ? `"${goal.text}"` : '';
+  const outcome = goal.outcome ? `: ${goal.outcome}` : '';
+  switch (goal.state) {
+    case 'on':
+      if (goal.stoppedAt) return 'Goal on hold: the chat was stopped. Reminders resume after its next turn.';
+      return data.previousState === 'on' ? `Goal changed: ${text}` : `Goal ${data.previousState && data.previousState !== 'off' ? 'back on' : 'set'}: ${text}`;
+    case 'paused':
+      return `Goal paused${outcome || '.'}`;
+    case 'realized':
+      return `Goal met${outcome || '.'}`;
+    case 'aborted':
+      return data.by === 'agent' ? `Goal unreachable${outcome}` : `Goal aborted${outcome || '.'}`;
+    default:
+      return '';
+  }
 }

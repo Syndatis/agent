@@ -47,6 +47,8 @@ const STATUS_EVENTS = new Set([
   'agent_response',
   'human_input_required',
   'human_input_received',
+  // The end of the replay carries the session's actual status.
+  'replay_complete',
   // Not a status change, but the Sessions view shows titles — nudge it to
   // repaint when an auto/generated title lands mid-session.
   'title_updated',

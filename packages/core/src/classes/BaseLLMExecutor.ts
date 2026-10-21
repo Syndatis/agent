@@ -435,6 +435,12 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         this.tools.push(tool);
     }
 
+    removeTool(name: string): boolean {
+        const before = this.tools.length;
+        this.tools = this.tools.filter((t) => t.name !== name);
+        return this.tools.length < before;
+    }
+
     getTools(): Tool[] {
         return this.tools;
     }

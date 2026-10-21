@@ -237,6 +237,8 @@ export const initializeServer = async (
   const sessionManager = new SessionManager(workflowManager, chatHistoryStore, sessionStore);
   // Idle sessions leave memory and come back from the store when next used.
   sessionManager.startIdleUnloading();
+  // Chats with a goal on are reminded of it when they come to rest.
+  sessionManager.goals.start();
   // The dashboard timeline's activity for events stored before it was kept (once, in the background).
   setTimeout(() => {
     void chatHistoryStore.backfillActivity()

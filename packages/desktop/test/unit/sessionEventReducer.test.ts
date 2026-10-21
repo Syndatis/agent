@@ -226,4 +226,28 @@ describe('desktop session event projection', () => {
     expect(prettyEmitter('root__planner__reviewer')).toBe('reviewer');
     expect(prettyEmitter('root')).toBe('root');
   });
+
+  it('a running chat whose replay lands before its snapshot stays running (the replay end says so)', () => {
+    let state = initialSessionViewState();
+    for (const next of [
+      event('message_user', { content: 'first' }),
+      event('done', { status: 'idle' }),
+      event('message_user', { content: 'second' }),
+      event('replay_complete', { replayed: 3, since: 0, status: 'running' }),
+    ]) state = applySessionEvent(state, next);
+    state = seedSessionViewState(state, { status: 'running' });
+    expect(state.liveStatus).toBe('running');
+    expect(state.sending).toBe(true);
+  });
+
+  it('a settled status is not overridden by an older snapshot, and a failed last turn unlocks', () => {
+    let state = applySessionEvent(initialSessionViewState(), event('message_user', { content: 'go' }));
+    state = applySessionEvent(state, event('replay_complete', { replayed: 1, since: 0, status: 'error' }));
+    expect(state.sending).toBe(false);
+    state = seedSessionViewState(state, { status: 'running' });
+    expect(state.liveStatus).toBe('error');
+    expect(state.sending).toBe(false);
+    expect(state.execLog).toHaveLength(applySessionEvent(initialSessionViewState(), event('message_user', { content: 'go' })).execLog.length);
+  });
 });
+

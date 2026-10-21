@@ -390,6 +390,31 @@ project's overview is its row under Projects.
   in `app_state`. Coordinator tools gained `workspace_tasks`,
   `workspace_pause` and `workspace_resume`.
 
+#### Chat goals
+
+`sessions/chat-goal.ts` (rules, tools, prompt, reminder),
+`services/goal-driver.ts` (reminders), `PUT /api/agent-sessions/:id/goal`,
+`components/GoalControl.tsx` (the pill in a chat's header).
+
+- A **top-level** native chat can carry a goal: `on`, `paused`, `aborted`,
+  `realized`, or none (`off` clears it). Stored in `chat_history.goal`, shown
+  in the snapshot metadata, changes go into the transcript as `goal_updated`.
+- **While it is on** the chat has `goal_met` / `goal_unreachable` (removed
+  otherwise, `executor.removeTool`), and its system prompt states the goal.
+  `goal_unreachable` is for a hard blocker only, and needs the blocker and
+  the alternatives considered. A decision is never a blocker: the prompt,
+  the reminder and the tool all tell the model to decide (consulting
+  subagents or planning if useful) and carry on rather than ask.
+- **Reminders**: when the chat comes to rest it is reminded 15 s later, not
+  while it is busy, stopped (`stoppedAt`, lifted by its next turn), paused on
+  the dashboard, or waiting on something it started. A sweep every minute
+  picks up goals after a restart.
+- **Loop guards**: 3 reminders in a row answered without a tool call, or 5
+  failed turns in a row, pause the goal with the reason; failures back the
+  reminders off (1, 3, 9 … 30 min).
+- The dashboard shows each task's goal; the coordinator can set one
+  (`workspace_goal`).
+
 #### Server memory: what a session keeps loaded
 
 The API server ran out of JavaScript heap after 20 hours (2026-10-16): every
@@ -407,7 +432,11 @@ each save, and nothing ever left memory. Now:
   event the store does not have yet (`markPersisted`). A client opening a
   session is replayed the older part from the store, page by page, then the
   tail; live events wait until the replay has caught up, so nothing arrives
-  out of order. Resume loads the tail; `settleInterruptedTurn` reads every
+  out of order. **The end of the replay (`replay_complete`) carries the
+  session's status**, and every client applies it: a replayed log cannot say
+  it (a failed turn's `error` is not stored), and a client that reduced the
+  replay before its snapshot arrived showed a running chat as idle — composer
+  open, no stop button. Resume loads the tail; `settleInterruptedTurn` reads every
   run start/finish from the store (a cut-off run's start can be long out of
   the tail); `session_history` reads the store plus whatever is not written
   yet.

@@ -28,6 +28,13 @@ export interface RegisterClientOptions {
   replaySince?: number;
   /** Only events passing this predicate are replayed. No filter = no replay. */
   replayFilter?: (event: SessionWireEvent) => boolean;
+  /**
+   * The session's status as the replay ends, sent with `replay_complete`. A
+   * replayed log cannot say it: a failed turn's error is not stored, and a
+   * client that reduced the replay before its snapshot arrived showed a
+   * running chat as idle (composer open, no stop button).
+   */
+  replayStatus?: () => string | undefined;
 }
 
 /**
@@ -260,7 +267,8 @@ export class SSEStreamInstrumentation implements Instrumentation {
     // so without this a client cannot tell a history being replayed from a
     // run in progress. No `id:` line: it is not part of the log.
     try {
-      res.write(`data: ${JSON.stringify({ type: 'replay_complete', data: { replayed, since } })}\n\n`);
+      const status = opts.replayStatus?.();
+      res.write(`data: ${JSON.stringify({ type: 'replay_complete', data: { replayed, since, ...(status ? { status } : {}) } })}\n\n`);
     } catch {
       set.delete(client);
     }

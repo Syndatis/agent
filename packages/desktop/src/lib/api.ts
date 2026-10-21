@@ -34,7 +34,7 @@ import {
 import type { PersonaConfig } from '@syndatis-agent/core/services/PersonaService';
 import type { ConnectionConfig, ConnectionModalities } from '@syndatis-agent/core/types/connection';
 import type { StateGraphConfig } from '@syndatis-agent/core/types/state-machine';
-import type { CodingSessionParams, DashboardData, TaskPauseRecord, TaskStatusReport, WorkspaceActivity, WorkStatusFields, SessionAttachment, SessionEvent, SessionSnapshot  } from '@syndatis-agent/session-view';
+import type { ChatGoal, CodingSessionParams, DashboardData, GoalState, TaskPauseRecord, TaskStatusReport, WorkspaceActivity, WorkStatusFields, SessionAttachment, SessionEvent, SessionSnapshot  } from '@syndatis-agent/session-view';
 
 import { resolveFetch, usesNativeFetch } from './native-fetch';
 import { subscribeOverFetch } from './sse-fetch';
@@ -1251,6 +1251,15 @@ export async function pauseTask(sessionId: string): Promise<TaskPauseRecord> {
 /** Resume a paused task; it is sent where it stood, plus the note. */
 export async function resumeTask(sessionId: string, note?: string): Promise<void> {
   await request(`/api/dashboard/tasks/${encodeURIComponent(sessionId)}/resume`, { method: 'POST', body: JSON.stringify(note ? { note } : {}) });
+}
+
+/** Set, change or clear (state "off") a top-level chat's goal. */
+export async function setSessionGoal(sessionId: string, change: { state: GoalState | 'off'; text?: string }): Promise<ChatGoal | null> {
+  const { goal } = await request<{ goal: ChatGoal | null }>(`/api/agent-sessions/${encodeURIComponent(sessionId)}/goal`, {
+    method: 'PUT',
+    body: JSON.stringify(change),
+  });
+  return goal;
 }
 
 /** A quick status report on a task from the default connection's model. */

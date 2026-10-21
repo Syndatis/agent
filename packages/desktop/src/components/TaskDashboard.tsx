@@ -161,6 +161,11 @@ export default function TaskDashboard({ onOpenSession, onOpenProject }: Props) {
           <button type="button" className={styles.link} onClick={() => onOpenProject?.(task.projectId)}>{projectName(task.projectId)}</button>
           {scopeTask !== 'Default' && <span>/ {scopeTask}</span>}
         </div>
+        {task.goal && (
+          <p className={styles.goal} data-state={task.goal.stoppedAt && task.goal.state === 'on' ? 'held' : task.goal.state}>
+            <strong>Goal · {task.goal.stoppedAt && task.goal.state === 'on' ? 'on hold' : task.goal.state}</strong> {task.goal.text}
+          </p>
+        )}
         {task.summary && <p className={styles.summary}>{plainSummary(task.summary)}</p>}
         {task.pause && (
           <p className={styles.pauseLine}>

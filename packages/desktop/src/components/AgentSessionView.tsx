@@ -31,6 +31,7 @@ import {
   type SessionEventLike,
   type ToolCallEntry as SharedToolCallEntry,
   type SessionSnapshotLike,
+  type ChatGoal,
   type SessionAttachment,
   type ViewState as SharedViewState,
   sessionKindLabel,
@@ -58,6 +59,7 @@ import {
 import styles from './AgentSessionView.module.css';
 import DirectoryPicker from './DirectoryPicker';
 import ExecutionLog from './ExecutionLog';
+import GoalControl from './GoalControl';
 import Message, { MessageTextBlock, ThinkingBlock } from './Message';
 import { OUTLINE_ROOT_KEY, ancestorKeys } from './outline';
 import OutlineTree from './OutlineTree';
@@ -831,6 +833,9 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   onOpenProject,
 }) => {
   const [session, setSession] = useState<SessionSnapshot | null>(initialSession ?? null);
+  // The goal of a top-level chat: from the snapshot, then kept current by `goal_updated` events.
+  const [goal, setGoal] = useState<ChatGoal | null | undefined>(undefined);
+  const effectiveGoal = goal !== undefined ? goal : ((session?.metadata as { goal?: ChatGoal } | undefined)?.goal ?? null);
   const [loading, setLoading] = useState(!initialSession);
   // The server replays the session's history into the SSE stream before live
   // events. Gate the transcript on it so a freshly-opened session shows a
@@ -973,9 +978,15 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         if ((event as { type?: string }).type === 'replay_complete') {
           if (quiet) clearTimeout(quiet);
           setReplaying(false);
+          // It carries the session's status as the replay ends.
+          dispatch({ type: 'event', event });
+          dispatchShared({ type: 'event', event });
           return;
         }
         settle();
+        if ((event as { type?: string }).type === 'goal_updated') {
+          setGoal(((event as { data?: { goal?: ChatGoal | null } }).data?.goal) ?? null);
+        }
         dispatch({ type: 'event', event });
         dispatchShared({ type: 'event', event });
       },
@@ -1277,6 +1288,9 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         </span>
         {(session.type !== 'chat' || !!session.metadata?.externalProvider) && (
           <span className={`${styles.statusBadge} ${statusBadgeClass}`}>{effectiveStatus}</span>
+        )}
+        {session.type === 'chat' && !session.metadata?.externalProvider && !session.metadata?.parentSessionId && (
+          <GoalControl sessionId={session.id} goal={effectiveGoal} onChange={setGoal} />
         )}
         {state.tokenUsage && (() => {
           const tu = state.tokenUsage;

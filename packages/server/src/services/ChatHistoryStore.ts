@@ -1,7 +1,7 @@
 import * as path from 'path';
 
 import { FileService } from '@syndatis-agent/core/services';
-import type { WorkspaceActivity } from '@syndatis-agent/session-view';
+import type { ChatGoal, WorkspaceActivity } from '@syndatis-agent/session-view';
 import { Database, open } from 'sqlite';
 import sqlite3 from 'sqlite3';
 
@@ -28,6 +28,7 @@ export interface SessionHead {
   createdAt: string;
   projectDirectory?: string;
   parentSessionId?: string;
+  goal?: ChatGoal;
 }
 
 export interface ChatHistoryRecord {
@@ -150,7 +151,7 @@ export class ChatHistoryStore {
     if (!cols.some((c) => c.name === 'task_id')) {
       await this.db.exec(`ALTER TABLE chat_history ADD COLUMN task_id TEXT`);
     }
-    for (const column of ['activity_status', 'external_state']) {
+    for (const column of ['activity_status', 'external_state', 'goal']) {
       if (!cols.some((c) => c.name === column)) await this.db.exec(`ALTER TABLE chat_history ADD COLUMN ${column} TEXT`);
     }
     await this.db.exec(
@@ -297,7 +298,7 @@ export class ChatHistoryStore {
     const unique = [...new Set(ids)];
     for (let i = 0; i < unique.length; i += EVENT_INSERT_CHUNK) {
       const chunk = unique.slice(i, i + EVENT_INSERT_CHUNK);
-      const rows = await db.all<Array<SessionHead & { projectDirectory: string | null; parentSessionId: string | null }>>(
+      const rows = await db.all<Array<Omit<SessionHead, 'goal'> & { projectDirectory: string | null; parentSessionId: string | null; goal: string | null }>>(
         `SELECT session_id AS id,
            COALESCE(json_extract(agent_config, '$.externalProvider'),
              CASE WHEN json_extract(agent_config, '$.coordinator') = 1 THEN 'coordinator' ELSE 'chat' END) AS kind,
@@ -306,7 +307,7 @@ export class ChatHistoryStore {
            COALESCE(task_id, COALESCE(project_id, 'general') || ':default') AS taskId,
            COALESCE(activity_status, 'idle') AS status, updated_at AS updatedAt, created_at AS createdAt,
            json_extract(agent_config, '$.projectDirectory') AS projectDirectory,
-           json_extract(agent_config, '$.parentSessionId') AS parentSessionId
+           json_extract(agent_config, '$.parentSessionId') AS parentSessionId, goal
          FROM chat_history WHERE session_id IN (${chunk.map(() => '?').join(', ')}) ORDER BY id ASC`,
         chunk,
       );
@@ -315,6 +316,7 @@ export class ChatHistoryStore {
           ...row,
           projectDirectory: row.projectDirectory ?? undefined,
           parentSessionId: row.parentSessionId ?? undefined,
+          goal: parseGoal(row.goal),
         });
       }
     }
@@ -533,6 +535,26 @@ export class ChatHistoryStore {
    * Used by the title-generation endpoint after an LLM-derived
    * summary; doesn't touch the message history.
    */
+  /** Set or clear (null) a chat's goal, on its newest row. */
+  async setGoal(sessionId: string, goal: ChatGoal | null): Promise<void> {
+    await this.assertReady().run(
+      `UPDATE chat_history SET goal = ?
+       WHERE id = (SELECT id FROM chat_history WHERE session_id = ? ORDER BY created_at DESC, id DESC LIMIT 1)`,
+      [goal ? JSON.stringify(goal) : null, sessionId],
+    );
+  }
+
+  /** The chats whose goal is on. */
+  async listGoalSessions(): Promise<Array<{ sessionId: string; goal: ChatGoal }>> {
+    const rows = await this.assertReady().all<Array<{ session_id: string; goal: string }>>(
+      `SELECT session_id, goal FROM chat_history WHERE goal IS NOT NULL AND json_extract(goal, '$.state') = 'on'`,
+    );
+    return rows.flatMap((row) => {
+      const goal = parseGoal(row.goal);
+      return goal ? [{ sessionId: row.session_id, goal }] : [];
+    });
+  }
+
   async setTitle(sessionId: string, title: string): Promise<void> {
     const db = this.assertReady();
     await db.run(
@@ -655,6 +677,7 @@ export class ChatHistoryStore {
     executorMessages?: Array<Record<string, unknown>>;
     activityStatus?: string;
     externalState?: Record<string, unknown>;
+    goal?: ChatGoal;
     createdAt?: string;
     updatedAt?: string;
     projectId?: string;
@@ -669,13 +692,14 @@ export class ChatHistoryStore {
       executor_history: string | null;
       activity_status: string | null;
       external_state: string | null;
+      goal: string | null;
       created_at: string;
       updated_at: string;
       project_id: string | null;
       task_id: string | null;
     }>(
       `SELECT message_history, agent_config, title, event_log, executor_history,
-              project_id, task_id, activity_status, external_state, created_at, updated_at FROM chat_history
+              project_id, task_id, activity_status, external_state, goal, created_at, updated_at FROM chat_history
          WHERE session_id = ?
          ORDER BY created_at DESC, id DESC
          LIMIT 1`,
@@ -717,6 +741,7 @@ export class ChatHistoryStore {
       executorMessages,
       activityStatus: row.activity_status ?? undefined,
       externalState: row.external_state ? JSON.parse(row.external_state) : undefined,
+      goal: parseGoal(row.goal),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       projectId: row.project_id ?? undefined,
@@ -806,6 +831,16 @@ export class ChatHistoryStore {
       await this.db.close();
       this.db = undefined;
     }
+  }
+}
+
+function parseGoal(raw: string | null | undefined): ChatGoal | undefined {
+  if (!raw) return undefined;
+  try {
+    const goal = JSON.parse(raw) as ChatGoal;
+    return goal && typeof goal.text === 'string' && typeof goal.state === 'string' ? goal : undefined;
+  } catch {
+    return undefined;
   }
 }
 

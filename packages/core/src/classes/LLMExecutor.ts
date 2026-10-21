@@ -249,6 +249,8 @@ export interface LLMExecutor {
     setName(name: string): void; 
     canUseTools(): boolean;
     addTool(tool: Tool): void;
+    /** Take a tool away (it is offered from the next request on). True when there was one. */
+    removeTool?(name: string): boolean;
     getTool(name: string): Tool | undefined;
     listTools(): Tool[];
     clearTools(): void;

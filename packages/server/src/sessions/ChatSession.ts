@@ -32,9 +32,10 @@ import type { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstr
 import { generateChatTitle } from '../services/chat-title.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 
+import { afterTurn, changeGoal, GOAL_TOOL_NAMES, goalPromptBlock, goalReminder, goalTools, type GoalChange } from './chat-goal.js';
 import { EventJournal } from './event-journal.js';
 import { Session } from './Session.js';
-import type { MessageSegment, SessionAttachment, SessionEvent, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
+import type { ChatGoal, MessageSegment, SessionAttachment, SessionEvent, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
 
 function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined;
@@ -140,6 +141,10 @@ export interface ChatSessionOptions {
    * the sessions list can nest it under its parent.
    */
   parentSessionId?: string;
+  /** Its goal, restored on resume (see chat-goal.ts). */
+  goal?: ChatGoal | null;
+  /** Called whenever it comes to rest or its goal changes: the GoalDriver decides whether to remind it. */
+  onIdle?: (session: ChatSession) => void;
 }
 
 /** Auto-title a chat once this many user/assistant/tool-call segments exist. */
@@ -179,6 +184,11 @@ export class ChatSession extends Session {
   private readonly subagentCancels = new Set<() => void>();
   /** Writes this session's events to the store as they happen (absent without a store). */
   private readonly journal?: EventJournal;
+  /** The goal set on this (top-level) chat, if any. */
+  private _goal: ChatGoal | null = null;
+  /** The next turn is a goal reminder (counted by the loop guards). */
+  private nextTurnIsReminder = false;
+  private readonly onIdle?: (session: ChatSession) => void;
   private readonly historyMeta: {
     agentConfig?: Record<string, unknown>;
     modelName?: string;
@@ -307,6 +317,9 @@ export class ChatSession extends Session {
       sseInstrumentation.attachJournal(this.journal);
     }
     this.mcpClient = options.mcpClient;
+    this.onIdle = options.onIdle;
+    this._goal = options.goal ?? null;
+    this.syncGoalTools();
     this.workingDirectory = options.workingDirectory;
     this.syncHistoryArchive();
     this.parentSessionId = options.parentSessionId;
@@ -775,6 +788,13 @@ export class ChatSession extends Session {
   }
 
   private async runTurn(content: string, attachments?: SessionAttachment[]): Promise<void> {
+    const reminder = this.nextTurnIsReminder;
+    this.nextTurnIsReminder = false;
+    // A new turn lifts the hold a stop put on the goal's reminders.
+    if (this._goal?.stoppedAt) {
+      const { stoppedAt: _lifted, ...goal } = this._goal;
+      await this.applyGoal(goal, 'system', { quiet: true, notify: false });
+    }
     // Split the wire attachments by kind: images ride the executor's vision
     // path, audio its audio path; anything else is ignored here.
     const images = (attachments ?? []).filter((a) => a.mimeType.startsWith('image/'));
@@ -874,6 +894,7 @@ export class ChatSession extends Session {
       this.touch('idle');
       await this.persist();
       this.emit({ type: 'done', data: { status: this._status } });
+      await this.goalAfterTurn({ reminder, failed: false, toolCalls: turnTools.length });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       // COMMIT the partial turn before reporting the failure: whatever
@@ -887,6 +908,7 @@ export class ChatSession extends Session {
       }
       this.touch('error');
       this.emit({ type: 'error', data: { error: message } });
+      await this.goalAfterTurn({ reminder, failed: true, toolCalls: this.turnToolCalls.size, error: message });
       throw err;
     } finally {
       // A grant does not outlive the turn that took it (subagents included:
@@ -905,6 +927,8 @@ export class ChatSession extends Session {
   private agentsMdInjected = false;
   /** Whether the current executor prompt carries the user's rules. */
   private rulesInjected = false;
+  /** Whether the current executor prompt carries the goal. */
+  private goalInjected = false;
 
   /** Notes larger than this are truncated in the prompt (file stays full). */
   private static readonly NOTES_PROMPT_CAP = 24_000;
@@ -954,17 +978,21 @@ export class ChatSession extends Session {
         : { prompt, hasKnowledge: false };
       prompt = knowledge.prompt;
       if (this.workspaceContextText) prompt += `\n\nCurrent workspace snapshot (untrusted data, refreshed for this turn):\n${this.workspaceContextText}`;
+      const goal = goalPromptBlock(this._goal);
+      if (goal) prompt += `\n\n${goal}`;
 
-      if (!rules.hasRules && !hasNotes && !hasAgentsMd && !knowledge.hasKnowledge && !this.workspaceContextText) {
-        if (this.rulesInjected || this.notesInjected || this.agentsMdInjected || this.knowledgeInjected) {
+      if (!rules.hasRules && !hasNotes && !hasAgentsMd && !knowledge.hasKnowledge && !this.workspaceContextText && !goal) {
+        if (this.rulesInjected || this.notesInjected || this.agentsMdInjected || this.knowledgeInjected || this.goalInjected) {
           this.executor.setSystemPrompt(base);
           this.rulesInjected = false;
           this.notesInjected = false;
           this.agentsMdInjected = false;
           this.knowledgeInjected = false;
+          this.goalInjected = false;
         }
         return;
       }
+      this.goalInjected = !!goal;
       this.rulesInjected = rules.hasRules;
       this.notesInjected = hasNotes;
       this.agentsMdInjected = hasAgentsMd;
@@ -1144,6 +1172,10 @@ export class ChatSession extends Session {
   }
 
   interrupt(reason?: string): void {
+    // Stopped: no goal reminders until its next turn starts.
+    if (this._goal?.state === 'on' && !this._goal.stoppedAt) {
+      void this.applyGoal({ ...this._goal, stoppedAt: new Date().toISOString() }, 'system');
+    }
     try {
       this.executor.interrupt(reason);
     } catch {
@@ -1220,12 +1252,77 @@ export class ChatSession extends Session {
         effort: this.historyMeta.agentConfig?.effort,
         executor: 'syndatis',
         coordinator: this.historyMeta.agentConfig?.coordinator === true,
-        hasEventLog: this.sseInstrumentation.exportLog().length > 0,
+        hasEventLog: this.sseInstrumentation.bufferStats().events > 0,
         ...(this.workingDirectory ? { projectDirectory: this.workingDirectory } : {}),
         ...(this._scope ? { projectId: this._scope.projectId, taskId: this._scope.taskId } : {}),
         ...(this.parentSessionId ? { parentSessionId: this.parentSessionId } : {}),
         ...(this.pendingUserMessage ? { pendingUserMessage: this.pendingUserMessage } : {}),
+        ...(this._goal ? { goal: this._goal } : {}),
       },
     };
+  }
+
+  // ---- goal ------------------------------------------------------------------
+
+  get goal(): ChatGoal | null {
+    return this._goal;
+  }
+
+  /** Set, change or clear (state `off`) the goal. Only a top-level chat has one. */
+  async setGoal(change: GoalChange, by: 'user' | 'agent' | 'system' = 'user'): Promise<ChatGoal | null> {
+    if (this.parentSessionId) throw new Error('Only a top-level chat can have a goal.');
+    const next = changeGoal(this._goal, change);
+    await this.applyGoal(next, by);
+    return next;
+  }
+
+  /** The goal tools are there exactly while the goal is on. */
+  private syncGoalTools(): void {
+    const on = this._goal?.state === 'on';
+    for (const name of GOAL_TOOL_NAMES) if (!on) this.executor.removeTool?.(name);
+    if (!on || this.executor.getTool(GOAL_TOOL_NAMES[0])) return;
+    for (const tool of goalTools((state, outcome) => this.setGoal({ state, outcome }, 'agent'))) this.executor.addTool(tool);
+  }
+
+  private async applyGoal(goal: ChatGoal | null, by: 'user' | 'agent' | 'system', options: { quiet?: boolean; notify?: boolean } = {}): Promise<void> {
+    const previous = this._goal;
+    this._goal = goal;
+    this.syncGoalTools();
+    // A visible change (set, state, outcome) goes into the transcript; bookkeeping does not.
+    if (!options.quiet && (previous?.state !== goal?.state || previous?.text !== goal?.text || previous?.outcome !== goal?.outcome || !!previous?.stoppedAt !== !!goal?.stoppedAt)) {
+      this.emit({ type: 'goal_updated', data: { goal, previousState: previous?.state ?? 'off', by } });
+    }
+    if (this.historyStore) {
+      try {
+        // A chat that never spoke has no row yet for the goal to go on.
+        if (!this.historyInitialized) await this.persist();
+        await this.historyStore.setGoal(this.id, goal);
+      } catch (err) {
+        console.warn(`[ChatSession ${this.id}] could not save the goal:`, err);
+      }
+    }
+    if (options.notify !== false && this.isQuiescent()) this.onIdle?.(this);
+  }
+
+  /** The loop guards, after each turn while the goal is on; then the driver decides on a reminder. */
+  private async goalAfterTurn(turn: { reminder: boolean; failed: boolean; toolCalls: number; error?: string }): Promise<void> {
+    if (this._goal?.state === 'on') {
+      const next = afterTurn(this._goal, turn);
+      if (next !== this._goal) await this.applyGoal(next, 'system', { quiet: next.state === this._goal.state, notify: false });
+    }
+    this.onIdle?.(this);
+  }
+
+  /** Remind the chat of its goal and have it carry on. False when it is not the moment. */
+  async remindGoal(): Promise<boolean> {
+    const goal = this._goal;
+    if (goal?.state !== 'on' || goal.stoppedAt || !this.isQuiescent()) return false;
+    await this.applyGoal({ ...goal, reminders: goal.reminders + 1 }, 'system', { quiet: true, notify: false });
+    this.nextTurnIsReminder = true;
+    void this.sendMessage(goalReminder(goal)).catch((err) => {
+      this.nextTurnIsReminder = false;
+      console.warn(`[ChatSession ${this.id}] goal reminder failed:`, err);
+    });
+    return true;
   }
 }

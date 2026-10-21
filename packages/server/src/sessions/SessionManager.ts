@@ -26,6 +26,7 @@ import { resolveCodingModel } from '../services/coding/models.js';
 import { createCoordinatorTools, COORDINATOR_PROMPT } from '../services/coordinator-tools.js';
 import { applyExecutionSettings, executionSettings, validateCodingSettings } from '../services/execution-settings.js';
 import { getExecutorModels } from '../services/ExecutorModels.js';
+import { GoalDriver } from '../services/goal-driver.js';
 import type { SessionStore } from '../services/SessionStore.js';
 import { TaskDashboard } from '../services/TaskDashboard.js';
 import type { WorkflowManager } from '../services/WorkflowManager.js';
@@ -65,10 +66,13 @@ export class SessionManager {
 
   readonly overview: WorkspaceOverview;
   readonly dashboard: TaskDashboard;
+  /** Reminds chats with a goal on to carry on when they come to rest. */
+  readonly goals: GoalDriver;
 
   constructor(workflowManager: WorkflowManager, chatHistoryStore?: ChatHistoryStore, sessionStore?: SessionStore) {
     this.overview = new WorkspaceOverview(this, chatHistoryStore, sessionStore);
     this.dashboard = new TaskDashboard(this, chatHistoryStore, sessionStore);
+    this.goals = new GoalDriver(this, chatHistoryStore);
     this.workflowManager = workflowManager;
     this.chatHistoryStore = chatHistoryStore;
     // Fire-and-forget: register built-in native plugins with the global
@@ -152,6 +156,7 @@ export class SessionManager {
 
     const session = new ChatSession(id, executor, sse, {
       title: params.title,
+      onIdle: (chat) => this.goals.schedule(chat.id, chat.goal),
       personaId: params.personaId,
       parentSessionId: params.parentSessionId,
       scope,
@@ -549,6 +554,8 @@ export class SessionManager {
       ? await this.chatHistoryStore.readEventsOfTypes(id, ['subagent_started', 'subagent_finished'])
       : synthesized;
     const session = new ChatSession(id, executor, sse, {
+      goal: history.goal ?? null,
+      onIdle: (chat) => this.goals.schedule(chat.id, chat.goal),
       // The title lives in its own column and is updated by setTitle()
       // (LLM-generated titles, manual renames) WITHOUT rewriting
       // agentConfig — so cfg.title only ever holds the name the session
@@ -1177,7 +1184,13 @@ export class SessionManager {
     return unloaded;
   }
 
+  /** Whether a task is paused on the dashboard (its goal reminders wait). */
+  async isTaskPaused(id: string): Promise<boolean> {
+    return this.dashboard.isPaused(id);
+  }
+
   async shutdown(): Promise<void> {
+    this.goals.stop();
     if (this.idleSweep) clearInterval(this.idleSweep);
     this.idleSweep = undefined;
     // Before the sessions stop: what was running is recorded, for the dashboard to resume.

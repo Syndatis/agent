@@ -7,6 +7,7 @@
  */
 
 export type {
+  ChatGoal,
   MessageSegment,
   SessionAttachment,
   SessionEvent,

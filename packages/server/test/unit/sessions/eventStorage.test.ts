@@ -143,6 +143,14 @@ describe('the buffer with a journal', () => {
     expect(c.frames.slice(marker + 1).map((f) => f.type)).toEqual(['done']);
   });
 
+  it('the end of the replay carries the session status', async () => {
+    const sse = new SSEStreamInstrumentation(10, 1_000_000);
+    sse.emitToClient('s', ev('message_user'));
+    const c = client();
+    await sse.registerClient('s', c.res, { replaySince: 0, replayFilter: () => true, replayStatus: () => 'running' });
+    expect(c.frames.at(-1)).toEqual({ type: 'replay_complete', data: { replayed: 1, since: 0, status: 'running' } });
+  });
+
   it('a reconnecting client gets only what it missed', async () => {
     const sse = new SSEStreamInstrumentation(3, 1_000_000);
     const journal = new EventJournal(store, 's', sse, 60_000);

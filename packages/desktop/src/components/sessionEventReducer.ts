@@ -22,6 +22,8 @@ export interface SessionViewState {
   sending: boolean;
   error: string | null;
   liveStatus: SessionStatus | null;
+  /** The server has said what the status is (end of replay, or a status event): a snapshot no longer overrides it. */
+  statusSettled: boolean;
   tokenUsage: {
     inputTokens: number;
     outputTokens: number;
@@ -52,6 +54,7 @@ export function initialSessionViewState(): SessionViewState {
     sending: false,
     error: null,
     liveStatus: null,
+    statusSettled: false,
     tokenUsage: null,
     rootEmitter: null,
     workflowOutput: null,
@@ -102,7 +105,9 @@ export function seedSessionViewState(
     state.liveStatus === 'completed'
     || state.liveStatus === 'error'
     || state.liveStatus === 'interrupted';
-  const status = terminalAlreadyArrived ? state.liveStatus : options.status ?? state.liveStatus;
+  // The stream may beat the snapshot: a status it already settled, or a run
+  // that already ended, is newer than what the snapshot says.
+  const status = terminalAlreadyArrived || state.statusSettled ? state.liveStatus : options.status ?? state.liveStatus;
   const currentState = options.currentState ?? state.currentState;
   return {
     ...state,
@@ -311,7 +316,13 @@ export function applySessionEvent(state: SessionViewState, event: SessionEvent):
 
   switch (event.type) {
     case 'session_status':
-      return { ...state, execLog, liveStatus: data.status, sending: data.status === 'running' };
+      return { ...state, execLog, liveStatus: data.status, sending: data.status === 'running', statusSettled: true };
+    // The end of the server's replay carries the session's actual status: a
+    // replayed log alone cannot (a failed turn's error is not stored).
+    case 'replay_complete':
+      return typeof data.status === 'string'
+        ? { ...state, liveStatus: data.status as SessionStatus, sending: data.status === 'running', statusSettled: true }
+        : state;
     case 'message_user':
     case 'token':
     case 'reasoning_token':

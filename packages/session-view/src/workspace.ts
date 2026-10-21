@@ -106,6 +106,8 @@ export interface DashboardTask {
   active: DashboardSessionRef[];
   pause?: TaskPauseRecord;
   report?: TaskStatusReport;
+  /** The goal set on its top-level chat, if any. */
+  goal?: Pick<ChatGoal, 'text' | 'state' | 'outcome' | 'stoppedAt'>;
 }
 
 export interface TimelineRow {
@@ -155,4 +157,28 @@ export interface DashboardData {
   running: DashboardTask[];
   paused: DashboardTask[];
   timeline: DashboardTimeline;
+}
+
+/**
+ * A goal set on a top-level chat. While it is `on`, the chat has the
+ * `goal_met` / `goal_unreachable` tools and is reminded of it whenever it
+ * stops. Clearing a goal (the "off" state) removes it.
+ */
+export type GoalState = 'on' | 'paused' | 'aborted' | 'realized';
+
+export interface ChatGoal {
+  text: string;
+  state: GoalState;
+  setAt: string;
+  updatedAt: string;
+  /** How it was met, or what blocks it (from goal_met / goal_unreachable), or why it was paused. */
+  outcome?: string;
+  /** Someone stopped the chat mid-turn: no reminders until its next turn starts. */
+  stoppedAt?: string;
+  /** Reminders sent so far. */
+  reminders: number;
+  /** Reminders in a row answered without a single tool call. */
+  idleReminders: number;
+  /** Turns in a row that failed while the goal was on. */
+  failedTurns: number;
 }

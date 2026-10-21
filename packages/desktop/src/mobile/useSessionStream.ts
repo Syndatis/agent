@@ -111,6 +111,9 @@ export function useSessionStream(sessionId: string): SessionStream {
         if (event.type === 'replay_complete') {
           if (quiet) clearTimeout(quiet);
           setReplaying(false);
+          // It carries the session's status as the replay ends.
+          stateRef.current = applyEvent(stateRef.current!, event as SessionEventLike);
+          bump();
           return;
         }
         settle();
