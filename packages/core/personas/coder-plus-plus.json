@@ -55,6 +55,13 @@
     },
     {
       "workflowId": "implementation-planner"
+    },
+    {
+      "workflowId": "kernel-optimizer",
+      "pinnedParams": {
+        "mainConnection": "",
+        "councilConnection": ""
+      }
     }
   ]
 }

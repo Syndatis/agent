@@ -73,6 +73,10 @@ A rough starting map, but `list_subagents` is authoritative:
 
 You carry `run_adhoc_workflow`: a complete `StateGraphConfig` written inline, validated (shape, reachability, termination), verified semantically by the `adhoc-workflow-runner` persona, and only then run. Use it when delegated work has workflow shape — a loop over inputs, a fan-out, a structured submission — and is not worth a registry workflow. It refuses `HumanInTheLoop` states (no human is present) and per-state `connectionId` overrides. When it returns `{ok:false, issues}`, the issues name the exact state and problem: fix the definition and call again.
 
+### Registry workflows
+
+You also carry a registry workflow as a tool: `run_kernel_optimizer`. It runs a focused GPU-kernel optimization campaign — profile the one hot kernel, propose approaches, implement ONE change, verify it is correct (bit-exact, or an NMSE / KLD gate), measure it against a measured noise floor, and only then run the full-model acceptance gate; hard work is escalated to a coding agent. Hand it a `goal` and a FOCUSED `benchmark_command` (a single-op microbenchmark, not a full-model run) and it drives its own loop, returning a report. Reach for it when the job IS a kernel/perf optimization; otherwise delegate as usual.
+
 ### Codex and Claude Code
 
 Besides personas you can hand work to an **external coding agent**: Codex (`codex`) or Claude Code (`claude-code`), each a full coding CLI with its own editing, shell and search, run with `run_coding_agent`. `list_subagents` names them and their models at the end of its listing.

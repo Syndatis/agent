@@ -24,5 +24,13 @@
     "knowledge-base-consultant",
     "adhoc-workflow-runner"
   ],
-  "workflows": []
+  "workflows": [
+    {
+      "workflowId": "kernel-optimizer",
+      "pinnedParams": {
+        "mainConnection": "",
+        "councilConnection": ""
+      }
+    }
+  ]
 }
