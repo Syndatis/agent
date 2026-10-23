@@ -68,6 +68,7 @@ import Sidebar from '../../src/components/Sidebar';
 import TaskDashboard, { plainSummary, relativeTime } from '../../src/components/TaskDashboard';
 
 beforeEach(() => {
+  localStorage.clear();
   api.getDashboard.mockImplementation(async () => dashboard());
   api.getDashboardChat.mockResolvedValue('sess_dash');
   api.getTaskStatusReport.mockResolvedValue({ text: '- Waiting on **CI**.', generatedAt: ago(0), connection: 'DS Flash' });
@@ -112,6 +113,35 @@ describe('TaskDashboard', () => {
 
     fireEvent.click(within(running).getByRole('button', { name: 'Pause' }));
     await waitFor(() => expect(api.pauseTask).toHaveBeenCalledWith('run-1'));
+  });
+
+  test('a closed status pane stays closed, after a reopen too, until status is asked for again', async () => {
+    api.getDashboard.mockImplementation(async () => {
+      const data = dashboard();
+      data.running[0].report = { text: '- Waiting on **CI**.', generatedAt: ago(5), connection: 'DS Flash' };
+      return data;
+    });
+    const first = render(<TaskDashboard onOpenSession={vi.fn()} />);
+    await screen.findAllByRole('button', { name: 'GLM profiling' });
+    expect(within(card('GLM profiling')).getByText('CI')).toBeTruthy();
+    fireEvent.click(within(card('GLM profiling')).getByRole('button', { name: 'Hide the status report' }));
+    expect(within(card('GLM profiling')).queryByText('CI')).toBeNull();
+
+    first.unmount();
+    render(<TaskDashboard onOpenSession={vi.fn()} />);
+    await screen.findAllByRole('button', { name: 'GLM profiling' });
+    expect(within(card('GLM profiling')).queryByText('CI')).toBeNull();
+
+    fireEvent.click(within(card('GLM profiling')).getByRole('button', { name: 'Refresh status' }));
+    expect(await within(card('GLM profiling')).findByText('CI')).toBeTruthy();
+    expect(api.getTaskStatusReport).toHaveBeenCalledWith('run-1');
+  });
+
+  test('the timeline comes before the tasks', async () => {
+    render(<TaskDashboard onOpenSession={vi.fn()} />);
+    const timeline = await screen.findByRole('region', { name: 'Timeline' });
+    const running = screen.getByRole('heading', { name: 'Running' });
+    expect(timeline.compareDocumentPosition(running) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   test('Resume, with or without a note', async () => {

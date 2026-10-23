@@ -108,6 +108,13 @@ describe('tasks', () => {
     expect(data.paused).toEqual([]);
   });
 
+  it("a task's summary keeps its line breaks, so a client can read a table as text", async () => {
+    const reply = 'Restored and verified.\n\n| | |\n|---|---|\n|  path |  `/models/x.gguf` |';
+    const m = manager([{ id: 'root', status: 'running', messages: [{ role: 'assistant', content: reply, timestamp: at(1) }] }]);
+    const data = await new TaskDashboard(m as never, store).get(24, NOW);
+    expect(data.running[0].summary).toBe('Restored and verified.\n| | |\n|---|---|\n| path | `/models/x.gguf` |');
+  });
+
   it('a delegate running under a task that has left memory shows that task', async () => {
     await store.write({ sessionId: 'stored', agentConfig: {}, title: 'Long campaign', messages: [] });
     const m = manager([{ id: 'worker', status: 'running', parent: 'stored', title: 'Worker' }]);

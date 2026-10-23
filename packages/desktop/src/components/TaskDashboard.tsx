@@ -19,12 +19,24 @@ interface Props {
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const absolute = (value: string) => new Date(value).toLocaleString();
 
-export { plainSummary, relativeTime };
+/** Tasks whose status pane the user closed; it stays closed until they ask for status again. */
+const CLOSED_REPORTS_KEY = 'syndatis.dashboard.closedReports';
+const CLOSED_REPORTS_KEPT = 200;
 
+function readClosedReports(): string[] {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(CLOSED_REPORTS_KEY) ?? '[]');
+    return Array.isArray(stored) ? stored.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export { plainSummary, relativeTime };
 
 export default function TaskDashboard({ onOpenSession, onOpenProject }: Props) {
   const { data, error, hours, setHours: changeHours, refresh, busy, actionError, reports, askStatus: ask, pause, resume: resumeTaskNow } = useDashboard();
-  const [hiddenReports, setHiddenReports] = useState<Set<string>>(new Set());
+  const [closedReports, setClosedReports] = useState<string[]>(readClosedReports);
   const [noteFor, setNoteFor] = useState<string | null>(null);
   const [note, setNote] = useState('');
   const [chatId, setChatId] = useState<string>();
@@ -42,9 +54,14 @@ export default function TaskDashboard({ onOpenSession, onOpenProject }: Props) {
   }, []);
   useEffect(loadChat, [loadChat]);
 
+  useEffect(() => {
+    try { localStorage.setItem(CLOSED_REPORTS_KEY, JSON.stringify(closedReports)); } catch { /* a convenience only */ }
+  }, [closedReports]);
+  const closeReport = (id: string) => setClosedReports((prev) => [...prev.filter((x) => x !== id), id].slice(-CLOSED_REPORTS_KEPT));
+
   const askStatus = async (id: string) => {
     await ask(id);
-    setHiddenReports((prev) => { const next = new Set(prev); next.delete(id); return next; });
+    setClosedReports((prev) => prev.filter((x) => x !== id));
   };
   const resume = async (id: string, withNote?: string) => {
     if (await resumeTaskNow(id, withNote)) {
@@ -135,11 +152,11 @@ export default function TaskDashboard({ onOpenSession, onOpenProject }: Props) {
           </form>
         )}
         {actionError[task.id] && <p role="alert" className={styles.error}>{actionError[task.id]}</p>}
-        {report && !hiddenReports.has(task.id) && (
+        {report && !closedReports.includes(task.id) && (
           <section className={styles.report} aria-label={`Status of ${task.title}`}>
             <header>
               <span>Status · {report.connection} · <time dateTime={report.generatedAt} title={absolute(report.generatedAt)}>{relativeTime(report.generatedAt)}</time></span>
-              <button type="button" onClick={() => setHiddenReports((prev) => new Set(prev).add(task.id))} aria-label="Hide the status report">×</button>
+              <button type="button" onClick={() => closeReport(task.id)} aria-label="Hide the status report">×</button>
             </header>
             <ReactMarkdown remarkPlugins={[remarkGfm]}>{report.text}</ReactMarkdown>
           </section>
@@ -168,6 +185,9 @@ export default function TaskDashboard({ onOpenSession, onOpenProject }: Props) {
       {error && <div role="alert" className={styles.error}>{error} <button type="button" onClick={() => void refresh()}>Retry</button></div>}
       <div className={styles.body}>
         <main className={styles.main}>
+          {data && (
+            <DashboardTimeline timeline={data.timeline} hours={hours} onHoursChange={changeHours} onOpenSession={onOpenSession} />
+          )}
           <section className={styles.section}>
             <div className={styles.heading}>
               <h2>Running</h2>
@@ -182,9 +202,6 @@ export default function TaskDashboard({ onOpenSession, onOpenProject }: Props) {
               <div className={styles.heading}><h2>Paused</h2></div>
               <div className={styles.list}>{paused.map(renderTask)}</div>
             </section>
-          )}
-          {data && (
-            <DashboardTimeline timeline={data.timeline} hours={hours} onHoursChange={changeHours} onOpenSession={onOpenSession} />
           )}
           <p className={styles.caption}>
             A task is a top-level session with everything it started. Get status asks the default connection&apos;s model to read the task&apos;s recent records; the task itself is not disturbed. Refreshes every 5 seconds.
