@@ -345,6 +345,7 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
             workflow: config.name,
             validatedBy,
             ...(validatorNote ? { validatorNote } : {}),
+            ...(staticResult.warnings.length > 0 ? { warnings: staticResult.warnings } : {}),
             ...(saved.autoPath ? { report_file: saved.autoPath } : {}),
             ...(saved.requestedPath ? { saved_to: saved.requestedPath } : {}),
             ...(saved.error ? { save_report_to_error: saved.error } : {}),

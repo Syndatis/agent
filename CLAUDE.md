@@ -830,11 +830,16 @@ identical results) and stop at 45 s with `truncated: true`.
   call, and a `retain` workflow carried on with the chat's task: a state told
   `Run: echo hello` made the chat's commit (2026-10-19). Other spawns
   (registry workflows, `delegate`) still inherit it.
-- **A state with no `type` is named** ("State 'a' has no \"type\" … one with
-  a prompt and transitions is \"SimpleTask\""). `ensureDefaults` returned
-  nothing for an unknown type, and the validator crashed on the hole with
-  "Cannot read properties of undefined (reading 'name')", reported as stage
-  `internal`; two chats recorded that as SimpleTask being broken.
+- **A state with no `type`**: one with a `prompt` and `transitions` and no
+  other type's fields runs as a SimpleTask, with a warning in the result
+  (`inferSimpleTasks`); any other is named ("State 'a' has no \"type\" …").
+  DeepSeek V4.1 Flash through OpenCode Go writes long-context definitions
+  with alphabetised keys and leaves out exactly `"type": "SimpleTask"` (13 of
+  13 in its sessions, 2 of 3 replays; fresh contexts 0 of 10), and its
+  retries keep the shape. `ensureDefaults` used to return nothing for an
+  unknown type, and the validator crashed on the hole ("Cannot read
+  properties of undefined (reading 'name')", stage `internal`); three chats
+  took that for SimpleTask being broken.
 - **A run reports to the chat's relay as it is when the tool runs**
   (`instrumentation` may be a function). The workflow agent replaces the
   executor's relay with one forwarding to the tool's; taken when the chat's

@@ -429,8 +429,8 @@ describe('what a model gets wrong, named', () => {
     expect(text).not.toMatch(/unreachable|dead-ends|no path/);
   });
 
-  test('a state with no type is named, not an internal error (the PHP audit chat took it for SimpleTask being broken)', async () => {
-    // Verbatim the probe that chat ran twice before recording "SimpleTask fails".
+  test('a typeless state with a prompt and transitions runs as a SimpleTask, and says so (two chats took the crash for SimpleTask being broken)', async () => {
+    // Verbatim the probe the PHP audit chat ran twice before recording "SimpleTask fails".
     const probe = {
       initialState: 'a', name: 'probe-simpletask', version: '1.0.0',
       states: [
@@ -439,14 +439,28 @@ describe('what a model gets wrong, named', () => {
         { description: 'done', name: 'end', type: 'End' },
       ],
     };
+    const note = "State 'a' had no \"type\"; it has a prompt and transitions, so it ran as a SimpleTask.";
+    const checked = validateAdhocWorkflowDefinition(probe);
+    expect(checked.issues).toEqual([]);
+    expect(checked.config?.states[0].type).toBe('SimpleTask');
+    expect(checked.warnings).toEqual([note]);
+
+    personaMock.mockResolvedValue({ ok: true, persona: ADHOC_WORKFLOW_PERSONA_ID, report: 'Looks sound.', turns: 1 });
     const out = JSON.parse((await createAdhocWorkflowTool({ executor: {} as never }).executor({ definition: probe })) as string);
+    expect(out.ok).toBe(true);
+    expect(out.output.warnings).toEqual([note]);
+  });
+
+  test('a typeless state that could be another type is refused by name, not as an internal error', async () => {
+    const def = valid();
+    const work = def.states[0] as unknown as Record<string, unknown>;
+    delete work.type;
+    work.targetState = 'end';
+    const out = JSON.parse((await createAdhocWorkflowTool({ executor: {} as never }).executor({ definition: def })) as string);
     expect(out.stage).toBe('static-validation');
     expect(out.issues).toEqual([
-      "State 'a' has no \"type\": it is one of SimpleTask, Foreach, Decision, HumanInTheLoop, Operation, Subagent, ParallelSubagents, End; one with a prompt and transitions is \"SimpleTask\"",
+      "State 'work' has no \"type\": it is one of SimpleTask, Foreach, Decision, HumanInTheLoop, Operation, Subagent, ParallelSubagents, End; one with a prompt and transitions is \"SimpleTask\"",
     ]);
-
-    (probe.states[0] as Record<string, unknown>).type = 'SimpleTask';
-    expect(validateAdhocWorkflowDefinition(probe).issues).toEqual([]);
   });
 
   test('a state that is not an object is named by its index', () => {

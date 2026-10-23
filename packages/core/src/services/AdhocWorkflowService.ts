@@ -292,7 +292,7 @@ export function validateAdhocWorkflowDefinition(input: unknown): AdhocWorkflowVa
   if (notStates.length > 0) return { ok: false, issues: notStates, warnings };
 
   try {
-    return checkDefinition(raw, warnings);
+    return checkDefinition(inferSimpleTasks(raw, warnings), warnings);
   } catch (err) {
     // A shape no check foresaw. Said here, with the advice that fits most,
     // rather than as an "internal" failure naming nothing.
@@ -305,6 +305,34 @@ export function validateAdhocWorkflowDefinition(input: unknown): AdhocWorkflowVa
       warnings,
     };
   }
+}
+
+/** Fields only a type other than SimpleTask has: a typeless state carrying one is not read as a SimpleTask. */
+const OTHER_TYPES_FIELDS = [
+  'requiredTransition', 'requiredParams', 'targetState', 'collectionProvider', 'iteratorParam', 'repeatTransition',
+  'finishTransition', 'decisionProvider', 'decisionPrompt', 'conditions', 'mode', 'options', 'workflowId', 'agents', 'outputParams',
+];
+
+/**
+ * A state with a prompt and transitions, no "type" and nothing of another
+ * type's, is a SimpleTask, and runs as one, with a warning. DeepSeek V4.1
+ * Flash (through OpenCode Go) writes long-context ad-hoc definitions with
+ * every key in alphabetical order and leaves out exactly `"type":
+ * "SimpleTask"` (2 of 3 replays of a chat's history; 13 of 13 in its
+ * sessions) while keeping every other state's type; told so, its retries
+ * kept the same shape. Anything less certain is refused, by name.
+ */
+function inferSimpleTasks(raw: StateGraphConfig, warnings: string[]): StateGraphConfig {
+  let changed = false;
+  const states = raw.states.map((state) => {
+    const s = state as unknown as Record<string, unknown>;
+    if (s.type !== undefined || typeof s.prompt !== 'string' || !Array.isArray(s.transitions)) return state;
+    if (OTHER_TYPES_FIELDS.some((field) => s[field] !== undefined)) return state;
+    changed = true;
+    warnings.push(`State '${String(s.name)}' had no "type"; it has a prompt and transitions, so it ran as a SimpleTask.`);
+    return { ...state, type: 'SimpleTask' } as typeof state;
+  });
+  return changed ? { ...raw, states } : raw;
 }
 
 function checkDefinition(raw: StateGraphConfig, warnings: string[]): AdhocWorkflowValidation {
