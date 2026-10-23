@@ -99,3 +99,18 @@ button.label:focus-visible { outline: 2px solid var(--primary); outline-offset: 
 @media (max-width: 780px) {
   .timeline { --tl-label: 120px; }
 }
+
+/* Phones: the task's name above its bar, the bar the full width. */
+.stacked { --tl-label: 0px; padding: 12px 12px 10px; border-radius: 14px; }
+.stacked .controls { gap: 10px; }
+.stacked .legend { order: 3; flex-basis: 100%; }
+.stacked .row { grid-template-columns: minmax(0, 1fr); row-gap: 3px; padding: 3px 0; }
+.stacked .label:empty { display: none; }
+.stacked .label { padding: 0; font-size: 12.5px; }
+.stacked .laneHead { padding-top: 6px; }
+.stacked .laneHead .track:not(:has(button)) { display: none; }
+.stacked .laneHead .label { justify-content: space-between; }
+.stacked .track { height: 18px; background: var(--bg-secondary); border-radius: 9px; }
+.stacked .span { top: 5px; }
+.stacked .push { top: 4px; }
+.stacked .axis { background: none; height: 18px; }

@@ -14,7 +14,9 @@ import {
 } from '../lib/api';
 import { GENERAL_PROJECT_ID, defaultTaskId, scopeLabel } from '../lib/workspace-scope';
 
+import { PlusIcon, RefreshIcon } from './icons';
 import styles from './mobile.module.css';
+import now from './now.module.css';
 
 export interface SessionRow {
   id: string;
@@ -75,19 +77,19 @@ export function groupRows(rows: SessionRow[]): SessionGroup[] {
 export const MobileSessions: React.FC<{
   onOpen: (id: string) => void;
   onNew: () => void;
-  onSettings: () => void;
   refreshToken?: number;
-}> = ({ onOpen, onNew, onSettings, refreshToken }) => {
+}> = ({ onOpen, onNew, refreshToken }) => {
   const [rows, setRows] = useState<SessionRow[] | null>(null);
   const [projects, setProjects] = useState<ProjectWithTasks[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [tick, setTick] = useState(0);
+  const [query, setQuery] = useState('');
 
   useEffect(() => {
     let alive = true;
     setError(null);
     Promise.all([
-      getRecentChats(50),
+      getRecentChats(80),
       getRecentWorkflows(30).catch(() => [] as RecentWorkflowSummary[]),
       listProjects().catch(() => [] as ProjectWithTasks[]),
     ])
@@ -104,63 +106,56 @@ export const MobileSessions: React.FC<{
     };
   }, [tick, refreshToken]);
 
-  const groups = useMemo(() => (rows ? groupRows(rows) : []), [rows]);
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return (rows ?? []).filter((r) => !q || `${r.title} ${r.directory ?? ''}`.toLowerCase().includes(q));
+  }, [rows, query]);
+  const groups = useMemo(() => groupRows(shown), [shown]);
 
   return (
-    <div className={`${styles.screen} ${styles.relative}`} data-testid="mobile-sessions">
-      <header className={styles.topBar}>
-        <div className={styles.topTitle}>Sessions</div>
-        <button type="button" className={styles.iconButton} onClick={() => setTick((t) => t + 1)} aria-label="Refresh">
-          ⟳
-        </button>
-        <button type="button" className={styles.iconButton} onClick={onSettings} aria-label="Settings">
-          ⚙
-        </button>
+    <div className={now.app} data-testid="mobile-sessions">
+      <header className={now.bar}>
+        <h1>Sessions</h1>
+        <button type="button" className={now.barButton} onClick={() => setTick((t) => t + 1)} aria-label="Refresh"><RefreshIcon /></button>
+        <button type="button" className={now.barButton} onClick={onNew} aria-label="New session"><PlusIcon /></button>
       </header>
-      {error && (
-        <div className={styles.banner} role="alert">
-          {error}
-        </div>
-      )}
-      <div className={styles.scroll}>
+      <div className={now.body}>
+        <input
+          className={styles.search}
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search sessions"
+          aria-label="Search sessions"
+        />
+        {error && <div className={now.alert} role="alert">{error}</div>}
         {rows === null ? (
-          <div className={styles.empty}>Loading…</div>
-        ) : rows.length === 0 ? (
-          <div className={styles.empty}>No sessions yet. Tap + to start one.</div>
+          <div className={now.thinking}><span className={now.spin} />Loading…</div>
+        ) : shown.length === 0 ? (
+          <div className={now.empty}>{rows.length === 0 ? 'No sessions yet. Tap + to start one.' : 'Nothing matches.'}</div>
         ) : (
           groups.map((g) => (
-            <div key={`${g.projectId}/${g.taskId}`} className={styles.list}>
-              <div className={styles.groupTitle}>{scopeLabel(projects, g)}</div>
-              {g.rows.map((row) => (
-                <button
-                  key={row.id}
-                  type="button"
-                  className={styles.row}
-                  onClick={() => onOpen(row.id)}
-                  data-testid="mobile-session-row"
-                >
-                  <span className={styles.cardIcon}>{row.kind === 'chat' ? '💬' : '⚙'}</span>
-                  <span className={styles.rowBody}>
-                    <span className={styles.rowTitle}>{row.title}</span>
-                    <span className={styles.rowMeta}>
-                      {when(row.updatedAt)}
-                      {row.directory ? ` · ${row.directory.split('/').filter(Boolean).pop() ?? row.directory}` : ''}
+            <section key={`${g.projectId}/${g.taskId}`} className={now.section}>
+              <div className={now.sectionHead}><h2>{scopeLabel(projects, g)}</h2><span>{g.rows.length}</span></div>
+              <div className={styles.cardList}>
+                {g.rows.map((row) => (
+                  <button key={row.id} type="button" className={styles.row} onClick={() => onOpen(row.id)} data-testid="mobile-session-row">
+                    <span className={styles.rowIcon} data-kind={row.kind} aria-hidden="true">{row.kind === 'chat' ? '💬' : '⚙'}</span>
+                    <span className={styles.rowBody}>
+                      <span className={styles.rowTitle}>{row.title}</span>
+                      <span className={styles.rowMeta}>
+                        {when(row.updatedAt)}
+                        {row.directory ? ` · ${row.directory.split('/').filter(Boolean).pop() ?? row.directory}` : ''}
+                      </span>
                     </span>
-                  </span>
-                  {row.status && (
-                    <span className={styles.status} data-status={row.status}>
-                      {row.status}
-                    </span>
-                  )}
-                </button>
-              ))}
-            </div>
+                    {row.status && <span className={styles.status} data-status={row.status}>{row.status}</span>}
+                  </button>
+                ))}
+              </div>
+            </section>
           ))
         )}
       </div>
-      <button type="button" className={styles.fab} onClick={onNew} aria-label="New session">
-        +
-      </button>
     </div>
   );
 };

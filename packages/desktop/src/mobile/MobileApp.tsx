@@ -1,29 +1,38 @@
 /**
- * The mobile shell: one screen at a time — the sessions list, a session,
- * the launcher, settings — over the same server API the desktop uses.
- * Detects the speech engine once and hands it to every composer.
+ * The mobile shell, for the phone's browser and the Android app alike: four
+ * tabs — Now (what is running, what needs the user, the timeline), Sessions,
+ * Ask (the dashboard's chat) and Settings — with a session, the launcher or a
+ * project's page opened over them. Android's back gesture closes what was
+ * opened. Detects the speech engine and hands it to every composer.
  */
 import React, { useCallback, useEffect, useState } from 'react';
 
 import WorkspaceHub from '../components/WorkspaceHub';
+import { getDashboardChat } from '../lib/api';
 import { readProjectLink, readSessionLink, updateProjectLink, updateSessionLink } from '../lib/session-links';
 import { detectSpeechBackend, type SpeechBackend } from '../lib/speech';
+import { useDashboard } from '../lib/useDashboard';
 
+import { AskIcon, BackIcon, NowIcon, SessionsIcon, SettingsIcon } from './icons';
 import styles from './mobile.module.css';
 import { MobileLauncher } from './MobileLauncher';
+import { MobileNow } from './MobileNow';
 import { MobileSessions } from './MobileSessions';
 import { MobileSessionView } from './MobileSessionView';
-import { MobileSettings, SPEECH_LANGUAGE_KEY, readSpeechLanguage } from './MobileSettings';
+import { MobileSettings, SPEECH_LANGUAGE_KEY, WEB_DICTATION_KEY, readSpeechLanguage, readWebDictation } from './MobileSettings';
+import now from './now.module.css';
 
-type Screen = { name: 'sessions' } | { name: 'session'; id: string } | { name: 'workspace'; projectId: string } | { name: 'new' } | { name: 'settings' };
+type Tab = 'now' | 'sessions' | 'ask' | 'settings';
+type Opened = { name: 'session'; id: string } | { name: 'workspace'; projectId: string } | { name: 'new' };
 
 const REASONING_KEY = 'syndatis.mobile.showReasoning';
+const TAB_KEY = 'syndatis.mobile.tab';
 
-function readFlag(key: string): boolean {
+function readSetting(key: string): string | null {
   try {
-    return localStorage.getItem(key) === '1';
+    return localStorage.getItem(key);
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -36,43 +45,77 @@ function writeSetting(key: string, value: string): void {
 }
 
 function currentServerUrl(): string {
-  try {
-    return localStorage.getItem('syndatis.serverUrl') ?? window.location.origin;
-  } catch {
-    return window.location.origin;
-  }
+  return readSetting('syndatis.serverUrl') ?? window.location.origin;
 }
 
-export const MobileApp: React.FC<{ detectSpeech?: () => Promise<SpeechBackend> }> = ({
+function openedFromLinks(): Opened | null {
+  const id = readSessionLink();
+  const projectId = readProjectLink();
+  return id ? { name: 'session', id } : projectId ? { name: 'workspace', projectId } : null;
+}
+
+const TABS: Array<{ id: Tab; label: string; icon: React.ReactNode }> = [
+  { id: 'now', label: 'Now', icon: <NowIcon /> },
+  { id: 'sessions', label: 'Sessions', icon: <SessionsIcon /> },
+  { id: 'ask', label: 'Ask', icon: <AskIcon /> },
+  { id: 'settings', label: 'Settings', icon: <SettingsIcon /> },
+];
+
+export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> = ({
   detectSpeech = detectSpeechBackend,
 }) => {
-  const [screen, setScreen] = useState<Screen>(() => {
-    const id = readSessionLink();
-    const projectId = readProjectLink();
-    return id ? { name: 'session', id } : projectId ? { name: 'workspace', projectId } : { name: 'sessions' };
+  const [tab, setTab] = useState<Tab>(() => {
+    const saved = readSetting(TAB_KEY);
+    return saved === 'sessions' || saved === 'ask' || saved === 'settings' ? saved : 'now';
   });
+  const [opened, setOpened] = useState<Opened | null>(openedFromLinks);
   useEffect(() => {
-    if (screen.name === 'workspace') updateProjectLink(screen.projectId || null);
-    else updateSessionLink(screen.name === 'session' ? screen.id : null);
-  }, [screen]);
-  const [speech, setSpeech] = useState<SpeechBackend | null>(null);
-  const [speechLanguage, setSpeechLanguage] = useState(readSpeechLanguage);
-  const [showReasoning, setShowReasoning] = useState(() => readFlag(REASONING_KEY));
-  const [refreshToken, setRefreshToken] = useState(0);
+    if (opened?.name === 'workspace') updateProjectLink(opened.projectId || null);
+    else updateSessionLink(opened?.name === 'session' ? opened.id : null);
+  }, [opened]);
 
+  const dashboard = useDashboard();
+  const [speech, setSpeech] = useState<SpeechBackend | null>(null);
+  const [speechReady, setSpeechReady] = useState(false);
+  const [speechLanguage, setSpeechLanguage] = useState(readSpeechLanguage);
+  const [webDictation, setWebDictation] = useState(readWebDictation);
+  /** Bumped to look at the engine again (a speech model finished downloading). */
+  const [speechEpoch, setSpeechEpoch] = useState(0);
+  const [showReasoning, setShowReasoning] = useState(() => readSetting(REASONING_KEY) === '1');
+  const [refreshToken, setRefreshToken] = useState(0);
+  const [askId, setAskId] = useState<string>();
+  const [askError, setAskError] = useState('');
+
+  // The engine, again whenever the opt-in or the language changes; the
+  // microphone shows only once it can listen now (a model still to download
+  // is set up in Settings).
   useEffect(() => {
     let alive = true;
-    detectSpeech()
-      .then((b) => {
-        if (alive) setSpeech(b);
+    setSpeechReady(false);
+    detectSpeech({ webOptIn: webDictation, language: speechLanguage || undefined })
+      .then(async (b) => {
+        const ok = b.kind !== 'none' && (await b.availability()).available;
+        if (alive) { setSpeech(b); setSpeechReady(ok); }
       })
       .catch(() => {
-        if (alive) setSpeech(null);
+        if (alive) { setSpeech(null); setSpeechReady(false); }
       });
     return () => {
       alive = false;
     };
-  }, [detectSpeech]);
+  }, [detectSpeech, webDictation, speechLanguage, speechEpoch]);
+
+  useEffect(() => {
+    if (tab !== 'ask' || askId) return;
+    setAskError('');
+    getDashboardChat().then(setAskId).catch((err: unknown) => setAskError(err instanceof Error ? err.message : String(err)));
+  }, [tab, askId]);
+
+  const selectTab = useCallback((next: Tab) => {
+    setTab(next);
+    writeSetting(TAB_KEY, next);
+    if (next === 'sessions') setRefreshToken((t) => t + 1);
+  }, []);
 
   const toggleReasoning = useCallback(() => {
     setShowReasoning((v) => {
@@ -86,73 +129,107 @@ export const MobileApp: React.FC<{ detectSpeech?: () => Promise<SpeechBackend> }
     writeSetting(SPEECH_LANGUAGE_KEY, lang);
   }, []);
 
-  const goSessions = useCallback(() => {
-    setRefreshToken((t) => t + 1);
-    setScreen({ name: 'sessions' });
+  const changeWebDictation = useCallback((on: boolean) => {
+    setWebDictation(on);
+    writeSetting(WEB_DICTATION_KEY, on ? '1' : '0');
   }, []);
 
-  // Android's back gesture pops history; keep the screen stack in it so
-  // "back" leaves a session instead of closing the app.
+  // Android's back gesture pops history; what was opened over the tabs is in
+  // it, so "back" closes it instead of leaving the app.
   useEffect(() => {
-    const onPop = () => {
-      const id = readSessionLink();
-      const projectId = readProjectLink();
-      setScreen(id ? { name: 'session', id } : projectId ? { name: 'workspace', projectId } : { name: 'sessions' });
-    };
+    const onPop = () => setOpened(openedFromLinks());
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
-  const push = useCallback((next: Screen) => {
+  const open = useCallback((next: Opened) => {
     try {
       window.history.pushState(next, '');
     } catch {
       // history may be unavailable in some webviews; navigation still works
     }
-    setScreen(next);
+    setOpened(next);
   }, []);
+  const close = useCallback(() => {
+    setOpened(null);
+    setRefreshToken((t) => t + 1);
+    void dashboard.refresh();
+  }, [dashboard]);
 
-  const usableSpeech = speech && speech.kind !== 'none' ? speech : null;
+  const openSession = useCallback((id: string) => open({ name: 'session', id }), [open]);
+  const usableSpeech = speechReady ? speech : null;
+  const needs = (dashboard.data?.running ?? []).filter((t) => t.state === 'needs-input').length;
+
+  if (opened) {
+    return (
+      <div className={styles.shell} data-testid="mobile-shell">
+        {opened.name === 'session' && (
+          <MobileSessionView
+            sessionId={opened.id}
+            speech={usableSpeech}
+            speechLanguage={speechLanguage || undefined}
+            showReasoning={showReasoning}
+            onToggleReasoning={toggleReasoning}
+            onBack={close}
+            onOpenProject={(projectId) => open({ name: 'workspace', projectId })}
+          />
+        )}
+        {opened.name === 'workspace' && (
+          <div className={styles.screen}>
+            <header className={styles.topBar}>
+              <button type="button" className={styles.iconButton} onClick={close} aria-label="Back"><BackIcon /></button>
+              <div className={styles.topTitle}>Project</div>
+            </header>
+            <WorkspaceHub projectId={opened.projectId} onNewChat={() => open({ name: 'new' })} onOpenSession={openSession} />
+          </div>
+        )}
+        {opened.name === 'new' && <MobileLauncher onCreated={(id) => setOpened({ name: 'session', id })} onCancel={close} />}
+      </div>
+    );
+  }
 
   return (
     <div className={styles.shell} data-testid="mobile-shell">
-      {screen.name === 'sessions' && (
-        <MobileSessions
-          onOpen={(id) => push({ name: 'session', id })}
-          onNew={() => push({ name: 'new' })}
-          onSettings={() => push({ name: 'settings' })}
-          refreshToken={refreshToken}
-        />
+      {tab === 'now' && (
+        <MobileNow dashboard={dashboard} onOpenSession={openSession} onNew={() => open({ name: 'new' })} speech={usableSpeech} speechLanguage={speechLanguage || undefined} />
       )}
-      {screen.name === 'session' && (
+      {tab === 'sessions' && (
+        <MobileSessions onOpen={openSession} onNew={() => open({ name: 'new' })} refreshToken={refreshToken} />
+      )}
+      {tab === 'ask' && (askId ? (
         <MobileSessionView
-          sessionId={screen.id}
+          key={askId}
+          sessionId={askId}
+          titleOverride="Ask"
           speech={usableSpeech}
           speechLanguage={speechLanguage || undefined}
           showReasoning={showReasoning}
           onToggleReasoning={toggleReasoning}
-          onBack={goSessions}
-          onOpenProject={(projectId) => { push({ name: 'workspace', projectId }); }}
         />
-      )}
-      {screen.name === 'workspace' && <div className={styles.screen}>
-        <header className={styles.topBar}><button type="button" className={styles.iconButton} onClick={goSessions} aria-label="Back to sessions">‹</button><div className={styles.topTitle}>Project dashboard</div></header>
-        <WorkspaceHub projectId={screen.projectId}
-          onNewChat={() => push({ name: 'new' })}
-          onOpenSession={(id) => push({ name: 'session', id })} />
-      </div>}
-      {screen.name === 'new' && (
-        <MobileLauncher onCreated={(id) => setScreen({ name: 'session', id })} onCancel={goSessions} />
-      )}
-      {screen.name === 'settings' && (
+      ) : (
+        <div className={styles.screen}><div className={styles.empty}>{askError ? `The chat could not start: ${askError}` : 'Starting the chat…'}</div></div>
+      ))}
+      {tab === 'settings' && (
         <MobileSettings
           serverUrl={currentServerUrl()}
           speech={speech}
+          speechReady={speechReady}
           speechLanguage={speechLanguage}
           onSpeechLanguage={changeLanguage}
-          onBack={goSessions}
-          onServerChanged={() => setRefreshToken((t) => t + 1)}
+          webDictation={webDictation}
+          onWebDictation={changeWebDictation}
+          onSpeechPrepared={() => setSpeechEpoch((n) => n + 1)}
+          onServerChanged={() => { setRefreshToken((t) => t + 1); void dashboard.refresh(); }}
         />
       )}
+      <nav className={now.tabbar} aria-label="Sections">
+        {TABS.map((t) => (
+          <button key={t.id} type="button" className={now.tab} aria-current={tab === t.id ? 'page' : undefined} onClick={() => selectTab(t.id)}>
+            <span className={now.tabIcon}>{t.icon}</span>
+            {t.label}
+            {t.id === 'now' && needs > 0 && <span className={now.badge} aria-label={`${needs} need you`}>{needs}</span>}
+          </button>
+        ))}
+      </nav>
     </div>
   );
 };

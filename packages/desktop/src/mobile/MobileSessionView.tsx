@@ -3,12 +3,14 @@
  * microphone. Everything a run can ask of the user — a question with
  * options, an interrupt, a resume — is reachable with a thumb.
  */
-import type { HumanInputOption, HumanInputRequest } from '@syndatis-agent/session-view';
+import type { ChatGoal, HumanInputOption, HumanInputRequest } from '@syndatis-agent/session-view';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import GoalControl from '../components/GoalControl';
 import ProjectDashboardLink from '../components/ProjectDashboardLink';
 import type { SpeechBackend } from '../lib/speech';
 
+import { BackIcon } from './icons';
 import { MicButton } from './MicButton';
 import styles from './mobile.module.css';
 import { ChatList, StepsTree, delegationCount, type TranscriptOptions } from './MobileTranscript';
@@ -22,8 +24,11 @@ export interface MobileSessionViewProps {
   speechLanguage?: string;
   showReasoning: boolean;
   onToggleReasoning: () => void;
-  onBack: () => void;
+  /** Absent where the session is a tab of its own (the dashboard's chat), not a screen pushed over one. */
+  onBack?: () => void;
   onOpenProject?: (projectId: string) => void;
+  /** A title for the header in place of the session's own. */
+  titleOverride?: string;
 }
 
 export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
@@ -34,6 +39,7 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
   onToggleReasoning,
   onBack,
   onOpenProject,
+  titleOverride,
 }) => {
   const stream = useSessionStream(sessionId);
   const { state } = stream;
@@ -74,23 +80,27 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
   });
 
   const running = state.status === 'running';
-  const title = stream.snapshot?.title?.trim() || (stream.snapshot?.type === 'workflow' ? 'Workflow' : 'Chat');
+  const title = titleOverride || stream.snapshot?.title?.trim() || (stream.snapshot?.type === 'workflow' ? 'Workflow' : 'Chat');
+  const goal = state.goal !== undefined ? state.goal : ((stream.snapshot?.metadata as { goal?: ViewGoal } | undefined)?.goal ?? null);
   const steps = delegationCount(state);
 
   return (
     <div className={styles.screen} data-testid="mobile-session">
       <header className={styles.topBar}>
-        <button type="button" className={styles.iconButton} onClick={onBack} aria-label="Back to sessions">
-          ‹
-        </button>
+        {onBack && (
+          <button type="button" className={styles.iconButton} onClick={onBack} aria-label="Back">
+            <BackIcon />
+          </button>
+        )}
         <div className={styles.topTitle}>
           {title}
           <span className={styles.topSub}>
             {state.status}
             {state.currentState ? ` · ${state.currentState}` : ''}
             {state.usage?.totalTokens != null ? ` · ${fmtTokens(state.usage.totalTokens)} tok` : ''}
+            {goal ? ` · goal ${goal.state === 'on' && goal.stoppedAt ? 'on hold' : goal.state}` : ''}
           </span>
-          {stream.snapshot && <ProjectDashboardLink session={stream.snapshot} onOpenProject={onOpenProject} />}
+          {stream.snapshot && onOpenProject && <ProjectDashboardLink session={stream.snapshot} onOpenProject={onOpenProject} />}
         </div>
         {running && (
           <button type="button" className={styles.iconButton} onClick={() => void stream.interrupt()} aria-label="Stop the run">
@@ -322,6 +332,8 @@ const Question: React.FC<{
 
 // ---- Info tab ------------------------------------------------------
 
+type ViewGoal = NonNullable<ReturnType<typeof useSessionStream>['state']['goal']>;
+
 const InfoPanel: React.FC<{
   stream: ReturnType<typeof useSessionStream>;
   showReasoning: boolean;
@@ -330,8 +342,20 @@ const InfoPanel: React.FC<{
   const { state, snapshot } = stream;
   const meta = (snapshot?.metadata ?? {}) as Record<string, unknown>;
   const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+  // A goal belongs to a top-level native chat.
+  const goalable = snapshot?.type === 'chat' && !meta.externalProvider && !meta.parentSessionId;
+  // What the user just set, until the stream reports the change itself.
+  const [setGoal, setSetGoal] = useState<ChatGoal | null | undefined>(undefined);
+  useEffect(() => setSetGoal(undefined), [state.goal]);
+  const goal = (setGoal !== undefined ? setGoal : state.goal !== undefined ? state.goal : (meta.goal as ChatGoal | undefined) ?? null) as ChatGoal | null;
   return (
     <>
+      {goalable && snapshot && (
+        <div className={styles.goalRow}>
+          <GoalControl sessionId={snapshot.id} goal={goal} onChange={setSetGoal} />
+          {goal && <span className={styles.goalText}>{goal.text}</span>}
+        </div>
+      )}
       <dl className={styles.kv}>
         <dt>Status</dt>
         <dd>

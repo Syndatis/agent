@@ -18,6 +18,8 @@ import type { ServerLink } from '../server-link';
 import { GENERAL_PROJECT_ID, defaultTaskId } from '../views/session-grouping';
 import { ProjectItem, SessionItem, TaskItem } from '../views/sessions-tree';
 
+import { projectForFolders } from './folder-project';
+
 /** Where the last scope a session was started in is remembered. */
 const LAST_SCOPE_KEY = 'syndatis.lastWorkspaceScope';
 
@@ -284,18 +286,40 @@ export async function pickChatScope(
   memory: ScopeMemory,
 ): Promise<WorkspaceScope | undefined> {
   const projects = await loadProjects(client);
-  const remembered = resolveScope(projects, memory.get());
+  const last = resolveScope(projects, memory.get());
+  // The project whose directory this editor has open comes first: a chat
+  // started here is almost always about it. The last-used task is kept when
+  // it is in that project.
+  const here = projectForFolders(projects, openFolders());
+  const suggested = here
+    ? resolveScope(projects, last.scope.projectId === here.id ? last.scope : { projectId: here.id, taskId: defaultTaskId(here.id) })
+    : last;
 
-  const gate = await vscode.window.showQuickPick(
-    [
-      { label: `$(check) ${remembered.label}`, pick: 'keep' as const },
-      { label: '$(folder-library) Choose project…', pick: 'choose' as const },
-    ],
-    { title: 'Project', placeHolder: 'Which body of work is this chat part of?' },
-  );
+  const rows = [
+    { label: `$(check) ${suggested.label}`, description: here ? 'this folder' : undefined, pick: 'suggested' as const },
+    ...(here && last.scope.projectId !== here.id ? [{ label: `$(history) ${last.label}`, description: 'last used', pick: 'last' as const }] : []),
+    { label: '$(folder-library) Choose project…', description: undefined, pick: 'choose' as const },
+  ];
+  const gate = await vscode.window.showQuickPick(rows, { title: 'Project', placeHolder: 'Which body of work is this chat part of?' });
   if (!gate) return undefined;
-  if (gate.pick === 'keep') return remembered.scope;
-  return pickScopeFrom(projects, { title: 'New chat', current: remembered.scope });
+  if (gate.pick === 'suggested') return suggested.scope;
+  if (gate.pick === 'last') return last.scope;
+  return pickScopeFrom(projects, { title: 'New chat', current: suggested.scope });
+}
+
+/**
+ * The scope a session started without a picker (a workflow run) is filed
+ * under: the project whose directory this editor has open, when exactly one
+ * is; otherwise none, and the server files it under General.
+ */
+export async function folderScope(client: SyndatisClient): Promise<WorkspaceScope | undefined> {
+  const here = projectForFolders(await loadProjects(client), openFolders());
+  return here ? { projectId: here.id, taskId: defaultTaskId(here.id) } : undefined;
+}
+
+/** The local folders this editor has open. */
+function openFolders(): string[] {
+  return (vscode.workspace.workspaceFolders ?? []).filter((f) => f.uri.scheme === 'file').map((f) => f.uri.fsPath);
 }
 
 /**

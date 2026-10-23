@@ -20,7 +20,7 @@ import type {
 import { logError, logInfo } from '../log';
 import { resolveProjectDirectory, type ServerLink } from '../server-link';
 
-import { pickChatScope, projectDefaultDirectory, type ScopeMemory } from './workspace';
+import { folderScope, pickChatScope, projectDefaultDirectory, type ScopeMemory } from './workspace';
 
 export async function newChat(link: ServerLink, memory: ScopeMemory): Promise<void> {
   const client = await link.requireClient();
@@ -182,6 +182,9 @@ export async function runWorkflow(
     logToFile: vscode.workspace.getConfiguration('syndatis').get<boolean>('logToFile') ?? true,
   };
   if (opts.iterative) create.iterative = true;
+  // Filed under the project whose directory this editor has open, if exactly one is.
+  const scope = await folderScope(client);
+  if (scope) Object.assign(create, scope);
   // Only send the opt-OUT. The server already defaults this on and lets a
   // workflow decline via `descriptiveModeDefault: false`; an explicit value
   // from us outranks that, so sending `true` unconditionally would trample a

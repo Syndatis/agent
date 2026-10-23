@@ -6,7 +6,7 @@
   display: flex;
   flex-direction: column;
   height: 100dvh;
-  background: var(--bg-app);
+  background: #f2f4f7;
   color: var(--text-primary);
   font-size: 15px;
   padding-top: env(safe-area-inset-top, 0);
@@ -25,11 +25,15 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px;
-  background: var(--bg-sidebar);
+  padding: 8px 10px;
+  background: linear-gradient(140deg, #1d323e 0%, #27465a 70%, #2f5469 100%);
   color: var(--text-inverse);
-  min-height: 48px;
+  min-height: 52px;
+  box-shadow: 0 2px 10px rgba(29, 50, 62, 0.2);
+  position: relative;
+  z-index: 1;
 }
+.topBar svg { width: 22px; height: 22px; }
 .topTitle {
   flex: 1;
   min-width: 0;
@@ -443,9 +447,9 @@
   display: flex;
   align-items: flex-end;
   gap: 8px;
-  padding: 8px 10px;
-  border-top: 1px solid var(--border-color);
-  background: var(--bg-primary);
+  padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid #e5e9ee;
+  background: rgba(255, 255, 255, 0.97);
 }
 .textarea {
   flex: 1;
@@ -454,8 +458,8 @@
   resize: none;
   font: inherit;
   font-size: 16px; /* under 16px iOS zooms the page on focus */
-  border: 1px solid var(--border-color);
-  border-radius: 12px;
+  border: 1px solid #dfe4ea;
+  border-radius: 22px;
   padding: 10px 12px;
   background: var(--bg-secondary);
   color: inherit;
@@ -467,8 +471,8 @@
 .send {
   appearance: none;
   border: 0;
-  border-radius: 12px;
-  min-width: 48px;
+  border-radius: 22px;
+  min-width: 52px;
   min-height: 44px;
   background: var(--primary);
   color: #fff;
@@ -485,8 +489,8 @@
 }
 .mic {
   appearance: none;
-  border: 1px solid var(--border-color);
-  border-radius: 12px;
+  border: 1px solid #dfe4ea;
+  border-radius: 22px;
   min-width: 48px;
   min-height: 44px;
   background: var(--bg-secondary);
@@ -576,10 +580,11 @@
 .row {
   appearance: none;
   width: 100%;
-  border: 1px solid var(--border-light);
+  border: 0;
   background: var(--bg-primary);
-  border-radius: 12px;
+  border-radius: 14px;
   padding: 10px 12px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 4px 12px rgba(16, 24, 40, 0.05);
   font: inherit;
   text-align: left;
   display: flex;
@@ -592,14 +597,19 @@
 .rowBody {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 .rowTitle {
+  display: block;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .rowMeta {
+  display: block;
   font-size: 12px;
   color: var(--text-secondary);
   white-space: nowrap;
@@ -750,3 +760,31 @@
 .output {
   margin: 0 12px 12px;
 }
+
+/* ---- the Sessions tab, the goal on a session's Info tab ---- */
+.search {
+  font: inherit;
+  font-size: 16px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 11px 14px;
+  border: 0;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 4px 12px rgba(16, 24, 40, 0.05);
+}
+.cardList { display: flex; flex-direction: column; gap: 8px; }
+.rowIcon {
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: #e8f1fc;
+  font-size: 17px;
+}
+.rowIcon[data-kind='workflow'] { background: #fff0e3; }
+.goalRow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 4px 2px 10px; }
+.goalText { flex: 1; min-width: 0; font-size: 13px; color: var(--text-secondary); }

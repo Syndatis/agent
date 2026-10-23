@@ -1,14 +1,19 @@
 /**
- * Speech-to-text for the composer, behind one interface over two engines:
+ * Speech-to-text for the composer, behind one interface over two engines.
+ * Both recognise on the device: dictation never leaves it.
  *
- * - **native**: the `speech` Tauri plugin (Android's `SpeechRecognizer`,
- *   on-device where the OS offers it). The plugin streams interim
- *   hypotheses as `partial` events and the accepted transcript as `result`.
- * - **web**: the browser's Web Speech API, where present (Chrome, Safari),
- *   for the server-hosted webapp on a phone.
+ * - **native**: the `speech` Tauri plugin (Android's `SpeechRecognizer`): the
+ *   on-device recogniser where the phone has one, else the platform's own told
+ *   to work offline. The plugin streams interim hypotheses as `partial` events
+ *   and the accepted transcript as `result`.
+ * - **web**: the browser's Web Speech API in its on-device mode
+ *   (`processLocally`; Chrome), for the webapp — only when the user opts in,
+ *   and only where the browser can recognise locally. Its ordinary mode sends
+ *   the audio to the browser vendor's servers, so it is never used.
  *
- * A backend is chosen once per app run; `none` keeps the microphone button
- * off the screen rather than showing one that cannot work.
+ * A backend is chosen once per app run (again when the opt-in changes);
+ * `none` keeps the microphone button off the screen rather than showing one
+ * that cannot work.
  */
 
 export type SpeechEvent =
@@ -22,6 +27,16 @@ export type SpeechEvent =
 export interface SpeechAvailability {
   available: boolean;
   onDevice?: boolean;
+  /**
+   * How recognition runs: `on-device` (a local recogniser), `offline` (the
+   * platform recogniser asked to stay offline; phones without an on-device
+   * one), `browser-local` (the browser's on-device mode).
+   */
+  mode?: 'on-device' | 'offline' | 'browser-local';
+  /** The language model is not on the device yet but can be downloaded (`prepare`). */
+  downloadable?: boolean;
+  /** It is being downloaded. */
+  downloading?: boolean;
   reason?: string;
 }
 
@@ -39,6 +54,8 @@ export interface SpeechBackend {
   stop(): Promise<void>;
   /** Drop everything without a result. */
   cancel(): Promise<void>;
+  /** Download what recognition in `language` needs, where that is possible. */
+  prepare?(language?: string): Promise<boolean>;
 }
 
 /** The two Tauri calls the native backend needs, injectable for tests. */
@@ -76,7 +93,7 @@ export function createNativeBackend(bridge: TauriBridge): SpeechBackend {
     async availability() {
       try {
         const a = await bridge.invoke<SpeechAvailability>('plugin:speech|is_available');
-        return { available: Boolean(a?.available), onDevice: a?.onDevice, reason: a?.reason };
+        return { available: Boolean(a?.available), onDevice: a?.onDevice, mode: a?.mode ?? (a?.onDevice ? 'on-device' : 'offline'), reason: a?.reason };
       } catch (err) {
         return { available: false, reason: err instanceof Error ? err.message : String(err) };
       }
@@ -89,6 +106,8 @@ export function createNativeBackend(bridge: TauriBridge): SpeechBackend {
           language: options.language,
           partialResults: true,
           preferOnDevice: true,
+          // Never a cloud recogniser: without an on-device one, the platform's is told to stay offline.
+          requireLocal: true,
         });
       } catch (err) {
         sink = undefined;
@@ -138,6 +157,10 @@ interface WebRecognitionEvent {
 }
 interface WebRecognition {
   lang: string;
+  /** The on-device mode (current Chrome). */
+  processLocally?: boolean;
+  /** The same, in the API's first shape. */
+  mode?: string;
   continuous: boolean;
   interimResults: boolean;
   onstart: (() => void) | null;
@@ -148,7 +171,31 @@ interface WebRecognition {
   stop(): void;
   abort(): void;
 }
-type WebRecognitionCtor = new () => WebRecognition;
+type LocalAvailability = 'unavailable' | 'downloadable' | 'downloading' | 'available';
+/** The constructor's static methods for on-device recognition, in both of the API's shapes. */
+interface WebRecognitionStatics {
+  available?(options: { langs: string[]; processLocally: boolean }): Promise<LocalAvailability>;
+  install?(options: { langs: string[]; processLocally: boolean }): Promise<boolean>;
+  availableOnDevice?(lang: string): Promise<LocalAvailability>;
+  installOnDevice?(lang: string): Promise<boolean>;
+}
+type WebRecognitionCtor = (new () => WebRecognition) & WebRecognitionStatics;
+
+/** Whether this browser can recognise `language` on the device: `unsupported` when it has no such mode at all. */
+export async function webLocalAvailability(ctor: WebRecognitionCtor, language: string): Promise<LocalAvailability | 'unsupported'> {
+  try {
+    if (ctor.available) return await ctor.available({ langs: [language], processLocally: true });
+    if (ctor.availableOnDevice) return await ctor.availableOnDevice(language);
+  } catch {
+    return 'unavailable';
+  }
+  return 'unsupported';
+}
+
+/** The language a web recogniser listens in when none is set: the browser's. */
+function browserLanguage(language?: string): string {
+  return language || (typeof navigator !== 'undefined' && navigator.language) || 'en-US';
+}
 
 function webRecognitionCtor(): WebRecognitionCtor | undefined {
   if (typeof window === 'undefined') return undefined;
@@ -156,18 +203,40 @@ function webRecognitionCtor(): WebRecognitionCtor | undefined {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition;
 }
 
-export function createWebBackend(ctor: WebRecognitionCtor): SpeechBackend {
+/** The browser's recogniser in its on-device mode; see webLocalAvailability. */
+export function createWebBackend(ctor: WebRecognitionCtor, defaultLanguage?: string): SpeechBackend {
   let current: WebRecognition | undefined;
   return {
     kind: 'web',
     async availability() {
-      return { available: true, onDevice: false };
+      const state = await webLocalAvailability(ctor, browserLanguage(defaultLanguage));
+      if (state === 'available') return { available: true, onDevice: true, mode: 'browser-local' };
+      if (state === 'downloadable') return { available: false, downloadable: true, mode: 'browser-local', reason: 'The speech model for this language is not on the device yet.' };
+      if (state === 'downloading') return { available: false, downloading: true, mode: 'browser-local', reason: 'The speech model is downloading.' };
+      return {
+        available: false,
+        reason: state === 'unsupported'
+          ? 'This browser can only recognise speech on its vendor\'s servers, so dictation stays off. Chrome 139 or later recognises on the device.'
+          : 'This browser cannot recognise this language on the device.',
+      };
+    },
+    async prepare(language) {
+      const lang = browserLanguage(language ?? defaultLanguage);
+      if (ctor.install) return ctor.install({ langs: [lang], processLocally: true });
+      if (ctor.installOnDevice) return ctor.installOnDevice(lang);
+      return false;
     },
     async start(options, onEvent) {
+      if (!ctor.available && !ctor.availableOnDevice) {
+        throw new Error('This browser cannot recognise speech on the device.');
+      }
       current?.abort();
       const r = new ctor();
       current = r;
-      if (options.language) r.lang = options.language;
+      r.lang = browserLanguage(options.language ?? defaultLanguage);
+      // On the device only: the default mode streams the audio to a server.
+      if (ctor.available) r.processLocally = true;
+      else r.mode = 'ondevice-only';
       r.continuous = false;
       r.interimResults = true;
       let cancelled = false;
@@ -223,9 +292,10 @@ export const noSpeech: SpeechBackend = {
 
 /**
  * Pick the engine for this run: the plugin inside the Tauri shell when it
- * reports a recogniser, else the browser's, else none.
+ * reports a recogniser; else, when the user opted in, the browser's in its
+ * on-device mode; else none.
  */
-export async function detectSpeechBackend(): Promise<SpeechBackend> {
+export async function detectSpeechBackend(options: { webOptIn?: boolean; language?: string } = {}): Promise<SpeechBackend> {
   const tauri = (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== undefined;
   if (tauri) {
     try {
@@ -239,6 +309,12 @@ export async function detectSpeechBackend(): Promise<SpeechBackend> {
       // No plugin on this build; fall through to the browser engine.
     }
   }
+  if (!options.webOptIn) return noSpeech;
   const ctor = webRecognitionCtor();
-  return ctor ? createWebBackend(ctor) : noSpeech;
+  return ctor ? createWebBackend(ctor, options.language) : noSpeech;
+}
+
+/** Whether this browser has a speech recogniser at all (the opt-in is only offered where it does). */
+export function hasWebRecognition(): boolean {
+  return webRecognitionCtor() !== undefined;
 }

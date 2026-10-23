@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
+import android.speech.RecognitionSupport
+import android.speech.RecognitionSupportCallback
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.appcompat.app.AppCompatActivity
@@ -18,6 +20,7 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.util.Locale
 
 private const val MICROPHONE = "microphone"
 
@@ -29,10 +32,20 @@ class StartArgs {
   var partialResults: Boolean = true
   /** Prefer the on-device recogniser where the OS offers one (Android 12+). */
   var preferOnDevice: Boolean = true
+  /**
+   * Never a cloud recogniser: without an on-device one, the platform's
+   * recogniser is asked to work offline (EXTRA_PREFER_OFFLINE).
+   */
+  var requireLocal: Boolean = true
 }
 
 /**
- * Speech-to-text on the platform's `SpeechRecognizer`.
+ * Speech-to-text on the platform's `SpeechRecognizer`, on the device.
+ *
+ * The on-device recogniser (Android 12+) when the phone has one; on Android 13+
+ * its language model is checked first and downloaded when it is missing.
+ * Otherwise the platform's recogniser, told to stay offline. Dictation never
+ * goes to a cloud service.
  *
  * One recogniser at a time. `start` asks for the microphone if needed, then
  * listens until the user stops talking (or `stop` is called); every interim
@@ -51,15 +64,20 @@ class StartArgs {
 class SpeechPlugin(private val activity: Activity) : Plugin(activity) {
   private var recognizer: SpeechRecognizer? = null
   private var listening = false
+  /** The request being listened to, for downloading its language model on a "language unavailable" error. */
+  private var lastIntent: Intent? = null
+
+  private fun onDeviceAvailable(): Boolean =
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && SpeechRecognizer.isOnDeviceRecognitionAvailable(activity)
 
   @Command
   fun isAvailable(invoke: Invoke) {
-    val available = SpeechRecognizer.isRecognitionAvailable(activity)
-    val onDevice = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-      SpeechRecognizer.isOnDeviceRecognitionAvailable(activity)
+    val onDevice = onDeviceAvailable()
+    val available = onDevice || SpeechRecognizer.isRecognitionAvailable(activity)
     val out = JSObject()
     out.put("available", available)
     out.put("onDevice", onDevice)
+    out.put("mode", if (onDevice) "on-device" else "offline")
     if (!available) out.put("reason", "No speech recognition service is installed on this device.")
     invoke.resolve(out)
   }
@@ -112,31 +130,76 @@ class SpeechPlugin(private val activity: Activity) : Plugin(activity) {
   private fun begin(invoke: Invoke) {
     val args = invoke.parseArgs(StartArgs::class.java)
     activity.runOnUiThread {
-      if (!SpeechRecognizer.isRecognitionAvailable(activity)) {
-        invoke.reject("No speech recognition service is installed on this device.", "unavailable")
-        return@runOnUiThread
-      }
       teardown()
-      val onDevice = args.preferOnDevice &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-        SpeechRecognizer.isOnDeviceRecognitionAvailable(activity)
-      val r = if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(activity)
-              else SpeechRecognizer.createSpeechRecognizer(activity)
-      r.setRecognitionListener(listener)
-      recognizer = r
+      val language = args.language?.takeIf { it.isNotBlank() } ?: Locale.getDefault().toLanguageTag()
       val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, args.partialResults)
         putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, activity.packageName)
-        args.language?.let { putExtra(RecognizerIntent.EXTRA_LANGUAGE, it) }
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
+        if (args.requireLocal) putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
       }
-      listening = true
-      r.startListening(intent)
-      val out = JSObject()
-      out.put("onDevice", onDevice)
-      invoke.resolve(out)
+      if (!(args.preferOnDevice && onDeviceAvailable())) {
+        listenOffline(intent, invoke)
+      } else if (Build.VERSION.SDK_INT >= 33) {
+        // Make sure the on-device model for this language is there; fetch it when it is not.
+        val r = SpeechRecognizer.createOnDeviceSpeechRecognizer(activity)
+        r.checkRecognitionSupport(intent, activity.mainExecutor, object : RecognitionSupportCallback {
+          override fun onSupportResult(support: RecognitionSupport) {
+            when {
+              support.installedOnDeviceLanguages.any { sameLanguage(it, language) } -> listen(r, intent, invoke, "on-device")
+              support.pendingOnDeviceLanguages.any { sameLanguage(it, language) } -> {
+                r.destroy()
+                invoke.reject("The on-device speech model for $language is still downloading; try again shortly.", "downloading")
+              }
+              support.supportedOnDeviceLanguages.any { sameLanguage(it, language) } -> {
+                r.triggerModelDownload(intent)
+                r.destroy()
+                invoke.reject("Downloading the on-device speech model for $language; try again in a minute.", "downloading")
+              }
+              else -> {
+                // The on-device recogniser has no model for this language at all.
+                r.destroy()
+                listenOffline(intent, invoke)
+              }
+            }
+          }
+          override fun onError(error: Int) {
+            r.destroy()
+            listenOffline(intent, invoke)
+          }
+        })
+      } else {
+        listen(SpeechRecognizer.createOnDeviceSpeechRecognizer(activity), intent, invoke, "on-device")
+      }
     }
   }
+
+  /** The platform's recogniser, asked to stay offline (the intent carries EXTRA_PREFER_OFFLINE). */
+  private fun listenOffline(intent: Intent, invoke: Invoke) {
+    if (!SpeechRecognizer.isRecognitionAvailable(activity)) {
+      invoke.reject("No speech recognition service is installed on this device.", "unavailable")
+      return
+    }
+    listen(SpeechRecognizer.createSpeechRecognizer(activity), intent, invoke, "offline")
+  }
+
+  private fun listen(r: SpeechRecognizer, intent: Intent, invoke: Invoke, mode: String) {
+    r.setRecognitionListener(listener)
+    recognizer = r
+    lastIntent = intent
+    listening = true
+    r.startListening(intent)
+    val out = JSObject()
+    out.put("onDevice", mode == "on-device")
+    out.put("mode", mode)
+    invoke.resolve(out)
+  }
+
+  /** "en-US" answers for "en-US", and for "en" either way. */
+  private fun sameLanguage(a: String, b: String): Boolean =
+    a.equals(b, ignoreCase = true) ||
+      ((!a.contains('-') || !b.contains('-')) && a.substringBefore('-').equals(b.substringBefore('-'), ignoreCase = true))
 
   private fun teardown() {
     listening = false
@@ -172,9 +235,12 @@ class SpeechPlugin(private val activity: Activity) : Plugin(activity) {
     override fun onEndOfSpeech() { emit("quiet", JSObject()) }
     override fun onError(error: Int) {
       listening = false
+      // The on-device recogniser lacks this language's model: fetch it for next time.
+      val missingModel = Build.VERSION.SDK_INT >= 33 && error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
+      if (missingModel) lastIntent?.let { intent -> recognizer?.triggerModelDownload(intent) }
       val out = JSObject()
       out.put("code", error)
-      out.put("message", describe(error))
+      out.put("message", if (missingModel) "Downloading the on-device speech model; try again in a minute." else describe(error))
       out.put("retryable", error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
       emit("error", out)
       emit("end", JSObject().apply { put("cancelled", false) })

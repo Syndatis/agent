@@ -162,6 +162,7 @@ describe('helpers', () => {
 
   test('summaries lose their Markdown, not their identifiers', () => {
     expect(plainSummary('# Title\n\n**Bold** and `snake_case_name` [link](http://x)\n```\ncode\n```')).toBe('Title Bold and snake_case_name link');
+    expect(plainSummary('Pushed.\n\n| | |\n|---|:---:|\n| remote | origin |\n| ref | main |')).toBe('Pushed. remote · origin ref · main');
   });
 
   test('axis ticks fall on local hour boundaries, every 3 hours over a day', () => {

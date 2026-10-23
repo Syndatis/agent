@@ -1,37 +1,78 @@
 /**
- * The phone's settings: where the server is, the key it takes, the language
- * to dictate in, and which shell to show.
+ * The phone's settings: where the server is and the key it takes; dictation
+ * (always on the device: the app's own recogniser, or — when the user opts in
+ * — the browser's on-device one); and which shell to show.
  */
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 
 import { probeServer, setApiKey, setServerUrl } from '../lib/api';
-import type { SpeechBackend } from '../lib/speech';
+import { hasWebRecognition, type SpeechAvailability, type SpeechBackend } from '../lib/speech';
 import { rememberSurface } from '../lib/surface';
 
 import styles from './mobile.module.css';
+import now from './now.module.css';
 
 export const SPEECH_LANGUAGE_KEY = 'syndatis.mobile.speechLanguage';
+export const WEB_DICTATION_KEY = 'syndatis.mobile.webDictation';
+
+function read(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
 
 export function readSpeechLanguage(): string {
-  try {
-    return localStorage.getItem(SPEECH_LANGUAGE_KEY) ?? '';
-  } catch {
-    return '';
+  return read(SPEECH_LANGUAGE_KEY) ?? '';
+}
+
+/** Whether the user opted in to dictating in the browser (on the device only). */
+export function readWebDictation(): boolean {
+  return read(WEB_DICTATION_KEY) === '1';
+}
+
+const inApp = () => (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== undefined;
+
+/** One sentence on how dictation works right now. */
+export function describeSpeech(speech: SpeechBackend | null, availability: SpeechAvailability | null): { ok: boolean; text: string } {
+  if (!speech || !availability) return { ok: false, text: 'Checking for a recogniser…' };
+  if (speech.kind === 'none') return { ok: false, text: 'Dictation is off.' };
+  if (availability.available) {
+    if (availability.mode === 'offline') return { ok: true, text: 'Offline recognition: this phone has no on-device recogniser, so its own is told to stay offline.' };
+    if (availability.mode === 'browser-local') return { ok: true, text: 'On-device recognition in this browser. Nothing you say leaves the device.' };
+    return { ok: true, text: 'On-device recognition. Nothing you say leaves the phone.' };
   }
+  if (availability.downloading) return { ok: false, text: 'The speech model is downloading…' };
+  return { ok: false, text: availability.reason ?? 'No speech recogniser is available.' };
 }
 
 export const MobileSettings: React.FC<{
   serverUrl: string;
   speech: SpeechBackend | null;
+  speechReady: boolean;
   speechLanguage: string;
   onSpeechLanguage: (lang: string) => void;
-  onBack: () => void;
+  webDictation: boolean;
+  onWebDictation: (on: boolean) => void;
+  /** A speech model was downloaded: look at the engine again. */
+  onSpeechPrepared: () => void;
   onServerChanged: () => void;
-}> = ({ serverUrl, speech, speechLanguage, onSpeechLanguage, onBack, onServerChanged }) => {
+}> = ({ serverUrl, speech, speechReady, speechLanguage, onSpeechLanguage, webDictation, onWebDictation, onSpeechPrepared, onServerChanged }) => {
   const [url, setUrl] = useState(serverUrl);
   const [key, setKey] = useState('');
   const [probe, setProbe] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [availability, setAvailability] = useState<SpeechAvailability | null>(null);
+  const [downloading, setDownloading] = useState(false);
+  const [downloadNote, setDownloadNote] = useState('');
+
+  useEffect(() => {
+    let alive = true;
+    setAvailability(null);
+    speech?.availability().then((a) => { if (alive) setAvailability(a); }).catch(() => { if (alive) setAvailability({ available: false }); });
+    return () => { alive = false; };
+  }, [speech, speechReady]);
 
   const save = async () => {
     const trimmed = url.trim().replace(/\/+$/, '');
@@ -67,78 +108,106 @@ export const MobileSettings: React.FC<{
     onServerChanged();
   };
 
+  const download = async () => {
+    if (!speech?.prepare) return;
+    setDownloading(true);
+    setDownloadNote('');
+    try {
+      const ok = await speech.prepare(speechLanguage || undefined);
+      setDownloadNote(ok ? 'Downloaded.' : 'The browser did not download it.');
+      onSpeechPrepared();
+    } catch (err) {
+      setDownloadNote(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const status = describeSpeech(speech, availability);
+  const app = inApp();
+
   return (
-    <div className={styles.screen} data-testid="mobile-settings">
-      <header className={styles.topBar}>
-        <button type="button" className={styles.iconButton} onClick={onBack} aria-label="Back">
-          ‹
-        </button>
-        <div className={styles.topTitle}>Settings</div>
-      </header>
-      <div className={styles.scroll}>
-        <div className={styles.form}>
-          <div className={styles.groupTitle}>Server</div>
-          <label className={styles.field}>
-            <span className={styles.label}>Server URL</span>
-            <input
-              className={styles.input}
-              type="url"
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="http://192.168.0.10:4040"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              inputMode="url"
-            />
-          </label>
-          <label className={styles.field}>
-            <span className={styles.label}>API key (leave blank to keep the current one)</span>
-            <input className={styles.input} type="password" value={key} onChange={(e) => setKey(e.target.value)} />
-          </label>
-          {probe && (
-            <div className={styles.hint} role="status">
-              {probe}
-            </div>
-          )}
-          <button type="button" className={styles.primary} onClick={() => void save()} disabled={busy}>
-            {busy ? 'Checking…' : 'Save'}
-          </button>
+    <div className={now.app} data-testid="mobile-settings">
+      <header className={now.bar}><h1>Settings</h1></header>
+      <div className={now.body}>
+        <div className={now.settings}>
+          <section className={now.panel}>
+            <h2>Server</h2>
+            <label className={styles.field}>
+              <span className={styles.label}>Server URL</span>
+              <input
+                className={styles.input}
+                type="url"
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder="http://192.168.0.10:4040"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                inputMode="url"
+              />
+            </label>
+            <label className={styles.field}>
+              <span className={styles.label}>API key (leave blank to keep the current one)</span>
+              <input className={styles.input} type="password" value={key} onChange={(e) => setKey(e.target.value)} />
+            </label>
+            {probe && <div className={styles.hint} role="status">{probe}</div>}
+            <button type="button" className={styles.primary} onClick={() => void save()} disabled={busy}>
+              {busy ? 'Checking…' : 'Save'}
+            </button>
+          </section>
 
-          <div className={styles.groupTitle}>Dictation</div>
-          <div className={styles.hint}>
-            {speech === null
-              ? 'Checking for a recogniser…'
-              : speech.kind === 'native'
-                ? 'Using the phone’s speech recogniser.'
-                : speech.kind === 'web'
-                  ? 'Using the browser’s speech recogniser.'
-                  : 'No speech recogniser on this device; the microphone button is hidden.'}
-          </div>
-          <label className={styles.field}>
-            <span className={styles.label}>Language (BCP-47, blank for the device default)</span>
-            <input
-              className={styles.input}
-              value={speechLanguage}
-              onChange={(e) => onSpeechLanguage(e.target.value)}
-              placeholder="en-US"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-            />
-          </label>
+          <section className={now.panel}>
+            <h2>Dictation</h2>
+            {!app && hasWebRecognition() && (
+              <label className={now.switch}>
+                <input type="checkbox" checked={webDictation} onChange={(e) => onWebDictation(e.target.checked)} aria-label="Dictate in this browser" />
+                <span>Dictate in this browser</span>
+              </label>
+            )}
+            {!app && !webDictation && (
+              <p className={now.panelNote}>
+                Off unless you switch it on. Recognition then stays on this device; a browser that can only recognise
+                speech on its vendor&apos;s servers is not used.
+              </p>
+            )}
+            {(app || webDictation) && (
+              <div className={now.speechMode} data-ok={status.ok} role="status">{status.ok ? '✓' : 'ⓘ'} {status.text}</div>
+            )}
+            {availability?.downloadable && speech?.prepare && (
+              <button type="button" className={styles.primary} onClick={() => void download()} disabled={downloading}>
+                {downloading ? 'Downloading…' : `Download the speech model${speechLanguage ? ` for ${speechLanguage}` : ''}`}
+              </button>
+            )}
+            {downloadNote && <div className={styles.hint} role="status">{downloadNote}</div>}
+            <label className={styles.field}>
+              <span className={styles.label}>Language (BCP-47, blank for the device&apos;s)</span>
+              <input
+                className={styles.input}
+                value={speechLanguage}
+                onChange={(e) => onSpeechLanguage(e.target.value)}
+                placeholder="en-US"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+              />
+            </label>
+          </section>
 
-          <div className={styles.groupTitle}>Layout</div>
-          <button
-            type="button"
-            className={styles.secondary}
-            onClick={() => {
-              rememberSurface('desktop');
-              window.location.reload();
-            }}
-          >
-            Switch to the desktop layout
-          </button>
+          <section className={now.panel}>
+            <h2>Layout</h2>
+            <p className={now.panelNote}>The desktop layout shows everything at once; it wants a wide screen.</p>
+            <button
+              type="button"
+              className={styles.secondary}
+              onClick={() => {
+                rememberSurface('desktop');
+                window.location.reload();
+              }}
+            >
+              Switch to the desktop layout
+            </button>
+          </section>
         </div>
       </div>
     </div>

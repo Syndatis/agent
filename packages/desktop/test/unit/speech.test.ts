@@ -8,7 +8,9 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createNativeBackend,
   createWebBackend,
+  detectSpeechBackend,
   noSpeech,
+  webLocalAvailability,
   type SpeechEvent,
   type TauriBridge,
 } from '../../src/lib/speech';
@@ -34,7 +36,7 @@ function fakeBridge(available = true) {
 
 describe('native backend', () => {
   it('reports what the plugin reports', async () => {
-    expect(await createNativeBackend(fakeBridge(true).bridge).availability()).toMatchObject({ available: true, onDevice: true });
+    expect(await createNativeBackend(fakeBridge(true).bridge).availability()).toMatchObject({ available: true, onDevice: true, mode: 'on-device' });
     expect(await createNativeBackend(fakeBridge(false).bridge).availability()).toMatchObject({ available: false });
   });
 
@@ -46,7 +48,7 @@ describe('native backend', () => {
 
     expect(f.invokes.at(-1)).toEqual({
       command: 'plugin:speech|start',
-      args: { language: 'pl-PL', partialResults: true, preferOnDevice: true },
+      args: { language: 'pl-PL', partialResults: true, preferOnDevice: true, requireLocal: true },
     });
     // All six listeners registered exactly once, before the start.
     expect(f.bridge.addPluginListener).toHaveBeenCalledTimes(6);
@@ -97,9 +99,20 @@ describe('native backend', () => {
 });
 
 describe('web backend', () => {
+  /** A browser recogniser with the on-device mode (Chrome's current API shape). */
   class FakeRecognition {
     static instances: FakeRecognition[] = [];
+    static local: 'unavailable' | 'downloadable' | 'downloading' | 'available' = 'available';
+    static installed: string[] = [];
+    static async available(_o: { langs: string[]; processLocally: boolean }) {
+      return FakeRecognition.local;
+    }
+    static async install(o: { langs: string[]; processLocally: boolean }) {
+      FakeRecognition.installed.push(...o.langs);
+      return true;
+    }
     lang = '';
+    processLocally = false;
     continuous = true;
     interimResults = false;
     onstart: (() => void) | null = null;
@@ -132,6 +145,7 @@ describe('web backend', () => {
     await backend.start({ language: 'en-GB' }, (e) => events.push(e));
     const r = FakeRecognition.instances[0];
     expect(r.lang).toBe('en-GB');
+    expect(r.processLocally).toBe(true);
     expect(r.interimResults).toBe(true);
     expect(r.continuous).toBe(false);
 
@@ -162,6 +176,56 @@ describe('web backend', () => {
     FakeRecognition.instances[0].onresult?.({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'never' } }] });
     await backend.cancel();
     expect(events).toEqual([{ type: 'ready' }, { type: 'end', cancelled: true }]);
+  });
+});
+
+describe('web backend: on the device only', () => {
+  class CloudOnly {
+    start() {}
+  }
+
+  it('says whether the language model is on the device, and downloads it', async () => {
+    const statics = { local: 'downloadable' as string, installed: [] as string[] };
+    class Local {
+      static async available() { return statics.local; }
+      static async install(o: { langs: string[] }) { statics.installed.push(...o.langs); return true; }
+    }
+    const backend = createWebBackend(Local as any, 'pl-PL');
+    expect(await backend.availability()).toMatchObject({ available: false, downloadable: true, mode: 'browser-local' });
+    expect(await backend.prepare?.()).toBe(true);
+    expect(statics.installed).toEqual(['pl-PL']);
+    statics.local = 'available';
+    expect(await backend.availability()).toEqual({ available: true, onDevice: true, mode: 'browser-local' });
+  });
+
+  it("refuses a browser that can only recognise on its vendor's servers", async () => {
+    expect(await webLocalAvailability(CloudOnly as any, 'en-US')).toBe('unsupported');
+    const backend = createWebBackend(CloudOnly as any);
+    expect(await backend.availability()).toMatchObject({ available: false, reason: expect.stringMatching(/only recognise speech on its vendor's servers/) });
+    await expect(backend.start({}, () => {})).rejects.toThrow(/cannot recognise speech on the device/);
+  });
+
+  it('uses the older on-device shape where that is what the browser has', async () => {
+    const made: any[] = [];
+    class Older {
+      static async availableOnDevice() { return 'available'; }
+      mode = '';
+      lang = '';
+      constructor() { made.push(this); }
+      start() {}
+    }
+    await createWebBackend(Older as any).start({ language: 'de-DE' }, () => {});
+    expect(made[0]).toMatchObject({ mode: 'ondevice-only', lang: 'de-DE' });
+  });
+
+  it('is only chosen when the user opted in', async () => {
+    (globalThis as any).window = { webkitSpeechRecognition: class { static async available() { return 'available'; } } };
+    try {
+      expect((await detectSpeechBackend()).kind).toBe('none');
+      expect((await detectSpeechBackend({ webOptIn: true })).kind).toBe('web');
+    } finally {
+      delete (globalThis as any).window;
+    }
   });
 });
 

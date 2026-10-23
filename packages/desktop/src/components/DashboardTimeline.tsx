@@ -20,6 +20,12 @@ interface Props {
   hours: number;
   onHoursChange: (hours: number) => void;
   onOpenSession: (id: string) => void;
+  /**
+   * `stacked` (phones): each task's name above its bar, and a tap on a bar or
+   * a push shows what it is rather than opening the session (there is no
+   * hover to show it); the name opens it.
+   */
+  variant?: 'columns' | 'stacked';
 }
 
 interface Tip {
@@ -47,12 +53,22 @@ function duration(ms: number): string {
 }
 
 /** Axis ticks on local-time boundaries: hours for a short range, days for a long one. */
-export function timelineTicks(from: number, to: number): Array<{ at: number; label: string; day: boolean }> {
+export function timelineTicks(
+  from: number,
+  to: number,
+  /** A narrow chart: at most this many ticks, labelled by the hour alone. */
+  compact?: { maxTicks: number },
+): Array<{ at: number; label: string; day: boolean }> {
   const span = to - from;
-  const stepHours = span <= 8 * HOUR ? 1 : span <= 26 * HOUR ? 3 : span <= 4 * 24 * HOUR ? 12 : 24;
+  let stepHours = span <= 8 * HOUR ? 1 : span <= 26 * HOUR ? 3 : span <= 4 * 24 * HOUR ? 12 : 24;
+  if (compact) {
+    for (const step of [1, 2, 3, 6, 12, 24, 48]) {
+      if (step >= stepHours && span / (step * HOUR) <= compact.maxTicks) { stepHours = step; break; }
+    }
+  }
   const start = new Date(from);
   start.setMinutes(0, 0, 0);
-  if (stepHours === 24) start.setHours(0);
+  if (stepHours >= 24) start.setHours(0);
   else start.setHours(Math.ceil(start.getHours() / stepHours) * stepHours);
   const out: Array<{ at: number; label: string; day: boolean }> = [];
   for (const cursor = start; cursor.getTime() <= to; cursor.setHours(cursor.getHours() + stepHours)) {
@@ -64,20 +80,23 @@ export function timelineTicks(from: number, to: number): Array<{ at: number; lab
       day,
       label: day
         ? cursor.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric' })
-        : cursor.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
+        : compact
+          ? cursor.toLocaleTimeString(undefined, { hour: 'numeric' })
+          : cursor.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
     });
   }
   return out;
 }
 
-export default function DashboardTimeline({ timeline, hours, onHoursChange, onOpenSession }: Props) {
+export default function DashboardTimeline({ timeline, hours, onHoursChange, onOpenSession, variant = 'columns' }: Props) {
+  const stacked = variant === 'stacked';
   const { from, to, lanes } = timeline;
   const root = useRef<HTMLDivElement>(null);
   const [tip, setTip] = useState<Tip | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const pct = (at: number) => `${(Math.min(Math.max(at, from), to) - from) / (to - from) * 100}%`;
   // None so close to the right edge that its label runs into "now".
-  const ticks = timelineTicks(from, to).filter((tick) => (tick.at - from) / (to - from) < 0.94);
+  const ticks = timelineTicks(from, to, stacked ? { maxTicks: 5 } : undefined).filter((tick) => (tick.at - from) / (to - from) < 0.9);
 
   const show = (target: HTMLElement, title: string, lines: string[]) => {
     const box = root.current?.getBoundingClientRect();
@@ -113,7 +132,7 @@ export default function DashboardTimeline({ timeline, hours, onHoursChange, onOp
         className={`${styles.push} ${push.deleted ? styles.pushDeleted : ''}`}
         style={{ left: pct(push.at) }}
         aria-label={`${what}, ${dateTime(push.at)}`}
-        onClick={() => push.taskId && onOpenSession(push.taskId)}
+        onClick={(e) => (stacked ? show(e.currentTarget, what, lines) : push.taskId && onOpenSession(push.taskId))}
         {...hover(what, lines)}
       />
     );
@@ -129,14 +148,14 @@ export default function DashboardTimeline({ timeline, hours, onHoursChange, onOp
         className={`${styles.span} ${live ? styles.spanLive : ''}`}
         style={{ left: pct(start), width: `calc(${pct(end)} - ${pct(start)})` }}
         aria-label={`${row.title}: active ${lines[0]}`}
-        onClick={() => onOpenSession(row.id)}
+        onClick={(e) => (stacked ? show(e.currentTarget, row.title, lines) : onOpenSession(row.id))}
         {...hover(row.title, lines)}
       />
     );
   });
 
   return (
-    <section className={styles.timeline} ref={root} aria-label="Timeline">
+    <section className={`${styles.timeline} ${stacked ? styles.stacked : ''}`} ref={root} aria-label="Timeline">
       <div className={styles.controls}>
         <h3>Timeline</h3>
         <div className={styles.legend} aria-label="Legend">

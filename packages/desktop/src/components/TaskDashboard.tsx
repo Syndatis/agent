@@ -1,9 +1,11 @@
-import type { DashboardData, DashboardTask, TaskStatusReport } from '@syndatis-agent/session-view';
+import type { DashboardTask } from '@syndatis-agent/session-view';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
-import { getDashboard, getDashboardChat, getTaskStatusReport, pauseTask, resumeTask } from '../lib/api';
+import { getDashboardChat } from '../lib/api';
+import { KIND_LABELS, plainSummary, relativeTime, STATE_LABELS } from '../lib/dashboard-format';
+import { useDashboard } from '../lib/useDashboard';
 
 import AgentSessionView from './AgentSessionView';
 import DashboardTimeline from './DashboardTimeline';
@@ -14,55 +16,14 @@ interface Props {
   onOpenProject?: (projectId: string) => void;
 }
 
-const HOURS_KEY = 'syndatis.dashboard.hours';
-const KIND_LABELS: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', chat: 'Chat', workflow: 'Workflow' };
-const STATE_LABELS: Record<DashboardTask['state'], string> = { running: 'Running', 'needs-input': 'Needs input', paused: 'Paused' };
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
-function readHours(): number {
-  try {
-    const stored = Number(localStorage.getItem(HOURS_KEY));
-    return [6, 24, 72, 168].includes(stored) ? stored : 24;
-  } catch {
-    return 24;
-  }
-}
-
-/** "4 min ago", "3 h ago", "2 days ago". */
-export function relativeTime(value: string, now = Date.now()): string {
-  const at = Date.parse(value);
-  if (Number.isNaN(at)) return '';
-  const minutes = Math.max(0, Math.round((now - at) / 60_000));
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 48) return `${hours} h ago`;
-  return `${Math.round(hours / 24)} days ago`;
-}
-
 const absolute = (value: string) => new Date(value).toLocaleString();
 
-/** A message's Markdown as one line of plain text, for a two-line summary (identifiers keep their underscores). */
-export function plainSummary(text: string): string {
-  return text
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/(^|\s)(#{1,6}|>)\s+/g, '$1')
-    .replace(/\*\*(\S(?:[\s\S]*?\S)?)\*\*/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
+export { plainSummary, relativeTime };
 
-type Busy = 'status' | 'pause' | 'resume';
 
 export default function TaskDashboard({ onOpenSession, onOpenProject }: Props) {
-  const [data, setData] = useState<DashboardData>();
-  const [error, setError] = useState('');
-  const [hours, setHours] = useState(readHours);
-  const [busy, setBusy] = useState<Record<string, Busy>>({});
-  const [actionError, setActionError] = useState<Record<string, string>>({});
-  const [reports, setReports] = useState<Record<string, TaskStatusReport>>({});
+  const { data, error, hours, setHours: changeHours, refresh, busy, actionError, reports, askStatus: ask, pause, resume: resumeTaskNow } = useDashboard();
   const [hiddenReports, setHiddenReports] = useState<Set<string>>(new Set());
   const [noteFor, setNoteFor] = useState<string | null>(null);
   const [note, setNote] = useState('');
@@ -70,29 +31,10 @@ export default function TaskDashboard({ onOpenSession, onOpenProject }: Props) {
   const [chatError, setChatError] = useState('');
 
   const alive = useRef(true);
-  const pending = useRef(false);
-  const hoursRef = useRef(hours);
-  hoursRef.current = hours;
-
-  const refresh = useCallback(async () => {
-    if (pending.current) return;
-    pending.current = true;
-    try {
-      const next = await getDashboard(hoursRef.current);
-      if (alive.current) { setData(next); setError(''); }
-    } catch (err) {
-      if (alive.current) setError(message(err));
-    } finally {
-      pending.current = false;
-    }
-  }, []);
-
   useEffect(() => {
     alive.current = true;
-    void refresh();
-    const timer = setInterval(() => { if (!document.hidden) void refresh(); }, 5000);
-    return () => { alive.current = false; clearInterval(timer); };
-  }, [refresh]);
+    return () => { alive.current = false; };
+  }, []);
 
   const loadChat = useCallback(() => {
     setChatError('');
@@ -100,37 +42,16 @@ export default function TaskDashboard({ onOpenSession, onOpenProject }: Props) {
   }, []);
   useEffect(loadChat, [loadChat]);
 
-  const changeHours = (next: number) => {
-    setHours(next);
-    hoursRef.current = next;
-    try { localStorage.setItem(HOURS_KEY, String(next)); } catch { /* a convenience only */ }
-    void refresh();
+  const askStatus = async (id: string) => {
+    await ask(id);
+    setHiddenReports((prev) => { const next = new Set(prev); next.delete(id); return next; });
   };
-
-  const act = async (id: string, kind: Busy, run: () => Promise<void>) => {
-    setBusy((prev) => ({ ...prev, [id]: kind }));
-    setActionError((prev) => { const next = { ...prev }; delete next[id]; return next; });
-    try {
-      await run();
-    } catch (err) {
-      setActionError((prev) => ({ ...prev, [id]: message(err) }));
-    } finally {
-      setBusy((prev) => { const next = { ...prev }; delete next[id]; return next; });
-      void refresh();
+  const resume = async (id: string, withNote?: string) => {
+    if (await resumeTaskNow(id, withNote)) {
+      setNoteFor(null);
+      setNote('');
     }
   };
-
-  const askStatus = (id: string) => act(id, 'status', async () => {
-    const report = await getTaskStatusReport(id);
-    setReports((prev) => ({ ...prev, [id]: report }));
-    setHiddenReports((prev) => { const next = new Set(prev); next.delete(id); return next; });
-  });
-  const pause = (id: string) => act(id, 'pause', async () => { await pauseTask(id); });
-  const resume = (id: string, withNote?: string) => act(id, 'resume', async () => {
-    await resumeTask(id, withNote);
-    setNoteFor(null);
-    setNote('');
-  });
   const pauseAll = () => {
     const running = data?.running ?? [];
     if (running.length === 0) return;

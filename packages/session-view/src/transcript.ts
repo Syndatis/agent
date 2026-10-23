@@ -132,6 +132,8 @@ export interface ViewState {
   awaitingInput?: HumanInputRequest;
   /** Composer is locked between a send and the run's next resting point. */
   sending: boolean;
+  /** The chat's goal as its latest `goal_updated` left it (null: cleared); undefined until one arrives. */
+  goal?: { text: string; state: 'on' | 'paused' | 'aborted' | 'realized'; outcome?: string; stoppedAt?: string } | null;
   error?: string;
   currentState?: string;
   /** Emitter name of the root agent; anything else is a delegated child. */
@@ -659,6 +661,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
     case 'goal_updated': {
       const content = goalNotice(data as { goal?: { text?: string; state?: string; outcome?: string; stoppedAt?: string } | null; previousState?: string; by?: string });
       if (content) state.entries.push({ kind: 'notice', id: nextId(), ts, level: 'info', content, path: currentPath(state) });
+      state.goal = (data as { goal?: ViewState['goal'] }).goal ?? null;
       return state;
     }
 

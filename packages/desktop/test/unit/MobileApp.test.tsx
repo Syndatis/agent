@@ -1,0 +1,58 @@
+/**
+ * @vitest-environment jsdom
+ *
+ * The phone's shell: it opens on Now, switches tabs, badges the tasks that
+ * need the user, and asks for the browser's speech engine only when the user
+ * opted in.
+ */
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../src/lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/lib/api')>()),
+  getDashboard: vi.fn(async () => ({
+    generatedAt: new Date().toISOString(),
+    projects: [],
+    running: [{ id: 'r1', title: 'Approve the push', kind: 'chat', projectId: 'general', taskId: 'general:default', status: 'waiting-input', state: 'needs-input', lastActivityAt: new Date().toISOString(), summary: '', active: [] }],
+    paused: [],
+    timeline: { from: Date.now() - 86_400_000, to: Date.now(), bucketMs: 300_000, lanes: [] },
+  })),
+  getDashboardChat: vi.fn(async () => 'sess_dash'),
+  getRecentChats: vi.fn(async () => []),
+  getRecentWorkflows: vi.fn(async () => []),
+  listProjects: vi.fn(async () => []),
+}));
+
+// Imported after vi.mock above so the shell picks up the mocks.
+import { noSpeech } from '../../src/lib/speech';
+import { MobileApp } from '../../src/mobile/MobileApp';
+
+beforeEach(() => {
+  localStorage.clear();
+  window.history.replaceState(null, '', '/');
+});
+afterEach(cleanup);
+
+describe('MobileApp', () => {
+  it('opens on Now, badges what needs the user, and switches tabs', async () => {
+    const detect = vi.fn(async () => noSpeech);
+    render(<MobileApp detectSpeech={detect} />);
+    expect(await screen.findByTestId('mobile-now')).toBeTruthy();
+    expect(await screen.findByLabelText('1 need you')).toBeTruthy();
+    expect(detect).toHaveBeenCalledWith({ webOptIn: false, language: undefined });
+
+    fireEvent.click(screen.getByRole('button', { name: /^Sessions/ }));
+    expect(await screen.findByTestId('mobile-sessions')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /^Settings/ }));
+    expect(await screen.findByTestId('mobile-settings')).toBeTruthy();
+  });
+
+  it('asks for the browser engine once the user opts in', async () => {
+    localStorage.setItem('syndatis.mobile.webDictation', '1');
+    localStorage.setItem('syndatis.mobile.speechLanguage', 'pl-PL');
+    const detect = vi.fn(async () => noSpeech);
+    render(<MobileApp detectSpeech={detect} />);
+    await waitFor(() => expect(detect).toHaveBeenCalledWith({ webOptIn: true, language: 'pl-PL' }));
+  });
+});
