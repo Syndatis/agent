@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import path from 'path';
 
-import { describe, test, expect, beforeEach, afterEach } from 'vitest';
+import { describe, test, expect, beforeEach, afterEach, vi } from 'vitest';
 
 import StateMachineAgent, { AgentState } from '../../src/agents/StateMachineAgent';
 import BaseLLMExecutor from '../../src/classes/BaseLLMExecutor';
@@ -11,6 +11,10 @@ import {
   TokenCalibrationStore,
   __setSharedTokenCalibrationStore,
 } from '../../src/lib/token-counting/TokenCalibrationStore';
+
+// The real tokenizer counts histories sized for a 120K window here: over a
+// second a test on a workstation, near the 5 s default on a CI runner.
+vi.setConfig({ testTimeout: 30_000 });
 
 /**
  * Integration test for the preemptive compaction path the user

@@ -103,8 +103,14 @@ function snapPastToolResults(messages: Message[], index: number): number {
   return cut;
 }
 
+/**
+ * Tokenizers by model, shared by every service: each executor has a service
+ * of its own, and building cl100k_base takes ~150 ms of blocking CPU.
+ */
+const sharedEncodings = new Map<string, any>();
+
 export class TikTokenService implements TokenService {
-  private encodings = new Map<string, any>();
+  private encodings = sharedEncodings;
   private jsTiktokenAvailable = false;
   private initializationPromise: Promise<void> | null = null;
   

@@ -1,7 +1,12 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 
 import BaseLLMExecutor from '../../src/classes/BaseLLMExecutor';
 import { Response } from '../../src/classes/LLMExecutor';
+
+// These histories are padded with long runs of one character, on which the
+// real tokenizer's byte-pair merge is quadratic: ~0.7 s a test here, past the
+// 5 s default on a CI runner.
+vi.setConfig({ testTimeout: 30_000 });
 
 /**
  * What compaction is *for*: the agent reads the condensed history on its next
