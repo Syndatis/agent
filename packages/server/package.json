@@ -33,7 +33,7 @@
     "@anthropic-ai/claude-agent-sdk": "^0.3.294",
     "@anthropic-ai/sdk": "^0.110.0",
     "@mistralai/mistralai": "^2.4.0",
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/sdk": "^1.32.1",
     "@opencode-ai/sdk": "^1.17.13",
     "@syndatis-agent/core": "workspace:*",
     "@syndatis-agent/harness": "workspace:*",

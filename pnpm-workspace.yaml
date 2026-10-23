@@ -2,14 +2,11 @@ packages:
   - packages/*
 
 auditConfig:
-  # Temporary upstream exception. google-gax 5.0.7 declares rimraf as a
-  # runtime dependency but does not import it; the vulnerable expansion code
-  # is therefore unreachable from the application. The patched versions named
-  # by GHSA-rgw5-rvv9-x895 are not yet available from the install endpoint.
-  # Remove this entry as soon as brace-expansion 5.0.9 (or Google speech 8.x
-  # with its complete dependency chain) is published.
+  # GitHub withdrew this braces advisory (2026-09-18) and no braces release
+  # carries a fix; the registry's audit data still reports it. Remove the
+  # entry once `pnpm audit` stops listing it.
   ignoreGhsas:
-    - GHSA-rgw5-rvv9-x895
+    - GHSA-vfj7-8cjw-p6xm
 
 # These packages have not widened their peer ranges for the versions they
 # already work with here. Keep every exception scoped to the declaring
@@ -55,21 +52,34 @@ allowBuilds:
   utf-8-validate: true
 
 overrides:
+  # GHSA-m9gg-hp2v-232j / f596-whhp-79r4; through google-gax and OpenTelemetry.
+  '@grpc/grpc-js@>=1.14.0 <1.14.6': 1.14.6
   '@hono/node-server@<1.19.15': 1.19.15
+  # Five 2026-09/10 advisories (OAuth credential and cross-origin redirects,
+  # session-bound tasks, request-size DoS, bearer audience); 1.32.0 clears
+  # them. Pulled in by the Claude Agent SDK, @google/genai and fastmcp.
+  '@modelcontextprotocol/sdk@<1.32.1': 1.32.1
   '@opentelemetry/propagator-jaeger@<2.9.0': 2.9.0
+  # Twelve 2026 advisories (prototype-pollution gadgets, ReDoS, header
+  # injection, proxy bypass), all cleared by 1.20.0; through fastmcp's mcp-proxy.
+  'axios@<1.20.0': 1.20.0
   'body-parser@>=2.0.0 <2.3.0': 2.3.0
-  # The registry has not yet published the fully patched 5.0.9 release named
-  # by GHSA-rgw5-rvv9-x895. This reduces the affected chain to that single
-  # advisory until the fixed release is installable.
-  'brace-expansion@>=2.0.0 <5.0.7': 5.0.8
-  # 3.1.5 was itself later found vulnerable (SSRF + host confusion via
-  # skipped IDN, GHSA-5jgf-p345-68v8 / f65p-4m7j-42xc / fph4-wmhf-6fwf /
-  # jqff-g426-hqxp); 3.1.6 is the first release clear of all four.
-  'fast-uri@>=3.0.0 <3.1.6': 3.1.6
-  # GHSA-gqvv-2mrq-wpjv / g6gw-c38x-mqfc / crvj-82cr-hjcx (2026-09); 4.13.5 clears all
-  # three. Reached transitively through the MCP SDK's node-server adapter.
-  'hono@<4.13.5': 4.13.5
-  'ip-address@<=10.3.0': 10.3.1
+  # Every line now has its own fixed release for GHSA-rgw5-rvv9-x895,
+  # GHSA-6j4f-fj2g-mc7p, GHSA-qhr7-859c-m2p7 and GHSA-q2hr-2g5m-vwhr, so each
+  # consumer keeps the major it asked for (2.x was mapped onto 5.x before).
+  'brace-expansion@<1.1.21': 1.1.21
+  'brace-expansion@>=2.0.0 <2.1.7': 2.1.7
+  'brace-expansion@>=3.0.0 <3.0.9': 3.0.9
+  'brace-expansion@>=4.0.0 <5.0.12': 5.0.12
+  # 3.1.6 cleared GHSA-5jgf-p345-68v8 / f65p-4m7j-42xc / fph4-wmhf-6fwf /
+  # jqff-g426-hqxp, then was itself found vulnerable (GHSA-58mr-gqgx-xq4g,
+  # GHSA-qw65-cvwx-89v3, GHSA-hrr3-gc8f-f4qj); 3.1.8 clears those.
+  'fast-uri@>=3.0.0 <3.1.9': 3.1.9
+  'follow-redirects@<1.16.1': 1.16.1
+  # GHSA-gqvv-2mrq-wpjv / g6gw-c38x-mqfc / crvj-82cr-hjcx, then GHSA-5r4p-p66f-jhc7
+  # / hxh3-vqpv-xpqv; 4.13.11 clears all. Through the MCP SDK's node-server adapter.
+  'hono@<4.13.13': 4.13.13
+  'ip-address@<10.7.4': 10.7.4
   # GHSA-x5fp-wj9c-mxmx (array-limit bypass) and GHSA-4mjr-xmp4-gh2g
   # (DoS via attacker-controlled isBuffer); 6.16.0 clears both. Reached
   # transitively through express / body-parser under the MCP SDK.
@@ -77,9 +87,12 @@ overrides:
   'nanoid@<3.3.18': 3.3.18
   'postcss@<=8.5.22': 8.5.23
   'protobufjs@>=7.5.0 <=7.6.4': 7.6.5
+  # GHSA-jqcg-44mw-7w3h (critical: IP spoofing via IPv4-mapped IPv6); express under the MCP SDK.
+  'proxy-addr@<2.0.8': 2.0.8
+  'source-map-js@<1.2.2': 1.2.2
   'tar@<=7.5.20': 7.5.21
-  'undici@<6.28.0': 6.28.0
-  'undici@>=7.0.0 <7.29.0': 7.29.0
+  'undici@<6.29.1': 6.29.1
+  'undici@>=7.0.0 <7.30.1': 7.30.1
 
 onlyBuiltDependencies:
   - '@tailwindcss/oxide'
