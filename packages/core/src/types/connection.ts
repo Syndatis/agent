@@ -51,6 +51,9 @@ export type LLMProvider = 'openai' | 'lmstudio' | 'ollama' | 'mistral' | 'gemini
 export type SpeechProvider = 'openai-stt' | 'openai-tts' | 'google-stt' | 'google-tts' | 'gemini-stt' | 'gemini-tts' | 'faster-whisper';
 export type Provider = LLMProvider | SpeechProvider;
 
+/** See {@link ConnectionConfig.wireApi}. */
+export type WireApi = 'chat' | 'responses';
+
 export function isLLMProvider(provider: Provider) {
   console.log("[isLLMProvider] checking " + provider);
   return new Set(['openai', 'lmstudio', 'ollama',  'mistral', 'gemini', 'anthropic', 'openrouter', 'openai-compatible', 'chutes']).has(provider);
@@ -93,6 +96,14 @@ export interface ConnectionConfig {
   /** Model name to use with this connection */
   model?: string;
   reasoningEffort?: string;
+  /**
+   * Which OpenAI API an OpenAI-family connection speaks: `chat` (Chat
+   * Completions, `/chat/completions`; the default) or `responses` (the
+   * Responses API, `/responses`). Responses carries a reasoning model's
+   * reasoning across tool rounds and shows its summaries, and some OpenAI
+   * models are served there only. Ignored by other providers.
+   */
+  wireApi?: WireApi;
   /** Connection timeout in milliseconds */
   timeout?: number;
   /**

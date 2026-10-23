@@ -692,6 +692,40 @@ identical results) and stop at 45 s with `truncated: true`.
 - `ConnectionService.createExecutor(config)` creates the appropriate `LLMExecutor` for a provider
 - Used by CLI, server, and desktop app to bootstrap agents
 
+#### OpenAI Responses API (`wireApi`)
+
+- **Files**: `packages/core/src/classes/OpenAIResponsesLLMExecutor.ts`, the hooks
+  in `OpenAILLMExecutor.ts`, `test/unit/OpenAIResponsesExecutor.test.ts`.
+- An OpenAI-family connection (`openai`, `openai-compatible`, `openrouter`,
+  `chutes`, `lmstudio`, `ollama`) speaks Chat Completions unless its
+  `wireApi` is `responses`; `createExecutor` then builds the Responses
+  executor. The desktop form and the VS Code form offer the choice; a new
+  OpenAI connection in the desktop form starts on Responses.
+- **One loop, two wire formats.** `OpenAILLMExecutor` keeps the stall
+  watchdog, retries, overflow compaction and tool rounds; the wire API is in
+  its hooks (`buildInput`, `openStream`, `readStreamChunk`, `completeOnce`,
+  `recoverFromRequestError`). The subclass overrides only those.
+- **Stateless** (`store: false`): the history stays ours, so compaction,
+  resumes and history repair work unchanged. A reasoning model's reasoning
+  comes back sealed (`include: ['reasoning.encrypted_content']`), rides on
+  the assistant message as `providerReasoning`, and is sent back for the rest
+  of that turn only (older turns' reasoning is no use to the model). Only
+  sealed items are resent: llama.cpp returns `encrypted_content: ""`, and an
+  unsealed item would be looked up on a provider that stored nothing.
+- **Tools go with `strict: false`**: strict is the Responses default and
+  refuses any schema with an optional parameter.
+- **Every input item names its `type`**: OpenAI infers a message from its
+  role, llama.cpp answers "Cannot determine type of 'item'".
+- **Settings it adds on its own are optional**: an endpoint that refuses
+  `temperature`, `top_p`, `reasoning.summary` (summaries need a verified
+  organisation), `include` or `store` is asked again without it, remembered
+  per base URL and model for the process. The model and the effort the user
+  chose are never dropped. The Responses API takes no audio, so the probe
+  records audio as unsupported and a clip becomes a note in the text.
+- Verified live against llama.cpp's `/v1/responses` (typed messages, streamed
+  function calls, `function_call_output`). OpenAI itself was not reachable
+  (no credits), so encrypted reasoning is covered by the unit tests only.
+
 #### Connection Adapters (provider quirks)
 
 - **File**: `packages/core/src/services/ConnectionAdapters.ts`

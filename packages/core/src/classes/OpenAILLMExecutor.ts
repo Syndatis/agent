@@ -1,7 +1,6 @@
 import { Ajv } from "ajv";
 import type { AnySchema } from "ajv";
 import OpenAI, { RateLimitError } from "openai";
-import { Stream } from "openai/core/streaming.mjs";
 import { ChatCompletionChunk, ChatCompletionContentPart, ChatCompletionCreateParamsNonStreaming, ChatCompletionCreateParamsStreaming, ChatCompletionMessageParam, ResponseFormatJSONSchema } from "openai/resources";
 
 import { isLocalEndpoint } from "../lib/endpoint-locality.js";
@@ -13,7 +12,23 @@ import type { RetryPolicy } from "../types/connection.js";
 import type { SegmentTokenHint } from "../types/tokenUsage.js";
 
 import BaseLLMExecutor from "./BaseLLMExecutor.js";
-import type { Message, MessageAttachments, MessageAudio, MessageImage, NormalMessage, Response, Tool, ToolCall, ToolCallMessage, ToolExecutionResult, ToolMessage, StreamingChunk } from "./LLMExecutor.js";
+import type { Message, MessageAttachments, MessageAudio, MessageImage, NormalMessage, ProviderReasoning, Response, Tool, ToolCall, ToolCallMessage, ToolExecutionResult, ToolMessage, StreamingChunk } from "./LLMExecutor.js";
+
+/**
+ * One completion as it streams in, whichever OpenAI wire API carries it:
+ * the hooks below fill it, the shared loop (watchdog, retries, compaction,
+ * tool rounds) reads it.
+ */
+export interface StreamedTurn {
+    content: string;
+    thinking: string;
+    finishReason: string | null;
+    /** Tool calls by their position in the reply; the arguments arrive in pieces. */
+    toolCalls: Record<number, { name: string; arguments: string; id?: string }>;
+    /** The finished reply as the provider reported it (usage, ids), when the stream carries it. */
+    raw?: unknown;
+    providerReasoning?: ProviderReasoning;
+}
 
 export default class OpenAILLMExecutor extends BaseLLMExecutor {
     protected baseUrl: string;
@@ -188,8 +203,7 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
             this.messages.push(userTurn());
             messagesToSend.push(userTurn());
 
-            const convertedMessages = this.convertMessagesToOpenAIFormat(messagesToSend);
-            const parsedResponse = await this.doExecPrompt(convertedMessages);
+            const parsedResponse = await this.doExecPrompt(this.buildInput(messagesToSend));
 
             // New history-based token usage tracking
             const providerUsageHint = this.extractSegmentTokenHint((parsedResponse as any).rawApiResponse ?? (parsedResponse as any));
@@ -212,30 +226,98 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
         }
     }
 
-    async doExecPromptStreaming(
-        convertedMessages: OpenAI.Chat.Completions.ChatCompletionMessageParam[],
-        chunkHandler: (chunk: StreamingChunk) => void
-    ): Promise<Response> {
+    /** The request body's message list for the wire API this executor speaks. */
+    protected buildInput(messages: Message[]): unknown {
+        return this.convertMessagesToOpenAIFormat(messages);
+    }
+
+    private chatParams(input: unknown) {
         const toolsToUse = this.getTools();
         const useStandardTools = toolsToUse.length > 0 && !this.getAlternateToolProvider();
-        this.validateStructuredOutputIfNeeded();
-        const responseParams: ChatCompletionCreateParamsStreaming = {
+        return {
             model: this.params?.model ?? "gpt-5-mini",
-            messages: convertedMessages,
+            messages: input as ChatCompletionMessageParam[],
             ...(useStandardTools ? { tools: toolsToUse.map(t => this.toOpenAITool(t)) } : {}),
-            ...(this.getStructuredOutput() ? { response_format: { type: "json_schema", "json_schema": (this.getStructuredOutput()! as unknown) as ResponseFormatJSONSchema.JSONSchema} } : {}),
-            stream: true,
+            ...(this.getStructuredOutput() ? { response_format: { type: "json_schema" as const, "json_schema": (this.getStructuredOutput()! as unknown) as ResponseFormatJSONSchema.JSONSchema} } : {}),
             ...this.params,
             reasoning_effort: this.params?.reasoning_effort as ChatCompletionCreateParamsNonStreaming['reasoning_effort'],
         };
-        let content = "";
-        let finishReason: string | null = null;
-        let tool_calls: ToolCall[] | undefined = undefined;
-        let thinking = ""; // Initialize as empty string
+    }
 
-        // Buffer for tool call arguments per tool call index
-        type ToolCallBuffer = { name: string, arguments: string, id?: string };
-        let toolCallBuffers: Record<number, ToolCallBuffer> = {};
+    /** Start one streamed request; the signal aborts it. */
+    protected async openStream(input: unknown, signal: AbortSignal): Promise<AsyncIterable<unknown>> {
+        const params: ChatCompletionCreateParamsStreaming = { ...this.chatParams(input), stream: true };
+        return await this.openai.chat.completions.create(params, { signal });
+    }
+
+    /**
+     * Fold one streamed chunk into the turn. Returns what the chunk handler
+     * is told, or null for a chunk with nothing to tell.
+     */
+    protected readStreamChunk(raw: unknown, turn: StreamedTurn): StreamingChunk | null {
+        const chunk = raw as ChatCompletionChunk;
+        const delta = chunk.choices?.[0]?.delta?.content ?? "";
+        if (delta) turn.content += delta;
+        turn.finishReason = chunk.choices?.[0]?.finish_reason ?? null;
+
+        // Extract reasoning_delta
+        const reasoning_delta = (chunk.choices?.[0]?.delta as any)?.reasoning_content ?? "";
+        if (reasoning_delta) {
+            turn.thinking += reasoning_delta;
+        }
+
+        // Tool calls (if any) - OpenAI may stream tool_calls as well
+        if (chunk.choices?.[0]?.delta?.tool_calls) {
+            for (const toolCall of chunk.choices[0].delta.tool_calls) {
+                // Always use index for buffering
+                const idx = typeof toolCall.index === "number" ? toolCall.index : 0;
+                if (!turn.toolCalls[idx]) {
+                    turn.toolCalls[idx] = {
+                        name: typeof (toolCall as any).function?.name === "string" ? (toolCall as any).function.name : "",
+                        arguments: "",
+                        id: typeof toolCall.id === "string" ? toolCall.id : undefined
+                    };
+                }
+                // If id appears later, update it
+                if (typeof toolCall.id === "string") {
+                    turn.toolCalls[idx].id = toolCall.id;
+                }
+                // Append the streamed arguments chunk (may be partial)
+                if (typeof (toolCall as any).function?.arguments === "string") {
+                    turn.toolCalls[idx].arguments += (toolCall as any).function.arguments;
+                }
+            }
+        }
+        return { delta, reasoning_delta, finishReason: turn.finishReason };
+    }
+
+    /** One complete, unstreamed request, read into a Response. */
+    protected async completeOnce(input: unknown, signal: AbortSignal): Promise<Response> {
+        const params: ChatCompletionCreateParamsNonStreaming = { ...this.chatParams(input), stream: false };
+        const response = await this.openai.chat.completions.create(params, { signal });
+        if (!response) {
+            throw new Error("No response received from LLM after retries");
+        }
+        return await this.toResponse(response);
+    }
+
+    /**
+     * A failed request this executor can fix at once by asking differently
+     * (dropping an optional setting the endpoint refused): true sends it again
+     * straight away, without spending a retry.
+     */
+    protected recoverFromRequestError(_error: unknown): boolean {
+        return false;
+    }
+
+    async doExecPromptStreaming(
+        convertedMessages: unknown,
+        chunkHandler: (chunk: StreamingChunk) => void
+    ): Promise<Response> {
+        this.validateStructuredOutputIfNeeded();
+        let input = convertedMessages;
+        let tool_calls: ToolCall[] | undefined = undefined;
+        let turn: StreamedTurn = { content: "", thinking: "", finishReason: null, toolCalls: {} };
 
         // Streamed request with a stall watchdog and retry-with-backoff.
         // Nothing else in the stack bounds an in-flight SSE body: once
@@ -248,10 +330,7 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
         let overflowCompactions = 0;
         for (;;) {
             // Fresh accumulators per attempt.
-            content = "";
-            thinking = "";
-            finishReason = null;
-            toolCallBuffers = {};
+            turn = { content: "", thinking: "", finishReason: null, toolCalls: {} };
 
             // The watchdog wraps the executor's own abort signal so a user
             // interrupt still cancels the request immediately, while a
@@ -280,55 +359,18 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
             let lastHeartbeat = startedAt;
 
             try {
-                let stream: Stream<ChatCompletionChunk> & { _request_id?: string | null | undefined; } | undefined = undefined;
                 // Covers connect + prefill: the first-chunk allowance is
                 // generous (minutes) because local models legitimately take
                 // a long time before the first token on large contexts.
                 armWatchdog();
-                stream = await this.openai.chat.completions.create(responseParams, {
-                    signal: watchdog.signal
-                });
+                const stream = await this.openStream(input, watchdog.signal);
 
-                for await (const chunk of stream!) {
+                for await (const chunk of stream) {
                     sawChunk = true;
                     armWatchdog();
 
-                    const delta = chunk.choices?.[0]?.delta?.content ?? "";
-                    if (delta) content += delta;
-                    finishReason = chunk.choices?.[0]?.finish_reason ?? null;
-
-                    // Extract reasoning_delta
-                    const reasoning_delta = (chunk.choices?.[0]?.delta as any)?.reasoning_content ?? "";
-                    if (reasoning_delta) {
-                        thinking += reasoning_delta;
-                    }
-
-                    // Tool calls (if any) - OpenAI may stream tool_calls as well
-                    if (chunk.choices?.[0]?.delta?.tool_calls) {
-                        // Log as soon as a tool_calls chunk is received, before any processing
-                        for (const toolCall of chunk.choices[0].delta.tool_calls) {
-                            // Always use index for buffering
-                            const idx = typeof toolCall.index === "number" ? toolCall.index : 0;
-                            if (!toolCallBuffers[idx]) {
-                                toolCallBuffers[idx] = {
-                                    name: typeof (toolCall as any).function?.name === "string" ? (toolCall as any).function.name : "",
-                                    arguments: "",
-                                    id: typeof toolCall.id === "string" ? toolCall.id : undefined
-                                };
-                            }
-                            // If id appears later, update it
-                            if (typeof toolCall.id === "string") {
-                                toolCallBuffers[idx].id = toolCall.id;
-                            }
-                            // Append the streamed arguments chunk (may be partial)
-                            if (typeof (toolCall as any).function?.arguments === "string") {
-                                toolCallBuffers[idx].arguments += (toolCall as any).function.arguments;
-                            }
-                        }
-                    }
-
-                    // Pass reasoning_delta to chunkHandler
-                    chunkHandler({ delta, reasoning_delta, finishReason });
+                    const told = this.readStreamChunk(chunk, turn);
+                    if (told) chunkHandler(told);
 
                     // Liveness heartbeat: without it, a long generation is
                     // indistinguishable from a hang in the transcript.
@@ -339,9 +381,9 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
                             type: InstrumentationEventType.StreamingProgress,
                             data: {
                                 elapsedMs: now - startedAt,
-                                contentChars: content.length,
-                                thinkingChars: thinking.length,
-                                toolCallCount: Object.keys(toolCallBuffers).length,
+                                contentChars: turn.content.length,
+                                thinkingChars: turn.thinking.length,
+                                toolCallCount: Object.keys(turn.toolCalls).length,
                             },
                             emitter: this.getName(),
                         });
@@ -372,10 +414,12 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
                     const window = sawChunk ? this.streamStallTimeoutMs : this.streamFirstChunkTimeoutMs;
                     effective = new Error(
                         `[STREAM_STALL] No data received from provider for ${Math.round(window / 1000)}s ` +
-                        `(${content.length + thinking.length} chars received before the stall, ` +
+                        `(${turn.content.length + turn.thinking.length} chars received before the stall, ` +
                         `${Math.round((Date.now() - startedAt) / 1000)}s into the request) — ` +
                         `stalled stream / connection timeout`,
                     );
+                } else if (this.recoverFromRequestError(effective)) {
+                    continue;
                 }
                 // Context overflow: the provider rejected the payload as too
                 // large. Auto-compact the history and rebuild the request —
@@ -385,8 +429,7 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
                 if (overflowCompactions < 2 && await this.looksLikeContextOverflow(effective)) {
                     overflowCompactions++;
                     if (await this.compactAfterOverflow(effective)) {
-                        responseParams.messages =
-                            this.convertMessagesToOpenAIFormat(this.prepareMessageHistory());
+                        input = this.buildInput(this.prepareMessageHistory());
                         continue;
                     }
                     throw effective;
@@ -406,10 +449,11 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
             }
         }
 
+        let { content, thinking } = turn;
         // After streaming is done, attempt to parse tool call arguments if any
-        if (Object.keys(toolCallBuffers).length > 0) {
+        if (Object.keys(turn.toolCalls).length > 0) {
             tool_calls = [];
-            for (const [idx, { id, name, arguments: argsStr }] of Object.entries(toolCallBuffers)) {
+            for (const [idx, { id, name, arguments: argsStr }] of Object.entries(turn.toolCalls)) {
                 let parsedArgs: any = undefined;
                 if (argsStr && argsStr.trim()) {
                     try {
@@ -454,16 +498,19 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
             content,
             thinking,
             tool_calls,
+            ...(turn.raw !== undefined ? { rawApiResponse: turn.raw } : {}),
+            ...(turn.providerReasoning ? { providerReasoning: turn.providerReasoning } : {}),
         };
+        const sealed = turn.providerReasoning ? { providerReasoning: turn.providerReasoning } : {};
 
         if (tool_calls && tool_calls.length > 0 && !this.getAlternateToolProvider()) {
             if (this.disallowEmptyContent) {
-                this.messages.push({ role: "assistant", tool_calls, content, thinking: thinking ?? undefined });
+                this.messages.push({ role: "assistant", tool_calls, content, thinking: thinking ?? undefined, ...sealed });
             } else {
-                this.messages.push({ role: "assistant", tool_calls, content: content || undefined, thinking: thinking ?? undefined });
+                this.messages.push({ role: "assistant", tool_calls, content: content || undefined, thinking: thinking ?? undefined, ...sealed });
             }
         } else {
-            this.messages.push({ role: "assistant", content, thinking: thinking ?? undefined });
+            this.messages.push({ role: "assistant", content, thinking: thinking ?? undefined, ...sealed });
         }
 
         this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionFinished, data: { response, streaming: true }, emitter: this.getName() });
@@ -499,8 +546,7 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
             this.messages.push(userTurn());
             messagesToSend.push(userTurn());
 
-            const convertedMessages = this.convertMessagesToOpenAIFormat(messagesToSend);
-            const response = await this.doExecPromptStreaming(convertedMessages, chunkHandler);
+            const response = await this.doExecPromptStreaming(this.buildInput(messagesToSend), chunkHandler);
 
             // New history-based token usage tracking for streaming
             const providerUsageHint = this.extractSegmentTokenHint((response as any).rawApiResponse ?? (response as any));
@@ -522,19 +568,9 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
         }
     }
 
-    private async doExecPrompt(convertedMessages: OpenAI.Chat.Completions.ChatCompletionMessageParam[]) {
-        const toolsToUse = this.getTools();
-        const useStandardTools = toolsToUse.length > 0 && !this.getAlternateToolProvider();
+    private async doExecPrompt(convertedMessages: unknown) {
         this.validateStructuredOutputIfNeeded();
-        const responseParams: ChatCompletionCreateParamsNonStreaming = {
-            model: this.params?.model ?? "gpt-5-mini",
-            messages: convertedMessages,
-            ...(useStandardTools ? { tools: toolsToUse.map(t => this.toOpenAITool(t)) } : {}),
-            ...(this.getStructuredOutput() ? { response_format: { type: "json_schema", "json_schema": (this.getStructuredOutput()! as unknown) as ResponseFormatJSONSchema.JSONSchema} } : {}),
-            stream: false,
-            ...this.params,
-            reasoning_effort: this.params?.reasoning_effort as ChatCompletionCreateParamsNonStreaming['reasoning_effort'],
-        };
+        let input = convertedMessages;
 
         let retryCount = 0;
         let overflowCompactions = 0;
@@ -542,24 +578,17 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
 
         while (retryCount <= this.MAX_RETRIES) {
             try {
-                const response = await this.openai.chat.completions.create(responseParams, {
-                    signal: this.getAbortSignal()
-                });
-
-                if (!response) {
-                    throw new Error("No response received from LLM after retries");
-                }
-
-                let parsedResponse = await this.toResponse(response!);
+                const parsedResponse = await this.completeOnce(input, this.getAbortSignal());
+                const sealed = parsedResponse.providerReasoning ? { providerReasoning: parsedResponse.providerReasoning } : {};
 
                 if (parsedResponse.tool_calls && parsedResponse.tool_calls.length > 0 && !this.getAlternateToolProvider()) {
                     if (this.disallowEmptyContent) {
-                        this.messages.push({ role: "assistant", tool_calls: parsedResponse.tool_calls, content: parsedResponse.content, thinking: parsedResponse.thinking });
+                        this.messages.push({ role: "assistant", tool_calls: parsedResponse.tool_calls, content: parsedResponse.content, thinking: parsedResponse.thinking, ...sealed });
                     } else {
-                        this.messages.push({ role: "assistant", tool_calls: parsedResponse.tool_calls, content: parsedResponse.content || undefined, thinking: parsedResponse.thinking });
+                        this.messages.push({ role: "assistant", tool_calls: parsedResponse.tool_calls, content: parsedResponse.content || undefined, thinking: parsedResponse.thinking, ...sealed });
                     }
                 } else {
-                    this.messages.push({ role: "assistant", content: parsedResponse.content, thinking: parsedResponse.thinking });
+                    this.messages.push({ role: "assistant", content: parsedResponse.content, thinking: parsedResponse.thinking, ...sealed });
                 }
                 if (this.autoPerformTool && parsedResponse.tool_calls) {
                     return await this.handleToolCalls(parsedResponse, null);
@@ -568,13 +597,13 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
 
             } catch (error) {
                 lastError = error;
+                if (this.recoverFromRequestError(error)) continue;
                 // Context overflow: auto-compact and rebuild the payload
                 // (see the streaming path for rationale).
                 if (overflowCompactions < 2 && await this.looksLikeContextOverflow(error)) {
                     overflowCompactions++;
                     if (await this.compactAfterOverflow(error)) {
-                        responseParams.messages =
-                            this.convertMessagesToOpenAIFormat(this.prepareMessageHistory());
+                        input = this.buildInput(this.prepareMessageHistory());
                         continue;
                     }
                     throw error;
@@ -743,8 +772,7 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
             data: { followUp: true, streaming: !!chunkHandler, toolResults: parsedResponse.tool_calls.length },
             emitter: this.getName(),
         });
-        const messagesToSend = this.prepareMessageHistory();
-        const convertedMessages = this.convertMessagesToOpenAIFormat(messagesToSend);
+        const convertedMessages = this.buildInput(this.prepareMessageHistory());
         return chunkHandler
             ? await this.doExecPromptStreaming(convertedMessages, chunkHandler)
             : await this.doExecPrompt(convertedMessages);
@@ -805,22 +833,11 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
             } else {
                 this.messages.push({ role: "tool", content: toolResponse, tool_call_id });
             }
-            const messagesToSend: Message[] = this.prepareMessageHistory();
-
-            // Assuming the actual API call happens here or within a called method
-            const response = await this.openai.chat.completions.create({
-                model: this.params?.model ?? "gpt-5-mini",
-                messages: this.convertMessagesToOpenAIFormat(messagesToSend),
-                stream: false,
-                ...(this.getStructuredOutput() ? { response_format: { type: "json_schema", "json_schema": (this.getStructuredOutput()! as unknown) as ResponseFormatJSONSchema.JSONSchema} } : {}),
-                ...this.params,
-            reasoning_effort: this.params?.reasoning_effort as ChatCompletionCreateParamsNonStreaming['reasoning_effort'],
-            }, {
-                signal: this.getAbortSignal()
+            const parsedResponse = await this.completeOnce(this.buildInput(this.prepareMessageHistory()), this.getAbortSignal());
+            this.messages.push({
+                role: "assistant", content: parsedResponse.content, thinking: parsedResponse.thinking,
+                ...(parsedResponse.providerReasoning ? { providerReasoning: parsedResponse.providerReasoning } : {}),
             });
-
-            const parsedResponse = await this.toResponse(response);
-            this.messages.push({ role: "assistant", content: parsedResponse.content, thinking: parsedResponse.thinking });
             this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionFinished, data: { response: parsedResponse }, emitter: this.getName() });
             return parsedResponse;
         } catch (error) {
@@ -829,7 +846,7 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
         }
     }
 
-    private prepareMessageHistory() {
+    protected prepareMessageHistory() {
         const messagesToSend: Message[] = [];
         if (this.getSystemPrompt()) {
             messagesToSend.push({ role: "system", content: this.getSystemPrompt()! });
@@ -1110,7 +1127,6 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
         messagesToSend.push(...this.getDispatchableMessages());
         messagesToSend.push({ role: "user", content: prompt });
 
-        const convertedMessages = this.convertMessagesToOpenAIFormat(messagesToSend);
-        return await this.doExecPrompt(convertedMessages);
+        return await this.doExecPrompt(this.buildInput(messagesToSend));
     }
 }

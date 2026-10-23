@@ -2,12 +2,13 @@ import AnthropicLLMExecutor from "./AnthropicLLMExecutor.js";
 import GeminiLLMExecutor from "./GeminiLLMExecutor.js";
 import MistralLLMExecutor from "./MistralLLMExecutor.js";
 import OpenAILLMExecutor from "./OpenAILLMExecutor.js";
+import OpenAIResponsesLLMExecutor from "./OpenAIResponsesLLMExecutor.js";
 import { OpenRouterLLMExecutor } from "./OpenRouterLLMExecutor.js";
 
 export {
     GeminiLLMExecutor, MistralLLMExecutor,
     AnthropicLLMExecutor, OpenRouterLLMExecutor,
-    OpenAILLMExecutor,
+    OpenAILLMExecutor, OpenAIResponsesLLMExecutor,
 };
 
 export * from "./AnthropicLLMExecutor.js";

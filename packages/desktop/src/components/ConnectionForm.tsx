@@ -7,6 +7,9 @@ import { fetchModels } from '../lib/api';
 import styles from './ConnectionForm.module.css';
 import Select from './Select';
 
+/** Providers that speak OpenAI's APIs, and so can use either Chat Completions or Responses. */
+const OPENAI_FAMILY = ['openai', 'openai-compatible', 'openrouter', 'chutes', 'lmstudio', 'ollama'];
+
 /** Render a probed modality: yes / no / not probed. */
 function modalityLabel(value: boolean | undefined): string {
   return value === true ? 'yes' : value === false ? 'no' : 'not probed';
@@ -205,7 +208,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
     // testResult is intentionally omitted: this effect clears a stale result
     // when form fields change; depending on it would wipe a just-set result.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [formData.name, formData.provider, formData.baseUrl, formData.apiKey, formData.model]);
+  }, [formData.name, formData.provider, formData.baseUrl, formData.apiKey, formData.model, formData.wireApi]);
 
   // Seed default base URLs per provider.
   useEffect(() => {
@@ -316,6 +319,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
     ...(typeof formData.maxParallel === 'number' && formData.maxParallel > 1
       ? { maxParallel: formData.maxParallel }
       : {}),
+    ...(formData.wireApi && OPENAI_FAMILY.includes(formData.provider ?? '') ? { wireApi: formData.wireApi } : {}),
     retryPolicy: formData.retryPolicy,
     metadata: formData.metadata,
   });
@@ -386,7 +390,11 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
           <Select
             id="provider"
             value={formData.provider || ''}
-            onChange={(v) => handleInputChange('provider', v)}
+            onChange={(v) => {
+              handleInputChange('provider', v);
+              // OpenAI's own endpoint serves its newest models on the Responses API.
+              if (!connection && v === 'openai' && !formData.wireApi) handleInputChange('wireApi', 'responses');
+            }}
             options={providers.map((p) => ({ value: p.value, label: p.label }))}
             placeholder="Select a provider"
             disabled={isLoading}
@@ -477,6 +485,29 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
           )}
           {errors.model && <span className={styles.error}>{errors.model}</span>}
         </div>
+
+        {OPENAI_FAMILY.includes(formData.provider ?? '') && (
+          <div className={styles.formGroup}>
+            <label htmlFor="wireApi" className={styles.label}>
+              API
+            </label>
+            <Select
+              id="wireApi"
+              value={formData.wireApi ?? 'chat'}
+              onChange={(v) => handleInputChange('wireApi', v)}
+              options={[
+                { value: 'chat', label: 'Chat Completions' },
+                { value: 'responses', label: 'Responses' },
+              ]}
+              disabled={isLoading}
+            />
+            <div className={styles.helpText}>
+              Responses keeps a reasoning model&apos;s reasoning across tool calls and shows its
+              summaries; some OpenAI models are served there only. Other servers may offer only
+              Chat Completions.
+            </div>
+          </div>
+        )}
 
         <div className={styles.formGroup}>
           <label htmlFor="timeout" className={styles.label}>

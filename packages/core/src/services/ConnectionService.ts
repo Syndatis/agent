@@ -5,6 +5,7 @@ import GeminiLLMExecutor from '../classes/GeminiLLMExecutor.js';
 import type { LLMExecutor } from '../classes/LLMExecutor.js';
 import MistralLLMExecutor from '../classes/MistralLLMExecutor.js';
 import OpenAILLMExecutor from '../classes/OpenAILLMExecutor.js';
+import OpenAIResponsesLLMExecutor from '../classes/OpenAIResponsesLLMExecutor.js';
 import { applyReasoningEffort } from '../lib/reasoning-effort.js';
 import type {
   ConnectionConfig,
@@ -246,6 +247,10 @@ export class ConnectionService {
         errors.push('maxParallel must be a positive integer (1 = sequential)');
       }
 
+      if (connectionConfig.wireApi !== undefined && connectionConfig.wireApi !== 'chat' && connectionConfig.wireApi !== 'responses') {
+        errors.push("wireApi must be 'chat' or 'responses'");
+      }
+
       // Validate retry policy if provided
       if (connectionConfig.retryPolicy) {
         const retryPolicy = connectionConfig.retryPolicy;
@@ -455,7 +460,8 @@ export class ConnectionService {
     modalities.image = await this.probeOneModality(executor, {
       images: [{ data: this.TINY_PNG_BASE64, mimeType: 'image/png' }],
     });
-    if (provider === 'anthropic') {
+    // Neither Anthropic's Messages API nor OpenAI's Responses API takes audio input.
+    if (provider === 'anthropic' || config.wireApi === 'responses') {
       modalities.audio = false;
     } else {
       modalities.audio = await this.probeOneModality(executor, {
@@ -578,11 +584,12 @@ export class ConnectionService {
       const clientOptions = Object.keys(headers).length > 0 ? { headers } : undefined;
 
       let executor: LLMExecutor;
+      const OpenAIExecutor = connectionConfig.wireApi === 'responses' ? OpenAIResponsesLLMExecutor : OpenAILLMExecutor;
 
       switch (provider) {
         case 'openai':
         case 'openai-compatible':
-          executor = new OpenAILLMExecutor(
+          executor = new OpenAIExecutor(
             connectionConfig.baseUrl || undefined,
             connectionConfig.apiKey,
             clientOptions
@@ -595,7 +602,7 @@ export class ConnectionService {
 
         case 'ollama':
           // Ollama speaks OpenAI-compatible on /v1.
-          executor = new OpenAILLMExecutor(
+          executor = new OpenAIExecutor(
             connectionConfig.baseUrl || 'http://127.0.0.1:11434/v1',
             connectionConfig.apiKey || 'ollama',
             clientOptions,
@@ -604,7 +611,7 @@ export class ConnectionService {
 
         case 'lmstudio':
           // LMStudio speaks OpenAI-compatible.
-          executor = new OpenAILLMExecutor(
+          executor = new OpenAIExecutor(
             connectionConfig.baseUrl || 'http://127.0.0.1:1234/v1',
             connectionConfig.apiKey || 'lm-studio',
             clientOptions,
@@ -627,11 +634,11 @@ export class ConnectionService {
           break;
 
         case 'openrouter':
-          executor = new OpenAILLMExecutor('https://openrouter.ai/api/v1', connectionConfig.apiKey, clientOptions);
+          executor = new OpenAIExecutor('https://openrouter.ai/api/v1', connectionConfig.apiKey, clientOptions);
           break;
 
         case 'chutes':
-          executor = new OpenAILLMExecutor('https://llm.chutes.ai/v1', connectionConfig.apiKey, clientOptions);
+          executor = new OpenAIExecutor('https://llm.chutes.ai/v1', connectionConfig.apiKey, clientOptions);
           break;
 
         default:

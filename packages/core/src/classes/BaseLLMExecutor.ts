@@ -1068,6 +1068,7 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             content: parsedResponse.content ?? '',
             thinking: parsedResponse.thinking,
             thinkingSignature: parsedResponse.thinkingSignature,
+            providerReasoning: parsedResponse.providerReasoning,
             tool_calls: parsedResponse.tool_calls,
             rawApiResponse: parsedResponse.rawApiResponse,
             turnEndedBy: endedBy,

@@ -95,6 +95,10 @@ window.addEventListener('message', (event: MessageEvent) => {
 
 // ---- field specs ----
 
+/** Providers that speak OpenAI's APIs, and so can use either Chat Completions or Responses. */
+const OPENAI_FAMILY = ['openai', 'openai-compatible', 'openrouter', 'chutes', 'lmstudio', 'ollama'];
+const WIRE_API_LABELS: Record<string, string> = { chat: 'Chat Completions', responses: 'Responses' };
+
 
 function fieldsFor(k: FormKind): Field[] {
   switch (k) {
@@ -125,6 +129,15 @@ function fieldsFor(k: FormKind): Field[] {
         },
         { key: 'apiKey', label: 'API key', type: 'password' },
         { key: 'model', label: 'Model', type: 'model' },
+        ...(OPENAI_FAMILY.includes(String(value.provider ?? ''))
+          ? [{
+              key: 'wireApi',
+              label: 'API',
+              type: 'select' as const,
+              options: ['chat', 'responses'],
+              hint: 'Empty means Chat Completions. Responses keeps a reasoning model’s reasoning across tool calls; some OpenAI models are served there only.',
+            }]
+          : []),
         {
           key: 'contextWindow',
           label: 'Context window',
@@ -378,6 +391,7 @@ function fieldHtml(field: Field): string {
 }
 
 function describeOption(key: string, option: string): string {
+  if (key === 'wireApi') return WIRE_API_LABELS[option] ?? option;
   if (key !== 'connectionId') return option;
   const conn = context.connections.find((c) => c.id === option);
   if (!conn) return option;

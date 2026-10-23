@@ -19,6 +19,8 @@ export interface ConnectionConfig {
   contextWindow?: number;
   maxCompletionTokens?: number;
   maxParallel?: number;
+  /** OpenAI-family providers: Chat Completions (`chat`, the default) or the Responses API. */
+  wireApi?: 'chat' | 'responses';
   metadata?: Record<string, unknown>;
 }
 

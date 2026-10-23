@@ -118,7 +118,20 @@ export type NormalMessage = {
      * include a signature that must be echoed back verbatim or the
      * API rejects the round-trip. Empty for other providers.
      */
-    thinkingSignature?: string
+    thinkingSignature?: string,
+    /** See {@link ProviderReasoning}. */
+    providerReasoning?: ProviderReasoning
+}
+
+/**
+ * Reasoning the provider returned sealed, to be sent back unchanged on the
+ * next request of the same turn: OpenAI Responses' encrypted reasoning items,
+ * without which a reasoning model starts every tool round from nothing.
+ * Tagged with the API that produced it; any other executor ignores it.
+ */
+export type ProviderReasoning = {
+    api: 'openai-responses',
+    items: unknown[]
 }
 
 export type ToolCallMessage = {
@@ -129,7 +142,9 @@ export type ToolCallMessage = {
     /** See NormalMessage.thinking. */
     thinking?: string,
     /** See NormalMessage.thinkingSignature. */
-    thinkingSignature?: string
+    thinkingSignature?: string,
+    /** See {@link ProviderReasoning}. */
+    providerReasoning?: ProviderReasoning
 }
 
 export type ToolMessage = {
@@ -189,6 +204,8 @@ export type Response = {
     thinking?: string,
     /** See NormalMessage.thinkingSignature. */
     thinkingSignature?: string,
+    /** See {@link ProviderReasoning}. */
+    providerReasoning?: ProviderReasoning,
     content: string;
     tool_calls?: ToolCall[];
     /**
