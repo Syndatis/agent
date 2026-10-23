@@ -41,7 +41,7 @@ type RecentChat = RecentChatSummary;
 
 /** Top-level chats fetched (each with its sub-sessions), and shown collapsed. */
 const RECENT_CHATS = 20;
-const RECENT_CHATS_COLLAPSED = 3;
+const RECENT_CHATS_COLLAPSED = 5;
 
 export interface SidebarProps {
   /** Open the workspace overview. `''` = All projects; `undefined` keeps the current selection. */
