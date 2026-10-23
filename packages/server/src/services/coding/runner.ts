@@ -122,6 +122,13 @@ export function codexArgs(run: CodingRun, knowledge?: KnowledgeMcpLease): string
   return args;
 }
 
+const CODEX_REMOTE_INSTRUCTIONS = `Remote and network work:
+This is a local Codex CLI run. Authorized SSH and network work can request sandbox escalation with sandbox_permissions="require_escalated" and a justification naming the authorized host and operation; Codex's automatic reviewer decides whether to allow it.
+For an assignment that requires remote access, request that escalation for the necessary command. CODEX_SANDBOX_NETWORK_DISABLED=1, DNS/socket EPERM, or SSH reporting bad ownership of a root-owned system config inside the sandbox do not establish that the host is unreachable. Do not change system SSH file permissions to fix sandbox ownership mapping.
+Read-only access still forbids changes on both machines. Escalation does not expand the assignment's authorization. Respect explicit user instructions to stay offline, stop after a failed probe, or avoid escalation. If review denies the command, report the denial and reason; do not bypass it.
+Do not invent an offline-only fallback merely because the sandbox blocks the first attempt. Preserve the requested remote deliverable unless the user permits a fallback or the authorized escalation is unavailable or denied.
+Desktop-managed remote connections are not automatically attached to this CLI. Use SSH for authorized SSH work. If the task specifically requires a native remote Codex protocol, establish its actual endpoint and authentication; do not substitute SSH execution or guess a listener port and claim native success.`;
+
 export const runCodingAgent: CodingRunner = async (run, emit, permission, signal, askQuestion) => {
   const knowledge = knowledgeMcpBridge.issue({
     sessionId: run.sessionId ?? 'coding-task', provider: run.provider, projectDirectory: run.projectDirectory,
@@ -715,6 +722,6 @@ async function runCodex(run: CodingRun, emit: CodingEmitter, signal: AbortSignal
     });
     signal.addEventListener('abort', stop, { once: true });
     if (signal.aborted) stop();
-    child.stdin.end(`${knowledge.instructions}\n\n---\n\nUser assignment:\n${run.prompt}`);
+    child.stdin.end(`${knowledge.instructions}\n\n${CODEX_REMOTE_INSTRUCTIONS}\n\n---\n\nUser assignment:\n${run.prompt}`);
   });
 }

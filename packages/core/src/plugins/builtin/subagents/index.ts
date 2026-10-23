@@ -347,7 +347,12 @@ export function createSubagentsPlugin(): NativePlugin {
       'before it works AND to record what it learns back into it, so name any relevant KB topics ' +
       'you already know of in the instruction. ' +
       'Defaults to read-only (reads and reports only); pass access="workspace-write" to let it ' +
-      'edit files. Blocks until the agent finishes.',
+      'edit files. Remote SSH/network assignments are supported through Codex sandbox escalation ' +
+      'and automatic review. Carry the user-authorized host, operations, and constraints into the ' +
+      'instruction. Do not add a stop-on-sandbox-failure gate or replace required remote execution ' +
+      'with an offline handoff unless the user requested that restriction or fallback. ' +
+      'A desktop-managed remote Codex connection is not automatically attached to this local CLI. ' +
+      'Blocks until the agent finishes.',
     parameters: [
       {
         name: 'provider',
@@ -362,7 +367,9 @@ export function createSubagentsPlugin(): NativePlugin {
         description:
           'The assignment, stated so it can be carried out with no follow-up questions: the ' +
           'goal, the relevant paths and context, any constraints, and exactly what the report ' +
-          'should contain.',
+          'should contain. For remote work, name the authorized host and commands or operations, ' +
+          'whether remote writes are allowed, and whether SSH or a native remote protocol is required. ' +
+          'Preserve explicit user restrictions; do not infer a network prohibition from the sandbox.',
         required: true,
       },
       {
@@ -371,8 +378,10 @@ export function createSubagentsPlugin(): NativePlugin {
         enum: ['read-only', 'workspace-write'],
         description:
           'read-only (default): the agent may read and report but not change files. ' +
-          'workspace-write: the agent may edit files and run tools; its permission prompts are ' +
-          'auto-approved for the delegated run, so only request it when changes are intended.',
+          'workspace-write: the agent may edit files and run tools, so only request it when changes ' +
+          'are intended. These constraints apply to remote work too. Neither option itself enables ' +
+          'Codex sandbox networking: authorized network commands request escalation through automatic ' +
+          'review, which can deny them. Claude Code uses its own automatic permission handling.',
         required: false,
       },
       {

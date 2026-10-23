@@ -26,6 +26,32 @@ describe('run_coding_agent model and effort', () => {
   });
 });
 
+describe('run_coding_agent remote assignments', () => {
+  it('explains escalation to the caller without promising unconditional approval', () => {
+    const tool = createSubagentsPlugin().tools.find((t) => t.name === 'run_coding_agent')!;
+    expect(tool.description).toContain('Do not add a stop-on-sandbox-failure gate');
+    expect(tool.parameters.find((p) => p.name === 'instruction')!.description).toContain('name the authorized host');
+    const access = tool.parameters.find((p) => p.name === 'access')!;
+    expect(access.enum).toEqual(['read-only', 'workspace-write']);
+    expect(access.description).toContain('automatic review, which can deny them');
+    expect(access.description).not.toContain('auto-approved');
+  });
+
+  it.each(['read-only', 'workspace-write'])('preserves remote authorization and restrictions with %s access', async (access) => {
+    let seen: Record<string, unknown> | undefined;
+    const host: SubagentHost = {
+      emit: () => {},
+      runCodingAgent: async (req) => { seen = req; return { ok: true }; },
+    };
+    const instruction = 'Use SSH to read hostname on 192.168.0.10. No remote writes. Stop if escalation is denied.';
+    const result = await run(host, 'run_coding_agent', { provider: 'codex', instruction, access });
+    expect(result.ok).toBe(true);
+    expect(seen).toMatchObject({ provider: 'codex', access });
+    expect(String(seen!.instruction)).toContain(instruction);
+    expect(String(seen!.instruction)).not.toContain('FALLBACK');
+  });
+});
+
 describe('list_coding_models', () => {
   const catalog = { defaultModel: 'gpt-6-sol', models: [{ id: 'gpt-6-astra', name: 'GPT-6-Astra', efforts: ['high', 'xhigh'] }] };
 

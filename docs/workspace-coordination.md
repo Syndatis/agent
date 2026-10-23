@@ -125,6 +125,19 @@ Model selection defaults to Sol (`gpt-6.1-sol`); an explicit session model overr
 - Eligible requests for additional permission go to Codex's automatic reviewer.
   Its decisions and the configured sandbox still apply. Interactive manual Codex
   approval exchange would require a future app-server adapter.
+- Every initial and resumed prompt explains how to request `require_escalated`
+  for authorized SSH/network operations. A sandbox network failure is not proof
+  that the remote host is down. On Linux, sandbox ownership mapping can also
+  make SSH reject correctly root-owned system configuration before connecting;
+  changing the host file's permissions is not the remedy.
+- `run_coding_agent` asks the caller to carry the authorized remote host,
+  operations, write constraints and required transport into the assignment.
+  It must not invent a stop-on-sandbox-failure gate or offline fallback. Explicit
+  user restrictions and automatic-review denials still apply, including the
+  prohibition on remote changes in read-only assignments.
+- The adapter starts a local CLI; desktop-managed remote connections are not
+  automatically attached. Native remote protocol work must establish its real
+  endpoint and authentication, and cannot be reported as verified by an SSH test.
 - The directory must satisfy the CLI's normal Git-repository/trust requirements.
 - Stderr is bounded and reported when the process fails. A zero exit status
   without a completed-turn event is an error, not a successful run.

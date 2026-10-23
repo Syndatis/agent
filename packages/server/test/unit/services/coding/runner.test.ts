@@ -51,6 +51,27 @@ test('consumes real process JSONL and preserves a split multibyte message', asyn
   expect(events).toContainEqual({ type: 'message_assistant', data: { content: expect.stringContaining('User assignment:\n' + run.prompt) } });
 });
 
+test.each([
+  ['read-only', undefined], ['workspace-write', undefined],
+  ['read-only', 'existing-thread'], ['workspace-write', 'existing-thread'],
+] as const)('supplies remote escalation guidance for %s with resume=%s', async (access, providerSessionId) => {
+  binary(`let prompt=''; process.stdin.on('data', b=>prompt+=b); process.stdin.on('end', ()=>{
+    process.stdout.write(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:prompt}})+'\\n');
+    process.stdout.write(JSON.stringify({type:'turn.completed'})+'\\n');
+  });`);
+  const events: Array<{ type: string; data: { content?: string } }> = [];
+  const prompt = 'Read the authorized host over SSH. Do not change either machine. Stop if review denies access.';
+  await runCodingAgent({ ...run, access, providerSessionId, prompt }, (e) => events.push(e as never),
+    async () => { throw new Error('Codex must use its own automatic reviewer'); }, new AbortController().signal);
+  const input = events.find((e) => e.type === 'message_assistant')!.data.content!;
+  expect(input).toContain('sandbox_permissions="require_escalated"');
+  expect(input).toContain('Read-only access still forbids changes on both machines.');
+  expect(input).toContain('If review denies the command, report the denial and reason; do not bypass it.');
+  expect(input).toContain('Respect explicit user instructions');
+  expect(input).toContain('Desktop-managed remote connections are not automatically attached');
+  expect(input.endsWith(`User assignment:\n${prompt}`)).toBe(true);
+});
+
 test("the user's rules head Codex's input, before the knowledge instructions", async () => {
   binary(`let prompt=''; process.stdin.on('data', b=>prompt+=b); process.stdin.on('end', ()=>{
     process.stdout.write(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:prompt}})+'\\n');
