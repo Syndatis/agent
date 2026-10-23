@@ -13,6 +13,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 import { childProcessOf, reapChild, withParentDeathSignal } from '../../lib/child-reaper.js';
+import { MCP_STDIO_MAX_MESSAGE_BYTES } from '../../lib/mcp-transport.js';
 
 import type {
   KnowledgeStore,
@@ -39,10 +40,18 @@ export interface GrizabellaClientOptions {
   requestTimeoutMs?: number;
   /** Diagnostic output from the server; defaults to a SYNDATIS_DEBUG_KB-gated console log. */
   onStderr?: (line: string) => void;
+  /** The largest answer the engine may send (bytes). */
+  maxMessageBytes?: number;
 }
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 5 * 60_000;
+/**
+ * Twice the bound for other MCP servers: the engine answers a query with
+ * every entry, ~34 MiB at ~500 entries (2026-10-23), and the base grows.
+ * The SDK's own 10 MiB cap killed it on every start after the 1.32 upgrade.
+ */
+const DEFAULT_MAX_MESSAGE_BYTES = 2 * MCP_STDIO_MAX_MESSAGE_BYTES;
 
 type ToolResult = {
   isError?: boolean;
@@ -84,6 +93,7 @@ export class GrizabellaClient implements KnowledgeStore {
       args: launch.args,
       env: { ...filterEnv(process.env), ...(this.options.env ?? {}) },
       stderr: 'pipe',
+      maxBufferSize: this.options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES,
     });
     const onStderr = this.options.onStderr ?? defaultStderrLogger;
     const stderr = (transport as unknown as { stderr?: NodeJS.ReadableStream }).stderr;

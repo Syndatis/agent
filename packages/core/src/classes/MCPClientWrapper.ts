@@ -12,6 +12,7 @@ import { childProcessOf, reapChild, withParentDeathSignal } from "../lib/child-r
 import {
   connectRemote,
   isSessionGone,
+  MCP_STDIO_MAX_MESSAGE_BYTES,
   redactUrl,
   terminateRemoteSession,
   transportKindOf,
@@ -283,6 +284,7 @@ export class MCPClientWrapper {
         args: launch.args,
         env: finalEnv,
         stderr: 'pipe',
+        maxBufferSize: MCP_STDIO_MAX_MESSAGE_BYTES,
       });
       // Forward each line to the gated debug logger so users opting into
       // SYNDATIS_DEBUG_MCP can still see what every server is saying.

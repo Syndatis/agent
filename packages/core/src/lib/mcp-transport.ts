@@ -27,6 +27,15 @@ import { McpError } from '@modelcontextprotocol/sdk/types.js';
 export type McpTransportKind = 'stdio' | 'http' | 'sse';
 
 /**
+ * The largest message a spawned (stdio) MCP server may send us. From 1.32
+ * the SDK caps it at 10 MiB and, past it, closes the transport: stdin ends,
+ * then SIGTERM. A tool may return a screenshot or a whole file. Still
+ * bounded, so a server that never writes a newline fails rather than
+ * filling memory.
+ */
+export const MCP_STDIO_MAX_MESSAGE_BYTES = 256 * 1024 * 1024;
+
+/**
  * Every spelling of a transport a config may carry, mapped to its kind.
  * Each one must also be in the `type` unions and the editors' `transportOf`,
  * or a stored entry that connects remotely is shown as a stdio server.
