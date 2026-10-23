@@ -141,7 +141,7 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
    * declared `inputParameters`. Reset whenever the workflow changes. The
    * CLI runner does the same prompting from the same declarations; the
    * launcher mirrors that contract so workflows like
-   * `cpp-perf-optimization-workflow` get their `projectFolder` collected
+   * `research-council` get their `projectFolder` collected
    * before the state machine starts.
    */
   const [workflowParamValues, setWorkflowParamValues] = useState<Record<string, string>>({});

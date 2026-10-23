@@ -73,7 +73,6 @@
   "bugs": "https://github.com/syndatis/agent/issues",
   "files": [
     "dist",
-    "workflows",
     "!dist/test/**",
     "!**/*.map",
     "!**/*.tsbuildinfo"

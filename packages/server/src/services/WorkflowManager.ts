@@ -407,7 +407,7 @@ export class WorkflowManager {
 
       // Persist the execution start. Capture connectionId + a
       // synthetic title so the sidebar has something readable
-      // ("CppPerfOptimizationWorkflow @ 14:23") without waiting on
+      // ("knowledge-consolidator @ 14:23") without waiting on
       // an LLM titling round-trip. The title is overwritten later if
       // a smarter generator gets wired up.
       if (this.sessionStore) {
@@ -1004,7 +1004,7 @@ export class WorkflowManager {
 
   /**
    * Load workflow configuration. Accepts:
-   *   - a registry workflow id (e.g. "cpp-perf-optimization-workflow")
+   *   - a registry workflow id (e.g. "knowledge-consolidator")
    *   - an absolute path to a JSON file
    *   - a relative path resolved against $WORKFLOWS_DIR or ./workflows
    *

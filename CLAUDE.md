@@ -218,7 +218,7 @@ syndatis-cli list
 syndatis-cli run <workflow-name> [--project-folder <path>] [--verbose] [--quiet]
 ```
 
-Workflows are stored in `packages/cli/workflows/`. Connections are stored under `~/.synagent/connections/` (managed via the desktop app's Connection Editor, or directly on disk).
+Workflows come from the registry (`~/.synagent/workflows/<id>.json`, shipped from `packages/core/workflows/`); a path is resolved against `./workflows`. Connections are stored under `~/.synagent/connections/` (managed via the desktop app's Connection Editor, or directly on disk).
 
 ### Testing Configuration
 
