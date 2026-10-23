@@ -451,6 +451,20 @@ describe('what a model gets wrong, named', () => {
     expect(out.output.warnings).toEqual([note]);
   });
 
+  test("the run's box is titled with what the workflow does: its description, else the call's, else its name", async () => {
+    const { runWithCallDescription } = await import('../../src/lib/call-description.js');
+    personaMock.mockResolvedValue({ ok: true, persona: ADHOC_WORKFLOW_PERSONA_ID, report: 'Looks sound.', turns: 1 });
+    const tool = createAdhocWorkflowTool({ executor: {} as never });
+    const titleOf = async (definition: StateGraphConfig, callDescription?: string) => {
+      personaMock.mockClear();
+      await runWithCallDescription(callDescription, () => tool.executor({ definition }));
+      return personaMock.mock.calls[0][0].description;
+    };
+    expect(await titleOf({ ...valid(), description: 'Fetch the remote branch and diff it' }, 'Inspect the writeback')).toBe('Fetch the remote branch and diff it');
+    expect(await titleOf(valid(), 'Inspect the writeback')).toBe('Inspect the writeback');
+    expect(await titleOf(valid())).toBe('Workflow "demo"');
+  });
+
   test('a typeless state that could be another type is refused by name, not as an internal error', async () => {
     const def = valid();
     const work = def.states[0] as unknown as Record<string, unknown>;

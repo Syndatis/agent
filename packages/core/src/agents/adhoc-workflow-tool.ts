@@ -36,6 +36,7 @@
  */
 
 import type { LLMExecutor, Tool } from '../classes/LLMExecutor.js';
+import { getCallDescription } from '../lib/call-description.js';
 import type { Instrumentation } from '../lib/instrumentation.js';
 import { saveReportFiles } from '../lib/report-files.js';
 import { getExplicitWorkingDirectory } from '../lib/working-directory.js';
@@ -257,7 +258,8 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
         const { getSubagentHost } = await import('../lib/subagent-host.js');
         const sub = await runPersonaSubagent({
           personaId: ADHOC_WORKFLOW_PERSONA_ID,
-          description: `Check the workflow "${config.name}" before it runs`,
+          // The box this run shows in: titled with what the workflow does.
+          description: config.description?.trim() || getCallDescription() || `Workflow "${config.name}"`,
           instruction: buildValidatorInstruction(config, staticResult, workingDirectory, await workflowDocs()),
           workingDirectory,
           host: getSubagentHost(),
