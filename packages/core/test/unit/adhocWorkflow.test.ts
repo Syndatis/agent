@@ -429,6 +429,32 @@ describe('what a model gets wrong, named', () => {
     expect(text).not.toMatch(/unreachable|dead-ends|no path/);
   });
 
+  test('a state with no type is named, not an internal error (the PHP audit chat took it for SimpleTask being broken)', async () => {
+    // Verbatim the probe that chat ran twice before recording "SimpleTask fails".
+    const probe = {
+      initialState: 'a', name: 'probe-simpletask', version: '1.0.0',
+      states: [
+        { description: 'Trivial SimpleTask with a transitions array', name: 'a', prompt: "Say the single word OK, then take the transition named 'go'.",
+          transitions: [{ description: 'move on', name: 'go', target: 'end' }] },
+        { description: 'done', name: 'end', type: 'End' },
+      ],
+    };
+    const out = JSON.parse((await createAdhocWorkflowTool({ executor: {} as never }).executor({ definition: probe })) as string);
+    expect(out.stage).toBe('static-validation');
+    expect(out.issues).toEqual([
+      "State 'a' has no \"type\": it is one of SimpleTask, Foreach, Decision, HumanInTheLoop, Operation, Subagent, ParallelSubagents, End; one with a prompt and transitions is \"SimpleTask\"",
+    ]);
+
+    (probe.states[0] as Record<string, unknown>).type = 'SimpleTask';
+    expect(validateAdhocWorkflowDefinition(probe).issues).toEqual([]);
+  });
+
+  test('a state that is not an object is named by its index', () => {
+    expect(validateAdhocWorkflowDefinition({ ...valid(), states: [null, ...valid().states] }).issues).toEqual([
+      'states[0] must be a state object, not null.',
+    ]);
+  });
+
   test('a ParallelSubagents state exits through its targetState', () => {
     expect(validateAdhocWorkflowDefinition(ADHOC_WORKFLOW_EXAMPLE).issues).toEqual([]);
   });

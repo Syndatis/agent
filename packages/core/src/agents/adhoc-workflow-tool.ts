@@ -321,6 +321,8 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
           descriptiveMode: ctx.descriptiveMode,
           answerAsHuman: ctx.answerAsHuman,
           defaultConnection: ctx.defaultConnection,
+          // The definition is the whole brief: its states must not see the chat.
+          freshHistory: true,
         });
 
         if (!result.ok) {

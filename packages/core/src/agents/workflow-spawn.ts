@@ -259,6 +259,14 @@ export interface SpawnWorkflowOptions {
    * allows three.
    */
   defaultConnection?: ConnectionConfig;
+  /**
+   * Start the child on an empty history (the caller's comes back afterwards).
+   * A shared executor otherwise hands its first state the caller's whole
+   * conversation, ending in the caller's unanswered tool call, and a
+   * `retain` workflow carries on with the caller's task rather than its own
+   * prompt: an ad-hoc state told to `Run: echo hello` made the chat's commit.
+   */
+  freshHistory?: boolean;
 }
 
 /**
@@ -318,6 +326,7 @@ export async function spawnWorkflowOnExecutor(
   const { StateBasedAgentFactory } = await import('./StateBasedAgentFactory.js');
 
   const saved = captureExecutorState(executor);
+  if (options.freshHistory) executor.clearMessages();
   const savedAutoToolState = saved.autoToolState;
   const scopesAutoToolBudget =
     savedAutoToolState !== undefined &&

@@ -83,6 +83,7 @@ function ensureDefaults(state: StateConfig): StateConfig {
   // requires `description: string` on every state — if the LLM omits it,
   // saves silently disable (the Save button gates on validation.isValid).
   // Default it here so that's never the failure mode again.
+  if (!state || typeof state !== 'object') return state;
   const description = state.description ?? '';
   switch (state.type) {
     case 'SimpleTask':
@@ -162,6 +163,13 @@ function ensureDefaults(state: StateConfig): StateConfig {
       };
     case 'End':
       return { ...state, description };
+    default:
+      // A missing or misspelt type: keep the state as written, so the
+      // validator can name it. Returning nothing left a hole in the states
+      // array, and validation crashed on it ("Cannot read properties of
+      // undefined (reading 'name')"), which a chat took for SimpleTask
+      // being broken.
+      return { ...(state as StateConfig), description };
   }
 }
 

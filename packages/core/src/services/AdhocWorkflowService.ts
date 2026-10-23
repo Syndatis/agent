@@ -28,7 +28,7 @@
  * not guaranteed at runtime. `maxIterations` remains the real backstop.
  */
 
-import type { StateGraphConfig } from '../types/state-machine.js';
+import { isStateType, type StateGraphConfig } from '../types/state-machine.js';
 
 import { buildWorkflowFormatReference } from './WorkflowEditorPrompt.js';
 import {
@@ -286,7 +286,28 @@ export function validateAdhocWorkflowDefinition(input: unknown): AdhocWorkflowVa
       warnings,
     };
   }
+  const notStates = (raw.states as unknown[]).flatMap((s, i) =>
+    s && typeof s === 'object' && !Array.isArray(s) ? [] : [`states[${i}] must be a state object, not ${JSON.stringify(s)}.`],
+  );
+  if (notStates.length > 0) return { ok: false, issues: notStates, warnings };
 
+  try {
+    return checkDefinition(raw, warnings);
+  } catch (err) {
+    // A shape no check foresaw. Said here, with the advice that fits most,
+    // rather than as an "internal" failure naming nothing.
+    return {
+      ok: false,
+      issues: [
+        `The definition could not be checked (${err instanceof Error ? err.message : String(err)}). ` +
+          'Make sure every state has a "name", a "type" and the fields its type needs.',
+      ],
+      warnings,
+    };
+  }
+}
+
+function checkDefinition(raw: StateGraphConfig, warnings: string[]): AdhocWorkflowValidation {
   // Backfill the fields the strict guard requires (a model-written state
   // routinely omits `description`), then lint.
   const config = normalizeStateGraphConfig(raw);
@@ -311,13 +332,17 @@ export function validateAdhocWorkflowDefinition(input: unknown): AdhocWorkflowVa
 
   issues.push(...checkStateFields(raw));
 
-  for (const name of findDanglingStates(config)) {
-    issues.push(
-      `State '${name}' is unreachable from the initial state '${config.initialState}' — every state must be reachable via some chain of transitions.`,
-    );
-  }
+  // A state's edges live in fields its type decides; with a type missing,
+  // reachability and termination would only report the consequences.
+  if (config.states.every((s) => isStateType(s.type))) {
+    for (const name of findDanglingStates(config)) {
+      issues.push(
+        `State '${name}' is unreachable from the initial state '${config.initialState}' — every state must be reachable via some chain of transitions.`,
+      );
+    }
 
-  issues.push(...validateTermination(config));
+    issues.push(...validateTermination(config));
+  }
 
   if (containsHumanInTheLoop(config)) {
     warnings.push(

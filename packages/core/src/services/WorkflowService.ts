@@ -4,7 +4,7 @@ import { createRequire } from 'module';
 import * as path from 'path';
 
 import type { StateGraphConfig } from '../types/state-machine.js';
-import { isStateGraphConfig, isStateType } from '../types/state-machine.js';
+import { isStateGraphConfig, isStateType, STATE_TYPES } from '../types/state-machine.js';
 
 import { FileService } from './FileService.js';
 import { ensurePrivateDirectory, resolveRegistryFile } from './secure-files.js';
@@ -261,6 +261,10 @@ export class WorkflowService {
     const stateNames = new Set<string>();
     let hasEnd = false;
     for (const state of config.states) {
+      if (!state || typeof state !== 'object') {
+        issues.push(`Every state must be an object, not ${JSON.stringify(state)}`);
+        continue;
+      }
       if (!state.name) {
         issues.push('All states must have a "name"');
         continue;
@@ -271,8 +275,13 @@ export class WorkflowService {
       stateNames.add(state.name);
       const stateAny = state as unknown as Record<string, unknown>;
       const stateType = stateAny.type as string;
-      if (!isStateType(stateType)) {
-        issues.push(`State '${state.name}' has invalid type: ${stateType}`);
+      if (stateType === undefined) {
+        const guess = typeof stateAny.prompt === 'string' && Array.isArray(stateAny.transitions)
+          ? '; one with a prompt and transitions is "SimpleTask"'
+          : '';
+        issues.push(`State '${state.name}' has no "type": it is one of ${STATE_TYPES.join(', ')}${guess}`);
+      } else if (!isStateType(stateType)) {
+        issues.push(`State '${state.name}' has invalid type: ${stateType} (one of ${STATE_TYPES.join(', ')})`);
       }
       // The strict `isStateGraphConfig` guard enforces description as a
       // string on every state. Surface the *specific* offender here so

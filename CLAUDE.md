@@ -824,6 +824,17 @@ identical results) and stop at 45 s with `truncated: true`.
   caller's executor unless they name a `connectionId`; a ParallelSubagents
   agent naming none runs on the caller's connection (`defaultConnection`),
   on an executor of its own.
+- **An ad-hoc run starts on an empty history** (`freshHistory`, restored
+  afterwards). On the caller's executor its first state otherwise inherited
+  the whole chat, ending in the chat's own unanswered `run_adhoc_workflow`
+  call, and a `retain` workflow carried on with the chat's task: a state told
+  `Run: echo hello` made the chat's commit (2026-10-19). Other spawns
+  (registry workflows, `delegate`) still inherit it.
+- **A state with no `type` is named** ("State 'a' has no \"type\" … one with
+  a prompt and transitions is \"SimpleTask\""). `ensureDefaults` returned
+  nothing for an unknown type, and the validator crashed on the hole with
+  "Cannot read properties of undefined (reading 'name')", reported as stage
+  `internal`; two chats recorded that as SimpleTask being broken.
 - **A run reports to the chat's relay as it is when the tool runs**
   (`instrumentation` may be a function). The workflow agent replaces the
   executor's relay with one forwarding to the tool's; taken when the chat's

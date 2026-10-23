@@ -171,6 +171,43 @@ describe('answerAsHuman via spawnWorkflowOnExecutor', () => {
     expect(executor.getAutoToolRoundState()).toEqual({ limit: 40, count: 2 });
   });
 
+  it('a SimpleTask runs and takes its transition; with freshHistory it sees its own prompt, not the caller\'s chat', async () => {
+    const { default: BaseLLMExecutor } = await import('../../src/classes/BaseLLMExecutor.js');
+    class TransitionExecutor extends BaseLLMExecutor {
+      seen: string[] = [];
+      prompts: string[] = [];
+      override async execute(prompt: string) {
+        this.seen = this.getMessages().map((m) => String(m.content ?? ''));
+        this.prompts.push(prompt);
+        await this.executeTool({ id: 't1', name: 'go', arguments: {} });
+        return { content: 'OK' };
+      }
+    }
+    const workflow = {
+      name: 'probe-simpletask',
+      version: '1.0.0',
+      initialState: 'a',
+      states: [
+        { type: 'SimpleTask', name: 'a', description: '', prompt: 'Say OK.', abilities: [], transitions: [{ name: 'go', target: 'end', description: 'move on' }] },
+        { type: 'End', name: 'end', description: '' },
+      ],
+    } as any;
+    const caller = [
+      { role: 'user', content: 'Commit the KDA prefill work on a new branch.' },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'c1', name: 'run_adhoc_workflow', arguments: {} }] },
+    ];
+
+    const executor = new TransitionExecutor();
+    for (const m of caller) executor.addMessage(m as never);
+    const result = await spawnWorkflowOnExecutor(executor, workflow, {}, { freshHistory: true });
+
+    if (!result.ok) throw new Error(result.error);
+    expect(JSON.parse(String(result.output.__result))).toMatchObject({ result: 'OK' });
+    expect(executor.prompts.join('\n')).toContain('Say OK.');
+    expect(executor.seen.join('\n')).not.toContain('KDA prefill');
+    expect(executor.getMessages()).toEqual(caller);
+  });
+
   it('lets a child Operation transition run even when the parent budget is exhausted', async () => {
     const { default: BaseLLMExecutor } = await import('../../src/classes/BaseLLMExecutor.js');
     class OperationExecutor extends BaseLLMExecutor {
