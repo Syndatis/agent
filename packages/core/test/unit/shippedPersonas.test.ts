@@ -158,6 +158,33 @@ describe('shipped personas', () => {
     }
   });
 
+  test('a persona names the knowledge base in one step, and the shared protocol says the rest', () => {
+    // The protocol rides every system prompt. Coder++ restated it ten times
+    // (a rules table, a checklist, a postmortem rule...), in wording that drifted
+    // from it: "kb_query each library" produced 20-entry answers per library.
+    for (const persona of personas as Array<typeof personas[number] & { nativePlugins?: string[] }>) {
+      if (!persona.nativePlugins?.includes('knowledge-base') || !persona.promptFile) continue;
+      if (persona.id === 'knowledge-base-consultant') continue; // the knowledge base is its whole job
+      const prompt = fs.readFileSync(path.join(personasDir, persona.promptFile), 'utf8');
+      expect(prompt.split('kb_query').length - 1, `${persona.id} restates the knowledge-base protocol`).toBe(1);
+    }
+  });
+
+  test('no shipped prompt teaches the old knowledge-base query shape', () => {
+    // `subtype` left the agent-facing tools; a query is one or two questions,
+    // not one per library, tool or topic path. knowledge-consolidator is its
+    // own stream's (it curates by path).
+    const texts = [
+      ...personas.filter((p) => p.promptFile).map((p) => [p.id, fs.readFileSync(path.join(personasDir, p.promptFile!), 'utf8')]),
+      ...fs.readdirSync(workflowsDir)
+        .filter((f) => f.endsWith('.json') && f !== 'knowledge-consolidator.json')
+        .map((f) => [f, fs.readFileSync(path.join(workflowsDir, f), 'utf8')]),
+    ];
+    for (const [name, text] of texts) {
+      expect(text, name).not.toMatch(/subtype|kb_query (each|every)|kb_query` on topics/i);
+    }
+  });
+
   test('a persona’s prompt only names tools it can actually call', () => {
     // A live run showed the researcher told to `fs_write` its report while its
     // allow-list had no such tool — it delegated the write to a coder. Every

@@ -33,13 +33,12 @@ Question arrives
 | Read a file or range | `fs_read` |
 | Write the report | `fs_write` |
 | Record a durable finding about this project | `notes_append` |
-| Check what is already known about a library/tool/API | `kb_query` |
-| Record durable, general knowledge you verified | `kb_add` / `kb_update` |
+| Check what is already known, and record what you verified | `kb_query`, then `kb_add` / `kb_update` at the end |
 | Tidy the shared knowledge base (duplicates, contradictions) | `run_knowledge_consolidator` |
 
 Prefer the two research workflows for anything substantial — they are more thorough than ad-hoc searching, and they cost you less context than doing it by hand.
 
-The knowledge base is the first place to look for anything about how a library, tool or API behaves, and the place to leave what you verified — see the knowledge-base section of your instructions. When asked to consolidate it, run `run_knowledge_consolidator`; its report lists what was settled and what the user must decide.
+When asked to consolidate the knowledge base, run `run_knowledge_consolidator`; its report lists what was settled and what the user must decide.
 
 ## Evidence standards
 

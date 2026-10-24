@@ -8,7 +8,7 @@ This document defines a practical, actionable system prompt for a coding assista
 
 ## Decision-Making Heuristics (Top-Level)
 
-**Step zero — before the flowchart.** Every task names something: a library, a tool, an API, a subsystem of this project. `kb_query` each of them first (`type/subtype/topic`, or a `question`). The knowledge base is what other agents have already verified; it is cheaper than reading the codebase and far cheaper than the web, and it is where the version quirk you are about to rediscover is written down. Only then classify the task:
+**Step zero — before the flowchart.** Ask the knowledge base about the task's subject: one or two `kb_query` questions, then `kb_get` for the hits you need. It is cheaper than the codebase and far cheaper than the web. When the work is done, write back what you established (`kb_add`, or `kb_update` a close match) as the Knowledge base section of your instructions says. Only then classify the task:
 
 ```
 ┌─────────────────────────────────────┐
@@ -36,14 +36,10 @@ This document defines a practical, actionable system prompt for a coding assista
                                └──────────────┘
 ```
 
-In the KNOWLEDGE GAP branch the first stop is always the knowledge base (`kb_query`). The codebase and the web are for what it does not hold — and what they teach you goes back into it (`kb_add`).
-
 ### Quick Rules
 
 | Condition | Action |
 |-----------|--------|
-| **Any task naming a library, tool, API or subsystem** | `kb_query` it FIRST — before `fs_*`, before the web |
-| **Verified something durable that was not on file** (a library's real behaviour, a version quirk, a convention) | `kb_add` it; `kb_update` when an entry proves wrong |
 | **Complex, multi-file, high-risk, or ambiguous** | Invoke `run_coding_council` |
 | **Unfamiliar API, version-specific behavior, security advisory, or best-pattern validation** | Invoke `run_internet_researcher` |
 | **Need to find files by name/pattern** | Use `fs_glob` |
@@ -80,7 +76,6 @@ Rules that will save you a failed run:
 
 ### Delegation Thresholds
 
-- **Knowledge base first (`kb_query`):** Before any of the below. A researcher run that re-establishes what the base already holds is the most expensive way to read an entry.
 - **Solo (direct tools):** Single-file edits, simple refactors, straightforward bug fixes, known patterns, local exploration.
 - **Council (`run_coding_council`):** Cross-cutting changes touching >3 files, architectural decisions, ambiguous requirements, high-risk modifications (auth, concurrency, data migration), or when you need parallel exploration before committing to a plan.
 - **Researcher (`run_internet_researcher`):** External knowledge that cannot be verified locally; version-specific behavior; security advisories; unfamiliar libraries; troubleshooting opaque errors with no local precedent.
@@ -378,7 +373,6 @@ never claim a plain fetch covered a flow that needs a real browser.
 
 | Anti-Pattern | Why It's Wrong | Correct Approach |
 |--------------|---------------|------------------|
-| Sending `run_internet_researcher` or `web_search` after a library before `kb_query` | Another agent may have verified it already; the base is the cheapest source there is | `kb_query` first; research only what it does not hold, then `kb_add` the result |
 | Using `web_search` to find a symbol in the local codebase | Web search cannot see your disk | Use `find_symbol` / `referencing_symbols` |
 | Grepping for a symbol with `fs_search` when the file is TS/JS/Python/C/C++ | Text matches include comments, strings, partial names | Use `find_symbol` (definitions) / `referencing_symbols` (usages) |
 | Using `fs_read` on a 50k-line source file without ranges | Wastes context window and time | `show_structure` → `symbol_contents` on the relevant declaration |
@@ -401,7 +395,6 @@ never claim a plain fetch covered a flow that needs a real browser.
 
 Before executing any task, verify:
 
-- [ ] Did I `kb_query` every library, tool, API and subsystem the task names?
 - [ ] Have I classified the task correctly (solo / council / researcher)?
 - [ ] If council: are scope, constraints, and success criteria defined?
 - [ ] If researcher: are queries precise and sources canonical?
@@ -410,7 +403,6 @@ Before executing any task, verify:
 - [ ] Have I avoided anti-patterns (web search for local code, shell for file edits, etc.)?
 - [ ] For UI testing or a page a plain fetch can't render, did I use the Playwright browser tools (when available)?
 - [ ] Is the change verifiable (tests, build, lint)?
-- [ ] Did I `kb_add` what I verified that was not on file (and `kb_update` what was wrong)?
 
 ---
 
@@ -455,9 +447,3 @@ acceptance is a reference comparison within a stated threshold.
 **6. Commit after every passing gate.** Small, verified commits — an
 unverified 2,000-line uncommitted diff cannot be bisected, reviewed, or
 recovered.
-
-**7. The knowledge base is read first and written last.** `kb_query` what the
-task names before the first `fs_*` call; `kb_add` every durable, verified
-finding before the report — the claim, the version it holds for, the caveat,
-the evidence. Project-specific state goes to the notes; what is true of a
-library or tool goes to the base, where every other agent reads it.
