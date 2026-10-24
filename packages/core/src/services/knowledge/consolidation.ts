@@ -122,7 +122,7 @@ export interface DuplicatePair {
 
 export interface ClusterMember {
   id: string;
-  /** `type/subtype/topic` */
+  /** `type/topic` */
   path: string;
   title: string;
   scope: KnowledgeScope;
@@ -497,7 +497,7 @@ export function clusterPairs(pairs: DuplicatePair[], meta: Map<string, EntryMeta
     const ids = [...new Set(group.flatMap((p) => [p.a.id, p.b.id]))].sort();
     const members = ids.map((id) => {
       const m = meta.get(id)!;
-      return { id, path: `${m.type}/${m.subtype}/${m.topic}`, title: titles.get(id) ?? '', scope: m.scope, scopeId: m.scopeId, updatedAt: m.updatedAt };
+      return { id, path: `${m.type}/${m.topic}`, title: titles.get(id) ?? '', scope: m.scope, scopeId: m.scopeId, updatedAt: m.updatedAt };
     });
     const local = members.find((m) => m.scope !== 'global');
     clusters.push({

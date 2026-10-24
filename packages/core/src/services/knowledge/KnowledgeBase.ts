@@ -827,7 +827,7 @@ export class KnowledgeBase {
   // ---- curation -------------------------------------------------------------
 
   /**
-   * Where consolidation should look: every type/subtype/topic with more than
+   * Where consolidation should look: every type/topic with more than
    * one live entry, plus pairs of live entries that read alike although filed
    * under different topics (the same fact recorded twice under two names).
    *
@@ -852,7 +852,7 @@ export class KnowledgeBase {
     // Most recently written first: `live` is in that order, and so is a Map's.
     const grouped = new Map<string, EntryMetadata[]>();
     for (const m of live) {
-      const key = `${m.type}/${m.subtype}/${m.topic}`;
+      const key = `${m.type}/${m.topic}`;
       grouped.set(key, [...(grouped.get(key) ?? []), m]);
     }
     const multiple = [...grouped.values()].filter((members) => members.length > 1);
@@ -884,7 +884,7 @@ export class KnowledgeBase {
         const other = byId.get(String(n.id));
         if (!other || other.id === e.id || other.type !== e.type) continue; // byId holds live entries in scope only
         taken += 1;
-        if (other.type === e.type && other.subtype === e.subtype && other.topic === e.topic) continue; // already a group
+        if (other.type === e.type && other.topic === e.topic) continue; // already a group
         const pair = [e.id, other.id].sort().join('|');
         if (seenPairs.has(pair)) continue;
         seenPairs.add(pair);

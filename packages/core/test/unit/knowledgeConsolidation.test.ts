@@ -77,7 +77,7 @@ describe('the near-duplicate sweep', () => {
     expect(cluster.members.map((m) => m.id).sort()).toEqual([a.id, b.id, c.id].sort());
     expect(cluster.scope).toBe('global');
     expect(cluster.strongest).toBeGreaterThanOrEqual(0.85);
-    expect(cluster.members.find((m) => m.id === c.id)).toMatchObject({ path: 'library/ml/ggml', title: 'Paged attention in ggml' });
+    expect(cluster.members.find((m) => m.id === c.id)).toMatchObject({ path: 'library/ggml', title: 'Paged attention in ggml' });
     expect(cluster.reviewed).toBe(false);
   });
 
@@ -228,7 +228,7 @@ describe('the near-duplicate sweep', () => {
         cluster: state.clusters[0].id,
         scope: 'global',
         relevance: state.clusters[0].strongest,
-        entries: expect.arrayContaining([expect.objectContaining({ path: 'library/ml/llama.cpp', title: 'two' })]),
+        entries: expect.arrayContaining([expect.objectContaining({ path: 'library/llama.cpp', title: 'two' })]),
       },
     ]);
   });
