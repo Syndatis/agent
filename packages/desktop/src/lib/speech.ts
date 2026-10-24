@@ -15,6 +15,8 @@
  * `none` keeps the microphone button off the screen rather than showing one
  * that cannot work.
  */
+import { errorText } from './error-text';
+
 
 export type SpeechEvent =
   | { type: 'ready' }
@@ -95,7 +97,7 @@ export function createNativeBackend(bridge: TauriBridge): SpeechBackend {
         const a = await bridge.invoke<SpeechAvailability>('plugin:speech|is_available');
         return { available: Boolean(a?.available), onDevice: a?.onDevice, mode: a?.mode ?? (a?.onDevice ? 'on-device' : 'offline'), reason: a?.reason };
       } catch (err) {
-        return { available: false, reason: err instanceof Error ? err.message : String(err) };
+        return { available: false, reason: errorText(err) };
       }
     },
     async start(options, onEvent) {

@@ -9,6 +9,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 
 import WorkspaceHub from '../components/WorkspaceHub';
 import { getDashboardChat } from '../lib/api';
+import { errorText } from '../lib/error-text';
 import { readProjectLink, readSessionLink, updateProjectLink, updateSessionLink } from '../lib/session-links';
 import { detectSpeechBackend, type SpeechBackend } from '../lib/speech';
 import { useDashboard } from '../lib/useDashboard';
@@ -108,7 +109,7 @@ export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> 
   useEffect(() => {
     if (tab !== 'ask' || askId) return;
     setAskError('');
-    getDashboardChat().then(setAskId).catch((err: unknown) => setAskError(err instanceof Error ? err.message : String(err)));
+    getDashboardChat().then(setAskId).catch((err: unknown) => setAskError(errorText(err)));
   }, [tab, askId]);
 
   const selectTab = useCallback((next: Tab) => {

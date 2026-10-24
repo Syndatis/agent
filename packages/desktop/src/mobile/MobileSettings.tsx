@@ -6,6 +6,7 @@
 import React, { useEffect, useState } from 'react';
 
 import { probeServer, setApiKey, setServerUrl } from '../lib/api';
+import { errorText } from '../lib/error-text';
 import { hasWebRecognition, type SpeechAvailability, type SpeechBackend } from '../lib/speech';
 import { rememberSurface } from '../lib/surface';
 
@@ -117,7 +118,7 @@ export const MobileSettings: React.FC<{
       setDownloadNote(ok ? 'Downloaded.' : 'The browser did not download it.');
       onSpeechPrepared();
     } catch (err) {
-      setDownloadNote(err instanceof Error ? err.message : String(err));
+      setDownloadNote(errorText(err));
     } finally {
       setDownloading(false);
     }

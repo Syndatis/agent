@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
+import android.speech.ModelDownloadListener
 import android.speech.RecognitionListener
 import android.speech.RecognitionSupport
 import android.speech.RecognitionSupportCallback
@@ -23,6 +25,7 @@ import app.tauri.plugin.Plugin
 import java.util.Locale
 
 private const val MICROPHONE = "microphone"
+private const val TAG = "SyndatisSpeech"
 
 @InvokeArg
 class StartArgs {
@@ -66,6 +69,11 @@ class SpeechPlugin(private val activity: Activity) : Plugin(activity) {
   private var listening = false
   /** The request being listened to, for downloading its language model on a "language unavailable" error. */
   private var lastIntent: Intent? = null
+  /** How the current recognition runs ("on-device" / "offline"), and the on-device model's download, if one is under way. */
+  private var lastMode: String? = null
+  private var lastDownload: String? = null
+  /** Kept until its download reports back: destroying it cancels the download. */
+  private var downloader: SpeechRecognizer? = null
 
   private fun onDeviceAvailable(): Boolean =
     Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && SpeechRecognizer.isOnDeviceRecognitionAvailable(activity)
@@ -124,7 +132,11 @@ class SpeechPlugin(private val activity: Activity) : Plugin(activity) {
   }
 
   override fun onDestroy(activity: AppCompatActivity) {
-    activity.runOnUiThread { teardown() }
+    activity.runOnUiThread {
+      teardown()
+      downloader?.destroy()
+      downloader = null
+    }
   }
 
   private fun begin(invoke: Invoke) {
@@ -148,14 +160,16 @@ class SpeechPlugin(private val activity: Activity) : Plugin(activity) {
           override fun onSupportResult(support: RecognitionSupport) {
             when {
               support.installedOnDeviceLanguages.any { sameLanguage(it, language) } -> listen(r, intent, invoke, "on-device")
+              // The model is on its way: dictate offline meanwhile rather than refuse. Refusing left the
+              // microphone doing nothing for as long as the download took, which may be until Wi-Fi.
               support.pendingOnDeviceLanguages.any { sameLanguage(it, language) } -> {
                 r.destroy()
-                invoke.reject("The on-device speech model for $language is still downloading; try again shortly.", "downloading")
+                listenOffline(intent, invoke, "pending")
               }
               support.supportedOnDeviceLanguages.any { sameLanguage(it, language) } -> {
-                r.triggerModelDownload(intent)
                 r.destroy()
-                invoke.reject("Downloading the on-device speech model for $language; try again in a minute.", "downloading")
+                downloadModel(intent)
+                listenOffline(intent, invoke, "started")
               }
               else -> {
                 // The on-device recogniser has no model for this language at all.
@@ -175,25 +189,79 @@ class SpeechPlugin(private val activity: Activity) : Plugin(activity) {
     }
   }
 
-  /** The platform's recogniser, asked to stay offline (the intent carries EXTRA_PREFER_OFFLINE). */
-  private fun listenOffline(intent: Intent, invoke: Invoke) {
+  /**
+   * The platform's recogniser, asked to stay offline (the intent carries EXTRA_PREFER_OFFLINE).
+   * `modelDownload` says the on-device model for the language is "started" or "pending".
+   */
+  private fun listenOffline(intent: Intent, invoke: Invoke, modelDownload: String? = null) {
     if (!SpeechRecognizer.isRecognitionAvailable(activity)) {
       invoke.reject("No speech recognition service is installed on this device.", "unavailable")
       return
     }
-    listen(SpeechRecognizer.createSpeechRecognizer(activity), intent, invoke, "offline")
+    listen(SpeechRecognizer.createSpeechRecognizer(activity), intent, invoke, "offline", modelDownload)
   }
 
-  private fun listen(r: SpeechRecognizer, intent: Intent, invoke: Invoke, mode: String) {
+  private fun listen(r: SpeechRecognizer, intent: Intent, invoke: Invoke, mode: String, modelDownload: String? = null) {
     r.setRecognitionListener(listener)
     recognizer = r
     lastIntent = intent
+    lastMode = mode
+    lastDownload = modelDownload
     listening = true
     r.startListening(intent)
     val out = JSObject()
     out.put("onDevice", mode == "on-device")
     out.put("mode", mode)
+    if (modelDownload != null) out.put("modelDownload", modelDownload)
     invoke.resolve(out)
+  }
+
+  /**
+   * Fetch the on-device model for the intent's language. Asked plainly, Google's recogniser opens a download
+   * screen of its own, which Android blocks as a background activity launch: nothing downloads and nothing says so.
+   * From Android 14 the request carries a listener instead, and its outcome goes to the app as `download` events.
+   */
+  private fun downloadModel(intent: Intent) {
+    if (Build.VERSION.SDK_INT < 33) return
+    downloader?.destroy()
+    val r = SpeechRecognizer.createOnDeviceSpeechRecognizer(activity)
+    downloader = r
+    if (Build.VERSION.SDK_INT < 34) {
+      r.triggerModelDownload(intent)
+      return
+    }
+    val report = { state: String, detail: Int?, done: Boolean ->
+      Log.i(TAG, "model download for ${intent.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE)}: $state${detail?.let { " ($it)" } ?: ""}")
+      emit("download", JSObject().apply {
+        put("state", state)
+        put("language", intent.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE))
+        detail?.let { put(if (state == "progress") "percent" else "code", it) }
+      })
+      if (done && downloader === r) { r.destroy(); downloader = null }
+    }
+    r.triggerModelDownload(intent, activity.mainExecutor, object : ModelDownloadListener {
+      override fun onProgress(completedPercent: Int) = report("progress", completedPercent, false)
+      override fun onSuccess() = report("done", null, true)
+      override fun onScheduled() = report("scheduled", null, true)
+      override fun onError(error: Int) = report("failed", error, true)
+    })
+  }
+
+  /**
+   * Offline-only recognition reports a language it has no model for as a network or server error (it may not
+   * go online) or as an unavailable language.
+   */
+  private fun noOfflineModel(error: Int): Boolean =
+    error == SpeechRecognizer.ERROR_NETWORK || error == SpeechRecognizer.ERROR_NETWORK_TIMEOUT || error == SpeechRecognizer.ERROR_SERVER ||
+      (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && error == SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED) ||
+      (Build.VERSION.SDK_INT >= 33 && error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE)
+
+  private fun noOfflineModelMessage(): String {
+    val language = lastIntent?.getStringExtra(RecognizerIntent.EXTRA_LANGUAGE) ?: "this language"
+    return if (lastDownload != null)
+      "The phone has no offline speech model for $language yet. Its download has started; dictation works once it finishes."
+    else
+      "The phone has no offline speech model for $language. Add it in Android's speech recognition settings, or pick another language under Settings, Dictation."
   }
 
   /** "en-US" answers for "en-US", and for "en" either way. */
@@ -237,10 +305,14 @@ class SpeechPlugin(private val activity: Activity) : Plugin(activity) {
       listening = false
       // The on-device recogniser lacks this language's model: fetch it for next time.
       val missingModel = Build.VERSION.SDK_INT >= 33 && error == SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE
-      if (missingModel) lastIntent?.let { intent -> recognizer?.triggerModelDownload(intent) }
+      if (missingModel) lastIntent?.let { intent -> downloadModel(intent) }
       val out = JSObject()
       out.put("code", error)
-      out.put("message", if (missingModel) "Downloading the on-device speech model; try again in a minute." else describe(error))
+      out.put("message", when {
+        missingModel -> "Downloading the on-device speech model; try again in a minute."
+        lastMode == "offline" && noOfflineModel(error) -> noOfflineModelMessage()
+        else -> describe(error)
+      })
       out.put("retryable", error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
       emit("error", out)
       emit("end", JSObject().apply { put("cancelled", false) })

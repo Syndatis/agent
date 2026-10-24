@@ -6,6 +6,7 @@
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
+import { errorText } from '../lib/error-text';
 import type { SpeechBackend, SpeechEvent } from '../lib/speech';
 
 import styles from './mobile.module.css';
@@ -78,7 +79,7 @@ export const MicButton: React.FC<MicButtonProps> = ({ backend, language, onInter
       // then the button reads as starting, which is honest.
     } catch (err) {
       setState('idle');
-      onError?.(err instanceof Error ? err.message : String(err));
+      onError?.(errorText(err));
     }
   }, [backend, handle, language, onError, state]);
 

@@ -22,6 +22,7 @@ import {
   type ProjectWithTasks,
   type WorkflowRegistryEntry,
 } from '../lib/api';
+import { errorText } from '../lib/error-text';
 import {
   defaultTaskId,
   readRememberedScope,
@@ -176,7 +177,7 @@ export const MobileLauncher: React.FC<{ onCreated: (id: string) => void; onCance
       }
       onCreated(id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(errorText(err));
     } finally {
       setBusy(false);
     }
