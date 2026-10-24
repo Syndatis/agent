@@ -197,10 +197,9 @@ uv tool install --python 3.13 --index https://download.pytorch.org/whl/cpu 'griz
 ```
 
 puts `grizabella-mcp` and `grizabella-maintain` on `PATH` (drop `--index` on a
-machine with an NVIDIA GPU and `useGpu: true`; until 0.8.1 is on PyPI, install
-it from a checkout of the repository). Grizabella needs Python 3.12 or 3.13 and
-brings torch, LanceDB and Kuzu with it (several GB). The first query downloads
-the embedding model.
+machine with an NVIDIA GPU and `useGpu: true`). Grizabella needs Python 3.12 or
+3.13 and brings torch, LanceDB and Kuzu with it (several GB). The first query
+downloads the embedding model.
 
 **0.8.1 is the floor.** Earlier engines appended one LanceDB fragment and
 manifest per write and never compacted: after six weeks the vector table was
