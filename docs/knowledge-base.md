@@ -8,17 +8,26 @@ and task scope over HTTPS/Streamable HTTP or legacy SSE.
 A shared, persistent store of what agents have established about libraries,
 tools, APIs, projects and conventions. It outlives sessions and projects, is
 read by every agent that carries the `knowledge-base` plugin, and is kept
-consistent by a consolidation workflow.
+consistent by a scheduled consolidation (see *Consolidation*).
 
 ## What is stored
 
-An entry is a **claim**, filed by three metadata keys:
+An entry is a **claim**, filed by two metadata keys:
 
 | key | meaning | examples |
 |---|---|---|
-| `type` | broad kind | `library`, `tool`, `api`, `project`, `convention`, `hardware` |
-| `subtype` | narrower kind | `ml`, `web`, `build`, `gpu` |
-| `topic` | the subject | `ggml`, `d3`, `cmake`, a project name |
+| `type` | what kind of entry, from a fixed list | `library`, `tool`, `api`, `hardware`, `convention`, `project`, `dataset`, `record` |
+| `topic` | the subject, free text | `ggml`, `d3`, `cmake`, a project name |
+
+Obvious variants of a type (`library/gpu`) are mapped; anything else is
+refused with the list. A new topic close to an existing one is answered with
+"did you mean …". There used to be a third key, `subtype`: 1,059 paths for
+2,685 claims by October 2026, 749 of them holding one entry, and querying by
+one mostly missed. It is still stored (`general` for what agents write; the
+activity log keeps its project id there and a guideline its area); entries
+written before then carry their old subtype as a `subtype:<x>` tag. The
+owner's API still takes it. The internal types `activity-log` and `guideline`
+are written only by their own tools.
 
 Keys are matched exactly and case-insensitively (stored lower-case). Beyond the
 keys an entry has a `title`, the `content` (the claim in full: what is true,
@@ -63,6 +72,16 @@ returns all of it.
   best hit at 0.77–0.88, an unrelated one (cooking, tax law, election data) at
   0.53–0.67. When nothing passes, the answer says so and names the closest
   entry. Naming a `topic` turns the floor off: the reader asked for that topic.
+- **Hits are brief, and read in full with `kb_get`.** Each hit is the id, the
+  path (`type/topic`), title, scope, confidence, relevance and a 160-character
+  excerpt; `strong` marks relevance 0.80 or more. A question returns 6 hits by
+  default (12 at most), and drops hits more than 0.05 below the best: per
+  question the best hit sits at a median 0.83, so the floor alone kept
+  neighbouring subjects. `kb_get` (`ids` takes up to 10) reads entries whole;
+  `full: true` returns the old 600-character excerpts with evidence and tags.
+  Hits used to be those excerpts, eight by default and up to fifty: a median
+  answer of 10.7 KB, and in 55% of queries the agent fetched the entries it
+  relied on with `kb_get` anyway.
 - **The store cannot filter by scope or type while it searches**, so it is
   asked for more than wanted; a gated search that found too few looks wider
   (×4, up to 800) until enough visible entries pass, the candidates fall below
@@ -70,11 +89,46 @@ returns all of it.
   fill the nearest 52 and leave the reader with nothing.
 - **Unfiltered reads are the reader's own**: `kb_query` with neither a question
   nor a filter returns this project's and task's entries; `kb_topics` without
-  a type lists those topics and the rest as areas (`library/ml`, 262 entries);
-  with a type it lists that area's topics (150 at most). The topic index in the
-  system prompt has the same shape.
+  a type lists this project's and task's topics (40 at most) and every area —
+  a type — with its size; with a type it lists that area's topics, largest
+  first, 100 to a page (`page`). The topic index in the system prompt has the
+  same shape.
 - Callers that rank on their own (guideline matching, the owner's
   `/api/knowledge` view) set no floor and get the nearest entries as before.
+
+### Writing: duplicates, records and size
+
+What agents write is checked (`services/knowledge/taxonomy.ts`,
+`KnowledgeBase.addChecked` / `updateChecked`); the owner's writes, the
+internal writers and migrations go through `add` and skip all of it.
+
+- **Duplicates.** `kb_add` probes the live entries the writer can see with
+  the first 400 characters of title and content. At relevance 0.92 or more it
+  refuses, naming the entry (`duplicateOf`) and saying to `kb_update` it; from
+  0.85 it files the entry and names the close ones (`related`). Of 80 adds
+  sampled in October 2026, 54% had an older entry at 0.85 or more and 18% at
+  0.92 or more. An agent overrides a refusal only by naming the entry
+  (`distinct_from`) and saying how its claim differs (`difference`), which is
+  kept on the new entry as its `note` and a `distinct-from:<id>` tag.
+- **Records.** `type: record` is a dated measurement, a run's result or a
+  decision at a commit. It is task-scoped unless the writer says otherwise
+  and, like the activity log, left out of untyped queries, `kb_topics`, the
+  topic index and consolidation; asking by type returns it. A claim that reads
+  like a record is filed with a hint to re-file it. A third of the claims
+  added in two weeks of October carried a date.
+- **Size.** Content over 4,000 characters is refused, saying to split it or to
+  put the long text in a file and cite the path; the protocol asks for 1,500
+  or less. One session had filed a repository file by file, 2–11 KB each.
+
+Every write answers `{ok, id, path}` plus what is particular to it (`scope`,
+`supersedes`, `related`, `hint`), never the entry.
+
+The re-filing of what was on file in October 2026 (subtypes into tags, the
+type variants mapped, confident records re-typed) is
+`migrate-taxonomy-cli.js`: `--dry-run` (or `--sqlite <file>` against a copy)
+lists what it would change, `--apply` changes properties in place — no new
+versions — with the server stopped. The old type is kept as a `was-type:<x>`
+tag.
 
 A query returns global knowledge plus the reader's own project and task, and
 nothing else: one project's knowledge never reaches another. A caller outside
@@ -114,7 +168,8 @@ Kuzu/LadybugDB for the graph), driven through its MCP server. The framework
 spawns `grizabella-mcp` over stdio on first use and keeps it for the life of
 the process.
 
-Schema, created on first use:
+Schema, created on first use (the types carry a `V2` suffix since scopes
+were added):
 
 - object type `KnowledgeEntry` with the fields above plus `search_text`
   (`title` + `content`, the embedding source);
@@ -124,27 +179,53 @@ Schema, created on first use:
 - relations `SUPERSEDES` (newer → older, with a reason) and `CONFLICTS_WITH`
   (a conflict entry → each position it holds).
 
+**What is on file is kept in memory** (`MetadataCache.ts`): one row of
+metadata per entry (type, subtype, topic, scope, status, last write), read
+once and kept current by every upsert and delete the base makes, and read
+again after the engine reconnects or a write fails. The topic index, the
+scope summary, topic suggestions and consolidation's listing read it. Each of
+them used to fetch every row whole — 36 MB over stdio and 10–16 s during which
+the engine answered nobody else — and the prompt's topic index did so once a
+minute per scope; one such answer crossed the MCP SDK's 10 MiB stdio cap and
+took the engine down on 2026-10-23. The one read asks the engine for the seven
+fields only (`find_objects` with `properties`, 0.8.1): 2 MB instead of 36.
+
 ### Installing the engine
 
 ```bash
-uv tool install --python 3.13 'grizabella>=0.8.0'
+uv tool install --python 3.13 --index https://download.pytorch.org/whl/cpu 'grizabella>=0.8.1'
 ```
 
-puts `grizabella-mcp` on `PATH`. Grizabella needs Python 3.12 or 3.13 and
+puts `grizabella-mcp` and `grizabella-maintain` on `PATH` (drop `--index` on a
+machine with an NVIDIA GPU and `useGpu: true`; until 0.8.1 is on PyPI, install
+it from a checkout of the repository). Grizabella needs Python 3.12 or 3.13 and
 brings torch, LanceDB and Kuzu with it (several GB). The first query downloads
 the embedding model.
 
-**0.8.0 is a floor, not a preference.** It carries LadybugDB 0.20.4, whose
-graph storage format (version 47) is not readable by the 0.17.x that earlier
-Grizabella releases pin, and the incompatibility runs both ways: an older
-engine opened against a database this one wrote fails outright with "Trying to
-read a database file with a different version", and the graph tier then stays
-down for the whole session. Object writes keep succeeding when that happens
-(SQLite is authoritative and LanceDB is independent), so the base looks healthy
-while every `SUPERSEDES` edge is silently lost — recoverable only because the
-retired entry also carries `superseded_by` as a plain property. Upgrading an
-existing installation means recreating the graph tier; the SQLite and LanceDB
-tiers carry over untouched.
+**0.8.1 is the floor.** Earlier engines appended one LanceDB fragment and
+manifest per write and never compacted: after six weeks the vector table was
+3.2 GB of manifests for 25 MB of vectors, a search took 184 ms, and every
+tenth write stalled 30 s in Lance's auto-cleanup. 0.8.1 replaces rows in
+place, compacts after 64 writes or five quiet minutes, keeps ten minutes of
+versions, and builds an exact (IVF_FLAT, L2) index only past 50,000 rows, so
+distances, and with them the relevance calibration, are unchanged. On a copy
+of that base: 26 MB, 7 ms per search, 8 ms per write on LanceDB's side.
+
+It also carries LadybugDB 0.20.4, which cannot replay a WAL written by the
+0.17.x earlier engines pin: it quarantines the WAL, opens the graph without it,
+and rewrites the file in a format 0.17.x cannot read. Upgrading an existing
+base therefore means, with the server stopped and the database backed up:
+
+```bash
+grizabella-maintain --db-path ~/.synagent/knowledge/db compact        # once
+grizabella-maintain --db-path ~/.synagent/knowledge/db rebuild-graph  # the graph tier, from SQLite
+```
+
+SQLite is authoritative for objects and relations alike: its relation table
+holds every `SUPERSEDES` / `CONFLICTS_WITH` edge with its reason, and that is
+what `kb_get`'s history links read, so they never depended on the graph tier,
+which serves only complex-query traversals. `rebuild-graph` moves the old
+graph files into `graph-backup-<time>/`.
 
 Configuration lives in `~/.synagent/plugins/knowledge-base.json` (all keys
 optional):
@@ -156,12 +237,14 @@ optional):
   "args": [],
   "dbPath": "~/.synagent/knowledge/db",
   "useGpu": false,
-  "embeddingModel": "huggingface/mixedbread-ai/mxbai-embed-large-v1"
+  "embeddingModel": "huggingface/mixedbread-ai/mxbai-embed-large-v1",
+  "consolidation": { "nightly": true, "weekly": true, "hour": 3, "connectionId": "…" }
 }
 ```
 
 Environment overrides: `SYNDATIS_KB_DISABLED=1`, `SYNDATIS_KB_COMMAND`,
-`SYNDATIS_KB_DB_PATH`. `SYNDATIS_DEBUG_KB=1` echoes the server's stderr.
+`SYNDATIS_KB_DB_PATH`, `SYNDATIS_KB_CONSOLIDATION_DISABLED=1`.
+`SYNDATIS_DEBUG_KB=1` echoes the server's stderr.
 
 When the engine cannot start, every knowledge tool answers
 `{ "ok": false, "error": "Knowledge base unavailable: …" }` with the install
@@ -183,30 +266,51 @@ with three abilities:
 
 | ability | tools |
 |---|---|
-| `knowledge:read` | `kb_query` (by keys and/or a free-text `question`), `kb_get` (one entry with its history links), `kb_topics` (what is on file); `activity_query`, `session_list`, `session_history` (see *The activity log and session history*) |
+| `knowledge:read` | `kb_query` (by keys and/or a free-text `question`; brief hits), `kb_get` (entries in full with their history links; `id` or `ids`), `kb_topics` (what is on file); `activity_query` (one line per entry), `activity_get` (one entry's details), `session_list`, `session_history` (see *The activity log and session history*) |
 | `knowledge:write` | `kb_add`, `kb_update` (new version + reason), `kb_retire`; `activity_log` |
 | `knowledge:curate` | `kb_find_conflicts`, `kb_resolve`, `kb_merge`, `kb_flag_conflict`, `kb_pending_conflicts` |
 
 Every tool returns JSON with `ok`. A query result marks a conflict entry with
 `"warning": "UNRESOLVED CONFLICT — …"`.
 
+**Answers are bounded.** The knowledge MCP bridge cuts any answer over 40,000
+characters — list items from the end first (counted in `omitted`), then the
+longest strings — keeps it JSON, and marks it `truncated` with a hint on how to
+narrow the request. In two weeks of October 2026, 43 answers of 64–85 KB
+(`kb_topics`, `activity_query`, `kb_query`) were refused outright by Claude
+Code as too large, and the agent got nothing.
+
 ## When agents use it
 
-The protocol is two explicit steps: **first, on every new task, `kb_query`
-what the task names; last, before reporting, `kb_add` what you verified that
-was not on file.** It reaches agents three ways — and the third is the one
-that decides whether it happens.
+The protocol (`KNOWLEDGE_PROTOCOL`, about 340 words) asks for one or two
+`kb_query` questions at the start and `kb_get` for the hits used, and spends
+the rest on writing: one claim per entry under 1,500 characters; what will not
+be true next month without the commit hash is a record or the activity log;
+one entry per campaign, written when it ends; a close match is updated, not
+added to. Asking first was already the norm (the first lookup was a session's
+first or second tool call in 363 of 376 sessions in October 2026); what went
+wrong was what was written. It reaches agents three ways — and the third is
+the one that decides whether it happens.
 
 1. **System prompt.** Every chat and persona subagent whose tools include the
    plugin gets a "Knowledge base" section — the protocol plus a compact index
-   of the topics on file (`library/ml: ggml (4), llama.cpp (7); …`), refreshed
-   in the background once a minute. See `appendKnowledgeContext`.
+   of the topics on file (`Everywhere, by type …: library 6, tool 2; this
+   project and task: library/ggml (4), tool/cmake (2)`), rendered from the
+   metadata in memory.
+   The first prompt after a start goes without the index while that is read.
+   See `appendKnowledgeContext`. A Claude Code or Codex delegate reads the
+   protocol once: Claude Code in its system prompt, Codex at the head of its
+   input. The bridge declares no MCP `instructions` (Claude Code 2.1.294 shows
+   them cut at 2,048 characters, a second copy; Codex 0.163 never shows them),
+   and `run_coding_agent` adds no preface: a delegate used to read it three
+   times.
    A generic appended section is not enough on its own: Coder++ carried the
    plugin and every `kb_*` tool and never queried once, because its own prompt
    is an explicit procedure (a flowchart, a rules table, a mandatory checklist)
    that never named the base, and a model follows the procedure it was given.
    The lookup has to be a step of each persona's own method — enforced by
-   `test/unit/shippedPersonas.test.ts`.
+   `test/unit/shippedPersonas.test.ts` — and one step is enough: the rest is
+   the shared protocol's (Coder++ restated it ten times).
 2. **Personas.** All shipped personas carry the plugin; the read-only ones
    allow the read tools plus `kb_add` / `kb_update`, since establishing facts
    is what they do.
@@ -229,12 +333,17 @@ claim, and is kept apart from claims:
 - an agent's `kb_query` without a `type`, `kb_topics`, and the topic index in
   the system prompt leave it out (a hundred log lines would crowd out every
   answer); asking for `type: activity-log`, or the owner's view, shows it;
-- `kb_find_conflicts` never groups it: many entries on one task are a log,
-  not a conflict.
+- `kb_find_conflicts` and the duplicate sweep never group it: many entries on
+  one task are a log, not a conflict.
+
+Records (`type: record`) are kept apart the same way.
 
 `activity_log` writes one entry: a one-line summary, details, an outcome
 (`done` / `partial` / `failed` / `in-progress`), the time, the session id
-and kind, and the directory. The session comes from `getSessionContext()`
+and kind, and the directory. `details` over 2,000 characters is refused:
+long text goes in a file whose path the entry cites. `activity_query` returns
+one line per entry (id, time, summary, outcome, session, project and task);
+`activity_get` reads one entry's details. The session comes from `getSessionContext()`
 (`packages/core/src/lib/session-context.ts`), which the server sets around a
 chat turn, a workflow run, and every tool call Claude Code or Codex makes
 through the knowledge MCP bridge. The protocol asks for one entry per piece
@@ -273,24 +382,66 @@ delegate the same questions to it.
 
 ## Consolidation
 
-`knowledge-consolidator` is a shipped workflow (run it from the Researcher
-persona as `run_knowledge_consolidator`, or directly). It:
+Consolidation runs on its own, in two stages, so a model only ever looks at a
+short list. Until October 2026 `knowledge-consolidator` had never run, and the
+base reported no conflict while 54% of new claims had a close older neighbour.
 
-1. **surveys** the base — `kb_find_conflicts` returns every type/subtype/topic
-   with more than one current entry, plus look-alike pairs filed under
-   different topics — and sorts the clusters into contradictions, duplicates,
-   misfiled pairs and harmless overlap;
-2. **investigates** each cluster against evidence of its own (documentation,
-   the library's source, the project directory when one is given, or a
-   reproduction), then acts once: `kb_resolve` when the evidence picks a
-   winner, `kb_merge` for duplicates, `kb_update` with a new topic for a
-   misfiled entry — or, when the evidence cannot decide, `kb_flag_conflict`,
-   which replaces the contradicting entries with one entry that states both
-   positions and carries a `conflict_note` saying what would settle it;
-3. **reports**, unresolved conflicts first: that report is how the user is
-   signalled. Until someone resolves them (`kb_resolve` with one position, or
-   `kb_update` with the answer), those entries keep showing up in queries with
-   their warning, and `kb_pending_conflicts` lists them.
+**The nightly sweep** (03:00, no model) probes every live claim written since
+the last sweep against its nearest live neighbours and keeps the pairs at
+relevance 0.85 or above (`kb_query`'s units) that one reader can see together:
+the same scope, or one of them global. Pairs are clustered so that each
+cluster is readable from one place (global plus at most one project or task).
+The activity log, guidelines and records are never paired. Pairs persist
+between sweeps, so a sweep probes only what changed (at most 1,000 entries; the
+rest wait for the next), and a pair drops out when either side is superseded.
+The state is `~/.synagent/knowledge/consolidation.json`, beside the database it
+describes. A server that was down at 03:00 sweeps a few minutes after it
+starts; one that has never swept does nothing at startup.
+
+**The weekly pass** (Sunday, after the sweep) starts the
+`knowledge-consolidator` workflow on the clusters no run has reviewed yet: one
+run per place they belong to, filed there — global clusters under General, a
+project's under that project, a task's under that task, since a run's tools
+see only its own scope — titled "Knowledge consolidation: …" on the dashboard,
+one after another. Stopping one stops the pass. It runs on
+`consolidation.connectionId`, else the default connection.
+
+The workflow takes the clusters as its `clusters` input. For each it reads the
+entries, decides whether they are duplicates, a series of snapshots of one
+piece of work, a contradiction, a misfiling or harmless overlap, and acts
+once: `kb_merge`, `kb_resolve` (keeping the newest of a series), `kb_update` a
+topic, `kb_retire` a narrower duplicate of a global entry, or — when the
+evidence cannot decide a contradiction — `kb_flag_conflict`, which replaces
+the entries with one that states both positions and carries a `conflict_note`
+saying what would settle it. It reports unresolved conflicts first: that
+report is how the user is signalled. Until someone resolves them
+(`kb_resolve` with one position, or `kb_update` with the answer), those entries
+keep showing up in queries with their warning, and `kb_pending_conflicts`
+lists them. Run without `clusters` (from the Researcher persona as
+`run_knowledge_consolidator`, or the knowledge-base consultant) it surveys with
+`kb_find_conflicts` instead: every type/topic with more than one current entry,
+plus look-alike pairs filed under different topics.
+
+Configuration is the `consolidation` key of `knowledge-base.json` (`nightly`,
+`weekly`, `hour`, `weekday`, `connectionId`, `threshold`, `maxProbesPerSweep`,
+`maxClustersPerRun`). By hand: `POST /api/knowledge/duplicates/sweep`,
+`GET /api/knowledge/duplicates`, `POST /api/knowledge/consolidation/run`.
+
+## Guidelines
+
+Standing instructions for delegated work are entries of type `guideline`,
+kept out of claim queries, the topic index and consolidation. Every
+delegation runs `withGuidelines` (`agents/delegation-guidelines.ts`): the
+delegating model is asked only when some visible guideline scores
+`keywordScore` 4 or more against the assignment's own words — a bar of 2
+skipped nothing, since tags like `testing` appear in most assignments; 4
+skipped 44 of 448 replayed delegations, 37 of which the model had answered
+"none" — and then picks from at most 6 candidates: keyword ranking over every
+visible guideline plus semantic hits at relevance 0.66 or more (guidelines the
+models chose scored 0.58–0.86 with the engine's embedder, unrelated keyword
+lists at most 0.65). A run reuses its decision for an identical assignment.
+`guideline_add` is for a rule whose absence cost real time twice: one
+sentence, after `guideline_search` found nothing like it.
 
 ## Two views of the base
 
@@ -302,8 +453,10 @@ The user's view is the opposite, because the base is theirs. `/api/knowledge`
 is not scope-filtered: `GET /scopes` lists every scope that holds entries,
 named as the user named them and flagged when the project or task behind one
 has been deleted (its entries outlive it, and cleaning those up is exactly why
-someone opens this). `GET /topics`, `GET /entries` and `GET /entries/:id` read
-across everything, `GET /conflicts` lists what still needs a decision, and
+someone opens this), with its conflicts and near-duplicates counted.
+`GET /topics`, `GET /entries` and `GET /entries/:id` read across everything,
+`GET /conflicts` lists what still needs a decision, `GET /duplicates` the
+clusters the last sweep found, and
 `PATCH /entries/:id` re-files or corrects an entry — a reason is required,
 because the previous version is kept as history.
 
@@ -328,6 +481,14 @@ look identical in a tree and call for opposite reactions.
   dead server.
 - `packages/core/src/services/knowledge/KnowledgeBase.ts` — schema, filing,
   versions, queries, curation.
+- `packages/core/src/services/knowledge/MetadataCache.ts` — what is on file,
+  kept in memory between the base and its store.
+- `packages/core/src/services/knowledge/taxonomy.ts` — the types, the write
+  rules (records, size, topic suggestions); `migrate-taxonomy.ts` and
+  `migrate-taxonomy-cli.ts`, the October 2026 re-filing.
+- `packages/core/src/services/knowledge/consolidation.ts` — the near-duplicate
+  sweep; `packages/server/src/services/KnowledgeConsolidation.ts` — its schedule
+  and the weekly pass.
 - `packages/core/src/services/knowledge/index.ts` — configuration and the
   process-wide instance (`openKnowledgeBase`).
 - `packages/core/src/plugins/builtin/knowledge-base/index.ts` — the tools and
@@ -340,5 +501,8 @@ look identical in a tree and call for opposite reactions.
 - Tests: `packages/core/test/unit/knowledgeBase.test.ts` (against an
   in-memory store with the same semantics, `knowledgeStoreFake.ts`),
   `knowledgeScopes.test.ts` (scoping, purging, the migration),
-  `knowledgeBasePlugin.test.ts`, `workspaceRegistry.test.ts`, and
+  `knowledgeBasePlugin.test.ts`, `knowledgeMetadataCache.test.ts`,
+  `knowledgeRelevance.test.ts`, `knowledgeTaxonomy.test.ts`,
+  `knowledgeWriteRules.test.ts`, `knowledgeTaxonomyMigration.test.ts`,
+  `knowledgeConsolidation.test.ts`, `workspaceRegistry.test.ts`, and
   `packages/server/test/unit/routes/workspaceRoutes.test.ts`.

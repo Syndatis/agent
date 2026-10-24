@@ -576,13 +576,66 @@ identical results) and stop at 45 s with `truncated: true`.
 - Abilities `knowledge:read` / `knowledge:write` / `knowledge:curate`; the
   protocol ("query before relying, record after") rides the system prompt of
   every chat and persona subagent carrying the plugin. `knowledge-consolidator`
-  is the maintenance workflow.
+  is the maintenance workflow, run on a schedule (below).
 - **Agents read only what is relevant** (details in the docs): a question
   returns entries above a calibrated relevance floor (0.74), looking wider when
   other projects' entries crowd the nearest; unfiltered `kb_query` /
   `kb_topics` return the reader's own knowledge plus a map of the rest by area.
   `kb_add` files under the session's project unless told `global`, and refuses
   a global entry naming a local path, session or LAN host.
+- **Answers are small** (two weeks to 2026-10-24: KB tools returned 11.3 M
+  tokens, and 43 answers of 64–85 KB were refused by Claude Code outright).
+  `kb_query` hits are brief (id, `type/topic` path, title, scope, confidence,
+  relevance, a 160-character excerpt; `strong` at 0.80), 6 by default and 12
+  at most, dropping hits more than 0.05 below the best; `kb_get` (`ids`, up to
+  10) reads them whole. Writes acknowledge `{ok, id, path, …}`, never the
+  entry. `activity_query` lists, `activity_get` reads one. The knowledge MCP
+  bridge cuts any answer over 40,000 characters (`truncated`, a hint), keeping
+  it JSON.
+- **What is on file is kept in memory** (`services/knowledge/MetadataCache.ts`,
+  between the base and its store): one metadata row per entry, read once
+  (`find_objects` with `properties`, Grizabella 0.8.1; an older engine sends
+  whole rows), kept current by every upsert and delete the base makes, re-read
+  after the engine reconnects (`connectionEpoch`) or a write fails. The topic
+  index, `topics()`, `scopeSummary()` and consolidation read it. Each used to
+  fetch every row (36 MB over stdio, 10–16 s during which the engine answered
+  no one else), the prompt index once a minute per scope; one such answer hit
+  the MCP SDK's 10 MiB stdio cap and took the engine down on 2026-10-23.
+- **Writes are checked** (`services/knowledge/taxonomy.ts`,
+  `KnowledgeBase.addChecked`): `type` from eight (`library, tool, api,
+  hardware, convention, project, dataset, record`), no `subtype` on any
+  agent-facing tool (stored as `general`; older entries carry theirs as a
+  `subtype:<x>` tag), a near-miss topic pointed at the existing one, content
+  ≤ 4,000 characters, and a `kb_add` that repeats a visible live entry at
+  relevance ≥ 0.92 refused with `duplicateOf` (override: `distinct_from` +
+  `difference`, kept on the entry); 0.85–0.92 is filed with `related`.
+  `record` (dated measurements, run results) is task-scoped and hidden like
+  the activity log. `KnowledgeBase.add` is the unchecked path (owner, internal
+  writers, `migrate-taxonomy-cli.js`). In October 2026: 1,059 paths for 2,685
+  claims, and 54% of adds next to an older entry at 0.85.
+- **The protocol is short and about writing** (`KNOWLEDGE_PROTOCOL`, ~340
+  words): querying first was already the norm (363 of 376 sessions), what went
+  wrong was what got written. Persona prompts name the base in ONE step of
+  their method (`shippedPersonas.test.ts`). **A coding delegate reads it
+  once**: Claude Code in the system prompt (`withClaudeKnowledge`), Codex at
+  the head of its input. The bridge declares no MCP `instructions` (Claude
+  Code 2.1.294 shows them cut at 2,048 characters, Codex 0.163 never), and
+  `run_coding_agent` adds no preface; a delegate used to get it three times.
+- **Consolidation runs on a schedule** (`services/knowledge/consolidation.ts`,
+  server `services/KnowledgeConsolidation.ts`). A nightly sweep (03:00, no
+  model) pairs live claims at relevance ≥ 0.85 that one reader can see
+  together, incrementally, into clusters stored in
+  `~/.synagent/knowledge/consolidation.json` (`GET /api/knowledge/duplicates`).
+  A weekly pass starts `knowledge-consolidator` on the unreviewed clusters, one
+  run per project/task they belong to (a run sees only its own scope), filed
+  there. Never swept: nothing at startup; a missed night is caught up after a
+  restart. `SYNDATIS_KB_CONSOLIDATION_DISABLED=1` switches it off; every
+  vitest config that can start the server sets it. Before, the consolidator
+  had never run and the base reported 0 conflicts.
+- **Engine floor: Grizabella 0.8.1.** Earlier engines never compacted the
+  vector tier: 3.2 GB of manifests for 25 MB of vectors, 184 ms per search,
+  one write in ten stalled 30 s. An upgrade needs `grizabella-maintain compact`
+  and `rebuild-graph` with the server stopped (`docs/knowledge-base.md`).
 - **Two views.** Agents read it through their tools, scoped to their session.
   The user reads it through `/api/knowledge`, which is NOT scope-filtered —
   the base is theirs — and which answers 503 with a reason when the engine is
@@ -615,7 +668,11 @@ identical results) and stop at 45 s with `truncated: true`.
   (`SubagentHost.askModel`, the executor's `requestOneShot`; a persona that
   delegates asks its own model) extracts keywords, they search the visible
   guidelines (semantic + keyword ranking), the model picks the ones that
-  apply, and those are appended under "## Guidelines for this assignment". The
+  apply, and those are appended under "## Guidelines for this assignment".
+  The model is asked only when some guideline scores `keywordScore` ≥ 4
+  against the assignment's own words (`PREFILTER_MIN_SCORE`), and picks from
+  at most 6 candidates (semantic hits at relevance ≥ 0.66); a run reuses its
+  decision for an identical assignment. The
   run's box gets a notice naming them (`guidelinesNote`), the tool result
   lists them (`guidelinesAdded`); without a model, word matching decides. No
   guidelines in scope means no model calls; a base that is off changes
