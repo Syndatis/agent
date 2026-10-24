@@ -97,8 +97,12 @@ async function call(client: Client, name: string, args: Record<string, unknown> 
 test('Streamable HTTP exposes native tools, instructions, scoped reads and attributed writes', async () => {
   const { kb } = await openKnowledgeBase();
   const hidden = await kb!.add({ type: 'project', subtype: 'test', topic: 'private', title: 'Hidden', content: 'Other project only', scope: 'project', scopeId: 'other' });
-  const client = await connect(issue());
-  expect(client.getInstructions()).toContain('FIRST, on every new task');
+  const lease = issue();
+  const client = await connect(lease);
+  // The run's prompt carries the protocol (withClaudeKnowledge, Codex's input);
+  // the server repeating it made a second copy, cut short by Claude Code.
+  expect(client.getInstructions()).toBeUndefined();
+  expect(lease.instructions.split('## Knowledge base').length - 1).toBe(1);
   const listed = (await client.listTools()).tools;
   expect(listed).toHaveLength(19);
   const hints = Object.fromEntries(listed.map((t) => [t.name, t.annotations]));
@@ -108,8 +112,8 @@ test('Streamable HTTP exposes native tools, instructions, scoped reads and attri
   expect(hints.hardware_queue).toMatchObject({ readOnlyHint: false, destructiveHint: false });
   const queue = listed.find((t) => t.name === 'hardware_queue')!;
   expect((queue.inputSchema.properties as Record<string, { description: string }>).timeout_seconds.description).toMatch(/at most 50/);
-  expect(client.getInstructions()).toContain('hardware_queue tool is the queue for the GPU every session shares');
-  expect(client.getInstructions()).toContain('Work on the NPU (XDNA) has its own queue: acquire "npu"');
+  expect(lease.instructions).toContain('hardware_queue tool is the queue for the GPU every session shares');
+  expect(lease.instructions).toContain('Work on the NPU (XDNA) has its own queue: acquire "npu"');
   expect(hints.session_history).toMatchObject({ readOnlyHint: true, destructiveHint: false });
   expect(hints.activity_log).toMatchObject({ readOnlyHint: false, destructiveHint: false });
   // What the run did, attributed to it: the bridge publishes the run as the session.
@@ -227,7 +231,7 @@ process.stdin.on('end', async () => {
     const config = process.argv.find(arg => arg.startsWith('mcp_servers.syndatis_knowledge='));
     const url = JSON.parse(config.match(/url=("[^"]+")/)[1]);
     const token = process.env.SYNDATIS_KB_MCP_TOKEN;
-    if (!config.includes('required=true') || config.includes(token) || !prompt.includes('FIRST, on every new task')) throw Error('Missing private configuration or instructions');
+    if (!config.includes('required=true') || config.includes(token) || prompt.split('## Knowledge base').length !== 2) throw Error('Missing private configuration, or the protocol not exactly once');
     const response = await fetch(url, { method: 'POST', headers: {
       Authorization: 'Bearer ' + token, Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json'
     }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'kb_query', arguments: {} } }) });
@@ -269,7 +273,7 @@ test('supports certificate-verified HTTPS with SSE responses', async () => {
     });
     expect(result.type).toContain('text/event-stream');
     expect(result.body).toContain('syndatis_knowledge');
-    expect(result.body).toContain('Knowledge base');
+    expect(result.body).not.toContain('"instructions"');
   } finally { await new Promise<void>((resolve) => tls.close(() => resolve())); }
 });
 

@@ -86,6 +86,9 @@ test("the user's rules head Codex's input, before the knowledge instructions", a
     const input = events.find((e) => e.type === 'message_assistant')!.data.content!;
     expect(input.startsWith('<user-rules>\nGlobal rules (every session):\n- [tmp] No scripts in /tmp.')).toBe(true);
     expect(input.indexOf('User assignment:')).toBeGreaterThan(input.indexOf('</user-rules>'));
+    // Codex never shows the model an MCP server's instructions: this input is
+    // the protocol's one way in, and it comes once.
+    expect(input.split('## Knowledge base').length - 1).toBe(1);
   } finally {
     setRulesStore(null);
   }

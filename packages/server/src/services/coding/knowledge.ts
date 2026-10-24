@@ -12,6 +12,11 @@ function appended(base: Options['systemPrompt'], extra: string): Options['system
   return { ...base, type: 'preset', preset: 'claude_code', append: `${base?.append ?? ''}\n\n${extra}` };
 }
 
+/**
+ * The knowledge server, and the protocol in the system prompt. This append is
+ * the one copy: Claude Code also renders an MCP server's `instructions`, but
+ * cuts them at 2,048 characters (CLI 2.1.294), so the bridge declares none.
+ */
 export function withClaudeKnowledge(options: Options, lease: KnowledgeMcpLease): Options {
   return {
     ...options,

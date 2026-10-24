@@ -27,26 +27,21 @@ describe('run_coding_agent', () => {
     const out = await run(host, { provider: 'claude-code', instruction: 'review the diff' });
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ provider: 'claude-code', access: 'read-only', title: undefined });
-    // The KB-consultation reminder is prepended, then the caller's assignment.
-    expect(calls[0].instruction).toContain('kb_query');
-    expect(String(calls[0].instruction).endsWith('review the diff')).toBe(true);
+    expect(calls[0].instruction).toBe('review the diff');
     expect(out).toMatchObject({ ok: true, provider: 'claude-code', sessionId: 'sess_x', report: 'The PR is correct.' });
   });
 
-  it('prepends the knowledge-base preface to every delegated assignment', async () => {
+  it('sends the assignment as written: the protocol reaches the agent through its runner', async () => {
+    // A preface here was the third copy of the knowledge protocol a coding
+    // delegate read (system prompt, MCP instructions, this). The server's
+    // runner gives it once, with the run's project and task.
     let seen: Record<string, unknown> | undefined;
     const host: SubagentHost = {
       emit: () => {},
       runCodingAgent: async (req) => { seen = req; return { ok: true, report: 'done' }; },
     };
     await run(host, { provider: 'codex', instruction: 'refactor the loader' });
-    const sent = String(seen?.instruction);
-    expect(sent).toMatch(/knowledge base/i);
-    expect(sent).toContain('architectural goals');
-    // Not just read it — write findings back.
-    expect(sent).toContain('kb_add');
-    expect(sent).toContain('kb_update');
-    expect(sent).toContain('refactor the loader');
+    expect(seen?.instruction).toBe('refactor the loader');
   });
 
   it('passes workspace-write and a title through', async () => {

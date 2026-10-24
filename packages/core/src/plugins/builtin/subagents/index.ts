@@ -36,21 +36,6 @@ export const MAX_PARALLEL_TASKS = 8;
 export const MAX_PARALLEL_WIDTH = 3;
 
 /**
- * Prepended to every `run_coding_agent` assignment. A native persona subagent
- * inherits the "query the knowledge base first" protocol through its system
- * prompt; an external coding CLI (Claude Code / Codex) does not — it only ever
- * sees this instruction — so the reminder to consult the shared knowledge base
- * for the project's architectural goals and conventions has to travel with it.
- */
-export const CODING_KB_PREFACE =
-  'Two things about the shared knowledge base, both required. (1) BEFORE you plan or change ' +
-  "anything, query it (the kb_query tool) for this project's architectural goals, conventions, " +
-  'and prior decisions relevant to this task, and make your work consistent with what you find. ' +
-  '(2) AS you work and before you report, WRITE BACK what you established: record a durable new ' +
-  'finding with kb_add, and correct anything you found to be wrong or outdated with kb_update. ' +
-  'The knowledge base is meant to be kept current, not just read. Your assignment:';
-
-/**
  * The external coding agents, for the catalogue: a model the user names ("an
  * Astra session") is often one of theirs, not a persona, and a model looking
  * for it looks here first. Empty where they cannot run.
@@ -449,11 +434,14 @@ export function createSubagentsPlugin(): NativePlugin {
         const model = typeof args.model === 'string' && args.model.trim() ? args.model.trim() : undefined;
         const effort = typeof args.effort === 'string' && args.effort.trim() ? args.effort.trim() : undefined;
         // The guidelines that fit this assignment go along with it; the coding
-        // session's opening message carries them under their own heading.
+        // session's opening message carries them under their own heading. The
+        // knowledge protocol and the run's project and task reach the agent
+        // through the coding runner (knowledgeInstructions), not from here: a
+        // preface here made the third copy of it.
         const guided = await withGuidelines(instruction, host);
         const result = await host.runCodingAgent({
           provider: providerRaw,
-          instruction: `${CODING_KB_PREFACE}\n\n${guided.instruction}`,
+          instruction: guided.instruction,
           access: accessRaw,
           title,
           directory,

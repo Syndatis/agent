@@ -722,6 +722,9 @@ async function runCodex(run: CodingRun, emit: CodingEmitter, signal: AbortSignal
     });
     signal.addEventListener('abort', stop, { once: true });
     if (signal.aborted) stop();
+    // The only place Codex learns the knowledge protocol: it connects to the
+    // MCP server but shows its `instructions` to the model nowhere (checked on
+    // codex-cli 0.163.0-alpha.11.1 with a captured request).
     child.stdin.end(`${knowledge.instructions}\n\n${CODEX_REMOTE_INSTRUCTIONS}\n\n---\n\nUser assignment:\n${run.prompt}`);
   });
 }

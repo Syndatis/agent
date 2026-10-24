@@ -29,7 +29,11 @@ test('uses the SDK, records the provider session, forwards tool activity, and cl
   const options = vi.mocked(query).mock.calls[0][0].options!;
   expect(options).toMatchObject({ cwd: '/tmp', resume: 'earlier', model: 'chosen-model', effort: 'xhigh', permissionMode: 'auto', tools: ['Read', 'Glob', 'Grep'], settingSources: [] });
   expect(options.mcpServers?.syndatis_knowledge).toMatchObject({ type: 'http', url: expect.stringContaining('/api/mcp/knowledge'), headers: { Authorization: expect.stringMatching(/^Bearer [A-Za-z0-9_-]{43}$/) } });
-  expect(options.systemPrompt).toMatchObject({ append: expect.stringContaining('FIRST, on every new task') });
+  // The protocol reaches Claude Code once, here: the knowledge server declares
+  // no MCP instructions, and run_coding_agent no longer prefaces the assignment.
+  const append = (options.systemPrompt as { append: string }).append;
+  expect(append.split('## Knowledge base').length - 1).toBe(1);
+  expect(append).toContain('This run is filed under project "general", task "general:default"');
   expect(options.allowedTools).toContain('mcp__syndatis_knowledge__*');
   const allowed = await options.canUseTool!('mcp__syndatis_knowledge__kb_add', { content: 'Verified' }, { signal: new AbortController().signal, toolUseID: 'kb', requestId: 'kb-request' });
   expect(allowed?.behavior).toBe('allow');
@@ -48,7 +52,7 @@ test("the user's rules go into Claude Code's system prompt, ahead of the knowled
     await runCodingAgent({ provider: 'claude-code', projectDirectory: dir, prompt: 'Go', access: 'read-only' }, vi.fn(), async () => false, new AbortController().signal);
     const append = (vi.mocked(query).mock.calls[0][0].options!.systemPrompt as { append: string }).append;
     expect(append).toContain('- [tmp] No scripts in /tmp.');
-    expect(append.indexOf('</user-rules>')).toBeLessThan(append.indexOf('FIRST, on every new task'));
+    expect(append.indexOf('</user-rules>')).toBeLessThan(append.indexOf('## Knowledge base'));
   } finally {
     setRulesStore(null);
     rmSync(dir, { recursive: true, force: true });
