@@ -176,16 +176,37 @@ describe('the engine client', () => {
     client = undefined;
   });
 
-  it('cuts every row down to the metadata columns', async () => {
-    client = new GrizabellaClient({ command: 'unused', dbPath: 'unused' });
+  /** Stand in for the engine's tool calls; `projects` says whether it takes `properties` (0.8.1). */
+  function engine(c: GrizabellaClient, projects: boolean): Array<Record<string, unknown>> {
+    const calls: Array<Record<string, unknown>> = [];
     const row: StoreObject = {
       id: 'x', object_type_name: KNOWLEDGE_OBJECT_TYPE,
       properties: { type: 'library', topic: 'ggml', content: 'c'.repeat(10_000), status: 'active' },
     };
-    client.findObjects = async () => [row];
-    expect(await client.listMetadata(KNOWLEDGE_OBJECT_TYPE, ['type', 'topic', 'status'])).toEqual([
-      { id: 'x', object_type_name: KNOWLEDGE_OBJECT_TYPE, properties: { type: 'library', topic: 'ggml', status: 'active' } },
-    ]);
+    (c as unknown as { call: (name: string, args: Record<string, unknown>) => Promise<unknown> }).call = async (name, args) => {
+      calls.push(args);
+      const wanted = args.properties as string[] | undefined;
+      if (!wanted) return [row];
+      if (!projects) throw new Error(`Grizabella ${name} failed: 1 validation error for call[find_objects]\nproperties\n  Unexpected keyword argument`);
+      return [{ ...row, properties: Object.fromEntries(wanted.map((k) => [k, row.properties[k]])) }];
+    };
+    return calls;
+  }
+  const projected = [{ id: 'x', object_type_name: KNOWLEDGE_OBJECT_TYPE, properties: { type: 'library', topic: 'ggml', status: 'active' } }];
+
+  it('asks the engine for the metadata columns only', async () => {
+    client = new GrizabellaClient({ command: 'unused', dbPath: 'unused' });
+    const calls = engine(client, true);
+    expect(await client.listMetadata(KNOWLEDGE_OBJECT_TYPE, ['type', 'topic', 'status'])).toEqual(projected);
+    expect(calls).toEqual([{ type_name: KNOWLEDGE_OBJECT_TYPE, properties: ['type', 'topic', 'status'] }]);
+  });
+
+  it('cuts whole rows down itself when the engine cannot project, and stops asking', async () => {
+    client = new GrizabellaClient({ command: 'unused', dbPath: 'unused' });
+    const calls = engine(client, false);
+    expect(await client.listMetadata(KNOWLEDGE_OBJECT_TYPE, ['type', 'topic', 'status'])).toEqual(projected);
+    expect(await client.listMetadata(KNOWLEDGE_OBJECT_TYPE, ['type', 'topic', 'status'])).toEqual(projected);
+    expect(calls.filter((a) => a.properties)).toHaveLength(1);
   });
 
   it('counts its connections, so a cache knows when the engine was reconnected', async () => {

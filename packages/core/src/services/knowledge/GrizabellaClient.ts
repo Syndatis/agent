@@ -125,6 +125,9 @@ export class GrizabellaClient implements KnowledgeStore {
     return client;
   }
 
+  /** Whether `find_objects` takes `properties`; false once an older engine refused it. */
+  private projects = true;
+
   connectionEpoch(): number {
     return this.connections;
   }
@@ -199,12 +202,20 @@ export class GrizabellaClient implements KnowledgeStore {
   }
 
   /**
-   * Every object of a type, cut down to `columns`. `find_objects` cannot
-   * project yet, so the rows still cross the pipe whole (~36 MB at 6,000
-   * entries, 2026-10-24) and are cut here; once the engine can return only
-   * some columns, ask it for `columns` in this one place (~1.4 MB).
+   * Every object of a type, cut down to `columns`. Grizabella 0.8.1 returns
+   * only those (2 MB in 0.5 s at 6,000 entries, against 36 MB in 55 s for
+   * whole rows, 2026-10-24); an older engine refuses the argument, and its
+   * rows cross the pipe whole and are cut here.
    */
   async listMetadata(typeName: string, columns: string[]): Promise<StoreObject[]> {
+    if (this.projects) {
+      try {
+        return (await this.call<StoreObject[] | null>('find_objects', { type_name: typeName, properties: columns })) ?? [];
+      } catch (err) {
+        if (!/unexpected keyword argument/i.test(err instanceof Error ? err.message : String(err))) throw err;
+        this.projects = false;
+      }
+    }
     return (await this.findObjects(typeName, {})).map((o) => ({
       id: o.id,
       object_type_name: o.object_type_name,
