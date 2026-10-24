@@ -63,7 +63,9 @@ overrides:
   # Twelve 2026 advisories (prototype-pollution gadgets, ReDoS, header
   # injection, proxy bypass), all cleared by 1.20.0; through fastmcp's mcp-proxy.
   'axios@<1.20.0': 1.20.0
-  'body-parser@>=2.0.0 <2.3.0': 2.3.0
+  # GHSA-27r3-jxmh-p828 (DoS via trailing bytes after a compressed body),
+  # fixed in 2.4.0; express under the MCP SDK.
+  'body-parser@>=2.0.0 <2.4.0': 2.4.0
   # Every line now has its own fixed release for GHSA-rgw5-rvv9-x895,
   # GHSA-6j4f-fj2g-mc7p, GHSA-qhr7-859c-m2p7 and GHSA-q2hr-2g5m-vwhr, so each
   # consumer keeps the major it asked for (2.x was mapped onto 5.x before).
