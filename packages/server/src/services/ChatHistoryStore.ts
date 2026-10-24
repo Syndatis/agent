@@ -602,6 +602,21 @@ export class ChatHistoryStore {
   }
 
   /**
+   * The MCP servers a chat has, after it attached one (mcp_attach): a resume
+   * connects what agent_config.mcpServers names.
+   */
+  async setMcpServers(sessionId: string, servers: string[]): Promise<void> {
+    const db = this.assertReady();
+    await db.run(
+      `UPDATE chat_history
+         SET agent_config = json_set(COALESCE(agent_config, '{}'), '$.mcpServers', json(?)),
+             updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+       WHERE session_id = ?`,
+      [JSON.stringify(servers), sessionId],
+    );
+  }
+
+  /**
    * Point a chat at another connection (and, optionally, a model on it). A
    * resume builds the executor from agent_config, so this is what moves the
    * chat; model_name / endpoint follow for the history views. Returns the

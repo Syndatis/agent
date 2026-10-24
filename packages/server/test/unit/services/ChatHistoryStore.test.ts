@@ -343,4 +343,17 @@ describe('ChatHistoryStore — compacted executor history survives a restart', (
     expect(await store.setConnection('nobody', { connectionId: 'x', provider: 'p', model: null, modelName: null, endpoint: null })).toBe(0);
     await store.close();
   });
+
+  test('setMcpServers records the servers a chat attached, keeping the rest of its config', async () => {
+    const store = new ChatHistoryStore(tmpDbPath('mcp-servers'));
+    await store.initialize();
+    await store.write({
+      sessionId: 'profiling',
+      agentConfig: { connectionId: 'c', mcpServers: [], nativePlugins: ['knowledge-base'] },
+      messages: [{ role: 'user', content: 'profile it' }],
+    });
+    await store.setMcpServers('profiling', ['rocprof-studio']);
+    expect((await store.getHistory('profiling')).agentConfig).toEqual({ connectionId: 'c', mcpServers: ['rocprof-studio'], nativePlugins: ['knowledge-base'] });
+    await store.close();
+  });
 });

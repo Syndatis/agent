@@ -34,6 +34,7 @@ import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 
 import { afterTurn, changeGoal, GOAL_TOOL_NAMES, goalPromptBlock, goalReminder, goalTools, type GoalChange } from './chat-goal.js';
 import { EventJournal } from './event-journal.js';
+import type { McpConnection } from './mcp-attach.js';
 import { Session } from './Session.js';
 import type { ChatGoal, MessageSegment, SessionAttachment, SessionEvent, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
 
@@ -95,6 +96,8 @@ export interface ChatSessionOptions {
    * executor. Owned by the session so `shutdown()` can close it.
    */
   mcpClient?: MCPClientWrapper;
+  /** MCP servers attached after creation (mcp_attach), closed with the chat. */
+  mcpConnections?: McpConnection[];
   /**
    * Pre-existing messages to seed `this.messages` with. Set when the
    * session is being resumed from `ChatHistoryStore` so the snapshot
@@ -164,6 +167,7 @@ export class ChatSession extends Session {
   private readonly title?: string;
   private readonly historyStore?: ChatHistoryStore;
   private readonly mcpClient?: MCPClientWrapper;
+  private readonly mcpConnections: McpConnection[];
   private workingDirectory?: string;
   /** The session that spawned this chat, when it was launched by another. */
   private readonly parentSessionId?: string;
@@ -317,6 +321,7 @@ export class ChatSession extends Session {
       sseInstrumentation.attachJournal(this.journal);
     }
     this.mcpClient = options.mcpClient;
+    this.mcpConnections = options.mcpConnections ?? [];
     this.onIdle = options.onIdle;
     this._goal = options.goal ?? null;
     this.syncGoalTools();
@@ -1223,6 +1228,9 @@ export class ChatSession extends Session {
       } catch (err) {
         console.warn(`[ChatSession ${this.id}] mcpClient.close failed:`, err);
       }
+    }
+    for (const connection of this.mcpConnections) {
+      await connection.close().catch((err: unknown) => console.warn(`[ChatSession ${this.id}] closing an attached MCP server failed:`, err));
     }
   }
 

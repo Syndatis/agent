@@ -540,6 +540,14 @@ streaming input (`CodingInput`).
   string on ONE line, so a line-range read of a 150 KB report returned the
   whole line, which was spilled again. A chat looped on exactly that
   (session `sess_1000000000000_00000000`).
+- **Codex escalates GPU commands.** Its sandbox (bubblewrap) mounts a `/dev`
+  of its own with no `/dev/kfd` or `/dev/dri`, so every ROCm, Vulkan or
+  rocprofv3 command failed inside it, and delegates filed "Codex cannot use
+  the GPU" as a finding. A command run with
+  `sandbox_permissions="require_escalated"` runs outside the sandbox and opens
+  both (codex-cli 0.163, 2026-10-24); `CODEX_GPU_INSTRUCTIONS` in `runner.ts`
+  tells delegates so, next to the SSH/network escalation guidance. Listing the
+  device nodes as `writable_roots` crashes the sandbox instead.
 - **Sharing a directory is allowed.** Two coding sessions in one checkout get
   a transcript `notice`, not a refusal: the lock left sessions unresumable
   while an unrelated long run (a benchmark in a worktree it merely started
@@ -963,6 +971,15 @@ identical results) and stop at 45 s with `truncated: true`.
 - An `http` entry whose server answers the initialize POST with 404/405 is
   retried over SSE (the spec's backwards-compatibility rule); a 401/403 or a
   refused connection is reported as is, since falling back would bury it.
+- **A chat attaches servers when it needs them** (`server/src/sessions/mcp-attach.ts`):
+  every chat has `mcp_servers` (what mcp.json configures, with abilities) and
+  `mcp_attach` (connect one; its tools are there from the next step, the name
+  goes into `agent_config.mcpServers` so a resume reconnects it, the
+  connection closes with the chat). A chat's servers used to be fixed at
+  creation, and the desktop's quick "chat about this" chats have none: a
+  profiling chat never had rocprof-studio's tools although it was configured
+  and running (2026-10-24). Not every server up front: most are stdio, a
+  process each.
 - A server that fails to connect is **recorded, not thrown**:
   `getConnectionError(name)` says why, and one bad entry never stops the rest.
   `POST /api/mcp-servers/test` answers 502 with that reason (it used to answer

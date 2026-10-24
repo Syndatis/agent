@@ -36,6 +36,7 @@ import { ChatSession, type ChatCodingDelegate } from './ChatSession.js';
 import { ChatWorkflowRunner } from './ChatWorkflowRunner.js';
 import { CodingSession } from './CodingSession.js';
 import { SESSION_MEMORY_BYTES, SESSION_MEMORY_EVENTS } from './event-journal.js';
+import { createMcpAttachTools, MCP_ATTACH_TOOL_NAME, type McpConnection } from './mcp-attach.js';
 import { synthesizeEventLog } from './message-events.js';
 import type { Session } from './Session.js';
 import type { SessionEvent,
@@ -132,6 +133,24 @@ export class SessionManager {
 
     const executor = await ConnectionService.createExecutor(connection);
     applyExecutionSettings(executor, connection.provider, selected);
+    const id = this.generateId();
+    const agentConfig: Record<string, unknown> = {
+      ...selected,
+      coordinator: params.coordinator === true,
+      connectionId: connection.id,
+      personaId: params.personaId,
+      provider: connection.provider,
+      mcpServers: params.mcpServers ?? [],
+      nativePlugins: params.nativePlugins ?? [],
+      workflows: params.workflows ?? [],
+      projectDirectory: workingDirectory,
+      // Persisted so a resumed chat keeps narrating (or not) the way it
+      // started, rather than snapping back to the default.
+      descriptiveMode,
+      // Persisted so a resumed orchestrator chat keeps its delegation grant.
+      allowAllSubagents: params.allowAllSubagents === true,
+    };
+    const mcpConnections: McpConnection[] = [];
     const mcpClient = await this.attachToolSources(
       executor,
       params.mcpServers ?? [],
@@ -141,10 +160,10 @@ export class SessionManager {
       workflowRunner,
       descriptiveMode,
       connection,
+      { sessionId: id, agentConfig, connections: mcpConnections },
     );
 
     if (params.coordinator === true) this.attachCoordinator(executor);
-    const id = this.generateId();
     const sse = new SSEStreamInstrumentation(SESSION_MEMORY_EVENTS, SESSION_MEMORY_BYTES);
     // The user's own grouping, and the knowledge scope of every tool call in
     // this chat. Unknown or absent ids resolve to General / Default rather
@@ -168,25 +187,11 @@ export class SessionManager {
       systemPrompt: params.systemPrompt,
       historyStore: this.chatHistoryStore,
       workingDirectory,
-      agentConfig: {
-        ...selected,
-        coordinator: params.coordinator === true,
-        connectionId: connection.id,
-        personaId: params.personaId,
-        provider: connection.provider,
-        mcpServers: params.mcpServers ?? [],
-        nativePlugins: params.nativePlugins ?? [],
-        workflows: params.workflows ?? [],
-        projectDirectory: workingDirectory,
-        // Persisted so a resumed chat keeps narrating (or not) the way it
-        // started, rather than snapping back to the default.
-        descriptiveMode,
-        // Persisted so a resumed orchestrator chat keeps its delegation grant.
-        allowAllSubagents: params.allowAllSubagents === true,
-      },
+      agentConfig,
       modelName: connection.model,
       endpoint: connection.baseUrl,
       mcpClient,
+      mcpConnections,
       workspaceContext: params.coordinator === true ? () => this.coordinatorContext() : undefined,
       onInterrupt: (reason) => workflowRunner.cancelActive(reason),
     });
@@ -211,6 +216,7 @@ export class SessionManager {
     workflowRunner?: ChatWorkflowRunner,
     descriptiveMode: boolean = true,
     connection?: ConnectionConfig,
+    attach?: { sessionId: string; agentConfig: Record<string, unknown>; connections: McpConnection[] },
   ): Promise<MCPClientWrapper | undefined> {
     let mcpClient: MCPClientWrapper | undefined;
     let registered = 0;
@@ -262,6 +268,25 @@ export class SessionManager {
     if (!executor.getTool(hardware.name)) {
       executor.addTool(wrap(hardware));
       registered++;
+    }
+    // The MCP servers it was not created with, attached when the work needs
+    // one (see mcp-attach.ts).
+    if (attach && !executor.getTool(MCP_ATTACH_TOOL_NAME)) {
+      const tools = createMcpAttachTools({
+        executor,
+        wrap,
+        attached: new Set(mcpServers),
+        connections: attach.connections,
+        persist: async (servers) => {
+          attach.agentConfig.mcpServers = servers;
+          await this.chatHistoryStore?.setMcpServers(attach.sessionId, servers).catch((err: unknown) =>
+            console.warn(`[SessionManager] Could not record the MCP servers of ${attach.sessionId}:`, err));
+        },
+      });
+      for (const tool of tools) {
+        executor.addTool(wrap(tool));
+        registered++;
+      }
     }
     if (mcpServers.length > 0) {
       mcpClient = new MCPClientWrapper(mcpServers);
@@ -375,6 +400,7 @@ export class SessionManager {
     // Older rows predate the field; treat absence as the default (on).
     const descriptiveMode = cfg.descriptiveMode !== false;
     const workflowRunner = new ChatWorkflowRunner(this.workflowManager, connection);
+    const mcpConnections: McpConnection[] = [];
     const mcpClient = await this.attachToolSources(
       executor,
       mcpServers,
@@ -384,6 +410,7 @@ export class SessionManager {
       workflowRunner,
       descriptiveMode,
       connection,
+      { sessionId: id, agentConfig: cfg, connections: mcpConnections },
     );
 
     if (cfg.coordinator === true) this.attachCoordinator(executor);
@@ -574,6 +601,7 @@ export class SessionManager {
       modelName: connection.model,
       endpoint: connection.baseUrl,
       mcpClient,
+      mcpConnections,
       seedMessages,
       resumed: true,
       savedActivity: { status: history.activityStatus, createdAt: history.createdAt, updatedAt: history.updatedAt },
