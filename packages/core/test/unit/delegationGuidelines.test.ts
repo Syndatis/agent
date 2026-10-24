@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { fallbackKeywords, parseChoice, parseKeywords, withGuidelines } from '../../src/agents/delegation-guidelines.js';
 import { runWithSubagentHost, type SubagentHost } from '../../src/lib/subagent-host.js';
+import { findGuidelines, visibleGuidelines } from '../../src/plugins/builtin/knowledge-base/guidelines.js';
 import { createKnowledgeBasePlugin, resetKnowledgeIndexCache } from '../../src/plugins/builtin/knowledge-base/index.js';
 import { createSubagentsPlugin } from '../../src/plugins/builtin/subagents/index.js';
 import {
@@ -136,11 +137,68 @@ describe('withGuidelines', () => {
   });
 
   it("leaves the instruction as it was when the model says none apply, and notes it", async () => {
-    await inLlama(() => run('guideline_add', GIT));
-    const guided = await inLlama(() => withGuidelines(PROFILE, hostAnswering('git, commit', 'none')));
+    await inLlama(() => run('guideline_add', ONE_SAMPLE));
+    const guided = await inLlama(() => withGuidelines(PROFILE, hostAnswering('profiling, optimization', 'none')));
     expect(guided.instruction).toBe(PROFILE);
     expect(guided.applied).toEqual([]);
     expect(guided.note).toMatch(/^No guidelines apply to this assignment \(1 considered/);
+  });
+
+  it('asks no model when no guideline comes close to the assignment\'s own words', async () => {
+    await inLlama(() => run('guideline_add', GIT));
+    const host = hostAnswering('git, commit', '1');
+    const guided = await inLlama(() => withGuidelines(PROFILE, host));
+    expect(host.askModel).not.toHaveBeenCalled();
+    expect(guided.instruction).toBe(PROFILE);
+    expect(guided.note).toMatch(/^No guidelines considered: .*\(best keyword score \d, 4 needed; 1 on file\)\.$/);
+  });
+
+  it('counts the applies-to keywords an assignment names, not only its most frequent words', async () => {
+    await inLlama(() => run('guideline_add', ONE_SAMPLE));
+    // "benchmark" and "kernel" come once, after eleven words said twice: the
+    // frequency list misses them, the named-keyword check does not.
+    const instruction = `${'Rewrite the loader: stream tensors, mmap pages, pool buffers, pin threads, drain queues. '.repeat(2)}Then benchmark the new kernel.`;
+    expect(fallbackKeywords(instruction)).not.toContain('benchmark');
+    const host = hostAnswering('benchmark, kernel', 'none');
+    await inLlama(() => withGuidelines(instruction, host));
+    expect(host.askModel).toHaveBeenCalled();
+  });
+
+  it('puts at most six guidelines before the model', async () => {
+    for (let i = 1; i <= 8; i++) {
+      await inLlama(() => run('guideline_add', { ...ONE_SAMPLE, title: `Kernel rule ${i}`, guideline: `Kernel benchmark rule number ${i}.` }));
+    }
+    const host = hostAnswering('kernel, benchmark, profiling', 'none');
+    await inLlama(() => withGuidelines(PROFILE, host));
+    const listed = host.asked[1].user.match(/^\d+\. /gm) ?? [];
+    expect(listed).toHaveLength(6);
+  });
+
+  it('decides once per assignment in a run, and again in another run', async () => {
+    await inLlama(() => run('guideline_add', ONE_SAMPLE));
+    const host = hostAnswering('profiling, optimization, kernel', '1');
+    const first = await inLlama(() => withGuidelines(PROFILE, host));
+    const again = await inLlama(() => withGuidelines(PROFILE, host));
+    expect(host.askModel).toHaveBeenCalledTimes(2);
+    expect(again.applied).toEqual(first.applied);
+    expect(again.instruction).toBe(first.instruction);
+    expect(again.note).toBe(`${first.note} (Decided earlier in this run for the same assignment.)`);
+
+    // A different assignment, or the same one in another run, is a new decision.
+    await inLlama(() => withGuidelines(`${PROFILE} Then report.`, host));
+    expect(host.askModel).toHaveBeenCalledTimes(4);
+    const other = hostAnswering('profiling, optimization, kernel', '1');
+    await inLlama(() => withGuidelines(PROFILE, other));
+    expect(other.askModel).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks again when the model failed the first time', async () => {
+    await inLlama(() => run('guideline_add', FILTER_OPS));
+    const instruction = 'Optimize the kernel and check it with test-backend-ops.';
+    const host = hostAnswering('kernel, test-backend-ops, optimization', new Error('down'));
+    await inLlama(() => withGuidelines(instruction, host));
+    await inLlama(() => withGuidelines(instruction, host));
+    expect(host.askModel).toHaveBeenCalledTimes(4);
   });
 
   it('asks no model when there are no guidelines to choose from', async () => {
@@ -171,6 +229,31 @@ describe('withGuidelines', () => {
   });
 });
 
+describe('findGuidelines', () => {
+  it('sees every guideline in scope, past the 50 an agent\'s query stops at', async () => {
+    await inLlama(async () => {
+      for (let i = 0; i < 52; i++) await run('guideline_add', { ...GIT, title: `Rule ${i}`, guideline: `Rule ${i}.` });
+    });
+    await runWithWorkspaceScope(lemonade, () => run('guideline_add', { ...GIT, title: 'Lemonade only', scope: 'project' }));
+    const { kb } = await openKnowledgeBase();
+    const seen = await inLlama(() => visibleGuidelines(kb!, llama));
+    expect(seen).toHaveLength(52);
+    expect(seen.map((g) => g.title)).not.toContain('Lemonade only');
+  });
+
+  it('floors the semantic half: a faint resemblance is not a candidate', async () => {
+    // Matched by meaning only ("backend" is inside the hyphenated words, which
+    // the keyword ranking keeps whole), once strongly and once faintly.
+    const near = { title: 'Pin each test-backend-ops run', guideline: 'test-backend-ops cpu-backend gpu-backend npu-backend.', applies_to: 'testing', area: 'testing', scope: 'global' };
+    const faint = { title: 'Quiet machine for timing', guideline: 'Close the browser, stop the indexer and pin the clocks before timing anything; test-backend-ops perf included.', applies_to: 'timing', area: 'testing', scope: 'global' };
+    await inLlama(() => run('guideline_add', near));
+    await inLlama(() => run('guideline_add', faint));
+    const { kb } = await openKnowledgeBase();
+    const found = await inLlama(() => findGuidelines(kb!, ['backend'], { visibleTo: llama }));
+    expect(found.map((g) => g.title)).toEqual([near.title]);
+  });
+});
+
 describe('parsing the model', () => {
   it('reads keywords from a list, numbered or not', () => {
     expect(parseKeywords('1. Profiling\n2. "test-backend-ops"\n- kernel, kernel')).toEqual(['profiling', 'test-backend-ops', 'kernel']);
@@ -198,7 +281,9 @@ describe('run_coding_agent', () => {
     const out = JSON.parse(String(await inLlama(() => runWithSubagentHost(host, () =>
       tool.executor({ provider: 'codex', instruction: PROFILE, directory: '/devel/x' })))));
 
-    expect(sent[0]).toContain(PROFILE);
+    // The assignment itself, then its guidelines: the knowledge protocol reaches
+    // the coding agent through its runner, not a preface here.
+    expect(sent[0].startsWith(PROFILE)).toBe(true);
     expect(sent[0]).toMatch(/## Guidelines for this assignment[\s\S]*One correctness sample while iterating/);
     expect(out).toMatchObject({ ok: true, guidelinesAdded: [ONE_SAMPLE.title], guidelines: expect.stringMatching(/^Added 1 guideline /) });
   });

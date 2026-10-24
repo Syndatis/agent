@@ -12,15 +12,23 @@
  * Nothing here stops a delegation: a base that is off or unreachable, a model
  * call that fails, an answer that does not parse — each leaves the
  * instruction as it was (a failure past the base is noted in the log).
+ *
+ * Both model calls are skipped when no guideline comes close to the
+ * assignment's own words (PREFILTER_MIN_SCORE), and a decision is reused for
+ * the same assignment within one run. They cost ~1,070 model calls in two
+ * weeks, and the answer was "none" for 156 of 535 delegations (kb-analysis F8).
  */
+import { createHash } from 'node:crypto';
+
 import type { SubagentHost } from '../lib/subagent-host.js';
 import {
   findGuidelines,
   guidelineVisibility,
   keywordScore,
+  visibleGuidelines,
   type Guideline,
 } from '../plugins/builtin/knowledge-base/guidelines.js';
-import { GUIDELINE_TYPE, openKnowledgeBase, type KnowledgeBase } from '../services/knowledge/index.js';
+import { openKnowledgeBase, type KnowledgeBase, type ScopeVisibility } from '../services/knowledge/index.js';
 
 export interface GuidedInstruction {
   /** The instruction, with the chosen guidelines appended when any fit. */
@@ -36,6 +44,26 @@ const INSTRUCTION_EXCERPT = 6_000;
 /** Room for a reasoning model's thinking before its short answer. */
 const ANSWER_TOKENS = 4_000;
 const MAX_KEYWORDS = 10;
+/** The most guidelines put before the model to choose from (it was 12, always full). */
+const MAX_CANDIDATES = 6;
+
+/**
+ * Below this, no model is asked at all. keywordScore gives 2 for each of a
+ * guideline's applies-to keywords the assignment names and 1 for each other
+ * word they share. One named keyword is not enough: tags like `llama.cpp`,
+ * `testing` or `gpu` name the workspace's whole subject. Replaying 448
+ * delegations of 2026-10-10..24, a bar of 2 would have skipped 2 of them; at 4
+ * (two named keywords, or one and two shared words) it skips 44, of which the
+ * model had answered "none" for 37, and the other 7 lose 11 of ~1,100
+ * attached guidelines.
+ */
+export const PREFILTER_MIN_SCORE = 4;
+
+/**
+ * Decisions made in this run, by assignment. Keyed by the host, which lives
+ * as long as the turn or subagent run that published it.
+ */
+const decisions = new WeakMap<SubagentHost, Map<string, GuidedInstruction>>();
 
 const KEYWORDS_SYSTEM =
   'You read an assignment that one agent is about to delegate to another, and name the kinds of work it involves, ' +
@@ -73,6 +101,33 @@ export function fallbackKeywords(instruction: string): string[] {
     if (!STOP_WORDS.has(w)) counts.set(w, (counts.get(w) ?? 0) + 1);
   }
   return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, MAX_KEYWORDS).map(([w]) => w);
+}
+
+function names(text: string, term: string): boolean {
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`).test(text);
+}
+
+/**
+ * The assignment's own terms, to judge without a model whether any guideline
+ * is worth asking about: its most frequent words, plus each applies-to keyword
+ * of the given guidelines that it names.
+ */
+export function instructionTerms(instruction: string, guidelines: Guideline[]): string[] {
+  const text = instruction.toLowerCase();
+  const named = new Set<string>();
+  for (const g of guidelines) {
+    for (const keyword of g.appliesTo) if (names(text, keyword)) named.add(keyword);
+  }
+  return [...new Set([...fallbackKeywords(instruction), ...named])];
+}
+
+function decisionKey(instruction: string, visibleTo: ScopeVisibility | undefined, guidelines: Guideline[]): string {
+  // A guideline added or corrected mid-run has a new id, so it is a new decision.
+  const ids = guidelines.map((g) => g.id).sort().join(',');
+  return createHash('sha256')
+    .update(`${visibleTo?.projectId ?? ''}|${visibleTo?.taskId ?? ''}\0${ids}\0${instruction}`)
+    .digest('hex');
 }
 
 export function parseKeywords(answer: string): string[] {
@@ -131,45 +186,89 @@ export async function withGuidelines(
     keywords,
     ...(note ? { note } : {}),
   });
-  let kb: KnowledgeBase | undefined;
   try {
-    const opened = await open();
-    kb = opened.kb;
+    const { kb } = await open();
     // Off or unreachable: the knowledge tools already say so; not a notice on every delegation.
     if (!kb) return unchanged();
     const visibleTo = guidelineVisibility();
+    const visible = await visibleGuidelines(kb, visibleTo);
     // No model calls when there is nothing to choose from.
-    if ((await kb.query({ type: GUIDELINE_TYPE, visibleTo, limit: 1 })).length === 0) return unchanged();
+    if (visible.length === 0) return unchanged();
 
-    const keywordAnswer = await ask(host, KEYWORDS_SYSTEM, excerpt(instruction));
-    const parsed = keywordAnswer ? parseKeywords(keywordAnswer) : [];
-    const byModel = parsed.length > 0;
-    const keywords = byModel ? parsed : fallbackKeywords(instruction);
-
-    const candidates = await findGuidelines(kb, keywords, { visibleTo, limit: 12 });
-    if (candidates.length === 0) return unchanged(`No guidelines matched this assignment (keywords: ${keywords.join(', ')}).`, keywords);
-
-    const listing = candidates
-      .map((g, i) => `${i + 1}. ${g.title} [area: ${g.area}; applies to: ${g.appliesTo.join(', ')}]\n   ${g.guideline}`)
-      .join('\n');
-    const choiceAnswer = await ask(host, RELEVANCE_SYSTEM, `Assignment:\n${excerpt(instruction)}\n\nGuidelines:\n${listing}`);
-    const chosen = choiceAnswer !== undefined
-      ? parseChoice(choiceAnswer, candidates.length).map((n) => candidates[n - 1])
-      // Without the model: the ones whose own keywords the assignment names.
-      : candidates.filter((g) => keywordScore(g, keywords) >= 2);
-    const how = byModel && choiceAnswer !== undefined ? 'chosen by the delegating model' : 'matched by keywords (no model available)';
-    if (chosen.length === 0) {
-      return unchanged(`No guidelines apply to this assignment (${candidates.length} considered; keywords: ${keywords.join(', ')}).`, keywords);
+    let seen: Map<string, GuidedInstruction> | undefined;
+    if (host) {
+      seen = decisions.get(host);
+      if (!seen) decisions.set(host, (seen = new Map()));
     }
-    return {
+    const key = decisionKey(instruction, visibleTo, visible);
+    const reused = seen?.get(key);
+    if (reused) {
+      return reused.note ? { ...reused, note: `${reused.note} (Decided earlier in this run for the same assignment.)` } : reused;
+    }
+    const { guided, reusable } = await choose(instruction, host, kb, visibleTo, visible, unchanged);
+    if (reusable) seen?.set(key, guided);
+    return guided;
+  } catch (err) {
+    return unchanged(`Guidelines not checked: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+async function choose(
+  instruction: string,
+  host: SubagentHost | undefined,
+  kb: KnowledgeBase,
+  visibleTo: ScopeVisibility | undefined,
+  visible: Guideline[],
+  unchanged: (note?: string, keywords?: string[]) => GuidedInstruction,
+): Promise<{ guided: GuidedInstruction; reusable: boolean }> {
+  // Without a model there is no call to save, and keyword matching decides anyway.
+  if (host?.askModel) {
+    const terms = instructionTerms(instruction, visible);
+    const best = Math.max(0, ...visible.map((g) => keywordScore(g, terms)));
+    if (best < PREFILTER_MIN_SCORE) {
+      const note =
+        `No guidelines considered: none comes close enough to this assignment's own words to ask the model ` +
+        `(best keyword score ${best}, ${PREFILTER_MIN_SCORE} needed; ${visible.length} on file).`;
+      return { guided: unchanged(note, terms), reusable: true };
+    }
+  }
+
+  const keywordAnswer = await ask(host, KEYWORDS_SYSTEM, excerpt(instruction));
+  const parsed = keywordAnswer ? parseKeywords(keywordAnswer) : [];
+  const byModel = parsed.length > 0;
+  const keywords = byModel ? parsed : fallbackKeywords(instruction);
+
+  const candidates = await findGuidelines(kb, keywords, { visibleTo, limit: MAX_CANDIDATES, guidelines: visible });
+  if (candidates.length === 0) {
+    const note = `No guidelines matched this assignment (keywords: ${keywords.join(', ')}).`;
+    return { guided: unchanged(note, keywords), reusable: byModel || !host?.askModel };
+  }
+
+  const listing = candidates
+    .map((g, i) => `${i + 1}. ${g.title} [area: ${g.area}; applies to: ${g.appliesTo.join(', ')}]\n   ${g.guideline}`)
+    .join('\n');
+  const choiceAnswer = await ask(host, RELEVANCE_SYSTEM, `Assignment:\n${excerpt(instruction)}\n\nGuidelines:\n${listing}`);
+  const chosen = choiceAnswer !== undefined
+    ? parseChoice(choiceAnswer, candidates.length).map((n) => candidates[n - 1])
+    // Without the model: the ones whose own keywords the assignment names.
+    : candidates.filter((g) => keywordScore(g, keywords) >= 2);
+  const byModelThroughout = byModel && choiceAnswer !== undefined;
+  // A model that failed this time may answer the next: only its own decisions are kept.
+  const reusable = byModelThroughout || !host?.askModel;
+  const how = byModelThroughout ? 'chosen by the delegating model' : 'matched by keywords (no model available)';
+  if (chosen.length === 0) {
+    const note = `No guidelines apply to this assignment (${candidates.length} considered; keywords: ${keywords.join(', ')}).`;
+    return { guided: unchanged(note, keywords), reusable };
+  }
+  return {
+    guided: {
       instruction: instruction + section(chosen),
       applied: chosen.map((g) => ({ id: g.id, title: g.title, scope: g.scope })),
       keywords,
       note:
         `Added ${chosen.length} guideline${chosen.length === 1 ? '' : 's'} from the knowledge base to this assignment ` +
         `(${how}; keywords: ${keywords.join(', ')}): ${chosen.map((g) => `${g.title} (${scopeLabel(g)})`).join('; ')}.`,
-    };
-  } catch (err) {
-    return unchanged(`Guidelines not checked: ${err instanceof Error ? err.message : String(err)}`);
-  }
+    },
+    reusable,
+  };
 }

@@ -14,6 +14,7 @@ import { getSubagentHost } from '../../../lib/subagent-host.js';
 import {
   GUIDELINE_TYPE,
   openKnowledgeBase,
+  scopeFilter,
   type KnowledgeBase,
   type KnowledgeEntry,
   type KnowledgeScope,
@@ -26,6 +27,23 @@ export const GUIDELINE_WRITE_TOOLS = ['guideline_add'];
 
 /** Keywords a guideline applies to are stored as tags with this prefix. */
 const APPLIES_TAG = 'applies:';
+
+/** How many guidelines a search returns unless asked for more. */
+export const GUIDELINE_SEARCH_LIMIT = 6;
+
+/**
+ * The floor on the semantic half of a search. A keyword list scores lower
+ * against a guideline's prose than a question against a claim (the base's
+ * 0.74). Replaying the delegating models' keywords of 2026-10-10..24, the
+ * guidelines they chose sat at 0.58–0.86 (86% at 0.66 or more); keyword lists
+ * no guideline is about reached 0.56–0.65 (cooking, tax law, elections) and up
+ * to 0.69 (docs, Android, SQL). Without a floor the nearest guidelines always
+ * filled the list, related or not.
+ */
+export const GUIDELINE_MIN_RELEVANCE = 0.66;
+
+/** More than there will ever be; an agent's query stops at 50. */
+const ALL_GUIDELINES = 500;
 
 export interface Guideline {
   id: string;
@@ -91,29 +109,52 @@ export function keywordScore(g: Guideline, keywords: string[]): number {
 }
 
 /**
+ * Every guideline this session can see, most recently updated first. Asked
+ * for as an agent's query, the list stopped at 50 of the 94 there were, and
+ * the older ones were never ranked by keyword; the scope rule is applied here
+ * instead.
+ */
+export async function visibleGuidelines(kb: KnowledgeBase, visibleTo?: ScopeVisibility): Promise<Guideline[]> {
+  const visible = scopeFilter({ visibleTo });
+  return (await kb.query({ type: GUIDELINE_TYPE, includeAllScopes: true, limit: ALL_GUIDELINES }))
+    .filter(visible)
+    .map(toGuideline);
+}
+
+/**
  * The guidelines this session can see that best match `keywords`: semantic
  * search on the keywords, merged with a keyword ranking of the visible set.
- * Without keywords, the most recent ones.
+ * Without keywords, the most recent ones. `guidelines` saves fetching the
+ * visible set again when the caller has it.
  */
 export async function findGuidelines(
   kb: KnowledgeBase,
   keywords: string[],
-  options: { visibleTo?: ScopeVisibility; limit?: number } = {},
+  options: { visibleTo?: ScopeVisibility; limit?: number; guidelines?: Guideline[] } = {},
 ): Promise<Guideline[]> {
-  const limit = options.limit ?? 12;
+  const limit = options.limit ?? GUIDELINE_SEARCH_LIMIT;
   const visibleTo = options.visibleTo ?? guidelineVisibility();
-  const all = (await kb.query({ type: GUIDELINE_TYPE, visibleTo, limit: 50 })).map(toGuideline);
+  const all = options.guidelines ?? (await visibleGuidelines(kb, visibleTo));
   if (keywords.length === 0) return all.slice(0, limit);
-  let semantic: Guideline[] = [];
+  const relevance = new Map<string, number>();
+  const semantic: Guideline[] = [];
   try {
-    semantic = (await kb.query({ type: GUIDELINE_TYPE, visibleTo, text: keywords.join(' '), limit })).map(toGuideline);
+    // Floored here, not with `minRelevance`: a gated search widens to as many
+    // as 800 rows to find enough guidelines among the claims — four engine
+    // calls on every delegation instead of one.
+    const near = await kb.query({ type: GUIDELINE_TYPE, visibleTo, text: keywords.join(' '), limit });
+    for (const entry of near) {
+      if (entry.relevance !== undefined && entry.relevance < GUIDELINE_MIN_RELEVANCE) continue;
+      relevance.set(entry.id, entry.relevance ?? 0);
+      semantic.push(toGuideline(entry));
+    }
   } catch {
     // Keyword ranking alone still answers.
   }
   const ranked = all
     .map((g) => ({ g, score: keywordScore(g, keywords) }))
     .filter(({ score }) => score > 0)
-    .sort((a, b) => b.score - a.score)
+    .sort((a, b) => b.score - a.score || (relevance.get(b.g.id) ?? 0) - (relevance.get(a.g.id) ?? 0))
     .map(({ g }) => g);
   const merged = new Map<string, Guideline>();
   // Interleave, so neither ranking crowds the other out of a short list.
@@ -193,14 +234,16 @@ export function makeGuidelineTools(originOverride?: string): Tool[] {
 
   const guidelineAdd: Tool = {
     name: 'guideline_add',
+    // 88 were added in two weeks, after 77 searches, and near-synonyms were
+    // appended to the same delegations 40–58 times (kb-analysis F8, B7).
     description:
-      'Record a guideline: a standing instruction for how a kind of delegated work should be done, learned from ' +
-      'experience (e.g. "in an optimization run, test only the kernels the change touches; full suite only for the ' +
-      'final version"). Every later delegation whose assignment it fits gets it appended automatically. Say what ' +
-      'to do, imperatively and briefly, and what kinds of work it applies to. Search first: if one already says it, ' +
-      'refine that with kb_update instead. Not for facts (kb_add) or for what happened (activity_log).',
+      'Record a guideline: a standing instruction for one kind of delegated work, appended automatically to every ' +
+      'later delegation it fits (e.g. "in an optimization run, test only the kernels the change touches"). Rare: ' +
+      'only for a rule whose absence has cost real time at least twice. One imperative sentence. Run ' +
+      'guideline_search first; if a guideline already says it, refine that one with kb_update instead. Not for ' +
+      'facts (kb_add) or for what happened (activity_log).',
     parameters: [
-      { name: 'guideline', type: 'string', description: 'The instruction itself, 1-3 imperative sentences, with any condition (when it does not apply).', required: true },
+      { name: 'guideline', type: 'string', description: 'The instruction itself: one imperative sentence, with its condition (when it does not apply).', required: true },
       { name: 'applies_to', type: 'string', description: "Comma-separated keywords for the work it applies to: 'profiling, optimization, benchmark, kernel'.", required: true },
       { name: 'title', type: 'string', description: 'One line naming it.', required: true },
       { name: 'area', type: 'string', description: "Broad area: 'optimization', 'testing', 'git', 'build'… (default 'general').", required: false },
@@ -240,14 +283,14 @@ export function makeGuidelineTools(originOverride?: string): Tool[] {
     name: 'guideline_search',
     description:
       'Find the guidelines this session can see (global, this project, this task): standing instructions for ' +
-      'delegated work. They are added to matching delegations automatically; search to check what exists before ' +
-      'adding one, or to see what a delegation will be told.',
+      'delegated work. Run it before guideline_add; the rule is often already there. There is no need to search ' +
+      'before delegating: matching guidelines are added to a delegation automatically.',
     parameters: [
       { name: 'keywords', type: 'string', description: 'Comma-separated keywords for the kind of work. Omit to list the most recent.', required: false },
-      { name: 'limit', type: 'number', description: 'At most this many (default 12, max 50).', required: false },
+      { name: 'limit', type: 'number', description: `At most this many (default ${GUIDELINE_SEARCH_LIMIT}, max 50).`, required: false },
     ],
     executor: withBase(async (kb, args) => {
-      const limit = Math.min(50, Math.max(1, Number(args.limit) || 12));
+      const limit = Math.min(50, Math.max(1, Number(args.limit) || GUIDELINE_SEARCH_LIMIT));
       const found = await findGuidelines(kb, list(args.keywords), { limit });
       return ok({ count: found.length, guidelines: found });
     }),
