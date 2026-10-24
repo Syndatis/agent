@@ -1,6 +1,6 @@
 [package]
 name = "syndatis-desktop-spike"
-version = "0.0.7"
+version = "0.0.8"
 description = "Tauri 2 desktop shell (de-risk spike) for Syndatis Agent"
 edition = "2021"
 rust-version = "1.77"
