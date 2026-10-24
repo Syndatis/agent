@@ -40,6 +40,8 @@ describe('renderKnowledgeEntry', () => {
     const html = renderKnowledgeEntry({ entry: entry(), relations: noRelations });
 
     expect(html).toContain('<code>library/ml/ggml</code>');
+    // What agents file now carries no subtype worth showing.
+    expect(renderKnowledgeEntry({ entry: entry({ subtype: 'general' }), relations: noRelations })).toContain('<code>library/ggml</code>');
     expect(html).toContain('<strong>one</strong>');
     expect(html).toContain('<h2>Evidence</h2>');
     expect(html).toContain('kb-confidence-verified');

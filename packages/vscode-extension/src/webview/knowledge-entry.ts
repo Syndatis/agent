@@ -10,6 +10,7 @@
  * which is why it can be built here and tested without an extension host.
  */
 import type { KnowledgeEntry, KnowledgeRelations } from '../api/types';
+import { topicPath } from '../views/knowledge-grouping';
 
 import { escapeHtml, renderMarkdown } from './markdown';
 
@@ -27,7 +28,7 @@ export interface KnowledgeEntryView {
 
 export function renderKnowledgeEntry(view: KnowledgeEntryView): string {
   const { entry, relations } = view;
-  const path = [entry.type, entry.subtype, entry.topic].filter(Boolean).join('/');
+  const path = topicPath(entry);
 
   return [
     '<article class="kb-entry">',

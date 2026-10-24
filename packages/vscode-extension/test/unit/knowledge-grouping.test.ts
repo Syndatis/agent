@@ -1,5 +1,5 @@
 /**
- * The Knowledge view's scope → topic → entry rows.
+ * The Knowledge view's scope → type → topic → entry rows.
  *
  * Two of these assertions are about honesty rather than layout. An engine that
  * cannot be reached must produce a row carrying its own explanation, because
@@ -16,17 +16,21 @@ import {
   buildEntryRows,
   buildScopeRows,
   buildTopicRows,
+  buildTypeRows,
   entryDescription,
   entryIcon,
   entryLabel,
   scopeDescription,
   scopeLabel,
   topicDescription,
+  topicLabel,
   topicPath,
+  typeDescription,
   type EntryRow,
   type NoticeRow,
   type ScopeRow,
   type TopicRow,
+  type TypeRow,
 } from '../../src/views/knowledge-grouping';
 
 function scope(over: Partial<KnowledgeScopeSummary> = {}): KnowledgeScopeSummary {
@@ -158,18 +162,50 @@ describe('scope row states', () => {
   });
 });
 
-describe('buildTopicRows', () => {
-  it('labels a topic with its full filing path and sorts conflicts first', () => {
-    const rows = buildTopicRows('scope:global', {
+describe('buildTypeRows', () => {
+  it('groups a scope\'s topics by type: conflicts first, claims before records and logs', () => {
+    const rows = buildTypeRows('scope:global', {
       items: [
-        topic({ type: 'tool', topic: 'cmake', subtype: 'build' }),
+        topic({ type: 'record', subtype: 'general', topic: 'strix-llama.cpp', count: 5 }),
+        topic({ type: 'tool', subtype: 'general', topic: 'cmake', count: 2 }),
+        topic({ type: 'library', subtype: 'general', topic: 'ggml', count: 4 }),
+        topic({ type: 'library', subtype: 'general', topic: 'd3', count: 1 }),
+        topic({ type: 'activity-log', subtype: 'strix', topic: 'strix:mtp', count: 9 }),
+        topic({ type: 'project', subtype: 'general', topic: 'lemonade', count: 3, conflicts: 1 }),
+      ],
+    }) as TypeRow[];
+
+    expect(rows.map((r) => r.label)).toEqual(['project', 'library', 'tool', 'activity-log', 'record']);
+    expect(rows[0].icon).toEqual({ icon: 'warning', color: 'charts.yellow' });
+    expect(rows[1]).toMatchObject({ key: 'scope:global/type:library', description: '2 topics · 5 entries', icon: { icon: 'library' } });
+    expect(rows[1].topics.map((t) => t.topic)).toEqual(['ggml', 'd3']);
+  });
+
+  it('reports a failed or empty listing as a row', () => {
+    expect(notices(buildTypeRows('s', { items: [], error: 'HTTP 503' }))[0].message).toContain('Could not list topics: HTTP 503');
+    expect(notices(buildTypeRows('s', { items: [] }))[0].message).toBe('No topics in this scope.');
+  });
+
+  it('counts topics, entries and conflicts', () => {
+    expect(typeDescription([topic({ count: 1 })])).toBe('1 topic · 1 entry');
+    expect(typeDescription([topic({ count: 2, conflicts: 1 }), topic({ topic: 'd3', count: 3 })])).toBe('2 topics · 5 entries · 1 conflict');
+  });
+});
+
+describe('buildTopicRows', () => {
+  it('labels a topic by name under its type, keeping a subtype only where it says something', () => {
+    const rows = buildTopicRows('scope:global/type:library', {
+      items: [
+        topic({ topic: 'llama.cpp', subtype: 'general' }),
         topic({ conflicts: 1 }),
       ],
     }) as TopicRow[];
 
-    expect(rows.map((r) => r.label)).toEqual(['library/ml/ggml', 'tool/build/cmake']);
+    expect(rows.map((r) => r.label)).toEqual(['ml/ggml', 'llama.cpp']);
     expect(rows[0].icon.icon).toBe('warning');
-    expect(rows[0].key).toBe('scope:global/topic:library/ml/ggml');
+    expect(rows[0].key).toBe('scope:global/type:library/topic:library/ml/ggml');
+    expect(rows[1].key).toBe('scope:global/type:library/topic:library/llama.cpp');
+    expect(topicLabel({ subtype: 'general', topic: 'ggml' })).toBe('ggml');
   });
 
   it('lists exactly the topics it was given, with no scope caveat', () => {
@@ -191,8 +227,10 @@ describe('buildTopicRows', () => {
     expect(topicDescription(topic({ count: 4, conflicts: 2 }))).toBe('4 entries · 2 conflicts');
   });
 
-  it('drops empty key segments from a path', () => {
+  it('drops empty and general subtypes from a path', () => {
     expect(topicPath({ type: 'library', subtype: '', topic: 'ggml' })).toBe('library/ggml');
+    expect(topicPath({ type: 'library', subtype: 'general', topic: 'ggml' })).toBe('library/ggml');
+    expect(topicPath({ type: 'activity-log', subtype: 'strix', topic: 'strix:mtp' })).toBe('activity-log/strix/strix:mtp');
   });
 });
 

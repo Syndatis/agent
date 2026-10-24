@@ -1,5 +1,5 @@
 /**
- * The Knowledge view's scope → topic → entry rows, as plain data.
+ * The Knowledge view's scope → type → topic → entry rows, as plain data.
  *
  * Deliberately free of any `vscode` import, for the same reason
  * `session-grouping.ts` is: the decisions here are about what the user is told
@@ -33,6 +33,22 @@ export interface ScopeRow {
   icon: IconSpec;
 }
 
+/**
+ * One type within a scope. Agents file under a type from a short list and a
+ * free topic, with no subtype any more, so a scope with seven hundred topics
+ * reads as a handful of types first. Its topics come with it: they were
+ * fetched for the scope, and expanding a type costs nothing.
+ */
+export interface TypeRow {
+  kind: 'type';
+  key: string;
+  type: string;
+  topics: KnowledgeTopic[];
+  label: string;
+  description: string;
+  icon: IconSpec;
+}
+
 export interface TopicRow {
   kind: 'topic';
   key: string;
@@ -58,7 +74,7 @@ export interface NoticeRow {
   detail?: string;
 }
 
-export type KnowledgeRow = ScopeRow | TopicRow | EntryRow | NoticeRow;
+export type KnowledgeRow = ScopeRow | TypeRow | TopicRow | EntryRow | NoticeRow;
 
 /** A VS Code theme-icon id with an optional theme colour id. */
 export interface IconSpec {
@@ -67,6 +83,25 @@ export interface IconSpec {
 }
 
 const GLOBAL_SCOPE = 'global';
+
+/** What an entry's subtype is when nobody chose one: core's DEFAULT_SUBTYPE. Not worth showing. */
+const DEFAULT_SUBTYPE = 'general';
+
+/** Types that are not claims (core's NON_CLAIM_TYPES): listed after the ones that are. */
+const NON_CLAIM_TYPES = new Set(['record', 'activity-log', 'guideline']);
+
+const TYPE_ICONS: Record<string, string> = {
+  library: 'library',
+  tool: 'tools',
+  api: 'plug',
+  hardware: 'chip',
+  convention: 'law',
+  project: 'project',
+  dataset: 'database',
+  record: 'calendar',
+  'activity-log': 'pulse',
+  guideline: 'lightbulb',
+};
 
 /**
  * The root rows.
@@ -110,7 +145,25 @@ export function buildScopeRows(
   );
 }
 
-/** The topics of one scope. */
+/** The types of one scope, each carrying its topics. */
+export function buildTypeRows(
+  parentKey: string,
+  topics: KnowledgeFetch<KnowledgeTopic>,
+): KnowledgeRow[] {
+  if (topics.error) {
+    return [{ kind: 'notice', message: `Could not list topics: ${topics.error}` }];
+  }
+  if (topics.items.length === 0) {
+    return [{ kind: 'notice', message: 'No topics in this scope.' }];
+  }
+  const byType = new Map<string, KnowledgeTopic[]>();
+  for (const topic of topics.items) byType.set(topic.type, [...(byType.get(topic.type) ?? []), topic]);
+  return [...byType.entries()]
+    .map(([type, list]) => typeRow(parentKey, type, list))
+    .sort(byTypeOrder);
+}
+
+/** The topics of one type (or of one scope). */
 export function buildTopicRows(
   parentKey: string,
   topics: KnowledgeFetch<KnowledgeTopic>,
@@ -197,20 +250,56 @@ function scopeIcon(summary: KnowledgeScopeSummary): IconSpec {
   return { icon: summary.scope === 'project' ? 'folder-library' : 'checklist' };
 }
 
+function typeRow(parentKey: string, type: string, topics: KnowledgeTopic[]): TypeRow {
+  const conflicts = topics.reduce((n, t) => n + t.conflicts, 0);
+  return {
+    kind: 'type',
+    key: `${parentKey}/type:${type}`,
+    type,
+    topics,
+    label: type,
+    description: typeDescription(topics),
+    icon: conflicts > 0
+      ? { icon: 'warning', color: 'charts.yellow' }
+      : { icon: TYPE_ICONS[type] ?? 'symbol-namespace' },
+  };
+}
+
+export function typeDescription(topics: KnowledgeTopic[]): string {
+  const entries = topics.reduce((n, t) => n + t.count, 0);
+  const conflicts = topics.reduce((n, t) => n + t.conflicts, 0);
+  const bits = [plural(topics.length, 'topic', 'topics'), plural(entries, 'entry', 'entries')];
+  if (conflicts > 0) bits.push(`${conflicts} conflict${conflicts === 1 ? '' : 's'}`);
+  return bits.join(' · ');
+}
+
 function topicRow(parentKey: string, topic: KnowledgeTopic): TopicRow {
   return {
     kind: 'topic',
     key: `${parentKey}/topic:${topicPath(topic)}`,
     topic,
-    label: topicPath(topic),
+    label: topicLabel(topic),
     description: topicDescription(topic),
     icon: topic.conflicts > 0 ? { icon: 'warning', color: 'charts.yellow' } : { icon: 'book' },
   };
 }
 
-/** `library/ml/ggml` — the three keys an entry is filed by, in filing order. */
+/**
+ * `library/ggml` — the keys an entry is filed by, in filing order. A subtype
+ * appears only where it still says something: agents no longer choose one,
+ * and what they write is stored under `general`.
+ */
 export function topicPath(topic: { type: string; subtype: string; topic: string }): string {
-  return [topic.type, topic.subtype, topic.topic].filter((part) => part && part.trim()).join('/');
+  return [topic.type, meaningfulSubtype(topic.subtype), topic.topic].filter((part) => part && part.trim()).join('/');
+}
+
+/** A topic under its type's row: the topic itself, after any subtype that still means something. */
+export function topicLabel(topic: { subtype: string; topic: string }): string {
+  return [meaningfulSubtype(topic.subtype), topic.topic].filter((part) => part && part.trim()).join('/');
+}
+
+function meaningfulSubtype(subtype: string | undefined): string {
+  return subtype && subtype.trim() !== DEFAULT_SUBTYPE ? subtype : '';
 }
 
 export function topicDescription(topic: KnowledgeTopic): string {
@@ -275,6 +364,16 @@ function byScopeOrder(a: KnowledgeScopeSummary, b: KnowledgeScopeSummary): numbe
     Number(b.scope === GLOBAL_SCOPE) - Number(a.scope === GLOBAL_SCOPE) ||
     scopeLabel(a).localeCompare(scopeLabel(b)) ||
     (a.scopeId ?? '').localeCompare(b.scopeId ?? '')
+  );
+}
+
+/** Types carrying a conflict first, then the claim types, then the rest; by name within each. */
+function byTypeOrder(a: TypeRow, b: TypeRow): number {
+  const conflicted = (row: TypeRow) => row.topics.some((t) => t.conflicts > 0);
+  return (
+    Number(conflicted(b)) - Number(conflicted(a)) ||
+    Number(NON_CLAIM_TYPES.has(a.type)) - Number(NON_CLAIM_TYPES.has(b.type)) ||
+    a.type.localeCompare(b.type)
   );
 }
 

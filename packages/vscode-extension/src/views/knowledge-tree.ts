@@ -1,5 +1,5 @@
 /**
- * "Knowledge" view: scope → type/subtype/topic → entry.
+ * "Knowledge" view: scope → type → topic → entry.
  *
  * The user's own window onto the knowledge base. Agents read it under the
  * scope of the session they run in — one project's knowledge never reaches
@@ -23,6 +23,7 @@ import {
   buildEntryRows,
   buildScopeRows,
   buildTopicRows,
+  buildTypeRows,
   topicPath,
   type EntryRow,
   type IconSpec,
@@ -30,6 +31,7 @@ import {
   type KnowledgeRow,
   type ScopeRow,
   type TopicRow,
+  type TypeRow,
 } from './knowledge-grouping';
 
 /** Where the "show superseded" toggle is remembered between window reloads. */
@@ -68,6 +70,21 @@ export class KnowledgeScopeItem extends vscode.TreeItem {
   }
 }
 
+export class KnowledgeTypeItem extends vscode.TreeItem {
+  constructor(
+    readonly row: TypeRow,
+    /** The scope whose branch this row sits in; its topics' entries are fetched with it. */
+    readonly scope: KnowledgeScopeSummary,
+  ) {
+    super(row.label, vscode.TreeItemCollapsibleState.Collapsed);
+    this.id = row.key;
+    this.description = row.description;
+    this.iconPath = icon(row.icon);
+    this.tooltip = new vscode.MarkdownString(`**${row.label}** — ${row.description}`);
+    this.contextValue = 'knowledge.type';
+  }
+}
+
 export class KnowledgeTopicItem extends vscode.TreeItem {
   constructor(
     readonly row: TopicRow,
@@ -82,9 +99,7 @@ export class KnowledgeTopicItem extends vscode.TreeItem {
       [
         `**${row.label}**`,
         '',
-        `- Type: \`${row.topic.type}\``,
-        `- Subtype: \`${row.topic.subtype}\``,
-        `- Topic: \`${row.topic.topic}\``,
+        `- Path: \`${topicPath(row.topic)}\``,
         `- Entries: ${row.topic.count}`,
         row.topic.conflicts > 0 ? `- Unresolved conflicts: ${row.topic.conflicts}` : undefined,
       ]
@@ -152,6 +167,7 @@ export class KnowledgeNoticeItem extends vscode.TreeItem {
 
 export type KnowledgeTreeRow =
   | KnowledgeScopeItem
+  | KnowledgeTypeItem
   | KnowledgeTopicItem
   | KnowledgeEntryItem
   | KnowledgeNoticeItem;
@@ -222,7 +238,11 @@ export class KnowledgeTreeProvider
           scopeId: element.row.summary.scopeId,
         }),
       );
-      return render(buildTopicRows(element.row.key, topics), element.row.summary);
+      return render(buildTypeRows(element.row.key, topics), element.row.summary);
+    }
+
+    if (element instanceof KnowledgeTypeItem) {
+      return render(buildTopicRows(element.row.key, { items: element.row.topics }), element.scope);
     }
 
     if (element instanceof KnowledgeTopicItem) {
@@ -279,6 +299,8 @@ function render(rows: KnowledgeRow[], scope?: KnowledgeScopeSummary): KnowledgeT
     switch (row.kind) {
       case 'scope':
         return new KnowledgeScopeItem(row);
+      case 'type':
+        return new KnowledgeTypeItem(row, scope!);
       case 'topic':
         return new KnowledgeTopicItem(row, scope!);
       case 'entry':

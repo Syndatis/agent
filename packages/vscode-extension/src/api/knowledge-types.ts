@@ -31,9 +31,16 @@ export interface KnowledgeEntry {
   scope: KnowledgeScope;
   /** The project id or task id the scope names; absent for global. */
   scopeId?: string;
-  /** Broad kind: `library`, `tool`, `api`, `project`, `convention`, `hardware`… */
+  /**
+   * What kind of entry: `library`, `tool`, `api`, `hardware`, `convention`,
+   * `project`, `dataset`, `record`, or the internal `activity-log` / `guideline`.
+   */
   type: string;
-  /** Narrower kind inside the type: `ml`, `web`, `build`… */
+  /**
+   * `general` for what agents write now (older entries carry theirs as a
+   * `subtype:<x>` tag); the activity log keeps its project id here, a
+   * guideline its area.
+   */
   subtype: string;
   /** The subject itself: `ggml`, `d3`, `cmake`… */
   topic: string;

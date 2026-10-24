@@ -15,6 +15,7 @@
 import * as vscode from 'vscode';
 
 import type { KnowledgeEntry, KnowledgeRelations } from '../api/types';
+import { topicPath } from '../views/knowledge-grouping';
 import { renderKnowledgeEntry } from '../webview/knowledge-entry';
 
 const VIEW_TYPE = 'syndatis.knowledgeEntry';
@@ -64,7 +65,7 @@ export class KnowledgePanel {
 }
 
 function panelTitle(entry: KnowledgeEntry): string {
-  return entry.title?.trim() || `${entry.type}/${entry.subtype}/${entry.topic}`;
+  return entry.title?.trim() || topicPath(entry);
 }
 
 function render(
