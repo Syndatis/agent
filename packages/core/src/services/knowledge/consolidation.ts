@@ -36,8 +36,10 @@ import type { EntryMetadata, KnowledgeEntry, KnowledgeScope } from './types.js';
  * with an older neighbour at 0.85 or above, 14 at 0.92 or above.
  */
 export const DEFAULT_DUPLICATE_RELEVANCE = 0.85;
-/** Neighbours a probe keeps; a claim with more than this many duplicates still clusters through them. */
+/** Neighbours a probe keeps. */
 const NEIGHBOURS_PER_PROBE = 8;
+/** Entries one cluster holds at most: what one consolidation decision can weigh. */
+const MAX_CLUSTER_SIZE = 12;
 /** Probes per sweep. ~2 engine calls each; the rest wait for the next sweep. */
 const DEFAULT_MAX_PROBES = 1_000;
 const DEFAULT_MAX_CLUSTERS_PER_RUN = 25;
@@ -449,42 +451,50 @@ export function markClustersReviewed(state: ConsolidationState, clusterIds: stri
  * no reader sees both, so no run could consolidate them.
  */
 export function clusterPairs(pairs: DuplicatePair[], meta: Map<string, EntryMetadata>): DuplicateCluster[] {
-  const parent = new Map<string, string>();
-  const home = new Map<string, string>();
-  const find = (id: string): string => {
-    let root = id;
-    while (parent.get(root) !== root) root = parent.get(root)!;
-    parent.set(id, root);
-    return root;
+  const linked = new Set(pairs.map((p) => pairKey(p.a.id, p.b.id)));
+  const clusterOf = new Map<string, Set<string>>();
+  const clusterFor = (id: string): Set<string> => {
+    let c = clusterOf.get(id);
+    if (!c) clusterOf.set(id, (c = new Set([id])));
+    return c;
   };
-  const add = (id: string) => {
-    if (parent.has(id)) return;
-    parent.set(id, id);
-    home.set(id, homeOf(meta.get(id)!));
+  const homeOfCluster = (c: Set<string>): string => {
+    for (const id of c) {
+      const h = homeOf(meta.get(id)!);
+      if (h) return h;
+    }
+    return '';
   };
 
+  // Complete linkage: two clusters join only when every member reads alike
+  // to every member of the other. Joined through any one pair, the first
+  // sweep of the live base (2026-10-24) chained 201 entries about PR111's
+  // operator suites, the llama.cpp server and Lemonade's backends into one
+  // "duplicate".
   const accepted: DuplicatePair[] = [];
   const ordered = pairs
     .filter((p) => meta.has(p.a.id) && meta.has(p.b.id))
     .sort((x, y) => y.relevance - x.relevance || pairKey(x.a.id, x.b.id).localeCompare(pairKey(y.a.id, y.b.id)));
   for (const p of ordered) {
-    add(p.a.id);
-    add(p.b.id);
-    const ra = find(p.a.id);
-    const rb = find(p.b.id);
-    if (ra !== rb) {
-      const ha = home.get(ra)!;
-      const hb = home.get(rb)!;
+    const a = clusterFor(p.a.id);
+    const b = clusterFor(p.b.id);
+    if (a !== b) {
+      if (a.size + b.size > MAX_CLUSTER_SIZE) continue;
+      const ha = homeOfCluster(a);
+      const hb = homeOfCluster(b);
       if (ha && hb && ha !== hb) continue;
-      parent.set(rb, ra);
-      home.set(ra, ha || hb);
+      if (![...a].every((x) => [...b].every((y) => linked.has(pairKey(x, y))))) continue;
+      for (const id of b) {
+        a.add(id);
+        clusterOf.set(id, a);
+      }
     }
     accepted.push(p);
   }
 
-  const byRoot = new Map<string, DuplicatePair[]>();
+  const byRoot = new Map<Set<string>, DuplicatePair[]>();
   for (const p of accepted) {
-    const root = find(p.a.id);
+    const root = clusterOf.get(p.a.id)!;
     byRoot.set(root, [...(byRoot.get(root) ?? []), p]);
   }
   const clusters: DuplicateCluster[] = [];

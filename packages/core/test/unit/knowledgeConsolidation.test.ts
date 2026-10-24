@@ -9,6 +9,7 @@ import { ProviderExecutorFactory } from '../../src/providers/ProviderExecutor.js
 import {
   ConsolidationStateStore,
   applySweep,
+  clusterPairs,
   clustersForRun,
   emptyConsolidationState,
   markClustersReviewed,
@@ -17,7 +18,7 @@ import {
   type ConsolidationState,
 } from '../../src/services/knowledge/consolidation.js';
 import { KnowledgeBase } from '../../src/services/knowledge/KnowledgeBase.js';
-import type { NewKnowledgeEntry } from '../../src/services/knowledge/types.js';
+import type { EntryMetadata, NewKnowledgeEntry } from '../../src/services/knowledge/types.js';
 
 import { InMemoryKnowledgeStore } from './knowledgeStoreFake.js';
 
@@ -231,6 +232,27 @@ describe('the near-duplicate sweep', () => {
         entries: expect.arrayContaining([expect.objectContaining({ path: 'library/llama.cpp', title: 'two' })]),
       },
     ]);
+  });
+});
+
+describe('clustering the pairs', () => {
+  const meta = (ids: string[]) =>
+    new Map<string, EntryMetadata>(ids.map((id) => [id, { id, type: 'library', subtype: 'general', topic: 'ggml', scope: 'global', status: 'active', updatedAt: '2026-10-24' }]));
+  const pair = (a: string, b: string, relevance = 0.9) =>
+    ({ a: { id: a, title: a }, b: { id: b, title: b }, relevance, foundAt: '2026-10-24T00:00:00.000Z' });
+  const members = (clusters: ReturnType<typeof clusterPairs>) => clusters.map((c) => c.members.map((m) => m.id).join(',')).sort();
+
+  it('joins entries only when each reads alike to every other, not through a chain', () => {
+    // a~b and b~c, but a and c are about different things.
+    expect(members(clusterPairs([pair('a', 'b', 0.95), pair('b', 'c', 0.9)], meta(['a', 'b', 'c'])))).toEqual(['a,b']);
+    expect(members(clusterPairs([pair('a', 'b'), pair('b', 'c'), pair('a', 'c')], meta(['a', 'b', 'c'])))).toEqual(['a,b,c']);
+  });
+
+  it('holds at most twelve entries', () => {
+    const ids = Array.from({ length: 14 }, (_, i) => `e${String(i).padStart(2, '0')}`);
+    const all = ids.flatMap((x, i) => ids.slice(i + 1).map((y) => pair(x, y)));
+    const clusters = clusterPairs(all, meta(ids));
+    expect(Math.max(...clusters.map((c) => c.members.length))).toBe(12);
   });
 });
 
