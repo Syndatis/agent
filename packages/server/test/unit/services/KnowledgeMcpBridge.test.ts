@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { configureKnowledgeBase, resolveKnowledgeConfig, setKnowledgeStoreForTests, openKnowledgeBase, closeKnowledgeBase } from '@syndatis-agent/core/services/knowledge/index';
+import { configureKnowledgeBase, resolveKnowledgeConfig, setKnowledgeStoreForTests, openKnowledgeBase, closeKnowledgeBase, KNOWLEDGE_OBJECT_TYPE } from '@syndatis-agent/core/services/knowledge/index';
 import type { KnowledgeStore, StoreObject, StoreRelation } from '@syndatis-agent/core/services/knowledge/types';
 import { WorkspaceRegistry, setWorkspaceRegistry } from '@syndatis-agent/core/services/workspace/index';
 import express from 'express';
@@ -123,7 +123,7 @@ test('Streamable HTTP exposes native tools, instructions, scoped reads and attri
   expect(logged.entries[0]).toMatchObject({ summary: 'Checked the bridge', session: 'test-general', outcome: 'done' });
   expect(hints.activity_get).toMatchObject({ readOnlyHint: true, destructiveHint: false });
   expect((await call(client, 'activity_get', { id: logged.entries[0].id })).details).toContain('Session: test-general (codex)');
-  const add = await call(client, 'kb_add', { type: 'library', subtype: 'test', topic: 'checks', title: 'Scoped fact', content: 'Verified fact', scope: 'task', confidence: 'verified' });
+  const add = await call(client, 'kb_add', { type: 'library', topic: 'checks', title: 'Scoped fact', content: 'Verified fact', scope: 'task', confidence: 'verified' });
   // The same acknowledgement as a native call: the id and where it was filed, not the entry.
   expect(add).toEqual({ ok: true, isError: false, id: expect.any(String), path: 'library/checks', scope: 'task:general:default' });
   const full = await call(client, 'kb_get', { id: add.id });
@@ -200,10 +200,37 @@ test('legacy SSE authenticates GET and POST and binds each transport to its orig
   expect(messagesUrl).toBeTruthy();
   const hijack = await fetch(messagesUrl, { method: 'POST', headers: { ...headers(other), 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'tools/list' }) });
   expect(hijack.status).toBe(404);
-  const added = await call(client, 'kb_add', { type: 'project', subtype: 'test', topic: 'scope', title: 'Mine', content: 'Local', scope: 'project' });
+  const added = await call(client, 'kb_add', { type: 'project', topic: 'scope', title: 'Mine', content: 'Local', scope: 'project' });
   expect(added.scope).toBe('project:general');
   const second = await connect(other);
   expect((await call(second, 'kb_query')).entries).toEqual([]);
+});
+
+test('kb_add through the bridge takes no subtype, and refuses a near-duplicate by naming it', async () => {
+  // Scores a stored entry as near-identical (relevance 0.97) when it opens like the question.
+  const store = memoryStore();
+  store.findSimilar = async (_embedding, text, limit) => (await store.findObjects(KNOWLEDGE_OBJECT_TYPE, {}))
+    .filter((object) => String(object.properties.search_text).slice(0, 40) === text.slice(0, 40))
+    .slice(0, limit)
+    .map((object) => ({ ...object, properties: { ...object.properties, _similarity_score: 607.15 * 0.03 } }));
+  setKnowledgeStoreForTests(store);
+  const client = await connect(issue());
+  const listed = (await client.listTools()).tools;
+  for (const name of ['kb_add', 'kb_update', 'kb_query', 'kb_topics']) {
+    expect(Object.keys(listed.find((tool) => tool.name === name)!.inputSchema.properties ?? {})).not.toContain('subtype');
+  }
+  expect(listed.find((tool) => tool.name === 'kb_add')!.inputSchema.required).toEqual(['type', 'topic', 'title', 'content']);
+
+  const claim = { type: 'library', topic: 'rocblas', title: 'trsm_batched is not stream-capture-safe', content: 'On ROCm 7.15, even with stream-ordered allocation.' };
+  const first = await call(client, 'kb_add', claim);
+  expect(first).toMatchObject({ ok: true, isError: false, path: 'library/rocblas' });
+  expect(await call(client, 'kb_add', claim)).toMatchObject({
+    ok: false, isError: true, duplicateOf: { id: first.id, path: 'library/rocblas', relevance: 0.97 }, hint: expect.stringContaining('kb_update'),
+  });
+  expect(await call(client, 'kb_add', { ...claim, distinct_from: first.id, difference: 'This one is about ROCm 7.16, where it was fixed.' }))
+    .toMatchObject({ ok: true, isError: false });
+  // The schema no longer has the key, and the bridge holds callers to its schema.
+  await expect(call(client, 'kb_add', { ...claim, subtype: 'gpu' })).rejects.toThrow();
 });
 
 test('deleted scopes and an unavailable engine fail visibly', async () => {

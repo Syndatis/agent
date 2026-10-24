@@ -18,6 +18,7 @@ import { DEFAULT_EMBEDDING_MODEL, DEFAULT_MIN_RELEVANCE, DEFAULT_SIMILARITY_SCAL
 import type { KnowledgeStore } from './types.js';
 
 export * from './KnowledgeBase.js';
+export * from './taxonomy.js';
 export * from './types.js';
 export { GrizabellaClient, type GrizabellaClientOptions } from './GrizabellaClient.js';
 

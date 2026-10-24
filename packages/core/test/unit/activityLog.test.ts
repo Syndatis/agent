@@ -94,7 +94,7 @@ describe('activity_log', () => {
 
   it('stays out of claim queries, the topic index and consolidation', async () => {
     await runWithWorkspaceScope(llama, async () => {
-      await run('kb_add', { type: 'library', subtype: 'ml', topic: 'ggml', title: 'claim', content: 'A claim.', scope: 'task' });
+      await run('kb_add', { type: 'library', topic: 'ggml', title: 'claim', content: 'A claim.', scope: 'task' });
       await logAs(llama, 'sess_a', 'First step');
       await logAs(llama, 'sess_a', 'Second step');
       expect((await run('kb_query', { question: 'step' })).count).toBe(0);

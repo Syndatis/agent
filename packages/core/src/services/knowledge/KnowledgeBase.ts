@@ -9,7 +9,18 @@
 import { randomUUID } from 'node:crypto';
 
 import { MetadataCachingStore } from './MetadataCache.js';
+import {
+  checkClaimContent,
+  DEFAULT_SUBTYPE,
+  KNOWLEDGE_TYPES,
+  RECORD_TYPE,
+  recordHint,
+  resolveAgentType,
+  similarTopics,
+} from './taxonomy.js';
 import type {
+  AgentAddResult,
+  AgentWriteOptions,
   ConflictCandidates,
   ConflictGroup,
   EntryMetadata,
@@ -23,6 +34,7 @@ import type {
   KnowledgeTopic,
   NearDuplicate,
   NewKnowledgeEntry,
+  RelatedEntry,
   ScopeSummary,
   ScopeVisibility,
   StoreObject,
@@ -75,11 +87,22 @@ export const ACTIVITY_LOG_TYPE = 'activity-log';
  */
 export const GUIDELINE_TYPE = 'guideline';
 
-/** The types that are not claims: untyped queries, the topic index and consolidation skip them. */
-const NON_CLAIM_TYPES = new Set([ACTIVITY_LOG_TYPE, GUIDELINE_TYPE]);
+/**
+ * The types that are not claims: untyped queries, the topic index and
+ * consolidation skip them. Records (taxonomy.RECORD_TYPE) are among them: a
+ * campaign's dated measurements are a log of one moment each, not claims to
+ * crowd answers with or to group as conflicts.
+ */
+const NON_CLAIM_TYPES = new Set([ACTIVITY_LOG_TYPE, GUIDELINE_TYPE, RECORD_TYPE]);
 
-/** Whether a read that did not name a type should skip the non-claim types. */
-function hidesActivity(query: { type?: string; includeAllScopes?: boolean }): (entry: Pick<KnowledgeEntry, 'type'>) => boolean {
+/** Types written only by their own tools, never compared with what an agent files through kb_add. */
+const INTERNAL_TYPES = new Set([ACTIVITY_LOG_TYPE, GUIDELINE_TYPE]);
+
+/**
+ * Whether a read that did not name a type should skip the non-claim types
+ * (the activity log, guidelines, records). The owner's view shows everything.
+ */
+export function hidesActivity(query: { type?: string; includeAllScopes?: boolean }): (entry: Pick<KnowledgeEntry, 'type'>) => boolean {
   if (query.type?.trim() || query.includeAllScopes) return () => true;
   return (entry) => !NON_CLAIM_TYPES.has(entry.type);
 }
@@ -110,6 +133,26 @@ const SIMILARITY_OVERFETCH = 4;
 const SIMILARITY_OVERFETCH_FLOOR = 20;
 /** What a superseded version embeds, so history stops competing with current claims. */
 const SUPERSEDED_SEARCH_TEXT = '[superseded]';
+
+/**
+ * The duplicate probe on an agent's kb_add, in the relevance units kb_query
+ * reports. Measured on the live base (2026-10-24, 80 kb_adds re-asked through
+ * /api/knowledge/entries, i.e. KnowledgeBase.query with the same scale): 14
+ * had an older entry at 0.92 or above, mostly the same claim twice; 43 at
+ * 0.85 or above, mostly successive measurements of one campaign. The first
+ * are refused, the second accepted with the neighbours named.
+ */
+export const DUPLICATE_RELEVANCE = 0.92;
+export const RELATED_RELEVANCE = 0.85;
+/**
+ * The probe asks with the first 400 characters of title + content, the shape
+ * the thresholds above were measured with; asked another way, the scores move
+ * and the thresholds no longer mean what was measured.
+ */
+export const DUPLICATE_PROBE_CHARS = 400;
+const DUPLICATE_PROBE_LIMIT = 5;
+/** An override's `difference` has to say something; "different" does not. */
+const MIN_DIFFERENCE_CHARS = 20;
 
 export interface KnowledgeBaseOptions {
   embeddingModel?: string;
@@ -550,6 +593,11 @@ export class KnowledgeBase {
 
   // ---- writing -------------------------------------------------------------
 
+  /**
+   * File an entry as given. The owner's API, the internal writers (activity
+   * log, guidelines, merges) and the migration come in here; an agent's
+   * kb_add goes through {@link addChecked}.
+   */
   async add(input: NewKnowledgeEntry): Promise<KnowledgeEntry> {
     await this.ensureSchema();
     const now = nowIso();
@@ -557,7 +605,7 @@ export class KnowledgeBase {
       id: randomUUID(),
       ...resolveScope(input.scope, input.scopeId),
       type: normaliseKey(input.type, 'type'),
-      subtype: normaliseKey(input.subtype, 'subtype'),
+      subtype: input.subtype?.trim() ? normaliseKey(input.subtype, 'subtype') : DEFAULT_SUBTYPE,
       topic: normaliseKey(input.topic, 'topic'),
       title: requireText(input.title, 'title'),
       content: requireText(input.content, 'content'),
@@ -568,11 +616,152 @@ export class KnowledgeBase {
       origin: optionalText(input.origin),
       workingDirectory: optionalText(input.workingDirectory),
       version: 1,
+      note: optionalText(input.note),
       createdAt: now,
       updatedAt: now,
     };
     await this.store.upsertObject(toObject(entry));
     return entry;
+  }
+
+  /**
+   * An agent's write: the type must be one of KNOWLEDGE_TYPES (an obvious
+   * variant is mapped), the content fits CLAIM_CONTENT_LIMIT, and an entry
+   * the writer can see that already says nearly the same thing refuses it —
+   * unless the writer names that entry and says how the new claim differs,
+   * which is recorded on the new one. Entries close but not that close are
+   * named in the answer, and so is an existing topic the new one nearly
+   * matches.
+   *
+   * Over half of the claims written in the two weeks to 2026-10-24 had an
+   * older entry at relevance 0.85 or above, and nothing told the writer.
+   */
+  async addChecked(input: NewKnowledgeEntry, options: AgentWriteOptions = {}): Promise<AgentAddResult> {
+    await this.ensureSchema();
+    const resolved = resolveAgentType(input.type);
+    const topic = normaliseKey(input.topic, 'topic');
+    const title = requireText(input.title, 'title');
+    const content = requireText(input.content, 'content');
+    checkClaimContent(content);
+
+    const near = await this.nearEntries(title, content, options.visibleTo);
+    const duplicates = near.filter((e) => e.relevance >= DUPLICATE_RELEVANCE);
+    const named = new Set((options.distinctFrom?.ids ?? []).map((id) => id.trim()).filter(Boolean));
+    const difference = options.distinctFrom?.difference?.trim() ?? '';
+    const unnamed = duplicates.find((d) => !named.has(d.id));
+    if (unnamed || (duplicates.length > 0 && difference.length < MIN_DIFFERENCE_CHARS)) {
+      const duplicateOf = unnamed ?? duplicates[0];
+      const why = !unnamed
+        ? 'it was named as different, but without a sentence saying how'
+        : named.size > 0 ? 'it is not among the entries named as different' : undefined;
+      return {
+        added: false,
+        duplicateOf,
+        reason: `${duplicateOf.path} ${duplicateOf.id} ("${duplicateOf.title}") already says nearly the same ` +
+          `(relevance ${duplicateOf.relevance})${why ? `; ${why}` : ''}.`,
+      };
+    }
+    const distinct = near.filter((e) => named.has(e.id));
+
+    const hints: string[] = [];
+    if (resolved.asked !== resolved.type) {
+      hints.push(`Filed as type '${resolved.type}' (you passed '${resolved.asked}'); the types are ${KNOWLEDGE_TYPES.join(', ')}.`);
+    }
+    if (resolved.type !== RECORD_TYPE) {
+      const hint = recordHint(title, content);
+      if (hint) hints.push(hint);
+    }
+    const topicHint = await this.topicSuggestion(topic, options.visibleTo);
+    if (topicHint) hints.push(topicHint);
+
+    const entry = await this.add({
+      ...input,
+      type: resolved.type,
+      subtype: DEFAULT_SUBTYPE,
+      topic,
+      title,
+      content,
+      tags: [
+        ...(input.tags ?? []),
+        ...(resolved.qualifier ? [resolved.qualifier] : []),
+        ...distinct.map((e) => `distinct-from:${e.id}`),
+      ],
+      note: distinct.length > 0 && difference
+        ? `Distinct from ${distinct.map((e) => `${e.id} ("${e.title}")`).join(', ')}: ${difference}`
+        : input.note,
+    });
+    return { added: true, entry, related: near, hints };
+  }
+
+  /**
+   * An agent's correction: {@link update}, with the type and size rules of
+   * {@link addChecked} and the same advice. No duplicate probe: an update
+   * replaces the entry it names.
+   */
+  async updateChecked(
+    id: string,
+    changes: KnowledgeEntryChanges,
+    reason: string,
+    origin?: string,
+    options: Pick<AgentWriteOptions, 'visibleTo'> = {},
+  ): Promise<{ entry: KnowledgeEntry; hints: string[] }> {
+    await this.ensureSchema();
+    const hints: string[] = [];
+    const next: KnowledgeEntryChanges = { ...changes };
+    if (changes.type !== undefined) {
+      const resolved = resolveAgentType(changes.type);
+      next.type = resolved.type;
+      if (resolved.asked !== resolved.type) hints.push(`Filed as type '${resolved.type}' (you passed '${resolved.asked}').`);
+    }
+    if (changes.content !== undefined) checkClaimContent(changes.content);
+    if (changes.topic !== undefined) {
+      const topicHint = await this.topicSuggestion(normaliseKey(changes.topic, 'topic'), options.visibleTo);
+      if (topicHint) hints.push(topicHint);
+    }
+    const entry = await this.update(id, next, reason, origin);
+    if (entry.type !== RECORD_TYPE && (changes.title !== undefined || changes.content !== undefined)) {
+      const hint = recordHint(entry.title, entry.content);
+      if (hint) hints.push(hint);
+    }
+    return { entry, hints };
+  }
+
+  /**
+   * Live entries the writer can see that read like this one, closest first,
+   * down to RELATED_RELEVANCE. Nothing when the store cannot search by
+   * meaning: a write is never refused for want of a probe.
+   */
+  private async nearEntries(title: string, content: string, visibleTo: ScopeVisibility | undefined): Promise<RelatedEntry[]> {
+    if (this.similarityUnavailable) return [];
+    const visible = scopeFilter({ visibleTo });
+    const keep = (e: KnowledgeEntry) => visible(e) && LIVE.includes(e.status) && !INTERNAL_TYPES.has(e.type);
+    const probe = `${title}\n${content}`.slice(0, DUPLICATE_PROBE_CHARS);
+    try {
+      const found = await this.similar(probe, DUPLICATE_PROBE_LIMIT, RELATED_RELEVANCE, keep);
+      return found
+        .filter((e) => e.relevance !== undefined && e.relevance >= RELATED_RELEVANCE)
+        .map((e) => ({ id: e.id, title: e.title, path: `${e.type}/${e.topic}`, relevance: e.relevance! }));
+    } catch {
+      return [];
+    }
+  }
+
+  /** "Did you mean `strix-llama.cpp` (27 entries)?" for a topic new to the writer that nearly matches one on file. */
+  private async topicSuggestion(topic: string, visibleTo: ScopeVisibility | undefined): Promise<string | undefined> {
+    let known: KnowledgeTopic[];
+    try {
+      // From the metadata cache: no engine call once it is loaded.
+      known = await this.topics({ visibleTo });
+    } catch {
+      return undefined;
+    }
+    const counts = new Map<string, number>();
+    for (const t of known) counts.set(t.topic, (counts.get(t.topic) ?? 0) + t.count);
+    if (counts.has(topic)) return undefined;
+    const close = similarTopics(topic, [...counts].map(([name, count]) => ({ topic: name, count })));
+    if (close.length === 0) return undefined;
+    const names = close.map((c) => `\`${c.topic}\` (${c.count} entr${c.count === 1 ? 'y' : 'ies'})`).join(' or ');
+    return `Topic '${topic}' is new; did you mean ${names}? If so, re-file this entry with kb_update (topic).`;
   }
 
   /**

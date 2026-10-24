@@ -1,6 +1,6 @@
 /**
  * The shared knowledge base: what agents have established about libraries,
- * tools, APIs and projects, filed by `type / subtype / topic` and kept in a
+ * tools, APIs and projects, filed by `type / topic` and kept in a
  * Grizabella store (relational + vector + graph). These are the domain shapes;
  * the store contract at the bottom is the slice of Grizabella the base needs,
  * so tests can stand in an in-memory store for the real MCP server.
@@ -39,9 +39,18 @@ export interface KnowledgeEntry {
   scope: KnowledgeScope;
   /** The project id or task id the scope names; absent for global. */
   scopeId?: string;
-  /** Broad kind: `library`, `tool`, `api`, `project`, `convention`, `hardware`… */
+  /**
+   * What kind of entry: for what agents write, one of `KNOWLEDGE_TYPES`
+   * (`library`, `tool`, `api`, `hardware`, `convention`, `project`,
+   * `dataset`, `record`); `activity-log` and `guideline` are written by their
+   * own tools.
+   */
   type: string;
-  /** Narrower kind inside the type: `ml`, `web`, `build`… */
+  /**
+   * No longer chosen by agents: `general` for what they write (older entries
+   * carry theirs as a `subtype:<x>` tag). The activity log keeps its project
+   * id here and a guideline its area.
+   */
   subtype: string;
   /** The subject itself: `ggml`, `d3`, `cmake`… */
   topic: string;
@@ -84,7 +93,8 @@ export interface NewKnowledgeEntry {
   /** Required for `project` / `task` scope; ignored for global. */
   scopeId?: string;
   type: string;
-  subtype: string;
+  /** Defaults to `general`. */
+  subtype?: string;
   topic: string;
   title: string;
   content: string;
@@ -93,7 +103,45 @@ export interface NewKnowledgeEntry {
   tags?: string[];
   origin?: string;
   workingDirectory?: string;
+  /** Free-form note, e.g. how the entry differs from a near-identical one on file. */
+  note?: string;
 }
+
+/** An entry on file close to one being written, in the units `kb_query` reports. */
+export interface RelatedEntry {
+  id: string;
+  title: string;
+  /** `<type>/<topic>` */
+  path: string;
+  relevance: number;
+}
+
+/** What an agent's write is checked against; see `KnowledgeBase.addChecked`. */
+export interface AgentWriteOptions {
+  /** The writer's own scopes: the duplicate probe and topic suggestions see only what it can read. */
+  visibleTo?: ScopeVisibility;
+  /**
+   * Overriding a duplicate refusal: the entries the writer was told about,
+   * and how the new claim differs from them. Recorded on the new entry.
+   */
+  distinctFrom?: { ids: string[]; difference?: string };
+}
+
+export type AgentAddResult =
+  | {
+    added: true;
+    entry: KnowledgeEntry;
+    /** Live entries the writer can see that read alike (relevance 0.85 and up). */
+    related: RelatedEntry[];
+    /** Advice the write was accepted with: a mapped type, a record, a near-miss topic. */
+    hints: string[];
+  }
+  | {
+    added: false;
+    /** The entry on file that already says this. */
+    duplicateOf: RelatedEntry;
+    reason: string;
+  };
 
 export interface KnowledgeEntryChanges {
   /** Re-file the entry into another scope; `scopeId` comes with it. */

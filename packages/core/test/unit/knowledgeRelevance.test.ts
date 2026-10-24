@@ -43,8 +43,8 @@ afterEach(async () => {
   setKnowledgeStoreForTests(null);
 });
 
-const claim = (topic: string, title: string, content: string, scope = 'global') =>
-  ({ type: 'library', subtype: 'ml', topic, title, content, scope });
+const claim = (topic: string, title: string, content: string, scope: 'global' | 'project' | 'task' = 'global') =>
+  ({ type: 'library', topic, title, content, scope });
 
 describe('a question', () => {
   it('gets only entries relevant to it, each with its relevance', async () => {
@@ -65,8 +65,9 @@ describe('a question', () => {
   });
 
   it("finds the reader's entry when other projects' entries crowd the nearest ones", async () => {
+    // Filed directly: through kb_add, the second of these near-identical notes is refused as a duplicate.
     for (let i = 0; i < 60; i += 1) {
-      await inLlama(() => run('kb_add', claim('mmq', `MMQ q8_0 kernel tuning note ${i}`, 'MMQ q8_0 kernel tuning on gfx1151', 'project')));
+      await getKnowledgeBase()!.add({ ...claim('mmq', `MMQ q8_0 kernel tuning note ${i}`, 'MMQ q8_0 kernel tuning on gfx1151'), scope: 'project', scopeId: llama.projectId });
     }
     await inVoter(() => run('kb_add', claim('mmq', 'MMQ q8_0 kernel tuning', 'MMQ q8_0 kernel tuning on gfx1151 for this project', 'project')));
     const found = await inVoter(() => run('kb_query', { question: 'MMQ q8_0 kernel tuning on gfx1151' }));
@@ -95,9 +96,11 @@ describe('an answer', () => {
   const question = 'alpha bravo charlie delta';
 
   it('is brief hits close to the best one, the close matches marked strong', async () => {
-    const best = await inLlama(() => run('kb_add', claim('nato', 'alpha bravo charlie delta', 'echo')));
-    const near = await inLlama(() => run('kb_add', claim('nato', 'alpha bravo charlie delta', 'alpha echo')));
-    await inLlama(() => run('kb_add', claim('nato', 'alpha bravo charlie delta', 'echo foxtrot')));
+    // Written past the duplicate check: three titles alike are what this test needs.
+    const kb = getKnowledgeBase()!;
+    const best = await kb.add(claim('nato', 'alpha bravo charlie delta', 'echo'));
+    const near = await kb.add(claim('nato', 'alpha bravo charlie delta', 'alpha echo'));
+    await kb.add(claim('nato', 'alpha bravo charlie delta', 'echo foxtrot'));
     // All three clear the floor; the third is 0.07 below the best, so it answers something else.
     const floored = await getKnowledgeBase()!.query({ text: question, minRelevance: 0.74, visibleTo: llama });
     expect(floored.map((e) => e.relevance)).toEqual([0.89, 0.88, 0.82]);
@@ -128,7 +131,7 @@ describe('an answer', () => {
   });
 
   it('holds 6 hits by default and 12 at most', async () => {
-    for (let i = 0; i < 20; i += 1) await inLlama(() => run('kb_add', claim('ggml', `Fact ${i}`, `ggml fact ${i}.`)));
+    for (let i = 0; i < 20; i += 1) await getKnowledgeBase()!.add(claim('ggml', `Fact ${i}`, `ggml fact ${i}.`));
     expect((await inLlama(() => run('kb_query', { topic: 'ggml' }))).count).toBe(6);
     expect((await inLlama(() => run('kb_query', { topic: 'ggml', limit: 50 }))).count).toBe(12);
     expect((await inLlama(() => run('kb_query', { topic: 'ggml', limit: 3 }))).count).toBe(3);
@@ -162,9 +165,9 @@ describe('unfiltered reads', () => {
 
 describe('filing', () => {
   it("goes under the session's project unless said otherwise; in General, global", async () => {
-    expect((await inVoter(() => run('kb_add', { type: 'convention', subtype: 'data', topic: 'csv', title: 'CSV dialect', content: 'Semicolons.' }))).scope).toBe('project:earlyvote');
+    expect((await inVoter(() => run('kb_add', { type: 'convention', topic: 'csv', title: 'CSV dialect', content: 'Semicolons.' }))).scope).toBe('project:earlyvote');
     expect((await inVoter(() => run('kb_add', { ...claim('d3', 'd3 v7 joins', 'selection.join replaces enter/exit.'), scope: 'global' }))).scope).toBe('global');
-    expect((await runWithWorkspaceScope(general, () => run('kb_add', { type: 'api', subtype: 'android', topic: 'alarms', title: 'Exact alarms', content: 'Need a permission.' }))).scope).toBe('global');
+    expect((await runWithWorkspaceScope(general, () => run('kb_add', { type: 'api', topic: 'alarms', title: 'Exact alarms', content: 'Need a permission.' }))).scope).toBe('global');
   });
 
   it('a global entry may not name this machine or session', async () => {

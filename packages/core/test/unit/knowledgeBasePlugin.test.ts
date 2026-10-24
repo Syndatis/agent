@@ -64,7 +64,7 @@ describe('knowledge-base plugin', () => {
         expect(await run(name, args)).toMatchObject({ ok: false, error: expect.stringContaining('scope') });
       }
       expect((await kb!.get(other.id))?.status).toBe('active');
-      const local = await run('kb_add', { ...input, scope: 'task' });
+      const local = await run('kb_add', { ...input, title: 'Task fact', content: 'What only this task has established.', scope: 'task' });
       expect(local.scope).toBe('task:mine:default');
     });
     await kb!.update(global.id, { scope: 'project', scopeId: 'other' }, 'Private after review');
@@ -90,7 +90,7 @@ describe('knowledge-base plugin', () => {
 
   it('files a claim and finds it again, as JSON the model can read', async () => {
     const added = await run('kb_add', {
-      type: 'Library', subtype: 'web', topic: 'D3', title: 'd3 scales',
+      type: 'Library', topic: 'D3', title: 'd3 scales',
       content: 'd3.scaleLinear maps a domain onto a range.', evidence: 'd3-scale README', confidence: 'verified', tags: 'scales, d3',
     });
     // The writer gets what was filed and where, never its entry back.
@@ -114,15 +114,15 @@ describe('knowledge-base plugin', () => {
   });
 
   it('reports a bad request as a result, never a throw', async () => {
-    const res = await run('kb_add', { type: 'library', subtype: 'web', topic: 'd3', title: 't', content: '' });
+    const res = await run('kb_add', { type: 'library', topic: 'd3', title: 't', content: '' });
     expect(res).toEqual({ ok: false, error: '`content` is required.' });
     expect(await run('kb_get', { id: 'nope' })).toMatchObject({ ok: false });
     expect(await run('kb_get', {})).toEqual({ ok: false, error: '`id` or `ids` is required.' });
   });
 
   it('warns on an unresolved conflict when the model queries it', async () => {
-    const a = await run('kb_add', { type: 'library', subtype: 'ml', topic: 'ggml', title: 'a', content: 'ne[0] innermost' });
-    const b = await run('kb_add', { type: 'library', subtype: 'ml', topic: 'ggml', title: 'b', content: 'ne[0] outermost' });
+    const a = await run('kb_add', { type: 'library', topic: 'ggml', title: 'a', content: 'ne[0] innermost' });
+    const b = await run('kb_add', { type: 'library', topic: 'ggml', title: 'b', content: 'ne[0] outermost' });
     const flagged = await run('kb_flag_conflict', {
       ids: `${a.id}, ${b.id}`, title: 'ne[] order', content: 'A says innermost, B says outermost.',
       conflict_note: 'Dump a tensor to settle it.',
@@ -193,7 +193,7 @@ describe('knowledge-base plugin', () => {
   });
 
   it('records who wrote an entry', async () => {
-    const added = await run('kb_add', { type: 't', subtype: 's', topic: 'x', title: 't', content: 'c' });
+    const added = await run('kb_add', { type: 'tool', topic: 'x', title: 't', content: 'c' });
     const one = await run('kb_get', { id: added.id });
     expect(one.entry.origin).toBe('chat');
   });
@@ -231,7 +231,7 @@ describe('the system-prompt section', () => {
   });
 
   it('appends the protocol and, once read, what is on file', async () => {
-    await run('kb_add', { type: 'library', subtype: 'ml', topic: 'ggml', title: 't', content: 'c' });
+    await run('kb_add', { type: 'library', topic: 'ggml', title: 't', content: 'c' });
     const before = appendKnowledgeContext('BASE');
     expect(before.hasKnowledge).toBe(true);
     expect(before.prompt).toContain('BASE\n\n## Knowledge base');
@@ -245,12 +245,12 @@ describe('the system-prompt section', () => {
   it('is read once and kept current by writes, never fetched again', async () => {
     const project = { projectId: 'rpg', taskId: 'rpg:default' };
     const where = { projectId: 'rpg', projectName: 'RPG', taskId: 'rpg:default', taskName: 'Default' };
-    await runWithWorkspaceScope(project, () => run('kb_add', { type: 'library', subtype: 'ml', topic: 'ggml', title: 't', content: 'c' }));
+    await runWithWorkspaceScope(project, () => run('kb_add', { type: 'library', topic: 'ggml', title: 't', content: 'c' }));
     appendKnowledgeContext('BASE', where);
     await loadKnowledgeIndex();
     const fetches = store.calls.findObjects;
 
-    const added = await runWithWorkspaceScope(project, () => run('kb_add', { type: 'tool', subtype: 'build', topic: 'cmake', title: 'c', content: 'Presets.' }));
+    const added = await runWithWorkspaceScope(project, () => run('kb_add', { type: 'tool', topic: 'cmake', title: 'c', content: 'Presets.' }));
     expect(appendKnowledgeContext('BASE', where).prompt)
       .toContain('library 1, tool 1; this project and task: library/ggml (1), tool/cmake (1)');
     await runWithWorkspaceScope(project, () => run('kb_retire', { id: added.id, reason: 'wrong' }));

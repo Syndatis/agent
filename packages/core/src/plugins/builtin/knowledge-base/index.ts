@@ -2,8 +2,9 @@
  * `knowledge-base` — the shared, persistent knowledge base, backed by
  * Grizabella (relational + vector + graph store) through its MCP server.
  *
- * Entries are claims filed by `type / subtype / topic` (`library/ml/ggml`,
- * `library/web/d3`, `tool/build/cmake`, `project/<name>/<area>`), with the
+ * Entries are claims filed by `type / topic` (`library/ggml`, `library/d3`,
+ * `tool/cmake`, `project/<name>`; the type from a fixed list, see
+ * services/knowledge/taxonomy), with the
  * evidence that established them, a confidence, and a version history: a
  * correction is a new version that supersedes the old one, never an edit in
  * place. Consolidation can merge duplicates, settle contradictions, or record
@@ -26,8 +27,12 @@ import {
   configureKnowledgeBase,
   getKnowledgeBase,
   getKnowledgeConfig,
+  KNOWLEDGE_TYPES,
   openKnowledgeBase,
+  RECORD_TYPE,
+  resolveAgentType,
   resolveKnowledgeConfig,
+  resolveReadType,
   type ConflictCandidates,
   type KnowledgeBase,
   type KnowledgeConfidence,
@@ -326,11 +331,13 @@ async function requireVisibleEntries(kb: KnowledgeBase, ids: string[]): Promise<
  * comes from the session, so a model can neither guess an id nor write into
  * another project.
  */
-function writeScope(value: unknown): { scope?: KnowledgeScope; scopeId?: string } {
+function writeScope(value: unknown, type?: string): { scope?: KnowledgeScope; scopeId?: string } {
   const asked = str(value)?.toLowerCase();
   if (!asked) {
-    // Not said: the session's own project; global only where there is none to file under.
     const own = sessionScope();
+    // A record is one moment of this task's work: its task, unless told otherwise.
+    if (type === RECORD_TYPE && own) return { scope: 'task', scopeId: own.taskId };
+    // Not said: the session's own project; global only where there is none to file under.
     return own && own.projectId !== GENERAL_PROJECT_ID ? { scope: 'project', scopeId: own.projectId } : { scope: 'global' };
   }
   if (asked === 'global') return { scope: 'global' };
@@ -458,14 +465,14 @@ function summariseCandidates(c: ConflictCandidates): Record<string, unknown> {
   return {
     examined: c.examined,
     groups: c.groups.map((g) => ({
-      path: `${g.type}/${g.subtype}/${g.topic}`,
+      path: `${g.type}/${g.topic}`,
       entries: g.entries.map((e) => summariseEntry(e, false)),
     })),
     nearDuplicates: c.nearDuplicates.map((d) => ({
       a: summariseEntry(d.a, false),
       b: summariseEntry(d.b, false),
     })),
-    ...(c.omittedGroups ? { omittedGroups: c.omittedGroups, hint: 'More topics hold several entries: narrow with type/subtype/topic to see them.' } : {}),
+    ...(c.omittedGroups ? { omittedGroups: c.omittedGroups, hint: 'More topics hold several entries: narrow with type/topic to see them.' } : {}),
   };
 }
 
@@ -500,11 +507,45 @@ async function readEntry(kb: KnowledgeBase, id: string): Promise<EntryRead | nul
   return { entry: summary, relations };
 }
 
-const PATH_PARAMS = [
-  { name: 'type', type: 'string', description: "Broad kind: 'library', 'tool', 'api', 'project', 'convention', 'hardware'…", required: false },
-  { name: 'subtype', type: 'string', description: "Narrower kind: 'ml', 'web', 'build', 'gpu'…", required: false },
-  { name: 'topic', type: 'string', description: "The subject: 'ggml', 'd3', 'cmake', a project name…", required: false },
-];
+/**
+ * The keys an entry is filed by, for every tool that takes them: a type from
+ * a fixed list and a free topic. There is no subtype: 217 of them indexed
+ * nothing (an area here, a project name there), and querying by one missed.
+ * The list is in the description rather than a JSON-schema enum so that a
+ * variant (`library/gpu`) reaches the code that maps it, through the MCP
+ * bridge's validator too; an unknown type is refused with the list.
+ */
+const TYPE_LIST = KNOWLEDGE_TYPES.join(', ');
+
+const TYPE_PARAM = {
+  name: 'type',
+  type: 'string',
+  description:
+    `What kind of entry, one of: ${TYPE_LIST}. 'record' is a dated measurement, a run's result or a decision at ` +
+    "a commit: task-scoped unless you say otherwise, and returned only when asked for by type.",
+  required: true,
+};
+
+const TOPIC_PARAM = {
+  name: 'topic',
+  type: 'string',
+  description: "The subject, free text: 'ggml', 'd3', 'cmake', a project name. Reuse a topic already on file where one fits.",
+  required: true,
+};
+
+const TYPE_FILTER_PARAM = {
+  ...TYPE_PARAM,
+  description: `Only this kind: ${TYPE_LIST}. Records (dated measurements, run results) come back only when asked for this way.`,
+  required: false,
+};
+
+const TOPIC_FILTER_PARAM = {
+  ...TOPIC_PARAM,
+  description: "Only this subject (exact, case-insensitive): 'ggml', 'd3', 'cmake', a project name…",
+  required: false,
+};
+
+const PATH_PARAMS = [TYPE_FILTER_PARAM, TOPIC_FILTER_PARAM];
 
 function makeTools(originOverride?: string): Tool[] {
   const withBase = (run: (kb: KnowledgeBase, args: Record<string, unknown>) => Promise<string>) =>
@@ -544,9 +585,9 @@ function makeTools(originOverride?: string): Tool[] {
     executor: withBase(async (kb, args) => {
       const question = str(args.question);
       const scope = readScope(args.scope);
-      const filters = { type: str(args.type), subtype: str(args.subtype), topic: str(args.topic), scope, visibleTo: visibleTo() };
+      const filters = { type: resolveReadType(str(args.type)), topic: str(args.topic), scope, visibleTo: visibleTo() };
       // Neither a question nor a filter: the reader's own knowledge, never a slice of the whole global pool.
-      const ownOnly = !question && !filters.type && !filters.subtype && !filters.topic && scope !== 'global';
+      const ownOnly = !question && !filters.type && !filters.topic && scope !== 'global';
       // A named topic is what the reader asked for; the question only ranks it.
       const minRelevance = question && !filters.topic ? getKnowledgeConfig().minRelevance : undefined;
       const found = await kb.query({
@@ -605,12 +646,12 @@ function makeTools(originOverride?: string): Tool[] {
       "See what the knowledge base has on file. Without arguments: this project's and task's topics, and every area " +
       `(type) with its size. With a type (or a scope): that area's topics, largest first, ${TOPICS_PAGE} to a page.`,
     parameters: [
-      ...PATH_PARAMS.filter((p) => p.name === 'type'),
+      TYPE_FILTER_PARAM,
       SCOPE_FILTER_PARAM,
       { name: 'page', type: 'integer', description: 'Which page of the area, from 1.', required: false },
     ],
     executor: withBase(async (kb, args) => {
-      const type = str(args.type);
+      const type = resolveReadType(str(args.type));
       const scope = readScope(args.scope);
       const topics = await kb.topics({ type, scope, visibleTo: visibleTo() });
       if (type || scope) {
@@ -643,36 +684,77 @@ function makeTools(originOverride?: string): Tool[] {
     description:
       'Record durable knowledge you established and the base did not have: a claim (what is true, for which ' +
       'version, with what caveats), how you verified it, and how sure you are. Query first — if an entry already ' +
-      'covers it, use kb_update instead. Not for session or project state.',
+      'covers it, use kb_update instead; an add that nearly repeats an entry you can see is refused, naming it. ' +
+      "Not for session or project state. A dated measurement, a run's result or a decision at a commit is type 'record'.",
     parameters: [
-      { name: 'type', type: 'string', description: "Broad kind: 'library', 'tool', 'api', 'project', 'convention', 'hardware'…", required: true },
-      { name: 'subtype', type: 'string', description: "Narrower kind: 'ml', 'web', 'build', 'gpu'…", required: true },
-      { name: 'topic', type: 'string', description: "The subject: 'ggml', 'd3', 'cmake', a project name…", required: true },
+      TYPE_PARAM,
+      TOPIC_PARAM,
       { name: 'title', type: 'string', description: 'One line naming the claim.', required: true },
-      { name: 'content', type: 'string', description: 'The claim in full, including version and caveats. Markdown is fine.', required: true },
+      {
+        name: 'content',
+        type: 'string',
+        description: 'The claim in full, including version and caveats: one claim, at most 4,000 characters (aim for 1,500 or less). Markdown is fine.',
+        required: true,
+      },
       { name: 'evidence', type: 'string', description: 'How it was established: sources, files, commands, what was observed.', required: false },
       { name: 'confidence', type: 'string', description: "'verified' (checked against source or by running it), 'likely', or 'unverified'.", required: false },
       { name: 'tags', type: 'string', description: 'Comma-separated tags.', required: false },
       SCOPE_PARAM,
+      {
+        name: 'distinct_from',
+        type: 'string',
+        description:
+          'Only after this add was refused as a near-duplicate: the id(s) it named (comma-separated), to file the ' +
+          'new claim anyway. Needs `difference`.',
+        required: false,
+      },
+      {
+        name: 'difference',
+        type: 'string',
+        description: 'With distinct_from: how the new claim differs from that entry, in a sentence. Recorded on the new entry.',
+        required: false,
+      },
     ],
     executor: withBase(async (kb, args) => {
-      const where = writeScope(args.scope);
+      // Resolved here only to pick a record's default scope; addChecked resolves it again and says so when it mapped one.
+      const where = writeScope(args.scope, resolveAgentType(str(args.type)).type);
       const detail = where.scope === 'global' ? localDetail(str(args.title), str(args.content)) : undefined;
       if (detail) return fail(refuseLocalGlobal(detail));
-      const entry = await kb.add({
-        ...where,
-        type: str(args.type) ?? '',
-        subtype: str(args.subtype) ?? '',
-        topic: str(args.topic) ?? '',
-        title: str(args.title) ?? '',
-        content: str(args.content) ?? '',
-        evidence: str(args.evidence),
-        confidence: confidence(args.confidence),
-        tags: list(args.tags),
-        origin: originOverride ?? origin(),
-        workingDirectory: workingDirectory(),
+      const distinctFrom = list(args.distinct_from);
+      const result = await kb.addChecked(
+        {
+          ...where,
+          type: str(args.type) ?? '',
+          topic: str(args.topic) ?? '',
+          title: str(args.title) ?? '',
+          content: str(args.content) ?? '',
+          evidence: str(args.evidence),
+          confidence: confidence(args.confidence),
+          tags: list(args.tags),
+          origin: originOverride ?? origin(),
+          workingDirectory: workingDirectory(),
+        },
+        {
+          visibleTo: visibleTo(),
+          ...(distinctFrom?.length ? { distinctFrom: { ids: distinctFrom, difference: str(args.difference) } } : {}),
+        },
+      );
+      if (!result.added) {
+        const { id, title, path, relevance } = result.duplicateOf;
+        return fail(`Not added: ${result.reason}`, {
+          duplicateOf: { id, title, path, relevance },
+          hint:
+            `If that entry is missing something or is out of date, kb_update it (id '${id}') with a reason instead of ` +
+            `adding a second copy. Only if this claim really is a different one, call kb_add again with ` +
+            `distinct_from '${id}' and difference saying how it differs.`,
+        });
+      }
+      const { entry, related, hints } = result;
+      return ack(entry, {
+        scope: scopeLabel(entry),
+        ...(related.length ? { related: related.map(({ id, title, relevance }) => ({ id, title, relevance })) } : {}),
+        ...(hints.length ? { hint: hints.join(' ') } : {}),
       });
-      return ack(entry, { scope: scopeLabel(entry) });
     }),
   };
 
@@ -684,12 +766,13 @@ function makeTools(originOverride?: string): Tool[] {
     parameters: [
       { name: 'id', type: 'string', description: 'The entry to replace.', required: true },
       { name: 'reason', type: 'string', description: 'What was wrong or missing, and what changed.', required: true },
-      { name: 'content', type: 'string', description: 'New claim text (full replacement).', required: false },
+      { name: 'content', type: 'string', description: 'New claim text (full replacement, at most 4,000 characters).', required: false },
       { name: 'title', type: 'string', description: 'New title.', required: false },
       { name: 'evidence', type: 'string', description: 'New evidence (full replacement).', required: false },
       { name: 'confidence', type: 'string', description: "'verified', 'likely' or 'unverified'.", required: false },
       { name: 'tags', type: 'string', description: 'Comma-separated tags (full replacement).', required: false },
-      { name: 'topic', type: 'string', description: 'Re-file under another topic.', required: false },
+      { ...TYPE_PARAM, description: `Re-file as another kind: ${TYPE_LIST}.`, required: false },
+      { ...TOPIC_PARAM, description: 'Re-file under another topic.', required: false },
       {
         name: 'scope',
         type: 'string',
@@ -709,7 +792,7 @@ function makeTools(originOverride?: string): Tool[] {
         const detail = localDetail(str(args.title) ?? current?.title, str(args.content) ?? current?.content);
         if (detail) return fail(refuseLocalGlobal(detail));
       }
-      const entry = await kb.update(
+      const { entry, hints } = await kb.updateChecked(
         id,
         {
           content: str(args.content),
@@ -717,13 +800,15 @@ function makeTools(originOverride?: string): Tool[] {
           evidence: str(args.evidence),
           confidence: confidence(args.confidence),
           tags: list(args.tags),
+          type: str(args.type),
           topic: str(args.topic),
           ...refile,
         },
         str(args.reason) ?? '',
         originOverride ?? origin(),
+        { visibleTo: visibleTo() },
       );
-      return ack(entry, { scope: scopeLabel(entry), supersedes: id });
+      return ack(entry, { scope: scopeLabel(entry), supersedes: id, ...(hints.length ? { hint: hints.join(' ') } : {}) });
     }),
   };
 
@@ -746,14 +831,13 @@ function makeTools(originOverride?: string): Tool[] {
   const kbFindConflicts: Tool = {
     name: 'kb_find_conflicts',
     description:
-      'Survey the base for consolidation work: every type/subtype/topic with more than one current entry (they may ' +
+      'Survey the base for consolidation work: every type/topic with more than one current entry (they may ' +
       'agree, overlap, or contradict — read them), plus pairs of entries that read alike although filed under ' +
-      'different topics. Narrow with type/subtype/topic.',
+      'different topics. Narrow with type/topic.',
     parameters: [...PATH_PARAMS, SCOPE_FILTER_PARAM],
     executor: withBase(async (kb, args) => {
       const candidates = await kb.findConflictCandidates({
-        type: str(args.type),
-        subtype: str(args.subtype),
+        type: resolveReadType(str(args.type)),
         topic: str(args.topic),
         scope: readScope(args.scope),
         visibleTo: visibleTo(),
@@ -861,7 +945,7 @@ export function createKnowledgeBasePlugin(originOverride?: string): NativePlugin
   return {
     name: KNOWLEDGE_PLUGIN_NAME,
     version: '1.0.0',
-    description: 'Shared, persistent knowledge base (Grizabella): claims filed by type / subtype / topic, with evidence and history.',
+    description: 'Shared, persistent knowledge base (Grizabella): claims filed by type / topic, with evidence and history.',
     abilities: {
       [KNOWLEDGE_READ_ABILITY]: ['kb_query', 'kb_get', 'kb_topics', ...ACTIVITY_READ_TOOLS, ...GUIDELINE_READ_TOOLS],
       [KNOWLEDGE_WRITE_ABILITY]: ['kb_add', 'kb_update', 'kb_retire', ...ACTIVITY_WRITE_TOOLS, ...GUIDELINE_WRITE_TOOLS],
