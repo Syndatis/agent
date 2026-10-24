@@ -1,0 +1,211 @@
+/**
+ * What is on file is read from the engine once and kept in process: the topic
+ * index and the scope summary used to fetch every row whole (36 MB at 6,000
+ * entries) on each call, and the prompt's index made that call once a minute
+ * per scope. The base's own writes keep the copy current; a reconnect or a
+ * failed write makes it read again.
+ */
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { GrizabellaClient } from '../../src/services/knowledge/GrizabellaClient.js';
+import {
+  KNOWLEDGE_OBJECT_TYPE,
+  KNOWLEDGE_OBJECT_TYPE_V1,
+  KnowledgeBase,
+} from '../../src/services/knowledge/KnowledgeBase.js';
+import type { StoreObject } from '../../src/services/knowledge/types.js';
+
+import { InMemoryKnowledgeStore } from './knowledgeStoreFake.js';
+
+let store: InMemoryKnowledgeStore;
+let kb: KnowledgeBase;
+
+const rpg = { projectId: 'rpg', taskId: 'rpg:combat' };
+const claim = (over: Record<string, unknown> = {}) => ({
+  type: 'library', subtype: 'ml', topic: 'ggml', title: 'A claim', content: 'Something that is true.', ...over,
+});
+
+/** What a base reading the store from scratch reports: the ground truth. */
+async function fresh() {
+  const again = new KnowledgeBase(store);
+  return {
+    topics: await again.topics({ includeAllScopes: true }),
+    mine: await again.topics({ visibleTo: rpg }),
+    summary: await again.scopeSummary(),
+  };
+}
+
+async function current() {
+  return {
+    topics: await kb.topics({ includeAllScopes: true }),
+    mine: await kb.topics({ visibleTo: rpg }),
+    summary: await kb.scopeSummary(),
+  };
+}
+
+beforeEach(() => {
+  store = new InMemoryKnowledgeStore();
+  kb = new KnowledgeBase(store);
+});
+
+describe('the metadata cache', () => {
+  it('is read once, and every kind of write keeps the topics and the scope summary right without reading again', async () => {
+    const a = await kb.add(claim());
+    const b = await kb.add(claim({ title: 'Another', scope: 'project', scopeId: rpg.projectId }));
+    await kb.topics();
+    const reads = store.calls.findObjects;
+
+    const c = await kb.add(claim({ topic: 'd3', subtype: 'web', scope: 'task', scopeId: rpg.taskId }));
+    const a2 = await kb.update(a.id, { content: 'Corrected.' }, 'was wrong');
+    const moved = await kb.update(b.id, { topic: 'cmake', type: 'tool' }, 're-filed');
+    const d = await kb.add(claim({ title: 'd', scope: 'task', scopeId: rpg.taskId }));
+    const e = await kb.add(claim({ title: 'e', scope: 'task', scopeId: rpg.taskId }));
+    const conflict = await kb.flagConflict({ ids: [d.id, e.id], title: 'Unsettled', content: 'Both.', conflictNote: 'Nobody knows.' });
+    const f = await kb.add(claim({ title: 'f', topic: 'gguf' }));
+    const merged = await kb.merge({ ids: [a2.id, f.id], title: 'merged', content: 'One claim.', reason: 'same' });
+    await kb.resolve({ winnerId: conflict.id, loserIds: [], reason: 'settled' });
+    await kb.retire(moved.id, 'no longer true');
+    await kb.deleteEntry(c.id);
+    expect(await kb.get(merged.id)).not.toBeNull();
+
+    const seen = await current();
+    expect(store.calls.findObjects).toBe(reads);
+    expect(seen.summary.reduce((n, s) => n + s.entries, 0)).toBe(2); // the merge and the settled conflict
+    expect(seen).toEqual(await fresh()); // a second base, so a second read
+
+    // Deleting a scope reads that scope's rows to delete them, and nothing else.
+    await kb.add(claim({ title: 'g', scope: 'task', scopeId: rpg.taskId }));
+    const beforePurge = store.calls.findObjects;
+    await kb.purgeScopes({ taskIds: [rpg.taskId] });
+    const after = await current();
+    expect(store.calls.findObjects).toBe(beforePurge + 1);
+    expect(after.summary.map((s) => s.scope)).toEqual(['global']);
+    expect(after).toEqual(await fresh());
+  });
+
+  it('answers the prompt synchronously only once read, and never reads on its own', async () => {
+    await kb.add(claim());
+    expect(kb.cachedTopics()).toBeUndefined();
+    expect(store.calls.findObjects ?? 0).toBe(0);
+    await kb.loadMetadata();
+    expect(kb.cachedTopics()).toEqual([expect.objectContaining({ topic: 'ggml', count: 1 })]);
+    await kb.add(claim({ topic: 'd3' }));
+    expect(kb.cachedTopics()?.map((t) => t.topic)).toEqual(['d3', 'ggml']);
+    expect(store.calls.findObjects).toBe(1);
+  });
+
+  it('keeps a write that lands while it is being read', async () => {
+    await kb.add(claim());
+    const read = store.findObjects.bind(store);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    store.findObjects = async (...args) => {
+      const rows = await read(...args);
+      await gate;
+      return rows;
+    };
+    const loading = kb.topics();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await kb.add(claim({ topic: 'd3' }));
+    release();
+    expect((await loading).map((t) => t.topic)).toEqual(['d3', 'ggml']);
+    expect((await kb.topics()).map((t) => t.topic)).toEqual(['d3', 'ggml']);
+  });
+
+  it('reads again after the store reconnects, or after a write that may not have landed', async () => {
+    let epoch = 1;
+    (store as InMemoryKnowledgeStore & { connectionEpoch(): number }).connectionEpoch = () => epoch;
+    await kb.add(claim());
+    await kb.topics();
+    expect(store.calls.findObjects).toBe(1);
+    await kb.topics();
+    expect(store.calls.findObjects).toBe(1);
+
+    // Another process wrote while we were disconnected.
+    await new KnowledgeBase(new InMemoryKnowledgeStoreView(store)).add(claim({ topic: 'd3' }));
+    epoch = 2;
+    expect(kb.cachedTopics()).toBeUndefined();
+    expect((await kb.topics()).map((t) => t.topic)).toEqual(['d3', 'ggml']);
+    expect(store.calls.findObjects).toBe(2);
+
+    const upsert = store.upsertObject.bind(store);
+    store.upsertObject = async () => { throw new Error('timed out'); };
+    await expect(kb.add(claim({ topic: 'gguf' }))).rejects.toThrow('timed out');
+    store.upsertObject = upsert;
+    await kb.topics();
+    expect(store.calls.findObjects).toBe(3);
+  });
+
+  it('is the first read of a base still carrying pre-scope rows, not a second one', async () => {
+    await store.createObjectType({ name: KNOWLEDGE_OBJECT_TYPE_V1, properties: [] });
+    await store.upsertObject({
+      id: 'legacy-1', object_type_name: KNOWLEDGE_OBJECT_TYPE_V1,
+      properties: { type: 'library', subtype: 'ml', topic: 'ggml', title: 'Old', content: 'Old claim.', status: 'active', version: 1 },
+    });
+    const reads: Array<{ type: string; filter: Record<string, unknown> }> = [];
+    const read = store.findObjects.bind(store);
+    store.findObjects = async (type, filter, limit) => { reads.push({ type, filter }); return read(type, filter, limit); };
+    expect((await kb.topics()).map((t) => t.topic)).toEqual(['ggml']);
+    expect(reads).toEqual([
+      { type: KNOWLEDGE_OBJECT_TYPE_V1, filter: {} },
+      { type: KNOWLEDGE_OBJECT_TYPE, filter: {} },
+    ]);
+  });
+
+  it("reads the reader's own knowledge by scope, not the whole base", async () => {
+    await kb.add(claim({ title: 'global' }));
+    await kb.add(claim({ title: 'project', scope: 'project', scopeId: rpg.projectId }));
+    await kb.add(claim({ title: 'task', scope: 'task', scopeId: rpg.taskId }));
+    await kb.add(claim({ title: 'elsewhere', scope: 'project', scopeId: 'other' }));
+    const filters: Array<Record<string, unknown>> = [];
+    const read = store.findObjects.bind(store);
+    store.findObjects = async (type, filter, limit) => { filters.push(filter); return read(type, filter, limit); };
+    expect((await kb.query({ ownOnly: true, visibleTo: rpg })).map((e) => e.title).sort()).toEqual(['project', 'task']);
+    expect(filters).toEqual([{ scope: 'project', scope_id: rpg.projectId }, { scope: 'task', scope_id: rpg.taskId }]);
+  });
+});
+
+describe('the engine client', () => {
+  const server = path.join(path.dirname(fileURLToPath(import.meta.url)), '../fixtures/big-answer-mcp-server.mjs');
+  let client: GrizabellaClient | undefined;
+  afterEach(async () => {
+    await client?.close();
+    client = undefined;
+  });
+
+  it('cuts every row down to the metadata columns', async () => {
+    client = new GrizabellaClient({ command: 'unused', dbPath: 'unused' });
+    const row: StoreObject = {
+      id: 'x', object_type_name: KNOWLEDGE_OBJECT_TYPE,
+      properties: { type: 'library', topic: 'ggml', content: 'c'.repeat(10_000), status: 'active' },
+    };
+    client.findObjects = async () => [row];
+    expect(await client.listMetadata(KNOWLEDGE_OBJECT_TYPE, ['type', 'topic', 'status'])).toEqual([
+      { id: 'x', object_type_name: KNOWLEDGE_OBJECT_TYPE, properties: { type: 'library', topic: 'ggml', status: 'active' } },
+    ]);
+  });
+
+  it('counts its connections, so a cache knows when the engine was reconnected', async () => {
+    client = new GrizabellaClient({ command: process.execPath, args: [server], dbPath: 'unused', env: { BIG_ANSWER_BYTES: '1024' } });
+    expect(client.connectionEpoch()).toBe(0);
+    await client.listObjectTypes();
+    await client.listObjectTypes();
+    expect(client.connectionEpoch()).toBe(1);
+    await client.close();
+    await client.listObjectTypes();
+    expect(client.connectionEpoch()).toBe(2);
+  }, 60_000);
+});
+
+/** The same rows through a second store object: another process writing to the engine. */
+class InMemoryKnowledgeStoreView extends InMemoryKnowledgeStore {
+  constructor(shared: InMemoryKnowledgeStore) {
+    super();
+    for (const [name, def] of shared.objectTypes) this.objectTypes.set(name, def);
+    for (const [name, def] of shared.embeddings) this.embeddings.set(name, def);
+    (this as { objects: Map<string, StoreObject> }).objects = shared.objects;
+  }
+}

@@ -8,6 +8,7 @@
  */
 import { randomUUID } from 'node:crypto';
 
+import { MetadataCachingStore, type EntryMetadata } from './MetadataCache.js';
 import type {
   ConflictCandidates,
   ConflictGroup,
@@ -143,11 +144,15 @@ export class KnowledgeBase {
   private schemaReady: Promise<void> | null = null;
   /** Set once the store's similarity search failed; text queries then use word overlap. */
   private similarityUnavailable = false;
+  /** Every write goes through it, which is what keeps the topic index current without re-reading the base. */
+  private readonly store: MetadataCachingStore;
 
   constructor(
-    private readonly store: KnowledgeStore,
+    store: KnowledgeStore,
     private readonly options: KnowledgeBaseOptions = {},
-  ) {}
+  ) {
+    this.store = new MetadataCachingStore(store, KNOWLEDGE_OBJECT_TYPE, entryMetadata);
+  }
 
   /** Create the object type, relation types and embedding once per store. */
   async ensureSchema(): Promise<void> {
@@ -233,9 +238,9 @@ export class KnowledgeBase {
   private async migrateFromV1(): Promise<void> {
     const legacy = await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE_V1, {});
     if (legacy.length === 0) return;
-    const present = new Set(
-      (await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, {})).map((o) => String(o.id)),
-    );
+    // The metadata cache's first read, which the topic index needs anyway: the
+    // full fetch this used to make ran on every start while V1 rows remain.
+    const present = new Set((await this.store.metadata()).keys());
     let copied = 0;
     let failed = 0;
     for (const obj of legacy) {
@@ -361,12 +366,24 @@ export class KnowledgeBase {
         .map(({ e }) => e);
     }
 
-    const objects = await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, filter);
+    // The reader's own knowledge with no other filter used to be a fetch of
+    // every row; it is two equality reads.
+    const objects = query.ownOnly && Object.keys(filter).length === 0
+      ? await this.ownObjects(query.visibleTo)
+      : await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, filter);
     return objects
       .map(fromObject)
       .filter((e) => visible(e) && statuses.includes(e.status))
       .sort(byRecency)
       .slice(0, limit);
+  }
+
+  /** The rows filed under the reader's own project and task. */
+  private async ownObjects(visibleTo: ScopeVisibility | undefined): Promise<StoreObject[]> {
+    const reads: Array<Promise<StoreObject[]>> = [];
+    if (visibleTo?.projectId) reads.push(this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, { scope: 'project', scope_id: visibleTo.projectId }));
+    if (visibleTo?.taskId) reads.push(this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, { scope: 'task', scope_id: visibleTo.taskId }));
+    return (await Promise.all(reads)).flat();
   }
 
   /**
@@ -399,39 +416,31 @@ export class KnowledgeBase {
     }
   }
 
-  /** The live (type, subtype, topic) index — what is on file, at a glance. */
-  async topics(
-    scope: {
-      type?: string;
-      subtype?: string;
-      scope?: KnowledgeScope;
-      scopeId?: string;
-      visibleTo?: ScopeVisibility;
-      includeAllScopes?: boolean;
-    } = {},
-  ): Promise<KnowledgeTopic[]> {
+  /**
+   * The live (type, subtype, topic) index — what is on file, at a glance.
+   * Answered from the metadata cache: read from the engine once, then kept
+   * current by this base's own writes.
+   */
+  async topics(scope: TopicScope = {}): Promise<KnowledgeTopic[]> {
     await this.ensureSchema();
-    const filter = metadataFilter(scope);
-    if (scope.scope) filter.scope = normaliseScope(scope.scope);
-    if (scope.scopeId?.trim()) filter.scope_id = scope.scopeId.trim();
-    const visible = scopeFilter(scope);
-    const shown = hidesActivity(scope);
-    const live = (await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, filter))
-      .map(fromObject)
-      .filter((e) => visible(e) && shown(e) && LIVE.includes(e.status));
-    const index = new Map<string, KnowledgeTopic>();
-    for (const e of live) {
-      const key = `${e.type}/${e.subtype}/${e.topic}`;
-      const t = index.get(key) ?? { type: e.type, subtype: e.subtype, topic: e.topic, count: 0, own: 0, conflicts: 0, updatedAt: '' };
-      t.count += 1;
-      if (e.scope !== 'global') t.own = (t.own ?? 0) + 1;
-      if (e.status === 'conflict') t.conflicts += 1;
-      if (e.updatedAt > t.updatedAt) t.updatedAt = e.updatedAt;
-      index.set(key, t);
-    }
-    return [...index.values()].sort((a, b) =>
-      a.type.localeCompare(b.type) || a.subtype.localeCompare(b.subtype) || a.topic.localeCompare(b.topic),
-    );
+    return topicIndex((await this.store.metadata()).values(), scope);
+  }
+
+  /**
+   * The topic index from what is already in memory, without waiting on the
+   * engine: undefined until the metadata has been read (`loadMetadata`) and
+   * again after the store reconnected. For the system prompt, which is
+   * composed synchronously.
+   */
+  cachedTopics(scope: TopicScope = {}): KnowledgeTopic[] | undefined {
+    const rows = this.store.peek();
+    return rows ? topicIndex(rows.values(), scope) : undefined;
+  }
+
+  /** Read what is on file into memory, if it is not there already. */
+  async loadMetadata(): Promise<void> {
+    await this.ensureSchema();
+    await this.store.metadata();
   }
 
   /** Every unsettled conflict entry, oldest first — the list the user owes a decision on. */
@@ -451,9 +460,7 @@ export class KnowledgeBase {
    */
   async scopeSummary(): Promise<ScopeSummary[]> {
     await this.ensureSchema();
-    const live = (await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, {}))
-      .map(fromObject)
-      .filter((e) => LIVE.includes(e.status));
+    const live = [...(await this.store.metadata()).values()].filter((e) => LIVE.includes(e.status));
     const index = new Map<string, ScopeSummary>();
     for (const entry of live) {
       const key = `${entry.scope}:${entry.scopeId ?? ''}`;
@@ -794,6 +801,54 @@ export class KnowledgeBase {
       properties: { reason },
     });
   }
+}
+
+// ---- the topic index --------------------------------------------------------------
+
+type TopicScope = {
+  type?: string;
+  subtype?: string;
+  scope?: KnowledgeScope;
+  scopeId?: string;
+  visibleTo?: ScopeVisibility;
+  includeAllScopes?: boolean;
+};
+
+function topicIndex(rows: Iterable<EntryMetadata>, scope: TopicScope): KnowledgeTopic[] {
+  const filter = metadataFilter(scope);
+  const wantScope = scope.scope ? normaliseScope(scope.scope) : undefined;
+  const wantScopeId = scope.scopeId?.trim() || undefined;
+  const visible = scopeFilter(scope);
+  const shown = hidesActivity(scope);
+  const index = new Map<string, KnowledgeTopic>();
+  for (const m of rows) {
+    if (!LIVE.includes(m.status)) continue;
+    if ((filter.type && m.type !== filter.type) || (filter.subtype && m.subtype !== filter.subtype)) continue;
+    if ((wantScope && m.scope !== wantScope) || (wantScopeId && m.scopeId !== wantScopeId)) continue;
+    const e = metadataAsEntry(m);
+    if (!visible(e) || !shown(e)) continue;
+    const key = `${m.type}/${m.subtype}/${m.topic}`;
+    const t = index.get(key) ?? { type: m.type, subtype: m.subtype, topic: m.topic, count: 0, own: 0, conflicts: 0, updatedAt: '' };
+    t.count += 1;
+    if (m.scope !== 'global') t.own = (t.own ?? 0) + 1;
+    if (m.status === 'conflict') t.conflicts += 1;
+    if (m.updatedAt > t.updatedAt) t.updatedAt = m.updatedAt;
+    index.set(key, t);
+  }
+  return [...index.values()].sort((a, b) =>
+    a.type.localeCompare(b.type) || a.subtype.localeCompare(b.subtype) || a.topic.localeCompare(b.topic),
+  );
+}
+
+/** What the metadata cache keeps of a stored row. */
+function entryMetadata(obj: StoreObject): EntryMetadata {
+  const e = fromObject(obj);
+  return { id: e.id, type: e.type, subtype: e.subtype, topic: e.topic, scope: e.scope, scopeId: e.scopeId, status: e.status, updatedAt: e.updatedAt };
+}
+
+/** A metadata row seen through the entry predicates, which read only its fields. */
+function metadataAsEntry(m: EntryMetadata): KnowledgeEntry {
+  return { ...m, title: '', content: '', confidence: 'unverified', tags: [], version: 1, createdAt: m.updatedAt };
 }
 
 // ---- mapping ------------------------------------------------------------------

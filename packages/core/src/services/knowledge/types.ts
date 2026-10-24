@@ -274,5 +274,17 @@ export interface KnowledgeStore {
    * properties (`status = 'active' AND type = 'library'`).
    */
   findSimilar(embeddingName: string, queryText: string, limit: number, filterCondition?: string): Promise<StoreObject[]>;
+  /**
+   * Every object of a type with only these properties: what the in-process
+   * metadata cache is read from. Optional; without it the cache reads
+   * `findObjects`, whole rows and all.
+   */
+  listMetadata?(typeName: string, columns: string[]): Promise<StoreObject[]>;
+  /**
+   * Counts the store's connections to its engine. A cache of what the store
+   * holds is good for the connection it was read on only: after a reconnect
+   * the engine may have been written to by someone else.
+   */
+  connectionEpoch?(): number;
   close(): Promise<void>;
 }

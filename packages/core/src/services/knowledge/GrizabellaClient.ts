@@ -63,6 +63,7 @@ export class GrizabellaClient implements KnowledgeStore {
   private client: Client | null = null;
   private transport: StdioClientTransport | null = null;
   private connecting: Promise<Client> | null = null;
+  private connections = 0;
 
   constructor(private readonly options: GrizabellaClientOptions) {}
 
@@ -120,7 +121,12 @@ export class GrizabellaClient implements KnowledgeStore {
     }
     this.client = client;
     this.transport = transport;
+    this.connections += 1;
     return client;
+  }
+
+  connectionEpoch(): number {
+    return this.connections;
   }
 
   async close(): Promise<void> {
@@ -190,6 +196,20 @@ export class GrizabellaClient implements KnowledgeStore {
     if (Object.keys(filter).length > 0) args.filter_criteria = filter;
     if (limit !== undefined) args.limit = limit;
     return (await this.call<StoreObject[] | null>('find_objects', args)) ?? [];
+  }
+
+  /**
+   * Every object of a type, cut down to `columns`. `find_objects` cannot
+   * project yet, so the rows still cross the pipe whole (~36 MB at 6,000
+   * entries, 2026-10-24) and are cut here; once the engine can return only
+   * some columns, ask it for `columns` in this one place (~1.4 MB).
+   */
+  async listMetadata(typeName: string, columns: string[]): Promise<StoreObject[]> {
+    return (await this.findObjects(typeName, {})).map((o) => ({
+      id: o.id,
+      object_type_name: o.object_type_name,
+      properties: Object.fromEntries(columns.map((c) => [c, o.properties?.[c]])),
+    }));
   }
 
   async deleteObject(id: string, typeName: string): Promise<boolean> {
