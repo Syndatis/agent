@@ -98,8 +98,15 @@ describe('what a session can read', () => {
   });
 
   it('applies to a question answered by meaning, not only to a metadata filter', async () => {
-    const hits = await kb.query({ text: 'true', visibleTo: other, limit: 50 });
-    expect(titles(hits)).not.toContain('rpg convention');
+    const hits = await kb.query({ text: 'something', visibleTo: other, limit: 50 });
+    expect(titles(hits)).toEqual(['global fact', 'other project']);
+  });
+
+  it('narrows a question to one scope id', async () => {
+    // The owner's view asks this; it compared the stored `scope_id` against
+    // the entry's `scopeId` and answered every such question with nothing.
+    const hits = await kb.query({ text: 'something', scope: 'task', scopeId: rpg.taskId, includeAllScopes: true, limit: 50 });
+    expect(titles(hits)).toEqual(['combat notes']);
   });
 
   it('applies to the topic index and to the pending-conflict list', async () => {

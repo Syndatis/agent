@@ -1031,8 +1031,10 @@ function metadataFilter(scope: { type?: string; subtype?: string; topic?: string
   return filter;
 }
 
+/** The filter is in the store's property names; the one an entry spells differently is mapped. */
 function matches(entry: KnowledgeEntry, filter: Record<string, string>): boolean {
-  return Object.entries(filter).every(([k, v]) => (entry as unknown as Record<string, unknown>)[k] === v);
+  const fields = entry as unknown as Record<string, unknown>;
+  return Object.entries(filter).every(([k, v]) => fields[k === 'scope_id' ? 'scopeId' : k] === v);
 }
 
 /** A SQL-style predicate for the vector store: `type = 'x' AND status IN ('a','b')`. */
