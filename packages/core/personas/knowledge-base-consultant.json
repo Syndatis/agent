@@ -19,7 +19,7 @@
     "kb_find_conflicts", "kb_resolve", "kb_merge", "kb_flag_conflict", "kb_pending_conflicts",
     "web_search", "fetch_content",
     "fs_read", "fs_search", "fs_glob",
-    "activity_log", "activity_query", "session_list", "session_history"
+    "activity_log", "activity_query", "activity_get", "session_list", "session_history"
   ],
   "workflows": [
     {

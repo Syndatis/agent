@@ -71,6 +71,8 @@ function knowledge(tool: string, a: Record<string, unknown>): string | undefined
     }
     case 'activity_query':
       return 'Read the activity log';
+    case 'activity_get':
+      return 'Read an activity-log entry';
     default:
       return undefined;
   }

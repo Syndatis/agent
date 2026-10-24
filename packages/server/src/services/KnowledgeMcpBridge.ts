@@ -17,8 +17,26 @@ export const KNOWLEDGE_MCP_NAME = 'syndatis_knowledge';
 export const KNOWLEDGE_MCP_TOKEN_ENV = 'SYNDATIS_KB_MCP_TOKEN';
 const READ_TOOLS = new Set([
   'kb_query', 'kb_get', 'kb_topics', 'kb_find_conflicts', 'kb_pending_conflicts',
-  'activity_query', 'session_list', 'session_history', 'guideline_search',
+  'activity_query', 'activity_get', 'session_list', 'session_history', 'guideline_search',
 ]);
+/**
+ * The longest answer the bridge sends. Claude Code refused 43 knowledge
+ * answers of 64–85 KB in two weeks ("exceeds maximum allowed tokens") and the
+ * agent got nothing from them (analysis of 2026-10-24, F3 and F7).
+ */
+export const BRIDGE_ANSWER_MAX_CHARS = 40_000;
+/** How to ask again for less, per tool. */
+const NARROWING: Record<string, string> = {
+  kb_query: 'Ask a narrower question, lower `limit`, or leave out `full`.',
+  kb_get: 'Read fewer ids per call; an entry longer than this is cut whatever you do.',
+  kb_topics: 'Pass a type to list one area, and page through it with `page`.',
+  kb_find_conflicts: 'Narrow it with a type, topic or scope.',
+  activity_query: 'Narrow it with since/until, taskId, sessionId or a question, or lower `limit`.',
+  activity_get: 'The entry is longer than one answer; its details were cut.',
+  session_list: 'Narrow it with since, kind or query, or lower `limit`.',
+  session_history: "Lower `limit`, ask for detail 'messages', or page back with `before`.",
+  guideline_search: 'Give narrower keywords or lower `limit`.',
+};
 /** Writes that only add: nothing already on file is replaced or taken out of circulation. */
 const ADDITIVE_TOOLS = new Set(['kb_add', 'activity_log', 'guideline_add']);
 /**
@@ -166,7 +184,7 @@ export class KnowledgeMcpBridge {
       const text = typeof result === 'string' ? result : result.content;
       let isError = false;
       try { isError = JSON.parse(text).ok === false; } catch { /* text result */ }
-      return { content: [{ type: 'text' as const, text }], isError };
+      return { content: [{ type: 'text' as const, text: capAnswer(text, tools[index].name) }], isError };
     });
     grant.connections.add(server);
     server.onclose = () => grant.connections.delete(server);
@@ -226,3 +244,71 @@ export class KnowledgeMcpBridge {
 }
 
 export const knowledgeMcpBridge = new KnowledgeMcpBridge();
+
+/**
+ * An answer cut to `max` characters, marked `truncated` with a hint on asking
+ * for less. A JSON answer stays JSON: its longest lists lose items from the
+ * end (`omitted` counts them), and only then its longest texts are cut.
+ */
+export function capAnswer(text: string, tool: string, max: number = BRIDGE_ANSWER_MAX_CHARS): string {
+  if (text.length <= max) return text;
+  const hint = `This answer was cut to ${max} characters. ${NARROWING[tool] ?? 'Narrow the request (a filter, a lower limit) and call again.'}`;
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { /* a text answer */ }
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    const fitted = fitJson({ ...(parsed as Record<string, unknown>), truncated: true, hint }, max);
+    if (fitted) return fitted;
+  }
+  const marker = `\n…[truncated] ${hint}`;
+  return `${text.slice(0, Math.max(0, max - marker.length))}${marker}`;
+}
+
+type Slot = { path: string; value: unknown; set: (value: unknown) => void };
+
+function slots(node: unknown, path: string, out: Slot[] = []): Slot[] {
+  const visit = (value: unknown, at: string, set: (v: unknown) => void) => {
+    out.push({ path: at, value, set });
+    slots(value, at, out);
+  };
+  if (Array.isArray(node)) node.forEach((value, i) => visit(value, `${path}[${i}]`, (v) => { node[i] = v; }));
+  else if (node && typeof node === 'object') {
+    for (const [key, value] of Object.entries(node)) {
+      visit(value, path ? `${path}.${key}` : key, (v) => { (node as Record<string, unknown>)[key] = v; });
+    }
+  }
+  return out;
+}
+
+function fitJson(answer: Record<string, unknown>, max: number): string | undefined {
+  const omitted: Record<string, number> = {};
+  for (let round = 0; round < 1_000; round += 1) {
+    if (Object.keys(omitted).length) answer.omitted = omitted;
+    const text = JSON.stringify(answer);
+    if (text.length <= max) return text;
+    const excess = text.length - max;
+    const all = slots(answer, '').filter((s) => s.path !== 'hint' && !s.path.startsWith('omitted'));
+    const lists = all
+      .filter((s): s is Slot & { value: unknown[] } => Array.isArray(s.value) && s.value.length > 1)
+      .map((s) => ({ slot: s, size: JSON.stringify(s.value).length }))
+      .sort((a, b) => b.size - a.size);
+    const list = lists[0]?.slot.value;
+    if (list) {
+      let dropped = 0;
+      let freed = 0;
+      while (list.length - dropped > 1 && freed < excess) {
+        freed += JSON.stringify(list[list.length - 1 - dropped]).length + 1;
+        dropped += 1;
+      }
+      list.splice(list.length - dropped, dropped);
+      const at = lists[0].slot.path.replace(/\[\d+\]/g, '[]');
+      omitted[at] = (omitted[at] ?? 0) + dropped;
+      continue;
+    }
+    const longest = all
+      .filter((s): s is Slot & { value: string } => typeof s.value === 'string')
+      .sort((a, b) => b.value.length - a.value.length)[0];
+    if (!longest || longest.value.length < 2) return undefined;
+    longest.set(`${longest.value.slice(0, Math.max(0, longest.value.length - excess - 16))}…[cut]`);
+  }
+  return undefined;
+}

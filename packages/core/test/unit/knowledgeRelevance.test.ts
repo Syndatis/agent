@@ -90,6 +90,51 @@ describe('a question', () => {
   });
 });
 
+describe('an answer', () => {
+  // The fake embeds a bag of words: relevance is the cosine of the question's words and the entry's.
+  const question = 'alpha bravo charlie delta';
+
+  it('is brief hits close to the best one, the close matches marked strong', async () => {
+    const best = await inLlama(() => run('kb_add', claim('nato', 'alpha bravo charlie delta', 'echo')));
+    const near = await inLlama(() => run('kb_add', claim('nato', 'alpha bravo charlie delta', 'alpha echo')));
+    await inLlama(() => run('kb_add', claim('nato', 'alpha bravo charlie delta', 'echo foxtrot')));
+    // All three clear the floor; the third is 0.07 below the best, so it answers something else.
+    const floored = await getKnowledgeBase()!.query({ text: question, minRelevance: 0.74, visibleTo: llama });
+    expect(floored.map((e) => e.relevance)).toEqual([0.89, 0.88, 0.82]);
+
+    const found = await inLlama(() => run('kb_query', { question }));
+    expect(found.entries).toEqual([
+      { id: best.id, path: 'library/nato', title: question, scope: 'global', confidence: 'unverified', relevance: 0.89, strong: true, excerpt: 'echo' },
+      { id: near.id, path: 'library/nato', title: question, scope: 'global', confidence: 'unverified', relevance: 0.88, strong: true, excerpt: 'alpha echo' },
+    ]);
+  });
+
+  it('marks only close matches strong', async () => {
+    await inLlama(() => run('kb_add', claim('nato', 'alpha bravo charlie delta', 'echo foxtrot golf')));
+    const found = await inLlama(() => run('kb_query', { question }));
+    expect(found.entries).toHaveLength(1);
+    expect(found.entries[0]).toMatchObject({ relevance: 0.76 });
+    expect(found.entries[0].strong).toBeUndefined();
+  });
+
+  it('has a one-line excerpt of about 160 characters', async () => {
+    const long = `${'First line of a long claim.\n'.repeat(40)}`;
+    await inLlama(() => run('kb_add', claim('ggml', 'Long', long)));
+    const [hit] = (await inLlama(() => run('kb_query', { topic: 'ggml' }))).entries;
+    expect(hit.excerpt.length).toBeLessThanOrEqual(160);
+    expect(hit.excerpt).not.toContain('\n');
+    expect(hit.excerpt).toMatch(/^First line of a long claim\. First line/);
+    expect(hit.evidence).toBeUndefined();
+  });
+
+  it('holds 6 hits by default and 12 at most', async () => {
+    for (let i = 0; i < 20; i += 1) await inLlama(() => run('kb_add', claim('ggml', `Fact ${i}`, `ggml fact ${i}.`)));
+    expect((await inLlama(() => run('kb_query', { topic: 'ggml' }))).count).toBe(6);
+    expect((await inLlama(() => run('kb_query', { topic: 'ggml', limit: 50 }))).count).toBe(12);
+    expect((await inLlama(() => run('kb_query', { topic: 'ggml', limit: 3 }))).count).toBe(3);
+  });
+});
+
 describe('unfiltered reads', () => {
   beforeEach(async () => {
     await inLlama(() => run('kb_add', claim('ggml', 'Global ggml fact', 'ggml fact.')));
@@ -107,18 +152,19 @@ describe('unfiltered reads', () => {
 
   it("kb_topics lists the project's topics and the rest as areas; a type lists that area", async () => {
     const map = await inVoter(() => run('kb_topics', {}));
-    expect(map.here).toEqual([{ path: 'library/ml/pandas', entries: 1 }]);
-    expect(map.everywhere).toEqual([{ area: 'library/ml', topics: 3, entries: 3 }]);
-    const area = await inVoter(() => run('kb_topics', { type: 'library', subtype: 'ml' }));
-    expect(area.topics.map((t: { topic: string }) => t.topic)).toEqual(['d3', 'ggml', 'pandas']);
+    expect(map.here).toEqual([{ path: 'library/pandas', entries: 1 }]);
+    expect(map.everywhere).toEqual([{ area: 'library', topics: 3, entries: 3 }]);
+    const area = await inVoter(() => run('kb_topics', { type: 'library' }));
+    expect(area).toMatchObject({ area: 'library', count: 3, page: 1, pages: 1 });
+    expect(area.topics).toEqual([{ path: 'library/d3', entries: 1 }, { path: 'library/ggml', entries: 1 }, { path: 'library/pandas', entries: 1, own: 1 }]);
   });
 });
 
 describe('filing', () => {
   it("goes under the session's project unless said otherwise; in General, global", async () => {
-    expect((await inVoter(() => run('kb_add', { type: 'convention', subtype: 'data', topic: 'csv', title: 'CSV dialect', content: 'Semicolons.' }))).entry.scope).toBe('project:earlyvote');
-    expect((await inVoter(() => run('kb_add', { ...claim('d3', 'd3 v7 joins', 'selection.join replaces enter/exit.'), scope: 'global' }))).entry.scope).toBe('global');
-    expect((await runWithWorkspaceScope(general, () => run('kb_add', { type: 'api', subtype: 'android', topic: 'alarms', title: 'Exact alarms', content: 'Need a permission.' }))).entry.scope).toBe('global');
+    expect((await inVoter(() => run('kb_add', { type: 'convention', subtype: 'data', topic: 'csv', title: 'CSV dialect', content: 'Semicolons.' }))).scope).toBe('project:earlyvote');
+    expect((await inVoter(() => run('kb_add', { ...claim('d3', 'd3 v7 joins', 'selection.join replaces enter/exit.'), scope: 'global' }))).scope).toBe('global');
+    expect((await runWithWorkspaceScope(general, () => run('kb_add', { type: 'api', subtype: 'android', topic: 'alarms', title: 'Exact alarms', content: 'Need a permission.' }))).scope).toBe('global');
   });
 
   it('a global entry may not name this machine or session', async () => {
@@ -126,7 +172,7 @@ describe('filing', () => {
     expect(refused).toMatchObject({ ok: false, error: expect.stringMatching(/names '\/devel\/tools\/llama\.cpp'/) });
     expect((await inVoter(() => run('kb_add', { ...claim('ggml', 'Build', 'Build in /home/dev/llama.cpp.'), scope: 'project' }))).ok).toBe(true);
     const local = await inVoter(() => run('kb_add', { ...claim('ggml', 'Local build', 'Built in ~/src/x.'), scope: 'project' }));
-    const refiled = await inVoter(() => run('kb_update', { id: local.entry.id, reason: 'broader', scope: 'global' }));
+    const refiled = await inVoter(() => run('kb_update', { id: local.id, reason: 'broader', scope: 'global' }));
     expect(refiled).toMatchObject({ ok: false });
   });
 

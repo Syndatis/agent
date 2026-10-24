@@ -227,7 +227,12 @@ export function makeGuidelineTools(originOverride?: string): Tool[] {
         why: str(args.why),
         origin: origin(),
       });
-      return ok({ guideline: added });
+      // Acknowledged like every knowledge write: what was filed and where, not the text just sent.
+      return ok({
+        id: added.id,
+        path: `guideline/${added.appliesTo[0]}`,
+        scope: added.scopeId ? `${added.scope}:${added.scopeId}` : added.scope,
+      });
     }),
   };
 

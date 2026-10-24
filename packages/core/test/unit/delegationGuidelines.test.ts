@@ -66,7 +66,7 @@ const GIT = {
 
 describe('guideline tools', () => {
   it('adds guidelines in each scope, and a session sees global, its project and its task only', async () => {
-    expect(await inLlama(() => run('guideline_add', ONE_SAMPLE))).toMatchObject({ ok: true, guideline: { scope: 'global', area: 'optimization' } });
+    expect(await inLlama(() => run('guideline_add', ONE_SAMPLE))).toEqual({ ok: true, id: expect.any(String), path: 'guideline/optimization', scope: 'global' });
     await inLlama(() => run('guideline_add', { ...FILTER_OPS, scope: 'project' }));
     await inLlama(() => run('guideline_add', { ...GIT, scope: 'task' }));
     await runWithWorkspaceScope(lemonade, () => run('guideline_add', { ...GIT, title: 'Lemonade only', scope: 'project' }));

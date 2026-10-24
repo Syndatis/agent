@@ -30,6 +30,7 @@
     "notes_append",
     "activity_log",
     "activity_query",
+    "activity_get",
     "session_list",
     "session_history"
   ],

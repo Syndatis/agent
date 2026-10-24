@@ -65,12 +65,31 @@ describe('activity_log', () => {
 
     const read = await runWithWorkspaceScope(llama, () => run('activity_query', {}));
     expect(read.entries).toHaveLength(1);
-    expect(read.entries[0]).toMatchObject({
-      project: 'llama-cpp', task: 'llama-cpp:glm-5-3', session: 'sess_a', outcome: 'done',
+    // The log reads as one line per entry; the details are a second step.
+    expect(read.entries[0]).toEqual({
+      id: logged.id, at: expect.any(String), project: 'llama-cpp', task: 'llama-cpp:glm-5-3', session: 'sess_a', outcome: 'done',
       summary: 'Benchmarked the k-pool baseline',
     });
-    expect(read.entries[0].details).toContain('Session: sess_a (codex)');
-    expect(read.entries[0].details).toContain('Vulkan A2 control');
+    const one = await runWithWorkspaceScope(llama, () => run('activity_get', { id: logged.id }));
+    expect(one).toMatchObject({ ok: true, id: logged.id, session: 'sess_a', outcome: 'done', by: 'chat', summary: 'Benchmarked the k-pool baseline' });
+    expect(one.details).toContain('Session: sess_a (codex)');
+    expect(one.details).toContain('Vulkan A2 control');
+  });
+
+  it('refuses details too long to be a log line, and says what to do instead', async () => {
+    const refused = await logAs(llama, 'sess_a', 'Long', { details: 'x'.repeat(2_001) });
+    expect(refused).toMatchObject({ ok: false, error: expect.stringMatching(/2,001 characters; the limit is 2,000.*put the long text in a file and cite its path/) });
+    expect((await logAs(llama, 'sess_a', 'Fits', { details: 'x'.repeat(2_000) })).ok).toBe(true);
+  });
+
+  it('activity_get reads only activity entries, within the reader\'s reach', async () => {
+    const logged = await logAs(lemonade, 'sess_c', 'Lemonade PR');
+    expect(await runWithWorkspaceScope(llama, () => run('activity_get', { id: logged.id })))
+      .toMatchObject({ ok: false, error: expect.stringContaining("filed under project 'llama-cpp'") });
+    expect((await runWithWorkspaceScope(general, () => run('activity_get', { id: logged.id }))).summary).toBe('Lemonade PR');
+    const claim = await runWithWorkspaceScope(llama, () => run('kb_add', { type: 'library', subtype: 'ml', topic: 'ggml', title: 'claim', content: 'A claim.' }));
+    expect(await runWithWorkspaceScope(llama, () => run('activity_get', { id: claim.id })))
+      .toMatchObject({ ok: false, error: expect.stringContaining('kb_get') });
   });
 
   it('stays out of claim queries, the topic index and consolidation', async () => {
@@ -81,8 +100,8 @@ describe('activity_log', () => {
       expect((await run('kb_query', { question: 'step' })).count).toBe(0);
       expect((await run('kb_query', {})).entries.map((e: { title: string }) => e.title)).toEqual(['claim']);
       const topics = await run('kb_topics', {});
-      expect(topics.here.map((t: { path: string }) => t.path)).toEqual(['library/ml/ggml']);
-      expect(topics.everywhere).toEqual([{ area: 'library/ml', topics: 1, entries: 1 }]);
+      expect(topics.here.map((t: { path: string }) => t.path)).toEqual(['library/ggml']);
+      expect(topics.everywhere).toEqual([{ area: 'library', topics: 1, entries: 1 }]);
       // Two entries on one task are a log, not a conflict to consolidate.
       expect((await run('kb_find_conflicts', {})).groups).toEqual([]);
       // Asked for by type, it is there.

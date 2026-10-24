@@ -24,6 +24,7 @@ import { getSubagentHost } from '../../../lib/subagent-host.js';
 import { getEffectiveWorkingDirectory } from '../../../lib/working-directory.js';
 import {
   configureKnowledgeBase,
+  getKnowledgeBase,
   getKnowledgeConfig,
   openKnowledgeBase,
   resolveKnowledgeConfig,
@@ -47,12 +48,32 @@ export const KNOWLEDGE_CURATE_ABILITY = 'knowledge:curate';
 
 export const KNOWLEDGE_PLUGIN_NAME = 'knowledge-base';
 
-/** Topics kb_topics lists for one area before saying how many more there are. */
-const TOPICS_SHOWN = 150;
+/** Topics kb_topics lists on one page of an area. */
+const TOPICS_PAGE = 100;
+/** This project's and task's topics kb_topics lists before saying how many more there are. */
+const HERE_SHOWN = 40;
 /** Characters of the topic index appended to a system prompt. */
 const INDEX_PROMPT_CAP = 1_500;
-/** How long a rendered topic index is reused before it is refreshed. */
-const INDEX_TTL_MS = 60_000;
+/**
+ * kb_query's answer: a handful of brief hits, read in full with kb_get. Hits
+ * were 600-character excerpts with evidence and tags, eight by default and up
+ * to fifty: a median answer of 10.7 KB, 28.7 MB in two weeks, and in 55% of
+ * queries the agent fetched the entries it relied on with kb_get anyway
+ * (analysis of 2026-10-24, F3).
+ */
+const QUERY_LIMIT = 6;
+const QUERY_MAX = 12;
+const BRIEF_EXCERPT = 160;
+/**
+ * Per question, the best hit sits at a median relevance of 0.83 and the floor
+ * (0.74) is 0.09 below it; hits more than this far below the best are about
+ * something else.
+ */
+const RELATIVE_CUTOFF = 0.05;
+/** A hit at least this relevant is a close match on the subject. */
+const STRONG_RELEVANCE = 0.8;
+/** Entries one kb_get reads. */
+const GET_MAX = 10;
 
 // ---- prompt --------------------------------------------------------------------
 
@@ -88,72 +109,89 @@ A session in a project reads that project's log and sessions; a session in the G
 
 A guideline is a standing instruction for how a kind of delegated work should be done. Every delegation you make gets the guidelines that fit its assignment appended automatically. When a run teaches you such a rule (what to skip, what to test, how to work faster without losing correctness), record it with \`guideline_add\`: imperative, brief, and with the kinds of work it applies to. \`guideline_search\` shows what exists.`;
 
-type IndexCache = { at: number; text: string; available: boolean };
-/** Keyed by the reader's scope — two projects do not have the same index. */
-const indexCaches = new Map<string, IndexCache>();
-const indexRefreshes = new Map<string, Promise<IndexCache>>();
+/**
+ * Whether the base answered when the index was last loaded; unknown before
+ * the first load. While it is known to be down, prompts carry no protocol.
+ */
+let indexAvailable: boolean | undefined;
+let indexLoad: Promise<boolean> | null = null;
 
-function scopeKey(scope: ScopeVisibility | undefined): string {
-  return `${scope?.projectId ?? ''}|${scope?.taskId ?? ''}`;
+/** A topic as agents see it: by type and topic, whatever subtype its entries were filed under. */
+export interface AgentTopic {
+  path: string;
+  type: string;
+  entries: number;
+  /** Of those, the ones filed under the reader's own project or task. */
+  own: number;
+  conflicts: number;
+}
+
+export function agentTopics(topics: KnowledgeTopic[]): AgentTopic[] {
+  const merged = new Map<string, AgentTopic>();
+  for (const t of topics) {
+    const path = `${t.type}/${t.topic}`;
+    const m = merged.get(path) ?? { path, type: t.type, entries: 0, own: 0, conflicts: 0 };
+    m.entries += t.count;
+    m.own += t.own ?? 0;
+    m.conflicts += t.conflicts;
+    merged.set(path, m);
+  }
+  return [...merged.values()];
 }
 
 /**
- * Render the live topic index compactly: this project's and task's topics by
- * name (`library/ml: ggml (4)`), then the rest as areas with entry counts
- * (`library/ml 262`). Listing every global topic stopped fitting long ago.
+ * Render the live topic index compactly: the areas (types) with entry counts,
+ * then this project's and task's topics by name, largest first
+ * (`library/ggml (4)`). Listing every global topic stopped fitting long ago.
  */
 export function renderTopicIndex(topics: KnowledgeTopic[], cap: number = INDEX_PROMPT_CAP): string {
   if (topics.length === 0) return '(nothing on file yet)';
-  const byKind = new Map<string, string[]>();
-  for (const t of topics) {
-    if (!t.own) continue;
-    const kind = `${t.type}/${t.subtype}`;
-    const label = `${t.topic} (${t.own}${t.conflicts ? `, ${t.conflicts} in conflict` : ''})`;
-    byKind.set(kind, [...(byKind.get(kind) ?? []), label]);
-  }
-  const own = [...byKind.entries()].map(([kind, labels]) => `${kind}: ${labels.join(', ')}`).join('; ');
   const areas = topicAreas(topics).map((a) => `${a.area} ${a.entries}`).join(', ');
-  let out = `${own ? `this project and task — ${own}. ` : ''}Everywhere, by area (ask kb_query a question, or kb_topics with a type): ${areas}`;
+  const own = agentTopics(topics)
+    .filter((t) => t.own)
+    .sort((a, b) => b.own - a.own || a.path.localeCompare(b.path))
+    .map((t) => `${t.path} (${t.own}${t.conflicts ? `, ${t.conflicts} in conflict` : ''})`)
+    .join(', ');
+  let out = `Everywhere, by type (ask kb_query a question, or kb_topics with a type): ${areas}${own ? `; this project and task: ${own}` : ''}`;
   if (out.length > cap) out = `${out.slice(0, cap - 1)}…`;
   return out;
 }
 
-/** Topics grouped into type/subtype areas, largest first. */
+/** Topics grouped into areas, one per type, largest first. */
 export function topicAreas(topics: KnowledgeTopic[]): Array<{ area: string; topics: number; entries: number }> {
   const areas = new Map<string, { area: string; topics: number; entries: number }>();
-  for (const t of topics) {
-    const area = `${t.type}/${t.subtype}`;
-    const a = areas.get(area) ?? { area, topics: 0, entries: 0 };
+  for (const t of agentTopics(topics)) {
+    const a = areas.get(t.type) ?? { area: t.type, topics: 0, entries: 0 };
     a.topics += 1;
-    a.entries += t.count;
-    areas.set(area, a);
+    a.entries += t.entries;
+    areas.set(t.type, a);
   }
   return [...areas.values()].sort((a, b) => b.entries - a.entries || a.area.localeCompare(b.area));
 }
 
-/** Fetch the topic index from the base and cache the rendering. */
-export async function refreshKnowledgeIndex(visible?: ScopeVisibility): Promise<IndexCache> {
-  const key = scopeKey(visible);
-  const inflight = indexRefreshes.get(key);
-  if (inflight) return inflight;
-  const refresh = (async () => {
+/**
+ * Read what is on file into memory, once. The base's own writes keep it
+ * current from then on, so the index is never fetched again on a timer: it
+ * was, once a minute per scope, each time the whole base (analysis of
+ * 2026-10-24, F1). Resolves to whether the base is available.
+ */
+export function loadKnowledgeIndex(): Promise<boolean> {
+  if (indexLoad) return indexLoad;
+  indexLoad = (async () => {
     const access = await openKnowledgeBase();
-    const next: IndexCache = access.kb
-      ? { at: Date.now(), text: renderTopicIndex(await access.kb.topics({ visibleTo: visible })), available: true }
-      : { at: Date.now(), text: '', available: false };
-    indexCaches.set(key, next);
-    return next;
+    indexAvailable = !!access.kb;
+    if (access.kb) await access.kb.loadMetadata();
+    return indexAvailable;
   })().finally(() => {
-    indexRefreshes.delete(key);
+    indexLoad = null;
   });
-  indexRefreshes.set(key, refresh);
-  return refresh;
+  return indexLoad;
 }
 
 /** For tests. */
 export function resetKnowledgeIndexCache(): void {
-  indexCaches.clear();
-  indexRefreshes.clear();
+  indexAvailable = undefined;
+  indexLoad = null;
 }
 
 /** Where the reader stands, for the scope sentence and the topic index. */
@@ -171,9 +209,10 @@ export interface KnowledgeContextPrompt {
 
 /**
  * Append the knowledge-base protocol, plus the current topic index, to a
- * system prompt. Synchronous — prompt composition is — so it uses the last
- * rendered index and refreshes it in the background when stale. Nothing is
- * appended while the base is switched off or known to be unavailable.
+ * system prompt. Synchronous — prompt composition is — so the index is
+ * rendered from what is in memory; the first prompt starts the one read that
+ * puts it there and goes without. Nothing is appended while the base is
+ * switched off or known to be unavailable.
  */
 export function appendKnowledgeContext(
   basePrompt: string,
@@ -181,12 +220,10 @@ export function appendKnowledgeContext(
 ): KnowledgeContextPrompt {
   if (!getKnowledgeConfig().enabled) return { prompt: basePrompt, hasKnowledge: false };
   const visible = where?.projectId ? { projectId: where.projectId, taskId: where.taskId } : undefined;
-  const cache = indexCaches.get(scopeKey(visible));
-  if (!cache || Date.now() - cache.at > INDEX_TTL_MS) {
-    void refreshKnowledgeIndex(visible).catch(() => undefined);
-  }
-  if (cache && !cache.available) return { prompt: basePrompt, hasKnowledge: false };
-  const index = cache?.text ? `\n\nKnowledge on file: ${cache.text}` : '';
+  const topics = indexAvailable === false ? undefined : getKnowledgeBase()?.cachedTopics({ visibleTo: visible });
+  if (!topics) void loadKnowledgeIndex().catch(() => undefined);
+  if (indexAvailable === false) return { prompt: basePrompt, hasKnowledge: false };
+  const index = topics ? `\n\nKnowledge on file: ${renderTopicIndex(topics)}` : '';
   // Naming the project and task is what makes 'project' and 'task' scope
   // usable: the agent picks how broadly a claim holds, and has to know what
   // it would be choosing.
@@ -206,6 +243,24 @@ function ok(payload: Record<string, unknown>): string {
 
 function fail(error: string, extra: Record<string, unknown> = {}): string {
   return JSON.stringify({ ok: false, error, ...extra });
+}
+
+/**
+ * A write's answer: what was written and where, never the entry itself. The
+ * writer has just sent it; echoing it back cost 3 MB of answers in two weeks
+ * (analysis of 2026-10-24).
+ */
+function ack(entry: KnowledgeEntry, extra: Record<string, unknown> = {}): string {
+  return ok({ id: entry.id, path: entryPath(entry), ...extra });
+}
+
+function count(v: unknown, fallback: number, max: number): number {
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN;
+  return Number.isFinite(n) && n >= 1 ? Math.min(Math.floor(n), max) : fallback;
+}
+
+function flag(v: unknown): boolean {
+  return v === true || (typeof v === 'string' && v.trim().toLowerCase() === 'true');
 }
 
 function str(v: unknown): string | undefined {
@@ -347,22 +402,46 @@ const SCOPE_FILTER_PARAM = {
   required: false,
 } as const;
 
-export function summariseEntry(e: KnowledgeEntry, full: boolean): Record<string, unknown> {
+/** Where an entry is filed, as agents name it: `<type>/<topic>`. */
+export function entryPath(e: Pick<KnowledgeEntry, 'type' | 'topic'>): string {
+  return `${e.type}/${e.topic}`;
+}
+
+function scopeLabel(e: Pick<KnowledgeEntry, 'scope' | 'scopeId'>): string {
+  return e.scopeId ? `${e.scope}:${e.scopeId}` : e.scope;
+}
+
+/**
+ * - `brief` (a kb_query hit): what to decide on, and the id to read it by —
+ *   no evidence, no tags, a one-line excerpt.
+ * - `false`: the longer excerpt with evidence and tags (`kb_query full: true`).
+ * - `true`: everything (kb_get).
+ */
+export function summariseEntry(e: KnowledgeEntry, full: boolean | 'brief'): Record<string, unknown> {
   const out: Record<string, unknown> = {
     id: e.id,
-    path: `${e.type}/${e.subtype}/${e.topic}`,
+    path: entryPath(e),
     title: e.title,
-    scope: e.scopeId ? `${e.scope}:${e.scopeId}` : e.scope,
+    scope: scopeLabel(e),
     confidence: e.confidence,
-    version: e.version,
-    updated: e.updatedAt,
-    content: full ? e.content : excerpt(e.content, 600),
   };
-  if (e.relevance !== undefined) out.relevance = e.relevance;
-  if (e.status !== 'active') out.status = e.status;
-  if (e.status === 'conflict') {
-    out.warning = `UNRESOLVED CONFLICT — ${e.conflictNote ?? 'two positions; nobody has settled this yet'}`;
+  if (e.relevance !== undefined) {
+    out.relevance = e.relevance;
+    if (e.relevance >= STRONG_RELEVANCE) out.strong = true;
   }
+  const warning = e.status === 'conflict'
+    ? `UNRESOLVED CONFLICT — ${e.conflictNote ?? 'two positions; nobody has settled this yet'}`
+    : undefined;
+  if (full === 'brief') {
+    out.excerpt = excerpt(e.content.replace(/\s+/g, ' '), BRIEF_EXCERPT);
+    if (warning) out.warning = excerpt(warning, BRIEF_EXCERPT);
+    return out;
+  }
+  out.version = e.version;
+  out.updated = e.updatedAt;
+  out.content = full ? e.content : excerpt(e.content, 600);
+  if (e.status !== 'active') out.status = e.status;
+  if (warning) out.warning = warning;
   if (e.evidence) out.evidence = full ? e.evidence : excerpt(e.evidence, 300);
   if (e.tags.length) out.tags = e.tags;
   if (full) {
@@ -394,6 +473,37 @@ function summariseCandidates(c: ConflictCandidates): Record<string, unknown> {
   };
 }
 
+/** Hits within RELATIVE_CUTOFF of the best one: the rest answer a neighbouring question. */
+function nearTheBest(entries: KnowledgeEntry[]): KnowledgeEntry[] {
+  const best = Math.max(...entries.map((e) => e.relevance ?? 0));
+  // Relevance is rounded to hundredths; the epsilon keeps 0.83 - 0.05 from excluding 0.78.
+  return entries.filter((e) => e.relevance === undefined || e.relevance >= best - RELATIVE_CUTOFF - 1e-9);
+}
+
+function topicRow(t: AgentTopic): Record<string, unknown> {
+  return { path: t.path, entries: t.entries, ...(t.own ? { own: t.own } : {}), ...(t.conflicts ? { conflicts: t.conflicts } : {}) };
+}
+
+type EntryRead = { entry: Record<string, unknown>; relations: Awaited<ReturnType<KnowledgeBase['relationsOf']>> };
+
+/** One entry in full with the history links the reader may follow, or null when it may not read it. */
+async function readEntry(kb: KnowledgeBase, id: string): Promise<EntryRead | null> {
+  const entry = await kb.get(id);
+  if (!entry || !entryIsVisible(entry)) return null;
+  const relations = await kb.relationsOf(id);
+  for (const key of ['supersededBy', 'supersedes', 'conflictsWith'] as const) {
+    const visible: string[] = [];
+    for (const relatedId of relations[key]) {
+      const related = await kb.get(relatedId);
+      if (related && entryIsVisible(related)) visible.push(relatedId);
+    }
+    relations[key] = visible;
+  }
+  const summary = summariseEntry(entry, true);
+  if (entry.supersededBy && !relations.supersededBy.includes(entry.supersededBy)) delete summary.supersededBy;
+  return { entry: summary, relations };
+}
+
 const PATH_PARAMS = [
   { name: 'type', type: 'string', description: "Broad kind: 'library', 'tool', 'api', 'project', 'convention', 'hardware'…", required: false },
   { name: 'subtype', type: 'string', description: "Narrower kind: 'ml', 'web', 'build', 'gpu'…", required: false },
@@ -416,15 +526,24 @@ function makeTools(originOverride?: string): Tool[] {
     name: 'kb_query',
     description:
       'Look up what the shared knowledge base holds about a subject BEFORE relying on how a library, tool, API or ' +
-      'project behaves. Filter by type/subtype/topic (exact, case-insensitive), ask a free-text question, or both. ' +
-      'Returns current entries only; an entry with a warning is an unresolved conflict. A question returns only entries ' +
-      'relevant to it (each with its relevance), and none when nothing is. With neither a question nor a filter it returns ' +
-      "this project's and task's own entries. Call kb_topics to see what is on file.",
+      'project behaves. Ask a free-text question, filter by type/topic (exact, case-insensitive), or both. Returns ' +
+      'current entries only. A question returns only entries relevant to it, closest first, and none when nothing ' +
+      "is; with neither a question nor a filter it returns this project's and task's own entries. Each hit is brief: " +
+      'id, path (type/topic), title, scope, confidence, relevance and a one-line excerpt. `strong` marks a close ' +
+      'match (relevance 0.80 or more); a hit with a `warning` is an unresolved conflict. The excerpt is not the ' +
+      'claim: read the entries you will rely on in full with kb_get (`ids` reads several at once). Call kb_topics ' +
+      'to see what is on file.',
     parameters: [
       ...PATH_PARAMS,
       { name: 'question', type: 'string', description: 'What you want to know, in plain words; matched by meaning.', required: false },
       SCOPE_FILTER_PARAM,
-      { name: 'limit', type: 'integer', description: 'Max entries (default 8, max 50).', required: false },
+      { name: 'limit', type: 'integer', description: `Max hits (default ${QUERY_LIMIT}, max ${QUERY_MAX}).`, required: false },
+      {
+        name: 'full',
+        type: 'boolean',
+        description: 'Return each hit with a longer excerpt, its evidence and tags instead of the brief form. Rarely needed: kb_get reads entries whole.',
+        required: false,
+      },
     ],
     executor: withBase(async (kb, args) => {
       const question = str(args.question);
@@ -434,21 +553,25 @@ function makeTools(originOverride?: string): Tool[] {
       const ownOnly = !question && !filters.type && !filters.subtype && !filters.topic && scope !== 'global';
       // A named topic is what the reader asked for; the question only ranks it.
       const minRelevance = question && !filters.topic ? getKnowledgeConfig().minRelevance : undefined;
-      const entries = await kb.query({
+      const found = await kb.query({
         ...filters,
         text: question,
         minRelevance,
         ownOnly,
-        limit: typeof args.limit === 'number' ? args.limit : undefined,
+        limit: count(args.limit, QUERY_LIMIT, QUERY_MAX),
       });
-      const result: Record<string, unknown> = { count: entries.length, entries: entries.map((e) => summariseEntry(e, false)) };
+      const entries = minRelevance === undefined ? found : nearTheBest(found);
+      const result: Record<string, unknown> = {
+        count: entries.length,
+        entries: entries.map((e) => summariseEntry(e, flag(args.full) ? false : 'brief')),
+      };
       if (question && entries.length === 0) {
         const [closest] = minRelevance === undefined ? [] : await kb.query({ ...filters, text: question, limit: 1 });
         result.note = closest
           ? `Nothing on file is relevant to that question (the closest, "${closest.title}", has relevance ${closest.relevance ?? '?'}). Carry on without it, and record what you establish.`
           : 'Nothing on file matches that question. Carry on without it, and record what you establish.';
       } else if (ownOnly) {
-        result.note = `This project's and task's own knowledge${entries.length ? '' : ' (none yet)'}. Global knowledge comes back for a question or a type/subtype/topic; kb_topics shows what areas exist.`;
+        result.note = `This project's and task's own knowledge${entries.length ? '' : ' (none yet)'}. Global knowledge comes back for a question or a type/topic; kb_topics shows what areas exist.`;
       }
       return ok(result);
     }),
@@ -456,53 +579,65 @@ function makeTools(originOverride?: string): Tool[] {
 
   const kbGet: Tool = {
     name: 'kb_get',
-    description: 'Read one knowledge entry in full, with its history links (what superseded it, what it superseded, what it holds in conflict).',
-    parameters: [{ name: 'id', type: 'string', description: 'Entry id.', required: true }],
+    description:
+      'Read knowledge entries in full: the claim, its evidence, tags and provenance, with the history links (what ' +
+      'superseded it, what it superseded, what it holds in conflict). This is how to read the hits kb_query ' +
+      `returned: \`id\` for one, or \`ids\` (comma-separated, up to ${GET_MAX}) for several in one call.`,
+    parameters: [
+      { name: 'id', type: 'string', description: 'Entry id.', required: false },
+      { name: 'ids', type: 'string', description: `Several entry ids, comma-separated (up to ${GET_MAX}).`, required: false },
+    ],
     executor: withBase(async (kb, args) => {
-      const id = str(args.id);
-      if (!id) return fail('`id` is required.');
-      const entry = await kb.get(id);
-      if (!entry || !entryIsVisible(entry)) return fail('Knowledge entry is unavailable in this session scope.');
-      const relations = await kb.relationsOf(id);
-      for (const key of ['supersededBy', 'supersedes', 'conflictsWith'] as const) {
-        const visible: string[] = [];
-        for (const relatedId of relations[key]) {
-          const related = await kb.get(relatedId);
-          if (related && entryIsVisible(related)) visible.push(relatedId);
-        }
-        relations[key] = visible;
+      const ids = [...new Set([str(args.id), ...(list(args.ids) ?? [])].filter((id): id is string => !!id))];
+      if (ids.length === 0) return fail('`id` or `ids` is required.');
+      if (ids.length > GET_MAX) return fail(`At most ${GET_MAX} entries per call (got ${ids.length}); read the rest in another call.`);
+      if (args.ids === undefined) {
+        const one = await readEntry(kb, ids[0]);
+        return one ? ok(one) : fail('Knowledge entry is unavailable in this session scope.');
       }
-      const summary = summariseEntry(entry, true);
-      if (entry.supersededBy && !relations.supersededBy.includes(entry.supersededBy)) delete summary.supersededBy;
-      return ok({ entry: summary, relations });
+      const read = await Promise.all(ids.map((id) => readEntry(kb, id)));
+      const entries = read.filter((r): r is EntryRead => !!r);
+      const unavailable = ids.filter((_, i) => !read[i]);
+      if (entries.length === 0) return fail('None of those knowledge entries is available in this session scope.');
+      return ok({ count: entries.length, entries, ...(unavailable.length ? { unavailable } : {}) });
     }),
   };
 
   const kbTopics: Tool = {
     name: 'kb_topics',
     description:
-      "See what the knowledge base has on file. Without arguments: this project's and task's topics, and the rest " +
-      'as areas (type/subtype) with their sizes. With a type (and subtype): the topics in that area.',
-    parameters: [...PATH_PARAMS.slice(0, 2), SCOPE_FILTER_PARAM],
+      "See what the knowledge base has on file. Without arguments: this project's and task's topics, and every area " +
+      `(type) with its size. With a type (or a scope): that area's topics, largest first, ${TOPICS_PAGE} to a page.`,
+    parameters: [
+      ...PATH_PARAMS.filter((p) => p.name === 'type'),
+      SCOPE_FILTER_PARAM,
+      { name: 'page', type: 'integer', description: 'Which page of the area, from 1.', required: false },
+    ],
     executor: withBase(async (kb, args) => {
       const type = str(args.type);
-      const subtype = str(args.subtype);
       const scope = readScope(args.scope);
-      const topics = await kb.topics({ type, subtype, scope, visibleTo: visibleTo() });
-      if (type || subtype || scope) {
-        const shown = topics.slice(0, TOPICS_SHOWN);
+      const topics = await kb.topics({ type, scope, visibleTo: visibleTo() });
+      if (type || scope) {
+        const rows = agentTopics(topics).sort((a, b) => b.entries - a.entries || a.path.localeCompare(b.path));
+        const pages = Math.max(1, Math.ceil(rows.length / TOPICS_PAGE));
+        const page = count(args.page, 1, pages);
         return ok({
-          count: topics.length,
-          topics: shown,
-          ...(topics.length > shown.length
-            ? { more: topics.length - shown.length, note: 'Narrow by subtype, or ask kb_query a question.' }
-            : {}),
+          ...(type ? { area: type } : {}),
+          count: rows.length,
+          page,
+          pages,
+          topics: rows.slice((page - 1) * TOPICS_PAGE, page * TOPICS_PAGE).map(topicRow),
+          ...(page < pages ? { next: `Call again with page=${page + 1} for the next ${TOPICS_PAGE}, or ask kb_query a question.` } : {}),
         });
       }
+      const here = agentTopics(topics)
+        .filter((t) => t.own)
+        .sort((a, b) => b.own - a.own || a.path.localeCompare(b.path));
       return ok({
-        here: topics.filter((t) => t.own).map(({ type: t, subtype: s, topic, own, conflicts }) => ({ path: `${t}/${s}/${topic}`, entries: own, ...(conflicts ? { conflicts } : {}) })),
+        here: here.slice(0, HERE_SHOWN).map(({ path, own, conflicts }) => ({ path, entries: own, ...(conflicts ? { conflicts } : {}) })),
+        ...(here.length > HERE_SHOWN ? { hereMore: here.length - HERE_SHOWN } : {}),
         everywhere: topicAreas(topics),
-        note: "'here' is this project's and task's own knowledge. 'everywhere' is all of it, by area: pass a type (and subtype) to list an area's topics, or ask kb_query a question.",
+        note: "'here' is this project's and task's own knowledge. 'everywhere' is all of it, by area (type): pass a type to list an area's topics, or ask kb_query a question.",
       });
     }),
   };
@@ -541,7 +676,7 @@ function makeTools(originOverride?: string): Tool[] {
         origin: originOverride ?? origin(),
         workingDirectory: workingDirectory(),
       });
-      return ok({ entry: summariseEntry(entry, false) });
+      return ack(entry, { scope: scopeLabel(entry) });
     }),
   };
 
@@ -592,7 +727,7 @@ function makeTools(originOverride?: string): Tool[] {
         str(args.reason) ?? '',
         originOverride ?? origin(),
       );
-      return ok({ entry: summariseEntry(entry, false), supersedes: id });
+      return ack(entry, { scope: scopeLabel(entry), supersedes: id });
     }),
   };
 
@@ -608,7 +743,7 @@ function makeTools(originOverride?: string): Tool[] {
       if (!id) return fail('`id` is required.');
       await requireVisibleEntries(kb, [id]);
       const entry = await kb.retire(id, str(args.reason) ?? '');
-      return ok({ entry: summariseEntry(entry, false) });
+      return ack(entry, { status: entry.status });
     }),
   };
 
@@ -647,7 +782,7 @@ function makeTools(originOverride?: string): Tool[] {
       if (!winnerId) return fail('`winner_id` is required.');
       await requireVisibleEntries(kb, [winnerId, ...loserIds]);
       const entry = await kb.resolve({ winnerId, loserIds, reason: str(args.reason) ?? '', origin: originOverride ?? origin() });
-      return ok({ entry: summariseEntry(entry, false), superseded: loserIds.filter((l) => l !== winnerId) });
+      return ack(entry, { superseded: loserIds.filter((l) => l !== winnerId) });
     }),
   };
 
@@ -665,9 +800,10 @@ function makeTools(originOverride?: string): Tool[] {
       { name: 'confidence', type: 'string', description: "'verified', 'likely' or 'unverified'; defaults to the strongest source.", required: false },
     ],
     executor: withBase(async (kb, args) => {
-      await requireVisibleEntries(kb, list(args.ids) ?? []);
+      const ids = list(args.ids) ?? [];
+      await requireVisibleEntries(kb, ids);
       const entry = await kb.merge({
-        ids: list(args.ids) ?? [],
+        ids,
         title: str(args.title) ?? '',
         content: str(args.content) ?? '',
         evidence: str(args.evidence),
@@ -675,7 +811,7 @@ function makeTools(originOverride?: string): Tool[] {
         reason: str(args.reason) ?? '',
         origin: originOverride ?? origin(),
       });
-      return ok({ entry: summariseEntry(entry, false) });
+      return ack(entry, { superseded: [...new Set(ids)] });
     }),
   };
 
@@ -692,15 +828,16 @@ function makeTools(originOverride?: string): Tool[] {
       { name: 'conflict_note', type: 'string', description: 'What is disputed and what would settle it — the message the user sees.', required: true },
     ],
     executor: withBase(async (kb, args) => {
-      await requireVisibleEntries(kb, list(args.ids) ?? []);
+      const ids = list(args.ids) ?? [];
+      await requireVisibleEntries(kb, ids);
       const entry = await kb.flagConflict({
-        ids: list(args.ids) ?? [],
+        ids,
         title: str(args.title) ?? '',
         content: str(args.content) ?? '',
         conflictNote: str(args.conflict_note) ?? '',
         origin: originOverride ?? origin(),
       });
-      return ok({ entry: summariseEntry(entry, true) });
+      return ack(entry, { status: entry.status, superseded: [...new Set(ids)] });
     }),
   };
 

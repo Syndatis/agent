@@ -16,7 +16,7 @@ import request from 'supertest';
 
 import { createServerListener } from '../../../src/server/listener.js';
 import { runCodingAgent } from '../../../src/services/coding/runner.js';
-import { KnowledgeMcpBridge, knowledgeMcpBridge, KNOWLEDGE_MCP_PATH, resolveKnowledgeMcpUrl, type KnowledgeMcpLease } from '../../../src/services/KnowledgeMcpBridge.js';
+import { BRIDGE_ANSWER_MAX_CHARS, capAnswer, KnowledgeMcpBridge, knowledgeMcpBridge, KNOWLEDGE_MCP_PATH, resolveKnowledgeMcpUrl, type KnowledgeMcpLease } from '../../../src/services/KnowledgeMcpBridge.js';
 
 let directory: string;
 let bridge: KnowledgeMcpBridge;
@@ -100,7 +100,7 @@ test('Streamable HTTP exposes native tools, instructions, scoped reads and attri
   const client = await connect(issue());
   expect(client.getInstructions()).toContain('FIRST, on every new task');
   const listed = (await client.listTools()).tools;
-  expect(listed).toHaveLength(18);
+  expect(listed).toHaveLength(19);
   const hints = Object.fromEntries(listed.map((t) => [t.name, t.annotations]));
   // The GPU queue, so a Claude Code / Codex delegate can take its turn: not a
   // destructive call (Codex would ask first), and one wait stays under Codex's
@@ -117,16 +117,50 @@ test('Streamable HTTP exposes native tools, instructions, scoped reads and attri
     .toMatchObject({ ok: true, path: 'activity-log/general/general:default' });
   const logged = await call(client, 'activity_query');
   expect(logged.entries[0]).toMatchObject({ summary: 'Checked the bridge', session: 'test-general', outcome: 'done' });
-  expect(logged.entries[0].details).toContain('Session: test-general (codex)');
+  expect(hints.activity_get).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+  expect((await call(client, 'activity_get', { id: logged.entries[0].id })).details).toContain('Session: test-general (codex)');
   const add = await call(client, 'kb_add', { type: 'library', subtype: 'test', topic: 'checks', title: 'Scoped fact', content: 'Verified fact', scope: 'task', confidence: 'verified' });
-  expect(add).toMatchObject({ ok: true, isError: false, entry: { scope: 'task:general:default' } });
-  const full = await call(client, 'kb_get', { id: add.entry.id });
+  // The same acknowledgement as a native call: the id and where it was filed, not the entry.
+  expect(add).toEqual({ ok: true, isError: false, id: expect.any(String), path: 'library/checks', scope: 'task:general:default' });
+  const full = await call(client, 'kb_get', { id: add.id });
   expect(full.entry).toMatchObject({ origin: 'codex:test-general', learnedIn: directory });
-  expect((await call(client, 'kb_query')).entries.map((entry: { title: string }) => entry.title)).toEqual(['Scoped fact']);
+  expect((await call(client, 'kb_get', { ids: `${add.id},${hidden.id}` }))).toMatchObject({ count: 1, unavailable: [hidden.id] });
+  expect((await call(client, 'kb_query')).entries).toEqual([
+    { id: add.id, path: 'library/checks', title: 'Scoped fact', scope: 'task:general:default', confidence: 'verified', excerpt: 'Verified fact' },
+  ]);
   expect(await call(client, 'kb_get', { id: hidden.id })).toMatchObject({ ok: false, isError: true });
   expect(await call(client, 'kb_update', { id: hidden.id, reason: 'bad', content: 'overwrite' })).toMatchObject({ ok: false, isError: true });
   await expect(call(client, 'kb_query', { includeAllScopes: true })).rejects.toThrow();
   await expect(call(client, 'kb_query', { limit: 'all' })).rejects.toThrow();
+});
+
+test('no answer is longer than a provider will show: it is cut, stays JSON, and says how to ask for less', async () => {
+  const { kb } = await openKnowledgeBase();
+  const huge = await kb!.add({ type: 'project', subtype: 'test', topic: 'dump', title: 'A wiki dump', content: 'x'.repeat(100_000), scope: 'project', scopeId: 'general' });
+  const client = await connect(issue());
+  const result = await client.callTool({ name: 'kb_get', arguments: { id: huge.id } });
+  const text = (result.content as Array<{ text: string }>)[0].text;
+  expect(text.length).toBeLessThanOrEqual(BRIDGE_ANSWER_MAX_CHARS);
+  const answer = JSON.parse(text);
+  expect(answer).toMatchObject({ ok: true, truncated: true, hint: expect.stringContaining('cut to 40000 characters'), entry: { id: huge.id, title: 'A wiki dump' } });
+  expect(answer.entry.content).toMatch(/^x+…\[cut\]$/);
+  expect(result.isError).toBe(false);
+});
+
+test('a long answer loses list items from the end before any text is cut', () => {
+  const entries = Array.from({ length: 50 }, (_, i) => ({ id: `e${i}`, summary: `entry ${i} `.padEnd(1_000, '.') }));
+  const answer = JSON.parse(capAnswer(JSON.stringify({ ok: true, count: 50, entries }), 'activity_query', 10_000));
+  expect(JSON.stringify(answer).length).toBeLessThanOrEqual(10_000);
+  expect(answer).toMatchObject({ ok: true, count: 50, truncated: true, hint: expect.stringContaining('since/until') });
+  expect(answer.entries.length).toBeGreaterThan(5);
+  expect(answer.entries.map((e: { id: string }) => e.id)).toEqual(entries.slice(0, answer.entries.length).map((e) => e.id));
+  expect(answer.omitted).toEqual({ entries: 50 - answer.entries.length });
+  expect(answer.entries.every((e: { summary: string }) => e.summary.length === 1_000)).toBe(true);
+
+  expect(capAnswer('short', 'kb_query', 10)).toBe('short');
+  const plain = capAnswer('y'.repeat(500), 'kb_query', 200);
+  expect(plain.length).toBeLessThanOrEqual(200);
+  expect(plain).toContain('[truncated]');
 });
 
 test('credentials cannot be omitted, smuggled via a query, reused after a turn, or sent from a foreign origin', async () => {
@@ -163,7 +197,7 @@ test('legacy SSE authenticates GET and POST and binds each transport to its orig
   const hijack = await fetch(messagesUrl, { method: 'POST', headers: { ...headers(other), 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 99, method: 'tools/list' }) });
   expect(hijack.status).toBe(404);
   const added = await call(client, 'kb_add', { type: 'project', subtype: 'test', topic: 'scope', title: 'Mine', content: 'Local', scope: 'project' });
-  expect(added.entry.scope).toBe('project:general');
+  expect(added.scope).toBe('project:general');
   const second = await connect(other);
   expect((await call(second, 'kb_query')).entries).toEqual([]);
 });
