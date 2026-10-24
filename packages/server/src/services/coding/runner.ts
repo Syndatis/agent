@@ -129,6 +129,15 @@ Read-only access still forbids changes on both machines. Escalation does not exp
 Do not invent an offline-only fallback merely because the sandbox blocks the first attempt. Preserve the requested remote deliverable unless the user permits a fallback or the authorized escalation is unavailable or denied.
 Desktop-managed remote connections are not automatically attached to this CLI. Use SSH for authorized SSH work. If the task specifically requires a native remote Codex protocol, establish its actual endpoint and authentication; do not substitute SSH execution or guess a listener port and claim native success.`;
 
+// Codex's bubblewrap sandbox mounts a /dev of its own with no GPU in it, so
+// every ROCm, Vulkan or rocprofv3 command failed inside it and delegates
+// reported the machine as unable to run the GPU at all ("an external Codex
+// sandbox cannot open /dev/kfd", filed as a finding). An escalated command
+// runs outside the sandbox and reaches /dev/kfd and /dev/dri (checked on
+// codex-cli 0.163.0-alpha.11.1, 2026-10-24).
+const CODEX_GPU_INSTRUCTIONS = `GPU work:
+The sandbox has no GPU devices: /dev/kfd and /dev/dri do not exist inside it, so a ROCm/HIP or Vulkan program, rocminfo, rocprofv3 or a benchmark fails there ("No such file", "no devices found", "hipErrorNoDevice"). That is the sandbox, not the machine. Run each command that needs the GPU with sandbox_permissions="require_escalated" and a justification naming the measurement or run; building does not need it. Take the GPU with the hardware_queue tool before such a command and release it afterwards. In a read-only run, escalate only commands that run or measure, never ones that change files.`;
+
 export const runCodingAgent: CodingRunner = async (run, emit, permission, signal, askQuestion) => {
   const knowledge = knowledgeMcpBridge.issue({
     sessionId: run.sessionId ?? 'coding-task', provider: run.provider, projectDirectory: run.projectDirectory,
@@ -725,6 +734,6 @@ async function runCodex(run: CodingRun, emit: CodingEmitter, signal: AbortSignal
     // The only place Codex learns the knowledge protocol: it connects to the
     // MCP server but shows its `instructions` to the model nowhere (checked on
     // codex-cli 0.163.0-alpha.11.1 with a captured request).
-    child.stdin.end(`${knowledge.instructions}\n\n${CODEX_REMOTE_INSTRUCTIONS}\n\n---\n\nUser assignment:\n${run.prompt}`);
+    child.stdin.end(`${knowledge.instructions}\n\n${CODEX_REMOTE_INSTRUCTIONS}\n\n${CODEX_GPU_INSTRUCTIONS}\n\n---\n\nUser assignment:\n${run.prompt}`);
   });
 }

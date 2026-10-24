@@ -69,6 +69,8 @@ test.each([
   expect(input).toContain('If review denies the command, report the denial and reason; do not bypass it.');
   expect(input).toContain('Respect explicit user instructions');
   expect(input).toContain('Desktop-managed remote connections are not automatically attached');
+  // The sandbox has no /dev/kfd: GPU commands escalate rather than conclude the machine has no GPU.
+  expect(input).toContain('/dev/kfd and /dev/dri do not exist inside it');
   expect(input.endsWith(`User assignment:\n${prompt}`)).toBe(true);
 });
 
