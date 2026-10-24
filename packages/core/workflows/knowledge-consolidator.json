@@ -1,8 +1,8 @@
 {
   "name": "knowledge-consolidator",
-  "description": "Consolidate the shared knowledge base: survey every topic that holds more than one current entry (and look-alikes filed under different topics), investigate each cluster against evidence \u2014 sources, documentation, the code itself \u2014 and either settle it (one claim wins, or duplicates merge into one) or, when the evidence cannot decide, replace the contradicting entries with a single flagged entry that states both positions and signals the user. Ends with a report of what was settled and what still needs a human decision.",
-  "version": "1.0.0",
-  "initialState": "survey",
+  "description": "Consolidate the shared knowledge base. Given the near-duplicate clusters the nightly sweep found (the scheduled weekly pass passes them as `clusters`), or else after surveying the base itself, it reads each cluster, decides whether it is a duplicate, a series of snapshots of one piece of work, a contradiction, a misfiling or harmless overlap, and acts once: merge, keep the latest, settle on evidence, re-file, or \u2014 when the evidence cannot decide \u2014 replace the contradicting entries with one flagged entry that states both positions and signals the user. Ends with a report of what was settled and what still needs a human decision.",
+  "version": "2.0.0",
+  "initialState": "start",
   "descriptiveModeDefault": true,
   "defaultHistoryMode": "clear",
   "maxIterations": 400,
@@ -13,10 +13,19 @@
   ],
   "inputParameters": [
     {
+      "name": "clusters",
+      "type": "string",
+      "label": "Clusters",
+      "multiline": true,
+      "description": "The near-duplicate clusters to consolidate, as JSON: an array of {cluster, scope, relevance, entries: [{id, path, title}]} \u2014 what `GET /api/knowledge/duplicates` lists, and what the scheduled weekly pass passes. Empty: survey the base instead (see Scope).",
+      "required": false,
+      "defaultValue": ""
+    },
+    {
       "name": "scope",
       "type": "string",
-      "label": "Scope",
-      "description": "Limit the pass to part of the base: 'type', 'type/subtype' or 'type/subtype/topic' (e.g. 'library/ml' or 'library/ml/ggml'). Empty = the whole base.",
+      "label": "Scope (survey only)",
+      "description": "Without clusters, limit the survey to part of the base: 'type', 'type/subtype' or 'type/subtype/topic' (e.g. 'library/ml' or 'library/ml/ggml'). Empty = everything this run can see.",
       "required": false,
       "defaultValue": ""
     },
@@ -44,16 +53,35 @@
   ],
   "states": [
     {
+      "type": "Decision",
+      "name": "start",
+      "description": "Work on the clusters given, or survey the base when none were.",
+      "mode": "auto",
+      "transitions": [
+        {
+          "name": "given",
+          "target": "clusters",
+          "description": "Clusters were passed in: work through them.",
+          "condition": "String(params.get('clusters') || '').trim().length > 2"
+        },
+        {
+          "name": "survey",
+          "target": "survey",
+          "description": "No clusters given: survey the base for them."
+        }
+      ]
+    },
+    {
       "type": "SimpleTask",
       "name": "survey",
-      "description": "Survey the base and pick the clusters that need work.",
+      "description": "Without clusters given: survey the base and pick the clusters that need work.",
       "connectionId": "${mainConnection}",
       "abilities": [
         "knowledge:read",
         "knowledge:curate",
         "memory:write"
       ],
-      "prompt": "You are consolidating the shared knowledge base.\n\nScope: ${scope} (empty means everything).\n\n1. Call `kb_find_conflicts` with the scope split into type / subtype / topic (leave a part empty when the scope does not give it). It returns every type/subtype/topic with more than one current entry, plus pairs of entries that read alike although filed under different topics.\n2. Read each group and each pair (`kb_get` for the full text when an excerpt is not enough) and decide what it is:\n   - `contradiction`: the entries make incompatible claims about the same thing;\n   - `duplicate`: they make the same claim (possibly with different detail);\n   - `overlap`: they cover different aspects of one subject and are fine side by side;\n   - `misfiled`: a look-alike pair that belongs under one topic.\n   Only contradictions, duplicates and misfiled pairs need work. Leave overlaps alone.\n3. Store the work list with `memory_set('clusters', <JSON array>)`, one element per cluster: `{\"kind\": \"contradiction\"|\"duplicate\"|\"misfiled\", \"ids\": [..], \"path\": \"type/subtype/topic\", \"summary\": \"<one line: what disagrees or repeats>\"}`. An empty array is a valid result.\n4. Take `next`.\n\nTwo notes on where things live. Workflow memory (`memory_set`) is this run's own bookkeeping \u2014 the cluster list, what you decided about each \u2014 and it is gone when the run ends; the knowledge base holds the claims themselves and outlives every run. They are different stores, and nothing belongs in both.\n\nYou see the knowledge visible to this run: global entries, plus this project's and this task's. Entries are scoped, and two entries in DIFFERENT scopes are never duplicates of each other \u2014 one is true everywhere and the other only inside a project \u2014 so consolidation happens within a scope, never across. `kb_merge` and `kb_flag_conflict` refuse a cross-scope pair; if two such entries really are the same claim, the fix is to re-file one with `kb_update` and its new `scope` first, and say why in the report.",
+      "prompt": "You are consolidating the shared knowledge base. No clusters were given to this run, so find them.\n\nScope: ${scope} (empty means everything this run can see).\n\n1. Call `kb_find_conflicts` with the scope split into type / subtype / topic (leave a part empty when the scope does not give it). It returns every type/subtype/topic with more than one current entry, plus pairs of entries that read alike although filed under different topics.\n2. Read each group and each pair (`kb_get` for the full text when an excerpt is not enough) and decide what it is:\n   - `contradiction`: the entries make incompatible claims about the same thing;\n   - `duplicate`: they make the same claim (possibly with different detail);\n   - `overlap`: they cover different aspects of one subject and are fine side by side;\n   - `misfiled`: a look-alike pair that belongs under one topic.\n   Only contradictions, duplicates and misfiled pairs need work. Leave overlaps alone.\n3. Store the work list with `memory_set('clusters', <JSON array>)`, one element per cluster: `{\"kind\": \"contradiction\"|\"duplicate\"|\"misfiled\", \"ids\": [..], \"path\": \"type/subtype/topic\", \"summary\": \"<one line: what disagrees or repeats>\"}`. An empty array is a valid result.\n4. Take `next`.\n\nTwo notes on where things live. Workflow memory (`memory_set`) is this run's own bookkeeping \u2014 the cluster list, what you decided about each \u2014 and it is gone when the run ends; the knowledge base holds the claims themselves and outlives every run. They are different stores, and nothing belongs in both.\n\nYou see the knowledge visible to this run: global entries, plus this project's and this task's. Entries are scoped, and two entries in DIFFERENT scopes are never duplicates of each other \u2014 one is true everywhere and the other only inside a project \u2014 so consolidation happens within a scope, never across. `kb_merge` and `kb_flag_conflict` refuse a cross-scope pair; when a global entry and a narrower one really are the same claim, keep them as one cluster anyway: the investigation keeps the global one and retires the narrower.",
       "transitions": [
         {
           "name": "next",
@@ -65,10 +93,10 @@
     {
       "type": "Foreach",
       "name": "clusters",
-      "description": "Investigate and act on each cluster in turn.",
+      "description": "Investigate and act on each cluster in turn: the ones given, or the ones the survey stored.",
       "collectionProvider": {
         "type": "expression",
-        "expression": "JSON.parse(memory['clusters'] || '[]')",
+        "expression": "JSON.parse(memory['clusters'] || params.get('clusters') || '[]')",
         "trusted": true
       },
       "iteratorParam": "cluster",
@@ -79,10 +107,11 @@
     {
       "type": "SimpleTask",
       "name": "investigate",
-      "description": "Gather evidence for one cluster and settle it, or flag it.",
+      "description": "Read one cluster, decide what it is, and settle it, or flag it.",
       "connectionId": "${mainConnection}",
       "abilities": [
         "knowledge:read",
+        "knowledge:write",
         "knowledge:curate",
         "internet:search",
         "internet:fetch",
@@ -91,7 +120,7 @@
         "file:list",
         "memory:write"
       ],
-      "prompt": "Consolidate ONE cluster of knowledge-base entries.\n\nCluster #${clusterIndex}: ${cluster}\nProject directory available as evidence (may be empty): ${projectFolder}\n\n1. Read every entry in full with `kb_get` \u2014 the claim, its evidence, its confidence and history.\n2. Obtain evidence of your own before deciding: the primary source when there is one (official documentation, the library's own code, a changelog for the version in question, the project's source under the project directory), or a reproduction. An entry's confidence is a hint, not evidence.\n3. Act, exactly once:\n   - The evidence shows one entry is right and the others wrong or outdated \u2192 `kb_resolve` with the winner and the losers, and the evidence as the reason. If the winner itself needs a correction, `kb_update` it afterwards.\n   - They say the same thing \u2192 `kb_merge` them into one complete entry (keep every detail that was true; combine the evidence).\n   - A look-alike pair is misfiled \u2192 `kb_update` the misfiled one with the right `topic`, or merge if it is a duplicate.\n   - The entries contradict each other and the evidence you could obtain does NOT settle it \u2192 `kb_flag_conflict`: one consolidated entry stating each position with the evidence it has, and a `conflict_note` telling the user what is disputed and what would settle it. Never pick a side you cannot support.\n4. Record what you did with `memory_set('outcome_${clusterIndex}', '<kind> | <ids> | <action taken: resolved/merged/refiled/flagged> | <one line of reasoning> | <resulting entry id>')`, then take `next`.\n\nEvery entry in one cluster is in the same scope; if a resolution would need an entry from another scope, record that in the outcome rather than forcing it.",
+      "prompt": "Consolidate ONE cluster of knowledge-base entries.\n\nCluster #${clusterIndex}: ${cluster}\nProject directory available as evidence (may be empty): ${projectFolder}\n\nA cluster is a set of entries whose text reads alike (the nightly sweep pairs entries at relevance 0.85 or above) or that the survey grouped. Reading alike does not make them duplicates; decide what they are.\n\n1. Read every entry in full with `kb_get`: the claim, its evidence, its confidence, its scope and history. Where `kb_get` takes `ids` (comma-separated), read them in one call.\n2. Decide what the cluster is:\n   - `duplicate`: they make the same claim, possibly with different detail. No outside evidence is needed: the entries are the evidence.\n   - `series`: successive measurements, run results or snapshots of one piece of work (dated, per commit, per run). The newest usually says what is still true; the earlier ones are history.\n   - `contradiction`: incompatible claims about the same thing.\n   - `misfiled`: the same claim filed under two topics.\n   - `overlap`: different aspects of one subject, fine side by side.\n3. Act, exactly once:\n   - duplicate or misfiled \u2192 `kb_merge` them into one complete entry (keep every detail, version and caveat that was true; the evidence is combined for you), or `kb_update` the misfiled one's `topic` when it is not a duplicate after all.\n   - series \u2192 `kb_resolve` with the newest as the winner when it carries what still holds, or `kb_merge` them into one entry stating the conclusion with the numbers that matter. Entries that only record what a run did, with nothing lasting in them, belong in the activity log, not the base: `kb_retire` them with that reason.\n   - contradiction \u2192 obtain evidence of your own first: the primary source (official documentation, the library's own code, a changelog for the version in question, the project's source under the project directory) or a reproduction. An entry's confidence is a hint, not evidence. Then `kb_resolve` with the winner, the losers and the evidence as the reason (and `kb_update` the winner if it needs a correction), or, when the evidence you could obtain does NOT settle it, `kb_flag_conflict`: one entry stating each position with its evidence, and a `conflict_note` telling the user what is disputed and what would settle it. Never pick a side you cannot support.\n   - overlap \u2192 leave them alone.\n4. Record what you did with `memory_set('outcome_${clusterIndex}', '<cluster id or path> | <kind> | <ids> | <action taken: merged/resolved/flagged/refiled/retired/left alone> | <one line of reasoning> | <resulting entry id>')`, then take `next`.\n\nScopes. You see global entries plus this run's project and task. `kb_merge` and `kb_flag_conflict` refuse entries from different scopes. When a global entry and a project or task entry say the same thing, the global one stands: `kb_retire` the narrower one with \"duplicate of <global id>\" as the reason, unless it adds something only true in the project, in which case leave both. Never move a project's entry to global to make a merge possible. An entry `kb_get` cannot read is outside this run's scope: note it in the outcome and leave it.",
       "transitions": [
         {
           "name": "next",
@@ -109,7 +138,7 @@
         "knowledge:read",
         "knowledge:curate"
       ],
-      "prompt": "The consolidation pass is complete. Everything recorded during it:\n$memory()\n\nCall `kb_pending_conflicts` to list every unresolved conflict entry in the base (including ones from earlier passes).\n\nWrite the report:\n1. **Needs your decision** \u2014 first, and prominently: each unresolved conflict entry with its id, title, the positions, and the `conflict_note` (what would settle it). Say plainly that these await the user.\n2. **Settled** \u2014 each cluster that was resolved, merged or refiled: what changed and on what evidence.\n3. **Left alone** \u2014 clusters the survey judged to be harmless overlap, if any.\n4. **Coverage** \u2014 the scope examined and how many entries it held.\n\nSubmit it with `submit_report`.",
+      "prompt": "The consolidation pass is complete. Everything recorded during it:\n$memory()\n\nCall `kb_pending_conflicts` to list every unresolved conflict entry in the base (including ones from earlier passes).\n\nWrite the report:\n1. **Needs your decision** \u2014 first, and prominently: each unresolved conflict entry with its id, title, the positions, and the `conflict_note` (what would settle it). Say plainly that these await the user.\n2. **Settled** \u2014 each cluster that was resolved, merged or refiled: what changed and on what evidence.\n3. **Left alone** \u2014 clusters the survey judged to be harmless overlap, if any.\n4. **Coverage** \u2014 how many clusters were given or found, and how many entries they held.\n\nSubmit it with `submit_report`.",
       "requiredTransition": "submit_report",
       "requiredParams": [
         {

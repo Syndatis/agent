@@ -16,8 +16,7 @@
  * under another connection) or a write failed (whether it landed is unknown).
  */
 import type {
-  KnowledgeScope,
-  KnowledgeStatus,
+  EntryMetadata,
   KnowledgeStore,
   RelationQuery,
   StoreEmbeddingDef,
@@ -27,16 +26,7 @@ import type {
   StoreRelationTypeDef,
 } from './types.js';
 
-export interface EntryMetadata {
-  id: string;
-  type: string;
-  subtype: string;
-  topic: string;
-  scope: KnowledgeScope;
-  scopeId?: string;
-  status: KnowledgeStatus;
-  updatedAt: string;
-}
+export type { EntryMetadata };
 
 /** The properties a metadata row is made of: what an engine that can project is asked for. */
 export const METADATA_COLUMNS = ['type', 'subtype', 'topic', 'scope', 'scope_id', 'status', 'updated_at'];

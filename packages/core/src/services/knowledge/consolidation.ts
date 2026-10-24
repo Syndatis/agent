@@ -1,0 +1,559 @@
+/**
+ * Consolidation that runs without being asked. In two weeks of October 2026
+ * agents wrote 3,265 entries, 54% of the claims among them had an older live
+ * neighbour at relevance 0.85 or above, and the base reported no conflict:
+ * the `knowledge-consolidator` workflow had never run, and nothing else
+ * looked.
+ *
+ * Two stages, so a model only ever looks at a short list:
+ *
+ * 1. **The nightly sweep** (no model). Every live claim written since the
+ *    last sweep is probed against its nearest live neighbours; pairs at
+ *    relevance ≥ 0.85 that some reader could see together are kept, and
+ *    clustered. Pairs persist between sweeps, so each sweep only probes what
+ *    changed, and a pair drops out once either side is superseded.
+ * 2. **The weekly pass** (a model): the consolidator workflow, on the
+ *    clusters nobody has reviewed yet. The server schedules both; this module
+ *    is the part that needs no server.
+ *
+ * The state is a JSON file beside the knowledge database
+ * (`~/.synagent/knowledge/consolidation.json`): the clusters describe that
+ * base and are meaningless for any other, so the file records which base it
+ * was written for and is ignored when the base moves. It can be read by hand
+ * and written without the server running.
+ */
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { isClaim, type KnowledgeBase } from './KnowledgeBase.js';
+import type { EntryMetadata, KnowledgeEntry, KnowledgeScope } from './types.js';
+
+/**
+ * Two claims at least this close are the same claim, or the same campaign
+ * told twice. In `kb_query`'s units (1 − distance / 607, roughly the cosine
+ * similarity): the October 2026 duplicate probe counted 43 of 80 new claims
+ * with an older neighbour at 0.85 or above, 14 at 0.92 or above.
+ */
+export const DEFAULT_DUPLICATE_RELEVANCE = 0.85;
+/** Neighbours a probe keeps; a claim with more than this many duplicates still clusters through them. */
+const NEIGHBOURS_PER_PROBE = 8;
+/** Probes per sweep. ~2 engine calls each; the rest wait for the next sweep. */
+const DEFAULT_MAX_PROBES = 1_000;
+const DEFAULT_MAX_CLUSTERS_PER_RUN = 25;
+const DEFAULT_HOUR = 3;
+const DEFAULT_WEEKDAY = 0;
+/**
+ * The watermark is set this far before the listing: an entry whose write
+ * landed in the store just after the listing began must not be skipped for
+ * good. Probing a few entries twice costs nothing.
+ */
+const WATERMARK_SLACK_MS = 60_000;
+/** A lock older than this is a process that died holding it. */
+const LOCK_STALE_MS = 6 * 60 * 60_000;
+const STATE_VERSION = 1;
+
+// ---- configuration ----------------------------------------------------------------
+
+export interface ConsolidationConfig {
+  /** The nightly near-duplicate sweep. */
+  nightly: boolean;
+  /** The weekly model pass on the clusters the sweeps found. */
+  weekly: boolean;
+  /** Local hour the nightly sweep runs at, and the weekly pass after it. */
+  hour: number;
+  /** Day of the weekly pass, 0 = Sunday. */
+  weekday: number;
+  /** The weekly pass's connection; the default connection when absent. */
+  connectionId?: string;
+  threshold: number;
+  maxProbesPerSweep: number;
+  maxClustersPerRun: number;
+  stateFile: string;
+  /** False when SYNDATIS_KB_CONSOLIDATION_DISABLED=1: nothing runs on a timer (a hand trigger still does). */
+  scheduled: boolean;
+}
+
+/**
+ * Read from the `consolidation` key of `~/.synagent/plugins/knowledge-base.json`:
+ * `{ "nightly": true, "weekly": true, "hour": 3, "weekday": 0, "connectionId": "…" }`.
+ */
+export function resolveConsolidationConfig(
+  pluginConfig: Record<string, unknown>,
+  env: Readonly<Record<string, string | undefined>>,
+  dbPath: string,
+): ConsolidationConfig {
+  const raw = pluginConfig.consolidation;
+  const c = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const int = (v: unknown, min: number, max: number): number | undefined =>
+    typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : undefined;
+  const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+  const threshold = typeof c.threshold === 'number' && c.threshold > 0 && c.threshold < 1 ? c.threshold : DEFAULT_DUPLICATE_RELEVANCE;
+  return {
+    nightly: c.nightly !== false,
+    weekly: c.weekly !== false,
+    hour: int(c.hour, 0, 23) ?? DEFAULT_HOUR,
+    weekday: int(c.weekday, 0, 6) ?? DEFAULT_WEEKDAY,
+    connectionId: str(c.connectionId),
+    threshold,
+    maxProbesPerSweep: int(c.maxProbesPerSweep, 1, 1_000_000) ?? DEFAULT_MAX_PROBES,
+    maxClustersPerRun: int(c.maxClustersPerRun, 1, 1_000) ?? DEFAULT_MAX_CLUSTERS_PER_RUN,
+    stateFile: str(env.SYNDATIS_KB_CONSOLIDATION_FILE) ?? str(c.stateFile) ?? path.join(path.dirname(dbPath), 'consolidation.json'),
+    scheduled: env.SYNDATIS_KB_CONSOLIDATION_DISABLED !== '1',
+  };
+}
+
+// ---- state ------------------------------------------------------------------------
+
+export interface PairEnd {
+  id: string;
+  title: string;
+}
+
+/** Two live claims that read alike, found by a sweep. `a.id < b.id`. */
+export interface DuplicatePair {
+  a: PairEnd;
+  b: PairEnd;
+  relevance: number;
+  foundAt: string;
+  /** A consolidation run was given this pair and finished: it is not proposed again. */
+  reviewedAt?: string;
+}
+
+export interface ClusterMember {
+  id: string;
+  /** `type/subtype/topic` */
+  path: string;
+  title: string;
+  scope: KnowledgeScope;
+  scopeId?: string;
+  updatedAt: string;
+}
+
+/**
+ * Claims connected by near-duplicate pairs, all visible to one reader: global
+ * entries plus at most one project's or one task's. That reader is where a
+ * consolidation run must stand to read and merge them.
+ */
+export interface DuplicateCluster {
+  /** Derived from the members, so it changes when they do. */
+  id: string;
+  /** The one non-global scope among the members, or global. */
+  scope: KnowledgeScope;
+  scopeId?: string;
+  members: ClusterMember[];
+  pairs: Array<{ a: string; b: string; relevance: number }>;
+  strongest: number;
+  foundAt: string;
+  /** Every pair in it has been through a consolidation run. */
+  reviewed: boolean;
+}
+
+export interface SweepRecord {
+  startedAt: string;
+  finishedAt?: string;
+  trigger: string;
+  /** Live claims, the population probed against. */
+  examined: number;
+  probed: number;
+  /** Changed entries left for the next sweep by the per-sweep cap. */
+  remaining: number;
+  newPairs: number;
+  clusters: number;
+  pending: number;
+  error?: string;
+  interrupted?: boolean;
+}
+
+export interface WeeklyRun {
+  sessionId?: string;
+  title: string;
+  projectId: string;
+  taskId: string;
+  clusters: number;
+  status: string;
+  error?: string;
+}
+
+export interface WeeklyRecord {
+  startedAt: string;
+  finishedAt?: string;
+  trigger: string;
+  connectionId?: string;
+  runs: WeeklyRun[];
+  /** Why nothing (more) ran. */
+  skipped?: string;
+  /** Clusters whose project or task no longer exists, so no run can stand there. */
+  orphaned?: Array<{ scope: KnowledgeScope; scopeId?: string; clusters: number }>;
+}
+
+export interface ConsolidationLock {
+  pid: number;
+  at: string;
+}
+
+export interface ConsolidationState {
+  version: number;
+  /** The knowledge database the state describes. */
+  dbPath?: string;
+  /** Live claims updated after this have not been probed yet. */
+  watermark?: string;
+  lastSweep?: SweepRecord;
+  lastWeekly?: WeeklyRecord;
+  pairs: DuplicatePair[];
+  clusters: DuplicateCluster[];
+  /** Held by the process sweeping or running a pass; two servers share one ~/.synagent. */
+  locks?: { sweep?: ConsolidationLock; weekly?: ConsolidationLock };
+}
+
+export function emptyConsolidationState(dbPath?: string): ConsolidationState {
+  return { version: STATE_VERSION, dbPath, pairs: [], clusters: [] };
+}
+
+/**
+ * The state file. Reads and writes are synchronous, so a read-modify-write
+ * (`update`) cannot interleave with another in this process; across processes
+ * the locks in the file keep two sweeps apart.
+ */
+export class ConsolidationStateStore {
+  constructor(
+    readonly filePath: string,
+    private readonly dbPath?: string,
+  ) {}
+
+  load(): ConsolidationState {
+    let raw: string;
+    try {
+      raw = fs.readFileSync(this.filePath, 'utf8');
+    } catch {
+      return emptyConsolidationState(this.dbPath);
+    }
+    try {
+      const parsed = JSON.parse(raw) as Partial<ConsolidationState>;
+      if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.pairs) || !Array.isArray(parsed.clusters)) {
+        throw new Error('not a consolidation state');
+      }
+      // Pairs name entry ids of one base; against another they are noise.
+      if (this.dbPath && parsed.dbPath && path.resolve(parsed.dbPath) !== path.resolve(this.dbPath)) {
+        return emptyConsolidationState(this.dbPath);
+      }
+      return { ...emptyConsolidationState(this.dbPath), ...parsed, version: STATE_VERSION } as ConsolidationState;
+    } catch (err) {
+      // Derived data: the next sweep rebuilds it, losing only the review marks.
+      console.warn(`[knowledge-consolidation] ignoring unreadable ${this.filePath}: ${err instanceof Error ? err.message : String(err)}`);
+      return emptyConsolidationState(this.dbPath);
+    }
+  }
+
+  save(state: ConsolidationState): void {
+    fs.mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
+    const tmp = `${this.filePath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify({ ...state, version: STATE_VERSION, dbPath: this.dbPath ?? state.dbPath }, null, 1)}\n`, { mode: 0o600 });
+    fs.renameSync(tmp, this.filePath);
+  }
+
+  update<T>(mutate: (state: ConsolidationState) => T): T {
+    const state = this.load();
+    const out = mutate(state);
+    this.save(state);
+    return out;
+  }
+
+  /**
+   * Take `kind`'s lock for this process. False when another live process
+   * holds it; a lock left by a dead or long-gone process is taken over.
+   */
+  tryLock(kind: 'sweep' | 'weekly', now: Date = new Date()): boolean {
+    return this.update((state) => {
+      const held = state.locks?.[kind];
+      if (held && held.pid !== process.pid && lockIsLive(held, now)) return false;
+      state.locks = { ...state.locks, [kind]: { pid: process.pid, at: now.toISOString() } };
+      return true;
+    });
+  }
+
+  unlock(kind: 'sweep' | 'weekly'): void {
+    this.update((state) => {
+      if (state.locks?.[kind]?.pid === process.pid) delete state.locks[kind];
+    });
+  }
+}
+
+function lockIsLive(lock: ConsolidationLock, now: Date): boolean {
+  if (now.getTime() - Date.parse(lock.at) > LOCK_STALE_MS) return false;
+  try {
+    process.kill(lock.pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM: it exists, it is just not ours to signal.
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
+// ---- the sweep -----------------------------------------------------------------------
+
+export interface SweepOptions {
+  threshold?: number;
+  maxProbes?: number;
+  trigger?: string;
+  now?: () => Date;
+  /** Checked between probes; what was probed before it fired is kept. */
+  signal?: AbortSignal;
+}
+
+export interface SweepResult {
+  pairs: DuplicatePair[];
+  clusters: DuplicateCluster[];
+  watermark?: string;
+  record: SweepRecord;
+}
+
+/**
+ * One sweep: the pairs still standing from `previous`, plus those found by
+ * probing every live claim updated after its watermark (oldest first, at most
+ * `maxProbes`; the watermark advances to the last one probed, so the rest are
+ * next). The base is listed by metadata; only probed entries are read in full.
+ */
+export async function sweepNearDuplicates(
+  kb: KnowledgeBase,
+  previous: ConsolidationState,
+  options: SweepOptions = {},
+): Promise<SweepResult> {
+  const now = options.now ?? (() => new Date());
+  const threshold = options.threshold ?? DEFAULT_DUPLICATE_RELEVANCE;
+  const maxProbes = Math.max(1, options.maxProbes ?? DEFAULT_MAX_PROBES);
+  const startedAt = now().toISOString();
+  const listedAt = now().getTime();
+
+  const live = (await kb.liveMetadata()).filter(isClaim);
+  const byId = new Map(live.map((m) => [m.id, m]));
+
+  const pairs = new Map<string, DuplicatePair>();
+  for (const p of previous.pairs) {
+    const a = byId.get(p.a.id);
+    const b = byId.get(p.b.id);
+    if (a && b && seenTogether(a, b)) pairs.set(pairKey(p.a.id, p.b.id), { ...p, a: { ...p.a }, b: { ...p.b } });
+  }
+
+  const changed = live
+    .filter((m) => !previous.watermark || m.updatedAt > previous.watermark)
+    .sort((x, y) => x.updatedAt.localeCompare(y.updatedAt) || x.id.localeCompare(y.id));
+  // Entries sharing the cut's timestamp go in with it: the watermark cannot split them.
+  let take = Math.min(maxProbes, changed.length);
+  while (take < changed.length && changed[take].updatedAt === changed[take - 1].updatedAt) take += 1;
+
+  let watermark = previous.watermark;
+  let probed = 0;
+  let newPairs = 0;
+  let interrupted = false;
+  for (let i = 0; i < take; i++) {
+    const m = changed[i];
+    if (options.signal?.aborted) {
+      interrupted = true;
+      break;
+    }
+    const entry = await kb.get(m.id);
+    if (entry && entry.status !== 'superseded') {
+      const near = await kb.neighbours(`${entry.title}\n${entry.content}`, {
+        limit: NEIGHBOURS_PER_PROBE,
+        minRelevance: threshold,
+        keep: (n) => n.id !== m.id && byId.has(n.id) && seenTogether(m, byId.get(n.id)!),
+      });
+      for (const n of near) {
+        if (n.relevance === undefined || n.relevance < threshold) continue;
+        const key = pairKey(m.id, n.id);
+        const known = pairs.get(key);
+        if (known) {
+          known.relevance = Math.max(known.relevance, n.relevance);
+          titleOf(known, m.id, entry.title);
+          titleOf(known, n.id, n.title);
+          continue;
+        }
+        const [a, b] = [{ id: m.id, title: entry.title }, { id: n.id, title: n.title }].sort((x, y) => x.id.localeCompare(y.id));
+        pairs.set(key, { a, b, relevance: n.relevance, foundAt: startedAt });
+        newPairs += 1;
+      }
+    }
+    probed += 1;
+    // Only past a whole timestamp: a sweep cut short inside a run of equal
+    // timestamps must not leave the rest of the run behind the watermark.
+    if (i + 1 === take || changed[i + 1].updatedAt !== m.updatedAt) watermark = m.updatedAt;
+  }
+  if (!interrupted && take === changed.length) {
+    const listed = new Date(listedAt - WATERMARK_SLACK_MS).toISOString();
+    if (!previous.watermark || listed > previous.watermark) watermark = listed;
+  }
+
+  const allPairs = [...pairs.values()];
+  const clusters = clusterPairs(allPairs, byId);
+  return {
+    pairs: allPairs,
+    clusters,
+    watermark,
+    record: {
+      startedAt,
+      finishedAt: now().toISOString(),
+      trigger: options.trigger ?? 'manual',
+      examined: live.length,
+      probed,
+      remaining: changed.length - probed,
+      newPairs,
+      clusters: clusters.length,
+      pending: clusters.filter((c) => !c.reviewed).length,
+      ...(interrupted ? { interrupted: true } : {}),
+    },
+  };
+}
+
+/**
+ * Fold a sweep into the state as it is NOW: a run that finished while the
+ * sweep was probing may have marked pairs reviewed, and those marks win.
+ */
+export function applySweep(state: ConsolidationState, result: SweepResult): void {
+  const reviewed = new Map(state.pairs.filter((p) => p.reviewedAt).map((p) => [pairKey(p.a.id, p.b.id), p.reviewedAt!]));
+  state.pairs = result.pairs.map((p) => {
+    const at = p.reviewedAt ?? reviewed.get(pairKey(p.a.id, p.b.id));
+    return at ? { ...p, reviewedAt: at } : p;
+  });
+  const marks = new Map(state.pairs.map((p) => [pairKey(p.a.id, p.b.id), p.reviewedAt]));
+  state.clusters = result.clusters
+    .map((c) => ({ ...c, reviewed: c.pairs.every((p) => !!marks.get(pairKey(p.a, p.b))) }))
+    .sort(byPriority);
+  state.watermark = result.watermark;
+  state.lastSweep = { ...result.record, pending: state.clusters.filter((c) => !c.reviewed).length };
+}
+
+/** A consolidation run finished with these clusters: none of their pairs is proposed again. */
+export function markClustersReviewed(state: ConsolidationState, clusterIds: string[], at: string): number {
+  const wanted = new Set(clusterIds);
+  const keys = new Set<string>();
+  for (const c of state.clusters) {
+    if (!wanted.has(c.id)) continue;
+    for (const p of c.pairs) keys.add(pairKey(p.a, p.b));
+    c.reviewed = true;
+  }
+  let marked = 0;
+  for (const p of state.pairs) {
+    if (!p.reviewedAt && keys.has(pairKey(p.a.id, p.b.id))) {
+      p.reviewedAt = at;
+      marked += 1;
+    }
+  }
+  if (state.lastSweep) state.lastSweep.pending = state.clusters.filter((c) => !c.reviewed).length;
+  return marked;
+}
+
+/**
+ * Join pairs into clusters, strongest first. A pair that would put two
+ * different projects' or tasks' entries into one cluster is left out of it:
+ * no reader sees both, so no run could consolidate them.
+ */
+export function clusterPairs(pairs: DuplicatePair[], meta: Map<string, EntryMetadata>): DuplicateCluster[] {
+  const parent = new Map<string, string>();
+  const home = new Map<string, string>();
+  const find = (id: string): string => {
+    let root = id;
+    while (parent.get(root) !== root) root = parent.get(root)!;
+    parent.set(id, root);
+    return root;
+  };
+  const add = (id: string) => {
+    if (parent.has(id)) return;
+    parent.set(id, id);
+    home.set(id, homeOf(meta.get(id)!));
+  };
+
+  const accepted: DuplicatePair[] = [];
+  const ordered = pairs
+    .filter((p) => meta.has(p.a.id) && meta.has(p.b.id))
+    .sort((x, y) => y.relevance - x.relevance || pairKey(x.a.id, x.b.id).localeCompare(pairKey(y.a.id, y.b.id)));
+  for (const p of ordered) {
+    add(p.a.id);
+    add(p.b.id);
+    const ra = find(p.a.id);
+    const rb = find(p.b.id);
+    if (ra !== rb) {
+      const ha = home.get(ra)!;
+      const hb = home.get(rb)!;
+      if (ha && hb && ha !== hb) continue;
+      parent.set(rb, ra);
+      home.set(ra, ha || hb);
+    }
+    accepted.push(p);
+  }
+
+  const byRoot = new Map<string, DuplicatePair[]>();
+  for (const p of accepted) {
+    const root = find(p.a.id);
+    byRoot.set(root, [...(byRoot.get(root) ?? []), p]);
+  }
+  const clusters: DuplicateCluster[] = [];
+  for (const group of byRoot.values()) {
+    const titles = new Map<string, string>();
+    for (const p of group) {
+      if (p.a.title) titles.set(p.a.id, p.a.title);
+      if (p.b.title) titles.set(p.b.id, p.b.title);
+    }
+    const ids = [...new Set(group.flatMap((p) => [p.a.id, p.b.id]))].sort();
+    const members = ids.map((id) => {
+      const m = meta.get(id)!;
+      return { id, path: `${m.type}/${m.subtype}/${m.topic}`, title: titles.get(id) ?? '', scope: m.scope, scopeId: m.scopeId, updatedAt: m.updatedAt };
+    });
+    const local = members.find((m) => m.scope !== 'global');
+    clusters.push({
+      id: `dup-${createHash('sha1').update(ids.join('|')).digest('hex').slice(0, 12)}`,
+      scope: local?.scope ?? 'global',
+      ...(local?.scopeId ? { scopeId: local.scopeId } : {}),
+      members,
+      pairs: group.map((p) => ({ a: p.a.id, b: p.b.id, relevance: p.relevance })),
+      strongest: Math.max(...group.map((p) => p.relevance)),
+      foundAt: group.map((p) => p.foundAt).sort()[0],
+      reviewed: group.every((p) => !!p.reviewedAt),
+    });
+  }
+  return clusters.sort(byPriority);
+}
+
+/** Unreviewed first, then the closest. */
+function byPriority(x: DuplicateCluster, y: DuplicateCluster): number {
+  return Number(x.reviewed) - Number(y.reviewed) || y.strongest - x.strongest || x.id.localeCompare(y.id);
+}
+
+/**
+ * The clusters as the consolidator workflow takes them (its `clusters`
+ * input): ids, where each entry is filed and its title. The run reads the
+ * entries themselves with `kb_get`.
+ */
+export function clustersForRun(clusters: DuplicateCluster[]): string {
+  return JSON.stringify(clusters.map((c) => ({
+    cluster: c.id,
+    scope: c.scopeId ? `${c.scope} ${c.scopeId}` : c.scope,
+    relevance: c.strongest,
+    entries: c.members.map((m) => ({
+      id: m.id,
+      path: m.path,
+      title: m.title,
+      ...(m.scope !== c.scope ? { scope: m.scope } : {}),
+    })),
+  })));
+}
+
+/** Two entries some reader can see together: the same scope, or one of them global. */
+export function seenTogether(a: Pick<KnowledgeEntry, 'scope' | 'scopeId'>, b: Pick<KnowledgeEntry, 'scope' | 'scopeId'>): boolean {
+  return a.scope === 'global' || b.scope === 'global' || (a.scope === b.scope && (a.scopeId ?? '') === (b.scopeId ?? ''));
+}
+
+/** '' for global; otherwise the scope it belongs to. */
+function homeOf(m: Pick<EntryMetadata, 'scope' | 'scopeId'>): string {
+  return m.scope === 'global' ? '' : `${m.scope}:${m.scopeId ?? ''}`;
+}
+
+function pairKey(x: string, y: string): string {
+  return x < y ? `${x}|${y}` : `${y}|${x}`;
+}
+
+function titleOf(pair: DuplicatePair, id: string, title: string): void {
+  if (!title) return;
+  if (pair.a.id === id) pair.a.title = title;
+  else if (pair.b.id === id) pair.b.title = title;
+}

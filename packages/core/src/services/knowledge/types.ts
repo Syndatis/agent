@@ -191,6 +191,23 @@ export interface ConflictCandidates {
   nearDuplicates: NearDuplicate[];
   /** How many live entries were examined. */
   examined: number;
+  /** Groups found but not returned (the most recently written come first). */
+  omittedGroups?: number;
+}
+
+/**
+ * Where an entry is filed, without its text: what consolidation needs to know
+ * about every live entry (see `KnowledgeBase.liveMetadata`).
+ */
+export interface EntryMetadata {
+  id: string;
+  type: string;
+  subtype: string;
+  topic: string;
+  scope: KnowledgeScope;
+  scopeId?: string;
+  status: KnowledgeStatus;
+  updatedAt: string;
 }
 
 // ---- the store contract (the slice of Grizabella the base uses) ----------

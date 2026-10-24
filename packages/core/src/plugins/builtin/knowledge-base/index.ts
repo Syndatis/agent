@@ -470,6 +470,7 @@ function summariseCandidates(c: ConflictCandidates): Record<string, unknown> {
       a: summariseEntry(d.a, false),
       b: summariseEntry(d.b, false),
     })),
+    ...(c.omittedGroups ? { omittedGroups: c.omittedGroups, hint: 'More topics hold several entries: narrow with type/subtype/topic to see them.' } : {}),
   };
 }
 

@@ -20,6 +20,7 @@ import { requireAuth } from "../routes/auth.js";
 import { createHealthRouter } from "../routes/healthRoutes.js";
 import { mountRoutes } from "../routes/index.js";
 import { ChatHistoryStore } from "../services/ChatHistoryStore.js";
+import { createKnowledgeConsolidation, type KnowledgeConsolidation } from "../services/KnowledgeConsolidation.js";
 import { knowledgeMcpBridge } from "../services/KnowledgeMcpBridge.js";
 import { SessionHistoryService } from "../services/SessionHistoryService.js";
 import { SessionStore } from "../services/SessionStore.js";
@@ -98,6 +99,7 @@ let workflowManager: WorkflowManager;
 // during top-level module evaluation.
 let _sessionManager: SessionManager | undefined;
 let _handlerLoader: AgentHandlerLoader | undefined;
+let _consolidation: KnowledgeConsolidation | undefined;
 
 export const initializeServer = async (
   dbPath?: string,
@@ -258,8 +260,15 @@ export const initializeServer = async (
   // server is already up without holding a credential yet.
   app.use('/api/health', createHealthRouter({ host, port: Number(port), version: readOwnVersion() }));
 
+  // The knowledge base's nightly near-duplicate sweep and the weekly
+  // consolidation pass on what it found (SYNDATIS_KB_CONSOLIDATION_DISABLED=1
+  // turns the schedule off; the hand triggers under /api/knowledge stay).
+  const consolidation = await createKnowledgeConsolidation(sessionManager);
+  consolidation.start();
+  _consolidation = consolidation;
+
   _sessionManager = sessionManager;
-  mountRoutes(app, { sessionManager, chatHistoryStore, sessionStore });
+  mountRoutes(app, { sessionManager, chatHistoryStore, sessionStore, consolidation });
 
  app.post("/api/sessions", async (req, res, next) => {
     try {
@@ -579,6 +588,14 @@ function installShutdownHandlers(): void {
 }
 
 export const closeServer = async () => {
+  // Before the sessions and the base it uses: a sweep stops between two
+  // probes and keeps what it probed, and a pass stops following its run,
+  // which the session manager then records for the dashboard to resume.
+  try {
+    await _consolidation?.stop();
+  } catch (err) {
+    console.error("Error stopping knowledge consolidation:", err);
+  }
   await _sessionManager?.shutdown();
   await knowledgeMcpBridge.close();
   // The knowledge-base engine is spawned lazily and is NOT owned by a handler,

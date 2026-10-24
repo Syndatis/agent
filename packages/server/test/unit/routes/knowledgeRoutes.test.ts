@@ -3,10 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { WorkspaceRegistry, setWorkspaceRegistry } from '@syndatis-agent/core/services';
+import { ConsolidationStateStore, type DuplicateCluster } from '@syndatis-agent/core/services/knowledge/consolidation';
 import express, { type RequestHandler } from 'express';
 import request from 'supertest';
+import type { Mock } from 'vitest';
 
-import { createKnowledgeRouter } from '../../../src/routes/knowledgeRoutes.js';
+import { createKnowledgeRouter, type KnowledgeRouterOptions } from '../../../src/routes/knowledgeRoutes.js';
+import type { SweepOutcome, WeeklyOutcome } from '../../../src/services/KnowledgeConsolidation.js';
 
 /**
  * The user's own view of their knowledge base, as opposed to an agent's: it
@@ -50,7 +53,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function buildApp(authenticated = true): express.Application {
+function buildApp(authenticated = true, options: KnowledgeRouterOptions = {}): express.Application {
   const app = express();
   app.use(express.json());
   const stubSession: RequestHandler = (req, _res, next) => {
@@ -58,7 +61,7 @@ function buildApp(authenticated = true): express.Application {
     next();
   };
   app.use(stubSession);
-  app.use('/api/knowledge', createKnowledgeRouter());
+  app.use('/api/knowledge', createKnowledgeRouter(options));
   return app;
 }
 
@@ -247,6 +250,82 @@ describe('knowledgeRoutes', () => {
       expect(kb.retire).not.toHaveBeenCalled();
       kb.deleteEntry.mockResolvedValue(false);
       expect((await request(buildApp()).delete('/api/knowledge/entries/ghost?hard=1')).status).toBe(404);
+    });
+  });
+
+  describe('near-duplicates and consolidation', () => {
+    const cluster = (id: string, scope: DuplicateCluster['scope'], scopeId: string | undefined, reviewed = false): DuplicateCluster => ({
+      id, scope, ...(scopeId ? { scopeId } : {}), reviewed, strongest: 0.9, foundAt: '2026-10-20T03:00:00Z',
+      members: [], pairs: [],
+    });
+    let consolidation: {
+      store: ConsolidationStateStore;
+      busy: { sweeping: boolean; weekly: boolean };
+      status: () => Record<string, unknown>;
+      sweep: Mock<(trigger?: string) => Promise<SweepOutcome>>;
+      runWeekly: Mock<(trigger?: string) => Promise<WeeklyOutcome>>;
+    };
+
+    beforeEach(() => {
+      const project = registry.createProject({ name: 'My RPG Engine' });
+      const store = new ConsolidationStateStore(join(dir, 'consolidation.json'));
+      store.update((s) => {
+        s.clusters = [cluster('d1', 'global', undefined), cluster('d2', 'project', project.id), cluster('d3', 'global', undefined, true)];
+      });
+      consolidation = {
+        store,
+        busy: { sweeping: false, weekly: false },
+        status: () => ({ nightly: true, weekly: true }),
+        sweep: vi.fn<(trigger?: string) => Promise<SweepOutcome>>(),
+        runWeekly: vi.fn<(trigger?: string) => Promise<WeeklyOutcome>>(),
+      };
+    });
+
+    test('lists the clusters awaiting review from the stored sweep, without asking the engine', async () => {
+      const res = await request(buildApp(true, { consolidation })).get('/api/knowledge/duplicates');
+      expect(res.status).toBe(200);
+      expect(res.body.clusters.map((c: { id: string; name: string }) => [c.id, c.name])).toEqual([['d1', 'Global'], ['d2', 'My RPG Engine']]);
+      expect(res.body).toMatchObject({ pending: 2, total: 3, consolidation: { nightly: true } });
+      expect(openKnowledgeBase).not.toHaveBeenCalled();
+
+      const all = await request(buildApp(true, { consolidation })).get('/api/knowledge/duplicates?all=1&scope=global');
+      expect(all.body.clusters.map((c: { id: string }) => c.id)).toEqual(['d1', 'd3']);
+    });
+
+    test('counts them per scope next to the conflicts', async () => {
+      kb.scopeSummary.mockResolvedValue([
+        { scope: 'global', entries: 5, conflicts: 0, updatedAt: '2026-10-20T00:00:00Z' },
+        { scope: 'project', scopeId: 'my-rpg-engine', entries: 2, conflicts: 0, updatedAt: '2026-10-20T00:00:00Z' },
+      ]);
+      const res = await request(buildApp(true, { consolidation })).get('/api/knowledge/scopes');
+      expect(res.body.scopes.map((s: { duplicates: number }) => s.duplicates)).toEqual([1, 1]);
+    });
+
+    test('says so when the server has no consolidation', async () => {
+      expect((await request(buildApp()).get('/api/knowledge/duplicates')).status).toBe(503);
+      expect((await request(buildApp()).post('/api/knowledge/duplicates/sweep')).status).toBe(503);
+    });
+
+    test('a hand-triggered sweep: 409 while one runs, the reason when it cannot start, 202 once under way', async () => {
+      consolidation.busy.sweeping = true;
+      expect((await request(buildApp(true, { consolidation })).post('/api/knowledge/duplicates/sweep')).status).toBe(409);
+      expect(consolidation.sweep).not.toHaveBeenCalled();
+      consolidation.busy.sweeping = false;
+
+      consolidation.sweep.mockResolvedValue({ status: 'unavailable', error: 'Knowledge base unavailable: ENOENT' });
+      const down = await request(buildApp(true, { consolidation })).post('/api/knowledge/duplicates/sweep');
+      expect([down.status, down.body.error]).toEqual([503, 'Knowledge base unavailable: ENOENT']);
+
+      consolidation.sweep.mockReturnValue(new Promise(() => {}));
+      expect((await request(buildApp(true, { consolidation })).post('/api/knowledge/duplicates/sweep')).status).toBe(202);
+      expect(consolidation.sweep).toHaveBeenLastCalledWith('manual');
+    });
+
+    test('a hand-started weekly pass says why when there was nothing to start', async () => {
+      consolidation.runWeekly.mockResolvedValue({ status: 'done', record: { startedAt: 'x', trigger: 'manual', runs: [], skipped: 'No cluster is awaiting review.' } });
+      const res = await request(buildApp(true, { consolidation })).post('/api/knowledge/consolidation/run');
+      expect(res.status).toBe(200);
+      expect(res.body.record.skipped).toBe('No cluster is awaiting review.');
     });
   });
 });

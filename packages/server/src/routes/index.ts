@@ -1,6 +1,7 @@
 import type { Application } from 'express';
 
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
+import type { KnowledgeConsolidation } from '../services/KnowledgeConsolidation.js';
 import { knowledgeMcpBridge, KNOWLEDGE_MCP_PATH } from '../services/KnowledgeMcpBridge.js';
 import type { SessionStore } from '../services/SessionStore.js';
 import type { SessionManager } from '../sessions/SessionManager.js';
@@ -29,6 +30,8 @@ export interface MountRoutesOptions {
   sessionManager: SessionManager;
   chatHistoryStore: ChatHistoryStore;
   sessionStore: SessionStore;
+  /** The scheduled knowledge-base consolidation, behind /api/knowledge/duplicates. */
+  consolidation?: KnowledgeConsolidation;
 }
 
 /**
@@ -55,7 +58,7 @@ export function mountRoutes(app: Application, options: MountRoutesOptions): void
   app.use('/api/agent-sessions', createSessionsRouter(options.sessionManager));
   app.use('/api/hardware-queue', createHardwareQueueRouter(options.sessionManager));
   app.use('/api/dashboard', createDashboardRouter(options.sessionManager.dashboard));
-  app.use('/api/knowledge', createKnowledgeRouter());
+  app.use('/api/knowledge', createKnowledgeRouter({ consolidation: options.consolidation }));
   app.use('/api/projects', createWorkspaceRouter(options.chatHistoryStore));
   app.use('/api/tasks', createTasksRouter(options.chatHistoryStore));
   app.use(

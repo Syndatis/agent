@@ -6,7 +6,17 @@ import {
 } from '@syndatis-agent/core/services';
 import { Router, type Response } from 'express';
 
+import type { KnowledgeConsolidation } from '../services/KnowledgeConsolidation.js';
+
 import { requireAuth } from './auth.js';
+
+export interface KnowledgeRouterOptions {
+  /** The scheduled consolidation behind `/duplicates`; those routes answer 503 without it. */
+  consolidation?: Pick<KnowledgeConsolidation, 'store' | 'busy' | 'status' | 'sweep' | 'runWeekly'>;
+}
+
+/** How long a hand trigger waits to report a start that failed at once, before answering 202. */
+const TRIGGER_SETTLE_MS = 1_500;
 
 /**
  * Reading and curating the knowledge base directly. Mounted at /api/knowledge.
@@ -21,9 +31,10 @@ import { requireAuth } from './auth.js';
  * reachable, rather than an empty list — "nothing on file" and "could not ask"
  * look identical in a UI and need different reactions from the user.
  */
-export function createKnowledgeRouter(): Router {
+export function createKnowledgeRouter(options: KnowledgeRouterOptions = {}): Router {
   const router = Router();
   router.use(requireAuth);
+  const { consolidation } = options;
 
   /** Whether the engine is up, so a UI can say so before it renders nothing. */
   router.get('/status', async (_req, res, next) => {
@@ -50,8 +61,15 @@ export function createKnowledgeRouter(): Router {
         return;
       }
       const registry = getWorkspaceRegistry();
+      const duplicates = new Map<string, number>();
+      for (const c of consolidation?.store.load().clusters ?? []) {
+        if (c.reviewed) continue;
+        const key = `${c.scope}:${c.scopeId ?? ''}`;
+        duplicates.set(key, (duplicates.get(key) ?? 0) + 1);
+      }
       const scopes = (await kb.scopeSummary()).map((row) => ({
         ...row,
+        duplicates: duplicates.get(`${row.scope}:${row.scopeId ?? ''}`) ?? 0,
         name: nameOf(registry, row.scope, row.scopeId),
         orphaned:
           row.scope === 'project'
@@ -141,6 +159,92 @@ export function createKnowledgeRouter(): Router {
       res.status(200).json({ entries: await kb.pendingConflicts() });
     } catch (err) {
       next(err);
+    }
+  });
+
+  /**
+   * The near-duplicate clusters the nightly sweep found, read from its state
+   * file: no engine call. Clusters a consolidation run has been through are
+   * left out unless `all=1`; `scope` / `scopeId` narrow the list.
+   */
+  router.get('/duplicates', (req, res) => {
+    if (!consolidation) {
+      res.status(503).json({ error: 'Consolidation is not set up on this server.' });
+      return;
+    }
+    const state = consolidation.store.load();
+    const registry = getWorkspaceRegistry();
+    const scope = scopeOf(req.query.scope);
+    const scopeId = str(req.query.scopeId);
+    const clusters = state.clusters
+      .filter((c) => req.query.all === '1' || !c.reviewed)
+      .filter((c) => !scope || (c.scope === scope && (!scopeId || c.scopeId === scopeId)))
+      .map((c) => ({ ...c, name: nameOf(registry, c.scope, c.scopeId) }));
+    res.status(200).json({
+      clusters,
+      pending: state.clusters.filter((c) => !c.reviewed).length,
+      total: state.clusters.length,
+      consolidation: consolidation.status(),
+    });
+  });
+
+  /** Sweep now rather than tonight: 202 once it is under way, 409 while one runs. */
+  router.post('/duplicates/sweep', async (_req, res, next) => {
+    if (!consolidation) {
+      res.status(503).json({ error: 'Consolidation is not set up on this server.' });
+      return;
+    }
+    if (consolidation.busy.sweeping) {
+      res.status(409).json({ error: 'A sweep is already running.' });
+      return;
+    }
+    let early;
+    try {
+      early = await settlesWithin(consolidation.sweep('manual'), TRIGGER_SETTLE_MS);
+    } catch (err) {
+      next(err);
+      return;
+    }
+    if (!early) {
+      res.status(202).json({ started: true });
+    } else if (early.status === 'done') {
+      res.status(200).json(early);
+    } else if (early.status === 'busy') {
+      res.status(409).json({ error: 'Another server sharing this knowledge base is sweeping it.' });
+    } else {
+      res.status(503).json({ error: early.error });
+    }
+  });
+
+  /**
+   * Start the weekly consolidation pass now, on the clusters awaiting review:
+   * one workflow run per project or task they belong to, filed there. 202
+   * once under way; 200 with the reason when there was nothing to start.
+   */
+  router.post('/consolidation/run', async (_req, res, next) => {
+    if (!consolidation) {
+      res.status(503).json({ error: 'Consolidation is not set up on this server.' });
+      return;
+    }
+    if (consolidation.busy.weekly) {
+      res.status(409).json({ error: 'A consolidation pass is already running.' });
+      return;
+    }
+    let early;
+    try {
+      early = await settlesWithin(consolidation.runWeekly('manual'), TRIGGER_SETTLE_MS);
+    } catch (err) {
+      next(err);
+      return;
+    }
+    if (!early) {
+      res.status(202).json({ started: true });
+    } else if (early.status === 'done') {
+      res.status(200).json(early);
+    } else if (early.status === 'busy') {
+      res.status(409).json({ error: 'Another server sharing this knowledge base is running a pass.' });
+    } else {
+      res.status(503).json({ error: early.error });
     }
   });
 
@@ -275,6 +379,19 @@ function str(value: unknown): string | undefined {
 function scopeOf(value: unknown): KnowledgeScope | undefined {
   const v = str(value)?.toLowerCase();
   return v === 'global' || v === 'project' || v === 'task' ? v : undefined;
+}
+
+/** The promise's value if it settles within `ms`, else undefined (it carries on). */
+async function settlesWithin<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), ms);
+  });
+  try {
+    return await Promise.race([promise, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** What the user calls this scope, rather than the id the entries carry. */

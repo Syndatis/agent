@@ -83,6 +83,8 @@ export interface KnowledgeScopeSummary {
   name: string;
   entries: number;
   conflicts: number;
+  /** Near-duplicate clusters the nightly sweep found here that await review (absent from older servers). */
+  duplicates?: number;
   /** Most recent write in this scope. */
   updatedAt: string;
   orphaned: boolean;

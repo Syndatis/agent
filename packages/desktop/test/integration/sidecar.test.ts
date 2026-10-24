@@ -156,6 +156,7 @@ describe("tauri sidecar spawn (real @syndatis-agent/server)", () => {
           AGENT_HANDLERS_CONFIG: handlersConfig,
           SESSION_SECRET: "sidecar-integration-session-secret-32-chars",
           SIDECAR_AUTH_TOKEN: sidecarAuthToken,
+          SYNDATIS_KB_CONSOLIDATION_DISABLED: "1",
           NODE_ENV: "production",
         },
         cwd: fixtureDir,

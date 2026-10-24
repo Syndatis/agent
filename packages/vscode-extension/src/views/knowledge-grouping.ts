@@ -183,6 +183,7 @@ export function scopeLabel(summary: KnowledgeScopeSummary): string {
 export function scopeDescription(summary: KnowledgeScopeSummary): string {
   const bits = [plural(summary.entries, 'entry', 'entries')];
   if (summary.conflicts > 0) bits.push(`${summary.conflicts} conflict${summary.conflicts === 1 ? '' : 's'}`);
+  if (summary.duplicates) bits.push(`${summary.duplicates} near-duplicate${summary.duplicates === 1 ? '' : 's'}`);
   if (summary.orphaned) bits.push('orphaned');
   return bits.join(' · ');
 }

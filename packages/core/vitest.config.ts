@@ -15,7 +15,9 @@ export default defineConfig({
     // test start the knowledge engine on the real database: every delegation
     // looks up guidelines, so the engine command points nowhere and its
     // database at a temp path (tests install an in-memory store instead).
-    env: { SYNDATIS_RULES_FILE: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'rules.json'), SYNDATIS_HISTORY_DIR: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'history'), SYNDATIS_KB_COMMAND: 'syndatis-no-knowledge-engine-in-tests', SYNDATIS_KB_DB_PATH: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'knowledge') },
+    // Consolidation's schedule is off and its state file temporary: a test
+    // that starts the server must not sweep anything on a timer.
+    env: { SYNDATIS_RULES_FILE: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'rules.json'), SYNDATIS_HISTORY_DIR: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'history'), SYNDATIS_KB_COMMAND: 'syndatis-no-knowledge-engine-in-tests', SYNDATIS_KB_DB_PATH: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'knowledge'), SYNDATIS_KB_CONSOLIDATION_DISABLED: '1', SYNDATIS_KB_CONSOLIDATION_FILE: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'knowledge-consolidation.json') },
     // Include tests from both unit/ and integration/ subdirectories
     include: [
       'test/unit/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}',

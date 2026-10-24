@@ -133,6 +133,10 @@ describe('scope row states', () => {
       '12 entries · 2 conflicts · orphaned',
     );
     expect(scopeDescription(scope({ entries: 12, conflicts: 1 }))).toBe('12 entries · 1 conflict');
+    // Clusters the nightly sweep found, awaiting the weekly consolidation pass.
+    expect(scopeDescription(scope({ entries: 12, conflicts: 1, duplicates: 3, orphaned: true }))).toBe(
+      '12 entries · 1 conflict · 3 near-duplicates · orphaned',
+    );
   });
 
   it('marks an orphaned scope on the row, not only in the tooltip', () => {

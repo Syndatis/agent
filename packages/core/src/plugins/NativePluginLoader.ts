@@ -110,7 +110,7 @@ export class NativePluginLoader {
 
 }
 
-async function loadPluginConfig(pluginName: string): Promise<Record<string, unknown>> {
+export async function loadPluginConfig(pluginName: string): Promise<Record<string, unknown>> {
   const pluginsDir = path.join(FileService.getSynagentDir(), 'plugins');
   const configPath = path.join(pluginsDir, `${pluginName}.json`);
   if (!fs.existsSync(configPath)) return {};

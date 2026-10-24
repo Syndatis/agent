@@ -2,6 +2,7 @@ export type { NativePlugin, NativePluginContext, NativePluginFactory } from './t
 export {
   NativePluginLoader,
   getNativePluginLoader,
+  loadPluginConfig,
   resetNativePluginLoader,
   type NativePluginManifest,
 } from './NativePluginLoader.js';

@@ -8,10 +8,11 @@
  */
 import { randomUUID } from 'node:crypto';
 
-import { MetadataCachingStore, type EntryMetadata } from './MetadataCache.js';
+import { MetadataCachingStore } from './MetadataCache.js';
 import type {
   ConflictCandidates,
   ConflictGroup,
+  EntryMetadata,
   KnowledgeConfidence,
   KnowledgeEntry,
   KnowledgeEntryChanges,
@@ -78,9 +79,14 @@ export const GUIDELINE_TYPE = 'guideline';
 const NON_CLAIM_TYPES = new Set([ACTIVITY_LOG_TYPE, GUIDELINE_TYPE]);
 
 /** Whether a read that did not name a type should skip the non-claim types. */
-function hidesActivity(query: { type?: string; includeAllScopes?: boolean }): (entry: KnowledgeEntry) => boolean {
+function hidesActivity(query: { type?: string; includeAllScopes?: boolean }): (entry: Pick<KnowledgeEntry, 'type'>) => boolean {
   if (query.type?.trim() || query.includeAllScopes) return () => true;
   return (entry) => !NON_CLAIM_TYPES.has(entry.type);
+}
+
+/** Whether an entry is a claim, the only thing consolidation works on. */
+export function isClaim(entry: Pick<KnowledgeEntry, 'type'>): boolean {
+  return hidesActivity({})(entry);
 }
 
 const CONFIDENCES: KnowledgeConfidence[] = ['verified', 'likely', 'unverified'];
@@ -93,6 +99,8 @@ const MAX_OWNER_QUERY_LIMIT = 500;
 /** Live entries scanned for cross-topic near-duplicates in one consolidation survey. */
 const MAX_DUPLICATE_SCAN = 150;
 const NEAR_DUPLICATE_NEIGHBOURS = 3;
+/** Topic groups a survey returns with their entries; the rest are counted. */
+const MAX_CONFLICT_GROUPS = 40;
 /**
  * Grizabella's vector table holds only the embedding, not the object's
  * properties, so a similarity search cannot be filtered server-side: fetch
@@ -417,6 +425,30 @@ export class KnowledgeBase {
   }
 
   /**
+   * Where every live entry is filed, without its text: from the metadata
+   * cache, so consolidation lists the base without fetching it.
+   */
+  async liveMetadata(): Promise<EntryMetadata[]> {
+    await this.ensureSchema();
+    return [...(await this.store.metadata()).values()].filter((m) => LIVE.includes(m.status));
+  }
+
+  /**
+   * The live entries nearest a text that `keep` accepts, in every scope, with
+   * their relevance — what the near-duplicate sweep probes with. No cut-off
+   * relative to the best hit: probing with an entry's own text puts the entry
+   * itself first at ~1.0, and its neighbours must not be measured against it.
+   */
+  async neighbours(
+    text: string,
+    options: { limit: number; minRelevance: number; keep?: (e: KnowledgeEntry) => boolean },
+  ): Promise<KnowledgeEntry[]> {
+    await this.ensureSchema();
+    const keep = options.keep ?? (() => true);
+    return this.similar(text, options.limit, options.minRelevance, (e) => LIVE.includes(e.status) && keep(e));
+  }
+
+  /**
    * The live (type, subtype, topic) index — what is on file, at a glance.
    * Answered from the metadata cache: read from the engine once, then kept
    * current by this base's own writes.
@@ -609,34 +641,44 @@ export class KnowledgeBase {
    * Where consolidation should look: every type/subtype/topic with more than
    * one live entry, plus pairs of live entries that read alike although filed
    * under different topics (the same fact recorded twice under two names).
+   *
+   * Grouping needs only where entries are filed, so it works from the
+   * metadata and reads in full only the entries it returns or probes with.
+   * It used to fetch every row of the base, text and history included: 36 MB
+   * per call by October 2026.
    */
   async findConflictCandidates(
     scope: { type?: string; subtype?: string; topic?: string; scope?: KnowledgeScope; visibleTo?: ScopeVisibility } = {},
   ): Promise<ConflictCandidates> {
     await this.ensureSchema();
     const filter = metadataFilter(scope);
-    if (scope.scope) filter.scope = normaliseScope(scope.scope);
+    const wanted = scope.scope ? normaliseScope(scope.scope) : undefined;
     const visible = scopeFilter(scope);
     // Consolidation is for claims: never the activity log or guidelines, unless asked by type.
-    const claims = (e: KnowledgeEntry) => !!scope.type?.trim() || !NON_CLAIM_TYPES.has(e.type);
-    const live = (await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, filter))
-      .map(fromObject)
-      .filter((e) => visible(e) && claims(e) && LIVE.includes(e.status))
+    const claims = hidesActivity({ type: scope.type });
+    const live = (await this.liveMetadata())
+      .filter((m) => matches(m, filter) && (!wanted || m.scope === wanted) && visible(m) && claims(m))
       .sort(byRecency);
 
-    const grouped = new Map<string, ConflictGroup>();
-    for (const e of live) {
-      const key = `${e.type}/${e.subtype}/${e.topic}`;
-      const g = grouped.get(key) ?? { type: e.type, subtype: e.subtype, topic: e.topic, entries: [] };
-      g.entries.push(e);
-      grouped.set(key, g);
+    // Most recently written first: `live` is in that order, and so is a Map's.
+    const grouped = new Map<string, EntryMetadata[]>();
+    for (const m of live) {
+      const key = `${m.type}/${m.subtype}/${m.topic}`;
+      grouped.set(key, [...(grouped.get(key) ?? []), m]);
     }
-    const groups = [...grouped.values()].filter((g) => g.entries.length > 1);
+    const multiple = [...grouped.values()].filter((members) => members.length > 1);
+    const groups: ConflictGroup[] = [];
+    for (const members of multiple.slice(0, MAX_CONFLICT_GROUPS)) {
+      const entries = await this.loadLive(members.map((m) => m.id));
+      if (entries.length > 1) groups.push({ type: members[0].type, subtype: members[0].subtype, topic: members[0].topic, entries });
+    }
 
-    const byId = new Map(live.map((e) => [e.id, e]));
+    const byId = new Map(live.map((m) => [m.id, m]));
     const seenPairs = new Set<string>();
     const nearDuplicates: NearDuplicate[] = [];
-    for (const e of live.slice(0, MAX_DUPLICATE_SCAN)) {
+    for (const m of live.slice(0, MAX_DUPLICATE_SCAN)) {
+      const e = await this.get(m.id);
+      if (!e || !LIVE.includes(e.status)) continue;
       let neighbours: StoreObject[];
       try {
         neighbours = await this.store.findSimilar(
@@ -657,10 +699,21 @@ export class KnowledgeBase {
         const pair = [e.id, other.id].sort().join('|');
         if (seenPairs.has(pair)) continue;
         seenPairs.add(pair);
-        nearDuplicates.push({ a: e, b: other });
+        nearDuplicates.push({ a: e, b: fromObject(n) });
       }
     }
-    return { groups, nearDuplicates, examined: live.length };
+    const omittedGroups = Math.max(0, multiple.length - MAX_CONFLICT_GROUPS);
+    return { groups, nearDuplicates, examined: live.length, ...(omittedGroups > 0 ? { omittedGroups } : {}) };
+  }
+
+  /** The entries with these ids that are still live, in that order. */
+  private async loadLive(ids: string[]): Promise<KnowledgeEntry[]> {
+    const out: KnowledgeEntry[] = [];
+    for (const id of ids) {
+      const e = await this.get(id);
+      if (e && LIVE.includes(e.status)) out.push(e);
+    }
+    return out;
   }
 
   /** One entry is right: it stays (active), the others are superseded by it. */
@@ -1003,7 +1056,7 @@ function normaliseStoredScope(value: string | undefined): KnowledgeScope {
 export function scopeFilter(query: {
   visibleTo?: ScopeVisibility;
   includeAllScopes?: boolean;
-}): (entry: KnowledgeEntry) => boolean {
+}): (entry: Pick<KnowledgeEntry, 'scope' | 'scopeId'>) => boolean {
   if (query.includeAllScopes) return () => true;
   const projectId = query.visibleTo?.projectId;
   const taskId = query.visibleTo?.taskId;
@@ -1032,7 +1085,7 @@ function metadataFilter(scope: { type?: string; subtype?: string; topic?: string
 }
 
 /** The filter is in the store's property names; the one an entry spells differently is mapped. */
-function matches(entry: KnowledgeEntry, filter: Record<string, string>): boolean {
+function matches(entry: Pick<KnowledgeEntry, 'type' | 'subtype' | 'topic' | 'scopeId'>, filter: Record<string, string>): boolean {
   const fields = entry as unknown as Record<string, unknown>;
   return Object.entries(filter).every(([k, v]) => fields[k === 'scope_id' ? 'scopeId' : k] === v);
 }
@@ -1056,7 +1109,7 @@ function wordOverlap(query: string, text: string): number {
   return hits / words.size;
 }
 
-function byRecency(a: KnowledgeEntry, b: KnowledgeEntry): number {
+function byRecency(a: Pick<KnowledgeEntry, 'updatedAt'>, b: Pick<KnowledgeEntry, 'updatedAt'>): number {
   return b.updatedAt.localeCompare(a.updatedAt);
 }
 
