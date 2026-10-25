@@ -926,6 +926,10 @@ export class ChatSession extends Session {
       }
       this.touch('error');
       this.emit({ type: 'error', data: { error: message } });
+      // Stored where the ephemeral `error` is not: without it the saved log of
+      // a failed or stopped turn ends mid-turn, and the next resume (an idle
+      // unload, a connection move) reports a server restart that never happened.
+      this.emit({ type: 'turn_ended', data: { status: this._status } });
       await this.goalAfterTurn({ reminder, failed: true, toolCalls: this.turnToolCalls.size, error: message });
       throw err;
     } finally {

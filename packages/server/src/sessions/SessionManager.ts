@@ -916,6 +916,7 @@ export class SessionManager {
     // is stopped and saved, and it is told to carry on on the new connection.
     const busy = live ? BUSY_STATUSES.has(live.getSnapshot().status) : false;
     const from = busy && live ? await ConnectionService.getConnection(live.getConnectionId() ?? '').catch(() => null) : null;
+    const fromModel = live ? (live.getSnapshot().metadata as { model?: string } | undefined)?.model : undefined;
     if (busy && live) {
       live.interrupt(`Moving this chat to the connection '${connection.name ?? connectionId}'.`);
       if (!(await live.settled(SWITCH_SETTLE_MS))) {
@@ -943,9 +944,13 @@ export class SessionManager {
       if (resumed instanceof ChatSession) {
         const describe = (c: { name?: string; id: string; model?: string } | null | undefined, m?: string) =>
           c ? `${c.name ?? c.id}${(m ?? c.model) ? ` (${m ?? c.model})` : ''}` : 'its previous connection';
+        const toModel = wanted ?? connection.model;
+        const moved = from?.id === connection.id
+          ? `it now runs ${toModel ?? 'the connection\'s default model'} on ${connection.name ?? connection.id}, no longer ${fromModel ?? 'its previous model'}`
+          : `it now runs on ${describe(connection, wanted)}, no longer on ${describe(from, fromModel)}`;
         const message =
-          `The user moved this chat to another connection while your turn was running: it now runs on ` +
-          `${describe(connection, wanted)}, no longer on ${describe(from)}. Your turn was stopped for the move, so ` +
+          `The user moved this chat to another connection while your turn was running: ${moved}. ` +
+          `Your turn was stopped for the move, so ` +
           `the step you were in the middle of may not have finished: check before relying on it, then carry on where ` +
           `you stopped.${note?.trim() ? `\n\nThe user's note: ${note.trim()}` : ''}`;
         void resumed.sendMessage(message).catch((err) => console.warn(`[SessionManager] continuing ${id} after the move:`, err));
@@ -1274,6 +1279,8 @@ const SWITCH_SETTLE_MS = 60_000;
 const RESTING_EVENTS = new Set([
   'done',
   'error',
+  // A failed or stopped chat turn's stored end (its `error` is not stored).
+  'turn_ended',
   'workflow_completed',
   'workflow_failed',
   'workflow_interrupted',

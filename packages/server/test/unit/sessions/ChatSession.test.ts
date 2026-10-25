@@ -6,8 +6,10 @@ import { getSubagentHost } from '@syndatis-agent/core/lib/subagent-host';
 import { getEffectiveWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import { FileService, getRulesStore, getWorkspaceScope, RoundRobinHardwareQueue, RulesStore, setHardwareQueueProvider, setRulesStore, setWorkspaceRegistry, WorkspaceRegistry } from '@syndatis-agent/core/services';
 
+import { isEphemeralEvent } from '../../../src/instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../../../src/instrumentation/SSEStreamInstrumentation.js';
 import { ChatSession } from '../../../src/sessions/ChatSession.js';
+import { endedMidTurn } from '../../../src/sessions/SessionManager.js';
 
 let testSynagentDir: string;
 
@@ -166,6 +168,11 @@ describe('ChatSession', () => {
     expect(session.getSnapshot().status).toBe('error');
     const types = sse.getRecentEvents(10).map((e: any) => e.type);
     expect(types).toContain('error');
+    // `error` is never stored; this is, so the saved log does not read as a
+    // turn the process died in (a resume would report a server restart).
+    const stored = sse.getRecentEvents(10).filter((e: any) => !isEphemeralEvent(e)).map((e: any) => e.type);
+    expect(stored.at(-1)).toBe('turn_ended');
+    expect(endedMidTurn(sse.getRecentEvents(10).filter((e: any) => !isEphemeralEvent(e)).map((event: any, seq: number) => ({ seq, event })))).toBe(false);
   });
 
   test('interrupt calls executor.interrupt and returns status to idle', () => {
