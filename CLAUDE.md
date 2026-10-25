@@ -386,7 +386,11 @@ project's overview is its row under Projects.
   are filled in once, in the background (`backfillActivity`). **Git pushes**
   come from git's own record: a push logs "update by push" in the
   remote-tracking ref's reflog (`git-pushes.ts`). A push is credited to the task
-  active in that repository within 30 min of it.
+  active in that repository within 30 min of it. **Upkeep runs**
+  (`MAINTENANCE_WORKFLOWS`: knowledge consolidation) come marked
+  `maintenance` and stay out of the timeline, and of push credit, unless the
+  "Maintenance (N)" toggle is on: the first weekly pass started 25 runs in a
+  night and buried everything else.
 - Built from live sessions plus transcript-free store reads
   (`listSessionHeads`): ~0.1 s, where the workspace overview takes ~3.5 s. The
   coordinator's per-turn context uses it too.
@@ -636,7 +640,9 @@ identical results) and stop at 45 s with `truncated: true`.
   `~/.synagent/knowledge/consolidation.json` (`GET /api/knowledge/duplicates`).
   A weekly pass starts `knowledge-consolidator` on the unreviewed clusters, one
   run per project/task they belong to (a run sees only its own scope), filed
-  there. Never swept: nothing at startup; a missed night is caught up after a
+  there. Two failed runs in a row stop the pass (the connection, not the
+  clusters: the first one started all 25 against a gateway answering 429).
+  Never swept: nothing at startup; a missed night is caught up after a
   restart. `SYNDATIS_KB_CONSOLIDATION_DISABLED=1` switches it off; every
   vitest config that can start the server sets it. Before, the consolidator
   had never run and the base reported 0 conflicts.

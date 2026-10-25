@@ -19,6 +19,9 @@
 .legendLive { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--tl-active); box-shadow: 0 0 0 3px #2a78d633; }
 .legendPush { display: inline-block; width: 8px; height: 8px; background: var(--tl-push); transform: rotate(45deg); }
 
+.maintenance { border: 1px solid var(--border-color); border-radius: 6px; padding: 4px 10px; font-size: 12px; background: var(--bg-primary); color: var(--text-secondary); cursor: pointer; }
+.maintenance[aria-pressed='true'] { background: var(--secondary); color: var(--text-inverse); }
+.maintenance:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .ranges { display: inline-flex; border: 1px solid var(--border-color); border-radius: 6px; overflow: hidden; }
 .ranges button { border: 0; border-radius: 0; padding: 4px 10px; font-size: 12px; background: var(--bg-primary); color: var(--text-secondary); cursor: pointer; }
 .ranges button + button { border-left: 1px solid var(--border-color); }

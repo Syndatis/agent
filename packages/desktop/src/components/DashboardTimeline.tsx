@@ -14,6 +14,15 @@ export const TIMELINE_RANGES: Array<{ hours: number; label: string }> = [
 /** Rows a project shows before "more". */
 const ROWS_SHOWN = 5;
 const HOUR = 3_600_000;
+const MAINTENANCE_KEY = 'syndatis.timeline.showMaintenance';
+
+function readShowMaintenance(): boolean {
+  try {
+    return localStorage.getItem(MAINTENANCE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 
 interface Props {
   timeline: Timeline;
@@ -90,10 +99,29 @@ export function timelineTicks(
 
 export default function DashboardTimeline({ timeline, hours, onHoursChange, onOpenSession, variant = 'columns' }: Props) {
   const stacked = variant === 'stacked';
-  const { from, to, lanes } = timeline;
+  const { from, to } = timeline;
   const root = useRef<HTMLDivElement>(null);
   const [tip, setTip] = useState<Tip | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  // Upkeep runs (knowledge consolidation: one per project and task, weekly) are
+  // left out unless asked for; a lane left with nothing to show goes too.
+  const [showMaintenance, setShowMaintenance] = useState(readShowMaintenance);
+  const maintenance = timeline.lanes.reduce((n, lane) => n + lane.rows.filter((r) => r.maintenance).length, 0);
+  const lanes = showMaintenance
+    ? timeline.lanes
+    : timeline.lanes
+      .map((lane) => ({ ...lane, rows: lane.rows.filter((r) => !r.maintenance) }))
+      .filter((lane) => lane.rows.length > 0 || lane.pushes.length > 0);
+  const toggleMaintenance = () => {
+    setShowMaintenance((on) => {
+      try {
+        localStorage.setItem(MAINTENANCE_KEY, on ? '0' : '1');
+      } catch {
+        // remembered only when storage allows
+      }
+      return !on;
+    });
+  };
   const pct = (at: number) => `${(Math.min(Math.max(at, from), to) - from) / (to - from) * 100}%`;
   // None so close to the right edge that its label runs into "now".
   const ticks = timelineTicks(from, to, stacked ? { maxTicks: 5 } : undefined).filter((tick) => (tick.at - from) / (to - from) < 0.9);
@@ -163,6 +191,17 @@ export default function DashboardTimeline({ timeline, hours, onHoursChange, onOp
           <span><i className={styles.legendLive} aria-hidden="true" />running now</span>
           <span><i className={styles.legendPush} aria-hidden="true" />git push</span>
         </div>
+        {maintenance > 0 && (
+          <button
+            type="button"
+            className={styles.maintenance}
+            aria-pressed={showMaintenance}
+            title="Upkeep the server runs on its own, such as knowledge consolidation"
+            onClick={toggleMaintenance}
+          >
+            Maintenance ({maintenance})
+          </button>
+        )}
         <div className={styles.ranges} role="group" aria-label="Time range">
           {TIMELINE_RANGES.map((range) => (
             <button key={range.hours} type="button" aria-pressed={hours === range.hours} onClick={() => onHoursChange(range.hours)}>

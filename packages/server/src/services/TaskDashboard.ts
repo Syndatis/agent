@@ -70,6 +70,8 @@ interface Node {
   /** A workflow run's [start, end], which has no event buckets. */
   interval?: [number, number];
   goal?: ChatGoal;
+  /** The workflow a run executes. */
+  workflow?: string;
 }
 
 interface Tree {
@@ -78,6 +80,12 @@ interface Tree {
 }
 
 const BUSY = new Set(['running', 'waiting-input']);
+/**
+ * Workflows the server runs as upkeep. The first weekly knowledge
+ * consolidation started 25 runs in a night, one per project and task, and
+ * buried the timeline (2026-10-25).
+ */
+const MAINTENANCE_WORKFLOWS = new Set(['knowledge-consolidator']);
 const isBusy = (node: Node): boolean => node.live && BUSY.has(node.status);
 
 /** Buckets this close together are one span of activity. */
@@ -245,6 +253,7 @@ export class TaskDashboard {
         live: true,
         summary: snapshot.error ? clip(snapshot.error, 600) : lastAssistant(snapshot.messages),
         goal: meta.goal as ChatGoal | undefined,
+        workflow: str(meta.workflowPath),
       });
     }
     return nodes;
@@ -310,6 +319,7 @@ export class TaskDashboard {
         live: false,
         summary: clip(run.summary ?? '', 600),
         interval: [start, end],
+        workflow: run.workflowPath,
       });
     }
   }
@@ -450,6 +460,7 @@ export class TaskDashboard {
             : busy.length > 0 ? 'running' : root.status,
         spans,
         lastActivityAt: spans[spans.length - 1][1],
+        ...(root.workflow && MAINTENANCE_WORKFLOWS.has(root.workflow) ? { maintenance: true } : {}),
       });
       rowDirs.set(root.id, new Set(members.map((m) => m.projectDirectory).filter((d): d is string => !!d)));
     }
@@ -467,6 +478,8 @@ export class TaskDashboard {
     }
     const rowsOfRepo = new Map<string, TimelineRow[]>();
     for (const row of rows) {
+      // Upkeep pushes nothing; credited with a push made meanwhile, it would hide it.
+      if (row.maintenance) continue;
       for (const dir of rowDirs.get(row.id) ?? []) {
         const repo = repoOfDir.get(dir);
         if (!repo) continue;

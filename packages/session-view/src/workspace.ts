@@ -121,6 +121,8 @@ export interface TimelineRow {
   /** When it (or anything under it) was active: [start, end] in epoch ms. */
   spans: Array<[number, number]>;
   lastActivityAt: number;
+  /** Upkeep the server started on its own (knowledge consolidation): out of the timeline unless asked for. */
+  maintenance?: boolean;
 }
 
 export interface TimelinePush {

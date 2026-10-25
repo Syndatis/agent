@@ -264,6 +264,17 @@ describe('timeline', () => {
     expect(end).toBeLessThanOrEqual(NOW - 55 * 60_000);
   });
 
+  it('marks a knowledge consolidation run as maintenance, for the timeline to leave out', async () => {
+    const run = (id: string, workflowPath: string) => ({
+      executionId: id, workflowPath, title: id, status: 'completed' as const, startTime: at(120), updatedAt: at(90),
+    });
+    const workflows = { listRecentWorkflows: async () => [run('exec_consolidation', 'knowledge-consolidator'), run('exec_review', 'adversarial-review')] };
+    const { timeline } = await new TaskDashboard(manager([]) as never, store, workflows as never).get(24, NOW);
+    const rows = timeline.lanes.flatMap((l) => l.rows);
+    expect(rows.find((r) => r.id === 'exec_consolidation')).toMatchObject({ maintenance: true });
+    expect(rows.find((r) => r.id === 'exec_review')).not.toHaveProperty('maintenance');
+  });
+
   it('reads only pushes from a reflog, and marks a deleted branch', () => {
     const text = `${'a'.repeat(40)} ${'0'.repeat(40)} A <a@b> 2000 +0000\tupdate by push\n${'a'.repeat(40)} ${'b'.repeat(40)} A <a@b> 1000 +0000\tupdate by push\n`;
     expect(parsePushReflog(text, '/r/.git', 'origin/x', 1_500_000)).toEqual([

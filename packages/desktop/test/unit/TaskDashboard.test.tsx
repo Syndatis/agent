@@ -180,6 +180,28 @@ describe('TaskDashboard', () => {
     fireEvent.click(within(timeline).getByRole('button', { name: '7d' }));
     await waitFor(() => expect(api.getDashboard).toHaveBeenLastCalledWith(168));
   });
+
+  test('leaves maintenance runs out of the timeline until asked for', async () => {
+    api.getDashboard.mockImplementation(async () => {
+      const data = dashboard();
+      const consolidation = (id: string, projectId: string) => ({
+        id, title: `Knowledge consolidation: ${projectId}`, kind: 'workflow', projectId, taskId: `${projectId}:default`, state: 'error',
+        spans: [[NOW - 7_200_000, NOW - 7_000_000]] as Array<[number, number]>, lastActivityAt: NOW - 7_000_000, maintenance: true,
+      });
+      data.timeline.lanes[0].rows.push(consolidation('kc-llama', 'llama'));
+      data.timeline.lanes.push({ projectId: 'xdna', name: 'XDNA', rows: [consolidation('kc-xdna', 'xdna')], pushes: [] });
+      return data;
+    });
+    render(<TaskDashboard onOpenSession={vi.fn()} />);
+    const timeline = await screen.findByRole('region', { name: 'Timeline' });
+    expect(within(timeline).queryByText(/Knowledge consolidation/)).toBeNull();
+    // A lane with nothing but upkeep goes too.
+    expect(within(timeline).queryByText('XDNA')).toBeNull();
+    fireEvent.click(within(timeline).getByRole('button', { name: 'Maintenance (2)' }));
+    expect(within(timeline).getAllByText(/Knowledge consolidation/)).toHaveLength(2);
+    expect(within(timeline).getByText('XDNA')).toBeTruthy();
+    expect(localStorage.getItem('syndatis.timeline.showMaintenance')).toBe('1');
+  });
 });
 
 describe('helpers', () => {

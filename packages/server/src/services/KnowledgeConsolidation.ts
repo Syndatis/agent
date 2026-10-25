@@ -361,6 +361,16 @@ export class KnowledgeConsolidation {
           record.skipped = `"${run.title}" was stopped, so the runs after it were not started.`;
           break;
         }
+        // Two failures in a row is the connection, not the clusters: the first
+        // weekly pass (2026-10-25) started all 25 of its runs against a gateway
+        // that answered every one "429 usage limit exceeded".
+        const [previous] = record.runs.slice(-2, -1);
+        if (run.status === 'error' && previous?.status === 'error' && record.runs.length < readers.length) {
+          record.skipped =
+            `Two runs in a row failed${run.error ? ` (${run.error})` : ''}, so the other ${readers.length - record.runs.length} were not ` +
+            'started; their clusters wait for the next pass.';
+          break;
+        }
       }
       return { status: 'done', record };
     } finally {

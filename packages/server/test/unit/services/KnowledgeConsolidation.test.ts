@@ -330,6 +330,14 @@ describe('the weekly pass', () => {
     expect(store.load().clusters.filter((x) => !x.reviewed)).toHaveLength(5);
   });
 
+  it('stops after two runs in a row fail: the connection, not the clusters', async () => {
+    const { runs, started } = fakeRuns({ 'run-1': 'error', 'run-2': 'error' });
+    const outcome = await consolidation(stubBase([]), { runs }).runWeekly();
+    expect(started).toHaveLength(2);
+    expect(outcome).toMatchObject({ status: 'done', record: { skipped: expect.stringContaining('Two runs in a row failed'), runs: [{ status: 'error' }, { status: 'error' }] } });
+    expect(store.load().clusters.filter((x) => !x.reviewed)).toHaveLength(5);
+  });
+
   it('starts nothing without a connection, or with an installed workflow that would survey the whole base', async () => {
     const noConnection = fakeRuns();
     noConnection.runs.resolveConnection = async () => ({ error: 'No connection to run it on.' });
