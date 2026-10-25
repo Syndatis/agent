@@ -57,6 +57,7 @@ import {
 
 
 import styles from './AgentSessionView.module.css';
+import ConnectionSwitcher, { type SwitchedConnection } from './ConnectionSwitcher';
 import DirectoryPicker from './DirectoryPicker';
 import ExecutionLog from './ExecutionLog';
 import GoalControl from './GoalControl';
@@ -853,6 +854,9 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   const [dirDraft, setDirDraft] = useState('');
   const [savingDir, setSavingDir] = useState(false);
   const [dirError, setDirError] = useState<string | null>(null);
+  const [switchingConnection, setSwitchingConnection] = useState(false);
+  // Where it was moved to, until the reloaded session says so itself.
+  const [movedTo, setMovedTo] = useState<SwitchedConnection | null>(null);
   const [showReasoning, setShowReasoning] = useShowReasoning();
   const [outputModalOpen, setOutputModalOpen] = useState(false);
   // The delegation-tree outline beside the chat transcript, and the box the
@@ -1388,6 +1392,19 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
             {folderViewOpen ? 'Hide Files' : 'Show Files'}
           </button>
         )}
+        {session.type === 'chat' && !session.metadata?.externalProvider && (() => {
+          const connectionId = movedTo?.connectionId ?? (session.metadata as { connectionId?: string } | undefined)?.connectionId;
+          const model = movedTo ? movedTo.model : session.metadata?.model;
+          return (
+            <button
+              className={styles.barButton}
+              onClick={() => setSwitchingConnection((v) => !v)}
+              title={`Runs on ${connectionId ?? 'its connection'}${model ? ` · ${model}` : ''}. Move it to another connection, also while it runs.`}
+            >
+              {switchingConnection ? 'Cancel Connection' : 'Change Connection'}
+            </button>
+          );
+        })()}
         {session.type === 'chat' && !session.metadata?.externalProvider && (
           <button
             className={styles.barButton}
@@ -1442,6 +1459,15 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
           Delete
         </button>
       </div>
+      {switchingConnection && session.type === 'chat' && !session.metadata?.externalProvider && (
+        <ConnectionSwitcher
+          sessionId={session.id}
+          connectionId={movedTo?.connectionId ?? (session.metadata as { connectionId?: string } | undefined)?.connectionId}
+          running={effectiveStatus === 'running' || effectiveStatus === 'waiting-input'}
+          onSwitched={(to) => { setMovedTo(to); setSwitchingConnection(false); }}
+          onCancel={() => setSwitchingConnection(false)}
+        />
+      )}
       {editingDir && session.type === 'chat' && !session.metadata?.externalProvider && (
         <div
           style={{

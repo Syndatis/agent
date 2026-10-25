@@ -277,10 +277,14 @@ export function createSessionsRouter(manager: SessionManager): Router {
     }
   });
 
-  /** Move a chat to another connection (and model): `{ connectionId, model? }`. */
+  /**
+   * Move a chat to another connection (and model): `{ connectionId, model?, note? }`.
+   * A running chat's turn is stopped and it carries on on the new connection;
+   * `note` is passed on to it.
+   */
   router.patch('/:id/connection', async (req, res, next) => {
     try {
-      const { connectionId, model } = req.body ?? {};
+      const { connectionId, model, note } = req.body ?? {};
       if (typeof connectionId !== 'string' || !connectionId.trim()) {
         res.status(400).json({ error: 'connectionId is required.' });
         return;
@@ -289,7 +293,11 @@ export function createSessionsRouter(manager: SessionManager): Router {
         res.status(400).json({ error: 'model must be a string.' });
         return;
       }
-      const result = await manager.switchChatConnection(req.params.id, connectionId.trim(), model);
+      if (note !== undefined && typeof note !== 'string') {
+        res.status(400).json({ error: 'note must be a string.' });
+        return;
+      }
+      const result = await manager.switchChatConnection(req.params.id, connectionId.trim(), model, note);
       if (!result.ok) {
         res.status(result.status).json({ error: result.error });
         return;

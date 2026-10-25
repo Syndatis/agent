@@ -6,6 +6,7 @@
 import type { ChatGoal, HumanInputOption, HumanInputRequest } from '@syndatis-agent/session-view';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import ConnectionSwitcher, { type SwitchedConnection } from '../components/ConnectionSwitcher';
 import GoalControl from '../components/GoalControl';
 import ProjectDashboardLink from '../components/ProjectDashboardLink';
 import type { SpeechBackend } from '../lib/speech';
@@ -348,6 +349,12 @@ const InfoPanel: React.FC<{
   const [setGoal, setSetGoal] = useState<ChatGoal | null | undefined>(undefined);
   useEffect(() => setSetGoal(undefined), [state.goal]);
   const goal = (setGoal !== undefined ? setGoal : state.goal !== undefined ? state.goal : (meta.goal as ChatGoal | undefined) ?? null) as ChatGoal | null;
+  // A native chat runs on a connection it can be moved off, also mid-turn.
+  const switchable = snapshot?.type === 'chat' && !meta.externalProvider;
+  const [switching, setSwitching] = useState(false);
+  const [movedTo, setMovedTo] = useState<SwitchedConnection | null>(null);
+  const connectionId = movedTo?.connectionId ?? str(meta.connectionId);
+  const model = movedTo ? movedTo.model : str(meta.model);
   return (
     <>
       {goalable && snapshot && (
@@ -392,6 +399,12 @@ const InfoPanel: React.FC<{
             <dd>{str(meta.projectDirectory)}</dd>
           </>
         )}
+        {switchable && (connectionId || model) && (
+          <>
+            <dt>Connection</dt>
+            <dd>{[connectionId, model].filter(Boolean).join(' · ')}</dd>
+          </>
+        )}
         <dt>Session</dt>
         <dd>{snapshot?.id ?? '…'}</dd>
       </dl>
@@ -414,7 +427,21 @@ const InfoPanel: React.FC<{
             Stop
           </button>
         )}
+        {switchable && snapshot && (
+          <button type="button" className={styles.secondary} onClick={() => setSwitching((v) => !v)} aria-expanded={switching}>
+            Change connection
+          </button>
+        )}
       </div>
+      {switching && snapshot && (
+        <ConnectionSwitcher
+          sessionId={snapshot.id}
+          connectionId={connectionId}
+          running={state.status === 'running' || state.status === 'waiting-input'}
+          onSwitched={(to) => { setMovedTo(to); setSwitching(false); }}
+          onCancel={() => setSwitching(false)}
+        />
+      )}
       {state.workflowOutput && (
         <pre className={`${styles.pre} ${styles.output}`}>{state.workflowOutput}</pre>
       )}

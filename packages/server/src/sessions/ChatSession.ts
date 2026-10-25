@@ -753,6 +753,19 @@ export class ChatSession extends Session {
     return cfg && typeof cfg.connectionId === 'string' ? cfg.connectionId : undefined;
   }
 
+  /** Wait up to `ms` for the turn in flight, if any, to finish unwinding (and be saved); true when it did. */
+  async settled(ms: number): Promise<boolean> {
+    const turn = this.activeTurn;
+    if (!turn) return true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const done = await Promise.race([
+      turn.then(() => true, () => true),
+      new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), ms); }),
+    ]);
+    if (timer) clearTimeout(timer);
+    return done;
+  }
+
   /**
    * The in-flight turn's promise. Tracked so a message sent after an
    * interrupt can wait for the interrupted turn to finish unwinding
@@ -1258,6 +1271,7 @@ export class ChatSession extends Session {
       metadata: {
         model: this.historyMeta.modelName,
         effort: this.historyMeta.agentConfig?.effort,
+        ...(this.getConnectionId() ? { connectionId: this.getConnectionId() } : {}),
         executor: 'syndatis',
         coordinator: this.historyMeta.agentConfig?.coordinator === true,
         hasEventLog: this.sseInstrumentation.bufferStats().events > 0,

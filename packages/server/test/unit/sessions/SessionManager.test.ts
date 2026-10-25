@@ -1,6 +1,7 @@
 import { ConnectionService } from '@syndatis-agent/core/services';
 
 import { COORDINATOR_PROMPT } from '../../../src/services/coordinator-tools.js';
+import { ChatSession } from '../../../src/sessions/ChatSession.js';
 import { SessionManager } from '../../../src/sessions/SessionManager.js';
 
 vi.mock('@syndatis-agent/core/services', () => ({
@@ -109,26 +110,63 @@ describe('SessionManager', () => {
       const manager = new SessionManager(fakeWorkflowManager(), store);
       const id = await manager.createChatSession({ connectionId: 'c' });
 
-      expect(await manager.switchChatConnection(id, 'ds4flash', 'deepseek-v4.1-flash')).toEqual({ ok: true, connectionId: 'ds4flash', model: 'deepseek-v4.1-flash' });
+      expect(await manager.switchChatConnection(id, 'ds4flash', 'deepseek-v4.1-flash')).toEqual({ ok: true, connectionId: 'ds4flash', model: 'deepseek-v4.1-flash', continued: false });
       expect(store.setConnection).toHaveBeenCalledWith(id, {
         connectionId: 'ds4flash', provider: 'openai-compatible', model: 'deepseek-v4.1-flash', modelName: 'deepseek-v4.1-flash', endpoint: 'https://gw/v1',
       });
       expect(manager.getSession(id)).toBeNull();
     });
 
-    test('switchChatConnection refuses a running chat, an unknown connection and a saved chat that is not there', async () => {
+    test('switchChatConnection refuses an unknown connection and a saved chat that is not there', async () => {
       MockedConn.getConnection.mockImplementation(async (id: string) => (id === 'missing' ? null : { id, provider: 'openai', model: 'm' }));
       MockedConn.createExecutor.mockResolvedValue(fakeExecutor());
       const store = { ...eventStore(), write: vi.fn().mockResolvedValue(undefined), setConnection: vi.fn().mockResolvedValue(0) } as any;
       const manager = new SessionManager(fakeWorkflowManager(), store);
       const id = await manager.createChatSession({ connectionId: 'c' });
-      const live = manager.getSession(id) as any;
-      const snapshot = live.getSnapshot.bind(live);
-      live.getSnapshot = () => ({ ...snapshot(), status: 'running' });
-      expect(await manager.switchChatConnection(id, 'other')).toMatchObject({ ok: false, status: 409 });
       expect(await manager.switchChatConnection(id, 'missing')).toMatchObject({ ok: false, status: 404 });
       expect(await manager.switchChatConnection('sess_gone', 'other')).toMatchObject({ ok: false, status: 404, error: "No saved chat 'sess_gone'." });
       expect(manager.getSession(id)).not.toBeNull();
+    });
+
+    // A chat whose model stops answering mid-turn (out of credit) has to get off
+    // it then, not after the turn it can no longer finish.
+    test('switchChatConnection stops a running chat, moves it, and has it carry on, passing the note', async () => {
+      MockedConn.getConnection.mockImplementation(async (id: string) =>
+        ({ id, name: id === 'free' ? 'Free tier' : 'Go plan', provider: 'openai', model: id === 'free' ? 'big-free' : 'm' }));
+      MockedConn.createExecutor.mockResolvedValue(fakeExecutor());
+      const store = { ...eventStore(), write: vi.fn().mockResolvedValue(undefined), setConnection: vi.fn().mockResolvedValue(1) } as any;
+      const manager = new SessionManager(fakeWorkflowManager(), store);
+      const id = await manager.createChatSession({ connectionId: 'go' });
+      const live = manager.getSession(id) as any;
+      const snapshot = live.getSnapshot.bind(live);
+      live.getSnapshot = () => ({ ...snapshot(), status: 'running' });
+      live.interrupt = vi.fn();
+      live.settled = vi.fn().mockResolvedValue(true);
+      const resumed = Object.assign(Object.create(ChatSession.prototype), { sendMessage: vi.fn().mockResolvedValue(undefined) });
+      vi.spyOn(manager, 'getOrResumeSession').mockResolvedValue(resumed);
+
+      expect(await manager.switchChatConnection(id, 'free', undefined, 'Go ran out of credit.')).toEqual({ ok: true, connectionId: 'free', continued: true });
+      expect(live.interrupt).toHaveBeenCalled();
+      expect(live.settled).toHaveBeenCalled();
+      const [message] = resumed.sendMessage.mock.calls[0];
+      expect(message).toContain('it now runs on Free tier (big-free), no longer on Go plan (m)');
+      expect(message).toContain("The user's note: Go ran out of credit.");
+    });
+
+    test('switchChatConnection leaves a chat where it is when its turn does not stop', async () => {
+      MockedConn.getConnection.mockImplementation(async (id: string) => ({ id, provider: 'openai', model: 'm' }));
+      MockedConn.createExecutor.mockResolvedValue(fakeExecutor());
+      const store = { ...eventStore(), write: vi.fn().mockResolvedValue(undefined), setConnection: vi.fn().mockResolvedValue(1) } as any;
+      const manager = new SessionManager(fakeWorkflowManager(), store);
+      const id = await manager.createChatSession({ connectionId: 'c' });
+      const live = manager.getSession(id) as any;
+      const snapshot = live.getSnapshot.bind(live);
+      live.getSnapshot = () => ({ ...snapshot(), status: 'running' });
+      live.interrupt = vi.fn();
+      live.settled = vi.fn().mockResolvedValue(false);
+      expect(await manager.switchChatConnection(id, 'other')).toMatchObject({ ok: false, status: 409 });
+      expect(store.setConnection).not.toHaveBeenCalled();
+      expect(manager.getSession(id)).toBe(live);
     });
 
     test('throws when connection missing', async () => {

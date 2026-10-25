@@ -399,6 +399,21 @@ project's overview is its row under Projects.
   in `app_state`. Coordinator tools gained `workspace_tasks`,
   `workspace_pause` and `workspace_resume`.
 
+#### Moving a chat to another connection
+
+`PATCH /api/agent-sessions/:id/connection {connectionId, model?, note?}`
+(`SessionManager.switchChatConnection`); "Change Connection" in the desktop
+session bar and "Change connection" in the mobile Info tab
+(`components/ConnectionSwitcher.tsx`). The new connection goes into
+agent_config and the loaded chat is dropped, so its next use rebuilds it from
+its saved history on the new connection; clients reconnect their stream on
+their own. **A running chat is moved too**: its turn is stopped and saved
+(`ChatSession.settled`, 60 s, else 409 and nothing changes), and it is sent a
+note naming both connections and the user's `note`, and carries on. Coding
+delegates it started keep running on their own providers. Before, a chat was
+refused mid-turn, which is exactly when a model that has run out of credit
+leaves it (StepFun, 2026-10-12; OpenCode Go, 2026-10-25).
+
 #### Chat goals
 
 `sessions/chat-goal.ts` (rules, tools, prompt, reminder),

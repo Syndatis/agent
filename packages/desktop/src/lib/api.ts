@@ -900,6 +900,21 @@ export async function compactSession(id: string): Promise<{ ok: boolean; message
   );
 }
 
+/**
+ * Move a chat to another connection (and model). A running chat's turn is
+ * stopped and it carries on on the new connection, given `note`.
+ */
+export async function switchSessionConnection(
+  id: string,
+  connectionId: string,
+  options: { model?: string; note?: string } = {},
+): Promise<{ ok: true; connectionId: string; model?: string; continued: boolean }> {
+  return request(`/api/agent-sessions/${encodeURIComponent(id)}/connection`, {
+    method: 'PATCH',
+    body: JSON.stringify({ connectionId, ...(options.model ? { model: options.model } : {}), ...(options.note ? { note: options.note } : {}) }),
+  });
+}
+
 export async function interruptSession(id: string, reason?: string): Promise<void> {
   await request(`/api/agent-sessions/${encodeURIComponent(id)}/interrupt`, {
     method: 'POST',

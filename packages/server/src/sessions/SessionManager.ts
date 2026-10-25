@@ -901,7 +901,8 @@ export class SessionManager {
     id: string,
     connectionId: string,
     model?: string,
-  ): Promise<{ ok: true; connectionId: string; model?: string } | { ok: false; status: number; error: string }> {
+    note?: string,
+  ): Promise<{ ok: true; connectionId: string; model?: string; continued: boolean } | { ok: false; status: number; error: string }> {
     const connection = await ConnectionService.getConnection(connectionId);
     if (!connection) return { ok: false, status: 404, error: `Connection '${connectionId}' not found.` };
     if (!this.chatHistoryStore) return { ok: false, status: 503, error: 'No chat history store.' };
@@ -909,10 +910,18 @@ export class SessionManager {
     if (live && !(live instanceof ChatSession)) {
       return { ok: false, status: 400, error: 'Only chats run on a connection; this session drives its own provider.' };
     }
-    if (live && live.getSnapshot().status === 'running') {
-      return { ok: false, status: 409, error: 'A turn is in flight — stop it or wait for it to finish first.' };
-    }
     const wanted = model?.trim() || undefined;
+    // A running chat is moved too: the reason to move one is usually that its
+    // model stopped answering mid-turn (out of credit, rate-limited). Its turn
+    // is stopped and saved, and it is told to carry on on the new connection.
+    const busy = live ? BUSY_STATUSES.has(live.getSnapshot().status) : false;
+    const from = busy && live ? await ConnectionService.getConnection(live.getConnectionId() ?? '').catch(() => null) : null;
+    if (busy && live) {
+      live.interrupt(`Moving this chat to the connection '${connection.name ?? connectionId}'.`);
+      if (!(await live.settled(SWITCH_SETTLE_MS))) {
+        return { ok: false, status: 409, error: `The running turn did not stop within ${SWITCH_SETTLE_MS / 1000} s; try again.` };
+      }
+    }
     const changed = await this.chatHistoryStore.setConnection(id, {
       connectionId,
       provider: connection.provider,
@@ -929,7 +938,20 @@ export class SessionManager {
       }
       this.sessions.delete(id);
     }
-    return { ok: true, connectionId, ...(wanted ? { model: wanted } : {}) };
+    if (busy) {
+      const resumed = await this.getOrResumeSession(id);
+      if (resumed instanceof ChatSession) {
+        const describe = (c: { name?: string; id: string; model?: string } | null | undefined, m?: string) =>
+          c ? `${c.name ?? c.id}${(m ?? c.model) ? ` (${m ?? c.model})` : ''}` : 'its previous connection';
+        const message =
+          `The user moved this chat to another connection while your turn was running: it now runs on ` +
+          `${describe(connection, wanted)}, no longer on ${describe(from)}. Your turn was stopped for the move, so ` +
+          `the step you were in the middle of may not have finished: check before relying on it, then carry on where ` +
+          `you stopped.${note?.trim() ? `\n\nThe user's note: ${note.trim()}` : ''}`;
+        void resumed.sendMessage(message).catch((err) => console.warn(`[SessionManager] continuing ${id} after the move:`, err));
+      }
+    }
+    return { ok: true, connectionId, ...(wanted ? { model: wanted } : {}), continued: busy };
   }
 
   async deleteSession(id: string): Promise<boolean> {
@@ -1242,6 +1264,11 @@ export class SessionManager {
     return `sess_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
   }
 }
+
+/** A chat in these states has a turn in flight, which a connection switch stops first. */
+const BUSY_STATUSES = new Set(['running', 'waiting-input']);
+/** How long a connection switch waits for the stopped turn to unwind. */
+const SWITCH_SETTLE_MS = 60_000;
 
 /** Events after which a session is at rest; anything else last means a turn was cut off. */
 const RESTING_EVENTS = new Set([

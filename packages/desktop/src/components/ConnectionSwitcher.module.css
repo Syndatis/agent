@@ -1,0 +1,12 @@
+.switcher { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border-color); background: var(--bg-primary); font-size: 13px; }
+.switcher label { display: flex; flex-direction: column; gap: 4px; color: var(--text-secondary); font-size: 12px; }
+.switcher select,
+.switcher input,
+.switcher textarea { font: inherit; font-size: 13px; padding: 6px 8px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-secondary); color: var(--text-primary); min-width: 0; }
+.switcher textarea { resize: vertical; }
+.hint { margin: 0; color: var(--text-secondary); font-size: 12px; }
+.error { margin: 0; padding: 6px 8px; border-radius: 6px; color: var(--error-text); background: var(--error-bg); border: 1px solid var(--error-border); font-size: 12px; }
+.buttons { display: flex; justify-content: flex-end; gap: 8px; }
+.buttons button { font: inherit; font-size: 13px; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--border-color); background: var(--bg-secondary); color: var(--text-primary); cursor: pointer; }
+.buttons button:disabled { opacity: 0.55; cursor: default; }
+.buttons .primary { background: var(--primary); border-color: var(--primary); color: var(--text-inverse); }
