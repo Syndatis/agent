@@ -13,6 +13,7 @@ const sendSpy = vi.fn(async (..._args: unknown[]) => undefined);
 const answerSpy = vi.fn(async (..._args: unknown[]) => undefined);
 const interruptSpy = vi.fn(async (..._args: unknown[]) => undefined);
 let pushEvent: ((e: { type: string; data: unknown; seq?: number }) => void) | null = null;
+const runEventsSpy = vi.fn(async (..._args: unknown[]) => ({ events: [] as unknown[], omitted: 0 }));
 
 vi.mock('../../src/lib/api', () => ({
   getAgentSession: vi.fn(async (id: string) => ({
@@ -36,6 +37,8 @@ vi.mock('../../src/lib/api', () => ({
   interruptSession: (id: string, reason?: string) => interruptSpy(id, reason),
   compactSession: vi.fn(async () => ({ ok: true, message: '' })),
   resumeSession: vi.fn(async () => undefined),
+  getRunEvents: (...args: unknown[]) => runEventsSpy(...args),
+  getSessionEvent: vi.fn(),
 }));
 
 /* eslint-disable import-x/order -- deferred until after vi.mock() above */
@@ -171,6 +174,34 @@ describe('MobileSessionView', () => {
     expect(nodes[1].querySelector('button')?.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(nodes[1].querySelector('button')!);
     expect(screen.getByTestId('m-tools-pill').textContent).toContain('1 tool call');
+  });
+
+  it("asks for an outline, and loads a closed run's steps when it is opened", async () => {
+    const { subscribeSession } = await import('../../src/lib/api');
+    await mount();
+    expect((subscribeSession as unknown as { mock: { calls: unknown[][] } }).mock.calls.at(-1)?.[3]).toEqual({ outline: true });
+    const run = { runId: 'r9', personaId: 'coder' };
+    runEventsSpy.mockResolvedValueOnce({
+      events: [
+        { seq: 3, event: { type: 'subagent_started', data: { ...run, personaName: 'Coder++', instruction: 'Do it.' } } },
+        { seq: 4, event: { type: 'subagent_tool_call', data: { ...run, id: 't1', name: 'fs_read', arguments: {} } } },
+        { seq: 5, event: { type: 'subagent_tool_result', data: { ...run, id: 't1', name: 'fs_read', result: 'ok' } } },
+      ],
+      omitted: 0,
+    });
+    await act(async () => {
+      push('subagent_started', { ...run, personaName: 'Coder++', instruction: 'Do it.' });
+      push('subagent_collapsed', { ...run, fromSeq: 3, toSeq: 9 });
+      push('subagent_finished', { ...run, ok: true });
+    });
+    fireEvent.click(screen.getByTestId('m-delegation'));
+    const box = screen.getAllByTestId('m-node')[0];
+    if (box.querySelector('button')?.getAttribute('aria-expanded') === 'false') fireEvent.click(box.querySelector('button')!);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Show this run/ }));
+    });
+    expect(runEventsSpy).toHaveBeenCalledWith('sess-1', 'r9', 3, 9);
+    expect((await screen.findByTestId('m-tools-pill')).textContent).toContain('1 tool call');
   });
 
   it('dictates into the composer and sends the recognised sentence', async () => {

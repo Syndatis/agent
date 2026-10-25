@@ -329,6 +329,40 @@ export function createSessionsRouter(manager: SessionManager): Router {
     res.status(204).end();
   });
 
+  /** A collapsed subagent run's steps, for its box: `?from=<seq>&to=<seq>` from its `subagent_collapsed` marker. */
+  router.get('/:id/runs/:runId/events', async (req, res, next) => {
+    try {
+      const from = Number(req.query.from);
+      const to = Number(req.query.to);
+      if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from) {
+        res.status(400).json({ error: 'from and to (event seqs) are required, from <= to.' });
+        return;
+      }
+      res.json(await manager.readRunEvents(req.params.id, req.params.runId, from, to));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  /** One event whole: a tool result or argument an outline cut short. */
+  router.get('/:id/events/:seq', async (req, res, next) => {
+    try {
+      const seq = Number(req.params.seq);
+      if (!Number.isInteger(seq) || seq < 1) {
+        res.status(400).json({ error: 'seq must be a positive integer.' });
+        return;
+      }
+      const event = await manager.readEvent(req.params.id, seq);
+      if (!event) {
+        res.status(404).json({ error: `No event ${seq} in '${req.params.id}'.` });
+        return;
+      }
+      res.json(event);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get('/:id/stream', async (req: Request, res) => {
     // Resume from history if needed — the SSE subscribe call usually
     // arrives a beat after the snapshot fetch, but when the user
@@ -364,12 +398,17 @@ export function createSessionsRouter(manager: SessionManager): Router {
     req.on('close', onClose);
     res.on('close', onClose);
 
+    // `outline=1`: subagent runs collapsed to their start and end, the
+    // running and latest ones whole, long tool results cut (replay-outline.ts).
+    const outline = req.query.outline === '1' ? await manager.replayOutline(session.id) : undefined;
+
     // The replay reads older events from the store, so it is awaited: what
     // follows must arrive after it, not in the middle of the history.
     await session.sseInstrumentation.registerClient(session.id, res, {
       replaySince,
       replayFilter: () => true,
       replayStatus: () => session.status,
+      outline,
     });
 
     // Belt-and-suspenders: if this run is paused awaiting human input,

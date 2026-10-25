@@ -6,6 +6,7 @@ import { Database, open } from 'sqlite';
 import sqlite3 from 'sqlite3';
 
 import { decodeEventLog, type BufferedEvent, type SessionWireEvent } from '../instrumentation/event-log.js';
+import type { OutlineFilter } from '../sessions/replay-outline.js';
 
 /** Rows per INSERT: four parameters each, well under SQLite's variable limit. */
 const EVENT_INSERT_CHUNK = 200;
@@ -384,15 +385,59 @@ export class ChatHistoryStore {
   /** A session's stored events with `afterSeq < seq < beforeSeq`, oldest first, at most `limit`. */
   async readEvents(
     sessionId: string,
-    options: { afterSeq?: number; beforeSeq?: number; limit?: number } = {},
+    options: { afterSeq?: number; beforeSeq?: number; limit?: number; outline?: OutlineFilter } = {},
   ): Promise<BufferedEvent[]> {
     await this.migrateEventLog(sessionId);
+    // An outline skips the steps of collapsed runs by their type, so their
+    // text (overflow pages, mostly) is never read; only steps from where the
+    // first kept run starts are looked into for their run id.
+    const outline = options.outline;
+    const skip = outline?.skipTypes.length
+      ? outline.keepRuns.length
+        ? ` AND (type NOT IN (${outline.skipTypes.map(() => '?').join(', ')}) OR (seq >= ? AND json_extract(event, '$.data.runId') IN (${outline.keepRuns.map(() => '?').join(', ')})))`
+        : ` AND type NOT IN (${outline.skipTypes.map(() => '?').join(', ')})`
+      : '';
+    const skipParams = outline?.skipTypes.length
+      ? [...outline.skipTypes, ...(outline.keepRuns.length ? [outline.keepFromSeq, ...outline.keepRuns] : [])]
+      : [];
     const rows = await this.assertReady().all<Array<{ seq: number; event: string }>>(
-      `SELECT seq, event FROM session_events WHERE session_id = ? AND seq > ? AND seq < ?
+      `SELECT seq, event FROM session_events WHERE session_id = ? AND seq > ? AND seq < ?${skip}
        ORDER BY seq ASC LIMIT ?`,
-      [sessionId, options.afterSeq ?? 0, options.beforeSeq ?? Number.MAX_SAFE_INTEGER, options.limit ?? -1],
+      [sessionId, options.afterSeq ?? 0, options.beforeSeq ?? Number.MAX_SAFE_INTEGER, ...skipParams, options.limit ?? -1],
     );
     return ChatHistoryStore.parseEvents(rows);
+  }
+
+  /** One run's events between two seqs (its start and end), oldest first; the newest `limit`, and how many came before. */
+  async readRunEvents(
+    sessionId: string,
+    runId: string,
+    range: { fromSeq: number; toSeq: number; limit: number },
+  ): Promise<{ events: BufferedEvent[]; omitted: number }> {
+    await this.migrateEventLog(sessionId);
+    const where = `session_id = ? AND seq >= ? AND seq <= ? AND type LIKE 'subagent\\_%' ESCAPE '\\' AND json_extract(event, '$.data.runId') = ?`;
+    const params = [sessionId, range.fromSeq, range.toSeq, runId];
+    const db = this.assertReady();
+    const rows = await db.all<Array<{ seq: number; event: string }>>(
+      `SELECT seq, event FROM session_events WHERE ${where} ORDER BY seq DESC LIMIT ?`,
+      [...params, range.limit],
+    );
+    let omitted = 0;
+    if (rows.length === range.limit) {
+      const total = await db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM session_events WHERE ${where}`, params);
+      omitted = Math.max(0, (total?.n ?? 0) - rows.length);
+    }
+    return { events: ChatHistoryStore.parseEvents(rows.reverse()), omitted };
+  }
+
+  /** One stored event, whole. */
+  async readEvent(sessionId: string, seq: number): Promise<BufferedEvent | null> {
+    await this.migrateEventLog(sessionId);
+    const rows = await this.assertReady().all<Array<{ seq: number; event: string }>>(
+      'SELECT seq, event FROM session_events WHERE session_id = ? AND seq = ?',
+      [sessionId, seq],
+    );
+    return ChatHistoryStore.parseEvents(rows)[0] ?? null;
   }
 
   /** A session's newest `limit` stored events, oldest first. */

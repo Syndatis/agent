@@ -15,6 +15,8 @@ import { isEphemeralEvent } from '../instrumentation/event-log.js';
 import type { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 
+import type { OutlineFilter } from './replay-outline.js';
+
 /** How long new events wait before they are written (they are batched). */
 export const JOURNAL_FLUSH_MS = 500;
 
@@ -28,8 +30,8 @@ export const SESSION_MEMORY_BYTES = 16 * 1024 * 1024;
 export interface EventJournalPort {
   /** A newly recorded event. */
   record(entry: BufferedEvent): void;
-  /** Stored events with `afterSeq < seq < beforeSeq`, oldest first, at most `limit`. */
-  readOlder(afterSeq: number, beforeSeq: number, limit: number): Promise<BufferedEvent[]>;
+  /** Stored events with `afterSeq < seq < beforeSeq`, oldest first, at most `limit`; an outline leaves out collapsed runs' steps. */
+  readOlder(afterSeq: number, beforeSeq: number, limit: number, outline?: OutlineFilter): Promise<BufferedEvent[]>;
 }
 
 export class EventJournal implements EventJournalPort {
@@ -96,7 +98,7 @@ export class EventJournal implements EventJournalPort {
     await this.flush();
   }
 
-  readOlder(afterSeq: number, beforeSeq: number, limit: number): Promise<BufferedEvent[]> {
-    return this.store.readEvents(this.sessionId, { afterSeq, beforeSeq, limit });
+  readOlder(afterSeq: number, beforeSeq: number, limit: number, outline?: OutlineFilter): Promise<BufferedEvent[]> {
+    return this.store.readEvents(this.sessionId, { afterSeq, beforeSeq, limit, outline });
   }
 }

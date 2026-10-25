@@ -25,6 +25,11 @@ export interface ToolCallEntry {
   status: 'pending' | 'done' | 'error';
   result?: unknown;
   error?: unknown;
+  /**
+   * The replay sent a preview of the result (or of a long argument): its full
+   * length, and the event to read it whole from (`GET /:id/events/:seq`).
+   */
+  truncated?: { length: number; seq: number };
 }
 
 /**
@@ -91,6 +96,20 @@ export type Entry =
        * a new turn, so they auto-clear on the next send and carry a dismiss X.
        */
       transient?: boolean;
+    }
+  | {
+      /**
+       * A subagent run the outline replay left closed: its steps are read when
+       * the box is opened (`GET /:id/runs/:runId/events?from=&to=`).
+       */
+      kind: 'collapsed';
+      id: string;
+      ts: string;
+      runId: string;
+      personaId?: string;
+      fromSeq: number;
+      toSeq: number;
+      path?: GroupPath;
     };
 
 export interface HumanInputOption {
@@ -567,6 +586,8 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       call.status = failed ? 'error' : 'done';
       if (failed) call.error = data.error;
       else call.result = data.result;
+      const truncated = cutShort(data.truncated);
+      if (truncated) call.truncated = truncated;
       return state;
     }
 
@@ -864,6 +885,8 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       call.status = failed ? 'error' : 'done';
       if (failed) call.error = data.error;
       else call.result = data.result;
+      const truncated = cutShort(data.truncated);
+      if (truncated) call.truncated = truncated;
       return state;
     }
 
@@ -964,6 +987,8 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       call.status = failed ? 'error' : 'done';
       if (failed) call.error = data.error;
       else call.result = data.result;
+      const truncated = cutShort(data.truncated);
+      if (truncated) call.truncated = truncated;
       return state;
     }
 
@@ -999,6 +1024,23 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         level: phase === 'limit' || phase === 'error' ? 'error' : 'info',
         content: `Subagent ${str(data.personaId)}: ${message}`,
         path,
+      });
+      return state;
+    }
+
+    case 'subagent_collapsed': {
+      const persona = subagentContainer(state, data);
+      const runId = optStr(data.runId);
+      if (!runId) return state;
+      state.entries.push({
+        kind: 'collapsed',
+        id: nextId(),
+        ts,
+        runId,
+        personaId: optStr(data.personaId),
+        fromSeq: num(data.fromSeq) ?? 0,
+        toSeq: num(data.toSeq) ?? 0,
+        path: persona ? [persona] : undefined,
       });
       return state;
     }
@@ -1559,6 +1601,31 @@ function clearStreaming(state: ViewState): void {
   }
 }
 
+function cutShort(value: unknown): { length: number; seq: number } | undefined {
+  const v = value as { length?: unknown; seq?: unknown } | undefined;
+  return v && typeof v.length === 'number' && typeof v.seq === 'number' ? { length: v.length, seq: v.seq } : undefined;
+}
+
+/**
+ * A collapsed run's own transcript, from its events (`GET /:id/runs/:runId/events`):
+ * its steps, without the box, brief and end line the outer transcript shows already.
+ */
+export function projectRun(events: Array<{ seq: number; event: SessionEventLike }>): ViewState {
+  let state = initialState();
+  for (const { seq, event } of events) {
+    if (event.type === 'subagent_finished') continue;
+    state = applyEvent(state, { ...event, seq });
+  }
+  const brief = state.entries.find((e) => e.kind === 'transition' && e.emitter === 'subagent');
+  state.entries = state.entries
+    .filter((e) => e !== brief)
+    .map((e) => {
+      const path = (e as { path?: GroupPath }).path;
+      return path && path.length > 0 ? ({ ...e, path: path.slice(1) } as Entry) : e;
+    });
+  return state;
+}
+
 function normaliseToolCall(
   data: Record<string, unknown>,
   source?: string,
@@ -1572,7 +1639,8 @@ function normaliseToolCall(
     optStr(nested.id) ??
     `${name}-${nextId()}`;
   const args = data.arguments ?? data.args ?? nested.arguments ?? undefined;
-  return { id, name, source, args, status: 'pending' };
+  const truncated = cutShort(data.truncated);
+  return { id, name, source, args, status: 'pending', ...(truncated ? { truncated } : {}) };
 }
 
 /**

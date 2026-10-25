@@ -14,6 +14,7 @@
 import {
   describeToolCall,
   isGroupVisible,
+  projectRun,
   stepMeter,
   visibleEntries,
   type Entry,
@@ -25,11 +26,15 @@ import React, { useState } from 'react';
 
 import { MessageTextBlock } from '../components/Message';
 import { buildTree } from '../components/TranscriptTree';
+import { getRunEvents, getSessionEvent } from '../lib/api';
+import { errorText } from '../lib/error-text';
 
 import styles from './mobile.module.css';
 
 export interface TranscriptOptions {
   showReasoning: boolean;
+  /** For what a row loads on demand: a closed subagent run, a cut tool result. */
+  sessionId?: string;
 }
 
 // ---- one entry -----------------------------------------------------
@@ -70,7 +75,58 @@ export const EntryRow: React.FC<{ entry: Entry; options: TranscriptOptions }> = 
           ⧉ Context compacted{entry.before !== null && entry.after !== null ? `: ${fmt(entry.before)} → ${fmt(entry.after)} tokens` : ''}
         </div>
       );
+    case 'collapsed':
+      return <CollapsedRun entry={entry} options={options} />;
   }
+};
+
+/**
+ * A subagent run the outline replay left closed, loaded and projected on its
+ * own when opened: replaying every run's steps on open took minutes here.
+ */
+const CollapsedRun: React.FC<{ entry: Extract<Entry, { kind: 'collapsed' }>; options: TranscriptOptions }> = ({ entry, options }) => {
+  const [open, setOpen] = useState(false);
+  const [run, setRun] = useState<{ state: ViewState; omitted: number } | null>(null);
+  const [error, setError] = useState('');
+  const [openKeys, setOpenKeys] = useState<Set<string>>(new Set());
+  const toggle = () => {
+    setOpen((o) => !o);
+    if (run || !options.sessionId) return;
+    setError('');
+    getRunEvents(options.sessionId, entry.runId, entry.fromSeq, entry.toSeq)
+      .then(({ events, omitted }) => setRun({ state: projectRun(events as Parameters<typeof projectRun>[0]), omitted }))
+      .catch((err: unknown) => setError(errorText(err)));
+  };
+  const tree = run ? buildTree(run.state, visibleEntries(run.state)) : [];
+  return (
+    <div data-testid="m-collapsed-run">
+      <button type="button" className={styles.pill} onClick={toggle} aria-expanded={open}>
+        {open ? 'Hide this run’s steps' : 'Show this run’s steps'}
+      </button>
+      {open && !run && !error && <div className={styles.line}>Loading…</div>}
+      {open && error && <div className={`${styles.line} ${styles.lineError}`}>{error}</div>}
+      {open && run && (
+        <div className={styles.details}>
+          {run.omitted > 0 && <div className={styles.line}>{run.omitted.toLocaleString()} earlier steps not shown</div>}
+          {tree.map((node) => (
+            <TreeNode
+              key={nodeKey(node)}
+              node={node}
+              state={run.state}
+              options={options}
+              open={openKeys}
+              onToggle={(key) => setOpenKeys((prev) => {
+                const next = new Set(prev);
+                if (next.has(key)) next.delete(key);
+                else next.add(key);
+                return next;
+              })}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
 };
 
 function fmt(n: number): string {
@@ -133,7 +189,7 @@ const AssistantRow: React.FC<{ entry: Extract<Entry, { kind: 'assistant' }>; opt
           {toolsOpen && (
             <div className={styles.details}>
               {entry.tools.map((t) => (
-                <ToolRow key={t.id} call={t} />
+                <ToolRow key={t.id} call={t} options={options} />
               ))}
             </div>
           )}
@@ -145,9 +201,21 @@ const AssistantRow: React.FC<{ entry: Extract<Entry, { kind: 'assistant' }>; opt
   );
 };
 
-const ToolRow: React.FC<{ call: ToolCallEntry }> = ({ call }) => {
+const ToolRow: React.FC<{ call: ToolCallEntry; options: TranscriptOptions }> = ({ call, options }) => {
   const [open, setOpen] = useState(false);
-  const body = call.error ?? call.result;
+  // The replay sent a preview of a long result or argument; the whole of it is one request away.
+  const [whole, setWhole] = useState<{ args?: unknown; result?: unknown } | null>(null);
+  const loadWhole = () => {
+    if (!options.sessionId || !call.truncated) return;
+    getSessionEvent(options.sessionId, call.truncated.seq)
+      .then(({ event }) => {
+        const data = (event.data ?? {}) as { arguments?: unknown; result?: unknown };
+        setWhole(event.type.endsWith('tool_call') ? { args: data.arguments } : { result: data.result });
+      })
+      .catch(() => setWhole(null));
+  };
+  const args = whole?.args ?? call.args;
+  const body = call.error ?? whole?.result ?? call.result;
   // What the agent said it was doing (or what the call touches), not the raw name.
   const label = describeToolCall(call.name, call.args);
   return (
@@ -162,8 +230,13 @@ const ToolRow: React.FC<{ call: ToolCallEntry }> = ({ call }) => {
       </button>
       {open && (
         <>
-          {call.args !== undefined && <pre className={styles.pre}>{clip(stringify(call.args))}</pre>}
-          {body !== undefined && <pre className={styles.pre}>{clip(stringify(body))}</pre>}
+          {args !== undefined && <pre className={styles.pre}>{whole?.args !== undefined ? stringify(args) : clip(stringify(args))}</pre>}
+          {body !== undefined && <pre className={styles.pre}>{whole?.result !== undefined ? stringify(body) : clip(stringify(body))}</pre>}
+          {call.truncated && !whole && options.sessionId && (
+            <button type="button" className={styles.pill} onClick={loadWhole}>
+              Show all {call.truncated.length.toLocaleString()} characters
+            </button>
+          )}
         </>
       )}
     </div>

@@ -1261,3 +1261,9 @@
   letter-spacing: 0.06em;
   color: var(--text-muted);
 }
+
+/* A subagent run the outline replay left closed, opened on demand. */
+.collapsedRun { margin: 4px 0; }
+.collapsedRunToggle { font: inherit; font-size: 12px; padding: 3px 8px; border: 1px dashed var(--border-color); border-radius: 6px; background: transparent; color: var(--text-secondary); cursor: pointer; }
+.collapsedRunToggle:hover { border-color: var(--primary); color: var(--text-primary); }
+.collapsedRunToggle:disabled { opacity: 0.6; cursor: default; }

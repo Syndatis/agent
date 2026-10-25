@@ -38,6 +38,7 @@ import { CodingSession } from './CodingSession.js';
 import { SESSION_MEMORY_BYTES, SESSION_MEMORY_EVENTS } from './event-journal.js';
 import { createMcpAttachTools, MCP_ATTACH_TOOL_NAME, type McpConnection } from './mcp-attach.js';
 import { synthesizeEventLog } from './message-events.js';
+import { cutEvent, outlineFor, RUN_EVENTS_MAX, type ReplayOutline } from './replay-outline.js';
 import type { Session } from './Session.js';
 import type { SessionEvent,
   ChatWorkflowToolSpec,
@@ -957,6 +958,42 @@ export class SessionManager {
       }
     }
     return { ok: true, connectionId, ...(wanted ? { model: wanted } : {}), continued: busy };
+  }
+
+  /** Events of a session the store does not hold yet (a live session's newest). */
+  private unsaved(id: string, keep: (b: BufferedEvent) => boolean): BufferedEvent[] {
+    const live = this.sessions.get(id);
+    return live ? live.sseInstrumentation.exportLog().filter(keep) : [];
+  }
+
+  /** The outline a session is replayed in (see replay-outline.ts): which runs stay open. */
+  async replayOutline(id: string): Promise<ReplayOutline> {
+    const types = ['subagent_started', 'subagent_finished'];
+    const stored = this.chatHistoryStore ? await this.chatHistoryStore.readEventsOfTypes(id, types).catch(() => []) : [];
+    const seen = new Set(stored.map((b) => b.seq));
+    return outlineFor([...stored, ...this.unsaved(id, (b) => types.includes(b.event.type) && !seen.has(b.seq))]);
+  }
+
+  /** One subagent run's events between its start and end, results cut as in an outline; the newest RUN_EVENTS_MAX. */
+  async readRunEvents(id: string, runId: string, fromSeq: number, toSeq: number): Promise<{ events: BufferedEvent[]; omitted: number }> {
+    const stored = this.chatHistoryStore
+      ? await this.chatHistoryStore.readRunEvents(id, runId, { fromSeq, toSeq, limit: RUN_EVENTS_MAX })
+      : { events: [], omitted: 0 };
+    const seen = new Set(stored.events.map((b) => b.seq));
+    const ofRun = (b: BufferedEvent) =>
+      b.seq >= fromSeq && b.seq <= toSeq && !seen.has(b.seq) && b.event.type.startsWith('subagent_')
+      && (b.event.data as { runId?: unknown } | undefined)?.runId === runId;
+    const events = [...stored.events, ...this.unsaved(id, ofRun)]
+      .sort((a, b) => a.seq - b.seq)
+      .map((b) => ({ seq: b.seq, event: cutEvent(b.event, b.seq) }));
+    return { events, omitted: stored.omitted };
+  }
+
+  /** One event whole, for a tool result an outline cut. */
+  async readEvent(id: string, seq: number): Promise<BufferedEvent | null> {
+    const [live] = this.unsaved(id, (b) => b.seq === seq);
+    if (live) return live;
+    return this.chatHistoryStore ? this.chatHistoryStore.readEvent(id, seq) : null;
   }
 
   async deleteSession(id: string): Promise<boolean> {

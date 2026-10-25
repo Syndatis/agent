@@ -463,7 +463,20 @@ each save, and nothing ever left memory. Now:
   open, no stop button. Resume loads the tail; `settleInterruptedTurn` reads every
   run start/finish from the store (a cut-off run's start can be long out of
   the tail); `session_history` reads the store plus whatever is not written
-  yet.
+  yet. A failed or stopped chat turn also stores `turn_ended` (its `error`
+  is not stored), so a resume does not mistake it for a turn a restart cut off.
+- **Clients open sessions in outline** (`/stream?outline=1`,
+  `sessions/replay-outline.ts`): every finished subagent run comes as its
+  start, a `subagent_collapsed` marker and its end, except the latest run
+  (and any still going), which come whole; tool results and long string
+  arguments over 4,000 characters come cut, marked `truncated: {length, seq}`.
+  The skipped steps are left out in SQL by their indexed `type`, so their text
+  is never read. A run's box loads its steps on demand
+  (`GET /:id/runs/:runId/events?from=&to=`, the newest 4,000) and projects
+  them on their own (`projectRun`); a cut result is read whole from
+  `GET /:id/events/:seq`. The largest chat (248k events, 437 MB, 99% inside
+  runs) opens as 970 events. Desktop and mobile ask for it; the VS Code view
+  and the CLI still replay whole.
 - **A coding session announces its status when it changes**: one after every
   event put 25,000 identical "running" events into a delegate's log. It saves
   2 s after an event, not 250 ms.

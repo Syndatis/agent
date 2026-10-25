@@ -123,6 +123,8 @@ export function useSessionStream(sessionId: string): SessionStream {
       () => {
         // EventSource reconnects by itself; a banner per attempt would only flicker.
       },
+      // Finished subagent runs come closed, long results cut: a phone took minutes on a full replay.
+      { outline: true },
     )
       .then((u) => {
         if (cancelled) u();

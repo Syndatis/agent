@@ -938,27 +938,50 @@ export async function subscribeSession(
   id: string,
   onEvent: (event: SessionEvent) => void,
   onError?: (err: Event) => void,
+  options: { outline?: boolean } = {},
 ): Promise<() => void> {
   return subscribeEventStream(
     `/api/agent-sessions/${encodeURIComponent(id)}/stream`,
     onEvent,
     onError,
+    options.outline ? { outline: '1' } : {},
   );
+}
+
+/**
+ * A collapsed subagent run's events, for its box: the newest few thousand
+ * (`omitted` counts the earlier ones), long results cut as in the outline.
+ */
+export async function getRunEvents(
+  sessionId: string,
+  runId: string,
+  fromSeq: number,
+  toSeq: number,
+): Promise<{ events: Array<{ seq: number; event: SessionEvent }>; omitted: number }> {
+  const params = new URLSearchParams({ from: String(fromSeq), to: String(toSeq) });
+  return request(`/api/agent-sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/events?${params.toString()}`);
+}
+
+/** One event whole: a tool result or argument the outline cut short. */
+export async function getSessionEvent(sessionId: string, seq: number): Promise<{ seq: number; event: SessionEvent }> {
+  return request(`/api/agent-sessions/${encodeURIComponent(sessionId)}/events/${seq}`);
 }
 
 async function subscribeEventStream(
   streamPath: string,
   onEvent: (event: SessionEvent) => void,
   onError?: (err: Event) => void,
+  query: Record<string, string> = {},
 ): Promise<() => void> {
   const base = await resolveServerUrl();
+  const extra = new URLSearchParams(query).toString();
 
   // Through Rust there is no EventSource, and no need for a ticket: the
   // streaming fetch carries the key as a header like every other request.
   if (usesNativeFetch()) {
     const fetchImpl = await resolveFetch();
     return subscribeOverFetch(
-      `${base}${streamPath}`,
+      `${base}${streamPath}${extra ? `?${extra}` : ''}`,
       { fetchImpl, headers: apiKey ? { 'x-api-key': apiKey } : {} },
       (msg) => {
         try {
@@ -995,7 +1018,7 @@ async function subscribeEventStream(
       { method: 'POST', body: JSON.stringify({ path: streamPath }) },
     );
     if (stopped) return;
-    const params = new URLSearchParams({ stream_ticket: ticket });
+    const params = new URLSearchParams({ ...query, stream_ticket: ticket });
     if (lastEventId) params.set('last_event_id', lastEventId);
     const es = new EventSource(`${base}${streamPath}?${params.toString()}`, {
       withCredentials: true,

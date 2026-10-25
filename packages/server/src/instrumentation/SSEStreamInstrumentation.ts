@@ -1,6 +1,7 @@
 import { Instrumentation, InstrumentationEvent } from '@syndatis-agent/core/lib/instrumentation';
 
 import type { EventJournalPort } from '../sessions/event-journal.js';
+import type { ReplayOutline } from '../sessions/replay-outline.js';
 
 import type { BufferedEvent, SessionWireEvent } from './event-log.js';
 
@@ -28,6 +29,8 @@ export interface RegisterClientOptions {
   replaySince?: number;
   /** Only events passing this predicate are replayed. No filter = no replay. */
   replayFilter?: (event: SessionWireEvent) => boolean;
+  /** Replay an outline: collapsed subagent runs, cut tool results (see replay-outline.ts). */
+  outline?: ReplayOutline;
   /**
    * The session's status as the replay ends, sent with `replay_complete`. A
    * replayed log cannot say it: a failed turn's error is not stored, and a
@@ -224,12 +227,17 @@ export class SSEStreamInstrumentation implements Instrumentation {
     client.queue = [];
     let last = since;
     let replayed = 0;
+    const outline = opts.outline;
     const write = (buffered: BufferedEvent): boolean => {
       if (buffered.seq <= last) return true;
       last = buffered.seq;
       if (!filter(buffered.event)) return true;
+      const out = outline ? outline.transform(buffered) : [buffered.event];
+      if (out.length === 0) return true;
       try {
-        res.write(`id: ${buffered.seq}\ndata: ${JSON.stringify(buffered.event)}\n\n`);
+        // A collapsed run's marker comes without an id: it is not part of the log.
+        for (const extra of out.slice(0, -1)) res.write(`data: ${JSON.stringify(extra)}\n\n`);
+        res.write(`id: ${buffered.seq}\ndata: ${JSON.stringify(out[out.length - 1])}\n\n`);
         replayed++;
         return true;
       } catch {
@@ -245,7 +253,7 @@ export class SSEStreamInstrumentation implements Instrumentation {
         if (last + 1 >= firstInMemory) break;
         let older: BufferedEvent[];
         try {
-          older = await this.journal.readOlder(last, firstInMemory, REPLAY_PAGE);
+          older = await this.journal.readOlder(last, firstInMemory, REPLAY_PAGE, outline?.filter);
         } catch (err) {
           console.warn(`[SSE→client ${executionId}] could not read stored events:`, err);
           break;

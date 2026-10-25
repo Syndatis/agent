@@ -34,7 +34,9 @@ const interruptSpy = vi.fn(async (..._args: unknown[]) => undefined);
 const deleteSpy = vi.fn(async (..._args: unknown[]) => undefined);
 const getSpy = vi.fn((..._args: unknown[]) => undefined);
 const workflowProjectSpy = vi.fn(async (_executionId: string) => 'general');
-let pushEvent: ((e: { type: string; data: unknown; timestamp?: string }) => void) | null = null;
+let pushEvent: ((e: { type: string; data: unknown; timestamp?: string; seq?: number }) => void) | null = null;
+const runEventsSpy = vi.fn(async (..._args: unknown[]) => ({ events: [] as unknown[], omitted: 0 }));
+const sessionEventSpy = vi.fn(async (..._args: unknown[]) => ({ seq: 0, event: { type: '', data: {} } }));
 
 vi.mock('../../src/lib/api', () => ({
   getWorkflowProjectId: (id: string) => workflowProjectSpy(id),
@@ -52,6 +54,8 @@ vi.mock('../../src/lib/api', () => ({
   interruptSession: (id: string, reason?: string) => interruptSpy(id, reason),
   deleteAgentSession: (id: string) => deleteSpy(id),
   getAgentSession: (id: string) => getSpy(id),
+  getRunEvents: (...args: unknown[]) => runEventsSpy(...args),
+  getSessionEvent: (...args: unknown[]) => sessionEventSpy(...args),
   subscribeSession: vi.fn(
     async (_id: string, onEvent: (e: { type: string; data: unknown }) => void) => {
       pushEvent = onEvent;
@@ -186,6 +190,40 @@ describe('AgentSessionView', () => {
     });
 
     expect(sendSpy).toHaveBeenCalledWith('sess-1', 'ping');
+  });
+
+  it("asks for an outline, opens a closed run on demand, and reads a cut result whole", async () => {
+    const { subscribeSession } = await import('../../src/lib/api');
+    render(<AgentSessionView sessionId="sess-1" session={{
+      id: 'sess-1', type: 'chat', status: 'idle', createdAt: '2026-10-25T00:00:00.000Z', updatedAt: '2026-10-25T00:00:00.000Z', title: 'Outline', messages: [],
+    }} />);
+    await act(async () => { await Promise.resolve(); });
+    expect((subscribeSession as unknown as { mock: { calls: unknown[][] } }).mock.calls.at(-1)?.[3]).toEqual({ outline: true });
+    const run = { runId: 'r1', personaId: 'coder' };
+    runEventsSpy.mockResolvedValueOnce({
+      events: [
+        { seq: 3, event: { type: 'subagent_started', data: { ...run, personaName: 'Coder++', instruction: 'Do it.' } } },
+        { seq: 4, event: { type: 'subagent_tool_call', data: { ...run, id: 'c1', name: 'fs_read', arguments: { path: 'a.txt', wfDescription: 'Read the notes' } } } },
+        { seq: 5, event: { type: 'subagent_tool_result', data: { ...run, id: 'c1', name: 'fs_read', result: 'short' } } },
+      ],
+      omitted: 0,
+    });
+    await act(async () => {
+      pushEvent!({ type: 'subagent_started', data: { ...run, personaName: 'Coder++', instruction: 'Do it.' }, seq: 3 });
+      pushEvent!({ type: 'subagent_collapsed', data: { ...run, fromSeq: 3, toSeq: 9 } });
+      pushEvent!({ type: 'subagent_finished', data: { ...run, ok: true }, seq: 9 });
+      pushEvent!({ type: 'tool_call', data: { id: 't9', name: 'fs_read', arguments: { path: 'big.txt', wfDescription: 'Read the big file' } }, seq: 10 });
+      pushEvent!({ type: 'tool_result', data: { id: 't9', name: 'fs_read', result: 'start…', truncated: { length: 9000, seq: 11 } }, seq: 11 });
+    });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Show this run/ })); });
+    expect(runEventsSpy).toHaveBeenCalledWith('sess-1', 'r1', 3, 9);
+    expect(screen.getByText('Read the notes')).toBeTruthy();
+
+    sessionEventSpy.mockResolvedValueOnce({ seq: 11, event: { type: 'tool_result', data: { id: 't9', name: 'fs_read', result: 'the whole file' } } });
+    fireEvent.click(screen.getByText('Read the big file'));
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Show all 9,000 characters' })); });
+    expect(sessionEventSpy).toHaveBeenCalledWith('sess-1', 11);
+    expect(screen.getByText(/the whole file/)).toBeTruthy();
   });
 
   it('keeps rendering as events arrive in SEPARATE ticks, not just batched', async () => {

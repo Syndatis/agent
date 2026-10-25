@@ -46,7 +46,7 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
   const { state } = stream;
   const [tab, setTab] = useState<SessionTab>('chat');
   const [open, setOpen] = useState<Set<string>>(() => new Set());
-  const options = useMemo<TranscriptOptions>(() => ({ showReasoning }), [showReasoning]);
+  const options = useMemo<TranscriptOptions>(() => ({ showReasoning, sessionId }), [showReasoning, sessionId]);
 
   useEffect(() => {
     setTab('chat');

@@ -785,6 +785,10 @@ function entryHtml(entry: Entry): string {
         `<button class="notice-dismiss" data-dismiss="${entry.id}" title="Dismiss" aria-label="Dismiss">✕</button>` +
         `</div>`
       );
+
+    case 'collapsed':
+      // Only an outline replay (`?outline=1`, which this view does not ask for) closes a run.
+      return `<div class="notice info"><span class="notice-text">This run's steps were not replayed.</span></div>`;
   }
 }
 

@@ -20,6 +20,7 @@ import {
   applyEvent as applySharedEvent,
   describeToolCall,
   initialState as initialSharedState,
+  projectRun,
   pushOptimisticUser,
   removeOptimisticUser,
   seedFromSnapshot as seedSharedFromSnapshot,
@@ -47,6 +48,8 @@ import {
   compactSession,
   deleteAgentSession,
   getAgentSession,
+  getRunEvents,
+  getSessionEvent,
   interruptSession,
   resumeSession,
   provideSessionInput,
@@ -54,6 +57,7 @@ import {
   setSessionWorkingDirectory,
   subscribeSession,
 } from '../lib/api';
+import { errorText } from '../lib/error-text';
 
 
 import styles from './AgentSessionView.module.css';
@@ -483,11 +487,81 @@ ChatComposer.displayName = 'ChatComposer';
  * subagent's work arrives carrying a group path and is folded into a box by
  * `TranscriptTree`, rather than being threaded into its tool call by hand.
  */
+/** The session a row belongs to, for what a row loads on demand (a closed run, a cut result). */
+const SessionIdContext = React.createContext<string | undefined>(undefined);
+
+/**
+ * A subagent run the outline replay left closed: its steps are loaded, and
+ * projected on their own, when it is opened. A whole log on open took minutes
+ * on a phone; nearly all of it was the steps of runs nobody looked at.
+ */
+const CollapsedRun: React.FC<{
+  entry: Extract<SharedEntry, { kind: 'collapsed' }>;
+  showReasoning: boolean;
+  onOpenSession?: (sessionId: string) => void;
+}> = ({ entry, showReasoning, onOpenSession }) => {
+  const sessionId = React.useContext(SessionIdContext);
+  const [run, setRun] = useState<{ state: SharedViewState; omitted: number } | null>(null);
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  const toggle = async () => {
+    if (open) {
+      setOpen(false);
+      return;
+    }
+    setOpen(true);
+    if (run || !sessionId) return;
+    setLoading(true);
+    setError('');
+    try {
+      const { events, omitted } = await getRunEvents(sessionId, entry.runId, entry.fromSeq, entry.toSeq);
+      setRun({ state: projectRun(events as Array<{ seq: number; event: SessionEventLike }>), omitted });
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+  return (
+    <div data-testid="msg-collapsed-run" className={styles.collapsedRun}>
+      <button type="button" className={styles.collapsedRunToggle} onClick={() => void toggle()} aria-expanded={open}>
+        {open ? '▾ Hide this run’s steps' : '▸ Show this run’s steps'}
+      </button>
+      {open && loading && <div className={styles.narration}>Loading…</div>}
+      {open && error && <div className={styles.subError}>{error}</div>}
+      {open && run && (
+        <>
+          {run.omitted > 0 && <div className={styles.narration}>{run.omitted.toLocaleString()} earlier steps not shown</div>}
+          <TranscriptTree
+            state={run.state}
+            entries={sharedVisibleEntries(run.state)}
+            collapsedGroups={collapsed}
+            onToggle={(key) => setCollapsed((prev) => {
+              const next = new Set(prev);
+              if (next.has(key)) next.delete(key);
+              else next.add(key);
+              return next;
+            })}
+            renderEntry={(inner) => (
+              <SharedEntryRow key={inner.id} entry={inner} showReasoning={showReasoning} onOpenSession={onOpenSession} />
+            )}
+          />
+        </>
+      )}
+    </div>
+  );
+};
+
 const SharedEntryRow: React.FC<{
   entry: SharedEntry;
   showReasoning: boolean;
   onOpenSession?: (sessionId: string) => void;
 }> = ({ entry, showReasoning, onOpenSession }) => {
+  if (entry.kind === 'collapsed') {
+    return <CollapsedRun entry={entry} showReasoning={showReasoning} onOpenSession={onOpenSession} />;
+  }
   if (entry.kind === 'narration') {
     return (
       <div data-testid="msg-narration" className={styles.narration}>
@@ -703,6 +777,26 @@ const ToolCallPanel: React.FC<{
   // replaced by that box when the transcript moved onto the shared model.
   const isDelegatingCall =
     !!call.name?.startsWith('run_') && call.status !== 'error';
+  // The replay sent a preview of a long result or argument; the whole of it
+  // is one request away.
+  const sessionId = React.useContext(SessionIdContext);
+  const [whole, setWhole] = useState<{ args?: unknown; result?: unknown } | null>(null);
+  const [loadingWhole, setLoadingWhole] = useState(false);
+  const loadWhole = async () => {
+    if (!sessionId || !call.truncated) return;
+    setLoadingWhole(true);
+    try {
+      const { event } = await getSessionEvent(sessionId, call.truncated.seq);
+      const data = (event.data ?? {}) as { arguments?: unknown; result?: unknown };
+      setWhole(event.type.endsWith('tool_call') ? { args: data.arguments } : { result: data.result });
+    } catch {
+      setWhole(null);
+    } finally {
+      setLoadingWhole(false);
+    }
+  };
+  const args = whole?.args ?? call.args;
+  const result = whole?.result ?? call.result;
   const statusText =
     call.status === 'pending' ? 'running…' : call.status === 'error' ? 'error' : 'done';
   // The model's own wfDescription, else a short account of what the call
@@ -726,12 +820,17 @@ const ToolCallPanel: React.FC<{
         {expanded && (
           <div className={styles.toolPanelBody}>
             <span className={styles.toolPanelLabel}>arguments</span>
-            {formatToolArgs(call.args) || '(none)'}
-            {call.result !== undefined && !isDelegatingCall && (
+            {formatToolArgs(args) || '(none)'}
+            {result !== undefined && !isDelegatingCall && (
               <>
                 <span className={styles.toolPanelLabel}>result</span>
-                {formatToolArgs(call.result)}
+                {formatToolArgs(result)}
               </>
+            )}
+            {call.truncated && !whole && sessionId && (
+              <button type="button" className={styles.collapsedRunToggle} onClick={() => void loadWhole()} disabled={loadingWhole}>
+                {loadingWhole ? 'Loading…' : `Show all ${call.truncated.length.toLocaleString()} characters`}
+              </button>
             )}
           </div>
         )}
@@ -999,6 +1098,8 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         // onError fires on every reconnect attempt and would spam the UI.
         console.warn('[AgentSessionView] SSE error (will auto-reconnect):', err);
       },
+      // Finished subagent runs come closed (opened on demand), long results cut.
+      { outline: true },
     )
       .then((u) => {
         if (cancelled) u();
@@ -1793,6 +1894,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
                       caption (when there is a delegation box to tell apart) is placed
                       by TranscriptTree, on the first un-nested turn rather than ahead
                       of a leading delegation box on a tail-capped run. */}
+                  <SessionIdContext.Provider value={session?.id}>
                   <TranscriptTree
                     state={shared}
                     entries={visibleEntries}
@@ -1804,6 +1906,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
                       <SharedEntryRow key={entry.id} entry={entry} showReasoning={showReasoning} onOpenSession={onOpenSession} />
                     )}
                   />
+                  </SessionIdContext.Provider>
                 </>
               )}
             </div>
