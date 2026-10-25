@@ -22,3 +22,7 @@ test('workflow execution settings survive a later metadata write', async () => {
     expect((await store.getWorkflow('execution'))?.executionSettings).toBe('{"model":"chosen","effort":"high"}');
   } finally { await db.close(); }
 });
+
+test('a saved null model or effort is none chosen, not an invalid one', () => {
+  expect(executionSettings({ model: null, effort: null } as never)).toEqual({});
+});

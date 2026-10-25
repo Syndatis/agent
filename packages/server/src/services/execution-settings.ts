@@ -3,7 +3,10 @@ import { applyReasoningEffort, reasoningEfforts } from '@syndatis-agent/core/lib
 import type { ExecutionSettings } from '@syndatis-agent/session-view';
 
 export function executionSettings(input: ExecutionSettings): ExecutionSettings {
-  const { model, effort } = input;
+  // A saved config may hold null for "none chosen": a chat moved to another
+  // connection without a model was saved so, and every resume of it failed here.
+  const model = (input.model as unknown) === null ? undefined : input.model;
+  const effort = (input.effort as unknown) === null ? undefined : input.effort;
   if (model !== undefined && (typeof model !== 'string' || !model.trim() || model.length > 200)) throw new Error('Model must be a non-empty identifier of at most 200 characters.');
   if (effort !== undefined && (typeof effort !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/.test(effort))) throw new Error('Invalid effort level.');
   return { ...(model ? { model: model.trim() } : {}), ...(effort ? { effort } : {}) };

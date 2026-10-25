@@ -672,13 +672,18 @@ export class ChatHistoryStore {
     to: { connectionId: string; provider: string; model: string | null; modelName: string | null; endpoint: string | null },
   ): Promise<number> {
     const db = this.assertReady();
+    // No model chosen: the key goes, rather than holding null, which a resume
+    // read as a model named and refused.
+    const config = to.model
+      ? `json_set(COALESCE(agent_config, '{}'), '$.connectionId', ?, '$.provider', ?, '$.model', ?)`
+      : `json_remove(json_set(COALESCE(agent_config, '{}'), '$.connectionId', ?, '$.provider', ?), '$.model')`;
     const result = await db.run(
       `UPDATE chat_history
-         SET agent_config = json_set(COALESCE(agent_config, '{}'), '$.connectionId', ?, '$.provider', ?, '$.model', ?),
+         SET agent_config = ${config},
              model_name = ?, endpoint = ?,
              updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
        WHERE session_id = ?`,
-      [to.connectionId, to.provider, to.model, to.modelName, to.endpoint, sessionId],
+      [to.connectionId, to.provider, ...(to.model ? [to.model] : []), to.modelName, to.endpoint, sessionId],
     );
     return result.changes ?? 0;
   }

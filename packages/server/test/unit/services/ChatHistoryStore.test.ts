@@ -344,6 +344,17 @@ describe('ChatHistoryStore — compacted executor history survives a restart', (
     await store.close();
   });
 
+  // A null model was read on resume as a model named, and refused: the chat
+  // could no longer be opened ("Session not found", 2026-10-25).
+  test('setConnection without a model drops the one the chat had, rather than saving null', async () => {
+    const store = new ChatHistoryStore(tmpDbPath('connection-default-model'));
+    await store.initialize();
+    await store.write({ sessionId: 'moving', agentConfig: { connectionId: 'go', provider: 'openai-compatible', model: 'deepseek-v4.1-flash' }, messages: [] });
+    await store.setConnection('moving', { connectionId: 'free', provider: 'openai-compatible', model: null, modelName: 'beam-free', endpoint: null });
+    expect((await store.getHistory('moving')).agentConfig).toEqual({ connectionId: 'free', provider: 'openai-compatible' });
+    await store.close();
+  });
+
   test('setMcpServers records the servers a chat attached, keeping the rest of its config', async () => {
     const store = new ChatHistoryStore(tmpDbPath('mcp-servers'));
     await store.initialize();
