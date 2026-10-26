@@ -8,6 +8,7 @@ import {
   getConnections,
   getDefaultConnectionId,
   saveConnection,
+  setConnectionActive,
   setDefaultConnectionId,
   testConnection,
   updateConnection,
@@ -126,6 +127,19 @@ const ConnectionEditor: React.FC<ConnectionEditorProps> = ({
     }
   };
 
+  const handleSetActive = async (connectionId: string, active: boolean) => {
+    setState((prev) => ({ ...prev, error: null }));
+    try {
+      await setConnectionActive(connectionId, active);
+      await loadConnections();
+    } catch (err) {
+      setState((prev) => ({
+        ...prev,
+        error: err instanceof Error ? err.message : `Failed to ${active ? 'activate' : 'deactivate'} the connection`,
+      }));
+    }
+  };
+
   const handleTestConnection = async (config: ConnectionConfig) => {
     try {
       return await testConnection(config);
@@ -188,6 +202,7 @@ const ConnectionEditor: React.FC<ConnectionEditorProps> = ({
             error={state.error}
             defaultConnectionId={defaultId}
             onSetDefault={handleSetDefault}
+            onSetActive={handleSetActive}
           />
         );
     }

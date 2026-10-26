@@ -170,7 +170,7 @@ export class FormPanel {
       modelListingProviders: MODEL_LISTING_PROVIDERS,
       connections: connections.map((c) => ({
         id: c.id,
-        name: c.name,
+        name: c.active === false ? `${c.name} (inactive)` : c.name,
         provider: c.provider,
         model: c.model,
       })),

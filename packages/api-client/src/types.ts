@@ -21,6 +21,8 @@ export interface ConnectionConfig {
   maxParallel?: number;
   /** OpenAI-family providers: Chat Completions (`chat`, the default) or the Responses API. */
   wireApi?: 'chat' | 'responses';
+  /** `false`: deactivated (out of credit, say) — kept, but nothing new runs on it. Absent means active. */
+  active?: boolean;
   metadata?: Record<string, unknown>;
 }
 

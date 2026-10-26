@@ -29,6 +29,7 @@ const connections = [
   { id: 'go', name: 'Go plan', provider: 'openai-compatible', model: 'deepseek-v4.1-flash' },
   { id: 'free', name: 'Free tier', provider: 'openai-compatible', model: 'big-free' },
   { id: 'cc', name: 'Claude Code', provider: 'claude-code' },
+  { id: 'step', name: 'StepFun', provider: 'openai-compatible', model: 'step-5', active: false },
 ];
 
 describe('ConnectionSwitcher', () => {
@@ -39,8 +40,9 @@ describe('ConnectionSwitcher', () => {
     render(<ConnectionSwitcher sessionId="s1" connectionId="go" running onSwitched={onSwitched} />);
     const select = await screen.findByRole('combobox');
     await waitFor(() => expect(select.querySelectorAll('option')).toHaveLength(2));
-    // A coding CLI is not something a chat can run on.
+    // A coding CLI is not something a chat can run on, nor is a deactivated connection.
     expect(screen.queryByText(/Claude Code/)).toBeNull();
+    expect(screen.queryByText(/StepFun/)).toBeNull();
     expect(screen.getByText(/running turn is stopped/)).toBeTruthy();
     fireEvent.change(select, { target: { value: 'free' } });
     fireEvent.change(screen.getByPlaceholderText(/Why it moved/), { target: { value: 'Go ran out of credit.' } });

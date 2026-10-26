@@ -10,6 +10,11 @@ vi.mock('@syndatis-agent/core/services', () => ({
     createExecutor: vi.fn(),
     getDefaultConnectionId: vi.fn(),
   },
+  ConnectionInactiveError: class extends Error {
+    constructor(c: { id: string; name?: string }) {
+      super(`The connection '${c.name || c.id}' is deactivated.`);
+    }
+  },
   // A resumed or created chat resolves its project/task through the registry;
   // the tests care about the history, not the grouping, so it answers with the
   // defaults the real one would hand out for an unfiled session.
@@ -90,7 +95,8 @@ describe('SessionManager', () => {
       workflowManager.hydrateExecutionFromRow = vi.fn().mockResolvedValue(null);
       const resumed = await new SessionManager(workflowManager, store).getOrResumeSession(id);
       expect(resumed?.getSnapshot().metadata).toMatchObject({ model: 'chosen', effort: 'high' });
-      expect(MockedConn.createExecutor).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'chosen', reasoningEffort: 'high' }));
+      // Reopened whether its connection is active or not: a deactivated one's turns refuse instead.
+      expect(MockedConn.createExecutor).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'chosen', reasoningEffort: 'high' }), { allowInactive: true });
     });
 
     test("every chat can list and set the user's rules, with no plugin asked for", async () => {
@@ -117,13 +123,15 @@ describe('SessionManager', () => {
       expect(manager.getSession(id)).toBeNull();
     });
 
-    test('switchChatConnection refuses an unknown connection and a saved chat that is not there', async () => {
-      MockedConn.getConnection.mockImplementation(async (id: string) => (id === 'missing' ? null : { id, provider: 'openai', model: 'm' }));
+    test('switchChatConnection refuses an unknown connection, a deactivated one, and a saved chat that is not there', async () => {
+      MockedConn.getConnection.mockImplementation(async (id: string) =>
+        (id === 'missing' ? null : { id, provider: 'openai', model: 'm', ...(id === 'off' ? { name: 'Out of credit', active: false } : {}) }));
       MockedConn.createExecutor.mockResolvedValue(fakeExecutor());
       const store = { ...eventStore(), write: vi.fn().mockResolvedValue(undefined), setConnection: vi.fn().mockResolvedValue(0) } as any;
       const manager = new SessionManager(fakeWorkflowManager(), store);
       const id = await manager.createChatSession({ connectionId: 'c' });
       expect(await manager.switchChatConnection(id, 'missing')).toMatchObject({ ok: false, status: 404 });
+      expect(await manager.switchChatConnection(id, 'off')).toMatchObject({ ok: false, status: 409, error: expect.stringContaining("'Out of credit' is deactivated") });
       expect(await manager.switchChatConnection('sess_gone', 'other')).toMatchObject({ ok: false, status: 404, error: "No saved chat 'sess_gone'." });
       expect(manager.getSession(id)).not.toBeNull();
     });

@@ -7,7 +7,7 @@ import PlayArrow from '@mui/icons-material/PlayArrow';
 import RadioButtonUnchecked from '@mui/icons-material/RadioButtonUnchecked';
 import Star from '@mui/icons-material/Star';
 import StarBorder from '@mui/icons-material/StarBorder';
-import { ConnectionConfig, ConnectionStatus, isLLMProvider } from '@syndatis-agent/core/types/connection';
+import { ConnectionConfig, ConnectionStatus, isConnectionActive, isLLMProvider } from '@syndatis-agent/core/types/connection';
 import React, { useState, useEffect } from 'react';
 
 
@@ -26,6 +26,8 @@ export interface ConnectionListProps {
   defaultConnectionId?: string | null;
   /** Star/unstar a connection as the server default. */
   onSetDefault?: (id: string | null) => void | Promise<void>;
+  /** Activate or deactivate a connection without deleting it. */
+  onSetActive?: (id: string, active: boolean) => void | Promise<void>;
 }
 
 interface ConnectionWithStatus extends ConnectionConfig {
@@ -44,6 +46,7 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
   error = null,
   defaultConnectionId = null,
   onSetDefault,
+  onSetActive,
 }) => {
   const [connectionsWithStatus, setConnectionsWithStatus] = useState<ConnectionWithStatus[]>([]);
   const [testingConnections, setTestingConnections] = useState<Set<string>>(new Set());
@@ -203,12 +206,19 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
       ) : (
         <div className={styles.connectionList}>
           {connectionsWithStatus.map((connection) => (
-            <div key={connection.id} className={styles.connectionCard}>
+            <div
+              key={connection.id}
+              className={`${styles.connectionCard} ${isConnectionActive(connection) ? '' : styles.connectionInactive}`}
+              data-testid="connection-card"
+            >
               <div className={styles.connectionHeader}>
                 <div className={styles.connectionInfo}>
                   {getStatusIcon(connection)}
                   <div className={styles.connectionDetails}>
-                    <h3 className={styles.connectionName}>{connection.name}</h3>
+                    <h3 className={styles.connectionName}>
+                      {connection.name}
+                      {!isConnectionActive(connection) && <span className={styles.inactiveBadge}>Inactive</span>}
+                    </h3>
                     <div className={styles.connectionMeta}>
                       <span
                         className={`${styles.providerBadge} ${getProviderColor(connection.provider)}`}
@@ -222,6 +232,20 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
                   </div>
                 </div>
                 <div className={styles.connectionActions}>
+                  {onSetActive && (
+                    <button
+                      onClick={() => onSetActive(connection.id, !isConnectionActive(connection))}
+                      className={styles.actionButton}
+                      title={
+                        isConnectionActive(connection)
+                          ? 'Deactivate: nothing new runs on it and pickers leave it out; its settings and chats stay'
+                          : 'Activate it again'
+                      }
+                      aria-pressed={isConnectionActive(connection)}
+                    >
+                      {isConnectionActive(connection) ? 'Deactivate' : 'Activate'}
+                    </button>
+                  )}
                   {onSetDefault && (
                     <button
                       onClick={() =>

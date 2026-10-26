@@ -1,4 +1,5 @@
 import type { ConnectionConfig } from '@syndatis-agent/core/types';
+import { isConnectionActive } from '@syndatis-agent/core/types/connection';
 import type { ExecutionSettings, TaskExecutor, WorkStatus, WorkspaceActivity } from '@syndatis-agent/session-view';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
@@ -271,7 +272,7 @@ function CodingLaunch({ projects, projectId: initialProject, taskId: initialTask
   const [settings, setSettings] = useState<ExecutionSettings>({});
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [connectionId, setConnectionId] = useState('');
-  useEffect(() => { let alive = true; getConnections().then((rows) => { if (alive) setConnections(rows); }).catch((err) => { if (alive) setError(message(err)); }); return () => { alive = false; }; }, []);
+  useEffect(() => { let alive = true; getConnections().then((rows) => { if (alive) setConnections(rows.filter((c) => isConnectionActive(c))); }).catch((err) => { if (alive) setError(message(err)); }); return () => { alive = false; }; }, []);
   const [projectId, setProjectId] = useState(initialProject || 'general');
   const [taskId, setTaskId] = useState(initialTask || `${initialProject || 'general'}:default`);
   const [directory, setDirectory] = useState(''); const [prompt, setPrompt] = useState('');

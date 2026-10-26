@@ -310,6 +310,18 @@
         "icon": "$(star-empty)"
       },
       {
+        "command": "syndatis.connection.deactivate",
+        "title": "Deactivate Connection",
+        "category": "Syndatis",
+        "icon": "$(circle-slash)"
+      },
+      {
+        "command": "syndatis.connection.activate",
+        "title": "Activate Connection",
+        "category": "Syndatis",
+        "icon": "$(plug)"
+      },
+      {
         "command": "syndatis.persona.create",
         "title": "New Persona",
         "category": "Syndatis",
@@ -561,6 +573,16 @@
           "group": "1_modify@1"
         },
         {
+          "command": "syndatis.connection.deactivate",
+          "when": "view == syndatis.connections && viewItem =~ /\\bactive\\b/",
+          "group": "1_modify@3"
+        },
+        {
+          "command": "syndatis.connection.activate",
+          "when": "view == syndatis.connections && viewItem =~ /\\binactive\\b/",
+          "group": "1_modify@3"
+        },
+        {
           "command": "syndatis.connection.duplicate",
           "when": "view == syndatis.connections",
           "group": "1_modify@2"
@@ -635,6 +657,14 @@
         },
         {
           "command": "syndatis.connection.setDefault",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.connection.deactivate",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.connection.activate",
           "when": "false"
         },
         {

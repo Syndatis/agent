@@ -510,7 +510,11 @@ export function sessionManagerRuns(manager: {
       if (!id) {
         return { error: 'No connection to run it on: set consolidation.connectionId in ~/.synagent/plugins/knowledge-base.json, or star a default connection.' };
       }
-      return (await ConnectionService.getConnection(id)) ? { id } : { error: `The connection '${id}' does not exist.` };
+      const connection = await ConnectionService.getConnection(id);
+      if (!connection) return { error: `The connection '${id}' does not exist.` };
+      // Skipped rather than started 25 runs that would each fail on it.
+      if (connection.active === false) return { error: `The connection '${connection.name || id}' is deactivated.` };
+      return { id };
     },
   };
 }

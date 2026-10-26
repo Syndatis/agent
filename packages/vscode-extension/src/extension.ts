@@ -330,6 +330,19 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     openForm('mcpServer', item?.value),
   );
 
+  for (const [command, active] of [['syndatis.connection.activate', true], ['syndatis.connection.deactivate', false]] as const) {
+    register(command, async (item: ConfigItem<ConnectionConfig>) => {
+      const client = link.client;
+      if (!client || !item) return;
+      try {
+        await client.setConnectionActive(item.key, active);
+        connections.refresh();
+      } catch (err) {
+        showError(`${active ? 'activate' : 'deactivate'} the connection`, err);
+      }
+    });
+  }
+
   register('syndatis.connection.setDefault', async (item: ConfigItem<ConnectionConfig>) => {
     const client = link.client;
     if (!client || !item) return;

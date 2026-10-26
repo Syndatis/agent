@@ -1,6 +1,6 @@
 import AutoFixHigh from '@mui/icons-material/AutoFixHigh';
 import { PersonaConfig } from '@syndatis-agent/core/services/PersonaService';
-import { ConnectionConfig } from '@syndatis-agent/core/types/connection';
+import { ConnectionConfig, isConnectionActive } from '@syndatis-agent/core/types/connection';
 import type { StateGraphConfig } from '@syndatis-agent/core/types/state-machine';
 import React, { useState, useEffect } from 'react';
 
@@ -283,7 +283,7 @@ const PersonaForm: React.FC<PersonaFormProps> = ({
               id="connectionId"
               value={formData.connectionId || ''}
               onChange={(v) => handleInputChange('connectionId', v)}
-              options={connections.map((c) => ({ value: c.id, label: `${c.name} (${c.provider})` }))}
+              options={connections.map((c) => ({ value: c.id, label: `${c.name} (${c.provider})${isConnectionActive(c) ? '' : ' — inactive'}` }))}
               placeholder="Select a connection"
               disabled={isLoading}
               emptyLabel="No connections configured"

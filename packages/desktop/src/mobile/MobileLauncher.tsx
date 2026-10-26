@@ -4,6 +4,7 @@
  * prompt, MCP and plugin pickers are desktop work; a persona carries all of
  * that already.
  */
+import { isConnectionActive } from '@syndatis-agent/core/types/connection';
 import type { ExecutionSettings, TaskExecutor } from '@syndatis-agent/session-view';
 import React, { useEffect, useMemo, useState } from 'react';
 
@@ -107,8 +108,10 @@ export const MobileLauncher: React.FC<{ onCreated: (id: string) => void; onCance
       const scope = resolveScopeSelection(projs, readRememberedScope());
       setProjectId(scope.projectId);
       setTaskId(scope.taskId);
-      setConnections(conns);
-      setConnectionId(defaultConn ?? conns[0]?.id ?? '');
+      // A deactivated connection (out of credit, say) is not offered, nor started on as the default.
+      const active = conns.filter((c) => isConnectionActive(c));
+      setConnections(active);
+      setConnectionId(active.find((c) => c.id === defaultConn)?.id ?? active[0]?.id ?? '');
       setPersonas(ps);
       setPersonaId(ps[0]?.id ?? '');
       setWorkflows(wfs);

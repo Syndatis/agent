@@ -92,14 +92,16 @@ export function createConnectionsTree(link: ServerLink): ConfigTreeProvider<Conn
     (conn, { defaultId }) => {
       const isDefault = conn.id === defaultId;
       const item = new ConfigItem(conn, conn.id, conn.name || conn.id);
-      item.description = [conn.provider, conn.model].filter(Boolean).join(' · ');
+      // Deactivated (out of credit, say): kept, but nothing new runs on it.
+      const active = conn.active !== false;
+      item.description = [active ? undefined : 'inactive', conn.provider, conn.model].filter(Boolean).join(' · ');
       item.iconPath = new vscode.ThemeIcon(
-        isDefault ? 'star-full' : 'plug',
-        isDefault ? new vscode.ThemeColor('charts.yellow') : undefined,
+        !active ? 'circle-slash' : isDefault ? 'star-full' : 'plug',
+        active && isDefault ? new vscode.ThemeColor('charts.yellow') : undefined,
       );
       item.tooltip = new vscode.MarkdownString(
         [
-          `**${conn.name}**${isDefault ? ' — _default_' : ''}`,
+          `**${conn.name}**${isDefault ? ' — _default_' : ''}${active ? '' : ' — _inactive_'}`,
           '',
           `- Provider: \`${conn.provider}\``,
           conn.model ? `- Model: \`${conn.model}\`` : undefined,
@@ -110,7 +112,7 @@ export function createConnectionsTree(link: ServerLink): ConfigTreeProvider<Conn
           .filter((l) => l !== undefined)
           .join('\n'),
       );
-      item.contextValue = isDefault ? 'connection.default' : 'connection.notdefault';
+      item.contextValue = `${isDefault ? 'connection.default' : 'connection.notdefault'} ${active ? 'active' : 'inactive'}`;
       item.command = {
         command: 'syndatis.connection.edit',
         title: 'Edit Connection',

@@ -3,7 +3,7 @@
  * turn and has it carry on on the new one. A chat used to stay on a model
  * that had run out of credit until its turn ended, which it no longer could.
  */
-import { isLLMProvider, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
+import { isConnectionActive, isLLMProvider, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import React, { useEffect, useState } from 'react';
 
 import { getConnections, switchSessionConnection } from '../lib/api';
@@ -39,7 +39,7 @@ export default function ConnectionSwitcher({ sessionId, connectionId, running, o
     getConnections()
       .then((all) => {
         if (!alive) return;
-        const usable = all.filter((c) => isLLMProvider(c.provider));
+        const usable = all.filter((c) => isLLMProvider(c.provider) && isConnectionActive(c));
         setConnections(usable);
         setTarget((t) => t || usable[0]?.id || '');
       })

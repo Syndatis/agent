@@ -44,12 +44,12 @@ import { appendKnowledgeContext, type KnowledgeScopeContext } from '../plugins/b
 import { appendProjectContext } from '../plugins/builtin/project-notes/index.js';
 import { createRulesTools } from '../plugins/builtin/rules/index.js';
 import { getNativePluginLoader } from '../plugins/NativePluginLoader.js';
-import { ConnectionService } from '../services/ConnectionService.js';
+import { ConnectionInactiveError, ConnectionService } from '../services/ConnectionService.js';
 import { PersonaService, type PersonaConfig } from '../services/PersonaService.js';
 import { appendRules } from '../services/rules.js';
 import { WorkflowService } from '../services/WorkflowService.js';
 import { getWorkspaceRegistry, getWorkspaceScope } from '../services/workspace/index.js';
-import type { ConnectionConfig } from '../types/connection.js';
+import { isConnectionActive, type ConnectionConfig } from '../types/connection.js';
 
 import { createAdhocWorkflowTool } from './adhoc-workflow-tool.js';
 import { wrapToolForDescriptive } from './descriptive-tool.js';
@@ -136,9 +136,29 @@ export function workflowCanWrite(config: { states: Array<Record<string, unknown>
 export async function personaConnection(personaId: string): Promise<ConnectionConfig | null> {
   const persona = await PersonaService.getPersona(personaId).catch(() => null);
   if (!persona) return null;
-  const id = persona.connectionId?.trim() || ConnectionService.getDefaultConnectionId();
-  if (!id) return null;
-  return ((await ConnectionService.getConnection(id)) as ConnectionConfig | null) ?? null;
+  return (await connectionFor(persona.connectionId)).connection;
+}
+
+/**
+ * The connection a persona runs on: its own, else the default. A deactivated
+ * own connection gives way to an active default (`replaced` names it): a
+ * connection out of credit is deactivated, and every persona pinned to it
+ * must not stop working with it.
+ */
+async function connectionFor(own: string | undefined): Promise<{ id?: string; connection: ConnectionConfig | null; replaced?: string }> {
+  // A blank connectionId (e.g. the portable reference personas ship with "")
+  // means "use the default" — treat empty/whitespace as absent, not as a value
+  // (`??` would let "" win and skip the default-connection fallback).
+  const ownId = own?.trim();
+  const defaultId = ConnectionService.getDefaultConnectionId();
+  const id = ownId || defaultId;
+  if (!id) return { connection: null };
+  const connection = ((await ConnectionService.getConnection(id)) as ConnectionConfig | null) ?? null;
+  if (connection && !isConnectionActive(connection) && ownId && defaultId && defaultId !== ownId) {
+    const fallback = ((await ConnectionService.getConnection(defaultId).catch(() => null)) as ConnectionConfig | null) ?? null;
+    if (fallback && isConnectionActive(fallback)) return { id: defaultId, connection: fallback, replaced: connection.name || connection.id };
+  }
+  return { id, connection };
 }
 
 /** Prefixed to a read-only run's instruction, so the model plans for what it cannot do. */
@@ -254,10 +274,8 @@ export async function runPersonaSubagent(
     };
   }
 
-  // A blank connectionId (e.g. the portable reference personas ship with "")
-  // means "use the default" — treat empty/whitespace as absent, not as a value
-  // (`??` would let "" win and skip the default-connection fallback).
-  const connectionId = persona.connectionId?.trim() || ConnectionService.getDefaultConnectionId();
+  const resolved = await connectionFor(persona.connectionId);
+  const connectionId = resolved.id;
   if (!connectionId) {
     return {
       ok: false,
@@ -266,7 +284,7 @@ export async function runPersonaSubagent(
       turns: 0,
     };
   }
-  const connection = await ConnectionService.getConnection(connectionId);
+  const connection = resolved.connection;
   if (!connection) {
     return {
       ok: false,
@@ -274,6 +292,9 @@ export async function runPersonaSubagent(
       error: `Persona '${personaId}' references connection '${connectionId}', which does not exist.`,
       turns: 0,
     };
+  }
+  if (!isConnectionActive(connection)) {
+    return { ok: false, persona: personaId, error: new ConnectionInactiveError(connection).message, turns: 0 };
   }
 
   const executor = (await ConnectionService.createExecutor(connection)) as BaseLLMExecutor;
@@ -375,6 +396,12 @@ export async function runPersonaSubagent(
       });
       if (options.guidelinesNote) {
         host.emit({ kind: 'progress', runId, personaId, phase: 'notice', message: options.guidelinesNote });
+      }
+      if (resolved.replaced) {
+        host.emit({
+          kind: 'progress', runId, personaId, phase: 'notice',
+          message: `Its connection '${resolved.replaced}' is deactivated; it runs on the default connection '${connection.name || connection.id}'.`,
+        });
       }
     }
 

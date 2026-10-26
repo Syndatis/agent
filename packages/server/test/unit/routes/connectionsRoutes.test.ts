@@ -16,6 +16,7 @@ vi.mock('@syndatis-agent/core/services', () => ({
     testConnection: vi.fn(),
     exportConnection: vi.fn(),
     importConnection: vi.fn(),
+    setConnectionActive: vi.fn(),
   },
 }));
 
@@ -47,6 +48,21 @@ describe('connectionsRoutes', () => {
       const res = await request(buildApp()).get('/api/connections');
       expect(res.status).toBe(200);
       expect(res.body).toEqual({ connections: [{ id: 'a' }] });
+    });
+  });
+
+  describe('PUT /:id/active', () => {
+    test('deactivates and activates a connection without touching the rest of it', async () => {
+      Mocked.setConnectionActive.mockResolvedValue({ id: 'go', active: false });
+      const res = await request(buildApp()).put('/api/connections/go/active').send({ active: false });
+      expect(res.status).toBe(200);
+      expect(Mocked.setConnectionActive).toHaveBeenCalledWith('go', false);
+      expect(res.body.connection).toEqual({ id: 'go', active: false });
+    });
+    test('needs a boolean, and a connection that exists', async () => {
+      expect((await request(buildApp()).put('/api/connections/go/active').send({ active: 'no' })).status).toBe(400);
+      Mocked.setConnectionActive.mockResolvedValue(null);
+      expect((await request(buildApp()).put('/api/connections/gone/active').send({ active: true })).status).toBe(404);
     });
   });
 

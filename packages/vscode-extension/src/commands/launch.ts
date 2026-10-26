@@ -26,11 +26,13 @@ export async function newChat(link: ServerLink, memory: ScopeMemory): Promise<vo
   const client = await link.requireClient();
   if (!client) return;
 
-  const [personas, connections, defaultConnectionId] = await Promise.all([
+  const [personas, allConnections, defaultConnectionId] = await Promise.all([
     client.getPersonas().catch(() => []),
     client.getConnections(),
     client.getDefaultConnectionId().catch(() => null),
   ]);
+  // A deactivated connection (out of credit, say) is not offered.
+  const connections = allConnections.filter((c) => c.active !== false);
 
   if (connections.length === 0) {
     const pick = await vscode.window.showWarningMessage(
@@ -348,7 +350,7 @@ async function collectWorkflowParams(
   for (const param of declared) {
     const seeded = values[param.name] ?? param.defaultValue;
     const collected = await collectOne(param, seeded, async () => {
-      connections ??= await client.getConnections().catch(() => []);
+      connections ??= (await client.getConnections().catch(() => [])).filter((c) => c.active !== false);
       return connections;
     });
     if (collected === CANCELLED) return undefined;

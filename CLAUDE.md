@@ -794,6 +794,16 @@ identical results) and stop at 45 s with `truncated: true`.
 - Manages LLM provider connection configs, stored one per file under `~/.synagent/connections/<id>.json` (`FileService.getConnectionsDir` / `getConnectionFilePath`)
 - `ConnectionService.createExecutor(config)` creates the appropriate `LLMExecutor` for a provider
 - Used by CLI, server, and desktop app to bootstrap agents
+- **A connection can be deactivated** (`active: false`, `ConnectionService.setConnectionActive`,
+  `PUT /api/connections/:id/active`; the Connection Editor's Activate/Deactivate, the VS Code
+  connections view's context menu) instead of deleted when it runs out of credit, which meant
+  recreating it later. `createExecutor` refuses it (`ConnectionInactiveError`, answered 409) unless
+  `allowInactive`: a chat on it is still reopened, so it can be moved with Change Connection, and
+  each of its turns fails at once saying so. A persona pinned to it runs on the default connection
+  (a notice says so), a workflow state falls back to the run's default as for any connection it
+  cannot build, an optional ParallelSubagents participant is skipped, the consolidation pass is
+  skipped. Pickers (launchers, Change Connection, workflow editor, CLI) leave it out; the persona
+  form lists it marked inactive.
 
 #### OpenAI Responses API (`wireApi`)
 

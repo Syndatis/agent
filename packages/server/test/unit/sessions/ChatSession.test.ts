@@ -4,7 +4,7 @@ import { join } from 'path';
 
 import { getSubagentHost } from '@syndatis-agent/core/lib/subagent-host';
 import { getEffectiveWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
-import { FileService, getRulesStore, getWorkspaceScope, RoundRobinHardwareQueue, RulesStore, setHardwareQueueProvider, setRulesStore, setWorkspaceRegistry, WorkspaceRegistry } from '@syndatis-agent/core/services';
+import { ConnectionService, FileService, getRulesStore, getWorkspaceScope, RoundRobinHardwareQueue, RulesStore, setHardwareQueueProvider, setRulesStore, setWorkspaceRegistry, WorkspaceRegistry } from '@syndatis-agent/core/services';
 
 import { isEphemeralEvent } from '../../../src/instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../../../src/instrumentation/SSEStreamInstrumentation.js';
@@ -173,6 +173,21 @@ describe('ChatSession', () => {
     const stored = sse.getRecentEvents(10).filter((e: any) => !isEphemeralEvent(e)).map((e: any) => e.type);
     expect(stored.at(-1)).toBe('turn_ended');
     expect(endedMidTurn(sse.getRecentEvents(10).filter((e: any) => !isEphemeralEvent(e)).map((event: any, seq: number) => ({ seq, event })))).toBe(false);
+  });
+
+  // Deactivated (out of credit) rather than deleted: the chat still opens, to
+  // be moved elsewhere, but does not call the model.
+  test('a turn on a deactivated connection refuses, saying so, without calling the model', async () => {
+    const spy = vi.spyOn(ConnectionService, 'getConnection').mockResolvedValue({ id: 'go', name: 'Go plan', provider: 'openai-compatible', active: false });
+    const executor = fakeExecutor();
+    const sse = new SSEStreamInstrumentation();
+    const session = new ChatSession('s-off', executor, sse, { agentConfig: { connectionId: 'go' } });
+    await expect(session.sendMessage('hello')).rejects.toThrow(/'Go plan' is deactivated/);
+    expect(executor.executeStreaming).not.toHaveBeenCalled();
+    expect(session.getSnapshot().status).toBe('error');
+    const types = sse.getRecentEvents(20).map((e: any) => e.type);
+    expect(types).toEqual(expect.arrayContaining(['message_user', 'error', 'turn_ended']));
+    spy.mockRestore();
   });
 
   test('interrupt calls executor.interrupt and returns status to idle', () => {

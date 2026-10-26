@@ -139,6 +139,12 @@ export interface ConnectionConfig {
    * acceptable, which is the pre-probe behaviour.
    */
   modalities?: ConnectionModalities;
+  /**
+   * `false` deactivates the connection without deleting it (out of credit, a
+   * server that is down): nothing new runs on it and no picker offers it, but
+   * its settings, and the chats that ran on it, stay. Absent means active.
+   */
+  active?: boolean;
   /** Retry policy for handling connection failures */
   retryPolicy?: RetryPolicy;
   /** Additional provider-specific settings and metadata */
@@ -173,4 +179,9 @@ export interface Connection {
   errorMessage?: string;
   /** Health check method to verify connection viability */
   healthCheck(): Promise<boolean>;
+}
+
+/** Whether a connection may be used: everything is, unless it was deactivated (`active: false`). */
+export function isConnectionActive(connection: Pick<ConnectionConfig, 'active'> | null | undefined): boolean {
+  return !!connection && connection.active !== false;
 }

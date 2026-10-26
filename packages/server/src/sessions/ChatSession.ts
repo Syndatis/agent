@@ -23,9 +23,10 @@ import {
   runWithWorkspaceScope,
   type WorkspaceScope,
 } from '@syndatis-agent/core/services';
-import { FileService } from '@syndatis-agent/core/services';
+import { ConnectionInactiveError, ConnectionService, FileService } from '@syndatis-agent/core/services';
 import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
 import { appendRules } from '@syndatis-agent/core/services/rules';
+import { isConnectionActive } from '@syndatis-agent/core/types/connection';
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
 import type { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
@@ -753,6 +754,13 @@ export class ChatSession extends Session {
     return cfg && typeof cfg.connectionId === 'string' ? cfg.connectionId : undefined;
   }
 
+  private async inactiveConnection(): Promise<ConnectionInactiveError | undefined> {
+    const id = this.getConnectionId();
+    if (!id) return undefined;
+    const connection = await ConnectionService.getConnection(id).catch(() => null);
+    return connection && !isConnectionActive(connection) ? new ConnectionInactiveError(connection) : undefined;
+  }
+
   /** Wait up to `ms` for the turn in flight, if any, to finish unwinding (and be saved); true when it did. */
   async settled(ms: number): Promise<boolean> {
     const turn = this.activeTurn;
@@ -855,9 +863,14 @@ export class ChatSession extends Session {
     // chat only ever discovers the window when the provider 400s. The
     // reactive compact-and-retry inside the executor still backstops
     // overshoot (and providers with no configured contextSize).
-    await this.maybeCompactBeforeSend(content);
+    // A chat on a connection the user deactivated is still opened, so it can
+    // be moved elsewhere; its turns refuse rather than call a model that has
+    // run out of credit. Checked before the compaction, which calls it too.
+    const inactive = await this.inactiveConnection();
+    if (!inactive) await this.maybeCompactBeforeSend(content);
 
     try {
+      if (inactive) throw inactive;
       // Streaming chat: the executor invokes our chunk handler for every
       // delta and resolves once the turn (including any auto-performed
       // tool calls) is complete. We forward each non-empty content delta

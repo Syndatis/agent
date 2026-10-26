@@ -54,7 +54,10 @@ describe('connection picker', () => {
       "Connection 'missing' not found",
     );
     listConnections.mockResolvedValue([]);
-    await expect(selectConnection()).rejects.toThrow('No connections configured');
+    await expect(selectConnection()).rejects.toThrow('No active connections configured');
+    // A deactivated connection is not offered, so only deactivated ones is none at all.
+    listConnections.mockResolvedValue([{ id: 'off', name: 'Off', provider: 'openai', active: false }]);
+    await expect(selectConnection()).rejects.toThrow('No active connections configured');
   });
 
   it('creates an executor from the selected connection', async () => {

@@ -14,9 +14,9 @@ import { resolveProjectWorkingDirectory } from '@syndatis-agent/core/lib/working
 import { getNativePluginLoader } from '@syndatis-agent/core/plugins';
 import { createHardwareQueueTool } from '@syndatis-agent/core/plugins/builtin/hardware-queue/index';
 import { createRulesTools } from '@syndatis-agent/core/plugins/builtin/rules/index';
-import { getWorkspaceRegistry, ConnectionService, PersonaService, WorkflowService  } from '@syndatis-agent/core/services';
+import { getWorkspaceRegistry, ConnectionInactiveError, ConnectionService, PersonaService, WorkflowService  } from '@syndatis-agent/core/services';
 import { getHardwareQueueProvider } from '@syndatis-agent/core/services/hardware-queue';
-import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
+import { isConnectionActive, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import type { CodingSessionParams } from '@syndatis-agent/session-view';
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
@@ -383,7 +383,8 @@ export class SessionManager {
     const selected = executionSettings(cfg);
     const connection = { ...savedConnection, ...(selected.model ? { model: selected.model } : {}), ...(selected.effort ? { reasoningEffort: selected.effort } : {}) };
 
-    const executor = await ConnectionService.createExecutor(connection);
+    // Opened even on a deactivated connection, so it can be moved; its turns refuse.
+    const executor = await ConnectionService.createExecutor(connection, { allowInactive: true });
     applyExecutionSettings(executor, connection.provider, selected);
     const mcpServers = Array.isArray(cfg.mcpServers) ? (cfg.mcpServers as string[]) : [];
     const nativePlugins = Array.isArray(cfg.nativePlugins) ? (cfg.nativePlugins as string[]) : [];
@@ -906,6 +907,7 @@ export class SessionManager {
   ): Promise<{ ok: true; connectionId: string; model?: string; continued: boolean } | { ok: false; status: number; error: string }> {
     const connection = await ConnectionService.getConnection(connectionId);
     if (!connection) return { ok: false, status: 404, error: `Connection '${connectionId}' not found.` };
+    if (!isConnectionActive(connection)) return { ok: false, status: 409, error: new ConnectionInactiveError(connection).message };
     if (!this.chatHistoryStore) return { ok: false, status: 503, error: 'No chat history store.' };
     const live = this.sessions.get(id);
     if (live && !(live instanceof ChatSession)) {

@@ -220,6 +220,15 @@ export class SyndatisClient {
     return r.connection;
   }
 
+  /** Activate or deactivate a connection (one out of credit, say) without deleting it. */
+  async setConnectionActive(id: string, active: boolean): Promise<ConnectionConfig> {
+    const r = await this.request<{ connection: ConnectionConfig }>(`/api/connections/${encodeURIComponent(id)}/active`, {
+      method: 'PUT',
+      body: JSON.stringify({ active }),
+    });
+    return r.connection;
+  }
+
   async deleteConnection(id: string): Promise<void> {
     await this.request(`/api/connections/${encodeURIComponent(id)}`, { method: 'DELETE' });
   }

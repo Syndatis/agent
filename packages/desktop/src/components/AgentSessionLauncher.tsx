@@ -11,6 +11,7 @@
  * is the easy mistake — several projects can live in one checkout.
  *
  */
+import { isConnectionActive } from '@syndatis-agent/core/types/connection';
 import type { ExecutionSettings, TaskExecutor } from '@syndatis-agent/session-view';
 import React, { useEffect, useState } from 'react';
 
@@ -187,7 +188,8 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
     ])
       .then(([cs, ps, ms, pl, ws, root, projs]) => {
         if (!alive) return;
-        setConnections(cs);
+        // A deactivated connection (out of credit, say) is not offered.
+        setConnections(cs.filter((c) => isConnectionActive(c)));
         setPersonas(ps);
         setMcpServers(ms);
         setNativePlugins(pl);

@@ -9,6 +9,7 @@
  */
 
 import type { StateConfig } from '@syndatis-agent/core/types';
+import { isConnectionActive } from '@syndatis-agent/core/types/connection';
 import type { ExecutionSettings } from '@syndatis-agent/session-view';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -144,7 +145,7 @@ const WorkflowEditor: React.FC<WorkflowEditorProps> = ({ onClose }) => {
     Promise.all([getConnections(), listWorkflows()])
       .then(([conns, ws]) => {
         if (cancelled) return;
-        setConnections(conns);
+        setConnections(conns.filter((c) => isConnectionActive(c)));
         setWorkflows(ws);
         if (conns.length > 0) setSelectedConnectionId(conns[0].id);
       })

@@ -140,6 +140,25 @@ export function createConnectionsRouter(): Router {
     }
   });
 
+  /** Activate or deactivate a connection without deleting it: `{ active: boolean }`. */
+  router.put('/:id/active', async (req, res, next) => {
+    try {
+      const active = (req.body ?? {}).active;
+      if (typeof active !== 'boolean') {
+        res.status(400).json({ error: 'active (boolean) is required.' });
+        return;
+      }
+      const connection = await ConnectionService.setConnectionActive(req.params.id, active);
+      if (!connection) {
+        res.status(404).json({ error: `Connection '${req.params.id}' not found.` });
+        return;
+      }
+      res.status(200).json({ connection });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.delete('/:id', async (req, res, next) => {
     try {
       const deleted = await ConnectionService.deleteConnection(req.params.id);

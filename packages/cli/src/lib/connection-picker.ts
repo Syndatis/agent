@@ -20,9 +20,10 @@ export async function selectConnection(
     return connection;
   }
 
-  const connections = await ConnectionService.listConnections();
+  // A deactivated connection (out of credit, say) is not offered.
+  const connections = (await ConnectionService.listConnections()).filter((c) => c.active !== false);
   if (connections.length === 0) {
-    throw new Error('No connections configured. Add one via the desktop app first.');
+    throw new Error('No active connections configured. Add or activate one via the desktop app first.');
   }
   if (connections.length === 1) return connections[0];
 

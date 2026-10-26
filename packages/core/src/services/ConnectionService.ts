@@ -12,7 +12,7 @@ import type {
   ConnectionModalities,
   RetryPolicy
 } from '../types/connection.js';
-import { ConnectionStatus, isLLMProvider } from '../types/connection.js';
+import { ConnectionStatus, isConnectionActive, isLLMProvider } from '../types/connection.js';
 
 import {
   applyConnectionAdapters,
@@ -28,6 +28,19 @@ import { FileService } from './FileService.js';
  * Provides high-level operations for connection CRUD operations and validation
  * Works with both general LLM connections and speech processing configurations (STT/TTS)
  */
+/** A connection the user deactivated was asked to run something. */
+export class ConnectionInactiveError extends Error {
+  constructor(readonly connection: Pick<ConnectionConfig, 'id' | 'name'>) {
+    super(
+      `The connection '${connection.name || connection.id}' is deactivated. Activate it in the Connection Editor, ` +
+      'or use another connection.',
+    );
+    this.name = 'ConnectionInactiveError';
+    // The server answers it as a refusal with this reason, not as a fault.
+    (this as { status?: number }).status = 409;
+  }
+}
+
 export class ConnectionService {
   /**
    * Default retry policy configuration
@@ -182,6 +195,19 @@ export class ConnectionService {
    * @param connectionId - The unique identifier of the connection or speech configuration to delete
    * @returns Promise resolving to true if deleted, false if not found
    */
+  /**
+   * Activate or deactivate a connection. Saved as is: no validation or
+   * capability probe, which would call an endpoint that may be out of credit.
+   */
+  static async setConnectionActive(connectionId: string, active: boolean): Promise<ConnectionConfig | null> {
+    const existing = await this.getConnection(connectionId);
+    if (!existing) return null;
+    const { active: _previous, ...rest } = existing;
+    const next: ConnectionConfig = active ? rest : { ...rest, active: false };
+    await FileService.saveConnectionConfig(connectionId, next);
+    return next;
+  }
+
   static async deleteConnection(connectionId: string): Promise<boolean> {
     try {
       if (!connectionId || connectionId.trim() === '') {
@@ -570,8 +596,14 @@ export class ConnectionService {
        * executor for a resumed conversation; omit for a fresh one.
        */
       sessionId?: string;
+      /**
+       * Build it although the connection is deactivated: a chat on one is
+       * still opened (to be moved elsewhere); its turns refuse instead.
+       */
+      allowInactive?: boolean;
     },
   ): Promise<LLMExecutor> {
+    if (!options?.allowInactive && !isConnectionActive(connectionConfig)) throw new ConnectionInactiveError(connectionConfig);
     try {
       const provider = connectionConfig.provider.toLowerCase();
 

@@ -411,6 +411,14 @@ export async function getConnections(): Promise<ConnectionConfig[]> {
   const r = await request<{ connections: ConnectionConfig[] }>('/api/connections');
   return r.connections;
 }
+/** Activate or deactivate a connection (one out of credit, say) without deleting it. */
+export async function setConnectionActive(id: string, active: boolean): Promise<ConnectionConfig> {
+  const r = await request<{ connection: ConnectionConfig }>(`/api/connections/${encodeURIComponent(id)}/active`, {
+    method: 'PUT',
+    body: JSON.stringify({ active }),
+  });
+  return r.connection;
+}
 export async function getConnection(id: string): Promise<ConnectionConfig> {
   const r = await request<{ connection: ConnectionConfig }>(
     `/api/connections/${encodeURIComponent(id)}`,
