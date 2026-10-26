@@ -232,12 +232,10 @@ export class SSEStreamInstrumentation implements Instrumentation {
       if (buffered.seq <= last) return true;
       last = buffered.seq;
       if (!filter(buffered.event)) return true;
-      const out = outline ? outline.transform(buffered) : [buffered.event];
-      if (out.length === 0) return true;
+      const out = outline ? outline.transform(buffered) : buffered.event;
+      if (!out) return true;
       try {
-        // A collapsed run's marker comes without an id: it is not part of the log.
-        for (const extra of out.slice(0, -1)) res.write(`data: ${JSON.stringify(extra)}\n\n`);
-        res.write(`id: ${buffered.seq}\ndata: ${JSON.stringify(out[out.length - 1])}\n\n`);
+        res.write(`id: ${buffered.seq}\ndata: ${JSON.stringify(out)}\n\n`);
         replayed++;
         return true;
       } catch {

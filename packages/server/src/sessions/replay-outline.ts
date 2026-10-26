@@ -1,7 +1,9 @@
 /**
  * What a client is replayed when it opens a session in outline mode
  * (`/stream?outline=1`): everything at the top level, and of each subagent
- * run only its start, a `subagent_collapsed` marker and its end. The runs
+ * run only its start and its end, the end marked `collapsed: {fromSeq, toSeq}`
+ * (in the event, not beside it: an event without an id of its own is given the
+ * previous one's by the client, and dropped as a repeat). The runs
  * still going and the latest one come in full. A collapsed run's steps are
  * read when its box is opened (`GET /:id/runs/:runId/events`), and a cut tool
  * result or argument when it is asked for (`GET /:id/events/:seq`).
@@ -85,27 +87,23 @@ export class ReplayOutline {
     return { skipTypes: RUN_STEP_TYPES, keepRuns: [...this.keep], keepFromSeq: starts.length ? Math.min(...starts) : Number.MAX_SAFE_INTEGER };
   }
 
-  /** What a client is sent for one event: nothing, or the event (cut down), a collapsed run's marker before its end. */
-  transform(b: BufferedEvent): SessionWireEvent[] {
+  /** What a client is sent for one event: nothing, or the event, cut down (a collapsed run's end marked so). */
+  transform(b: BufferedEvent): SessionWireEvent | null {
     const { event } = b;
     const runId = runIdOf(event);
     if (runId && !this.keep.has(runId) && event.type.startsWith('subagent_')) {
       if (event.type === 'subagent_finished') {
         const data = event.data as Data;
-        const marker: SessionWireEvent = {
-          type: 'subagent_collapsed',
-          data: { runId, personaId: data.personaId, fromSeq: this.starts.get(runId) ?? 0, toSeq: b.seq },
-        };
-        return [marker, event];
+        return { ...event, data: { ...data, collapsed: { fromSeq: this.starts.get(runId) ?? 0, toSeq: b.seq } } };
       }
-      if (event.type !== 'subagent_started') return [];
+      if (event.type !== 'subagent_started') return null;
       const data = event.data as Data;
       if (typeof data.instruction === 'string' && data.instruction.length > OUTLINE_TEXT_CHARS) {
-        return [{ ...event, data: { ...data, instruction: cutText(data.instruction, b.seq).text } }];
+        return { ...event, data: { ...data, instruction: cutText(data.instruction, b.seq).text } };
       }
-      return [event];
+      return event;
     }
-    return [cutEvent(event, b.seq)];
+    return cutEvent(event, b.seq);
   }
 }
 

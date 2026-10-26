@@ -45,21 +45,22 @@ describe('the outline', () => {
   it('keeps the runs still going and the latest whole, and collapses the rest', () => {
     const outline = outlineFor(log());
     expect([...outline.keep].sort()).toEqual(['b', 'c']);
-    const sent = log().flatMap((b) => outline.transform(b).map((e) => e.type));
+    const sent = log().map((b) => outline.transform(b)?.type).filter(Boolean);
     expect(sent).toEqual([
       'message_user', 'tool_call', 'subagent_started', 'subagent_started',
-      'subagent_collapsed', 'subagent_finished', 'tool_result', 'subagent_tool_call',
+      'subagent_finished', 'tool_result', 'subagent_tool_call',
       'subagent_started', 'subagent_tool_call', 'subagent_finished',
     ]);
-    expect(outline.transform(log()[7])[0]).toEqual({ type: 'subagent_collapsed', data: { runId: 'a', personaId: 'coder', fromSeq: 3, toSeq: 8 } });
+    expect(outline.transform(log()[7])?.data).toEqual({ runId: 'a', personaId: 'coder', ok: true, collapsed: { fromSeq: 3, toSeq: 8 } });
+    expect(outline.transform(log()[12])?.data).not.toHaveProperty('collapsed');
   });
 
   it('cuts a long result or argument to a preview that names the event to read whole', () => {
     const outline = outlineFor(log());
-    const [result] = outline.transform(log()[8]);
+    const result = outline.transform(log()[8])!;
     expect((result.data as { result: string }).result).toHaveLength(OUTLINE_TEXT_CHARS + 1);
     expect((result.data as { truncated: unknown }).truncated).toEqual({ length: OUTLINE_TEXT_CHARS + 1, seq: 9 });
-    const [call] = outline.transform(log()[1]);
+    const call = outline.transform(log()[1])!;
     expect((call.data as { truncated: unknown }).truncated).toEqual({ length: OUTLINE_TEXT_CHARS + 10, seq: 2 });
   });
 });
@@ -89,7 +90,7 @@ describe('reading it from the store', () => {
     await s.close();
   });
 
-  it('replays the outline to a client: markers without an id, every event with its own', async () => {
+  it('replays the outline to a client, every event with its own id', async () => {
     const s = await store();
     const sse = new SSEStreamInstrumentation(2, 1024 * 1024);
     sse.attachJournal(new EventJournal(s, 's', sse));
@@ -97,7 +98,6 @@ describe('reading it from the store', () => {
     const written: string[] = [];
     await sse.registerClient('s', { write: (chunk: string) => written.push(chunk) }, { replayFilter: () => true, outline: outlineFor(log()) });
     const frames = written.map((w) => ({ id: /^id: (\d+)/.exec(w)?.[1], type: JSON.parse(w.slice(w.indexOf('data: ') + 6)).type }));
-    expect(frames.find((f) => f.type === 'subagent_collapsed')).toEqual({ id: undefined, type: 'subagent_collapsed' });
     expect(frames.filter((f) => f.id).map((f) => Number(f.id))).toEqual([1, 2, 3, 6, 8, 9, 10, 11, 12, 13]);
     expect(frames.at(-1)?.type).toBe('replay_complete');
     await s.close();

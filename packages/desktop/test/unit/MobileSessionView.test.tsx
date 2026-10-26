@@ -191,8 +191,7 @@ describe('MobileSessionView', () => {
     });
     await act(async () => {
       push('subagent_started', { ...run, personaName: 'Coder++', instruction: 'Do it.' });
-      push('subagent_collapsed', { ...run, fromSeq: 3, toSeq: 9 });
-      push('subagent_finished', { ...run, ok: true });
+      push('subagent_finished', { ...run, ok: true, collapsed: { fromSeq: 3, toSeq: 9 } });
     });
     fireEvent.click(screen.getByTestId('m-delegation'));
     const box = screen.getAllByTestId('m-node')[0];

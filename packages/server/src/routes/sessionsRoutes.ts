@@ -329,7 +329,7 @@ export function createSessionsRouter(manager: SessionManager): Router {
     res.status(204).end();
   });
 
-  /** A collapsed subagent run's steps, for its box: `?from=<seq>&to=<seq>` from its `subagent_collapsed` marker. */
+  /** A collapsed subagent run's steps, for its box: `?from=<seq>&to=<seq>` from the `collapsed` mark on its `subagent_finished`. */
   router.get('/:id/runs/:runId/events', async (req, res, next) => {
     try {
       const from = Number(req.query.from);

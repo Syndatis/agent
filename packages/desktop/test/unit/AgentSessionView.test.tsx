@@ -210,8 +210,7 @@ describe('AgentSessionView', () => {
     });
     await act(async () => {
       pushEvent!({ type: 'subagent_started', data: { ...run, personaName: 'Coder++', instruction: 'Do it.' }, seq: 3 });
-      pushEvent!({ type: 'subagent_collapsed', data: { ...run, fromSeq: 3, toSeq: 9 } });
-      pushEvent!({ type: 'subagent_finished', data: { ...run, ok: true }, seq: 9 });
+      pushEvent!({ type: 'subagent_finished', data: { ...run, ok: true, collapsed: { fromSeq: 3, toSeq: 9 } }, seq: 9 });
       pushEvent!({ type: 'tool_call', data: { id: 't9', name: 'fs_read', arguments: { path: 'big.txt', wfDescription: 'Read the big file' } }, seq: 10 });
       pushEvent!({ type: 'tool_result', data: { id: 't9', name: 'fs_read', result: 'start…', truncated: { length: 9000, seq: 11 } }, seq: 11 });
     });

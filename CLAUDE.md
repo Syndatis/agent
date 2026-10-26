@@ -467,7 +467,9 @@ each save, and nothing ever left memory. Now:
   is not stored), so a resume does not mistake it for a turn a restart cut off.
 - **Clients open sessions in outline** (`/stream?outline=1`,
   `sessions/replay-outline.ts`): every finished subagent run comes as its
-  start, a `subagent_collapsed` marker and its end, except the latest run
+  start and its end, the end marked `collapsed: {fromSeq, toSeq}` (inside the
+  event: an id-less marker beside it was given the previous event's seq by the
+  client and dropped as a repeat), except the latest run
   (and any still going), which come whole; tool results and long string
   arguments over 4,000 characters come cut, marked `truncated: {length, seq}`.
   The skipped steps are left out in SQL by their indexed `type`, so their text

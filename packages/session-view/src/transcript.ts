@@ -1028,28 +1028,26 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       return state;
     }
 
-    case 'subagent_collapsed': {
-      const persona = subagentContainer(state, data);
-      const runId = optStr(data.runId);
-      if (!runId) return state;
-      state.entries.push({
-        kind: 'collapsed',
-        id: nextId(),
-        ts,
-        runId,
-        personaId: optStr(data.personaId),
-        fromSeq: num(data.fromSeq) ?? 0,
-        toSeq: num(data.toSeq) ?? 0,
-        path: persona ? [persona] : undefined,
-      });
-      return state;
-    }
-
     case 'subagent_finished': {
       const ok = data.ok === true;
       // Resolve through the run map, so the notice lands in the box of the run
       // that actually finished rather than the persona's first one.
       const persona = subagentContainer(state, data);
+      // An outline replay left the run's steps out: they load when its box opens.
+      const collapsed = data.collapsed as { fromSeq?: unknown; toSeq?: unknown } | undefined;
+      const runId = optStr(data.runId);
+      if (collapsed && runId) {
+        state.entries.push({
+          kind: 'collapsed',
+          id: nextId(),
+          ts,
+          runId,
+          personaId: optStr(data.personaId),
+          fromSeq: num(collapsed.fromSeq) ?? 0,
+          toSeq: num(collapsed.toSeq) ?? 0,
+          path: persona ? [persona] : undefined,
+        });
+      }
       closeSubagentRun(state, data);
       state.entries = state.entries.filter(
         (entry) =>

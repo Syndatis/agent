@@ -1,5 +1,5 @@
 /**
- * An outline replay leaves finished subagent runs closed (`subagent_collapsed`)
+ * An outline replay leaves finished subagent runs closed (`collapsed` on their end)
  * and cuts long tool results; a closed run's steps are projected on their own
  * when its box is opened.
  */
@@ -14,8 +14,7 @@ describe('an outline replay', () => {
   it('shows a closed run as one entry in its box, before its end line', () => {
     const state = replay([
       { type: 'subagent_started', data: { runId: 'a', personaId: 'coder', instruction: 'Fix it' }, seq: 3 },
-      { type: 'subagent_collapsed', data: { runId: 'a', personaId: 'coder', fromSeq: 3, toSeq: 9 } },
-      { type: 'subagent_finished', data: { runId: 'a', personaId: 'coder', ok: true }, seq: 9 },
+      { type: 'subagent_finished', data: { runId: 'a', personaId: 'coder', ok: true, collapsed: { fromSeq: 3, toSeq: 9 } }, seq: 9 },
     ]);
     const entries = visibleEntries(state);
     const collapsed = entries.find((e): e is Extract<Entry, { kind: 'collapsed' }> => e.kind === 'collapsed');
