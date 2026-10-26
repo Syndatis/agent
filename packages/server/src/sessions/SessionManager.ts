@@ -289,6 +289,30 @@ export class SessionManager {
         registered++;
       }
     }
+    // One tool per name, the built-in plugins' first: an MCP server's tool of
+    // the same name (Serena's find_symbol, next to code-structure's) is left
+    // out, as mcp_attach leaves it out live. Added twice, every request carried
+    // both, and a gateway refused it ("duplicate tool name `find_symbol`"): a
+    // chat that had attached Serena could not take a turn after a restart.
+    if (nativePlugins.length > 0) {
+      try {
+        const loader = await getNativePluginLoader();
+        for (const pluginName of nativePlugins) {
+          const tools = loader.getToolsForPlugin(pluginName);
+          if (!tools) {
+            console.warn(`[SessionManager] Native plugin '${pluginName}' not loaded; skipping.`);
+            continue;
+          }
+          for (const tool of tools) {
+            if (executor.getTool(tool.name)) continue;
+            executor.addTool(wrap(tool));
+            registered++;
+          }
+        }
+      } catch (err) {
+        console.warn('[SessionManager] Native plugin attach failed:', err);
+      }
+    }
     if (mcpServers.length > 0) {
       mcpClient = new MCPClientWrapper(mcpServers);
       try {
@@ -300,27 +324,10 @@ export class SessionManager {
         const tools = mcpClient.getToolsForServer(serverName);
         if (!tools) continue;
         for (const tool of tools) {
+          if (executor.getTool(tool.name)) continue;
           executor.addTool(wrap(tool));
           registered++;
         }
-      }
-    }
-    if (nativePlugins.length > 0) {
-      try {
-        const loader = await getNativePluginLoader();
-        for (const pluginName of nativePlugins) {
-          const tools = loader.getToolsForPlugin(pluginName);
-          if (!tools) {
-            console.warn(`[SessionManager] Native plugin '${pluginName}' not loaded; skipping.`);
-            continue;
-          }
-          for (const tool of tools) {
-            executor.addTool(wrap(tool));
-            registered++;
-          }
-        }
-      } catch (err) {
-        console.warn('[SessionManager] Native plugin attach failed:', err);
       }
     }
     if (workflows.length > 0) {
