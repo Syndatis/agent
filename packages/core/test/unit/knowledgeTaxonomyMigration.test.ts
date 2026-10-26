@@ -122,10 +122,12 @@ describe('applying it', () => {
     const raw = (await store.getObject(s.slashed.id, KNOWLEDGE_OBJECT_TYPE))!;
     await store.upsertObject({ ...raw, properties: { ...raw.properties, subtype: 'hip' } });
     const result = await applyTaxonomyMigration(store, plan);
-    expect(result.skipped).toEqual([
+    // In the plan's order, which follows the store's and so the random ids: compared as a set.
+    const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id);
+    expect([...result.skipped].sort(byId)).toEqual([
       { id: s.claim.id, reason: 'now superseded' },
       { id: s.slashed.id, reason: 're-filed since the plan (library/gpu/hip)' },
-    ]);
+    ].sort(byId));
     expect(result.updated).toBe(plan.changes.length - 2);
   });
 });
