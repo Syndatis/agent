@@ -104,6 +104,50 @@ open(path, 'w', encoding='utf-8').write(new)
 PY
 fi
 
+# 2c. Tauri 2.11.0 regression: PluginManager.onActivityCreate is never called
+#     (tauri#14484), which leaves the activity-result launchers it registers
+#     uninitialized — so every plugin permission request, the dictation
+#     microphone included, dies with "lateinit property
+#     requestPermissionsLauncher has not been initialized". tauri 2.11.1 emits
+#     the override below (tauri#15336). While the pinned tauri is older, add it;
+#     a newer tauri already has it and this step then does nothing.
+activity_kt="$(find "$gen_dir/app/src/main/java" -name TauriActivity.kt -print -quit 2>/dev/null || true)"
+if [ -n "$activity_kt" ] && ! grep -q 'PluginManager.onActivityCreate' "$activity_kt"; then
+    echo "[android-init] patching TauriActivity.kt: PluginManager.onActivityCreate() in onCreate (tauri < 2.11.1)"
+    python3 - "$activity_kt" <<'PY'
+import sys
+
+path = sys.argv[1]
+src = open(path, encoding='utf-8').read()
+
+if 'import android.os.Bundle' not in src:
+    src = src.replace(
+        'import android.content.res.Configuration\n',
+        'import android.content.res.Configuration\nimport android.os.Bundle\n',
+        1,
+    )
+
+anchor = 'override val handleBackNavigation: Boolean = false\n'
+if anchor not in src:
+    print('error: could not locate handleBackNavigation in TauriActivity.kt', file=sys.stderr)
+    sys.exit(1)
+
+src = src.replace(anchor, anchor + (
+    '\n'
+    '  // tauri 2.11.0 never calls this (tauri#14484), leaving the permission\n'
+    '  // launchers uninitialized. Fixed in tauri 2.11.1 (tauri#15336).\n'
+    '  override fun onCreate(savedInstanceState: Bundle?) {\n'
+    '    super.onCreate(savedInstanceState)\n'
+    '    PluginManager.onActivityCreate(this)\n'
+    '  }\n'
+), 1)
+
+open(path, 'w', encoding='utf-8').write(src)
+PY
+else
+    echo "[android-init] TauriActivity.kt already initializes PluginManager, skipping"
+fi
+
 # 3. Double-check that INTERNET permission is declared. Tauri includes it
 #    by default, but warn if it's ever missing.
 if ! grep -q 'android.permission.INTERNET' "$manifest"; then
