@@ -100,10 +100,14 @@ const INTERNAL_TYPES = new Set([ACTIVITY_LOG_TYPE, GUIDELINE_TYPE]);
 
 /**
  * Whether a read that did not name a type should skip the non-claim types
- * (the activity log, guidelines, records). The owner's view shows everything.
+ * (the activity log, guidelines, records). The owner's view shows everything;
+ * `includeRecords` lets records through with the claims.
  */
-export function hidesActivity(query: { type?: string; includeAllScopes?: boolean }): (entry: Pick<KnowledgeEntry, 'type'>) => boolean {
+export function hidesActivity(
+  query: { type?: string; includeAllScopes?: boolean; includeRecords?: boolean },
+): (entry: Pick<KnowledgeEntry, 'type'>) => boolean {
   if (query.type?.trim() || query.includeAllScopes) return () => true;
+  if (query.includeRecords) return (entry) => !INTERNAL_TYPES.has(entry.type);
   return (entry) => !NON_CLAIM_TYPES.has(entry.type);
 }
 
@@ -626,12 +630,12 @@ export class KnowledgeBase {
 
   /**
    * An agent's write: the type must be one of KNOWLEDGE_TYPES (an obvious
-   * variant is mapped), the content fits CLAIM_CONTENT_LIMIT, and an entry
+   * variant is mapped), the content fits CLAIM_CONTENT_LIMIT, and a claim
    * the writer can see that already says nearly the same thing refuses it —
    * unless the writer names that entry and says how the new claim differs,
-   * which is recorded on the new one. Entries close but not that close are
-   * named in the answer, and so is an existing topic the new one nearly
-   * matches.
+   * which is recorded on the new one. A record that close is named in a hint
+   * instead. Entries close but not that close are named in the answer, and
+   * so is an existing topic the new one nearly matches.
    *
    * Over half of the claims written in the two weeks to 2026-10-24 had an
    * older entry at relevance 0.85 or above, and nothing told the writer.
@@ -645,7 +649,12 @@ export class KnowledgeBase {
     checkClaimContent(content);
 
     const near = await this.nearEntries(title, content, options.visibleTo);
-    const duplicates = near.filter((e) => e.relevance >= DUPLICATE_RELEVANCE);
+    // A record is hidden from an untyped question, so the writer may never
+    // have seen one this close: it is named in the answer, and only a claim
+    // refuses. 11 refusals in the week to 2026-11-01 named a record.
+    const close = near.filter((e) => e.relevance >= DUPLICATE_RELEVANCE);
+    const duplicates = close.filter((e) => e.type !== RECORD_TYPE);
+    const records = close.filter((e) => e.type === RECORD_TYPE);
     const named = new Set((options.distinctFrom?.ids ?? []).map((id) => id.trim()).filter(Boolean));
     const difference = options.distinctFrom?.difference?.trim() ?? '';
     const unnamed = duplicates.find((d) => !named.has(d.id));
@@ -664,6 +673,7 @@ export class KnowledgeBase {
     const distinct = near.filter((e) => named.has(e.id));
 
     const hints: string[] = [];
+    if (records.length > 0) hints.push(recordNeighbourHint(records, resolved.type));
     if (resolved.asked !== resolved.type) {
       hints.push(`Filed as type '${resolved.type}' (you passed '${resolved.asked}'); the types are ${KNOWLEDGE_TYPES.join(', ')}.`);
     }
@@ -740,7 +750,7 @@ export class KnowledgeBase {
       const found = await this.similar(probe, DUPLICATE_PROBE_LIMIT, RELATED_RELEVANCE, keep);
       return found
         .filter((e) => e.relevance !== undefined && e.relevance >= RELATED_RELEVANCE)
-        .map((e) => ({ id: e.id, title: e.title, path: `${e.type}/${e.topic}`, relevance: e.relevance! }));
+        .map((e) => ({ id: e.id, title: e.title, path: `${e.type}/${e.topic}`, type: e.type, relevance: e.relevance! }));
     } catch {
       return [];
     }
@@ -1258,6 +1268,16 @@ export function scopeFilter(query: {
 
 function describeScope(entry: KnowledgeEntry): string {
   return entry.scopeId ? `${entry.scope} ${entry.scopeId}` : entry.scope;
+}
+
+/** What a writer is told when records on file read nearly like its new entry; records never refuse a write. */
+function recordNeighbourHint(records: RelatedEntry[], type: string): string {
+  const named = records.map((r) => `\`${r.id}\`, "${r.title}"`).join('; ');
+  const which = records.length === 1 ? `A record on file (${named}) measured` : `Records on file (${named}) measured`;
+  return type === RECORD_TYPE
+    ? `${which} something close; both are kept. If this one repeats that run rather than measuring a new one, kb_retire one of them.`
+    : `${which} something close; a record is one run's result. If this is a standing claim, say in the content what ` +
+      'changed or what makes it general.';
 }
 
 function strProp(obj: StoreObject, key: string): string | undefined {

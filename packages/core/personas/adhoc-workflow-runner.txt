@@ -53,6 +53,11 @@ state's `outputParams`, so they should name everything the caller needs.
 - Every ability against the ability catalogue in the reference. A state
   declaring an unknown one silently gets NO tools: fix it to a real one or
   drop it.
+- How a piece of this platform behaves (a harness node, a tool, a state
+  type) when the reference does not say: ask the knowledge base with
+  `kb_query` before reading its source, and read the hits you rely on with
+  `kb_get`. You only read it here; recording entries (kb_add) is not part
+  of this job.
 
 ## Common mistakes to catch
 

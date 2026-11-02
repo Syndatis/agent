@@ -17,6 +17,8 @@ import type { Response, Tool } from '../../src/classes/LLMExecutor.js';
 import { InstrumentationEventType, type Instrumentation } from '../../src/lib/instrumentation.js';
 import { childHost, MAX_SUBAGENT_DEPTH, type SubagentEvent, type SubagentHost } from '../../src/lib/subagent-host.js';
 
+import { InMemoryKnowledgeStore } from './knowledgeStoreFake.js';
+
 // ---- mocks -----------------------------------------------------------------
 
 const personas = new Map<string, Record<string, unknown>>();
@@ -1002,6 +1004,40 @@ describe('a read-only run', () => {
     expect(offered).toContain('run_reader');
     expect(offered).not.toContain('run_writer');
     expect(offered).not.toContain('run_council');
+  });
+});
+
+describe('the knowledge-base protocol in a persona\'s prompt', () => {
+  const tool = (name: string): Tool => ({ name, description: name, parameters: [], executor: async () => 'ok' });
+
+  test('is only its reading half for a persona that can query the base but not write to it', async () => {
+    // Imported after resetModules, so the runner reads the same base.
+    const knowledge = await import('../../src/services/knowledge/index.js');
+    knowledge.setKnowledgeStoreForTests(new InMemoryKnowledgeStore());
+    try {
+      const { runPersonaSubagent } = await importRunner();
+      const promptFor = async (tools: string[]): Promise<string> => {
+        nativeTools.set('knowledge-base', tools.map(tool));
+        definePersona('p', { connectionId: 'c1', nativePlugins: ['knowledge-base'] });
+        currentExecutor = new FakeExecutor([
+          async (offered) => {
+            await offered.get('finalize')!.executor({ report: 'checked' });
+            return 'done';
+          },
+        ]);
+        expect(await runPersonaSubagent({ personaId: 'p', instruction: 'Validate.' })).toMatchObject({ ok: true });
+        return currentExecutor.systemPrompt;
+      };
+
+      const reader = await promptFor(['kb_query', 'kb_get', 'kb_topics']);
+      expect(reader).toContain('## Knowledge base');
+      expect(reader).toContain('This run reads it and does not write to it.');
+      expect(reader).not.toContain('**Writing**');
+      const writer = await promptFor(['kb_query', 'kb_get', 'kb_add']);
+      expect(writer).toContain('**Writing**');
+    } finally {
+      knowledge.setKnowledgeStoreForTests(null);
+    }
   });
 });
 

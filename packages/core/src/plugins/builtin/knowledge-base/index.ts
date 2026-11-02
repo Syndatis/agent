@@ -110,6 +110,17 @@ Bad: "Run 3 at a1b2c3d, 2026-10-23: tile 64 was 3% slower, reverted, trying 128 
 **Guidelines** reach your delegations automatically. \`guideline_add\` is rare: one sentence, for a rule whose absence cost real time twice, after \`guideline_search\` found nothing like it.`;
 
 /**
+ * The reading half, for an agent that carries kb_query but no kb_add (the
+ * ad-hoc workflow validator): told how to write with no tool to do it, a
+ * model spends turns on calls it cannot make.
+ */
+export const KNOWLEDGE_READ_PROTOCOL = `## Knowledge base
+
+A shared base of what agents have verified. This run reads it and does not write to it.
+
+**Reading.** Before re-deriving how a library, a tool or this platform behaves, ask one or two \`kb_query\` questions (\`limit\` 6 or less), then \`kb_get\` the one to three hits you need (\`ids\` takes several). Filter by \`type\` or \`topic\` only with keys \`kb_topics\` showed you. No hits: nothing relevant is on file. An entry is a claim to check against what is in front of you, not proof. UNRESOLVED CONFLICT: verify before relying on either side.`;
+
+/**
  * Whether the base answered when the index was last loaded; unknown before
  * the first load. While it is known to be down, prompts carry no protocol.
  */
@@ -212,11 +223,13 @@ export interface KnowledgeContextPrompt {
  * system prompt. Synchronous — prompt composition is — so the index is
  * rendered from what is in memory; the first prompt starts the one read that
  * puts it there and goes without. Nothing is appended while the base is
- * switched off or known to be unavailable.
+ * switched off or known to be unavailable. `readOnly` appends only the
+ * reading half of the protocol.
  */
 export function appendKnowledgeContext(
   basePrompt: string,
   where?: KnowledgeScopeContext,
+  options: { readOnly?: boolean } = {},
 ): KnowledgeContextPrompt {
   if (!getKnowledgeConfig().enabled) return { prompt: basePrompt, hasKnowledge: false };
   const visible = where?.projectId ? { projectId: where.projectId, taskId: where.taskId } : undefined;
@@ -232,7 +245,8 @@ export function appendKnowledgeContext(
       `${where.taskName ? `, task **${where.taskName}**` : ''}. ` +
       "'project' and 'task' scope mean those."
     : '';
-  return { prompt: `${basePrompt}\n\n${KNOWLEDGE_PROTOCOL}${placement}${index}`, hasKnowledge: true };
+  const protocol = options.readOnly ? KNOWLEDGE_READ_PROTOCOL : KNOWLEDGE_PROTOCOL;
+  return { prompt: `${basePrompt}\n\n${protocol}${placement}${index}`, hasKnowledge: true };
 }
 
 // ---- tools --------------------------------------------------------------------
@@ -522,7 +536,7 @@ const TYPE_PARAM = {
   type: 'string',
   description:
     `What kind of entry, one of: ${TYPE_LIST}. 'record' is a dated measurement, a run's result or a decision at ` +
-    "a commit: task-scoped unless you say otherwise, and returned only when asked for by type.",
+    "a commit: task-scoped unless you say otherwise, and kept apart from claims in kb_query's answers.",
   required: true,
 };
 
@@ -547,6 +561,39 @@ const TOPIC_FILTER_PARAM = {
 
 const PATH_PARAMS = [TYPE_FILTER_PARAM, TOPIC_FILTER_PARAM];
 
+const QUERY_TYPE_PARAM = {
+  ...TYPE_FILTER_PARAM,
+  description:
+    `Only this kind: ${TYPE_LIST}. Records (dated measurements, run results) fill \`entries\` only when asked for ` +
+    'this way; without a type, a question lists up to two under `records`.',
+};
+
+/** What a question without a type returns under `records`, at most. */
+const QUESTION_RECORDS = 2;
+const RECORDS_NOTE = 'A record is a dated measurement from one run, not a standing claim: read it before treating it as current.';
+
+/** A search a new part of an answer depends on: when it fails, the answer is what it was without it. */
+async function tryQuery(kb: KnowledgeBase, query: Parameters<KnowledgeBase['query']>[0]): Promise<KnowledgeEntry[]> {
+  try {
+    return await kb.query(query);
+  } catch {
+    return [];
+  }
+}
+
+/** A record as a question returns it: the brief hit, plus the day it was last filed. */
+function summariseRecord(e: KnowledgeEntry, full: boolean | 'brief'): Record<string, unknown> {
+  const out = summariseEntry(e, full);
+  if (full === 'brief') out.updated = e.updatedAt.slice(0, 10);
+  return out;
+}
+
+/** The note on the hits a question found once its type/topic filter was dropped. */
+function relaxedNote(type: string | undefined, topic: string | undefined): string {
+  const what = [type ? `of type '${type}'` : '', topic ? `under topic '${topic}'` : ''].filter(Boolean).join(' ');
+  return `Nothing ${what} matched; these are the closest outside ${type && topic ? 'those filters' : 'that filter'}.`;
+}
+
 function makeTools(originOverride?: string): Tool[] {
   const withBase = (run: (kb: KnowledgeBase, args: Record<string, unknown>) => Promise<string>) =>
     async (args: Record<string, unknown>): Promise<string> => {
@@ -565,13 +612,17 @@ function makeTools(originOverride?: string): Tool[] {
       'Look up what the shared knowledge base holds about a subject BEFORE relying on how a library, tool, API or ' +
       'project behaves. Ask a free-text question, filter by type/topic (exact, case-insensitive), or both. Returns ' +
       'current entries only. A question returns only entries relevant to it, closest first, and none when nothing ' +
-      "is; with neither a question nor a filter it returns this project's and task's own entries. Each hit is brief: " +
+      "is; with neither a question nor a filter it returns this project's and task's own entries. A question " +
+      `without a type also lists up to ${QUESTION_RECORDS} relevant records (dated measurements from earlier runs) ` +
+      'under `records`, apart from `entries`. When a type/topic filter leaves a question with no hits, the closest ' +
+      'hits outside the filter come back instead, and `note` says so. Each hit is brief: ' +
       'id, path (type/topic), title, scope, confidence, relevance and a one-line excerpt. `strong` marks a close ' +
       'match (relevance 0.80 or more); a hit with a `warning` is an unresolved conflict. The excerpt is not the ' +
       'claim: read the entries you will rely on in full with kb_get (`ids` reads several at once). Call kb_topics ' +
       'to see what is on file.',
     parameters: [
-      ...PATH_PARAMS,
+      QUERY_TYPE_PARAM,
+      TOPIC_FILTER_PARAM,
       { name: 'question', type: 'string', description: 'What you want to know, in plain words; matched by meaning.', required: false },
       SCOPE_FILTER_PARAM,
       { name: 'limit', type: 'integer', description: `Max hits (default ${QUERY_LIMIT}, max ${QUERY_MAX}).`, required: false },
@@ -589,27 +640,61 @@ function makeTools(originOverride?: string): Tool[] {
       // Neither a question nor a filter: the reader's own knowledge, never a slice of the whole global pool.
       const ownOnly = !question && !filters.type && !filters.topic && scope !== 'global';
       // A named topic is what the reader asked for; the question only ranks it.
-      const minRelevance = question && !filters.topic ? getKnowledgeConfig().minRelevance : undefined;
-      const found = await kb.query({
-        ...filters,
-        text: question,
-        minRelevance,
-        ownOnly,
-        limit: count(args.limit, QUERY_LIMIT, QUERY_MAX),
-      });
-      const entries = minRelevance === undefined ? found : nearTheBest(found);
+      const floor = getKnowledgeConfig().minRelevance;
+      const minRelevance = question && !filters.topic ? floor : undefined;
+      const limit = count(args.limit, QUERY_LIMIT, QUERY_MAX);
+      const mode = flag(args.full) ? false : 'brief';
+      const found = await kb.query({ ...filters, text: question, minRelevance, ownOnly, limit });
+      let entries = minRelevance === undefined ? found : nearTheBest(found);
+
+      // A filter that leaves a question with nothing is asked once more
+      // without it: question + filter came back empty for 21% of queries,
+      // against 6% unfiltered, and an empty answer reads as "nothing on file"
+      // (week to 2026-11-01). Hits without a relevance came from word
+      // overlap, with no floor to hold them to, and are not offered.
+      let relaxed: string | undefined;
+      if (question && entries.length === 0 && (filters.type || filters.topic)) {
+        const wider = await tryQuery(kb, { scope, visibleTo: filters.visibleTo, text: question, minRelevance: floor, limit });
+        const hits = wider.filter((e) => e.relevance !== undefined && e.relevance >= floor);
+        if (hits.length > 0) {
+          entries = nearTheBest(hits);
+          relaxed = relaxedNote(filters.type, filters.topic);
+        }
+      }
+
+      // Records are not claims, so they stay out of `entries`, but a question
+      // shows the closest few apart: 46% of the week's new entries were
+      // records, hidden from every untyped question and still refusing writes.
+      // They are matched to the question alone, held to the floor even when a
+      // topic was named: the measurement asked about may be filed under the
+      // campaign's topic, not the reader's. Asked for by type, they are the
+      // entries already.
+      const records = question && !filters.type
+        ? nearTheBest((await tryQuery(kb, {
+          type: RECORD_TYPE, scope, visibleTo: filters.visibleTo, text: question, minRelevance: floor, limit: QUESTION_RECORDS,
+        })).filter((e) => e.relevance !== undefined && e.relevance >= floor))
+        : [];
+
       const result: Record<string, unknown> = {
         count: entries.length,
-        entries: entries.map((e) => summariseEntry(e, flag(args.full) ? false : 'brief')),
+        entries: entries.map((e) => summariseEntry(e, mode)),
       };
-      if (question && entries.length === 0) {
+      const notes: string[] = [];
+      if (relaxed) {
+        notes.push(relaxed);
+      } else if (question && entries.length === 0 && records.length > 0) {
+        notes.push('No standing claim on file is relevant to that question; records from earlier runs are (under `records`).');
+      } else if (question && entries.length === 0) {
         const [closest] = minRelevance === undefined ? [] : await kb.query({ ...filters, text: question, limit: 1 });
-        result.note = closest
+        notes.push(closest
           ? `Nothing on file is relevant to that question (the closest, "${closest.title}", has relevance ${closest.relevance ?? '?'}). Carry on without it, and record what you establish.`
-          : 'Nothing on file matches that question. Carry on without it, and record what you establish.';
+          : 'Nothing on file matches that question. Carry on without it, and record what you establish.');
       } else if (ownOnly) {
-        result.note = `This project's and task's own knowledge${entries.length ? '' : ' (none yet)'}. Global knowledge comes back for a question or a type/topic; kb_topics shows what areas exist.`;
+        notes.push(`This project's and task's own knowledge${entries.length ? '' : ' (none yet)'}. Global knowledge comes back for a question or a type/topic; kb_topics shows what areas exist.`);
       }
+      if (records.length > 0) notes.push(RECORDS_NOTE);
+      if (notes.length > 0) result.note = notes.join(' ');
+      if (records.length > 0) result.records = records.map((e) => summariseRecord(e, mode));
       return ok(result);
     }),
   };

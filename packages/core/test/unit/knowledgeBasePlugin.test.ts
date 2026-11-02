@@ -215,6 +215,151 @@ describe('knowledge-base plugin', () => {
   });
 });
 
+describe('records on a question', () => {
+  const here = { projectId: 'strix', taskId: 'strix:mmq' };
+  const question = 'mmq prefetch tile loader inventory';
+  const RECORDS_NOTE = 'A record is a dated measurement from one run, not a standing claim: read it before treating it as current.';
+
+  async function fileRecords(n: number, scope: { scope: 'task'; scopeId: string } = { scope: 'task', scopeId: here.taskId }) {
+    const { kb } = await openKnowledgeBase();
+    const ids: string[] = [];
+    for (let i = 0; i < n; i += 1) {
+      ids.push((await kb!.add({ type: 'record', topic: 'mmq', title: question, content: `sweep ${'abcdefgh'[i]}x run`, ...scope })).id);
+    }
+    return ids;
+  }
+
+  it('come back apart from the entries, two at most, without taking any of their limit', async () => {
+    const { kb } = await openKnowledgeBase();
+    for (const word of ['alpha', 'bravo', 'charlie']) await kb!.add({ type: 'library', topic: 'mmq', title: question, content: `claim ${word}` });
+    const ids = await fileRecords(3);
+    // Another task's record is not this reader's to see.
+    await fileRecords(1, { scope: 'task', scopeId: 'strix:other' });
+
+    const found = await runWithWorkspaceScope(here, () => run('kb_query', { question, limit: 2 }));
+    expect(Object.keys(found)).toEqual(['ok', 'count', 'entries', 'note', 'records']);
+    expect(found.count).toBe(2);
+    expect(found.entries.map((e: { path: string }) => e.path)).toEqual(['library/mmq', 'library/mmq']);
+    expect(found.records).toHaveLength(2);
+    // The brief shape of an entry, plus the day the record was filed.
+    expect(found.records[0]).toEqual({
+      id: expect.any(String), path: 'record/mmq', title: question, scope: 'task:strix:mmq', confidence: 'unverified',
+      relevance: expect.any(Number), strong: true, excerpt: expect.stringMatching(/^sweep .x run$/),
+      updated: new Date().toISOString().slice(0, 10),
+    });
+    for (const r of found.records) expect(ids).toContain(r.id);
+    expect(found.note).toBe(RECORDS_NOTE);
+  });
+
+  it('leave the answer as it was when none is relevant', async () => {
+    const { kb } = await openKnowledgeBase();
+    await kb!.add({ type: 'library', topic: 'mmq', title: question, content: 'claim alpha' });
+    await kb!.add({ type: 'record', topic: 'cooking', title: 'sourdough bake 2026-10-30', content: 'oven at 250', scope: 'task', scopeId: here.taskId });
+    const found = await runWithWorkspaceScope(here, () => run('kb_query', { question }));
+    expect(Object.keys(found)).toEqual(['ok', 'count', 'entries']);
+    expect(found.count).toBe(1);
+  });
+
+  it('are the whole answer when only records are relevant, and the note says so', async () => {
+    await fileRecords(1);
+    const found = await runWithWorkspaceScope(here, () => run('kb_query', { question }));
+    expect(found).toMatchObject({ count: 0, entries: [] });
+    expect(found.records).toHaveLength(1);
+    expect(found.note).toBe(`No standing claim on file is relevant to that question; records from earlier runs are (under \`records\`). ${RECORDS_NOTE}`);
+  });
+
+  it('asked for by type are the entries, found in one search', async () => {
+    await fileRecords(2);
+    const searches = () => store.calls.findSimilar ?? 0;
+    const before = searches();
+    const asked = await runWithWorkspaceScope(here, () => run('kb_query', { type: 'record', question }));
+    expect(searches() - before).toBe(1);
+    expect(asked).not.toHaveProperty('records');
+    expect(asked.entries.map((e: { path: string }) => e.path)).toEqual(['record/mmq', 'record/mmq']);
+    // Untyped, the records are a search of their own.
+    const untyped = searches();
+    await runWithWorkspaceScope(here, () => run('kb_query', { question }));
+    expect(searches() - untyped).toBe(2);
+  });
+
+  it('are not offered when the store cannot search by meaning', async () => {
+    await fileRecords(2);
+    store.similarityBroken = true;
+    const found = await runWithWorkspaceScope(here, () => run('kb_query', { question }));
+    expect(found).not.toHaveProperty('records');
+  });
+
+  it('are described to the model in kb_query\'s own description', () => {
+    const query = tools().byName.kb_query;
+    expect(query.description).toContain('under `records`');
+    expect(query.parameters.find((p) => p.name === 'type')!.description).toContain('`records`');
+  });
+});
+
+describe('a question whose filter finds nothing', () => {
+  const here = { projectId: 'strix', taskId: 'strix:mmq' };
+  const question = 'graph allocator buffer reuse';
+  const inHere = <T>(fn: () => Promise<T>) => runWithWorkspaceScope(here, fn);
+
+  beforeEach(async () => {
+    const { kb } = await openKnowledgeBase();
+    await kb!.add({ type: 'library', topic: 'ggml', title: question, content: 'ggml_gallocr reuses buffers.' });
+    await kb!.add({ type: 'tool', topic: 'cmake', title: 'cmake presets', content: 'Presets pin the generator.' });
+  });
+
+  it('is asked once more without it, and the note says which filter was dropped', async () => {
+    const searches = () => store.calls.findSimilar ?? 0;
+    const before = searches();
+    const byType = await inHere(() => run('kb_query', { type: 'api', question }));
+    // One extra search, on this path only; a named type asks for no records.
+    expect(searches() - before).toBe(2);
+    expect(byType).toMatchObject({ count: 1, entries: [{ path: 'library/ggml', title: question }] });
+    expect(byType.note).toBe("Nothing of type 'api' matched; these are the closest outside that filter.");
+
+    const byTopic = await inHere(() => run('kb_query', { topic: 'cuda', question }));
+    expect(byTopic.entries.map((e: { path: string }) => e.path)).toEqual(['library/ggml']);
+    expect(byTopic.note).toBe("Nothing under topic 'cuda' matched; these are the closest outside that filter.");
+
+    const both = await inHere(() => run('kb_query', { type: 'api', topic: 'cuda', question }));
+    expect(both.note).toBe("Nothing of type 'api' under topic 'cuda' matched; these are the closest outside those filters.");
+
+    const records = await inHere(() => run('kb_query', { type: 'record', question }));
+    expect(records.note).toBe("Nothing of type 'record' matched; these are the closest outside that filter.");
+  });
+
+  it('is answered as before when the filter finds something', async () => {
+    const searches = () => store.calls.findSimilar ?? 0;
+    const before = searches();
+    const found = await inHere(() => run('kb_query', { type: 'library', question }));
+    expect(searches() - before).toBe(1);
+    expect(JSON.stringify(found)).toBe(JSON.stringify({
+      ok: true,
+      count: 1,
+      entries: [{ id: found.entries[0].id, path: 'library/ggml', title: question, scope: 'global', confidence: 'unverified', relevance: 0.76, excerpt: 'ggml_gallocr reuses buffers.' }],
+    }));
+    const byTopic = await inHere(() => run('kb_query', { topic: 'ggml', question }));
+    expect(Object.keys(byTopic)).toEqual(['ok', 'count', 'entries']);
+  });
+
+  it('keeps the "nothing on file" note when nothing outside the filter answers either', async () => {
+    const asked = 'cmake sourdough bread recipe flour';
+    const found = await inHere(() => run('kb_query', { type: 'tool', question: asked }));
+    expect(JSON.stringify(found)).toBe(JSON.stringify({
+      ok: true,
+      count: 0,
+      entries: [],
+      note: 'Nothing on file is relevant to that question (the closest, "cmake presets", has relevance 0.16). Carry on without it, and record what you establish.',
+    }));
+  });
+
+  it('is not widened when the store cannot search by meaning', async () => {
+    store.similarityBroken = true;
+    const found = await inHere(() => run('kb_query', { type: 'api', question }));
+    expect(found).toMatchObject({ count: 0, entries: [] });
+    expect(found.note).toMatch(/^Nothing on file matches that question/);
+  });
+});
+
 describe('the system-prompt section', () => {
   it('renders the topic index compactly', () => {
     expect(renderTopicIndex([])).toBe('(nothing on file yet)');
@@ -259,6 +404,18 @@ describe('the system-prompt section', () => {
     expect(appendKnowledgeContext('BASE', { projectId: 'other', taskId: 'other:default' }).prompt)
       .toContain('Knowledge on file: (nothing on file yet)');
     expect(store.calls.findObjects).toBe(fetches);
+  });
+
+  it('gives an agent that cannot write only the reading half of the protocol', () => {
+    const full = appendKnowledgeContext('BASE').prompt;
+    const reading = appendKnowledgeContext('BASE', undefined, { readOnly: true }).prompt;
+    expect(full).toContain('**Writing**');
+    expect(reading).toContain('BASE\n\n## Knowledge base');
+    expect(reading).toContain('`kb_query`');
+    expect(reading).toContain('`kb_get`');
+    expect(reading).not.toContain('**Writing**');
+    expect(reading).not.toMatch(/kb_add|kb_update|activity_log|guideline_add/);
+    expect(reading.length).toBeLessThan(full.length / 2);
   });
 
   it('leaves the prompt alone when the base is off or unavailable', async () => {

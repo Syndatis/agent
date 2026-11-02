@@ -10,12 +10,16 @@
   "promptFile": "adhoc-workflow-runner.txt",
   "nativePlugins": [
     "shell-exec",
-    "file-system"
+    "file-system",
+    "knowledge-base"
   ],
   "allowedNativeTools": [
     "fs_read",
     "fs_search",
     "fs_glob",
-    "shell_exec"
+    "shell_exec",
+    "kb_query",
+    "kb_get",
+    "kb_topics"
   ]
 }

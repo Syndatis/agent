@@ -137,6 +137,44 @@ describe('records', () => {
     expect((await inMine(() => run('kb_topics', { type: 'record' }))).count).toBe(1);
   });
 
+  it('never refuse a write: a record that close is named in the answer instead', async () => {
+    // Filed through kb_add: a record goes under the task, which the writer can see.
+    const record = await inMine(() => run('kb_add', { ...original, type: 'record' }));
+    const claim = await inMine(() => run('kb_add', duplicate));
+    expect(claim).toEqual({
+      ok: true, id: expect.any(String), path: 'library/ggml', scope: 'project:strix',
+      related: [{ id: record.id, title: 'alpha bravo charlie', relevance: 0.95 }],
+      hint: `A record on file (\`${record.id}\`, "alpha bravo charlie") measured something close; a record is one run's ` +
+        'result. If this is a standing claim, say in the content what changed or what makes it general.',
+    });
+  });
+
+  it('a record next to a record is filed too, and told how to drop a repeat', async () => {
+    const kb = getKnowledgeBase()!;
+    const first = await kb.add({ ...original, type: 'record', scope: 'task', scopeId: mine.taskId });
+    const again = await inMine(() => run('kb_add', { ...duplicate, type: 'record' }));
+    expect(again).toMatchObject({
+      ok: true, path: 'record/ggml', scope: 'task:strix:mtp',
+      hint: expect.stringMatching(new RegExp(`^A record on file \\(\`${first.id}\`, "alpha bravo charlie"\\) measured something close; both are kept\\.`)),
+    });
+  });
+
+  it('a claim that close still refuses, whether or not a record is closer', async () => {
+    const kb = getKnowledgeBase()!;
+    // Written past the probe, so both can sit on file together.
+    const claim = await kb.add({ ...original, scope: 'project', scopeId: mine.projectId });
+    expect(await inMine(() => run('kb_add', duplicate))).toMatchObject({ ok: false, duplicateOf: { id: claim.id, relevance: 0.95 } });
+    // A record saying exactly what is being written (relevance 1) is closer than the claim; the refusal names the claim.
+    await kb.add({ ...duplicate, type: 'record', scope: 'task', scopeId: mine.taskId });
+    const refused = await inMine(() => run('kb_add', duplicate));
+    expect(refused).toMatchObject({
+      ok: false,
+      error: expect.stringMatching(/^Not added: library\/ggml /),
+      duplicateOf: { id: claim.id, title: 'alpha bravo charlie', path: 'library/ggml', relevance: 0.95 },
+    });
+    expect(liveCount()).toBe(2);
+  });
+
   it('a claim that reads like one is filed, with a hint to re-file it', async () => {
     const added = await inMine(() => run('kb_add', {
       type: 'project', topic: 'strix-llama.cpp', title: 'Stage B native single samples', content: 'Measured 2026-10-23: 10.06 t/s, repeat 9.98 t/s.',

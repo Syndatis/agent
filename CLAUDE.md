@@ -659,13 +659,14 @@ identical results) and stop at 45 s with `truncated: true`.
   hardware, convention, project, dataset, record`), no `subtype` on any
   agent-facing tool (stored as `general`; older entries carry theirs as a
   `subtype:<x>` tag), a near-miss topic pointed at the existing one, content
-  ≤ 4,000 characters, and a `kb_add` that repeats a visible live entry at
+  ≤ 4,000 characters, and a `kb_add` that repeats a visible live claim at
   relevance ≥ 0.92 refused with `duplicateOf` (override: `distinct_from` +
   `difference`, kept on the entry); 0.85–0.92 is filed with `related`.
-  `record` (dated measurements, run results) is task-scoped and hidden like
-  the activity log. `KnowledgeBase.add` is the unchecked path (owner, internal
-  writers, `migrate-taxonomy-cli.js`). In October 2026: 1,059 paths for 2,685
-  claims, and 54% of adds next to an older entry at 0.85.
+  `record` (dated measurements, run results) is task-scoped and kept out of
+  claim answers (see "Reuse is fixed at retrieval" below).
+  `KnowledgeBase.add` is the unchecked path (owner, internal writers,
+  `migrate-taxonomy-cli.js`). In October 2026: 1,059 paths for 2,685 claims,
+  and 54% of adds next to an older entry at 0.85.
 - **The protocol is short and about writing** (`KNOWLEDGE_PROTOCOL`, ~340
   words): querying first was already the norm (363 of 376 sessions), what went
   wrong was what got written. Persona prompts name the base in ONE step of
@@ -734,6 +735,28 @@ identical results) and stop at 45 s with `truncated: true`.
   nothing. The vitest configs point `SYNDATIS_KB_COMMAND` nowhere and
   `SYNDATIS_KB_DB_PATH` at a temp dir: every delegation in a test now looks
   the base up, and must never start the engine on the real database.
+
+- **Reuse is fixed at retrieval** (week to 2026-11-01: agents queried first
+  in 99% of substantive sessions, and still missed what was on file).
+  Records stay out of `entries`, but a `kb_query` question without a type
+  also lists up to 2 under `records` (the question's floor, matched to the
+  question alone, with the day filed), and a record never refuses a
+  `kb_add`: a ≥ 0.92 record goes into `related` plus a hint, and only a
+  claim refuses (`RelatedEntry.type`). A question whose `type`/`topic`
+  filter finds nothing is asked once more without it; `note` names the
+  dropped filter. **Every delegation also gets "## Relevant knowledge"**: up
+  to 3 entries (records included) at relevance ≥ 0.80, searched with the
+  keywords `withGuidelines` already has (no extra model call), at most
+  1,200 characters, never repeating a listed guideline, reported as
+  `knowledgeAdded`. A guideline whose `applies:` keywords name a coding agent
+  (`claude-code`, `codex`) goes only to that one; persona subagents get it
+  anyway, and the decision cache is keyed by provider. A keyword answer that
+  is markup or prose, or a choice whose first line is not a list of
+  numbers, falls back to word matching and is not cached. The
+  `adhoc-workflow-runner` reads the base (`kb_query`/`kb_get`/`kb_topics`,
+  no writes) and gets only the reading half of the protocol
+  (`KNOWLEDGE_READ_PROTOCOL`). Each new path needs a real relevance score,
+  so a base without similarity search answers as before.
 
 #### Rules (global and project)
 

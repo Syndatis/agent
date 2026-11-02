@@ -343,8 +343,11 @@ export async function runPersonaSubagent(
       // project and task through the async scope context. Its prompt has to
       // name them: the scope of what it records is a choice it makes, and a
       // model cannot choose 'project' without knowing which project it is in.
+      // One that can read the base but not write to it (the ad-hoc workflow
+      // validator) gets only the reading half of the protocol.
+      const readOnly = !executor.listTools().some((t) => t.name === 'kb_add');
       executor.setSystemPrompt(
-        appendKnowledgeContext(executor.getSystemPrompt() ?? systemPrompt, describeWorkspaceScope()).prompt,
+        appendKnowledgeContext(executor.getSystemPrompt() ?? systemPrompt, describeWorkspaceScope(), { readOnly }).prompt,
       );
     }
 

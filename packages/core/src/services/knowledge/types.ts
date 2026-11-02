@@ -113,6 +113,8 @@ export interface RelatedEntry {
   title: string;
   /** `<type>/<topic>` */
   path: string;
+  /** The entry's type: a `record` near a new entry is named, never grounds for refusing it. */
+  type: string;
   relevance: number;
 }
 
@@ -193,6 +195,12 @@ export interface KnowledgeQuery {
   minRelevance?: number;
   /** Only the reader's own project and task, not global knowledge. */
   ownOnly?: boolean;
+  /**
+   * Without a `type`: return records along with the claims (the activity log
+   * and guidelines stay out). For a delegation's knowledge briefing, which
+   * ranks both in one search.
+   */
+  includeRecords?: boolean;
   limit?: number;
   includeSuperseded?: boolean;
 }

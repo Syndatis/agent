@@ -6,7 +6,15 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { fallbackKeywords, parseChoice, parseKeywords, withGuidelines } from '../../src/agents/delegation-guidelines.js';
+import {
+  fallbackKeywords,
+  KNOWLEDGE_BRIEFING_CHARS,
+  parseChoice,
+  parseKeywords,
+  suitsProvider,
+  withGuidelines,
+  type GuidedInstruction,
+} from '../../src/agents/delegation-guidelines.js';
 import { runWithSubagentHost, type SubagentHost } from '../../src/lib/subagent-host.js';
 import { findGuidelines, visibleGuidelines } from '../../src/plugins/builtin/knowledge-base/guidelines.js';
 import { createKnowledgeBasePlugin, resetKnowledgeIndexCache } from '../../src/plugins/builtin/knowledge-base/index.js';
@@ -17,6 +25,7 @@ import {
   openKnowledgeBase,
   resolveKnowledgeConfig,
   setKnowledgeStoreForTests,
+  type NewKnowledgeEntry,
 } from '../../src/services/knowledge/index.js';
 import { runWithWorkspaceScope } from '../../src/services/workspace/scope-context.js';
 
@@ -266,6 +275,292 @@ describe('parsing the model', () => {
 
   it('falls back to the most frequent content words', () => {
     expect(fallbackKeywords('kernel kernel profile the kernel with rocprof profile')[0]).toBe('kernel');
+  });
+
+  it('takes no keywords from markup, code or prose, so word matching decides', () => {
+    // Built from parts: the full tag spelled out would be read as markup on its way here.
+    const ns = ['ant', 'ml'].join('');
+    for (const answer of [
+      '<｜｜dsml｜｜ calls>, <｜｜dsml｜｜ invoke name=bash>',
+      `<${ns}:function_calls><${ns}:invoke name="bash">ls</${ns}:invoke>`,
+      '<function_calls>bash</function_calls>',
+      '<invoke name="bash">ls</invoke>',
+      '```\nprofiling, kernel\n```',
+      '{"keywords": ["profiling", "kernel"]}',
+      'ill start by reading the required artifacts.',
+      'Let me check.',
+      'profiling, git status --short | head -40',
+      'Sure! Here are the keywords:\nprofiling, kernel',
+      '<think>reasoning that never closed, about kernels',
+    ]) {
+      expect(parseKeywords(answer), answer).toEqual([]);
+    }
+  });
+
+  it('still reads a list that ends with a full stop or opens with a label', () => {
+    expect(parseKeywords('profiling, optimization, kernel.')).toEqual(['profiling', 'optimization', 'kernel']);
+    expect(parseKeywords('Keywords: profiling, rocprof, cuda kernel tuning')).toEqual(['profiling', 'rocprof', 'cuda kernel tuning']);
+  });
+
+  it('reads a choice only from a leading list of numbers', () => {
+    expect(parseChoice('1, 3\nBoth are about kernels.', 4)).toEqual([1, 3]);
+    expect(parseChoice('[2, 4].', 4)).toEqual([2, 4]);
+    expect(parseChoice('1 and 3', 4)).toEqual([1, 3]);
+    expect(parseChoice('1, 2, and 3', 4)).toEqual([1, 2, 3]);
+    expect(parseChoice('none', 4)).toEqual([]);
+    // Prose, markup, or numbers that name no candidate: unusable, not "none".
+    expect(parseChoice('I would pick guideline 2, since it mentions 3 kernels.', 4)).toBeUndefined();
+    expect(parseChoice('Numbers: 1, 3', 4)).toBeUndefined();
+    expect(parseChoice('<｜｜dsml｜｜ calls> 1', 4)).toBeUndefined();
+    expect(parseChoice('7', 4)).toBeUndefined();
+  });
+});
+
+describe('an unusable model answer', () => {
+  it('for keywords: word matching supplies them, and the decision is not kept', async () => {
+    await inLlama(() => run('guideline_add', ONE_SAMPLE));
+    const host = hostAnswering('<｜｜dsml｜｜ calls>, <｜｜dsml｜｜ invoke name=bash>', '1');
+    const guided = await inLlama(() => withGuidelines(PROFILE, host));
+    expect(guided.keywords).toEqual(fallbackKeywords(PROFILE));
+    expect(guided.applied.map((g) => g.title)).toEqual([ONE_SAMPLE.title]);
+    expect(guided.note).toContain('(chosen by the delegating model; its keyword answer was unusable; keywords: ');
+    // Not reused as the model's own decision: the next delegation asks again.
+    await inLlama(() => withGuidelines(PROFILE, host));
+    expect(host.askModel).toHaveBeenCalledTimes(4);
+  });
+
+  it('for the choice: keyword matching decides, exactly as when the model answers nothing', async () => {
+    await inLlama(() => run('guideline_add', FILTER_OPS));
+    await inLlama(() => run('guideline_add', GIT));
+    const instruction = 'Optimize the kernel and check it with test-backend-ops.';
+    const host = hostAnswering('kernel, test-backend-ops, optimization', 'I would pick guideline 2, since it mentions 1 kernel.');
+    const guided = await inLlama(() => withGuidelines(instruction, host));
+    const silent = await inLlama(() => withGuidelines(instruction, hostAnswering('kernel, test-backend-ops, optimization', new Error('down'))));
+    expect(guided.applied).toEqual(silent.applied);
+    expect(guided.applied.map((g) => g.title)).toEqual([FILTER_OPS.title]);
+    expect(guided.note).toContain('(matched by keywords; its choice was unusable; keywords: ');
+    await inLlama(() => withGuidelines(instruction, host));
+    expect(host.askModel).toHaveBeenCalledTimes(4);
+  });
+});
+
+/** A host whose model answers by the question asked, not by the order it is asked in. */
+function hostBySystem(keywords: string, choice: string): SubagentHost {
+  return {
+    emit: () => {},
+    askModel: vi.fn(async (system: string) => (system.includes('search keywords') ? keywords : choice)),
+  };
+}
+
+describe('a delegation to a coding agent', () => {
+  const CC_ONLY = {
+    title: 'Absolute paths in Claude Code Bash calls',
+    guideline: 'Use absolute paths for scratch and artifact directories in Bash calls.',
+    applies_to: 'claude code, kernel, benchmark',
+    area: 'delegation',
+    scope: 'global',
+  };
+  const CODEX_ONLY = {
+    title: 'Escalate GPU commands in Codex',
+    guideline: 'Run ROCm commands with escalated sandbox permissions.',
+    applies_to: 'codex, kernel, benchmark',
+    area: 'delegation',
+    scope: 'global',
+  };
+  const BOTH = {
+    title: 'Run coding agents inside a checkout',
+    guideline: 'Give the coding agent a working directory inside a git checkout.',
+    applies_to: 'claude-code, codex, kernel, benchmark',
+    area: 'delegation',
+    scope: 'global',
+  };
+  const INSTRUCTION = 'Benchmark the kernel after the change.';
+  const titles = (g: GuidedInstruction) => g.applied.map((a) => a.title).sort();
+
+  it('gets no guideline meant only for the other coding agent, and a persona subagent loses none', async () => {
+    for (const g of [CC_ONLY, CODEX_ONLY, BOTH]) await inLlama(() => run('guideline_add', g));
+    // No model: keyword matching picks every guideline naming the kernel and the benchmark.
+    const codex = await inLlama(() => withGuidelines(INSTRUCTION, { emit: () => {} }, undefined, { provider: 'codex' }));
+    expect(titles(codex)).toEqual([BOTH.title, CODEX_ONLY.title].sort());
+    const claude = await inLlama(() => withGuidelines(INSTRUCTION, { emit: () => {} }, undefined, { provider: 'claude-code' }));
+    expect(titles(claude)).toEqual([BOTH.title, CC_ONLY.title].sort());
+    const persona = await inLlama(() => withGuidelines(INSTRUCTION, { emit: () => {} }));
+    expect(titles(persona)).toEqual([BOTH.title, CC_ONLY.title, CODEX_ONLY.title].sort());
+  });
+
+  it('is decided again for the other provider, even when the guidelines on file are the same for both', async () => {
+    await inLlama(() => run('guideline_add', ONE_SAMPLE));
+    const host = hostBySystem('profiling, optimization, kernel', '1');
+    await inLlama(() => withGuidelines(PROFILE, host, undefined, { provider: 'codex' }));
+    await inLlama(() => withGuidelines(PROFILE, host, undefined, { provider: 'codex' }));
+    expect(host.askModel).toHaveBeenCalledTimes(2);
+    await inLlama(() => withGuidelines(PROFILE, host, undefined, { provider: 'claude-code' }));
+    expect(host.askModel).toHaveBeenCalledTimes(4);
+  });
+
+  it('is told apart by run_coding_agent, from the provider it runs on', async () => {
+    for (const g of [CC_ONLY, CODEX_ONLY]) await inLlama(() => run('guideline_add', g));
+    const host: SubagentHost = { emit: () => {}, runCodingAgent: async () => ({ ok: true, report: 'done' }) };
+    const tool = createSubagentsPlugin().tools.find((t) => t.name === 'run_coding_agent')!;
+    const call = async (provider: string) => JSON.parse(String(await inLlama(() => runWithSubagentHost(host, () =>
+      tool.executor({ provider, instruction: INSTRUCTION, directory: '/devel/x' })))));
+    expect((await call('codex')).guidelinesAdded).toEqual([CODEX_ONLY.title]);
+    expect((await call('claude-code')).guidelinesAdded).toEqual([CC_ONLY.title]);
+  });
+
+  it('reads a provider from a guideline\'s keywords however it is spelled', () => {
+    expect(suitsProvider({ appliesTo: ['claude code'] }, 'codex')).toBe(false);
+    expect(suitsProvider({ appliesTo: ['claude-code', 'bash'] }, 'claude-code')).toBe(true);
+    expect(suitsProvider({ appliesTo: ['codex-cli'] }, 'claude-code')).toBe(false);
+    expect(suitsProvider({ appliesTo: ['codex', 'claude_code'] }, 'codex')).toBe(true);
+    expect(suitsProvider({ appliesTo: ['delegation', 'coding-agent'] }, 'codex')).toBe(true);
+    expect(suitsProvider({ appliesTo: ['claude code'] }, undefined)).toBe(true);
+  });
+});
+
+describe('the knowledge briefing', () => {
+  const KEYWORDS = 'profiling, optimization, kernel, rocprof, benchmark';
+  // The fake embeds a bag of words: these read as the keywords plus one word (relevance 0.91).
+  const STRONG = [
+    ['Kernel profiling with rocprof', 'optimization benchmark'],
+    ['Benchmark kernel optimization', 'rocprof profiling counters'],
+    ['Rocprof kernel benchmark', 'optimization profiling traces'],
+    ['Kernel optimization benchmark', 'rocprof profiling timeline'],
+  ].map(([title, content]) => ({ type: 'library', topic: 'rocprof', title, content }));
+  const WEAK = { type: 'library', topic: 'rocprof', title: 'Kernel launch', content: 'profiling notes about something else entirely here' };
+
+  async function file(...entries: NewKnowledgeEntry[]): Promise<string[]> {
+    const { kb } = await openKnowledgeBase();
+    const ids: string[] = [];
+    for (const e of entries) ids.push((await kb!.add(e)).id);
+    return ids;
+  }
+
+  it('lists up to three strong matches after the guidelines, within its cap, at no extra model call', async () => {
+    await inLlama(() => run('guideline_add', ONE_SAMPLE));
+    const before = hostAnswering(KEYWORDS, '1');
+    const plain = await inLlama(() => withGuidelines(PROFILE, before));
+    expect(plain.instruction).not.toContain('## Relevant knowledge');
+    expect(plain).not.toHaveProperty('knowledge');
+
+    await file(...STRONG, WEAK);
+    const host = hostAnswering(KEYWORDS, '1');
+    const guided = await inLlama(() => withGuidelines(PROFILE, host));
+    expect(host.askModel).toHaveBeenCalledTimes(2);
+    expect(before.askModel).toHaveBeenCalledTimes(2);
+    // The guidelines exactly as before, then the briefing.
+    expect(guided.instruction.startsWith(plain.instruction)).toBe(true);
+    const section = guided.instruction.slice(plain.instruction.length);
+    expect(section.startsWith('\n\n---\n## Relevant knowledge\n')).toBe(true);
+    expect(section.length).toBeLessThanOrEqual(KNOWLEDGE_BRIEFING_CHARS);
+    expect(section).toContain('unverified claims until read');
+    expect(section).toContain('`kb_get`');
+    expect(section).toContain('`syndatis_knowledge` MCP server');
+    expect(section.split('\n').filter((line) => line.startsWith('- `'))).toHaveLength(3);
+    expect(section).not.toContain(WEAK.title);
+    expect(guided.knowledge).toHaveLength(3);
+    for (const k of guided.knowledge!) {
+      expect(k.relevance).toBeGreaterThanOrEqual(0.8);
+      expect(section).toContain(`- \`${k.id}\` ${k.title} (library/rocprof): `);
+    }
+  });
+
+  it('leaves the instruction exactly as it was when nothing on file is a strong match', async () => {
+    await inLlama(() => run('guideline_add', ONE_SAMPLE));
+    await file(WEAK);
+    const guided = await inLlama(() => withGuidelines(PROFILE, hostAnswering(KEYWORDS, 'none')));
+    expect(guided.instruction).toBe(PROFILE);
+    expect(guided).not.toHaveProperty('knowledge');
+  });
+
+  it('never lists an entry the guidelines section already holds', async () => {
+    await inLlama(() => run('guideline_add', ONE_SAMPLE));
+    await file(STRONG[0]);
+    const [chosen] = (await inLlama(() => withGuidelines(PROFILE, hostAnswering(KEYWORDS, '1')))).applied;
+    const { kb } = await openKnowledgeBase();
+    const guideline = (await kb!.get(chosen.id))!;
+    const query = kb!.query.bind(kb!);
+    // A search that returned the guideline too, and as the closest match.
+    const spy = vi.spyOn(kb!, 'query').mockImplementation(async (q) =>
+      (q.includeRecords ? [{ ...guideline, relevance: 0.99 }, ...(await query(q))] : query(q)));
+    try {
+      const guided = await inLlama(() => withGuidelines(PROFILE, hostAnswering(KEYWORDS, '1'), async () => ({ kb: kb! })));
+      expect(guided.applied.map((g) => g.id)).toEqual([chosen.id]);
+      expect(guided.knowledge!.map((k) => k.title)).toEqual([STRONG[0].title]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('keeps to its cap with long entries, every id whole', async () => {
+    await inLlama(() => run('guideline_add', ONE_SAMPLE));
+    // Two-letter words are not in the fake's embedding: long entries that still match strongly.
+    const ids = await file(...['one', 'two', 'six'].map((word) => ({
+      type: 'library', topic: 'rocprof', title: `Kernel profiling rocprof ${'ab '.repeat(100)}${word}`, content: `optimization benchmark ${'xy '.repeat(200)}`,
+    })));
+    const guided = await inLlama(() => withGuidelines(PROFILE, hostAnswering(KEYWORDS, 'none')));
+    const section = guided.instruction.slice(PROFILE.length);
+    expect(section.length).toBeLessThanOrEqual(KNOWLEDGE_BRIEFING_CHARS);
+    for (const id of ids) expect(section).toContain(`- \`${id}\` Kernel profiling rocprof`);
+  });
+
+  it('names a record as one, with the day it was filed', async () => {
+    await inLlama(() => run('guideline_add', ONE_SAMPLE));
+    const { kb } = await openKnowledgeBase();
+    await kb!.add({ type: 'record', topic: 'rocprof', title: 'Kernel profiling sweep', content: 'optimization benchmark rocprof', scope: 'task', scopeId: llama.taskId });
+    const guided = await inLlama(() => withGuidelines(PROFILE, hostAnswering(KEYWORDS, 'none')));
+    expect(guided.instruction).toContain(`Kernel profiling sweep (record/rocprof, a record of ${new Date().toISOString().slice(0, 10)}): `);
+  });
+
+  it('is built from the assignment\'s own words when no guideline is close enough to ask the model', async () => {
+    await inLlama(() => run('guideline_add', GIT));
+    await file({ type: 'library', topic: 'rocprof', title: 'Profile matvec rocprof optimize', content: 'q8_0 gfx1151 short-row kernel benchmark against' });
+    const host = hostAnswering('x', 'y');
+    const guided = await inLlama(() => withGuidelines(PROFILE, host));
+    expect(host.askModel).not.toHaveBeenCalled();
+    expect(guided.note).toMatch(/^No guidelines considered/);
+    expect(guided.knowledge!.map((k) => k.title)).toEqual(['Profile matvec rocprof optimize']);
+  });
+
+  it('is not built without keywords: with no guidelines on file, none are extracted', async () => {
+    await file(...STRONG);
+    const host = hostAnswering(KEYWORDS, '1');
+    expect(await inLlama(() => withGuidelines(PROFILE, host))).toEqual({ instruction: PROFILE, applied: [], keywords: [] });
+    expect(host.askModel).not.toHaveBeenCalled();
+  });
+
+  it('leaves the instruction as the guidelines left it when the search fails', async () => {
+    await inLlama(() => run('guideline_add', ONE_SAMPLE));
+    await file(STRONG[0]);
+    const { kb } = await openKnowledgeBase();
+    const query = kb!.query.bind(kb!);
+    const spy = vi.spyOn(kb!, 'query').mockImplementation(async (q) => {
+      if (q.includeRecords) throw new Error('engine down');
+      return query(q);
+    });
+    try {
+      const guided = await inLlama(() => withGuidelines(PROFILE, hostAnswering(KEYWORDS, 'none'), async () => ({ kb: kb! })));
+      expect(guided.instruction).toBe(PROFILE);
+      expect(guided).not.toHaveProperty('knowledge');
+      expect(guided.note).toMatch(/^No guidelines apply to this assignment/);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('reaches a coding agent, and the result names what was attached', async () => {
+    await inLlama(() => run('guideline_add', ONE_SAMPLE));
+    const [id] = await file(STRONG[0]);
+    const sent: string[] = [];
+    const host: SubagentHost = {
+      ...hostAnswering(KEYWORDS, '1'),
+      runCodingAgent: async (req) => { sent.push(req.instruction); return { ok: true, report: 'done', sessionId: 'sess_c' }; },
+    };
+    const tool = createSubagentsPlugin().tools.find((t) => t.name === 'run_coding_agent')!;
+    const out = JSON.parse(String(await inLlama(() => runWithSubagentHost(host, () =>
+      tool.executor({ provider: 'claude-code', instruction: PROFILE, directory: '/devel/x' })))));
+    expect(sent[0]).toMatch(/## Guidelines for this assignment[\s\S]*## Relevant knowledge\n/);
+    expect(out).toMatchObject({ ok: true, guidelinesAdded: [ONE_SAMPLE.title], knowledgeAdded: [{ id, title: STRONG[0].title, relevance: 0.91 }] });
   });
 });
 

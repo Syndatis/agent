@@ -158,6 +158,20 @@ describe('shipped personas', () => {
     }
   });
 
+  test('the ad-hoc workflow runner reads the knowledge base and cannot write to it', () => {
+    // It validates every ad-hoc definition, and re-read the harness sources on
+    // each pass for want of the base: 38 runs, 91 minutes, in one week.
+    const runner = personas.find((p) => p.id === 'adhoc-workflow-runner') as typeof personas[number] & {
+      allowedNativeTools?: string[];
+    };
+    expect(runner.nativePlugins).toContain('knowledge-base');
+    expect(runner.allowedNativeTools).toEqual(expect.arrayContaining(['kb_query', 'kb_get', 'kb_topics']));
+    const knowledge = BUILTIN_PLUGIN_FACTORIES.map((factory) => factory()).find((p) => p.name === 'knowledge-base')!;
+    const writes = new Set([...knowledge.abilities['knowledge:write'], ...knowledge.abilities['knowledge:curate']]);
+    expect(writes).toContain('kb_add');
+    expect(runner.allowedNativeTools!.filter((name) => writes.has(name))).toEqual([]);
+  });
+
   test('a persona names the knowledge base in one step, and the shared protocol says the rest', () => {
     // The protocol rides every system prompt. Coder++ restated it ten times
     // (a rules table, a checklist, a postmortem rule...), in wording that drifted

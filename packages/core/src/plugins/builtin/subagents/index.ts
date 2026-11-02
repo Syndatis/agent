@@ -105,10 +105,11 @@ function describeCatalogueEntry(e: SubagentCatalogueEntry): string {
  * list returned when an unknown persona is named.
  */
 
-/** What a delegation's result says about the guidelines it was given. */
+/** What a delegation's result says about the guidelines and knowledge-base entries it was given. */
 function guidelinesAdded(guided: GuidedInstruction): Record<string, unknown> {
-  if (guided.applied.length > 0) return { guidelinesAdded: guided.applied.map((g) => g.title), guidelines: guided.note };
-  return guided.note ? { guidelines: guided.note } : {};
+  const knowledge = guided.knowledge?.length ? { knowledgeAdded: guided.knowledge } : {};
+  if (guided.applied.length > 0) return { guidelinesAdded: guided.applied.map((g) => g.title), guidelines: guided.note, ...knowledge };
+  return { ...(guided.note ? { guidelines: guided.note } : {}), ...knowledge };
 }
 
 export function createSubagentsPlugin(): NativePlugin {
@@ -433,12 +434,14 @@ export function createSubagentsPlugin(): NativePlugin {
         }
         const model = typeof args.model === 'string' && args.model.trim() ? args.model.trim() : undefined;
         const effort = typeof args.effort === 'string' && args.effort.trim() ? args.effort.trim() : undefined;
-        // The guidelines that fit this assignment go along with it; the coding
-        // session's opening message carries them under their own heading. The
-        // knowledge protocol and the run's project and task reach the agent
-        // through the coding runner (knowledgeInstructions), not from here: a
-        // preface here made the third copy of it.
-        const guided = await withGuidelines(instruction, host);
+        // The guidelines that fit this assignment go along with it, and the
+        // knowledge-base entries closest to it; the coding session's opening
+        // message carries them under their own headings. A guideline meant for
+        // the other coding agent stays behind. The knowledge protocol and the
+        // run's project and task reach the agent through the coding runner
+        // (knowledgeInstructions), not from here: a preface here made the
+        // third copy of it.
+        const guided = await withGuidelines(instruction, host, undefined, { provider: providerRaw });
         const result = await host.runCodingAgent({
           provider: providerRaw,
           instruction: guided.instruction,

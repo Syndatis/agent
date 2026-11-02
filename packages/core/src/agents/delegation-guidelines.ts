@@ -6,8 +6,11 @@
  *      its task),
  *   3. the same model picks the ones that actually apply,
  * and they are appended to the instruction under a heading of their own. The
- * run's log says which were added (or that none fit). Without a model at hand
- * (a CLI run, a test), keywords and relevance fall back to word matching.
+ * same keywords then search the knowledge base, and up to three entries close
+ * to the assignment go after them as "Relevant knowledge", with no further
+ * model call. The run's log says which guidelines were added (or that none
+ * fit). Without a model at hand (a CLI run, a test), keywords and relevance
+ * fall back to word matching.
  *
  * Nothing here stops a delegation: a base that is off or unreachable, a model
  * call that fails, an answer that does not parse — each leaves the
@@ -28,16 +31,45 @@ import {
   visibleGuidelines,
   type Guideline,
 } from '../plugins/builtin/knowledge-base/guidelines.js';
-import { openKnowledgeBase, type KnowledgeBase, type ScopeVisibility } from '../services/knowledge/index.js';
+import { entryPath, summariseEntry } from '../plugins/builtin/knowledge-base/index.js';
+import {
+  openKnowledgeBase,
+  RECORD_TYPE,
+  type KnowledgeBase,
+  type KnowledgeEntry,
+  type ScopeVisibility,
+} from '../services/knowledge/index.js';
 
 export interface GuidedInstruction {
-  /** The instruction, with the chosen guidelines appended when any fit. */
+  /** The instruction, with the chosen guidelines and relevant knowledge appended when any fit. */
   instruction: string;
   applied: Array<Pick<Guideline, 'id' | 'title' | 'scope'>>;
   keywords: string[];
   /** For the run's log; absent when there were no guidelines to consider. */
   note?: string;
+  /** The knowledge-base entries appended under "Relevant knowledge"; absent when there were none. */
+  knowledge?: Array<{ id: string; title: string; relevance: number }>;
 }
+
+/** The external coding agents a delegation can go to. */
+export type DelegateProvider = 'claude-code' | 'codex';
+
+export interface DelegationOptions {
+  /**
+   * The coding agent the assignment goes to. A guideline whose keywords name
+   * only the other one is left out; without a provider (a persona subagent,
+   * on our own executor) nothing is.
+   */
+  provider?: DelegateProvider;
+}
+
+/** The least relevance an entry needs to be put before a delegate unasked: a strong match, as kb_query marks it. */
+export const KNOWLEDGE_BRIEFING_RELEVANCE = 0.8;
+/** Entries a delegation's knowledge briefing lists, at most. */
+export const KNOWLEDGE_BRIEFING_ENTRIES = 3;
+/** The whole "Relevant knowledge" section, separator included, at most (characters). */
+export const KNOWLEDGE_BRIEFING_CHARS = 1_200;
+const BRIEFING_TITLE_CHARS = 120;
 
 /** The longest stretch of an instruction shown to the model when choosing. */
 const INSTRUCTION_EXCERPT = 6_000;
@@ -122,29 +154,82 @@ export function instructionTerms(instruction: string, guidelines: Guideline[]): 
   return [...new Set([...fallbackKeywords(instruction), ...named])];
 }
 
-function decisionKey(instruction: string, visibleTo: ScopeVisibility | undefined, guidelines: Guideline[]): string {
+function decisionKey(
+  instruction: string,
+  visibleTo: ScopeVisibility | undefined,
+  guidelines: Guideline[],
+  provider: DelegateProvider | undefined,
+): string {
   // A guideline added or corrected mid-run has a new id, so it is a new decision.
   const ids = guidelines.map((g) => g.id).sort().join(',');
   return createHash('sha256')
-    .update(`${visibleTo?.projectId ?? ''}|${visibleTo?.taskId ?? ''}\0${ids}\0${instruction}`)
+    .update(`${provider ?? ''}\0${visibleTo?.projectId ?? ''}|${visibleTo?.taskId ?? ''}\0${ids}\0${instruction}`)
     .digest('hex');
 }
 
-export function parseKeywords(answer: string): string[] {
-  const items = answer
-    .replace(/<think>[\s\S]*?<\/think>/gi, '')
-    .split(/[,\n;]+/)
-    .map((k) => k.replace(/^[\s\-*\d.)]+/, '').replace(/["'`]/g, '').trim().toLowerCase())
-    .filter((k) => k.length > 1 && k.length <= 60);
-  return [...new Set(items)].slice(0, MAX_KEYWORDS);
+/** The coding agents a guideline's applies-to keywords can name. */
+const PROVIDER_KEYWORDS: Array<[DelegateProvider, RegExp]> = [
+  ['claude-code', /\bclaude[\s_-]?code\b/],
+  ['codex', /\bcodex\b/],
+];
+
+/**
+ * Whether a guideline may go to a delegate on `provider`: not when its
+ * keywords name a coding agent and that one is not among them. The Claude
+ * Code absolute-paths guideline reached 15 Codex runs and none of the 63
+ * Claude Code runs in the week to 2026-11-01.
+ */
+export function suitsProvider(g: Pick<Guideline, 'appliesTo'>, provider: DelegateProvider | undefined): boolean {
+  if (!provider) return true;
+  const named = new Set(
+    PROVIDER_KEYWORDS.filter(([, pattern]) => g.appliesTo.some((keyword) => pattern.test(keyword))).map(([p]) => p),
+  );
+  return named.size === 0 || named.has(provider);
 }
 
-/** The guideline numbers (1-based) in a relevance answer; [] for "none" or nothing usable. */
-export function parseChoice(answer: string, count: number): number[] {
+/**
+ * What a keyword answer cannot contain: tool-call markup (Anthropic's,
+ * DeepSeek's DSML, `<|…|>` tokens), code, JSON, shell pipes. 24 delegations
+ * in the week to 2026-11-01 took such an answer for keywords and chose
+ * guidelines from it.
+ */
+const KEYWORD_MARKUP = [/antml:/i, /<\s*\/?\s*(?:function|invoke|parameter|tool)/i, /```/, /\{\s*"/, /[|｜]/, /<\/?[a-z][\w:.-]*(?:\s[^<>]*)?>/i];
+/** A keyword is a short phrase; an item longer than this, or one ending a sentence, is prose. */
+const MAX_KEYWORD_WORDS = 4;
+
+/** The keywords in a model's answer; [] when it is markup or prose rather than a list, so word matching takes over. */
+export function parseKeywords(answer: string): string[] {
+  const text = answer.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  if (KEYWORD_MARKUP.some((pattern) => pattern.test(text))) return [];
+  const items = text
+    .replace(/^keywords?\s*:\s*/i, '')
+    .split(/[,\n;]+/)
+    .map((k) => k.replace(/^[\s\-*\d.)]+/, '').replace(/["'`]/g, '').trim())
+    .filter(Boolean);
+  // A list may end with a full stop; a lone item that does is a sentence.
+  if (items.length > 1) items[items.length - 1] = items[items.length - 1].replace(/\.$/, '');
+  if (items.some((k) => k.split(/\s+/).length > MAX_KEYWORD_WORDS || /[.!?:]$/.test(k))) return [];
+  const keywords = items.map((k) => k.toLowerCase()).filter((k) => k.length > 1 && k.length <= 60);
+  return [...new Set(keywords)].slice(0, MAX_KEYWORDS);
+}
+
+/**
+ * The guideline numbers (1-based) a relevance answer picks: [] for "none",
+ * undefined when its first line is not a list of numbers naming a candidate.
+ * Digits anywhere in the reply used to count, so prose or markup chose
+ * guidelines at random.
+ */
+export function parseChoice(answer: string, count: number): number[] | undefined {
   const text = answer.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   if (/^none\b/i.test(text)) return [];
-  const picked = (text.match(/\d+/g) ?? []).map(Number).filter((n) => n >= 1 && n <= count);
-  return [...new Set(picked)];
+  const first = text.split('\n').map((line) => line.trim()).find(Boolean) ?? '';
+  const list = first
+    .replace(/^[[(]\s*/, '')
+    .replace(/\s*[\])]?\s*\.?$/, '')
+    .replace(/\band\b|&/gi, ',');
+  if (!/^\d+(?:[\s,]+\d+)*$/.test(list)) return undefined;
+  const picked = (list.match(/\d+/g) ?? []).map(Number).filter((n) => n >= 1 && n <= count);
+  return picked.length > 0 ? [...new Set(picked)] : undefined;
 }
 
 function section(chosen: Guideline[]): string {
@@ -157,8 +242,85 @@ function section(chosen: Guideline[]): string {
   );
 }
 
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/**
+ * The "Relevant knowledge" section: one line per entry (id first, so a cut
+ * never takes it), sized so the whole section stays within
+ * KNOWLEDGE_BRIEFING_CHARS. Most delegations go to Claude Code or Codex,
+ * which reach the base through the `syndatis_knowledge` MCP server.
+ */
+function knowledgeSection(entries: KnowledgeEntry[]): string {
+  const head =
+    '\n\n---\n## Relevant knowledge\n' +
+    'Entries in the shared knowledge base that match this assignment\'s keywords. They are unverified claims until ' +
+    'read: before relying on one, read it with `kb_get` (its `id`; `ids` takes several), a tool of the ' +
+    '`syndatis_knowledge` MCP server for a coding agent. If one turns out wrong, `kb_update` it with the reason.\n\n';
+  const each = Math.floor((KNOWLEDGE_BRIEFING_CHARS - head.length - (entries.length - 1)) / entries.length);
+  const lines = entries.map((e) => {
+    const where = e.type === RECORD_TYPE ? `${entryPath(e)}, a record of ${e.updatedAt.slice(0, 10)}` : entryPath(e);
+    return clip(`- \`${e.id}\` ${clip(e.title, BRIEFING_TITLE_CHARS)} (${where}): ${String(summariseEntry(e, 'brief').excerpt)}`, each);
+  });
+  return head + lines.join('\n');
+}
+
+/**
+ * The instruction with the knowledge-base entries closest to it appended,
+ * found by the keywords already extracted for the guidelines: one search, no
+ * model call. Only strong matches, and never a guideline already listed. A
+ * base that fails, or answers by word overlap (no relevance to hold it to),
+ * leaves the instruction as it was.
+ */
+async function withKnowledge(
+  guided: GuidedInstruction,
+  kb: KnowledgeBase,
+  visibleTo: ScopeVisibility | undefined,
+): Promise<GuidedInstruction> {
+  if (guided.keywords.length === 0) return guided;
+  let found: KnowledgeEntry[];
+  try {
+    found = await kb.query({
+      text: guided.keywords.join(' '),
+      visibleTo,
+      includeRecords: true,
+      minRelevance: KNOWLEDGE_BRIEFING_RELEVANCE,
+      limit: KNOWLEDGE_BRIEFING_ENTRIES,
+    });
+  } catch {
+    return guided;
+  }
+  const listed = new Set(guided.applied.map((g) => g.id));
+  const entries = found
+    .filter((e) => e.relevance !== undefined && e.relevance >= KNOWLEDGE_BRIEFING_RELEVANCE && !listed.has(e.id))
+    .slice(0, KNOWLEDGE_BRIEFING_ENTRIES);
+  if (entries.length === 0) return guided;
+  return {
+    ...guided,
+    instruction: guided.instruction + knowledgeSection(entries),
+    knowledge: entries.map((e) => ({ id: e.id, title: e.title, relevance: e.relevance! })),
+  };
+}
+
 function scopeLabel(g: Guideline): string {
   return g.scope === 'global' ? 'global' : `${g.scope} ${g.scopeId ?? ''}`.trim();
+}
+
+/** How the guidelines were picked, for the run's log: by the model, or by keyword matching and why. */
+function howChosen(
+  byModel: boolean,
+  keywordAnswer: string | undefined,
+  picked: number[] | undefined,
+  choiceAnswer: string | undefined,
+): string {
+  if (byModel && picked) return 'chosen by the delegating model';
+  if (keywordAnswer === undefined && choiceAnswer === undefined) return 'matched by keywords (no model available)';
+  const why = [
+    ...(byModel ? [] : [`its keyword answer was ${keywordAnswer === undefined ? 'missing' : 'unusable'}`]),
+    ...(picked ? [] : [`its choice was ${choiceAnswer === undefined ? 'missing' : 'unusable'}`]),
+  ];
+  return [picked ? 'chosen by the delegating model' : 'matched by keywords', ...why].join('; ');
 }
 
 async function ask(host: SubagentHost | undefined, system: string, user: string): Promise<string | undefined> {
@@ -172,13 +334,15 @@ async function ask(host: SubagentHost | undefined, system: string, user: string)
 }
 
 /**
- * The instruction with the guidelines that fit it appended, and a note for
- * the run's log. `open` stands in for the knowledge base in tests.
+ * The instruction with the guidelines that fit it, and the knowledge-base
+ * entries closest to it, appended, and a note for the run's log. `open`
+ * stands in for the knowledge base in tests.
  */
 export async function withGuidelines(
   instruction: string,
   host: SubagentHost | undefined,
   open: () => Promise<{ kb?: KnowledgeBase; error?: string }> = openKnowledgeBase,
+  options: DelegationOptions = {},
 ): Promise<GuidedInstruction> {
   const unchanged = (note?: string, keywords: string[] = []): GuidedInstruction => ({
     instruction,
@@ -191,7 +355,7 @@ export async function withGuidelines(
     // Off or unreachable: the knowledge tools already say so; not a notice on every delegation.
     if (!kb) return unchanged();
     const visibleTo = guidelineVisibility();
-    const visible = await visibleGuidelines(kb, visibleTo);
+    const visible = (await visibleGuidelines(kb, visibleTo)).filter((g) => suitsProvider(g, options.provider));
     // No model calls when there is nothing to choose from.
     if (visible.length === 0) return unchanged();
 
@@ -200,14 +364,15 @@ export async function withGuidelines(
       seen = decisions.get(host);
       if (!seen) decisions.set(host, (seen = new Map()));
     }
-    const key = decisionKey(instruction, visibleTo, visible);
+    const key = decisionKey(instruction, visibleTo, visible, options.provider);
     const reused = seen?.get(key);
     if (reused) {
       return reused.note ? { ...reused, note: `${reused.note} (Decided earlier in this run for the same assignment.)` } : reused;
     }
     const { guided, reusable } = await choose(instruction, host, kb, visibleTo, visible, unchanged);
-    if (reusable) seen?.set(key, guided);
-    return guided;
+    const briefed = await withKnowledge(guided, kb, visibleTo);
+    if (reusable) seen?.set(key, briefed);
+    return briefed;
   } catch (err) {
     return unchanged(`Guidelines not checked: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -248,14 +413,15 @@ async function choose(
     .map((g, i) => `${i + 1}. ${g.title} [area: ${g.area}; applies to: ${g.appliesTo.join(', ')}]\n   ${g.guideline}`)
     .join('\n');
   const choiceAnswer = await ask(host, RELEVANCE_SYSTEM, `Assignment:\n${excerpt(instruction)}\n\nGuidelines:\n${listing}`);
-  const chosen = choiceAnswer !== undefined
-    ? parseChoice(choiceAnswer, candidates.length).map((n) => candidates[n - 1])
-    // Without the model: the ones whose own keywords the assignment names.
+  const picked = choiceAnswer !== undefined ? parseChoice(choiceAnswer, candidates.length) : undefined;
+  const chosen = picked !== undefined
+    ? picked.map((n) => candidates[n - 1])
+    // Without a usable answer from the model: the ones whose own keywords the assignment names.
     : candidates.filter((g) => keywordScore(g, keywords) >= 2);
-  const byModelThroughout = byModel && choiceAnswer !== undefined;
+  const byModelThroughout = byModel && picked !== undefined;
   // A model that failed this time may answer the next: only its own decisions are kept.
   const reusable = byModelThroughout || !host?.askModel;
-  const how = byModelThroughout ? 'chosen by the delegating model' : 'matched by keywords (no model available)';
+  const how = howChosen(byModel, keywordAnswer, picked, choiceAnswer);
   if (chosen.length === 0) {
     const note = `No guidelines apply to this assignment (${candidates.length} considered; keywords: ${keywords.join(', ')}).`;
     return { guided: unchanged(note, keywords), reusable };

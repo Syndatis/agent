@@ -87,6 +87,20 @@ returns all of it.
   (×4, up to 800) until enough visible entries pass, the candidates fall below
   the floor, or the store runs out. Before, another project's entries could
   fill the nearest 52 and leave the reader with nothing.
+- **A filter that leaves a question with nothing is dropped once.** A
+  question with a `type` or `topic` that finds nothing is asked again without
+  it, at the floor, and `note` names the filter dropped. In the week to
+  2026-11-01 a filtered question came back empty 21% of the time against 6%
+  unfiltered, and an empty answer reads as "nothing on file". Hits from word
+  overlap (a store without similarity search) have no relevance to hold to
+  the floor, so that store is not asked again.
+- **Records come back apart.** A question without a `type` also lists up to
+  two records under `records`, each with the day it was filed (`updated`):
+  held to the floor, and matched to the question alone even when a topic was
+  named, since the measurement asked about may be filed under a campaign's
+  topic. They stay out of `entries` and take none of its `limit`: a record is
+  one run's result, not a standing claim. 46% of the entries written in the
+  week to 2026-11-01 were records, and no untyped question showed them.
 - **Unfiltered reads are the reader's own**: `kb_query` with neither a question
   nor a filter returns this project's and task's entries; `kb_topics` without
   a type lists this project's and task's topics (40 at most) and every area —
@@ -109,13 +123,18 @@ internal writers and migrations go through `add` and skip all of it.
   sampled in October 2026, 54% had an older entry at 0.85 or more and 18% at
   0.92 or more. An agent overrides a refusal only by naming the entry
   (`distinct_from`) and saying how its claim differs (`difference`), which is
-  kept on the new entry as its `note` and a `distinct-from:<id>` tag.
+  kept on the new entry as its `note` and a `distinct-from:<id>` tag. Only a
+  claim refuses: a record that close is named in `related` (each item says
+  its `type`) with a hint, since the writer may never have seen it; 11
+  refusals in the week to 2026-11-01 named a record. A new record is still
+  refused by a claim that close.
 - **Records.** `type: record` is a dated measurement, a run's result or a
   decision at a commit. It is task-scoped unless the writer says otherwise
-  and, like the activity log, left out of untyped queries, `kb_topics`, the
-  topic index and consolidation; asking by type returns it. A claim that reads
-  like a record is filed with a hint to re-file it. A third of the claims
-  added in two weeks of October carried a date.
+  and, like the activity log, left out of `kb_topics`, the topic index,
+  consolidation and an untyped query's `entries` (a question lists the
+  closest two apart, under `records`); asking by type returns it. A claim
+  that reads like a record is filed with a hint to re-file it. A third of the
+  claims added in two weeks of October carried a date.
 - **Size.** Content over 4,000 characters is refused, saying to split it or to
   put the long text in a file and cite the path; the protocol asks for 1,500
   or less. One session had filed a repository file by file, 2–11 KB each.
@@ -302,7 +321,12 @@ the one that decides whether it happens.
    input. The bridge declares no MCP `instructions` (Claude Code 2.1.294 shows
    them cut at 2,048 characters, a second copy; Codex 0.163 never shows them),
    and `run_coding_agent` adds no preface: a delegate used to read it three
-   times.
+   times. An agent that carries `kb_query` but not `kb_add` gets only the
+   reading half (`KNOWLEDGE_READ_PROTOCOL`): told how to write with no tool to
+   do it, a model spends turns on calls it cannot make. The
+   `adhoc-workflow-runner` is one: it reads the base (`kb_query`, `kb_get`,
+   `kb_topics`) to check how a piece of the platform behaves before reading
+   its source.
    A generic appended section is not enough on its own: Coder++ carried the
    plugin and every `kb_*` tool and never queried once, because its own prompt
    is an explicit procedure (a flowchart, a rules table, a mandatory checklist)
@@ -335,7 +359,9 @@ claim, and is kept apart from claims:
 - `kb_find_conflicts` and the duplicate sweep never group it: many entries on
   one task are a log, not a conflict.
 
-Records (`type: record`) are kept apart the same way.
+Records (`type: record`) are kept apart the same way, except that a question
+also lists the closest two under `records` (see *Reading only what is
+relevant*).
 
 `activity_log` writes one entry: a one-line summary, details, an outcome
 (`done` / `partial` / `failed` / `in-progress`), the time, the session id
@@ -441,6 +467,26 @@ models chose scored 0.58–0.86 with the engine's embedder, unrelated keyword
 lists at most 0.65). A run reuses its decision for an identical assignment.
 `guideline_add` is for a rule whose absence cost real time twice: one
 sentence, after `guideline_search` found nothing like it.
+
+A guideline whose `applies:` keywords name a coding agent (`claude-code`,
+`codex`) goes only to delegations to that agent (`suitsProvider`); a persona
+subagent gets it regardless, and the decision cache is keyed by provider. In
+the week to 2026-11-01 the Claude Code absolute-paths guideline reached 15
+Codex runs and none of the 63 Claude Code runs.
+
+The model's answers are read strictly. A keyword answer that is tool-call
+markup, code, JSON or prose (`parseKeywords`), or a choice whose first line is
+not a list of numbers (`parseChoice`), falls back to word matching, and the
+decision is not cached: 24 delegations that week took markup for keywords, and
+digits anywhere in a reply used to count as a choice.
+
+**Relevant knowledge.** The same keywords then search the base once more, with
+no model call: up to 3 entries, records included, at relevance 0.80 or more and
+never a guideline already listed, go after the guidelines under "Relevant
+knowledge", one line each (id, title, path, excerpt; a record with its day),
+1,200 characters in all. The result reports them as `knowledgeAdded`. With no
+guideline visible no keywords are extracted, so nothing is listed; a store
+without similarity search adds nothing either.
 
 ## Two views of the base
 

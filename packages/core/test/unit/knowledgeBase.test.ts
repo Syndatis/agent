@@ -94,6 +94,32 @@ describe('filing and looking up', () => {
     expect(store.calls.findSimilar).toBe(before);
   });
 
+  it('keeps records out of an untyped question unless asked to include them, and the log and guidelines always', async () => {
+    const text = 'ggml allocator buffer reuse';
+    await kb.add({ type: 'library', topic: 'ggml', title: 'ggml allocator', content: 'buffer reuse across graphs' });
+    await kb.add({ type: 'record', topic: 'ggml', title: 'ggml allocator sweep 2026-10-30', content: 'buffer reuse saved 12%' });
+    await kb.add({ type: 'activity-log', subtype: 'p', topic: 't', title: 'ggml allocator session', content: 'buffer reuse work' });
+    await kb.add({ type: 'guideline', topic: 'ggml', title: 'ggml allocator rule', content: 'buffer reuse first' });
+    expect((await kb.query({ text })).map((e) => e.type)).toEqual(['library']);
+    expect((await kb.query({ text, includeRecords: true })).map((e) => e.type).sort()).toEqual(['library', 'record']);
+    expect((await kb.query({ text, type: 'record' })).map((e) => e.type)).toEqual(['record']);
+  });
+
+  it('names the type of each entry close to an agent\'s write, and a record that close never refuses it', async () => {
+    const claim = { type: 'library', topic: 'ggml', title: 'alpha bravo charlie', content: 'delta echo foxtrot golf hotel india juliet' };
+    const record = await kb.add({ ...claim, type: 'record' });
+    const near = { ...claim, content: `${claim.content} kilo` };
+    const added = await kb.addChecked(near);
+    expect(added).toMatchObject({
+      added: true,
+      related: [{ id: record.id, title: claim.title, path: 'record/ggml', type: 'record', relevance: 0.95 }],
+      hints: [expect.stringMatching(/^A record on file .* a record is one run's result\./)],
+    });
+    // Now a claim is on file that close: refused, and the refusal says what kind of entry it is.
+    const refused = await kb.addChecked(near);
+    expect(refused).toMatchObject({ added: false, duplicateOf: { path: 'library/ggml', type: 'library' } });
+  });
+
   it('lists what is on file as a topic index', async () => {
     await kb.add(ggmlLayout);
     await kb.add({ ...ggmlLayout, title: 'another ggml fact' });
