@@ -479,6 +479,17 @@ each save, and nothing ever left memory. Now:
   `GET /:id/events/:seq`. The largest chat (248k events, 437 MB, 99% inside
   runs) opens as 970 events. Desktop and mobile ask for it; the VS Code view
   and the CLI still replay whole.
+- **The snapshot carries no `messages` when the session has an event log**
+  (`metadata.hasEventLog`; `metadata.messageCount` says how many were left
+  out), and the session list (`GET /api/agent-sessions`,
+  `SessionManager.listSessions` → `Session.getHead`) never carries them.
+  Clients rebuild such a session from its stream and threw them away
+  (`seedFromSnapshot`), yet they were 11.2 MB of an 11.2 MB snapshot and the
+  list sent every live session's (13.5 MB for seven). A legacy session with
+  no log still gets them, provisional turn included. Server code that needs
+  the history asks the session: `recentMessages(n)`, `lastAssistantText()`,
+  both ending with a running chat's turn so far (the coordinator's
+  `workspace_session` reads what a chat is doing now).
 - **A coding session announces its status when it changes**: one after every
   event put 25,000 identical "running" events into a delegate's log. It saves
   2 s after an event, not 250 ms.

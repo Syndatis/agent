@@ -66,7 +66,7 @@ test('HTTP coding lifecycle persists, restores once, and resumes the same provid
   const [a, b] = await Promise.all([second.manager.getOrResumeSession(id), second.manager.getOrResumeSession(id)]);
   expect(a).toBe(b);
   expect(a?.getSnapshot()).toMatchObject({ status: 'completed', metadata: { providerSessionId: 'provider-lifecycle', externalProvider: 'codex', model: 'chosen-model', effort: 'high' } });
-  expect(a?.getSnapshot().messages?.map(message => message.content)).toEqual(['Inspect', 'First: Inspect']);
+  expect(a?.recentMessages(Infinity).map(message => message.content)).toEqual(['Inspect', 'First: Inspect']);
   await request(second.app).post(`/api/agent-sessions/${id}/messages`).send({ content: 'Continue' }).expect(202);
   await vi.waitFor(() => expect(second.manager.getSession(id)?.status).toBe('completed'));
   const overview = await request(second.app).get('/api/agent-sessions/overview').expect(200);

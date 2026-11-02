@@ -130,9 +130,8 @@ function kindOf(snapshot: SessionSnapshot): string {
 const KIND_LABELS: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', chat: 'chat', workflow: 'workflow' };
 const kindLabel = (kind: string): string => KIND_LABELS[kind] ?? kind;
 
-function lastAssistant(messages: SessionSnapshot['messages']): string {
-  const last = messages?.findLast((m) => m.role === 'assistant' && m.content);
-  return last ? clip(last.content, 1200) : '';
+function lastAssistant(text: string | undefined): string {
+  return text ? clip(text, 1200) : '';
 }
 
 /** The topmost session above `id` that is not a coordinator: the task it belongs to. */
@@ -239,7 +238,8 @@ export class TaskDashboard {
     const nodes = new Map<string, Node>();
     for (const snapshot of this.sessions.listSessions()) {
       const meta = snapshot.metadata ?? {};
-      const lastEvent = this.sessions.getSession(snapshot.id)?.sseInstrumentation.getRecentEvents(1)[0]?.timestamp;
+      const live = this.sessions.getSession(snapshot.id);
+      const lastEvent = live?.sseInstrumentation.getRecentEvents(1)[0]?.timestamp;
       nodes.set(snapshot.id, {
         id: snapshot.id,
         kind: kindOf(snapshot),
@@ -251,7 +251,7 @@ export class TaskDashboard {
         createdAt: ms(snapshot.createdAt),
         updatedAt: Math.max(ms(snapshot.updatedAt), ms(lastEvent)),
         live: true,
-        summary: snapshot.error ? clip(snapshot.error, 600) : lastAssistant(snapshot.messages),
+        summary: snapshot.error ? clip(snapshot.error, 600) : lastAssistant(live?.lastAssistantText()),
         goal: meta.goal as ChatGoal | undefined,
         workflow: str(meta.workflowPath),
       });

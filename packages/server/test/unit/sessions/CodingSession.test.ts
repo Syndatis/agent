@@ -175,7 +175,7 @@ test('while a run waits on background work the session is answerable, and a repl
   await run;
   expect(runner).toHaveBeenCalledTimes(1);
   expect(received).toEqual(['Launch a reviewer', 'Is it done?']);
-  expect((session.getSnapshot().messages ?? []).map((m) => m.content)).toEqual([
+  expect(session.recentMessages(Infinity).map((m) => m.content)).toEqual([
     'Launch a reviewer', 'Launched a reviewer.', 'Is it done?', 'Still reviewing.',
   ]);
   expect(session.status).toBe('completed');
@@ -194,7 +194,7 @@ test('a background task waking the agent makes the session busy again', async ()
   const run = session.sendMessage('Launch');
   await vi.waitFor(() => expect(session.status).toBe('completed'));
   wake();
-  await vi.waitFor(() => expect(session.getSnapshot().messages?.at(-1)?.content).toBe('The review is in.'));
+  await vi.waitFor(() => expect(session.recentMessages(1)[0]?.content).toBe('The review is in.'));
   await run;
   expect(session.status).toBe('completed');
 });

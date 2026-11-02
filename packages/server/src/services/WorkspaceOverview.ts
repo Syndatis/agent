@@ -36,7 +36,7 @@ export class WorkspaceOverview {
       const meta = session.metadata ?? {};
       const previous = activities.get(session.id);
       const scope = registry.resolveScope({ projectId: String(meta.projectId ?? previous?.projectId ?? 'general'), taskId: String(meta.taskId ?? previous?.taskId ?? '') });
-      const last = session.messages?.findLast((message) => message.role === 'assistant' && message.content);
+      const last = this.manager.getSession(session.id)?.lastAssistantText();
       activities.set(session.id, {
         id: session.id,
         kind: meta.externalProvider === 'codex' || meta.externalProvider === 'claude-code' ? meta.externalProvider
@@ -44,7 +44,7 @@ export class WorkspaceOverview {
         title: session.title ?? previous?.title ?? session.id,
         ...scope, status: session.status, updatedAt: session.updatedAt,
         createdAt: previous?.createdAt ?? session.createdAt,
-        summary: session.error ?? last?.content.slice(0, 1200) ?? previous?.summary ?? '',
+        summary: session.error ?? last?.slice(0, 1200) ?? previous?.summary ?? '',
         projectDirectory: typeof meta.projectDirectory === 'string' ? meta.projectDirectory : previous?.projectDirectory,
         parentSessionId: typeof meta.parentSessionId === 'string' ? meta.parentSessionId : previous?.parentSessionId,
       });

@@ -2,7 +2,7 @@ import type { Instrumentation } from '@syndatis-agent/core/lib/instrumentation';
 
 import type { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 
-import type { SessionAttachment, SessionEvent, SessionSnapshot, SessionStatus, SessionType } from './types.js';
+import type { SessionAttachment, SessionEvent, SessionMessage, SessionSnapshot, SessionStatus, SessionType } from './types.js';
 
 /**
  * Per-token streaming events, excluded from transcripts.
@@ -106,6 +106,29 @@ export abstract class Session {
   }
 
   abstract getSnapshot(): SessionSnapshot;
+
+  /**
+   * The session as a list shows it: the snapshot without `messages`. The
+   * session list used to send every live session's whole history (13.5 MB
+   * for seven sessions).
+   */
+  getHead(): SessionSnapshot {
+    const { messages: _messages, ...head } = this.getSnapshot();
+    return head;
+  }
+
+  /**
+   * The last `limit` messages, for in-process readers: the snapshot no longer
+   * carries them once the session has an event log.
+   */
+  recentMessages(_limit: number): SessionMessage[] {
+    return [];
+  }
+
+  /** The text of the latest assistant message, if any. */
+  lastAssistantText(): string | undefined {
+    return undefined;
+  }
   abstract sendMessage(
     content: string,
     attachments?: SessionAttachment[],

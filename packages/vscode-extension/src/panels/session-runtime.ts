@@ -132,7 +132,7 @@ export class SessionRuntime {
 
     try {
       this.snapshot = await client.getSession(this.sessionId);
-      logInfo(`Session ${this.sessionId}: snapshot loaded (${this.snapshot.messages?.length ?? 0} messages, status ${this.snapshot.status}).`);
+      logInfo(`Session ${this.sessionId}: snapshot loaded (${this.snapshot.messages?.length ?? (this.snapshot.metadata as { messageCount?: number } | undefined)?.messageCount ?? 0} messages, status ${this.snapshot.status}).`);
       this._onDidLoadSnapshot.fire(this.snapshot);
       this.seed();
     } catch (err) {

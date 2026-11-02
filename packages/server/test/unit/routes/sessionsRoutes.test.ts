@@ -1,7 +1,11 @@
 import express, { type RequestHandler } from 'express';
 import request from 'supertest';
 
+import { SSEStreamInstrumentation } from '../../../src/instrumentation/SSEStreamInstrumentation.js';
 import { createSessionsRouter } from '../../../src/routes/sessionsRoutes.js';
+import { ChatSession } from '../../../src/sessions/ChatSession.js';
+import { SessionManager } from '../../../src/sessions/SessionManager.js';
+import type { SessionMessage } from '../../../src/sessions/types.js';
 
 function fakeSession(overrides: Partial<{
   id: string;
@@ -260,6 +264,65 @@ describe('sessionsRoutes', () => {
       const manager = fakeManager({ deleteSession: vi.fn(async () => false) });
       const res = await request(buildApp(manager)).delete('/api/agent-sessions/gone');
       expect(res.status).toBe(404);
+    });
+  });
+
+  // The client rebuilds a session with an event log from its stream and
+  // ignores `messages` (session-view seedFromSnapshot), so neither the
+  // snapshot nor the list may carry them: they were 11 MB of an 11 MB
+  // snapshot and 13.5 MB of a seven-session list.
+  describe('snapshot and list carry no history the client ignores', () => {
+    const big = (n: number): SessionMessage[] => Array.from({ length: n }, (_, i) => ({
+      role: i % 2 ? 'assistant' : 'user', content: `${i}:`.padEnd(20_000, 'x'), timestamp: new Date(0).toISOString(),
+    }));
+    const executor = () => ({
+      executeStreaming: vi.fn(), setSystemPrompt: vi.fn(), interrupt: vi.fn(), clearInterrupt: vi.fn(),
+      setInstrumentation: vi.fn(), getMessages: vi.fn(() => []),
+    }) as any;
+    function chat(id: string, withLog: boolean, extra: Record<string, unknown> = {}) {
+      const sse = new SSEStreamInstrumentation();
+      if (withLog) sse.importLog([{ seq: 1, event: { type: 'message_user', data: { content: 'hi' } } as any }]);
+      return new ChatSession(id, executor(), sse, {
+        title: id, seedMessages: big(200), modelName: 'm', workingDirectory: '/work',
+        scope: { projectId: 'p', taskId: 'p:t' }, ...extra,
+      } as any);
+    }
+    function app(...sessions: ChatSession[]) {
+      const map = new Map(sessions.map((s) => [s.id, s]));
+      return buildApp(fakeManager({
+        getSession: (id) => map.get(id) ?? null,
+        getOrResumeSession: async (id) => map.get(id) ?? null,
+        listSessions: () => SessionManager.prototype.listSessions.call({ sessions: map } as never),
+      }));
+    }
+
+    test('a session with an event log: no messages, a count, and a body under 10 KB', async () => {
+      const res = await request(app(chat('logged', true))).get('/api/agent-sessions/logged');
+      expect(res.status).toBe(200);
+      expect(res.text.length).toBeLessThan(10_000); // 200 × 20 KB of history = 4 MB before
+      expect(res.body.session).not.toHaveProperty('messages');
+      expect(res.body.session).toMatchObject({ id: 'logged', type: 'chat', status: 'idle', title: 'logged',
+        metadata: { hasEventLog: true, messageCount: 200, model: 'm', projectId: 'p', taskId: 'p:t', projectDirectory: '/work' } });
+    });
+
+    test('a legacy session with no log still gets its messages', async () => {
+      const res = await request(app(chat('legacy', false))).get('/api/agent-sessions/legacy');
+      expect(res.body.session.metadata).toMatchObject({ hasEventLog: false, messageCount: 200 });
+      expect(res.body.session.messages).toHaveLength(200);
+    });
+
+    test('the list carries heads only, with every field its readers use', async () => {
+      const res = await request(app(chat('logged', true), chat('legacy', false, { parentSessionId: 'logged' }))).get('/api/agent-sessions');
+      expect(res.status).toBe(200);
+      expect(res.text.length).toBeLessThan(10_000);
+      expect(res.body.sessions).toHaveLength(2);
+      for (const head of res.body.sessions) {
+        expect(head).not.toHaveProperty('messages');
+        expect(head).toMatchObject({ type: 'chat', status: 'idle', title: head.id,
+          createdAt: expect.any(String), updatedAt: expect.any(String),
+          metadata: { messageCount: 200, model: 'm', coordinator: false, projectId: 'p', taskId: 'p:t', projectDirectory: '/work' } });
+      }
+      expect(res.body.sessions[1].metadata).toMatchObject({ parentSessionId: 'logged', hasEventLog: false });
     });
   });
 });

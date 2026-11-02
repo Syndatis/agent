@@ -69,7 +69,7 @@ describe('ChatSession', () => {
 
     await session.sendMessage('go');
 
-    const tools = session.getSnapshot().messages?.find((message) => message.role === 'assistant')?.toolCalls ?? [];
+    const tools = session.recentMessages(Infinity).find((message) => message.role === 'assistant')?.toolCalls ?? [];
     expect(tools).toHaveLength(3);
     expect(new Set(tools.map((tool) => tool.id)).size).toBe(3);
     expect(tools.map((tool) => [tool.arguments, tool.result])).toEqual([
@@ -106,7 +106,7 @@ describe('ChatSession', () => {
     expect(executor.executeStreaming.mock.calls[0][0]).toBe('hello');
     const snap = session.getSnapshot();
     expect(snap.status).toBe('idle');
-    expect(snap.messages).toEqual([
+    expect(session.recentMessages(Infinity)).toEqual([
       expect.objectContaining({ role: 'user', content: 'hello' }),
       expect.objectContaining({ role: 'assistant', content: 'world' }),
     ]);
@@ -238,8 +238,8 @@ describe('ChatSession', () => {
 
     expect(executor.clearInterrupt).toHaveBeenCalled();
     const assistants = session
-      .getSnapshot()
-      .messages!.filter((m) => m.role === 'assistant');
+      .recentMessages(Infinity)
+      .filter((m) => m.role === 'assistant');
     expect(assistants.at(-1)?.content).toBe('answer to the follow-up');
   });
 
@@ -500,7 +500,7 @@ describe('ChatSession — interleaved segments', () => {
 
     await session.sendMessage('q');
 
-    const assistant = session.getSnapshot().messages!.find((m) => m.role === 'assistant')!;
+    const assistant = session.recentMessages(Infinity).find((m) => m.role === 'assistant')!;
     const toolId = assistant.toolCalls![0].id!;
     expect(toolId).not.toBe('t1');
     expect(assistant.segments).toEqual([
@@ -808,8 +808,7 @@ describe('ChatSession — mid-turn durability', () => {
     await expect(session.sendMessage('q')).rejects.toThrow(/killed mid-turn/);
 
     // The transcript (and the store) must contain the partial turn.
-    const snap = session.getSnapshot();
-    const assistant = snap.messages?.find((m) => m.role === 'assistant');
+    const assistant = session.recentMessages(Infinity).find((m) => m.role === 'assistant');
     expect(assistant).toBeDefined();
     expect(assistant!.content).toBe('partial answer so far');
     expect(assistant!.thinking).toBe('let me think ');
@@ -1157,7 +1156,7 @@ describe('ChatSession — attachments', () => {
       audio: [{ data: 'UklGRgAAAAA=', mimeType: 'audio/wav', name: 'clip.wav' }],
     });
     // The stored user message carries them for the transcript + resume.
-    const user = session.getSnapshot().messages?.find((m) => m.role === 'user');
+    const user = session.recentMessages(Infinity).find((m) => m.role === 'user');
     expect(user?.images).toEqual([{ data: 'QkFTRTY0', mimeType: 'image/png', name: 'pic.png' }]);
     expect(user?.audio).toEqual([{ data: 'UklGRgAAAAA=', mimeType: 'audio/wav', name: 'clip.wav' }]);
   });
@@ -1182,5 +1181,67 @@ describe('ChatSession — attachments', () => {
 
     const call = (executor.executeStreaming as any).mock.calls[0];
     expect(call[2]).toBeUndefined();
+  });
+});
+
+describe('ChatSession — snapshot history', () => {
+  /** A turn that streams `chunk one` and then waits until released. */
+  function streamingTurn() {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    const executor = fakeExecutor({
+      executeStreaming: vi.fn().mockImplementation(async (_p: string, h: any) => {
+        h({ delta: 'chunk one' });
+        await released;
+        return { content: 'chunk one and done' };
+      }),
+    });
+    return { executor, release };
+  }
+
+  test('a session with an event log sends no messages, even mid-turn, and says how many there are', async () => {
+    const { executor, release } = streamingTurn();
+    const session = new ChatSession('logged', executor, new SSEStreamInstrumentation());
+    const turn = session.sendMessage('q');
+    await vi.waitFor(() => expect(session.lastAssistantText()).toBe('chunk one'));
+    const snap = session.getSnapshot();
+    expect(snap.status).toBe('running');
+    expect(snap.metadata).toMatchObject({ hasEventLog: true, messageCount: 1 });
+    expect(snap).not.toHaveProperty('messages');
+    expect(session.getHead()).toEqual(snap);
+    release();
+    await turn;
+    expect(session.getSnapshot()).not.toHaveProperty('messages');
+    expect(session.getSnapshot().metadata?.messageCount).toBe(2);
+  });
+
+  test('a legacy session with no log keeps its messages and the provisional turn', async () => {
+    const { executor, release } = streamingTurn();
+    const sse = new SSEStreamInstrumentation();
+    // Legacy: nothing in the log, so `messages` are the client's only source.
+    vi.spyOn(sse, 'bufferStats').mockReturnValue({ events: 0, bytes: 0 });
+    const session = new ChatSession('legacy', executor, sse);
+    const turn = session.sendMessage('q');
+    await vi.waitFor(() => expect(session.lastAssistantText()).toBe('chunk one'));
+    const snap = session.getSnapshot();
+    expect(snap.metadata).toMatchObject({ hasEventLog: false, messageCount: 1 });
+    expect(snap.messages?.map((m) => [m.role, m.content])).toEqual([['user', 'q'], ['assistant', 'chunk one']]);
+    // The head never carries them.
+    expect(session.getHead()).not.toHaveProperty('messages');
+    release();
+    await turn;
+    expect(session.getSnapshot().messages?.map((m) => m.content)).toEqual(['q', 'chunk one and done']);
+  });
+
+  test('recent messages end with the turn in flight, for a reader asking what the chat is doing now', async () => {
+    const { executor, release } = streamingTurn();
+    const session = new ChatSession('reader', executor, new SSEStreamInstrumentation());
+    const turn = session.sendMessage('q');
+    await vi.waitFor(() => expect(session.lastAssistantText()).toBe('chunk one'));
+    expect(session.recentMessages(12).map((m) => [m.role, m.content])).toEqual([['user', 'q'], ['assistant', 'chunk one']]);
+    expect(session.recentMessages(1).map((m) => m.content)).toEqual(['chunk one']);
+    release();
+    await turn;
+    expect(session.recentMessages(12).map((m) => m.content)).toEqual(['q', 'chunk one and done']);
   });
 });

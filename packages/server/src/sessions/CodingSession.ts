@@ -105,12 +105,35 @@ export class CodingSession extends Session {
   }
 
   getSnapshot(): SessionSnapshot {
+    // With an event log the client rebuilds from the stream and ignores
+    // `messages` (see ChatSession.getSnapshot); only a legacy session gets them.
+    const head = this.getHead();
+    return head.metadata?.hasEventLog === true ? head : { ...head, messages: [...this.messages] };
+  }
+
+  override getHead(): SessionSnapshot {
     return {
       id: this.id, type: 'chat', title: this.params.title ?? this.params.provider,
       status: this.status, createdAt: this.createdAt.toISOString(), updatedAt: this._updatedAt.toISOString(),
-      messages: [...this.messages], error: this.error,
-      metadata: { ...this.params, externalProvider: this.params.provider, providerSessionId: this.providerSessionId, hasEventLog: this.sseInstrumentation.exportLog().length > 0 },
+      error: this.error,
+      metadata: {
+        ...this.params, externalProvider: this.params.provider, providerSessionId: this.providerSessionId,
+        hasEventLog: this.sseInstrumentation.bufferStats().events > 0, messageCount: this.messages.length,
+      },
     };
+  }
+
+  override recentMessages(limit: number): SessionMessage[] {
+    return limit > 0 ? this.messages.slice(-limit) : [];
+  }
+
+  override lastAssistantText(): string | undefined {
+    return this.messages.findLast((m) => m.role === 'assistant' && m.content)?.content;
+  }
+
+  /** The latest assistant message even when empty: a run's report is its last word. */
+  lastAssistantMessage(): SessionMessage | undefined {
+    return this.messages.findLast((m) => m.role === 'assistant');
   }
 
   persist(): Promise<void> {

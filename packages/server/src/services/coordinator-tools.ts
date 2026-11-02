@@ -79,7 +79,7 @@ export function createCoordinatorTools(manager: SessionManager): Tool[] {
       return { id: snapshot.id, type: snapshot.type, title: snapshot.title, status: snapshot.status, error: snapshot.error,
         projectId: snapshot.metadata?.projectId, taskId: snapshot.metadata?.taskId, updatedAt: snapshot.updatedAt,
         result: snapshot.result === undefined ? undefined : JSON.stringify(snapshot.result).slice(0, 6000),
-        messages: snapshot.messages?.slice(-12).map((m) => ({ role: m.role, content: m.content.slice(0, 6000), timestamp: m.timestamp })) };
+        messages: session.recentMessages(12).map((m) => ({ role: m.role, content: m.content.slice(0, 6000), timestamp: m.timestamp })) };
     }),
     tool('workspace_knowledge', 'Query knowledge in an explicit project/task scope plus global knowledge.', [...scopeParams, string('question', true)], async (input) => {
       const visibleTo = scope(input);

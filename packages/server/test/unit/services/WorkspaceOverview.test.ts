@@ -25,8 +25,9 @@ test('merges persisted history with current sessions and keeps task status indep
   const task = registry.createTask({ name: 'Feature', projectId: project.id });
   registry.updateTask(task.id, { status: 'blocked', statusNote: 'Awaiting review', nextStep: 'Review the patch' });
   await store.write({ sessionId: 'old', agentConfig: { externalProvider: 'codex' }, projectId: project.id, taskId: task.id, activityStatus: 'running', messages: [{ role: 'assistant', content: 'Tests passed.' }] });
-  const live = { id: 'old', type: 'chat', status: 'completed', updatedAt: new Date().toISOString(), metadata: { externalProvider: 'codex', projectId: project.id, taskId: task.id }, messages: [{ role: 'assistant', content: 'Patch ready for review.' }] };
-  const manager = { listSessions: () => [live] };
+  const live = { id: 'old', type: 'chat', status: 'completed', updatedAt: new Date().toISOString(), metadata: { externalProvider: 'codex', projectId: project.id, taskId: task.id } };
+  // The list carries heads only; the summary comes from the live session.
+  const manager = { listSessions: () => [live], getSession: () => ({ lastAssistantText: () => 'Patch ready for review.' }) };
   const service = new WorkspaceOverview(manager as never, store);
   const data = await service.get(project.id, task.id);
   expect(data.sessions).toHaveLength(1);

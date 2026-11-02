@@ -69,7 +69,6 @@ function manager(fakes: Fake[]) {
         title: fake.title ?? fake.id,
         createdAt: at(120),
         updatedAt: fake.updatedAt ?? at(5),
-        messages: fake.messages ?? [],
         metadata: {
           ...(fake.parent ? { parentSessionId: fake.parent } : {}),
           ...(fake.coordinator ? { coordinator: true } : {}),
@@ -77,6 +76,7 @@ function manager(fakes: Fake[]) {
           ...(fake.directory ? { projectDirectory: fake.directory } : {}),
         },
       }),
+      lastAssistantText: () => (fake.messages ?? []).findLast((m) => m.role === 'assistant' && m.content)?.content,
       sseInstrumentation: { getRecentEvents: (n: number) => (fake.events ?? []).slice(-n) },
     };
     return [fake.id, session] as const;

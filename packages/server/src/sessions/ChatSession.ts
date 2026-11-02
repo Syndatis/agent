@@ -1265,6 +1265,12 @@ export class ChatSession extends Session {
   }
 
   getSnapshot(): SessionSnapshot {
+    const head = this.getHead();
+    // With an event log the client rebuilds the transcript from the stream
+    // and ignores `messages` (session-view `seedFromSnapshot`), so they are
+    // not sent: they were 99% of an 11 MB snapshot. Only a legacy session
+    // with no log still needs them.
+    if (head.metadata?.hasEventLog === true) return head;
     // While a turn is in flight, expose it as a provisional assistant
     // message: a client (re-)entering the session then sees everything
     // streamed so far — including the pending run_* tool call an attached
@@ -1272,6 +1278,10 @@ export class ChatSession extends Session {
     // session showed a transcript ending at the user's message and the
     // running sub-workflow had nothing to attach to.
     const provisional = this._status === 'running' ? this.buildPartialAssistant() : null;
+    return { ...head, messages: provisional ? [...this.messages, provisional] : [...this.messages] };
+  }
+
+  override getHead(): SessionSnapshot {
     return {
       id: this.id,
       type: this.type,
@@ -1279,12 +1289,12 @@ export class ChatSession extends Session {
       createdAt: this.createdAt.toISOString(),
       updatedAt: this._updatedAt.toISOString(),
       title: this.currentTitle,
-      messages: provisional ? [...this.messages, provisional] : [...this.messages],
       // `hasEventLog` tells the client the SSE replay carries the full ordered
       // transcript tree, so it should rebuild from the stream rather than
-      // seeding (and mis-ordering) from these `messages`. Absent/false for a
+      // seeding (and mis-ordering) from `messages`. Absent/false for a
       // legacy session with no persisted log, where `messages` are the only
       // source. A live session has a log the moment it emits anything.
+      // `messageCount` says how many messages were left out.
       metadata: {
         model: this.historyMeta.modelName,
         effort: this.historyMeta.agentConfig?.effort,
@@ -1292,6 +1302,7 @@ export class ChatSession extends Session {
         executor: 'syndatis',
         coordinator: this.historyMeta.agentConfig?.coordinator === true,
         hasEventLog: this.sseInstrumentation.bufferStats().events > 0,
+        messageCount: this.messages.length,
         ...(this.workingDirectory ? { projectDirectory: this.workingDirectory } : {}),
         ...(this._scope ? { projectId: this._scope.projectId, taskId: this._scope.taskId } : {}),
         ...(this.parentSessionId ? { parentSessionId: this.parentSessionId } : {}),
@@ -1299,6 +1310,19 @@ export class ChatSession extends Session {
         ...(this._goal ? { goal: this._goal } : {}),
       },
     };
+  }
+
+  /** While a turn streams, what it has done so far comes last, as the snapshot's provisional message did. */
+  override recentMessages(limit: number): SessionMessage[] {
+    if (limit <= 0) return [];
+    const provisional = this._status === 'running' ? this.buildPartialAssistant() : null;
+    return provisional ? [...this.messages.slice(-limit), provisional].slice(-limit) : this.messages.slice(-limit);
+  }
+
+  /** While a turn streams, what it has said so far, as the provisional message showed. */
+  override lastAssistantText(): string | undefined {
+    if (this._status === 'running' && this.turnContent) return this.turnContent;
+    return this.messages.findLast((m) => m.role === 'assistant' && m.content)?.content;
   }
 
   // ---- goal ------------------------------------------------------------------

@@ -895,8 +895,9 @@ export class SessionManager {
     return this.workflowManager.getPendingHumanInputEvent(executionId);
   }
 
+  /** Every live session's head: no `messages` (see `Session.getHead`). */
   listSessions(): SessionSnapshot[] {
-    return Array.from(this.sessions.values()).map((s) => s.getSnapshot());
+    return Array.from(this.sessions.values()).map((s) => s.getHead());
   }
 
   /**
@@ -1187,7 +1188,7 @@ export class SessionManager {
     try {
       await session.sendMessage(req.instruction);
       const snapshot = session.getSnapshot();
-      const report = [...(snapshot.messages ?? [])].reverse().find((m) => m.role === 'assistant')?.content ?? '';
+      const report = session.lastAssistantMessage()?.content ?? '';
       const ok = snapshot.status !== 'error';
       req.emit({ kind: 'finished', runId: id, personaId, ok, report, ...(ok ? {} : { error: snapshot.error }) });
       return ok
