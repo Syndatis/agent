@@ -5,7 +5,7 @@ import * as path from "path";
 
 import { MCPClientWrapper, OpenAILLMExecutor, PersonaExecutorFactory } from "@syndatis-agent/core/classes";
 import { initializeOpenTelemetry } from "@syndatis-agent/core/lib/LangfuseInstrumentation";
-import { closeKnowledgeBase, FileService, RoundRobinHardwareQueue, setHardwareQueueProvider, setSessionHistoryProvider } from "@syndatis-agent/core/services";
+import { closeKnowledgeBase, FileService, RoundRobinHardwareQueue, setDeliverableLinkProvider, setHardwareQueueProvider, setSessionHistoryProvider } from "@syndatis-agent/core/services";
 import type { ConnectionConfig } from "@syndatis-agent/core/types/connection";
 import { registerHarnessProvider } from "@syndatis-agent/harness";
 import cors from "cors";
@@ -20,8 +20,11 @@ import { requireAuth } from "../routes/auth.js";
 import { createHealthRouter } from "../routes/healthRoutes.js";
 import { mountRoutes } from "../routes/index.js";
 import { ChatHistoryStore } from "../services/ChatHistoryStore.js";
+import { DeliverableLinker } from "../services/DeliverableLinks.js";
 import { createKnowledgeConsolidation, type KnowledgeConsolidation } from "../services/KnowledgeConsolidation.js";
 import { knowledgeMcpBridge } from "../services/KnowledgeMcpBridge.js";
+import { resumeAfterRestart } from "../services/restart-resume.js";
+import { ServerRestart, awaitRestartHandoff } from "../services/ServerRestart.js";
 import { SessionHistoryService } from "../services/SessionHistoryService.js";
 import { SessionStore } from "../services/SessionStore.js";
 import { WorkflowManager } from "../services/WorkflowManager.js";
@@ -33,6 +36,7 @@ import { createServerListener } from "./listener.js";
 import { createCorsOriginPolicy, resolveServerHost, resolveSessionSecret, secretsEqual } from "./securityConfig.js";
 import { mountStaticBundle } from "./staticBundle.js";
 
+await awaitRestartHandoff(Number(process.env.PORT || 4040), resolveServerHost());
 configDotenv();
 initializeOpenTelemetry();
 
@@ -67,6 +71,10 @@ app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ limit: "50mb", extended: true }));
 
 const httpSessionStore = configureHttpSession(app, { secret: sessionSecret });
+app.use((_req, res, next) => {
+  if (shuttingDown) res.status(503).json({ error: 'Server is restarting.' });
+  else next();
+});
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
@@ -100,6 +108,12 @@ let workflowManager: WorkflowManager;
 let _sessionManager: SessionManager | undefined;
 let _handlerLoader: AgentHandlerLoader | undefined;
 let _consolidation: KnowledgeConsolidation | undefined;
+let _chatHistoryStore: ChatHistoryStore | undefined;
+const restartSweep = new AbortController();
+const restartController = new ServerRestart(async () => {
+  shuttingDown = true;
+  await closeServer();
+});
 
 export const initializeServer = async (
   dbPath?: string,
@@ -236,6 +250,7 @@ export const initializeServer = async (
 
   const chatHistoryStore = new ChatHistoryStore();
   await chatHistoryStore.initialize();
+  _chatHistoryStore = chatHistoryStore;
   const sessionManager = new SessionManager(workflowManager, chatHistoryStore, sessionStore);
   // Idle sessions leave memory and come back from the store when next used.
   sessionManager.startIdleUnloading();
@@ -255,6 +270,10 @@ export const initializeServer = async (
   // every session. SessionManager releases a session's grants when it is
   // deleted, and closeServer drains the rest.
   setHardwareQueueProvider(new RoundRobinHardwareQueue());
+  // Links to the files runs publish for the user (deliverable_publish), signed
+  // with the session secret so they open without a cookie.
+  const deliverables = new DeliverableLinker(sessionManager, sessionSecret);
+  setDeliverableLinkProvider(deliverables);
   // Unauthenticated liveness probe. Mounted before the authenticated
   // routers so the tray manager and the desktop shell can ask whether a
   // server is already up without holding a credential yet.
@@ -268,7 +287,7 @@ export const initializeServer = async (
   _consolidation = consolidation;
 
   _sessionManager = sessionManager;
-  mountRoutes(app, { sessionManager, chatHistoryStore, sessionStore, consolidation });
+  mountRoutes(app, { sessionManager, chatHistoryStore, sessionStore, consolidation, restart: restartController, deliverables });
 
  app.post("/api/sessions", async (req, res, next) => {
     try {
@@ -535,6 +554,14 @@ if (process.env.NODE_ENV !== "test") {
     server = createServerListener(app).listen(Number(port), host, () => {
       console.log(`Server listening on ${process.env.SYNDATIS_TLS_CERT_FILE ? 'https' : 'http'}://${host}:${port}`);
     });
+    server.once('listening', () => {
+      process.send?.('listening');
+      restartController.startWatching();
+      if (_chatHistoryStore && _sessionManager) {
+        void resumeAfterRestart(_chatHistoryStore, (id) => _sessionManager!.dashboard.resume(id), restartSweep.signal)
+          .catch((err) => console.warn('[restart] boot sweep failed:', err));
+      }
+    });
     installShutdownHandlers();
   }).catch((err) => {
     console.error("Error initializing server:", err);
@@ -558,18 +585,26 @@ export { app };
  * graph tier silently dead.
  *
  * A second signal while a shutdown is already running means the user is out of
- * patience: stop waiting and exit.
+ * patience: stop waiting and exit. Not one within RELAYED_SIGNAL_MS of the
+ * first: systemd signals every process of the unit at once and tsx relays the
+ * same signal to us, so a stop arrives twice, 22 ms apart. Taking the copy
+ * for impatience cut every service restart short before the running tasks
+ * were recorded, and none was resumed (2026-11-05).
  */
 let shuttingDown = false;
+let firstSignalAt = 0;
+const RELAYED_SIGNAL_MS = 2_000;
 
 function installShutdownHandlers(): void {
   for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) {
     process.on(signal, () => {
       if (shuttingDown) {
+        if (Date.now() - firstSignalAt < RELAYED_SIGNAL_MS) return;
         console.warn(`[main] second ${signal} — exiting now.`);
         process.exit(130);
       }
       shuttingDown = true;
+      firstSignalAt = Date.now();
       console.log(`[main] ${signal} received; closing MCP servers and the knowledge base…`);
       const deadline = setTimeout(() => {
         console.warn("[main] graceful shutdown timed out; exiting anyway.");
@@ -588,6 +623,8 @@ function installShutdownHandlers(): void {
 }
 
 export const closeServer = async () => {
+  restartSweep.abort();
+  restartController.stopWatching();
   // Before the sessions and the base it uses: a sweep stops between two
   // probes and keeps what it probed, and a pass stops following its run,
   // which the session manager then records for the dashboard to resume.
@@ -617,6 +654,7 @@ export const closeServer = async () => {
     }
     await new Promise<void>((resolve, reject) => {
       server.close((error) => error ? reject(error) : resolve());
+      server.closeAllConnections();
     });
   }
   if ('close' in httpSessionStore && typeof httpSessionStore.close === 'function') {

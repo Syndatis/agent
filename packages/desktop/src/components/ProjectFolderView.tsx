@@ -1,11 +1,18 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 import rehypePrism from 'rehype-prism-plus';
+import remarkGfm from 'remark-gfm';
 
 import {
+  DELIVERABLES_DIR,
+  deliverableUrl,
+  getDeliverableLink,
+  listDeliverables,
   listProjectFiles,
+  projectFileObjectUrl,
   readProjectFile,
+  type DeliverablesList,
   type ProjectFileEntry,
   type ProjectReadResult,
 } from '../lib/api';
@@ -106,25 +113,133 @@ const DirNode: React.FC<DirNodeProps> = ({ entry, depth, root, sessionId, select
   );
 };
 
+type PreviewKind = 'html' | 'pdf' | 'markdown' | 'other';
+
+export function previewKind(name: string): PreviewKind {
+  const ext = name.toLowerCase().match(/\.[^./\\]+$/)?.[0] ?? '';
+  if (ext === '.html' || ext === '.htm' || ext === '.xhtml') return 'html';
+  if (ext === '.pdf') return 'pdf';
+  if (ext === '.md' || ext === '.markdown') return 'markdown';
+  return 'other';
+}
+
+/** Is `p` inside some working directory's deliverables folder? */
+export function isDeliverablePath(p: string): boolean {
+  return `/${p.replace(/\\/g, '/')}`.includes(`/${DELIVERABLES_DIR}/`);
+}
+
+function withScripts(url: string): string {
+  return `${url}${url.includes('?') ? '&' : '?'}scripts=1`;
+}
+
+/** A rendered HTML page or PDF: its source (a deliverable link, or an object URL of the raw bytes). */
+interface FramePreview {
+  src: string;
+  pdf: boolean;
+  /** An object URL this view owns and must revoke. */
+  objectUrl: boolean;
+}
+
+const DELIVERABLES_ONLY_KEY = 'syndatis.projectFolder.deliverablesOnly';
+
+export function htmlPreviewTab(src: string, allowScripts: boolean): Blob {
+  const safeSrc = src.replace(/[&"<>]/g, (c) => ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' })[c]!);
+  return new Blob([`<!doctype html><html><head><meta charset="utf-8"><title>File preview</title>` +
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src blob:; img-src https: data: blob:; style-src https: 'unsafe-inline'; font-src https: data:; script-src ${allowScripts ? "https: 'unsafe-inline' 'unsafe-eval'" : "'none'"}; base-uri 'none'">` +
+    `<style>html,body,iframe{margin:0;width:100%;height:100%;border:0}iframe{display:block}</style></head>` +
+    `<body><iframe title="File preview" src="${safeSrc}" sandbox="${allowScripts ? 'allow-scripts ' : ''}allow-downloads" referrerpolicy="no-referrer"></iframe></body></html>`],
+  { type: 'text/html' });
+}
+
+function readDeliverablesOnly(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(DELIVERABLES_ONLY_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Collapsible project-folder browser shown beside the chat. Lists files
- * in the chat's project directory; opens text files with Prism syntax
- * highlighting and images inline. Reads are scoped server-side to `root`.
+ * Render a loaded file: HTML in a sandboxed frame (scripts off unless the
+ * user turns them on), PDF in the browser's viewer, markdown rendered, other
+ * text with Prism, images inline.
  */
-/** Render a loaded file's content (text with Prism, image, or a hint). */
 function FileContent({
   content,
+  frame,
   fileLoading,
   fileError,
   name,
+  link,
+  allowScripts,
 }: {
   content: ProjectReadResult | null;
+  frame: FramePreview | null;
   fileLoading: boolean;
   fileError: string | null;
   name: string;
+  link: string | null;
+  allowScripts: boolean;
 }) {
   if (fileLoading) return <div className={styles.hint}>Loading…</div>;
   if (fileError) return <div className={styles.error}>{fileError}</div>;
+  if (frame) {
+    if (frame.pdf) {
+      return <iframe className={styles.frame} src={frame.src} title={name} />;
+    }
+    // No allow-same-origin: the page gets an opaque origin, so even with its
+    // scripts on it cannot reach this app's storage or the API.
+    const src = allowScripts && !frame.objectUrl ? withScripts(frame.src) : frame.src;
+    return (
+      <iframe
+        key={`${src}|${allowScripts ? 1 : 0}`}
+        className={styles.frame}
+        src={src}
+        title={name}
+        sandbox={allowScripts ? 'allow-scripts allow-downloads' : 'allow-downloads'}
+        referrerPolicy="no-referrer"
+      />
+    );
+  }
+  if (content?.kind === 'text' && previewKind(name) === 'markdown') {
+    return (
+      <div className={styles.markdown}>
+        <Markdown
+          remarkPlugins={[remarkGfm]}
+          rehypePlugins={[[rehypePrism, { ignoreMissing: true }]]}
+          components={{
+            // A deliverable's images resolve against its link; a plain
+            // project file has no URL to resolve them against.
+            img: ({ src, alt }) => {
+              if (!link || typeof src !== 'string' || !src) return null;
+              let resolved: string;
+              try {
+                resolved = new URL(src, link).href;
+              } catch {
+                return null;
+              }
+              return <img className={styles.image} src={resolved} alt={alt ?? ''} />;
+            },
+            a: ({ href, children }) => {
+              let resolved = href;
+              try {
+                if (href && link) resolved = new URL(href, link).href;
+              } catch {
+                /* keep it as written */
+              }
+              return (
+                <a href={resolved} target="_blank" rel="noopener noreferrer">
+                  {children}
+                </a>
+              );
+            },
+          }}
+        >
+          {content.content}
+        </Markdown>
+      </div>
+    );
+  }
   if (content?.kind === 'text') {
     return (
       <Markdown
@@ -150,15 +265,33 @@ function FileContent({
   return null;
 }
 
+/**
+ * Collapsible project-folder browser shown beside the chat. Lists files
+ * in the chat's project directory and previews them (see FileContent).
+ * Reads are scoped server-side to the session's project root. The
+ * Deliverables mode lists what runs published for the user, each with a
+ * link that opens in a browser without signing in.
+ */
 const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId }) => {
   const [entries, setEntries] = useState<ProjectFileEntry[]>([]);
   const [rootError, setRootError] = useState<string | null>(null);
   const [rootLoading, setRootLoading] = useState(false);
   const [selected, setSelected] = useState<ProjectFileEntry | null>(null);
   const [content, setContent] = useState<ProjectReadResult | null>(null);
+  const [frame, setFrame] = useState<FramePreview | null>(null);
+  const [link, setLink] = useState<string | null>(null);
+  const [allowScripts, setAllowScripts] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [poppedOut, setPoppedOut] = useState(false);
+  const [deliverablesOnly, setDeliverablesOnly] = useState(readDeliverablesOnly);
+  const [deliverables, setDeliverables] = useState<DeliverablesList | null>(null);
+  const [folderLink, setFolderLink] = useState<string | null>(null);
+  // The latest openFile call; an older one finishing late must not win.
+  const openSeq = useRef(0);
+  const rootSeq = useRef(0);
+  const previewTabs = useRef<string[]>([]);
 
   // Persisted split between the file tree and the inline file viewer.
   const { defaultLayout: splitLayout, onLayoutChanged: onSplitLayoutChanged } = useDefaultLayout({
@@ -167,41 +300,177 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId }
   });
 
   const loadRoot = useCallback(async () => {
+    const seq = ++rootSeq.current;
     setRootLoading(true);
     setRootError(null);
     try {
-      const res = await listProjectFiles(root, sessionId);
-      setEntries(res.entries);
+      if (deliverablesOnly) {
+        const res = await listDeliverables(sessionId);
+        const url = await deliverableUrl(res.folderHref);
+        if (seq !== rootSeq.current) return;
+        setDeliverables(res);
+        setFolderLink(url);
+      } else {
+        const res = await listProjectFiles(root, sessionId);
+        if (seq !== rootSeq.current) return;
+        setEntries(res.entries);
+      }
     } catch (err) {
-      setRootError(err instanceof Error ? err.message : String(err));
+      if (seq === rootSeq.current) setRootError(err instanceof Error ? err.message : String(err));
     } finally {
-      setRootLoading(false);
+      if (seq === rootSeq.current) setRootLoading(false);
     }
-  }, [root, sessionId]);
+  }, [root, sessionId, deliverablesOnly]);
 
   useEffect(() => {
     void loadRoot();
   }, [loadRoot]);
 
+  useEffect(() => {
+    openSeq.current++;
+    setSelected(null);
+    setContent(null);
+    setFrame(null);
+    setLink(null);
+    setEntries([]);
+    setDeliverables(null);
+    setFolderLink(null);
+    setPoppedOut(false);
+  }, [root, sessionId]);
+
+  useEffect(() => () => {
+    openSeq.current++;
+    rootSeq.current++;
+    previewTabs.current.forEach((url) => URL.revokeObjectURL(url));
+  }, []);
+
+  // An object URL lives as long as the preview showing it.
+  useEffect(() => () => {
+    if (frame?.objectUrl) URL.revokeObjectURL(frame.src);
+  }, [frame]);
+
+  const toggleDeliverablesOnly = useCallback(() => {
+    setDeliverablesOnly((on) => {
+      try {
+        localStorage.setItem(DELIVERABLES_ONLY_KEY, on ? '0' : '1');
+      } catch {
+        /* storage unavailable: the choice lasts this view */
+      }
+      return !on;
+    });
+  }, []);
+
   const openFile = useCallback(
-    async (entry: ProjectFileEntry) => {
+    async (entry: ProjectFileEntry, knownHref?: string) => {
+      const seq = ++openSeq.current;
+      const current = () => seq === openSeq.current;
       setSelected(entry);
       setContent(null);
+      setFrame(null);
+      setLink(null);
+      setAllowScripts(false);
+      setCopied(false);
       setFileLoading(true);
       setFileError(null);
       try {
-        const res = await readProjectFile(entry.path, sessionId);
-        setContent(res);
+        let url: string | null = null;
+        if (knownHref) url = await deliverableUrl(knownHref);
+        else if (isDeliverablePath(entry.path)) {
+          const found = await getDeliverableLink(sessionId, entry.path).catch(() => null);
+          if (found) url = await deliverableUrl(found.href);
+        }
+        if (!current()) return;
+        setLink(url);
+        const kind = previewKind(entry.name);
+        if (kind === 'html' || kind === 'pdf') {
+          const src = url ?? await projectFileObjectUrl(entry.path, sessionId, kind);
+          if (!current()) {
+            if (!url) URL.revokeObjectURL(src);
+            return;
+          }
+          setFrame({ src, pdf: kind === 'pdf', objectUrl: !url });
+        } else {
+          const res = await readProjectFile(entry.path, sessionId);
+          if (current()) setContent(res);
+        }
       } catch (err) {
-        setFileError(err instanceof Error ? err.message : String(err));
+        if (current()) setFileError(err instanceof Error ? err.message : String(err));
       } finally {
-        setFileLoading(false);
+        if (current()) setFileLoading(false);
       }
     },
     [sessionId],
   );
 
-  const tree = (
+  const closeFile = useCallback(() => {
+    openSeq.current++;
+    setSelected(null);
+    setContent(null);
+    setFrame(null);
+    setLink(null);
+  }, []);
+
+  const openInNewTab = useCallback(() => {
+    if (frame?.objectUrl && !frame.pdf) {
+      const wrapper = URL.createObjectURL(htmlPreviewTab(frame.src, allowScripts));
+      previewTabs.current.push(wrapper);
+      window.open(wrapper, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    const target = link ? (allowScripts && frame && !frame.pdf ? withScripts(link) : link) : frame?.src;
+    if (target) window.open(target, '_blank', 'noopener,noreferrer');
+  }, [link, frame, allowScripts]);
+
+  const copyLink = useCallback(async () => {
+    if (!link) return;
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setFileError('Could not copy to the clipboard.');
+    }
+  }, [link]);
+
+  const fileRow = (e: ProjectFileEntry, depth: number, label = e.name, href?: string) => (
+    <button
+      key={e.path}
+      type="button"
+      className={`${styles.row} ${selected?.path === e.path ? styles.selected : ''}`}
+      style={{ paddingLeft: 8 + depth * 14 }}
+      onClick={() => void openFile(e, href)}
+    >
+      <span className={styles.caret} />
+      <span className={styles.icon}>📄</span>
+      <span className={styles.name} title={label}>{label}</span>
+    </button>
+  );
+
+  const tree = deliverablesOnly ? (
+    <div className={styles.tree}>
+      {rootLoading && <div className={styles.hint}>Loading…</div>}
+      {rootError && <div className={styles.error}>{rootError}</div>}
+      {!rootLoading && !rootError && deliverables && deliverables.entries.length === 0 && (
+        <div className={styles.hint}>
+          No deliverables yet. Files shared by your agents will appear here.
+        </div>
+      )}
+      {deliverables?.entries.map((d) =>
+        fileRow(
+          {
+            name: d.path.split('/').pop() ?? d.path,
+            path: `${deliverables.folder}/${d.path}`,
+            type: 'file',
+            size: d.size,
+          },
+          0,
+          d.path,
+          d.href,
+        ),
+      )}
+      {deliverables?.truncated && <div className={styles.hint}>Showing the first 500 files. Open the folder to browse all deliverables.</div>}
+    </div>
+  ) : (
     <div className={styles.tree}>
       {rootLoading && <div className={styles.hint}>Loading…</div>}
       {rootError && <div className={styles.error}>{rootError}</div>}
@@ -217,23 +486,42 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId }
             root={root}
             sessionId={sessionId}
             selectedPath={selected?.path ?? null}
-            onSelectFile={openFile}
+            onSelectFile={(f) => void openFile(f)}
           />
         ) : (
-          <button
-            key={e.path}
-            type="button"
-            className={`${styles.row} ${selected?.path === e.path ? styles.selected : ''}`}
-            style={{ paddingLeft: 8 }}
-            onClick={() => openFile(e)}
-          >
-            <span className={styles.caret} />
-            <span className={styles.icon}>📄</span>
-            <span className={styles.name}>{e.name}</span>
-          </button>
+          fileRow(e, 0)
         ),
       )}
     </div>
+  );
+
+  const isHtml = frame !== null && !frame.pdf;
+  const actions = selected && (
+    <>
+      {isHtml && (
+        <button
+          type="button"
+          className={`${styles.refresh} ${allowScripts ? styles.toggleOn : ''}`}
+          onClick={() => setAllowScripts((on) => !on)}
+          aria-pressed={allowScripts}
+          title={allowScripts
+            ? "Scripts on (the page still runs sandboxed, apart from this app). Click to turn them off"
+            : "Scripts off. Click to run the page's scripts, sandboxed"}
+        >
+          ⚡
+        </button>
+      )}
+      {(link || frame) && (
+        <button type="button" className={styles.refresh} onClick={openInNewTab} title="Open in a new tab">
+          ↗
+        </button>
+      )}
+      {link && (
+        <button type="button" className={styles.refresh} onClick={() => void copyLink()} title="Copy link (opens without signing in)">
+          {copied ? '✓' : '🔗'}
+        </button>
+      )}
+    </>
   );
 
   const viewer = selected && (
@@ -241,6 +529,7 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId }
       <div className={styles.viewerHeader}>
         <span className={styles.viewerName} title={selected.path}>{selected.name}</span>
         <div className={styles.viewerActions}>
+          {actions}
           <button
             type="button"
             className={styles.refresh}
@@ -249,21 +538,22 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId }
           >
             ⧉
           </button>
-          <button
-            type="button"
-            className={styles.refresh}
-            onClick={() => {
-              setSelected(null);
-              setContent(null);
-            }}
-            title="Close file"
-          >
+          <button type="button" className={styles.refresh} onClick={closeFile} title="Close file">
             ✕
           </button>
         </div>
       </div>
-      <div className={styles.viewerBody}>
-        <FileContent content={content} fileLoading={fileLoading} fileError={fileError} name={selected.name} />
+      <div className={`${styles.viewerBody} ${frame ? styles.viewerBodyFrame : ''}`}>
+        {isHtml && allowScripts && <div className={styles.hint}>Scripts are running in an isolated preview.</div>}
+        <FileContent
+          content={content}
+          frame={frame}
+          fileLoading={fileLoading}
+          fileError={fileError}
+          name={selected.name}
+          link={link}
+          allowScripts={allowScripts}
+        />
       </div>
     </div>
   );
@@ -271,10 +561,33 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId }
   return (
     <div className={styles.container}>
       <div className={styles.header}>
-        <span className={styles.headerTitle} title={root}>Project files</span>
-        <button type="button" className={styles.refresh} onClick={() => void loadRoot()} title="Refresh">
-          ↻
-        </button>
+        <span className={styles.headerTitle} title={deliverablesOnly ? deliverables?.folder : root}>
+          {deliverablesOnly ? 'Deliverables' : 'Project files'}
+        </span>
+        <div className={styles.viewerActions}>
+          {deliverablesOnly && folderLink && (
+            <button
+              type="button"
+              className={styles.refresh}
+              onClick={() => window.open(folderLink, '_blank', 'noopener,noreferrer')}
+              title="Open the deliverables folder in a new tab"
+            >
+              ↗
+            </button>
+          )}
+          <button
+            type="button"
+            className={`${styles.refresh} ${deliverablesOnly ? styles.toggleOn : ''}`}
+            onClick={toggleDeliverablesOnly}
+            aria-pressed={deliverablesOnly}
+            title={deliverablesOnly ? 'Show all project files' : 'Show only deliverables (files published for you)'}
+          >
+            📦
+          </button>
+          <button type="button" className={styles.refresh} onClick={() => void loadRoot()} title="Refresh">
+            ↻
+          </button>
+        </div>
       </div>
 
       {selected ? (
@@ -302,12 +615,23 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId }
           <div className={styles.popModal} onClick={(e) => e.stopPropagation()} role="dialog">
             <div className={styles.popHeader}>
               <span className={styles.viewerName} title={selected.path}>{selected.name}</span>
-              <button type="button" className={styles.refresh} onClick={() => setPoppedOut(false)} title="Close">
-                ✕
-              </button>
+              <div className={styles.viewerActions}>
+                {actions}
+                <button type="button" className={styles.refresh} onClick={() => setPoppedOut(false)} title="Close">
+                  ✕
+                </button>
+              </div>
             </div>
-            <div className={styles.popBody}>
-              <FileContent content={content} fileLoading={fileLoading} fileError={fileError} name={selected.name} />
+            <div className={`${styles.popBody} ${frame ? styles.viewerBodyFrame : ''}`}>
+              <FileContent
+                content={content}
+                frame={frame}
+                fileLoading={fileLoading}
+                fileError={fileError}
+                name={selected.name}
+                link={link}
+                allowScripts={allowScripts}
+              />
             </div>
           </div>
         </div>

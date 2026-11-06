@@ -2,11 +2,14 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test } from 'vitest';
 
 import { runWithWorkingDirectory } from '../../src/lib/working-directory.js';
 import {
+  appendProjectContext,
   createProjectNotesPlugin,
+  fitGuidanceToCap,
+  fitNotesToCap,
   readNotes,
   NOTES_RELATIVE_PATH,
 } from '../../src/plugins/builtin/project-notes/index.js';
@@ -87,5 +90,141 @@ describe('project-notes plugin', () => {
     await expect(
       byName.notes_append.executor({ section: 'S', text: 't' }),
     ).rejects.toThrow(/project directory/);
+  });
+});
+
+/** The text between a block's opening tag and its closing tag. */
+function block(prompt: string, tag: string): string {
+  const open = prompt.indexOf(`<${tag} `);
+  const start = prompt.indexOf('>\n', open) + 2;
+  return prompt.slice(start, prompt.indexOf(`\n</${tag}>`, start));
+}
+
+/** 1-based line number of the first line equal to `text`. */
+function lineOf(doc: string, text: string): number {
+  return doc.split('\n').indexOf(text) + 1;
+}
+
+/** A notes file shaped like a real one: entries are appended to each section's end. */
+function bigNotes(): string {
+  const section = (name: string, n: number) =>
+    [`## ${name}`, ...Array.from({ length: n }, (_, i) => `- ${name} entry ${i + 1}: ${'x'.repeat(180)}`)].join('\n');
+  return [
+    '# Project Notes',
+    '',
+    '## Constraints',
+    '- Never use /tmp.',
+    '- Always ask before restarting the server.',
+    '',
+    section('Findings', 120),
+    section('Progress', 100),
+    section('Known Issues', 80),
+  ].join('\n');
+}
+
+describe('project context over the cap', () => {
+  const dirs: string[] = [];
+  const tracked = (dir: string) => (dirs.push(dir), dir);
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('many sections and small caps cannot exceed the prompt budget', () => {
+    const constraints = '# Project Notes\n## Constraints\n- Keep this constraint.\n';
+    const doc = constraints + Array.from({ length: 180 }, (_, i) => `## Section ${i}\n${'entry '.repeat(50)}`).join('\n');
+    for (const cap of [0, 64, 300, 1_000, 24_000]) {
+      expect(fitNotesToCap(doc, cap).length).toBeLessThanOrEqual(cap);
+      expect(fitGuidanceToCap(doc, cap).length).toBeLessThanOrEqual(cap);
+      if (cap >= 1_000) expect(fitNotesToCap(doc, cap)).toContain(constraints.trim());
+    }
+  });
+
+  test('an oversized newest entry keeps its end and identifies the partial line', () => {
+    const doc = `## Findings\n${'old '.repeat(4_000)}NEWEST-END`;
+    const fitted = fitNotesToCap(doc, 1_000);
+    expect(fitted.length).toBeLessThanOrEqual(1_000);
+    expect(fitted).toContain('line 2 partially shown');
+    expect(fitted.endsWith('NEWEST-END')).toBe(true);
+  });
+
+  test('an under-cap file is injected unchanged', () => {
+    const dir = tracked(tmpProject());
+    fs.mkdirSync(path.join(dir, '.synagent'));
+    fs.writeFileSync(path.join(dir, NOTES_RELATIVE_PATH), '# Project Notes\n\n## Constraints\n- keep\n');
+    fs.writeFileSync(path.join(dir, 'AGENTS.md'), '# Guide\n\n- use pnpm\n');
+    const prompt = appendProjectContext('BASE', dir).prompt;
+    expect(block(prompt, 'project-notes')).toBe('# Project Notes\n\n## Constraints\n- keep');
+    expect(block(prompt, 'project-guidance')).toBe('# Guide\n\n- use pnpm');
+    expect(prompt).not.toContain('…[');
+  });
+
+  test('notes keep Constraints whole and every section its newest entries, with the cut named by line', () => {
+    const notes = bigNotes();
+    expect(notes.length).toBeGreaterThan(55_000);
+    const cap = 24_000;
+    const fitted = fitNotesToCap(notes, cap);
+    expect(fitted.length).toBeLessThanOrEqual(cap);
+
+    expect(fitted).toContain('## Constraints\n- Never use /tmp.\n- Always ask before restarting the server.');
+    for (const name of ['Findings', 'Progress', 'Known Issues']) expect(fitted).toContain(`\n## ${name}\n…[older entries not shown: lines `);
+    // The newest entry of each section, and the file's last line verbatim.
+    expect(fitted).toContain('- Findings entry 120: ');
+    expect(fitted).toContain('- Progress entry 100: ');
+    expect(fitted.endsWith(notes.split('\n').at(-1)!)).toBe(true);
+    // The oldest are left out, and the marker's range starts right under the heading.
+    expect(fitted).not.toContain('- Progress entry 1: ');
+    const progressBody = lineOf(notes, '## Progress') + 1;
+    expect(fitted).toMatch(new RegExp(`## Progress\\n…\\[older entries not shown: lines ${progressBody}-\\d+ of \\.synagent/notes\\.md`));
+    // The range ends right before the first entry still shown.
+    const [, to] = /## Progress\n…\[older entries not shown: lines \d+-(\d+)/.exec(fitted)!;
+    const firstShown = notes.split('\n')[Number(to)];
+    expect(fitted).toContain(`]\n${firstShown}`);
+  });
+
+  test('a subheading inside the cut is listed with its line number', () => {
+    const notes = bigNotes().replace('## Findings\n', '## Findings\n### Early findings\n');
+    const fitted = fitNotesToCap(notes, 24_000);
+    expect(fitted).not.toContain('\n### Early findings\n');
+    expect(fitted).toContain(`Headings there:\nL${lineOf(notes, '### Early findings')} ### Early findings]`);
+  });
+
+  test('a file of preamble only keeps its newest lines', () => {
+    const doc = Array.from({ length: 400 }, (_, i) => `line ${i + 1} ${'y'.repeat(100)}`).join('\n');
+    const fitted = fitNotesToCap(doc, 5_000);
+    expect(fitted.length).toBeLessThanOrEqual(5_000);
+    expect(fitted).toMatch(/^…\[older entries not shown: lines 1-\d+ of \.synagent\/notes\.md/);
+    expect(fitted).toContain('line 400 ');
+  });
+
+  test('AGENTS.md keeps its head and maps every cut heading once, code fences ignored', () => {
+    const parts = ['# Guide', '', '## Commands', '```bash', '# Build', 'pnpm build', '```'];
+    for (let i = 1; i <= 40; i++) parts.push('', `### Topic ${i}`, ...Array.from({ length: 12 }, () => 'z'.repeat(90)));
+    parts.push('', '## Last Section', 'the end');
+    const doc = parts.join('\n');
+    const cap = 12_000;
+    const fitted = fitGuidanceToCap(doc, cap);
+    expect(fitted.length).toBeLessThanOrEqual(cap);
+    expect(fitted.startsWith('# Guide\n\n## Commands\n```bash\n# Build')).toBe(true);
+    const marker = fitted.slice(fitted.indexOf('\n…[AGENTS.md truncated'));
+    const [, from, to] = /lines (\d+)-(\d+)/.exec(marker)!;
+    expect(Number(to)).toBe(doc.split('\n').length);
+    const headingLines = doc.split('\n').map((l, i) => [l, i + 1] as const)
+      .filter(([l, n]) => /^#{1,6} /.test(l) && l !== '# Build' && n >= Number(from));
+    for (const [text, n] of headingLines) {
+      expect(marker.split(`L${n} ${text}\n`).length + marker.split(`L${n} ${text}]`).length - 2).toBe(1);
+    }
+    expect(marker).not.toContain('# Build');
+    expect(marker).toMatch(/L\d+ ### Topic \d+ \(continued\)/);
+  });
+
+  test('line numbers count the blank lines trimmed off the top of the file', () => {
+    const dir = tracked(tmpProject());
+    const body = Array.from({ length: 40 }, (_, i) => `## S${i}\n${'w'.repeat(500)}`).join('\n');
+    fs.writeFileSync(path.join(dir, 'AGENTS.md'), `\n\n\n${body}\n`);
+    const prompt = appendProjectContext('BASE', dir, { agentsMdCap: 10_000 }).prompt;
+    const guidance = block(prompt, 'project-guidance');
+    expect(guidance.length).toBeLessThanOrEqual(10_000);
+    // `## S39` is the 79th line of the text, after three blank lines.
+    expect(guidance).toContain('L82 ## S39]');
   });
 });

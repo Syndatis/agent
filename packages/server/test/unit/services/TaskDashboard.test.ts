@@ -61,7 +61,8 @@ function manager(fakes: Fake[]) {
       id: fake.id,
       get status() { return fake.status; },
       interrupt: vi.fn(() => { order.push(fake.id); fake.status = 'interrupted'; }),
-      sendMessage: vi.fn(async () => {}),
+      sendMessage: vi.fn(async (_content: string) => {}),
+      getHead() { return this.getSnapshot(); },
       getSnapshot: () => ({
         id: fake.id,
         type: fake.type ?? 'chat',
@@ -74,6 +75,7 @@ function manager(fakes: Fake[]) {
           ...(fake.coordinator ? { coordinator: true } : {}),
           ...(fake.provider ? { externalProvider: fake.provider } : {}),
           ...(fake.directory ? { projectDirectory: fake.directory } : {}),
+          messageCount: fake.messages?.length ?? 0,
         },
       }),
       lastAssistantText: () => (fake.messages ?? []).findLast((m) => m.role === 'assistant' && m.content)?.content,
@@ -161,6 +163,46 @@ describe('pause and resume', () => {
     expect(sent).toMatch(/The user adds: Keep -lzm on\.$/);
     expect((await dashboard.get(24, NOW)).paused).toEqual([]);
     await expect(dashboard.resume('root')).rejects.toMatchObject({ status: 404 });
+  });
+
+  /** A resumed turn that fails, having added the resume message and, if it got going, a partial reply. */
+  function failingTurn(fake: Fake, worked: boolean) {
+    return async (content: string) => {
+      fake.messages = [
+        ...(fake.messages ?? []),
+        { role: 'user', content, timestamp: at(0) },
+        ...(worked ? [{ role: 'assistant', content: 'Started the run.', timestamp: at(0) }] : []),
+      ];
+      fake.status = 'error';
+      throw new Error('429 Upstream request failed: the server is overloaded');
+    };
+  }
+
+  it('a resume whose turn fails before doing anything leaves the task paused with its record', async () => {
+    const fakes = working();
+    const m = manager(fakes);
+    const dashboard = new TaskDashboard(m as never, store);
+    const record = await dashboard.pause('root', NOW);
+    m.sessions.get('root')!.sendMessage.mockImplementationOnce(failingTurn(fakes[0], false));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await dashboard.resume('root');
+    await vi.waitFor(async () => expect(await dashboard.isPaused('root')).toBe(true));
+    expect((await dashboard.get(24, NOW)).paused).toMatchObject([{ id: 'root', pause: { pausedAt: record.pausedAt, reason: 'user' } }]);
+  });
+
+  it('a resume whose turn fails after doing work is not paused again', async () => {
+    const fakes = working();
+    const m = manager(fakes);
+    const dashboard = new TaskDashboard(m as never, store);
+    await dashboard.pause('root', NOW);
+    const turn = failingTurn(fakes[0], true);
+    let failed!: Promise<void>;
+    m.sessions.get('root')!.sendMessage.mockImplementationOnce((content: string) => (failed = turn(content)));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await dashboard.resume('root');
+    await failed.catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(await dashboard.isPaused('root')).toBe(false);
   });
 
   it('a task running again is no longer paused; one still running cannot be resumed', async () => {

@@ -24,7 +24,9 @@ test('Claude discovers model capabilities without sending a prompt and closes it
 });
 
 test('Codex reads all model pages with their exact effort levels without starting a task', async () => {
-  const executable = join(directory, 'codex');
+  // `.cjs`: an extensionless script is ESM under a `"type": "module"` package
+  // scope, which a TMPDIR inside this checkout puts it in, and `require` fails.
+  const executable = join(directory, 'codex.cjs');
   writeFileSync(executable, `#!/usr/bin/env node
 require('node:readline').createInterface({input:process.stdin}).on('line', line => {
   const message = JSON.parse(line);

@@ -29,6 +29,7 @@ export interface ChatWorkflowToolSpec {
 }
 
 export interface CreateChatSessionParams {
+  selfImprovementWorker?: boolean;
   coordinator?: boolean;
   /**
    * Connection backing this chat. Optional: when omitted the server falls

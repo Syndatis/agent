@@ -12,6 +12,7 @@ import { repairToolExchanges } from '@syndatis-agent/core/lib/history-repair';
 import { getSessionContext } from '@syndatis-agent/core/lib/session-context';
 import { resolveProjectWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import { getNativePluginLoader } from '@syndatis-agent/core/plugins';
+import { createDeliverablesTools } from '@syndatis-agent/core/plugins/builtin/deliverables/index';
 import { createHardwareQueueTool } from '@syndatis-agent/core/plugins/builtin/hardware-queue/index';
 import { createRulesTools } from '@syndatis-agent/core/plugins/builtin/rules/index';
 import { getWorkspaceRegistry, ConnectionInactiveError, ConnectionService, PersonaService, WorkflowService  } from '@syndatis-agent/core/services';
@@ -27,6 +28,7 @@ import { createCoordinatorTools, COORDINATOR_PROMPT } from '../services/coordina
 import { applyExecutionSettings, executionSettings, validateCodingSettings } from '../services/execution-settings.js';
 import { getExecutorModels } from '../services/ExecutorModels.js';
 import { GoalDriver } from '../services/goal-driver.js';
+import { improvementScope, validateSelfImprovement, type SelfImprovementRequest } from '../services/self-improvement.js';
 import type { SessionStore } from '../services/SessionStore.js';
 import { TaskDashboard } from '../services/TaskDashboard.js';
 import type { WorkflowManager } from '../services/WorkflowManager.js';
@@ -39,6 +41,7 @@ import { SESSION_MEMORY_BYTES, SESSION_MEMORY_EVENTS } from './event-journal.js'
 import { createMcpAttachTools, MCP_ATTACH_TOOL_NAME, type McpConnection } from './mcp-attach.js';
 import { synthesizeEventLog } from './message-events.js';
 import { cutEvent, outlineFor, RUN_EVENTS_MAX, type ReplayOutline } from './replay-outline.js';
+import { SelfImprovementSession, type ImprovementProgress } from './SelfImprovementSession.js';
 import type { Session } from './Session.js';
 import type { SessionEvent,
   ChatWorkflowToolSpec,
@@ -137,6 +140,7 @@ export class SessionManager {
     const id = this.generateId();
     const agentConfig: Record<string, unknown> = {
       ...selected,
+      selfImprovementWorker: params.selfImprovementWorker === true,
       coordinator: params.coordinator === true,
       connectionId: connection.id,
       personaId: params.personaId,
@@ -164,6 +168,7 @@ export class SessionManager {
       { sessionId: id, agentConfig, connections: mcpConnections },
     );
 
+    if (params.selfImprovementWorker) restrictImprovementWorker(executor);
     if (params.coordinator === true) this.attachCoordinator(executor);
     const sse = new SSEStreamInstrumentation(SESSION_MEMORY_EVENTS, SESSION_MEMORY_BYTES);
     // The user's own grouping, and the knowledge scope of every tool call in
@@ -268,6 +273,13 @@ export class SessionManager {
     const hardware = createHardwareQueueTool();
     if (!executor.getTool(hardware.name)) {
       executor.addTool(wrap(hardware));
+      registered++;
+    }
+    // Files for the user: a report the chat writes should reach them as a
+    // link the server serves, whatever plugins the chat was created with.
+    for (const tool of createDeliverablesTools()) {
+      if (executor.getTool(tool.name)) continue;
+      executor.addTool(wrap(tool));
       registered++;
     }
     // The MCP servers it was not created with, attached when the work needs
@@ -381,7 +393,7 @@ export class SessionManager {
     if (!history || !history.agentConfig) return null;
 
     const cfg = (history.agentConfig ?? {}) as Record<string, unknown>;
-    if (cfg.externalProvider === 'codex' || cfg.externalProvider === 'claude-code') return null;
+    if (cfg.externalProvider === 'codex' || cfg.externalProvider === 'claude-code' || cfg.selfImprovement) return null;
     const connectionId = typeof cfg.connectionId === 'string' ? cfg.connectionId : undefined;
     if (!connectionId) return null;
 
@@ -586,6 +598,7 @@ export class SessionManager {
     else sse.importLog(synthesized);
     // Every run's start and finish, however old: a run cut off by a crash is
     // closed below, and its start may be long out of the tail.
+    if (cfg.selfImprovementWorker === true) restrictImprovementWorker(executor);
     const runEvents = this.chatHistoryStore
       ? await this.chatHistoryStore.readEventsOfTypes(id, ['subagent_started', 'subagent_finished'])
       : synthesized;
@@ -830,6 +843,21 @@ export class SessionManager {
   }
 
   private async restoreSession(id: string): Promise<Session | null> {
+    if (this.chatHistoryStore && await this.chatHistoryStore.isSelfImprovement?.(id)) {
+      const history = await this.chatHistoryStore.getHistory(id);
+      const config = history.agentConfig;
+      if (config?.selfImprovement && typeof config.projectDirectory === 'string') {
+        const session = new SelfImprovementSession(id, config.selfImprovement as SelfImprovementRequest, config.projectDirectory, this, this.chatHistoryStore, {
+          progress: history.externalState?.progress as ImprovementProgress ?? { next: 0, reports: [] },
+          messages: history.messages as unknown as SessionMessage[],
+          status: history.activityStatus as SessionSnapshot['status'],
+          createdAt: history.createdAt,
+          events: await this.chatHistoryStore.readEventTail(id, SESSION_MEMORY_EVENTS),
+        });
+        this.sessions.set(id, session);
+        return session;
+      }
+    }
     const coding = await this.resumeCodingSession(id);
     if (coding) return coding;
     const wf = await this.resumeWorkflowSession(id);
@@ -934,13 +962,21 @@ export class SessionManager {
         return { ok: false, status: 409, error: `The running turn did not stop within ${SWITCH_SETTLE_MS / 1000} s; try again.` };
       }
     }
-    const changed = await this.chatHistoryStore.setConnection(id, {
+    const target = {
       connectionId,
       provider: connection.provider,
       model: wanted ?? null,
       modelName: wanted ?? connection.model ?? null,
       endpoint: connection.baseUrl ?? null,
-    });
+    };
+    let changed = await this.chatHistoryStore.setConnection(id, target);
+    // A chat is first written with its first message: one opened and moved
+    // before anything was said had no row to change, and the move answered
+    // "No saved chat". It is saved now, as it stands, and then moved.
+    if (changed === 0 && live) {
+      await live.flush();
+      changed = await this.chatHistoryStore.setConnection(id, target);
+    }
     if (changed === 0) return { ok: false, status: 404, error: `No saved chat '${id}'.` };
     if (live) {
       try {
@@ -1104,6 +1140,18 @@ export class SessionManager {
     }, this.chatHistoryStore);
     await session.persist();
     this.sessions.set(id, session);
+    return id;
+  }
+
+  async createSelfImprovement(input: unknown): Promise<string> {
+    if (!this.chatHistoryStore) throw new Error('Self-improvement requires a history store.');
+    const request = await validateSelfImprovement(input);
+    const directory = improvementScope(request);
+    const id = this.generateId();
+    const session = new SelfImprovementSession(id, request, directory, this, this.chatHistoryStore);
+    await session.flush();
+    this.sessions.set(id, session);
+    void session.sendMessage('Start the requested self-improvement run.').catch((err) => console.warn('[self-improvement] run failed:', err));
     return id;
   }
 
@@ -1302,7 +1350,16 @@ export class SessionManager {
     } catch (err) {
       console.warn('[SessionManager] could not record the running tasks:', err);
     }
-    await Promise.allSettled([...this.sessions.values()].map((session) => session.shutdown()));
+    for (const session of this.sessions.values()) {
+      if (['running', 'waiting-input'].includes(session.getHead().status)) session.interrupt('The server is restarting.');
+    }
+    await Promise.allSettled([...this.sessions.values()].map(async (session) => {
+      if (session instanceof ChatSession && !(await session.settled(10_000))) {
+        console.warn('[SessionManager] turn did not settle before shutdown: ' + session.id);
+      }
+      await session.flush();
+      await session.shutdown();
+    }));
     // Drain the shared hardware queue: every waiter is rejected and every
     // grant freed, so nothing outlives the process holding it.
     try {
@@ -1319,6 +1376,12 @@ export class SessionManager {
 
 /** A chat in these states has a turn in flight, which a connection switch stops first. */
 const BUSY_STATUSES = new Set(['running', 'waiting-input']);
+
+function restrictImprovementWorker(executor: LLMExecutor): void {
+  for (const name of [ADHOC_WORKFLOW_TOOL_NAME, 'run_coding_agent', 'run_subagent', 'run_subagents', 'mcp_attach', 'global_rule_set', 'project_rule_set']) {
+    executor.removeTool?.(name);
+  }
+}
 /** How long a connection switch waits for the stopped turn to unwind. */
 const SWITCH_SETTLE_MS = 60_000;
 

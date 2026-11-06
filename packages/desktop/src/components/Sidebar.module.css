@@ -55,6 +55,31 @@
   box-sizing: border-box;
 }
 
+.commandSlot {
+  display: flex;
+  position: relative;
+  min-width: 0;
+}
+
+.commandSlot > .commandButton {
+  flex: 1;
+}
+
+.commandError {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 40;
+  width: min(240px, 80vw);
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--border-color, #888);
+  border-radius: 8px;
+  background: var(--bg-secondary, #242831);
+  box-shadow: 0 4px 18px #0005;
+  overflow-wrap: anywhere;
+}
+
 .commandButton {
   display: flex;
   flex-direction: column;

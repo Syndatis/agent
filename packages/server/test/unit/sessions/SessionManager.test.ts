@@ -123,6 +123,26 @@ describe('SessionManager', () => {
       expect(manager.getSession(id)).toBeNull();
     });
 
+    test('switchChatConnection moves a chat opened but not yet written, saving it first', async () => {
+      MockedConn.getConnection.mockImplementation(async (id: string) => ({ id, provider: id === 'mistral' ? 'mistral' : 'openai', model: 'm' }));
+      MockedConn.createExecutor.mockResolvedValue(fakeExecutor());
+      // As the real store: a chat has a row to change only once it is written.
+      const rows = new Set<string>();
+      const store = {
+        ...eventStore(),
+        write: vi.fn(async (row: { sessionId: string }) => { rows.add(row.sessionId); }),
+        setConnection: vi.fn(async (id: string) => (rows.has(id) ? 1 : 0)),
+      } as any;
+      const manager = new SessionManager(fakeWorkflowManager(), store);
+      const id = await manager.createChatSession({ connectionId: 'c' });
+      expect(rows.has(id)).toBe(false);
+
+      expect(await manager.switchChatConnection(id, 'mistral')).toEqual({ ok: true, connectionId: 'mistral', continued: false });
+      expect(store.write).toHaveBeenCalledWith(expect.objectContaining({ sessionId: id, messages: [] }));
+      expect(store.setConnection).toHaveBeenLastCalledWith(id, expect.objectContaining({ connectionId: 'mistral', provider: 'mistral' }));
+      expect(manager.getSession(id)).toBeNull();
+    });
+
     test('switchChatConnection refuses an unknown connection, a deactivated one, and a saved chat that is not there', async () => {
       MockedConn.getConnection.mockImplementation(async (id: string) =>
         (id === 'missing' ? null : { id, provider: 'openai', model: 'm', ...(id === 'off' ? { name: 'Out of credit', active: false } : {}) }));

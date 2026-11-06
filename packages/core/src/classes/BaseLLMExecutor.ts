@@ -1791,8 +1791,9 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
      */
     protected overflowCompactionTarget(err: unknown): number {
         const msg = String((err as { message?: unknown } | null)?.message ?? err ?? '');
-        const stated = msg.match(/maximum context length is (\d+)/i)?.[1];
-        const requested = msg.match(/requested (\d+) tokens/i)?.[1];
+        // OpenAI-style "maximum context length is N"; Mistral's "Prompt P > N maximum context length".
+        const stated = msg.match(/maximum context length is (\d+)/i)?.[1] ?? msg.match(/(\d+) maximum context length/i)?.[1];
+        const requested = msg.match(/requested (\d+) tokens/i)?.[1] ?? msg.match(/prompt (\d+) >/i)?.[1];
         const limit = stated ? parseInt(stated, 10) : this.maxContextSize ?? 0;
         if (limit > 0) return Math.max(1024, Math.floor(limit * 0.5));
         // No stated or configured limit — the request size is the only

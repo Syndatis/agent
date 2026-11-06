@@ -328,6 +328,16 @@ export class SessionStore {
     }));
   }
 
+  public async listCompletions(since: string): Promise<Array<{ id: string; title: string; workflowPath: string; parentSessionId?: string; finishedAt: string; error: boolean }>> {
+    const rows = await this.db.all<Array<{ id: string; title: string; workflowPath: string; parentSessionId?: string; finishedAt: string; error: number }>>(
+      "SELECT execution_id AS id, COALESCE(title, workflow_path) AS title, workflow_path AS workflowPath, " +
+      "parent_session_id AS parentSessionId, end_time AS finishedAt, status = 'error' AS error " +
+      "FROM workflow_executions WHERE status IN ('completed','error') AND end_time >= ? AND (title IS NULL OR title NOT LIKE 'chat:%')",
+      since,
+    );
+    return rows.map((row) => ({ ...row, error: Boolean(row.error) }));
+  }
+
   public async deleteWorkflow(executionId: string): Promise<void> {
     await this.db.run(`DELETE FROM workflow_executions WHERE execution_id = ?`, executionId);
   }

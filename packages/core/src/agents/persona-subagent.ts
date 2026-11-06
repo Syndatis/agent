@@ -39,6 +39,7 @@ import {
 } from '../lib/subagent-host.js';
 import { ToolCallEventCorrelator } from '../lib/ToolCallEventCorrelator.js';
 import { runWithWorkingDirectory } from '../lib/working-directory.js';
+import { createDeliverablesTools, DELIVERABLE_LIST_TOOL_NAME } from '../plugins/builtin/deliverables/index.js';
 import { createHardwareQueueTool } from '../plugins/builtin/hardware-queue/index.js';
 import { appendKnowledgeContext, type KnowledgeScopeContext } from '../plugins/builtin/knowledge-base/index.js';
 import { appendProjectContext } from '../plugins/builtin/project-notes/index.js';
@@ -719,6 +720,13 @@ export async function runPersonaSubagent(
     // or a test suite; one that shares the GPU with another session's
     // measures both wrong. Read-only runs execute nothing.
     if (!options.readOnly) addUnlessShadowed(target, wrap(createHardwareQueueTool()));
+
+    // Publishing a file for the user: what a subagent produces should reach
+    // them as a link, not a path. Read-only runs may still list.
+    for (const tool of createDeliverablesTools({ write: !options.readOnly })) {
+      const listed = !allowedNativeTools || allowedNativeTools.has(tool.name);
+      if (tool.name === DELIVERABLE_LIST_TOOL_NAME || listed) addUnlessShadowed(target, wrap(tool));
+    }
   }
 }
 

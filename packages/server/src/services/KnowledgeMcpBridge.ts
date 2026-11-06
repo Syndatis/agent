@@ -7,6 +7,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema, McpError, ErrorCode } fr
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { runWithSessionContext } from '@syndatis-agent/core/lib/session-context';
 import { runWithWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
+import { createDeliverablesTools, DELIVERABLE_LIST_TOOL_NAME, DELIVERABLE_PUBLISH_TOOL_NAME } from '@syndatis-agent/core/plugins/builtin/deliverables/index';
 import { createHardwareQueueTool, HARDWARE_QUEUE_TOOL_NAME } from '@syndatis-agent/core/plugins/builtin/hardware-queue/index';
 import { createKnowledgeBasePlugin, KNOWLEDGE_PROTOCOL } from '@syndatis-agent/core/plugins/builtin/knowledge-base/index';
 import { getWorkspaceRegistry, runWithWorkspaceScope, type WorkspaceScope } from '@syndatis-agent/core/services';
@@ -18,6 +19,7 @@ export const KNOWLEDGE_MCP_TOKEN_ENV = 'SYNDATIS_KB_MCP_TOKEN';
 const READ_TOOLS = new Set([
   'kb_query', 'kb_get', 'kb_topics', 'kb_find_conflicts', 'kb_pending_conflicts',
   'activity_query', 'activity_get', 'session_list', 'session_history', 'guideline_search',
+  DELIVERABLE_LIST_TOOL_NAME,
 ]);
 /**
  * The longest answer the bridge sends. Claude Code refused 43 knowledge
@@ -50,6 +52,7 @@ export interface KnowledgeMcpContext extends WorkspaceScope {
   sessionId: string;
   provider: string;
   projectDirectory: string;
+  readOnly?: boolean;
 }
 export interface KnowledgeMcpLease {
   url: string;
@@ -95,7 +98,10 @@ export function knowledgeInstructions(context: KnowledgeMcpContext): string {
     + `before running a benchmark, a test suite or a model, and release it as soon as that ends — another `
     + `session's job on the GPU spoils both measurements. Work on the NPU (XDNA) has its own queue: acquire "npu" `
     + `for it, not "gpu". One call waits at most ${BRIDGE_QUEUE_WAIT_SECONDS} s; `
-    + `while it answers stillQueued, call it again. Whatever you hold is released when this run ends.\n\n${KNOWLEDGE_PROTOCOL}`;
+    + `while it answers stillQueued, call it again. Whatever you hold is released when this run ends.\n`
+    + (context.readOnly ? `Use ${DELIVERABLE_LIST_TOOL_NAME} to find files published earlier; this run cannot publish files.\n\n`
+      : `To hand the user a file to look at (an HTML or markdown report, a PDF, a chart), publish it with its ${DELIVERABLE_PUBLISH_TOOL_NAME} tool and give them the link it returns, which opens in their browser.\n\n`)
+    + KNOWLEDGE_PROTOCOL;
 }
 
 export class KnowledgeMcpBridge {
@@ -152,6 +158,7 @@ export class KnowledgeMcpBridge {
     const tools = [
       ...createKnowledgeBasePlugin(`${grant.context.provider}:${grant.context.sessionId}`).tools,
       createHardwareQueueTool({ maxWaitSeconds: BRIDGE_QUEUE_WAIT_SECONDS }),
+      ...createDeliverablesTools({ write: !grant.context.readOnly }),
     ];
     const validator = new AjvJsonSchemaValidator();
     const definitions = tools.map((tool) => ({

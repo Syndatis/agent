@@ -31,11 +31,13 @@ import type {
 } from '@syndatis-agent/session-view';
 
 import type { SessionWireEvent } from '../instrumentation/event-log.js';
+import { bootIdentity } from '../server/boot.js';
 import type { Session } from '../sessions/Session.js';
 import type { CreateChatSessionParams, SessionSnapshot } from '../sessions/types.js';
 
 import { ACTIVITY_BUCKET_MS, type ChatHistoryStore, type SessionHead } from './ChatHistoryStore.js';
 import { gitCommonDir, readPushes } from './git-pushes.js';
+import { RESTART_STATE_KEY } from './restart-resume.js';
 import type { SessionStore } from './SessionStore.js';
 
 /** What the dashboard needs of the session manager. */
@@ -85,7 +87,7 @@ const BUSY = new Set(['running', 'waiting-input']);
  * consolidation started 25 runs in a night, one per project and task, and
  * buried the timeline (2026-10-25).
  */
-const MAINTENANCE_WORKFLOWS = new Set(['knowledge-consolidator']);
+export const MAINTENANCE_WORKFLOWS = new Set(['knowledge-consolidator']);
 const isBusy = (node: Node): boolean => node.live && BUSY.has(node.status);
 
 /** Buckets this close together are one span of activity. */
@@ -132,6 +134,12 @@ const kindLabel = (kind: string): string => KIND_LABELS[kind] ?? kind;
 
 function lastAssistant(text: string | undefined): string {
   return text ? clip(text, 1200) : '';
+}
+
+/** How many messages a session holds, from its head (never the history itself). */
+function messageCount(session: Session): number | undefined {
+  const count = session.getHead().metadata?.messageCount;
+  return typeof count === 'number' ? count : undefined;
 }
 
 /** The topmost session above `id` that is not a coordinator: the task it belongs to. */
@@ -594,7 +602,10 @@ export class TaskDashboard {
    * its delegates stood. A task already paused keeps its own record.
    */
   async recordRestart(now = Date.now()): Promise<string[]> {
-    if (!this.store || !this.sessions.listSessions().some((s) => BUSY.has(s.status))) return [];
+    if (!this.store) return [];
+    const batch = { bootId: bootIdentity.bootId, pausedAt: new Date(now).toISOString(), ids: [] as string[] };
+    await this.store.setState(RESTART_STATE_KEY, JSON.stringify(batch));
+    if (!this.sessions.listSessions().some((s) => BUSY.has(s.status))) return [];
     const nodes = this.liveNodes();
     await this.fill(nodes, []);
     const paused = await this.pauses();
@@ -605,6 +616,7 @@ export class TaskDashboard {
       await this.store.savePause(tree.root.id, record.pausedAt, record);
       recorded.push(tree.root.id);
     }
+    await this.store.setState(RESTART_STATE_KEY, JSON.stringify({ ...batch, ids: recorded }));
     return recorded;
   }
 
@@ -622,8 +634,17 @@ export class TaskDashboard {
       return { accepted: true };
     }
     const message = resumeMessage(record, note);
+    const before = messageCount(session);
     await this.store?.deletePause(id);
-    void session.sendMessage(message).catch((err) => console.warn(`[TaskDashboard] resume ${id}:`, err));
+    void session.sendMessage(message).catch(async (err) => {
+      console.warn(`[TaskDashboard] resume ${id}:`, err);
+      // A turn that failed before doing anything (only the resume message
+      // added; its gateway answering 429) leaves the task paused with its
+      // record, to be resumed again. Before, it was neither paused nor running.
+      const after = messageCount(session);
+      if (BUSY.has(session.status) || before === undefined || after === undefined || after > before + 1) return;
+      await this.store?.savePause(id, record.pausedAt, record).catch(() => {});
+    });
     return { accepted: true, message };
   }
 

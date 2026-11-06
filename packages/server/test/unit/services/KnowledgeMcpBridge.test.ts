@@ -8,14 +8,17 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { setDeliverableLinkProvider } from '@syndatis-agent/core/services';
 import { configureKnowledgeBase, resolveKnowledgeConfig, setKnowledgeStoreForTests, openKnowledgeBase, closeKnowledgeBase, KNOWLEDGE_OBJECT_TYPE } from '@syndatis-agent/core/services/knowledge/index';
 import type { KnowledgeStore, StoreObject, StoreRelation } from '@syndatis-agent/core/services/knowledge/types';
 import { WorkspaceRegistry, setWorkspaceRegistry } from '@syndatis-agent/core/services/workspace/index';
 import express from 'express';
 import request from 'supertest';
 
+import { createDeliverablesRouter } from '../../../src/routes/deliverablesRoutes.js';
 import { createServerListener } from '../../../src/server/listener.js';
 import { runCodingAgent } from '../../../src/services/coding/runner.js';
+import { DeliverableLinker } from '../../../src/services/DeliverableLinks.js';
 import { BRIDGE_ANSWER_MAX_CHARS, capAnswer, KnowledgeMcpBridge, knowledgeMcpBridge, KNOWLEDGE_MCP_PATH, resolveKnowledgeMcpUrl, type KnowledgeMcpLease } from '../../../src/services/KnowledgeMcpBridge.js';
 
 let directory: string;
@@ -67,6 +70,7 @@ beforeEach(async () => {
   endpoint = `http://127.0.0.1:${(server.address() as { port: number }).port}${KNOWLEDGE_MCP_PATH}`;
 });
 afterEach(async () => {
+  setDeliverableLinkProvider(undefined);
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   await Promise.all(clients.splice(0).map((client) => client.close()));
@@ -104,8 +108,11 @@ test('Streamable HTTP exposes native tools, instructions, scoped reads and attri
   expect(client.getInstructions()).toBeUndefined();
   expect(lease.instructions.split('## Knowledge base').length - 1).toBe(1);
   const listed = (await client.listTools()).tools;
-  expect(listed).toHaveLength(19);
+  expect(listed).toHaveLength(21);
   const hints = Object.fromEntries(listed.map((t) => [t.name, t.annotations]));
+  expect(hints.deliverable_publish).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+  expect(hints.deliverable_list).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+  expect(lease.instructions).toContain('publish it with its deliverable_publish tool');
   // The GPU queue, so a Claude Code / Codex delegate can take its turn: not a
   // destructive call (Codex would ask first), and one wait stays under Codex's
   // 60 s MCP timeout.
@@ -136,6 +143,42 @@ test('Streamable HTTP exposes native tools, instructions, scoped reads and attri
   expect(await call(client, 'kb_update', { id: hidden.id, reason: 'bad', content: 'overwrite' })).toMatchObject({ ok: false, isError: true });
   await expect(call(client, 'kb_query', { includeAllScopes: true })).rejects.toThrow();
   await expect(call(client, 'kb_query', { limit: 'all' })).rejects.toThrow();
+});
+
+test('read-only coding runs can list deliverables but cannot publish through MCP', async () => {
+  const lease = bridge.issue({ projectId: 'general', taskId: 'general:default', sessionId: 'readonly', provider: 'codex', projectDirectory: directory, readOnly: true });
+  grants.push(lease);
+  const client = await connect(lease);
+  const names = (await client.listTools()).tools.map((t) => t.name);
+  expect(names).toContain('deliverable_list');
+  expect(names).not.toContain('deliverable_publish');
+  expect(lease.instructions).toContain('this run cannot publish files');
+  await expect(call(client, 'deliverable_publish', { name: 'bad.md', content: 'bad' })).rejects.toThrow();
+  expect((await call(client, 'deliverable_list')).ok).toBe(true);
+});
+
+test('a coding tool publishes a file, another run lists it, and the returned link serves it without a login', async () => {
+  const manager = {
+    getSession: (id: string) => ({ getSnapshot: () => ({ id, type: 'chat', metadata: { projectDirectory: directory } }) }),
+    getOrResumeSession: async () => null,
+  };
+  const linker = new DeliverableLinker(manager as never, 'bridge-deliverables-test', () => new URL(endpoint).origin);
+  setDeliverableLinkProvider(linker);
+  app.use('/api/deliverables', createDeliverablesRouter(linker));
+  const writer = await connect(issue());
+  const published = await call(writer, 'deliverable_publish', { name: 'report.html', content: '<h1>MCP report</h1>' });
+  expect(published.ok).toBe(true);
+  expect(published.path).toBe(join(directory, '.synagent/deliverables/report.html'));
+  const response = await fetch(published.url);
+  expect(response.status).toBe(200);
+  expect(response.headers.get('content-security-policy')).toContain("script-src 'none'");
+  expect(await response.text()).toBe('<h1>MCP report</h1>');
+  const lease = bridge.issue({ projectId: 'general', taskId: 'general:default', sessionId: 'another-run', provider: 'claude-code', projectDirectory: directory, readOnly: true });
+  grants.push(lease);
+  const reader = await connect(lease);
+  const list = await call(reader, 'deliverable_list');
+  expect(list.entries).toEqual([expect.objectContaining({ path: 'report.html', url: expect.stringContaining('/another-run/') })]);
+  expect((await fetch(list.entries[0].url)).status).toBe(200);
 });
 
 test('no answer is longer than a provider will show: it is cut, stays JSON, and says how to ask for less', async () => {

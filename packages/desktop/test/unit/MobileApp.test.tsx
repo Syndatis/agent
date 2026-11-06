@@ -35,6 +35,12 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('MobileApp', () => {
+  it('opens the dashboard on Now even when another tab was saved', async () => {
+    localStorage.setItem('syndatis.mobile.tab', 'settings');
+    window.history.replaceState(null, '', '/?view=dashboard&project=sample');
+    render(<MobileApp detectSpeech={async () => noSpeech} />);
+    expect(await screen.findByTestId('mobile-now')).toBeTruthy();
+  });
   it('opens on Now, badges what needs the user, and switches tabs', async () => {
     const detect = vi.fn(async () => noSpeech);
     render(<MobileApp detectSpeech={detect} />);

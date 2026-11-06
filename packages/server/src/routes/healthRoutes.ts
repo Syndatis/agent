@@ -1,10 +1,10 @@
 import { Router } from 'express';
 
-/** Fixed at module load, so uptime is the process's, not the route's. */
-const startedAt = new Date();
+import { bootIdentity } from '../server/boot.js';
 
 export interface HealthPayload {
   status: 'ok';
+  bootId: string;
   pid: number;
   startedAt: string;
   uptimeSeconds: number;
@@ -40,7 +40,7 @@ export function createHealthRouter(options: HealthRouterOptions): Router {
     const payload: HealthPayload = {
       status: 'ok',
       pid: process.pid,
-      startedAt: startedAt.toISOString(),
+      ...bootIdentity,
       uptimeSeconds: Math.round(process.uptime()),
       version: options.version,
       host: options.host,

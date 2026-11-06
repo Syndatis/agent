@@ -12,6 +12,7 @@ import DashboardTimeline from './DashboardTimeline';
 import styles from './TaskDashboard.module.css';
 
 interface Props {
+  onSelfImprovement?: () => void;
   onOpenSession: (id: string) => void;
   onOpenProject?: (projectId: string) => void;
 }
@@ -34,7 +35,7 @@ function readClosedReports(): string[] {
 
 export { plainSummary, relativeTime };
 
-export default function TaskDashboard({ onOpenSession, onOpenProject }: Props) {
+export default function TaskDashboard({ onOpenSession, onOpenProject, onSelfImprovement }: Props) {
   const { data, error, hours, setHours: changeHours, refresh, busy, actionError, reports, askStatus: ask, pause, resume: resumeTaskNow } = useDashboard();
   const [closedReports, setClosedReports] = useState<string[]>(readClosedReports);
   const [noteFor, setNoteFor] = useState<string | null>(null);
@@ -172,6 +173,7 @@ export default function TaskDashboard({ onOpenSession, onOpenProject }: Props) {
   return (
     <section className={styles.dashboard} aria-label="Dashboard">
       <header className={styles.header}>
+        {onSelfImprovement && <button onClick={onSelfImprovement}>Self-improvement</button>}
         <div>
           <span className={styles.eyebrow}>SYNDATIS WORKSPACE</span>
           <h1>Dashboard</h1>

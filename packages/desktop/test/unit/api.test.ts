@@ -118,6 +118,13 @@ describe('desktop API client', () => {
     });
   });
 
+  test('a PDF preview refuses HTML bytes returned through a symlink', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('<script>bad()</script>', { headers: { 'content-type': 'text/html; charset=utf-8' } })));
+    const api = await import('../../src/lib/api.js');
+    api.setServerUrl('http://server');
+    await expect(api.projectFileObjectUrl('/report.pdf', 's1', 'pdf')).rejects.toThrow('content type does not match');
+  });
+
   test('uses short-lived stream tickets and resumes from the last SSE id', async () => {
     vi.useFakeTimers();
     const fetchMock = vi

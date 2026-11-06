@@ -339,6 +339,59 @@ export async function probeServer(base?: string, timeoutMs = 2000): Promise<bool
 
 // ---- low-level fetch helper ----
 
+export interface ServerHealth {
+  status: string;
+  bootId: string;
+  pid: number;
+  startedAt: string;
+}
+
+export function getServerHealth(signal?: AbortSignal): Promise<ServerHealth> {
+  return request('/api/health', { signal, cache: 'no-store' });
+}
+
+export function getSessionCompletions(since?: string, signal?: AbortSignal): Promise<{
+  generatedAt: string;
+  completions: import('./completion-notifications').CompletionNotice[];
+}> {
+  return request('/api/session-completions' + (since ? '?since=' + encodeURIComponent(since) : ''), { signal });
+}
+
+export interface SelfImprovementRequest {
+  mode: 'general' | 'targeted';
+  goals?: string;
+  connectionId: string;
+  projectId: string;
+  taskId: string;
+  claude?: import('@syndatis-agent/session-view').ExecutionSettings;
+  codex?: import('@syndatis-agent/session-view').ExecutionSettings;
+}
+
+export function getSelfImprovementInfo(): Promise<{ directory: string }> {
+  return request('/api/self-improvement');
+}
+
+export function startSelfImprovement(input: SelfImprovementRequest): Promise<{ sessionId: string }> {
+  return request('/api/self-improvement', { method: 'POST', body: JSON.stringify(input) });
+}
+
+export function restartServer(signal?: AbortSignal): Promise<{ bootId: string; scheduledAt: string; method: string }> {
+  return request('/api/system/restart', { method: 'POST', signal, body: '{}' });
+}
+
+export async function waitForServerRestart(bootId: string, signal: AbortSignal, timeoutMs = 90_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    signal.throwIfAborted();
+    try {
+      const health = await getServerHealth(AbortSignal.any([signal, AbortSignal.timeout(3000)]));
+      if (health.status === 'ok' && health.bootId && health.bootId !== bootId) return;
+    } catch { signal.throwIfAborted(); }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  throw new Error('Restart timed out: no new server boot was observed. Check the server before retrying.');
+}
+
 let apiKey: string | null = null;
 
 export function setApiKey(key: string): void {
@@ -1097,6 +1150,71 @@ export async function listProjectFiles(path?: string, sessionId?: string): Promi
 export async function readProjectFile(path: string, sessionId: string): Promise<ProjectReadResult> {
   const params = new URLSearchParams({ path, sessionId });
   return request<ProjectReadResult>(`/api/project-files/read?${params.toString()}`);
+}
+
+/**
+ * A project file's own bytes as an object URL, for a sandboxed iframe (HTML)
+ * or the browser's PDF viewer. Fetched with this client's credentials, so it
+ * works where a cookie does not travel (Tauri, Android). The caller revokes it.
+ */
+export async function projectFileObjectUrl(path: string, sessionId: string, kind: 'html' | 'pdf'): Promise<string> {
+  const params = new URLSearchParams({ path, sessionId });
+  const res = await transport(`/api/project-files/raw?${params.toString()}`);
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    let message = text;
+    try { message = (JSON.parse(text) as { error?: string }).error ?? text; } catch { /* plain text */ }
+    throw new ApiError(message || `HTTP ${res.status}`, res.status);
+  }
+  const type = res.headers.get('content-type')?.split(';', 1)[0];
+  const allowed = kind === 'pdf' ? type === 'application/pdf' : type === 'text/html' || type === 'application/xhtml+xml';
+  if (!allowed) throw new Error(`File content type does not match the ${kind.toUpperCase()} preview.`);
+  return URL.createObjectURL(await res.blob());
+}
+
+// ---- deliverables (files runs publish for the user) ----
+
+/** Folder of a working directory that holds its deliverables (core `DELIVERABLES_DIR`). */
+export const DELIVERABLES_DIR = '.synagent/deliverables';
+
+export interface DeliverableEntry {
+  /** Path inside the deliverables folder, `/`-separated. */
+  path: string;
+  size: number;
+  modified: string;
+  /** Server path of its link; the link itself needs no credential. */
+  href: string;
+  url: string;
+}
+
+export interface DeliverablesList {
+  folder: string;
+  folderHref: string;
+  folderUrl: string;
+  entries: DeliverableEntry[];
+  truncated?: boolean;
+}
+
+/** What a session's deliverables folder holds, newest first. */
+export async function listDeliverables(sessionId: string): Promise<DeliverablesList> {
+  return request<DeliverablesList>(`/api/deliverables?${new URLSearchParams({ sessionId }).toString()}`);
+}
+
+/** The link of a file in a session's deliverables folder, or null when it is not one. */
+export async function getDeliverableLink(sessionId: string, path: string): Promise<{ href: string; url: string } | null> {
+  try {
+    return await request<{ href: string; url: string }>(
+      `/api/deliverables/link?${new URLSearchParams({ sessionId, path }).toString()}`,
+    );
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+}
+
+/** A deliverable's link on the server this client talks to (an href is origin-free). */
+export async function deliverableUrl(href: string): Promise<string> {
+  return `${await resolveServerUrl()}${href}`;
 }
 
 /** Read the global default project directory (PROJECT_ROOT). */

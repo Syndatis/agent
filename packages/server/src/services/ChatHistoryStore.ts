@@ -8,6 +8,8 @@ import sqlite3 from 'sqlite3';
 import { decodeEventLog, type BufferedEvent, type SessionWireEvent } from '../instrumentation/event-log.js';
 import type { OutlineFilter } from '../sessions/replay-outline.js';
 
+import { completionEvent, type CompletionState, type SessionCompletion } from './session-completions.js';
+
 /** Rows per INSERT: four parameters each, well under SQLite's variable limit. */
 const EVENT_INSERT_CHUNK = 200;
 
@@ -190,6 +192,13 @@ export class ChatHistoryStore {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS session_completions (
+        session_id TEXT PRIMARY KEY,
+        seq INTEGER NOT NULL,
+        running INTEGER NOT NULL,
+        finished_at TEXT,
+        error INTEGER NOT NULL
+      );
     `);
   }
 
@@ -226,6 +235,15 @@ export class ChatHistoryStore {
       await db.run(
         `INSERT OR REPLACE INTO session_events (session_id, seq, type, event) VALUES ${chunk.map(() => '(?, ?, ?, ?)').join(', ')}`,
         params,
+      );
+    }
+    if (entries.some(({ event }) => ['message_user', 'session_status', 'done', 'turn_ended'].includes(event.type))) {
+      const previous = await db.get<CompletionState>('SELECT seq, running, finished_at AS finishedAt, error FROM session_completions WHERE session_id = ?', sessionId);
+      let state: CompletionState = previous ?? { seq: 0, running: false, error: false };
+      for (const { seq, event } of entries) state = completionEvent(state, seq, event);
+      if (state !== previous) await db.run(
+        'INSERT INTO session_completions VALUES (?, ?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET seq=excluded.seq, running=excluded.running, finished_at=excluded.finished_at, error=excluded.error WHERE excluded.seq > session_completions.seq',
+        [sessionId, state.seq, Number(state.running), state.finishedAt ?? null, Number(state.error)],
       );
     }
     const buckets = new Set<number>();
@@ -361,6 +379,31 @@ export class ChatHistoryStore {
 
   async setState(key: string, value: string): Promise<void> {
     await this.assertReady().run(`INSERT OR REPLACE INTO app_state (key, value) VALUES (?, ?)`, [key, value]);
+  }
+
+  async takeState(key: string): Promise<string | undefined> {
+    const row = await this.assertReady().get<{ value: string }>('DELETE FROM app_state WHERE key = ? RETURNING value', [key]);
+    return row?.value;
+  }
+
+  async isSelfImprovement(sessionId: string): Promise<boolean> {
+    const row = await this.assertReady().get<{ kind: string | null }>(
+      "SELECT json_type(agent_config, '$.selfImprovement') AS kind FROM chat_history WHERE session_id = ? ORDER BY id DESC LIMIT 1",
+      sessionId,
+    );
+    return row?.kind === 'object';
+  }
+
+  async listCompletions(since: string): Promise<SessionCompletion[]> {
+    const rows = await this.assertReady().all<Array<Omit<SessionCompletion, 'error'> & { error: number }>>(
+      "SELECT f.session_id AS id, COALESCE(c.title, c.model_name, 'Chat') AS title, " +
+      "COALESCE(json_extract(c.agent_config, '$.externalProvider'), 'chat') AS kind, " +
+      "json_extract(c.agent_config, '$.parentSessionId') AS parentSessionId, f.finished_at AS finishedAt, f.error " +
+      "FROM session_completions f JOIN chat_history c ON c.id = (SELECT MAX(id) FROM chat_history WHERE session_id=f.session_id) " +
+      "WHERE f.finished_at >= ? AND COALESCE(json_extract(c.agent_config, '$.coordinator'), 0) != 1",
+      since,
+    );
+    return rows.map((row) => ({ ...row, error: Boolean(row.error) }));
   }
 
   private static parseEvents(rows: Array<{ seq: number; event: string }>): BufferedEvent[] {

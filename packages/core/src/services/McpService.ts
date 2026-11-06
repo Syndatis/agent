@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import { randomUUID } from 'node:crypto';
 import * as path from 'path';
 
 import { redactUrl, TRANSPORT_NAMES, transportKindOf } from '../lib/mcp-transport.js';
@@ -30,30 +31,58 @@ export class McpService {
       return defaultConfig;
     }
 
+    let parsed: McpConfig | null;
     try {
       const content = await fs.promises.readFile(configPath, 'utf-8');
-      const parsed = JSON.parse(content) as McpConfig;
-      if (!parsed || !Array.isArray(parsed.servers)) {
-        const defaultConfig: McpConfig = { servers: [] };
-        await this.saveConfig(defaultConfig);
-        return defaultConfig;
-      }
-      return parsed;
+      parsed = JSON.parse(content) as McpConfig | null;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`Failed to load MCP configuration: ${message}`);
     }
+    // Nothing in it to lose: read as empty, written properly by the next save.
+    if (parsed === null || (typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length === 0)) {
+      return { servers: [] };
+    }
+    // Anything else without a `servers` array is refused like a syntax error,
+    // and left as it is: this used to overwrite it with an empty config, so one
+    // bad edit (a Cursor-style `mcpServers` map, say) lost every server and env.
+    if (typeof parsed !== 'object' || !Array.isArray(parsed.servers)) {
+      const found = typeof parsed !== 'object' || Array.isArray(parsed)
+        ? (Array.isArray(parsed) ? 'an array' : typeof parsed)
+        : `keys ${Object.keys(parsed).join(', ')}`;
+      throw new Error(
+        `Failed to load MCP configuration: ${configPath} has no "servers" array (found ${found}). ` +
+        'It was left untouched; fix it, or move it away to start from an empty configuration.',
+      );
+    }
+    return parsed;
   }
 
+  /**
+   * Written to a private temp file beside the config and renamed over it, so a
+   * crash or a full disk leaves the previous config whole, and the file is
+   * 0600 like every other registry here (it carries each server's `env`).
+   * Through a symlink, the link's target is replaced, not the link.
+   */
   static async saveConfig(config: McpConfig): Promise<void> {
     const configPath = this.getMcpConfigPath();
     const dir = path.dirname(configPath);
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
+    const target = await fs.promises.realpath(configPath).catch(() => configPath);
+    const tmp = `${target}.${randomUUID()}.tmp`;
     try {
-      await fs.promises.writeFile(configPath, JSON.stringify(config, null, 2), 'utf-8');
+      const handle = await fs.promises.open(tmp, 'wx', 0o600);
+      try {
+        await handle.writeFile(JSON.stringify(config, null, 2), 'utf-8');
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await fs.promises.rename(tmp, target);
     } catch (error) {
+      await fs.promises.rm(tmp, { force: true }).catch(() => undefined);
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`Failed to save MCP configuration: ${message}`);
     }

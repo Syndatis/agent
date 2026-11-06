@@ -35,6 +35,8 @@ import {
   scopeLabel,
 } from '../lib/workspace-scope';
 
+import CompletionBell from './CompletionBell';
+import ServerRestartButton from './ServerRestartButton';
 import styles from './Sidebar.module.css';
 
 type RecentChat = RecentChatSummary;
@@ -44,10 +46,12 @@ const RECENT_CHATS = 20;
 const RECENT_CHATS_COLLAPSED = 5;
 
 export interface SidebarProps {
+  openSessionId?: string;
   /** Open the workspace overview. `''` = All projects; `undefined` keeps the current selection. */
   onOpenOverview?: (projectId?: string) => void;
   /** Open the dashboard: every task across the projects, its timeline, and the dashboard's chat. */
   onOpenDashboard?: () => void;
+  onSelfImprovement?: () => void;
   /** Open a new chat pre-filed under a scope (general / project / project+task). */
   onScopedChat?: (scope: WorkspaceScope) => void;
   /** The project currently shown in the overview, so its row reads as selected. */
@@ -80,8 +84,10 @@ export interface SidebarProps {
  *     this project" shortcut.
  */
 const Sidebar: React.FC<SidebarProps> = ({
+  openSessionId,
   onOpenOverview,
   onOpenDashboard,
+  onSelfImprovement,
   onScopedChat,
   activeProjectId,
   onNewChat,
@@ -207,6 +213,7 @@ const Sidebar: React.FC<SidebarProps> = ({
     );
 
   const commands: Array<{ key: string; icon: React.ReactNode; label: string; onClick: () => void }> = [
+    { key: 'self-improvement', icon: <AutoAwesome fontSize="small" />, label: 'Self-improvement', onClick: () => onSelfImprovement?.() },
     // A project's overview is its row in Projects below; this is every task's.
     { key: 'dashboard', icon: <Dashboard fontSize="small" />, label: 'Dashboard', onClick: () => handleOpen(onOpenDashboard, 'Dashboard') },
     { key: 'general-chat', icon: <Forum fontSize="small" />, label: 'General chat', onClick: () => handleOpen(() => onScopedChat?.({ projectId: GENERAL_PROJECT_ID, taskId: defaultTaskId(GENERAL_PROJECT_ID) }), 'General chat') },
@@ -301,6 +308,8 @@ const Sidebar: React.FC<SidebarProps> = ({
   return (
     <div className={styles.sidebar}>
       <div className={styles.commandGrid} aria-label="Commands">
+        {onLoadChat && <CompletionBell openId={openSessionId} onOpen={onLoadChat} />}
+        <ServerRestartButton />
         {commands.map((c) => (
           <button key={c.key} className={styles.commandButton} onClick={c.onClick} title={c.label}>
             {c.icon}

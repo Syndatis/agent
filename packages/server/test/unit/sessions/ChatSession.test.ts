@@ -39,6 +39,7 @@ function fakeExecutor(overrides: Partial<{
    */
   getMessages: () => unknown[];
 }> = {}) {
+  const tools = new Map<string, { name: string }>();
   return {
     executeStreaming:
       overrides.executeStreaming ?? vi.fn().mockResolvedValue({ content: 'ok' }),
@@ -47,6 +48,9 @@ function fakeExecutor(overrides: Partial<{
     clearInterrupt: overrides.clearInterrupt ?? vi.fn(),
     setInstrumentation: overrides.setInstrumentation ?? vi.fn(),
     getMessages: overrides.getMessages ?? vi.fn(() => []),
+    getTool: (name: string) => tools.get(name),
+    addTool: (tool: { name: string }) => { tools.set(tool.name, tool); },
+    removeTool: (name: string) => tools.delete(name),
   } as any;
 }
 
@@ -421,6 +425,65 @@ describe("ChatSession — the user's rules", () => {
       setWorkspaceRegistry(null);
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('ChatSession — the notes tools', () => {
+  const NOTES_TOOLS = ['notes_read', 'notes_append', 'notes_set_section'];
+  const dirs: string[] = [];
+  const tempDir = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'chat-notes-tools-'));
+    dirs.push(dir);
+    return dir;
+  };
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a chat with a working directory has them, wrapped for narration; one without has none', () => {
+    const dir = tempDir();
+    const withDir = fakeExecutor();
+    new ChatSession('s1', withDir, new SSEStreamInstrumentation(), { workingDirectory: dir });
+    for (const name of NOTES_TOOLS) {
+      expect(withDir.getTool(name)).toBeDefined();
+      expect(withDir.getTool(name).parameters.map((p: { name: string }) => p.name)).toContain('wfDescription');
+    }
+
+    const without = fakeExecutor();
+    new ChatSession('s2', without, new SSEStreamInstrumentation(), {});
+    for (const name of NOTES_TOOLS) expect(without.getTool(name)).toBeUndefined();
+  });
+
+  test('a chat given a directory later gets them, and one that loaded the plugin keeps its own', () => {
+    const dir = tempDir();
+    const executor = fakeExecutor();
+    const session = new ChatSession('s1', executor, new SSEStreamInstrumentation(), {});
+    session.setWorkingDirectory(dir);
+    for (const name of NOTES_TOOLS) expect(executor.getTool(name)).toBeDefined();
+
+    const own = fakeExecutor();
+    const mine = { name: 'notes_read', description: 'mine', parameters: [], executor: vi.fn() };
+    own.addTool(mine);
+    new ChatSession('s2', own, new SSEStreamInstrumentation(), { workingDirectory: dir, descriptiveMode: false });
+    expect(own.getTool('notes_read')).toBe(mine);
+    expect(own.getTool('notes_append').parameters.map((p: { name: string }) => p.name)).not.toContain('wfDescription');
+  });
+
+  test('notes_read answers from the chat\'s own directory during a turn', async () => {
+    const dir = tempDir();
+    const fs = await import('fs');
+    fs.mkdirSync(join(dir, '.synagent'));
+    fs.writeFileSync(join(dir, '.synagent', 'notes.md'), '# Project Notes\n\n## Known Issues\n- the newest issue\n');
+    let read: unknown;
+    const executor = fakeExecutor({
+      executeStreaming: async () => {
+        read = await executor.getTool('notes_read').executor({ section: 'Known Issues', wfDescription: 'read' });
+        return { content: 'ok' };
+      },
+    });
+    const session = new ChatSession('s1', executor, new SSEStreamInstrumentation(), { workingDirectory: dir });
+    await session.sendMessage('q');
+    expect(read).toContain('the newest issue');
   });
 });
 

@@ -320,34 +320,32 @@ async function persistTextFields(
 
 /**
  * Recovery procedure for a spilled JSON tool result. The spill is readable
- * with the standard fs tools, but neither route is obvious: `fs_search`
- * matches PER LINE (never across lines), so a long value that sits on a single
- * line has to be windowed with per-line regex windows, while the short
- * structural lines come from ordinary line-range reads. `window` is passed in
- * because it is derived from the caller's budget — a window larger than the
- * budget would be spilled again the moment it was returned.
+ * with the standard fs tools: its short structural lines with line ranges,
+ * and a long value, which sits on ONE pretty-printed line, with fs_read's
+ * character windows on that line. `window` is passed in because it is derived
+ * from the caller's budget — a window larger than the budget would be spilled
+ * again the moment it was returned.
  *
- * The windowing rules matter because `fs_search` returns the match from the
- * EARLIEST line that satisfies the pattern. The head pattern (`^.{W}`) needs
- * only `len >= W`, so it always reports the first long line; an interior
- * pattern (`(?<=^.{OFFSET}).{W}`) needs `len >= OFFSET+W` and can therefore
- * land on a LATER line. Without the line-identity rule the caller would splice
- * that later line's text into the first one — a wrong value that still parses.
- * The stop rule (`OFFSET+W >= L`) and the interior-zero reading are what keep
- * the walk from stepping past the line or misreading its end as "no long line".
+ * The windows name their line (`start_line = end_line = N`), so a walk cannot
+ * drift onto another line. The procedure this replaced tiled the line with
+ * fs_search lookbehind patterns (`(?<=^.{OFFSET}).{W}`): those match the
+ * EARLIEST line long enough, which could be a later one (a wrong value that
+ * still parses, unless every probe's line was checked), and they are
+ * quadratic in the line length — 5 s on a 105 KB line, 27 s on an 846 KB one,
+ * synchronously, blocking the server. A character window decodes the file as
+ * a stream: milliseconds at that size. fs_search is still how N is found.
  *
  * `fellBackToDefault` is set when the requested spill directory was not
  * writable and the file landed in the default `~/.synagent/logs` instead —
- * usually outside the fs tools' root, so the hint has to say so.
+ * usually outside the fs tools' root, so the hint has to say so, and the
+ * shell route is what reads it then.
  *
- * The shell route the hint offers is deliberately node, not `tail -c`/`head -c`:
- * those count BYTES, while `column`, the regex `.` and every offset here count
- * UTF-16 code units. On a spill with non-ASCII text (`≤`, `—`, emoji) a byte
- * offset starts in the wrong place — and can split a UTF-8 sequence — so the
- * slice silently disagrees with the window the regex route reports.
- * `String#slice` counts the same units the regex windows do, and the recipe
- * writes with `process.stdout.write` rather than `-p` so the slice is not
- * followed by a newline.
+ * The shell route is deliberately node, not `tail -c`/`head -c`: those count
+ * BYTES, while `start_char`, `column` and the regex `.` count UTF-16 code
+ * units. On a spill with non-ASCII text (`≤`, `—`, emoji) a byte offset starts
+ * in the wrong place — and can split a UTF-8 sequence. `String#slice` counts
+ * the same units, and the recipe writes with `process.stdout.write` rather
+ * than `-p` so the slice is not followed by a newline.
  */
 function buildReadHint(window: number, fullReadRefused: boolean, fellBackToDefault: boolean): string {
   return (
@@ -359,10 +357,9 @@ function buildReadHint(window: number, fullReadRefused: boolean, fellBackToDefau
       ? "A full-file read is refused because the spill exceeds the read tool's 30,720-byte cap; the refusal names total_lines. "
       : 'A full-file read may return it whole; if it is refused as too large, the refusal names total_lines. ') +
     'Call fs_read(path=_fullOutputPath, start_line=1, end_line=1) to learn total_lines, then read the short structural lines with line ranges. ' +
-    'If total_lines is 1 the file is one line, and a line-range read returns it only to be re-spilled as this head preview — skip to the fs_search windows below. ' +
-    `fs_search matches PER LINE (never across lines), so a value on one long line must be windowed within that line. Find that line with fs_search(path=_fullOutputPath, pattern="^.{${window}}", context_lines=0, max_matches=1): the match is the head of the FIRST line of at least ${window} chars; its 1-based line number is "line"; "truncated": true means more qualifying lines exist. If THAT head probe returns match_count 0, no line is that long, so read it with line ranges: fs_read(start_line=N, end_line=N), which has no byte cap. ` +
-    `Window exactly ONE line: the one the head probe returned. Take head pattern="^.{${window}}" (offset 0), then tail pattern=".{${window}}$" (it reports that same line; its column-1+${window} is that line's length L), then middle pattern="(?<=^.{OFFSET}).{${window}}" for OFFSET=${window},${window * 2},... while OFFSET+${window} < L, every call with context_lines=0, max_matches=1. Step OFFSET by ${window} — NOT by the returned "column" (=OFFSET+1, which never advances). Every probe's "line" MUST equal the head probe's: if it changes, the pattern landed on a LATER, longer line — STOP and do not splice that text in. A middle probe's match_count 0 means you stepped past L, not that no line is that long. Each window is ≤${window} chars, so it survives inline. ` +
-    `Cost: tail/middle probes are quadratic in L (seconds at 100 KB, minutes past 500 KB); fs_search's scan is synchronous, so each one blocks the whole server. If L is more than ~5x ${window}, stop and report or narrow the query, don't tile. Cheap shell route (O(${window})): sed -n 'Np' _fullOutputPath | node -e 'process.stdout.write(require("fs").readFileSync(0,"utf8").slice(OFFSET,OFFSET+${window}))' (N = the line's number; slice = UTF-16 units, an emoji is 2; shell_exec is not confined to the working directory).`
+    `A long value sits on ONE line, which a line-range read returns only to be spilled again (total_lines is 1: the whole file is one line). Find it with fs_search(path=_fullOutputPath, pattern="^.{${window}}", context_lines=0, max_matches=1): "line" is the FIRST line of at least ${window} chars; "truncated": true means more such lines exist. If THAT head probe returns match_count 0, no line is that long, so line ranges read everything: fs_read(start_line=N, end_line=N) has no byte cap. ` +
+    `Read line N in character windows: fs_read(path=_fullOutputPath, start_line=N, end_line=N, start_char=OFFSET, max_chars=${window}) starting at OFFSET=0, then setting OFFSET to the returned next_start_char until it is absent; line_chars is the line's length. Do not tile a line with fs_search lookbehind patterns: they are quadratic in its length and block the server. ` +
+    `If fs_read refuses the path: sed -n 'Np' _fullOutputPath | node -e 'process.stdout.write(require("fs").readFileSync(0,"utf8").slice(OFFSET,OFFSET+${window}))' (slice = UTF-16 units, as start_char; an emoji is 2; shell_exec is not confined to the working directory).`
   );
 }
 

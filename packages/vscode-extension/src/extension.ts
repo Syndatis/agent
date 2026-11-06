@@ -283,6 +283,36 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
   });
 
+  // A file the session's runs published (deliverable_publish), opened in the
+  // browser: HTML rendered, PDF in its viewer, markdown as a page. The link
+  // carries its own token; asExternalUri maps a loopback server onto an
+  // address the browser can reach (code-server's port proxy).
+  register('syndatis.openDeliverable', async (item: SessionItem) => {
+    const client = link.client;
+    if (!client || !item?.snapshot) return;
+    try {
+      const list = await client.listDeliverables(item.snapshot.id);
+      type Pick = vscode.QuickPickItem & { href: string };
+      const picks: Pick[] = [
+        { label: '$(folder-opened) All deliverables', description: list.folder, href: list.folderHref },
+        ...list.entries.map((e) => ({
+          label: e.path,
+          description: `${(e.size / 1024).toFixed(1)} KB · ${new Date(e.modified).toLocaleString()}`,
+          href: e.href,
+        })),
+      ];
+      const choice = await vscode.window.showQuickPick(picks, {
+        title: list.entries.length ? 'Open a deliverable in the browser' : 'Nothing published yet: open the (empty) folder?',
+        matchOnDescription: true,
+      });
+      if (!choice) return;
+      const external = await vscode.env.asExternalUri(vscode.Uri.parse(`${client.server}${choice.href}`));
+      await vscode.env.openExternal(external);
+    } catch (err) {
+      showError('list the deliverables', err);
+    }
+  });
+
   register('syndatis.generateSessionTitle', async (item: SessionItem) => {
     const client = link.client;
     if (!client || !item?.snapshot) return;

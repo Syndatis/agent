@@ -1,5 +1,6 @@
 import * as path from 'path';
 
+import { wrapToolForDescriptive } from '@syndatis-agent/core/agents/descriptive-tool';
 import type { LLMExecutor } from '@syndatis-agent/core/classes/LLMExecutor';
 import type { MCPClientWrapper } from '@syndatis-agent/core/classes/MCPClientWrapper';
 import { CompoundInstrumentation, FileInstrumentation } from '@syndatis-agent/core/lib';
@@ -17,7 +18,7 @@ import {
 import { ToolCallEventCorrelator } from '@syndatis-agent/core/lib/ToolCallEventCorrelator';
 import { runWithWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import { appendKnowledgeContext } from '@syndatis-agent/core/plugins/builtin/knowledge-base/index';
-import { appendProjectContext } from '@syndatis-agent/core/plugins/builtin/project-notes/index';
+import { appendProjectContext, createProjectNotesPlugin } from '@syndatis-agent/core/plugins/builtin/project-notes/index';
 import {
   getWorkspaceRegistry,
   runWithWorkspaceScope,
@@ -338,6 +339,7 @@ export class ChatSession extends Session {
     this.delegateCoding = options.delegateCoding;
     this.codingModels = options.codingModels;
     this.descriptiveMode = options.descriptiveMode !== false;
+    this.syncNotesTools();
     this.historyMeta = {
       agentConfig: options.agentConfig,
       modelName: options.modelName,
@@ -1064,7 +1066,24 @@ export class ChatSession extends Session {
   setWorkingDirectory(directory: string): void {
     this.workingDirectory = directory;
     this.syncHistoryArchive();
+    this.syncNotesTools();
     this.refreshProjectContextInSystemPrompt();
+  }
+
+  /**
+   * The notes tools, wherever the notes block can be injected: a chat with a
+   * working directory. The block tells the model to read the rest with
+   * notes_read and to record findings with the notes tools, yet only chats
+   * that asked for the `project-notes` plugin had them, which no desktop chat
+   * and no self-improvement stage did. Without a directory they could only
+   * fail, so they are not offered.
+   */
+  private syncNotesTools(): void {
+    if (!this.workingDirectory) return;
+    for (const tool of createProjectNotesPlugin().tools) {
+      if (this.executor.getTool(tool.name)) continue;
+      this.executor.addTool(this.descriptiveMode ? wrapToolForDescriptive(tool) : tool);
+    }
   }
 
   /**

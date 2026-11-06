@@ -1,14 +1,18 @@
 import type { Application } from 'express';
 
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
+import { DELIVERABLES_ROUTE, type DeliverableLinker } from '../services/DeliverableLinks.js';
 import type { KnowledgeConsolidation } from '../services/KnowledgeConsolidation.js';
 import { knowledgeMcpBridge, KNOWLEDGE_MCP_PATH } from '../services/KnowledgeMcpBridge.js';
+import type { ServerRestart } from '../services/ServerRestart.js';
 import type { SessionStore } from '../services/SessionStore.js';
 import type { SessionManager } from '../sessions/SessionManager.js';
 
 import { createChatHistoryRouter } from './chatHistoryRoutes.js';
+import { createCompletionRouter } from './completionRoutes.js';
 import { createConnectionsRouter } from './connectionsRoutes.js';
 import { createDashboardRouter } from './dashboardRoutes.js';
+import { createDeliverablesRouter } from './deliverablesRoutes.js';
 import { createExecutorRouter } from './executorRoutes.js';
 import { createHardwareQueueRouter } from './hardwareQueueRoutes.js';
 import { createKnowledgeRouter } from './knowledgeRoutes.js';
@@ -18,9 +22,11 @@ import { createPersonasRouter } from './personasRoutes.js';
 import { createPluginsRouter } from './pluginsRoutes.js';
 import { createProjectFilesRouter } from './projectFilesRoutes.js';
 import { createPromptsRouter } from './promptsRoutes.js';
+import { createSelfImprovementRouter } from './selfImprovementRoutes.js';
 import { createSessionsRouter } from './sessionsRoutes.js';
 import { createStateMachinesRouter } from './stateMachinesRoutes.js';
 import { createStreamTicketsRouter } from './streamTickets.js';
+import { createSystemRouter } from './systemRoutes.js';
 import { createWorkflowEditorRouter } from './workflowEditorRoutes.js';
 import { createWorkflowHistoryRouter } from './workflowHistoryRoutes.js';
 import { createWorkflowsRouter } from './workflowsRoutes.js';
@@ -32,6 +38,9 @@ export interface MountRoutesOptions {
   sessionStore: SessionStore;
   /** The scheduled knowledge-base consolidation, behind /api/knowledge/duplicates. */
   consolidation?: KnowledgeConsolidation;
+  restart?: ServerRestart;
+  /** Signs and resolves deliverable links; without it /api/deliverables is not mounted. */
+  deliverables?: DeliverableLinker;
 }
 
 /**
@@ -42,6 +51,9 @@ export interface MountRoutesOptions {
  * dependencies through `options`.
  */
 export function mountRoutes(app: Application, options: MountRoutesOptions): void {
+  app.use('/api/self-improvement', createSelfImprovementRouter(options.sessionManager));
+  app.use('/api/session-completions', createCompletionRouter(options.chatHistoryStore, options.sessionStore));
+  if (options.restart) app.use('/api/system', createSystemRouter(options.restart));
   app.use(KNOWLEDGE_MCP_PATH, knowledgeMcpBridge.router());
   app.use('/api/connections', createConnectionsRouter());
   app.use('/api/executors', createExecutorRouter());
@@ -49,6 +61,7 @@ export function mountRoutes(app: Application, options: MountRoutesOptions): void
   app.use('/api/mcp-servers', createMcpServersRouter());
   app.use('/api/plugins', createPluginsRouter());
   app.use('/api/project-files', createProjectFilesRouter(options.sessionManager));
+  if (options.deliverables) app.use(DELIVERABLES_ROUTE, createDeliverablesRouter(options.deliverables));
   app.use('/api/stream-tickets', createStreamTicketsRouter());
   app.use('/api/models', createModelRouter());
   app.use('/api/prompts', createPromptsRouter());

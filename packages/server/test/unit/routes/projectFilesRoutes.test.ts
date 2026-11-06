@@ -84,3 +84,103 @@ describe('projectFilesRoutes containment', () => {
     expect(res.status).toBe(403);
   });
 });
+
+describe('projectFilesRoutes /raw', () => {
+  let sandbox: string;
+  let root: string;
+
+  beforeEach(async () => {
+    sandbox = await fs.mkdtemp(path.join(os.tmpdir(), 'project-files-raw-'));
+    root = path.join(sandbox, 'project');
+    await fs.mkdir(path.join(root, '.synagent', 'reports'), { recursive: true });
+    await fs.writeFile(path.join(root, 'report.html'), '<h1>Hi</h1><script>alert(1)</script>');
+    await fs.writeFile(path.join(root, 'doc.pdf'), Buffer.from('%PDF-1.4\n%\xff\xfe\n0123456789'));
+    await fs.writeFile(path.join(root, 'notes.md'), '# Title\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<script>x()</script>\n');
+    await fs.writeFile(path.join(root, 'pic.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0]));
+    await fs.writeFile(path.join(root, '.synagent', 'reports', 'r.txt'), 'dot dir');
+    await fs.writeFile(path.join(sandbox, 'outside.html'), 'secret');
+  });
+
+  afterEach(async () => {
+    await fs.rm(sandbox, { recursive: true, force: true });
+  });
+
+  const raw = (query: Record<string, string>) => request(buildApp(root)).get('/api/project-files/raw').query(query);
+
+  test('serves HTML inline, sandboxed, with scripts off', async () => {
+    const res = await raw({ path: path.join(root, 'report.html'), sessionId: 'chat-1' });
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toBe('text/html; charset=utf-8');
+    expect(res.headers['content-disposition']).toMatch(/^inline; filename="report.html"/);
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.headers['content-security-policy']).toMatch(/^sandbox allow-downloads;/);
+    expect(res.headers['content-security-policy']).toContain("script-src 'none'");
+    expect(res.headers['cache-control']).toBe('private, no-cache');
+    expect(res.text).toContain('<h1>Hi</h1>');
+  });
+
+  test('serves a PDF unsandboxed (the viewer refuses a sandbox) and honours ranges', async () => {
+    const res = await raw({ path: path.join(root, 'doc.pdf'), sessionId: 'chat-1' });
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toBe('application/pdf');
+    expect(res.headers['content-security-policy']).toBeUndefined();
+    expect(res.headers['accept-ranges']).toBe('bytes');
+    const part = await request(buildApp(root)).get('/api/project-files/raw')
+      .query({ path: path.join(root, 'doc.pdf'), sessionId: 'chat-1' }).set('Range', 'bytes=0-3')
+      .buffer(true).parse((r, cb) => { const chunks: Buffer[] = []; r.on('data', (c: Buffer) => chunks.push(c)); r.on('end', () => cb(null, Buffer.concat(chunks))); });
+    expect(part.status).toBe(206);
+    expect((part.body as Buffer).toString('latin1')).toBe('%PDF');
+  });
+
+  test('markdown is source by default and a sandboxed page with render=1', async () => {
+    const plain = await raw({ path: path.join(root, 'notes.md'), sessionId: 'chat-1' });
+    expect(plain.headers['content-type']).toBe('text/markdown; charset=utf-8');
+    const page = await raw({ path: path.join(root, 'notes.md'), sessionId: 'chat-1', render: '1' });
+    expect(page.status).toBe(200);
+    expect(page.headers['content-type']).toBe('text/html; charset=utf-8');
+    expect(page.headers['content-security-policy']).toContain("script-src 'none'");
+    expect(page.text).toContain('<h1>Title</h1>');
+    expect(page.text).toContain('<table>');
+    expect(page.text).not.toContain('<script>x()');
+  });
+
+  test('images get their type; a dot directory is served; relative paths are under the root', async () => {
+    const png = await raw({ path: 'pic.png', sessionId: 'chat-1' });
+    expect(png.status).toBe(200);
+    expect(png.headers['content-type']).toBe('image/png');
+    const dot = await raw({ path: path.join(root, '.synagent', 'reports', 'r.txt'), sessionId: 'chat-1' });
+    expect(dot.status).toBe(200);
+    expect(dot.text).toBe('dot dir');
+  });
+
+  test('download=1 asks the browser to save', async () => {
+    const res = await raw({ path: path.join(root, 'report.html'), sessionId: 'chat-1', download: '1' });
+    expect(res.headers['content-disposition']).toMatch(/^attachment;/);
+  });
+
+  test('confinement: session required, outside 403, symlink escape 403, missing 404, directory 400', async () => {
+    expect((await raw({ path: path.join(root, 'report.html') })).status).toBe(400);
+    expect((await raw({ path: path.join(sandbox, 'outside.html'), sessionId: 'chat-1' })).status).toBe(403);
+    await fs.symlink(path.join(sandbox, 'outside.html'), path.join(root, 'link.html'));
+    expect((await raw({ path: path.join(root, 'link.html'), sessionId: 'chat-1' })).status).toBe(403);
+    expect((await raw({ path: path.join(root, 'nope.html'), sessionId: 'chat-1' })).status).toBe(404);
+    expect((await raw({ path: path.join(root, '.synagent'), sessionId: 'chat-1' })).status).toBe(400);
+    expect((await raw({ path: path.join(root, 'report.html'), sessionId: 'other' })).status).toBe(404);
+  });
+
+  test('is behind requireAuth', async () => {
+    const app = express();
+    app.use('/api/project-files', createProjectFilesRouter(managerFor(root)));
+    const res = await request(app).get('/api/project-files/raw').query({ path: path.join(root, 'report.html'), sessionId: 'chat-1' });
+    expect(res.status).toBe(401);
+  });
+
+  test('rejects files over 50 MB before reading or streaming them', async () => {
+    const handle = await fs.open(path.join(root, 'large.md'), 'w');
+    await handle.truncate(50 * 1024 * 1024 + 1);
+    await handle.close();
+    const res = await raw({ path: 'large.md', sessionId: 'chat-1', render: '1' });
+    expect(res.status).toBe(413);
+    expect(res.body.size).toBe(50 * 1024 * 1024 + 1);
+  });
+});

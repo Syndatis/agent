@@ -33,6 +33,15 @@ describe('tauri.conf.json content security policies', () => {
     });
   }
 
+  for (const key of ['csp', 'devCsp'] as const) {
+    it(`${key} lets the project folder frame a deliverable or a file's object URL`, () => {
+      // Without frame-src the policy falls back to default-src 'self', and an
+      // HTML or PDF preview from the server (or a blob:) shows nothing.
+      const sources = directive(conf.app.security[key], 'frame-src');
+      for (const source of ['blob:', 'http:', 'https:']) expect(sources, key).toContain(source);
+    });
+  }
+
   it('grants the HTTP plugin any host on any port, over http and https', () => {
     // URLPattern semantics: a pattern without a port matches only the scheme's
     // default port, so `http://**` refused `http://192.0.2.20:3333` while

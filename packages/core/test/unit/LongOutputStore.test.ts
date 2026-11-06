@@ -46,61 +46,33 @@ function windowFromHint(hint: string): number {
 type SearchMatch = { line: number; column: number; match: string };
 
 /**
- * The recovery procedure `_readHint` documents, driven through the REAL
- * fs_search handler, returning the reconstructed first long line.
- *
- * `stopRule` applies the hint's `while OFFSET+window < L` bound (L read from
- * the tail probe). `lineGuard` applies the hint's one-line rule: every probe's
- * `line` must equal the head probe's, and the walk stops when it changes.
- *
- * With both off this is the walk the EARLIER hint described — step OFFSET by
- * the window until no match, take whatever line each probe returned — which
- * splices a second, longer line's text into the first.
+ * The recovery procedure `_readHint` documents, driven through the REAL fs
+ * tools: the head probe names the first long line, and fs_read's character
+ * windows on THAT line, stepped by the window, are joined until one names no
+ * next_start_char.
  */
-async function recoverFirstLongLine(
-  fullPath: string,
-  window: number,
-  opts: { stopRule: boolean; lineGuard: boolean },
-): Promise<string> {
-  const search = async (pattern: string) => {
-    const res = await runFileSystemTool('fs_search', {
+async function recoverFirstLongLine(fullPath: string, window: number): Promise<string> {
+  const head = await runFileSystemTool('fs_search', {
+    path: fullPath,
+    pattern: `^.{${window}}`,
+    context_lines: 0,
+    max_matches: 1,
+  });
+  const line = (head.matches as SearchMatch[])[0].line;
+  let joined = '';
+  for (let offset = 0; ;) {
+    const part = await runFileSystemTool('fs_read', {
       path: fullPath,
-      pattern,
-      context_lines: 0,
-      max_matches: 1,
+      start_line: line,
+      end_line: line,
+      start_char: offset,
+      max_chars: window,
     });
-    return res as unknown as { match_count: number; matches?: SearchMatch[] };
-  };
-
-  const head = await search(`^.{${window}}`);
-  const headMatch = head.matches![0];
-  const targetLine = headMatch.line;
-
-  // The tail probe reports the same line, and its column-1+window is that
-  // line's length L.
-  const tail = await search(`.{${window}}$`);
-  const tailMatch = tail.matches![0];
-  const lineLength = tailMatch.column - 1 + window;
-
-  const pieces: Array<{ offset: number; text: string }> = [
-    { offset: headMatch.column - 1, text: headMatch.match },
-  ];
-  for (let offset = window; opts.stopRule ? offset + window < lineLength : true; offset += window) {
-    const m = await search(`(?<=^.{${offset}}).{${window}}`);
-    if (m.match_count === 0) break; // stepped past the end of the line
-    const mm = m.matches![0];
-    if (opts.lineGuard && mm.line !== targetLine) break; // landed on a later line
-    pieces.push({ offset: mm.column - 1, text: mm.match });
+    expect(part).toMatchObject({ ok: true, line });
+    joined += part.content as string;
+    if (part.next_start_char === undefined) return joined;
+    offset = Number(part.next_start_char);
   }
-  pieces.push({ offset: tailMatch.column - 1, text: tailMatch.match });
-
-  // Place each window at its offset; a later window overwrites an earlier one.
-  pieces.sort((a, b) => a.offset - b.offset);
-  const chars = new Array<string>(lineLength).fill('\u0000');
-  for (const { offset, text } of pieces) {
-    for (let i = 0; i < text.length; i++) chars[offset + i] = text[i];
-  }
-  return chars.join('');
 }
 
 describe('captureToolResult — structure-aware tool-result truncation', () => {
@@ -280,9 +252,9 @@ describe('captureToolResult — structure-aware tool-result truncation', () => {
 
   test('_readHint names the head read, the derived windows, and the empty-result fallback', async () => {
     const content = JSON.stringify({ items: Array.from({ length: 2000 }, (_, i) => ({ i })) });
-    // 4,000 chars is the smallest budget at which the hint still fits: it is
-    // ~2,200 chars, so the tiny-budget branch drops it below that (see the
-    // over-budget test). The window is still DERIVED from the budget.
+    // A 4,000-char budget still fits the hint (~1,400 chars); the tiny-budget
+    // branch drops it below that (see the over-budget test). The window is
+    // still DERIVED from the budget.
     const maxChars = 4000;
     const r = await captureToolResult(content, { maxChars });
     const envelope = JSON.parse(r.text) as Record<string, unknown>;
@@ -296,45 +268,26 @@ describe('captureToolResult — structure-aware tool-result truncation', () => {
     // Line-range read, for the structural lines / total_lines.
     expect(hint).toContain('start_line=1');
     expect(hint).toContain('end_line=1');
-    // Search-based windowing — the half nothing told the agent about. The
-    // head of the first qualifying line, its tail, and stepped interior
-    // windows, all at the derived size.
-    expect(hint).toContain('fs_search');
-    expect(hint).toContain(`^.{${window}}`);
-    expect(hint).toContain(`.{${window}}$`);
-    expect(hint).toContain(`(?<=^.{OFFSET}).{${window}}`);
-    // Says the search is per line (so the agent knows which line it hit).
-    expect(hint).toContain('PER LINE');
-    // The clause that exists to stop the agent stepping OFFSET by the returned
-    // `column` (which re-anchors at OFFSET+1 and never advances). A hint with
-    // that inverted — the exact bug the text guards against — fails here.
-    expect(hint).toContain('NOT by the returned "column"');
-    expect(hint).toContain('OFFSET+1');
-    // The empty-result fallback, scoped to the HEAD probe (an interior probe's
-    // 0 means something else — see below).
+    // Finding the long line: the head probe at the derived window.
+    expect(hint).toContain(`fs_search(path=_fullOutputPath, pattern="^.{${window}}"`);
+    // The empty-result fallback, and the single-line case (a line-range read
+    // of the long line is spilled again).
     expect(hint).toContain('THAT head probe returns match_count 0');
     expect(hint).toContain('no byte cap');
-    // The single-line case is called out (a single-line read re-spills).
     expect(hint).toContain('total_lines is 1');
-    // N2: the procedure windows exactly ONE line, and every probe's `line` must
-    // match the head probe's or the walk has landed on a later, longer line.
-    // Without this the reconstruction silently splices that line's text in.
-    expect(hint).toContain('exactly ONE line');
-    expect(hint).toMatch(/Every probe's "line" MUST equal the head probe's/);
-    expect(hint).toMatch(/if it changes, the pattern landed on a LATER, longer line — STOP/);
-    // N2/N4: the stopping rule and what an INTERIOR 0 means.
-    expect(hint).toContain(`while OFFSET+${window} < L`);
-    expect(hint).toMatch(/A middle probe's match_count 0 means you stepped past L, not that no line is that long/);
-    // Item 3: a cost ceiling and the cheap shell route.
-    expect(hint).toMatch(/quadratic in L/);
-    expect(hint).toMatch(/If L is more than ~5x \d+, stop and report/);
+    // Reading it: character windows on THAT line (so a walk cannot drift onto
+    // a later, longer one), stepped by the window until the last.
+    expect(hint).toContain(`start_line=N, end_line=N, start_char=OFFSET, max_chars=${window}`);
+    expect(hint).toContain('starting at OFFSET=0');
+    expect(hint).toContain('setting OFFSET to the returned next_start_char until it is absent');
+    // The lookbehind tiling it replaced is named as what not to do, not offered.
+    expect(hint).not.toContain('(?<=^.{OFFSET})');
+    expect(hint).toMatch(/Do not tile a line with fs_search lookbehind patterns: they are quadratic/);
+    // The shell route slices by UTF-16 code unit — the unit start_char, the
+    // regex `.` and fs_search's column use. `tail -c`/`head -c` count BYTES,
+    // so on non-ASCII text they start in the wrong place. The recipe writes
+    // with process.stdout.write, not `-p`, so no newline follows the slice.
     expect(hint).toContain("sed -n 'Np'");
-    // The shell route must slice by UTF-16 code unit — the unit `column`, the
-    // regex `.` and every offset in the hint use. `tail -c`/`head -c` count
-    // BYTES, so on a spill with non-ASCII text they start in the wrong place
-    // and return a shifted window (the same class of harm as a silent splice).
-    // The recipe writes with process.stdout.write, not `-p`, so the slice is
-    // not followed by a newline.
     expect(hint).toContain(
       "node -e 'process.stdout.write(require(\"fs\").readFileSync(0,\"utf8\").slice(OFFSET,OFFSET+",
     );
@@ -366,17 +319,10 @@ describe('captureToolResult — structure-aware tool-result truncation', () => {
     expect(preview.length).toBeGreaterThan(maxChars * 0.8);
   });
 
-  // The two tests below drive the REAL fs_read / fs_search handlers over a
+  // The tests below drive the REAL fs_read / fs_search handlers over a
   // persisted spill and recover the payload using only the steps _readHint
-  // documents. They are the coverage the review found missing: the hint test
-  // pins wording, these pin the procedure.
-  //
-  // Both use a 4,000-char budget (window 2,000) rather than the production
-  // 45,000. The tail/middle search patterns are quadratic in the line length
-  // (measured: `.{20000}$` takes ~2.8 s on a 105 KB line and ~27 s on an
-  // 846 KB one), so a production-budget fixture of the same shape would make
-  // this test take tens of seconds. The procedure is identical at any budget;
-  // only the window differs.
+  // documents. The hint test pins wording, these pin the procedure. Most use a
+  // 4,000-char budget (window 2,000); the production budget has its own test.
 
   test('the documented steps recover a kb-get-shaped body from the REAL fs tools (one long line)', async () => {
     const body = Array.from({ length: 300 }, (_, i) => `line ${i}: ${'q'.repeat(20)}`).join('\n');
@@ -417,38 +363,8 @@ describe('captureToolResult — structure-aware tool-result truncation', () => {
       const foundMatches = found.matches as Array<{ line: number; column: number; match: string }>;
       expect(foundMatches[0].line).toBe(longIndex + 1);
 
-      // Step 3 (hint): tile the long line with head + stepped middles + tail,
-      // placing each window by its documented offset (column - 1).
-      const pieces: Array<{ offset: number; text: string }> = [
-        { offset: foundMatches[0].column - 1, text: foundMatches[0].match },
-      ];
-      for (let offset = window; offset < longLine.length; offset += window) {
-        const m = await runFileSystemTool('fs_search', {
-          path: fullPath,
-          pattern: `(?<=^.{${offset}}).{${window}}`,
-          context_lines: 0,
-          max_matches: 1,
-        });
-        if (m.match_count === 0) break;
-        const mm = (m.matches as Array<{ column: number; match: string }>)[0];
-        pieces.push({ offset: mm.column - 1, text: mm.match });
-        if (mm.column - 1 + window >= longLine.length) break;
-      }
-      const tail = await runFileSystemTool('fs_search', {
-        path: fullPath,
-        pattern: `.{${window}}$`,
-        context_lines: 0,
-        max_matches: 1,
-      });
-      const tm = (tail.matches as Array<{ column: number; match: string }>)[0];
-      pieces.push({ offset: tm.column - 1, text: tm.match });
-
-      // Reassemble the long line byte-exactly from the windows.
-      const reconstructed = new Array<string>(longLine.length).fill('\u0000');
-      for (const { offset, text } of pieces) {
-        for (let i = 0; i < text.length; i++) reconstructed[offset + i] = text[i];
-      }
-      const line = reconstructed.join('');
+      // Step 3 (hint): character windows on that line, stepped by the window.
+      const line = await recoverFirstLongLine(fullPath, window);
       expect(line).toBe(longLine);
 
       // ...and decode the body out of the reconstructed line.
@@ -461,10 +377,9 @@ describe('captureToolResult — structure-aware tool-result truncation', () => {
 
   test('match_count 0 (no line as wide as the window) falls back to line-range reads', async () => {
     // The many-short-lines shape: a kb_query-style result whose every
-    // pretty-printed line is shorter than the window. All three search
-    // patterns return 0, so the hint's fallback (plain line ranges, no byte
-    // cap) is the only route — the case issue 1 of the review found the old
-    // hint silent about.
+    // pretty-printed line is shorter than the window. The head probe returns
+    // 0, so the hint's fallback (plain line ranges, no byte cap) is the route
+    // — the case issue 1 of the review found the old hint silent about.
     const original = {
       ok: true,
       entries: Array.from({ length: 50 }, (_, i) => ({
@@ -488,15 +403,13 @@ describe('captureToolResult — structure-aware tool-result truncation', () => {
       const lines = persisted.split('\n');
       expect(lines.every((line) => line.length < window)).toBe(true);
 
-      for (const pattern of [`^.{${window}}`, `.{${window}}$`, `(?<=^.{${window}}).{${window}}`]) {
-        const res = await runFileSystemTool('fs_search', {
-          path: fullPath,
-          pattern,
-          context_lines: 0,
-          max_matches: 1,
-        });
-        expect(res.match_count).toBe(0);
-      }
+      const probe = await runFileSystemTool('fs_search', {
+        path: fullPath,
+        pattern: `^.{${window}}`,
+        context_lines: 0,
+        max_matches: 1,
+      });
+      expect(probe.match_count).toBe(0);
 
       // The fallback the hint names: read line ranges (no byte cap).
       const first = await runFileSystemTool('fs_read', {
@@ -517,16 +430,16 @@ describe('captureToolResult — structure-aware tool-result truncation', () => {
   });
 
   test.skipIf(process.platform === 'win32')(
-    "the hint's shell route slices the same UTF-16 units the fs_search column reports",
+    "the hint's shell route slices the same UTF-16 units as fs_read's character window",
     async () => {
       // The recipe used to be `tail -c +$((OFFSET+1)) | head -c W`: both count
       // BYTES, while `column` and the regex `.` count UTF-16 code units. On a
       // line with non-ASCII text the byte route starts in the wrong place and
       // returns a shifted window — silently wrong, like the splice the
-      // one-line guard fixed. This runs the recipe the hint NOW gives, over a
-      // line full of multibyte characters, and requires it to equal the window
-      // fs_search reports for the same offset; the byte recipe it replaced must
-      // not.
+      // splice the old one-line guard fixed. This runs the recipe the hint
+      // NOW gives, over a line full of multibyte characters, and requires it
+      // to equal fs_read's window at the same offset; the byte recipe it
+      // replaced must not.
       const multibyte = 'αβ≤—'.repeat(600); // 2,400 chars / 6,000 bytes
       const original = { ok: true, entry: { content: multibyte + 'M'.repeat(4000) } };
       const content = JSON.stringify(original);
@@ -545,8 +458,8 @@ describe('captureToolResult — structure-aware tool-result truncation', () => {
         // character offset cannot agree.
         expect(Buffer.byteLength(longLine, 'utf8')).toBeGreaterThan(longLine.length);
 
-        // The head probe names the line; the interior probe is the window the
-        // shell recipe has to reproduce.
+        // The head probe names the line; fs_read's window at offset = window is
+        // what the shell recipe has to reproduce.
         const head = await runFileSystemTool('fs_search', {
           path: fullPath,
           pattern: `^.{${window}}`,
@@ -554,14 +467,16 @@ describe('captureToolResult — structure-aware tool-result truncation', () => {
           max_matches: 1,
         });
         const lineNumber = (head.matches as Array<{ line: number }>)[0].line;
-        const interior = await runFileSystemTool('fs_search', {
+        const offset = window;
+        const viaRead = await runFileSystemTool('fs_read', {
           path: fullPath,
-          pattern: `(?<=^.{${window}}).{${window}}`,
-          context_lines: 0,
-          max_matches: 1,
+          start_line: lineNumber,
+          end_line: lineNumber,
+          start_char: offset,
+          max_chars: window,
         });
-        const match = (interior.matches as Array<{ column: number; match: string }>)[0];
-        const offset = match.column - 1;
+        const match = { match: viaRead.content as string };
+        expect(match.match).toBe(longLine.slice(offset, offset + window));
 
         // The recipe, taken out of the hint and specialised for this call.
         const recipe = /sed -n 'Np' _fullOutputPath \| node -e '[^']*'/.exec(hint);
@@ -636,7 +551,7 @@ describe('captureToolResult — structure-aware tool-result truncation', () => {
     });
   });
 
-  test('two long lines: the one-line guard keeps the second line out of the first', async () => {
+  test('two long lines: windows on the named line keep the second line out of the first', async () => {
     // N2: `content` is ~1.5 windows and `evidence` is > 2 windows. The head
     // probe returns the CONTENT line, but an interior probe at OFFSET=window
     // needs len >= 2*window, so it lands on the EVIDENCE line and reports its
@@ -681,31 +596,12 @@ describe('captureToolResult — structure-aware tool-result truncation', () => {
 
       const longLine = lines[headMatch.line - 1];
 
-      // The documented procedure (stop rule + one-line guard) reconstructs A.
-      const documented = await recoverFirstLongLine(fullPath, window, {
-        stopRule: true,
-        lineGuard: true,
-      });
+      // The documented procedure names line A in every window, so it
+      // reconstructs A where an offset-only walk over fs_search spliced in B.
+      const documented = await recoverFirstLongLine(fullPath, window);
       expect(documented).toBe(longLine);
       const trimmed = documented.trim().replace(/,$/, '');
       expect(JSON.parse(trimmed.slice(trimmed.indexOf(': ') + 2))).toBe(body);
-
-      // The GUARD alone (no stop rule — i.e. an agent that does not know L yet)
-      // still returns A: it stops the moment a probe reports a different line.
-      const guardOnly = await recoverFirstLongLine(fullPath, window, {
-        stopRule: false,
-        lineGuard: true,
-      });
-      expect(guardOnly).toBe(longLine);
-
-      // Mutation evidence, kept in the test: WITHOUT the guard the walk takes
-      // the interior probe's slice and the first line comes back wrong. This is
-      // the old hint's procedure, and it is why the guard is load-bearing.
-      const unguarded = await recoverFirstLongLine(fullPath, window, {
-        stopRule: false,
-        lineGuard: false,
-      });
-      expect(unguarded.slice(0, longLine.length)).not.toBe(longLine);
     });
   });
 
@@ -714,12 +610,9 @@ describe('captureToolResult — structure-aware tool-result truncation', () => {
     // long line shorter than the production window, so the production window,
     // the fullReadRefused branch and the real cost path were never exercised.
     //
-    // That cost is real: an interior probe `(?<=^.{offset}).{window}` makes the
-    // regex engine re-scan `offset` characters at every position of a 46,000-
-    // character line, so each probe is on the order of a billion steps and the
-    // walk runs several. Under two seconds on a workstation, over the 5 s
-    // default on a CI runner — hence the timeout below, not a smaller body:
-    // a smaller body would no longer exceed two production windows.
+    // The lookbehind walk this replaced took seconds here (each interior
+    // probe re-scans `offset` characters at every position); character
+    // windows decode the file once per window.
     const maxChars = 45000;
     const window = 20000;
     const body = 'x'.repeat(46000); // longer than two production windows
@@ -741,13 +634,10 @@ describe('captureToolResult — structure-aware tool-result truncation', () => {
       const longLine = lines.find((line) => line.length >= window)!;
       expect(longLine).toBeDefined();
 
-      const documented = await recoverFirstLongLine(fullPath, window, {
-        stopRule: true,
-        lineGuard: true,
-      });
+      const documented = await recoverFirstLongLine(fullPath, window);
       expect(documented).toBe(longLine);
       const trimmed = documented.trim().replace(/,$/, '');
       expect(JSON.parse(trimmed.slice(trimmed.indexOf(': ') + 2))).toBe(body);
     });
-  }, 60_000);
+  });
 });

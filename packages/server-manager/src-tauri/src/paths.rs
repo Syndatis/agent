@@ -124,13 +124,11 @@ mod tests {
     }
 
     #[test]
-    fn gives_up_outside_a_checkout() {
-        // A directory with no workspace marker anywhere above it inside the cap.
-        let stray = std::env::temp_dir().join("syndatis-paths-stray");
+    fn gives_up_outside_the_discovery_depth() {
+        let stray = std::env::temp_dir().join("syndatis-paths-stray").join("nested/".repeat(13));
         let _ = std::fs::remove_dir_all(&stray);
         std::fs::create_dir_all(&stray).expect("temp dir");
-        // /tmp itself must not be a workspace for this to mean anything.
-        assert!(!is_workspace(std::path::Path::new("/tmp")));
+        assert!(!is_workspace(&stray));
         assert_eq!(ascend_to_workspace(&stray), None);
     }
 

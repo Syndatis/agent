@@ -14,6 +14,10 @@ export function readSessionLink(): string | null {
   return isSessionId(id) ? id : null;
 }
 
+export function initialViewFromLinks(sessionId = readSessionLink()): 'session' | 'dashboard' {
+  return sessionId ? 'session' : 'dashboard';
+}
+
 export function updateSessionLink(sessionId: string | null): void {
   const url = new URL(window.location.href);
   url.searchParams.delete('project');
@@ -54,7 +58,6 @@ export function readDashboardLink(): boolean {
 export function updateDashboardLink(): void {
   const url = new URL(window.location.href);
   url.searchParams.delete('session');
-  url.searchParams.delete('project');
   url.searchParams.set('view', 'dashboard');
   try { window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`); }
   catch { /* Some embedded webviews do not expose browser history. */ }

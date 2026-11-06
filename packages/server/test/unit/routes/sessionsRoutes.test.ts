@@ -277,7 +277,7 @@ describe('sessionsRoutes', () => {
     }));
     const executor = () => ({
       executeStreaming: vi.fn(), setSystemPrompt: vi.fn(), interrupt: vi.fn(), clearInterrupt: vi.fn(),
-      setInstrumentation: vi.fn(), getMessages: vi.fn(() => []),
+      setInstrumentation: vi.fn(), getMessages: vi.fn(() => []), getTool: vi.fn(), addTool: vi.fn(),
     }) as any;
     function chat(id: string, withLog: boolean, extra: Record<string, unknown> = {}) {
       const sse = new SSEStreamInstrumentation();

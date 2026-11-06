@@ -873,6 +873,27 @@ identical results) and stop at 45 s with `truncated: true`.
   function calls, `function_call_output`). OpenAI itself was not reachable
   (no credits), so encrypted reasoning is covered by the unit tests only.
 
+#### Mistral (`MistralLLMExecutor`, the official SDK)
+
+- **Tools go as JSON-schema objects.** Our `parameters` is a list; the SDK
+  refuses one before sending ("expected record, received array"), so every
+  chat on a Mistral connection failed every turn (2026-11-05).
+- **An assistant message with no content and no tool calls is left out**:
+  the API refuses it (400 "must have either content or tool_calls"), and a
+  turn that only reasoned leaves one. Foreign tool-call ids, a user message
+  after tool results and a system message mid-history are all accepted now.
+- **The context window comes from the models endpoint** (once per executor,
+  unless the connection declares `contextWindow`): the name table had 32k for
+  models of 128k–1M. An overflow ("Prompt P > N maximum context length") is
+  compacted for and retried, as in the OpenAI executor.
+- Requests run under the executor's abort signal (Stop reaches one in
+  flight); streamed tool calls are joined by `index`; the stream's own usage
+  is recorded; content chunks (`thinking`, `text`) are read; `maxTokens` is
+  sent only when the connection sets one.
+- `.claude/mistral-probe/` (local, not committed) replays request shapes and
+  a stored chat against the live API; `test/unit/mistralExecutor.test.ts`
+  covers the executor offline.
+
 #### Connection Adapters (provider quirks)
 
 - **File**: `packages/core/src/services/ConnectionAdapters.ts`
@@ -1033,6 +1054,50 @@ identical results) and stop at 45 s with `truncated: true`.
 - **Who holds what:** `GET /api/hardware-queue` lists each resource's
   holders (session title, label, `heldMs`) and waiters. Before it, the only
   way to ask was an agent's own tool call.
+
+#### Deliverables: files runs publish for the user
+
+`core/src/services/deliverables.ts`, plugin `plugins/builtin/deliverables/`,
+server `services/DeliverableLinks.ts`, `routes/deliverablesRoutes.ts`,
+`routes/rawFile.ts`; desktop `components/ProjectFolderView.tsx`.
+
+- **Where they go.** `.synagent/deliverables/` under the working directory,
+  beside the other working data, out of the project's own tree.
+  `deliverable_publish` writes `content` under `name`, or copies a `source`
+  file or folder (a folder keeps an HTML page with its assets; its
+  `index.html` is linked). `deliverable_list` lists them. Every chat has
+  both, persona subagents too (list only when read-only), and Claude Code /
+  Codex delegates through the knowledge bridge (list only for read-only
+  coding runs), whose instructions name it. Destination paths and copied
+  source folders cannot contain symlinks.
+  Abilities `deliverable:write` / `deliverable:read`.
+- **Links carry a bearer credential.** `/api/deliverables/<session>/<token>/<path>`:
+  the token is an HMAC of the session id under `SESSION_SECRET`, so a link
+  opens in a new tab, in any client's iframe and in the VS Code extension,
+  and a page's relative links resolve to more of the folder. A link reads
+  that session's entire deliverables folder (realpath-confined, `..` refused),
+  never the rest of its directory, and lasts as long as the secret and the
+  session do. Anyone with a link can browse that folder without signing in;
+  share it only with intended readers. A workflow run links through its parent chat. Links are
+  built on `SYNDATIS_PUBLIC_URL`, else `http://127.0.0.1:$PORT`; clients
+  rebuild them from `href` on their own server address. `GET
+  /api/deliverables?sessionId=` and `/link` (both authenticated) list and
+  look them up.
+- **Agent HTML is untrusted and served from the API's origin**, so every
+  rendered type except PDF goes out under `Content-Security-Policy:
+  sandbox`: an opaque origin, no cookies or storage of the app, no API (CORS
+  admits no `null` origin), scripts off. `?scripts=1` turns them on, still
+  sandboxed. PDF is not sandboxed (Chromium refuses its viewer in a
+  sandbox); `nosniff` on everything. Markdown opens rendered (micromark,
+  raw HTML escaped; `?raw=1` for the source).
+- **Any project file** has `GET /api/project-files/raw?sessionId=&path=`
+  (authenticated, same confinement as `/read`, streamed with ranges, same
+  headers; 50 MB per file, including rendered markdown). The folder view frames HTML (sandboxed; ⚡ runs scripts) and PDF
+  from it as an object URL, renders markdown, and in its 📦 mode lists the
+  deliverables, framed by their links, with copy-link and open-in-new-tab.
+  HTML object URLs opened in a new tab stay inside a sandboxed wrapper;
+  the client checks response MIME types before creating previews. The Tauri
+  CSPs carry `frame-src` for this.
 
 #### MCP Integration
 

@@ -11,6 +11,7 @@ import ConnectionEditor from './components/ConnectionEditor';
 import FirstRunSetup from './components/FirstRunSetup';
 import MCPServerEditor from './components/MCPServerEditor';
 import PersonaEditor from './components/PersonaEditor';
+import SelfImprovementForm from './components/SelfImprovementForm';
 import Sidebar from './components/Sidebar';
 import SystemPromptGenerator from './components/SystemPromptGenerator';
 import TaskDashboard from './components/TaskDashboard';
@@ -34,7 +35,7 @@ import {
   updatePersona,
   type WorkspaceScope,
 } from './lib/api';
-import { readDashboardLink, readProjectLink, readSessionLink, updateDashboardLink, updateProjectLink, updateSessionLink } from './lib/session-links';
+import { initialViewFromLinks, readProjectLink, readSessionLink, updateDashboardLink, updateProjectLink, updateSessionLink } from './lib/session-links';
 import { isTauriMobile, resolveSurface } from './lib/surface';
 import MobileApp from './mobile/MobileApp';
 
@@ -198,7 +199,7 @@ export function App() {
   // request out of every component is already authenticated.
   const [authReady, setAuthReady] = useState(false);
   const [initialSessionId] = useState(readSessionLink);
-  const [viewMode, setViewMode] = useState<ViewMode>(initialSessionId ? 'session' : readDashboardLink() ? 'dashboard' : 'workspace');
+  const [viewMode, setViewMode] = useState<ViewMode>(() => initialViewFromLinks(initialSessionId));
   const [workspaceProjectId, setWorkspaceProjectId] = useState(() => readProjectLink() ?? '');
   const [launcherMode, setLauncherMode] = useState<LauncherMode>('chat');
   // When set, the launcher opens pre-filed under this scope (a project/task
@@ -213,6 +214,7 @@ export function App() {
     else updateSessionLink(viewMode === 'session' ? activeSessionId : null);
   }, [surface, viewMode, activeSessionId, workspaceProjectId]);
   const [showWorkflowEditor, setShowWorkflowEditor] = useState(false);
+  const [showSelfImprovement, setShowSelfImprovement] = useState(false);
   const [showConnectionEditor, setShowConnectionEditor] = useState(false);
   const [showPersonaEditor, setShowPersonaEditor] = useState(false);
   const [showMcpEditor, setShowMcpEditor] = useState(false);
@@ -399,6 +401,8 @@ export function App() {
           <Sidebar
             onOpenOverview={handleOpenOverview}
             onOpenDashboard={() => setViewMode('dashboard')}
+            onSelfImprovement={() => setShowSelfImprovement(true)}
+            openSessionId={viewMode === 'session' ? activeSessionId ?? undefined : undefined}
             onScopedChat={(scope) => void startScopedChat(scope)}
             activeProjectId={viewMode === 'workspace' ? workspaceProjectId : undefined}
             onNewChat={() => openLauncher('chat')}
@@ -413,7 +417,10 @@ export function App() {
           />
         </div>
         <div className="MainContentContainer">
-          {viewMode === 'dashboard' && <TaskDashboard onOpenSession={handleOpenSession} onOpenProject={handleOpenProject} />}
+          {viewMode === 'dashboard' && <TaskDashboard onOpenSession={handleOpenSession} onOpenProject={handleOpenProject} onSelfImprovement={() => setShowSelfImprovement(true)} />}
+          {showSelfImprovement && <SelfImprovementForm onClose={() => setShowSelfImprovement(false)} onCreated={(id) => {
+            setShowSelfImprovement(false); setChatListVersion((version) => version + 1); handleOpenSession(id);
+          }} />}
           {viewMode === 'workspace' && <WorkspaceHub onOpenSession={handleOpenSession} projectId={workspaceProjectId} onNewChat={(scope) => void startScopedChat(scope)} />}
           {viewMode === 'launcher' && (
             <AgentSessionLauncher

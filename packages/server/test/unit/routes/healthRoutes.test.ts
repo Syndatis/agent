@@ -58,7 +58,7 @@ describe('GET /api/health', () => {
   test('exposes nothing but the documented fields', async () => {
     const res = await request(buildApp()).get('/api/health');
     expect(Object.keys(res.body).sort()).toEqual(
-      ['host', 'managed', 'pid', 'port', 'startedAt', 'status', 'uptimeSeconds', 'version'].sort(),
+      ['bootId', 'host', 'managed', 'pid', 'port', 'startedAt', 'status', 'uptimeSeconds', 'version'].sort(),
     );
   });
 });

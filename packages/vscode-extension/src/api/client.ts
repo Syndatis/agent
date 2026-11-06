@@ -383,6 +383,18 @@ export class SyndatisClient {
   // ---- projects and tasks (the user's grouping of their work) ----
 
   /**
+   * What a session's deliverables folder holds (files its runs published for
+   * the user), newest first. Each `href` opens without credentials.
+   */
+  async listDeliverables(sessionId: string): Promise<{
+    folder: string;
+    folderHref: string;
+    entries: Array<{ path: string; size: number; modified: string; href: string }>;
+  }> {
+    return this.request(`/api/deliverables?sessionId=${encodeURIComponent(sessionId)}`);
+  }
+
+  /**
    * Every project with its tasks already attached, so the Sessions tree can
    * be built from one round trip rather than one per project.
    */

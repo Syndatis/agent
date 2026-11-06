@@ -84,6 +84,24 @@ describe('staticBundle fallback', () => {
     expect(res.text).not.toContain('data-test="spa-root"');
   });
 
+  test('a bundle inside a dot directory still serves index.html', async () => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'synagent-web-dot-'));
+    const dotted = path.join(parent, '.local', 'bundle');
+    try {
+      fs.mkdirSync(dotted, { recursive: true });
+      fs.writeFileSync(path.join(dotted, 'index.html'), INDEX_HTML, 'utf-8');
+      const app = express();
+      mountStaticBundle(app, { bundleDir: dotted, log: () => {} });
+      for (const route of ['/', '/some/nested/route']) {
+        const res = await request(app).get(route);
+        expect(res.status).toBe(200);
+        expect(res.text).toContain('data-test="spa-root"');
+      }
+    } finally {
+      fs.rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
   test('no bundle present → middleware does not install', async () => {
     const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'synagent-web-empty-'));
     try {

@@ -10,7 +10,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import WorkspaceHub from '../components/WorkspaceHub';
 import { getDashboardChat } from '../lib/api';
 import { errorText } from '../lib/error-text';
-import { readProjectLink, readSessionLink, updateProjectLink, updateSessionLink } from '../lib/session-links';
+import { readDashboardLink, readProjectLink, readSessionLink, updateProjectLink, updateSessionLink } from '../lib/session-links';
 import { detectSpeechBackend, type SpeechBackend } from '../lib/speech';
 import { useDashboard } from '../lib/useDashboard';
 
@@ -52,7 +52,7 @@ function currentServerUrl(): string {
 function openedFromLinks(): Opened | null {
   const id = readSessionLink();
   const projectId = readProjectLink();
-  return id ? { name: 'session', id } : projectId ? { name: 'workspace', projectId } : null;
+  return id ? { name: 'session', id } : projectId && !readDashboardLink() ? { name: 'workspace', projectId } : null;
 }
 
 const TABS: Array<{ id: Tab; label: string; icon: React.ReactNode }> = [
@@ -65,10 +65,7 @@ const TABS: Array<{ id: Tab; label: string; icon: React.ReactNode }> = [
 export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> = ({
   detectSpeech = detectSpeechBackend,
 }) => {
-  const [tab, setTab] = useState<Tab>(() => {
-    const saved = readSetting(TAB_KEY);
-    return saved === 'sessions' || saved === 'ask' || saved === 'settings' ? saved : 'now';
-  });
+  const [tab, setTab] = useState<Tab>('now');
   const [opened, setOpened] = useState<Opened | null>(openedFromLinks);
   useEffect(() => {
     if (opened?.name === 'workspace') updateProjectLink(opened.projectId || null);

@@ -2,6 +2,7 @@ import * as fsSync from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { createInterface } from 'readline';
+import { StringDecoder } from 'string_decoder';
 
 import type { Tool } from '../../../classes/LLMExecutor.js';
 import { getEffectiveWorkingDirectory } from '../../../lib/working-directory.js';
@@ -21,6 +22,13 @@ import { toolFailure as fail, toolSuccess as succeed } from '../tool-response.js
 const DEFAULT_MAX_READ_BYTES = 30 * 1024; // 30 KB
 const MAX_LINE_RANGE_LINES = 5000;
 const DEFAULT_MAX_GLOB_RESULTS = 1000;
+/**
+ * Widest character window fs_read returns, and the default when only
+ * `start_char` is given: it survives inline once JSON-escaped in the result.
+ */
+const MAX_CHAR_WINDOW = 20_000;
+/** A character window decodes from the start of the file, so the file is bounded. */
+const MAX_CHAR_SCAN_BYTES = 256 * 1024 * 1024;
 /** How many regex-match contexts fs_search returns by default. */
 const DEFAULT_MAX_SEARCH_MATCHES = 50;
 /** Default surrounding-context lines per fs_search hit. */
@@ -43,6 +51,78 @@ async function scanLines(
     }
   }
   return { totalLines, selected };
+}
+
+const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
+const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+
+/**
+ * An offset that falls between the two halves of a surrogate pair, moved back
+ * to the pair's start. Both ends of a window snap the same way, so windows
+ * stepped by their size neither lose nor repeat a character.
+ */
+function snapToCodePoint(text: string, offset: number): number {
+  return offset > 0 && offset < text.length &&
+    isLowSurrogate(text.charCodeAt(offset)) && isHighSurrogate(text.charCodeAt(offset - 1))
+    ? offset - 1
+    : offset;
+}
+
+/** Stream one UTF-16 window while counting the file or selected line. */
+async function readCharWindow(
+  file: string,
+  start: number,
+  maxChars: number,
+  selectedLine?: number,
+): Promise<{ totalChars: number; totalLines: number; start: number; end: number; content: string }> {
+  const decoder = new StringDecoder('utf8');
+  const parts: string[] = [];
+  let consumed = 0;
+  let scannedBytes = 0;
+  let from = start;
+  let to = start + maxChars;
+  let located = false;
+  const take = (text: string) => {
+    const lo = consumed;
+    const hi = lo + text.length;
+    if (!located && start >= lo && start < hi) {
+      from = lo + snapToCodePoint(text, start - lo);
+      const width = isHighSurrogate(text.charCodeAt(from - lo)) ? 2 : 1;
+      to = from + Math.max(maxChars, width);
+      located = true;
+    }
+    if (to >= lo && to < hi) to = lo + snapToCodePoint(text, to - lo);
+    if (from < hi && to > lo && from < to) parts.push(text.slice(Math.max(from, lo) - lo, Math.min(to, hi) - lo));
+    consumed = hi;
+  };
+  let lineNumber = 1;
+  let totalLines = 0;
+  let skipLF = false;
+  const decode = (text: string) => {
+    if (!text) return;
+    if (selectedLine === undefined) { take(text); return; }
+    if (skipLF && text.startsWith('\n')) text = text.slice(1);
+    if (!text) { skipLF = false; return; }
+    skipLF = text.endsWith('\r');
+    let offset = 0;
+    for (const match of text.matchAll(/\r\n|\r|\n/g)) {
+      if (lineNumber === selectedLine) take(text.slice(offset, match.index));
+      totalLines = lineNumber++;
+      offset = match.index + match[0].length;
+    }
+    if (offset < text.length) {
+      if (lineNumber === selectedLine) take(text.slice(offset));
+      totalLines = lineNumber;
+    }
+  };
+  for await (const chunk of fsSync.createReadStream(file)) {
+    scannedBytes += (chunk as Buffer).length;
+    if (scannedBytes > MAX_CHAR_SCAN_BYTES) throw new Error('Character window scan exceeded the 256 MiB limit; use shell_exec.');
+    decode(decoder.write(chunk as Buffer));
+  }
+  decode(decoder.end());
+  const first = Math.min(from, consumed);
+  return { totalChars: consumed, totalLines, start: first, end: Math.max(first, Math.min(to, consumed)), content: parts.join('') };
 }
 
 function resolvePath(p: string): string {
@@ -108,9 +188,10 @@ function createReadTool(): Tool {
   return {
     name: 'fs_read',
     description:
-      `Read a file from disk. Two modes:\n` +
+      `Read a file from disk. Three modes:\n` +
       `  • Full-file: omit start_line/end_line. The whole file is returned but only up to ${DEFAULT_MAX_READ_BYTES} bytes; files larger than that fail with the total line count so you can ask for a window.\n` +
       `  • Line-range: pass start_line and end_line (1-indexed, inclusive). Always works regardless of file size — use this for big files.\n` +
+      `  • Character window: pass start_char (and max_chars, at most ${MAX_CHAR_WINDOW}) for characters of the whole file, or with start_line = end_line for characters of that ONE line — the way to read a line too long to return whole (a minified file, a one-line JSON value). Offsets count UTF-16 units, as String#slice and fs_search's column do; the result names total_chars (or line_chars) and next_start_char. Continue at next_start_char; boundaries keep emoji whole (a one-unit window may return two units).\n` +
       `To find content within a file use fs_search; to find files by name use fs_glob. Reading a 50K-line file end-to-end is almost never the right tool.`,
     parameters: [
       { name: 'path', type: 'string', description: 'Absolute or working-directory-relative file path', required: true },
@@ -126,6 +207,19 @@ function createReadTool(): Tool {
         type: 'number',
         description:
           '1-indexed last line to include (inclusive). Use together with start_line for the line-range mode.',
+        required: false,
+      },
+      {
+        name: 'start_char',
+        type: 'number',
+        description:
+          '0-based first character of a character window (UTF-16 units). Alone: within the whole file; with start_line = end_line: within that line.',
+        required: false,
+      },
+      {
+        name: 'max_chars',
+        type: 'number',
+        description: `Size of the character window (default and maximum ${MAX_CHAR_WINDOW}).`,
         required: false,
       },
       {
@@ -155,11 +249,63 @@ function createReadTool(): Tool {
           ? Math.min(args.max_bytes, DEFAULT_MAX_READ_BYTES)
           : DEFAULT_MAX_READ_BYTES;
       const encoding = (typeof args.encoding === 'string' ? args.encoding : 'utf-8') as BufferEncoding;
+      const charWindow = args.start_char !== undefined || args.max_chars !== undefined;
 
       try {
         const resolved = resolvePath(target);
         const stat = await fs.stat(resolved);
         if (!stat.isFile()) return fail(`Not a regular file: ${resolved}`);
+
+        if (charWindow) {
+          const startChar = args.start_char ?? 0;
+          const maxChars = args.max_chars ?? MAX_CHAR_WINDOW;
+          if (typeof startChar !== 'number' || !Number.isSafeInteger(startChar) || startChar < 0) {
+            return fail('start_char must be a whole number >= 0.');
+          }
+          if (typeof maxChars !== 'number' || !Number.isSafeInteger(maxChars) || maxChars < 1) {
+            return fail('max_chars must be a whole number >= 1.');
+          }
+          if (maxChars > MAX_CHAR_WINDOW) {
+            return fail(`max_chars is capped at ${MAX_CHAR_WINDOW.toLocaleString()}; read a longer stretch in several windows.`);
+          }
+          if (encoding !== 'utf-8' && encoding !== 'utf8') return fail('A character window reads UTF-8 text only.');
+          if (stat.size > MAX_CHAR_SCAN_BYTES) {
+            return fail(
+              `A character window decodes the file from its start, and this one is ${stat.size.toLocaleString()} bytes ` +
+              `(limit ${MAX_CHAR_SCAN_BYTES.toLocaleString()}); use line ranges or shell_exec.`,
+            );
+          }
+          if (args.start_line !== undefined || args.end_line !== undefined) {
+            if (!Number.isSafeInteger(args.start_line) || (args.start_line as number) < 1 || args.start_line !== args.end_line) {
+              return fail('A character window covers the whole file, or ONE line: pass start_line and end_line equal, as positive whole numbers.');
+            }
+            const window = await readCharWindow(resolved, startChar, maxChars, startLine);
+            if (startLine! > window.totalLines) return fail(`Line ${startLine} is past the end of the file (${window.totalLines.toLocaleString()} lines).`);
+            return succeed({
+              path: resolved,
+              size: stat.size,
+              total_lines: window.totalLines,
+              line: startLine,
+              line_chars: window.totalChars,
+              start_char: window.start,
+              end_char: window.end,
+              ...(window.end < window.totalChars ? { next_start_char: window.end } : {}),
+              content: window.content,
+              mode: 'char_window',
+            });
+          }
+          const window = await readCharWindow(resolved, startChar, maxChars);
+          return succeed({
+            path: resolved,
+            size: stat.size,
+            total_chars: window.totalChars,
+            start_char: window.start,
+            end_char: window.end,
+            ...(window.end < window.totalChars ? { next_start_char: window.end } : {}),
+            content: window.content,
+            mode: 'char_window',
+          });
+        }
 
         // Line-range mode wins when *either* bound is set so a single
         // misspelled param still lands the LLM in the safer code path.

@@ -107,7 +107,10 @@ export function mountStaticBundle(app: Application, opts: StaticBundleOptions = 
         return next();
       }
     }
-    res.sendFile(indexHtml, (err) => {
+    // Relative to `root`: given an absolute path, `send` refuses it with a 404
+    // when ANY segment starts with a dot, so a bundle under a dot directory
+    // (~/.local/…, a checkout's .synagent/…) answered every route with 404.
+    res.sendFile("index.html", { root: bundleDir }, (err) => {
       if (err) next(err);
     });
   });

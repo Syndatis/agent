@@ -142,6 +142,7 @@ export const runCodingAgent: CodingRunner = async (run, emit, permission, signal
   const knowledge = knowledgeMcpBridge.issue({
     sessionId: run.sessionId ?? 'coding-task', provider: run.provider, projectDirectory: run.projectDirectory,
     projectId: run.projectId ?? 'general', taskId: run.taskId ?? `${run.projectId ?? 'general'}:default`,
+    readOnly: run.access !== 'workspace-write',
   }, signal);
   // The user's global and project rules go ahead of everything else we add:
   // into Claude Code's system prompt, and at the head of Codex's input — the

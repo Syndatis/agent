@@ -8,6 +8,7 @@ import { Router, type Request, type Response } from 'express';
 import type { SessionManager } from '../sessions/SessionManager.js';
 
 import { requireAuth } from './auth.js';
+import { sendRawFile } from './rawFile.js';
 
 /**
  * Project filesystem browsing. Mounted at /api/project-files.
@@ -23,6 +24,10 @@ import { requireAuth } from './auth.js';
  * unrestricted (needed to pick a project root). File *reads* require a
  * session id and derive the permitted root from that session. Callers cannot
  * choose or omit the security boundary.
+ *
+ * `/raw` serves a file's own bytes (content type, inline, ranges) for the
+ * folder view's HTML/PDF preview and "open in a new tab"; see rawFile.ts for
+ * the sandbox it goes out under.
  *
  * `/root` GET/PUT read and write the global default project directory
  * (`PROJECT_ROOT` in ~/.synagent/.env) that the chat launcher pre-fills.
@@ -59,9 +64,28 @@ function resolveAbs(p: string): string {
 }
 
 /** True iff `child` is `root` or nested under it (both already absolute). */
-function isWithin(root: string, child: string): boolean {
+export function isWithin(root: string, child: string): boolean {
   const rel = path.relative(root, child);
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+export type SessionRootResult =
+  | { ok: true; root: string }
+  | { ok: false; status: number; error: string };
+
+/**
+ * The real path of a session's server-owned project directory. Chats and
+ * coding sessions carry one; a workflow run does not.
+ */
+export async function sessionProjectRoot(manager: SessionManager, sessionId: string): Promise<SessionRootResult> {
+  const session = manager.getSession(sessionId) ?? await manager.getOrResumeSession(sessionId);
+  if (!session) return { ok: false, status: 404, error: `Session '${sessionId}' not found.` };
+  const snapshot = session.getSnapshot();
+  const configuredRoot = snapshot.metadata?.projectDirectory;
+  if (snapshot.type !== 'chat' || typeof configuredRoot !== 'string' || !configuredRoot.trim()) {
+    return { ok: false, status: 409, error: 'The session does not have a project directory.' };
+  }
+  return { ok: true, root: await fs.realpath(resolveAbs(configuredRoot)) };
 }
 
 async function projectRootForRequest(
@@ -74,23 +98,24 @@ async function projectRootForRequest(
     res.status(400).json({ error: 'Query param `sessionId` is required.' });
     return null;
   }
-  const session = manager.getSession(sessionId) ?? await manager.getOrResumeSession(sessionId);
-  if (!session) {
-    res.status(404).json({ error: `Session '${sessionId}' not found.` });
+  const result = await sessionProjectRoot(manager, sessionId);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
     return null;
   }
-  const snapshot = session.getSnapshot();
-  const configuredRoot = snapshot.metadata?.projectDirectory;
-  if (snapshot.type !== 'chat' || typeof configuredRoot !== 'string' || !configuredRoot.trim()) {
-    res.status(409).json({ error: 'The session does not have a project directory.' });
-    return null;
-  }
-  return fs.realpath(resolveAbs(configuredRoot));
+  return result.root;
 }
 
-async function resolveExistingWithin(root: string, requestedPath: string): Promise<string | null> {
-  const target = await fs.realpath(resolveAbs(requestedPath));
+export async function resolveExistingWithin(root: string, requestedPath: string): Promise<string | null> {
+  const target = await fs.realpath(path.isAbsolute(requestedPath) || requestedPath.startsWith('~')
+    ? resolveAbs(requestedPath)
+    : path.resolve(root, requestedPath));
   return isWithin(root, target) ? target : null;
+}
+
+export function isNotFound(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR' || (err as { status?: unknown } | null)?.status === 404;
 }
 
 /** Heuristic: a NUL byte in the first chunk marks the buffer as binary. */
@@ -219,6 +244,36 @@ export function createProjectFilesRouter(manager: SessionManager): Router {
       });
     } catch (err) {
       next(err);
+    }
+  });
+
+  // A file's own bytes, for a browser to render. Same confinement as /read;
+  // streamed up to 50 MB, with range requests honoured.
+  router.get('/raw', async (req, res, next) => {
+    try {
+      const raw = typeof req.query.path === 'string' ? req.query.path.trim() : '';
+      if (!raw) {
+        res.status(400).json({ error: 'Query param `path` is required.' });
+        return;
+      }
+      const root = await projectRootForRequest(req, res, manager);
+      if (!root) return;
+      const file = await resolveExistingWithin(root, raw);
+      if (!file) {
+        res.status(403).json({ error: 'Path is outside the permitted project root.' });
+        return;
+      }
+      if (!(await fs.stat(file)).isFile()) {
+        res.status(400).json({ error: 'Path is not a regular file.' });
+        return;
+      }
+      await sendRawFile(req, res, file, {
+        download: req.query.download === '1',
+        renderMarkdown: req.query.render === '1',
+      });
+    } catch (err) {
+      if (isNotFound(err)) res.status(404).json({ error: 'No such file.' });
+      else next(err);
     }
   });
 

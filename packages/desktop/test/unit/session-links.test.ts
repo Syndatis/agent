@@ -1,9 +1,29 @@
 /** @vitest-environment jsdom */
 import { afterEach, expect, test } from 'vitest';
 
-import { projectHref, readProjectLink, readSessionLink, sessionHref, updateProjectLink, updateSessionLink } from '../../src/lib/session-links';
+import { initialViewFromLinks, projectHref, readDashboardLink, readProjectLink, readSessionLink, sessionHref, updateDashboardLink, updateProjectLink, updateSessionLink } from '../../src/lib/session-links';
 
 afterEach(() => window.history.replaceState(null, '', '/'));
+
+test.each([
+  ['', 'dashboard'], ['?session=sess_a', 'session'], ['?view=dashboard', 'dashboard'],
+  ['?view=dashboard&session=sess_a', 'session'], ['?project=my-project', 'dashboard'],
+])('initial view for %s is %s', (search, expected) => {
+  window.history.replaceState(null, '', `/${search}`);
+  expect(initialViewFromLinks()).toBe(expected);
+});
+
+test('dashboard persistence keeps project scope and the next launch on the dashboard', () => {
+  window.history.replaceState(null, '', '/agent/?project=my-project&surface=desktop#anchor');
+  updateDashboardLink();
+  expect(readProjectLink()).toBe('my-project');
+  expect(readDashboardLink()).toBe(true);
+  expect(initialViewFromLinks()).toBe('dashboard');
+  expect(window.location.hash).toBe('#anchor');
+  updateSessionLink('sess_a');
+  expect(initialViewFromLinks()).toBe('session');
+  expect(readDashboardLink()).toBe(false);
+});
 
 test('session links preserve the web base path and surface and replace the current session', () => {
   window.history.replaceState(null, '', '/agent/?surface=desktop&session=old');

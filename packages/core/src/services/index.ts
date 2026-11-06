@@ -14,6 +14,7 @@ export * from "./knowledge/index.js";
 export * from "./workspace/index.js";
 export * from "./session-history.js";
 export * from "./hardware-queue.js";
+export * from "./deliverables.js";
 export * from "./AdhocWorkflowService.js";
 export * from "./HitlResponseCache.js";
 export * from "./LongOutputStore.js";

@@ -460,6 +460,12 @@ importers:
       express-session:
         specifier: ^1.19.0
         version: 1.19.0
+      micromark:
+        specifier: 4.0.2
+        version: 4.0.2
+      micromark-extension-gfm:
+        specifier: 3.0.0
+        version: 3.0.0
       openai:
         specifier: ^6.45.0
         version: 6.45.0(ws@8.21.0(bufferutil@4.0.9)(utf-8-validate@5.0.10))(zod@4.6.7)

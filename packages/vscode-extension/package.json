@@ -150,6 +150,12 @@
         "icon": "$(edit)"
       },
       {
+        "command": "syndatis.openDeliverable",
+        "title": "Open Deliverable…",
+        "category": "Syndatis",
+        "icon": "$(file-media)"
+      },
+      {
         "command": "syndatis.generateSessionTitle",
         "title": "Generate Title from Transcript",
         "category": "Syndatis",
@@ -533,6 +539,11 @@
           "group": "inline@0"
         },
         {
+          "command": "syndatis.openDeliverable",
+          "when": "view == syndatis.sessions && viewItem =~ /^session\\.chat\\b/",
+          "group": "0_open@2"
+        },
+        {
           "command": "syndatis.generateSessionTitle",
           "when": "view == syndatis.sessions && viewItem =~ /^session\\b/",
           "group": "1_modify@1"
@@ -693,6 +704,10 @@
         },
         {
           "command": "syndatis.renameSession",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.openDeliverable",
           "when": "false"
         },
         {
