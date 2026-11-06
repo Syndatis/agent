@@ -61,7 +61,8 @@ export type McpServerConfig = {
   metadata?: Record<string, unknown>;
 };
 
-export type ModelId = { id: string };
+/** A listed model; `reasoning` when the provider's listing says whether it reasons (Mistral). */
+export type ModelId = { id: string; reasoning?: boolean };
 
 export type {
   SessionEvent,

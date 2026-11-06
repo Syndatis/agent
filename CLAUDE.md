@@ -878,14 +878,41 @@ identical results) and stop at 45 s with `truncated: true`.
 - **Tools go as JSON-schema objects.** Our `parameters` is a list; the SDK
   refuses one before sending ("expected record, received array"), so every
   chat on a Mistral connection failed every turn (2026-11-05).
-- **An assistant message with no content and no tool calls is left out**:
-  the API refuses it (400 "must have either content or tool_calls"), and a
-  turn that only reasoned leaves one. Foreign tool-call ids, a user message
-  after tool results and a system message mid-history are all accepted now.
-- **The context window comes from the models endpoint** (once per executor,
-  unless the connection declares `contextWindow`): the name table had 32k for
-  models of 128k–1M. An overflow ("Prompt P > N maximum context length") is
-  compacted for and retried, as in the OpenAI executor.
+- **An assistant message with no content, no tool calls and no reasoning
+  sent back is left out**: the API refuses it (400 "must have either content
+  or tool_calls"). Foreign tool-call ids, a user message after tool results
+  and a system message mid-history are all accepted now.
+- **The model card comes from the models endpoint** (once per model): the
+  context window, unless the connection declares `contextWindow` (the name
+  table had 32k for models of 128k–1M), and whether the model reasons. An
+  overflow ("Prompt P > N maximum context length") is compacted for and
+  retried, as in the OpenAI executor.
+- **A reasoning model gets its reasoning back** as the `thinking` chunk it
+  came in, before the text (minus repeated sentences, `reasoningToSend`).
+  Mistral's docs: dropping the trace across turns degrades the model. It used
+  to go out as `reasoning_content`, which the SDK's schema strips, so no
+  Mistral model ever saw its earlier reasoning. A model that does not reason
+  (`mistral-large-2512`) gets none. Tool results carry the call's `name`.
+- **Effort and sampling.** `reasoning_effort` goes out as `reasoningEffort`
+  (`reasoningEfforts('mistral')` lists the SDK's values; Large 4 takes low,
+  medium, high, and the API names them when refusing one), except to a model
+  whose card says it does not reason: a connection's effort stays on the
+  executor when a session picks another model. A connection's own effort
+  (`reasoningEffort`) is set in the desktop connection form, which offers none
+  for such a model and saved connections without it (an effort set in the
+  file was dropped on the next save); the session picker shows it as the
+  model default (`defaultEffort`). Temperature and
+  top-p go only when set: `createExecutor` gives every other provider 0.7 /
+  0.9, which overrode each Mistral model's own default (0.3 for Large 3, 1.0
+  for Large 4 and Medium).
+- **Retries are per request** (`send`): a transient failure is retried on the
+  connection's policy, a 429 over most of a minute (4 s doubling to 60 s, six
+  times), and a stream that has begun is not retried. The base class's
+  whole-turn retry is off for Mistral (`setRetryPolicy` is overridden): it
+  rolled the history back to before the prompt while files the turn had
+  edited stayed edited. `mistral-large-latest` is `mistral-large-2512`, at 15
+  requests a minute on this account, so a tool loop ran into 429s within a
+  minute; `mistral-large-4` allows 1,000.
 - Requests run under the executor's abort signal (Stop reaches one in
   flight); streamed tool calls are joined by `index`; the stream's own usage
   is recorded; content chunks (`thinking`, `text`) are read; `maxTokens` is

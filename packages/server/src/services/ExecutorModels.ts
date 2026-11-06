@@ -46,8 +46,20 @@ async function discoverModels(executor: TaskExecutor, connectionId?: string): Pr
       }
     };
     let timer: NodeJS.Timeout | undefined;
-    const rows = await Promise.race([listing(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Model discovery timed out')), 10_000); })]).finally(() => clearTimeout(timer));
-    return { models: [...configured, ...rows.filter((row) => row.id !== connection.model).map((row) => ({ id: row.id, name: row.id, efforts }))], efforts };
+    const rows: Array<{ id: string; reasoning?: boolean }> = await Promise.race([listing(), new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('Model discovery timed out')), 10_000); })]).finally(() => clearTimeout(timer));
+    // A model the listing says does not reason takes no effort; one that does
+    // runs at the connection's own effort when the session picks none.
+    const effortsOf = (id: string) => {
+      const own = rows.find((row) => row.id === id)?.reasoning === false ? [] : efforts;
+      return { efforts: own, ...(connection.reasoningEffort && own.includes(connection.reasoningEffort) ? { defaultEffort: connection.reasoningEffort } : {}) };
+    };
+    return {
+      models: [
+        ...configured.map((row) => ({ ...row, ...effortsOf(row.id) })),
+        ...rows.filter((row) => row.id !== connection.model).map((row) => ({ id: row.id, name: row.id, ...effortsOf(row.id) })),
+      ],
+      efforts,
+    };
   } catch { return { models: configured, efforts, warning: 'Could not fetch this connection’s model list. Its configured model and custom IDs remain available.' }; }
 }
 

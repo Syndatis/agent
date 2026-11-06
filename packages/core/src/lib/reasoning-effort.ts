@@ -3,6 +3,8 @@ import type { LLMExecutor } from '../classes/LLMExecutor.js';
 export function reasoningEfforts(provider: string): string[] {
   if (provider === 'anthropic') return ['low', 'medium', 'high', 'xhigh', 'max'];
   if (provider === 'gemini') return ['minimal', 'low', 'medium', 'high'];
+  // The SDK's values; each model takes some (Large 4: low, medium, high) and the API names them when refusing one.
+  if (provider === 'mistral') return ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
   if (['openai', 'openai-compatible', 'openrouter', 'chutes', 'ollama', 'lmstudio'].includes(provider)) {
     return ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
   }

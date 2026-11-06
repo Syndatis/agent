@@ -46,3 +46,33 @@ test('keeps the configured Opus default available when discovery fails', async (
   vi.mocked(query).mockImplementation(() => { throw new Error('Offline'); });
   expect(await getExecutorModels('claude-code')).toMatchObject({ defaultModel: 'opus', models: [], warning: expect.any(String) });
 });
+
+test('a Mistral model that does not reason is offered no effort', async () => {
+  const { ConnectionService } = await import('@syndatis-agent/core/services');
+  const { ModelService } = await import('../../../src/services/ModelService.js');
+  vi.spyOn(ConnectionService, 'getConnection').mockResolvedValue({ id: 'm1', name: 'Mistral', provider: 'mistral', model: 'mistral-large-latest', apiKey: 'k' } as never);
+  vi.spyOn(ModelService, 'listMistralModels').mockResolvedValue([
+    { id: 'mistral-large-latest', reasoning: false },
+    { id: 'mistral-large-4', reasoning: true },
+  ]);
+  const catalog = await getExecutorModels('syndatis', 'm1');
+  expect(catalog.models.map((m) => [m.id, m.efforts])).toEqual([
+    ['mistral-large-latest', []],
+    ['mistral-large-4', ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']],
+  ]);
+});
+
+test('a connection\'s own effort is the default of each model that takes it', async () => {
+  const { ConnectionService } = await import('@syndatis-agent/core/services');
+  const { ModelService } = await import('../../../src/services/ModelService.js');
+  vi.spyOn(ConnectionService, 'getConnection').mockResolvedValue({ id: 'm2', name: 'Mistral', provider: 'mistral', model: 'mistral-large-4', reasoningEffort: 'high', apiKey: 'k' } as never);
+  vi.spyOn(ModelService, 'listMistralModels').mockResolvedValue([
+    { id: 'mistral-large-4', reasoning: true },
+    { id: 'mistral-large-latest', reasoning: false },
+  ]);
+  const catalog = await getExecutorModels('syndatis', 'm2');
+  expect(catalog.models.map((m) => [m.id, m.defaultEffort])).toEqual([
+    ['mistral-large-4', 'high'],
+    ['mistral-large-latest', undefined],
+  ]);
+});

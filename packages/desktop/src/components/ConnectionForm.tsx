@@ -1,14 +1,20 @@
+import { reasoningEfforts } from '@syndatis-agent/core/lib/reasoning-effort';
 import { ConnectionConfig, type ConnectionModalities } from '@syndatis-agent/core/types/connection';
 import React, { useState, useEffect } from 'react';
 
 
-import { fetchModels } from '../lib/api';
+import { fetchModels, type ModelId } from '../lib/api';
 
 import styles from './ConnectionForm.module.css';
 import Select from './Select';
 
 /** Providers that speak OpenAI's APIs, and so can use either Chat Completions or Responses. */
 const OPENAI_FAMILY = ['openai', 'openai-compatible', 'openrouter', 'chutes', 'lmstudio', 'ollama'];
+
+/** An effort level as the session picker names it. */
+function effortLabel(effort: string): string {
+  return effort === 'xhigh' ? 'Extra high' : effort.charAt(0).toUpperCase() + effort.slice(1);
+}
 
 /** Render a probed modality: yes / no / not probed. */
 function modalityLabel(value: boolean | undefined): string {
@@ -68,7 +74,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
   const [errors, setErrors] = useState<FormErrors>({});
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; error?: string; response?: string; modalities?: ConnectionModalities } | null>(null);
-  const [availableModels, setAvailableModels] = useState<Array<{ id: string }>>([]);
+  const [availableModels, setAvailableModels] = useState<ModelId[]>([]);
   const [isLoadingModels, setIsLoadingModels] = useState(false);
 
   const providers = [
@@ -141,7 +147,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
 
       setIsLoadingModels(true);
       try {
-        let models: Array<{ id: string }> = [];
+        let models: ModelId[] = [];
         switch (formData.provider) {
           case 'lmstudio':
             models = await fetchModels('lmstudio');
@@ -208,7 +214,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
     // testResult is intentionally omitted: this effect clears a stale result
     // when form fields change; depending on it would wipe a just-set result.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [formData.name, formData.provider, formData.baseUrl, formData.apiKey, formData.model, formData.wireApi]);
+  }, [formData.name, formData.provider, formData.baseUrl, formData.apiKey, formData.model, formData.wireApi, formData.reasoningEffort]);
 
   // Seed default base URLs per provider.
   useEffect(() => {
@@ -236,6 +242,12 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
     const hash = Math.random().toString(36).substring(2, 8);
     return `${baseId}-${hash}`;
   };
+
+  // The provider's effort levels, none for a model its listing says does not reason.
+  const providerEfforts = reasoningEfforts(formData.provider ?? '');
+  const modelReasons = availableModels.find((m) => m.id === formData.model)?.reasoning;
+  const efforts = modelReasons === false ? [] : providerEfforts;
+  const effort = formData.reasoningEffort && efforts.includes(formData.reasoningEffort) ? formData.reasoningEffort : undefined;
 
   const handleInputChange = (field: keyof ConnectionConfig, value: unknown) => {
     setFormData((prev) => ({ ...prev, [field]: value }));
@@ -320,6 +332,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
       ? { maxParallel: formData.maxParallel }
       : {}),
     ...(formData.wireApi && OPENAI_FAMILY.includes(formData.provider ?? '') ? { wireApi: formData.wireApi } : {}),
+    ...(effort ? { reasoningEffort: effort } : {}),
     retryPolicy: formData.retryPolicy,
     metadata: formData.metadata,
   });
@@ -505,6 +518,26 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
               Responses keeps a reasoning model&apos;s reasoning across tool calls and shows its
               summaries; some OpenAI models are served there only. Other servers may offer only
               Chat Completions.
+            </div>
+          </div>
+        )}
+
+        {providerEfforts.length > 0 && (
+          <div className={styles.formGroup}>
+            <label htmlFor="reasoningEffort" className={styles.label}>
+              Effort
+            </label>
+            <Select
+              id="reasoningEffort"
+              value={effort ?? ''}
+              onChange={(v) => handleInputChange('reasoningEffort', v || undefined)}
+              options={[{ value: '', label: 'Model default' }, ...efforts.map((e) => ({ value: e, label: effortLabel(e) }))]}
+              disabled={isLoading || efforts.length === 0}
+            />
+            <div className={styles.helpText}>
+              {efforts.length === 0
+                ? 'This model does not reason, so it takes no effort level.'
+                : 'How hard a reasoning model thinks, sent with every request on this connection unless a session picks its own. Each model takes some of these levels; a test shows whether it takes this one.'}
             </div>
           </div>
         )}

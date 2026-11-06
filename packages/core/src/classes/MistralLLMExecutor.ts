@@ -6,16 +6,48 @@ import { ToolCall as MistralToolCall } from '@mistralai/mistralai/models/compone
 
 import { getToolUse } from "../lib/extract.js";
 import { InstrumentationEventType } from '../lib/instrumentation.js';
+import { reasoningToSend } from '../lib/reasoning-loops.js';
 import type { TokenUsage } from '../lib/token-counting/types.js';
 import { EnvService } from '../services/EnvService.js';
+import type { RetryPolicy } from '../types/connection.js';
 
 import BaseLLMExecutor from './BaseLLMExecutor.js';
 import type { Message, NormalMessage, Response, StreamingChunk, Tool, ToolCall, ToolCallMessage, ToolExecutionResult, ToolMessage } from './LLMExecutor.js';
 
-type MistralMessage = ChatCompletionRequestMessage & { reasoning_content?: string };
+type MistralMessage = ChatCompletionRequestMessage;
 
-/** Each model's context window as the API reported it; a lookup that failed is not kept. */
-const contextWindows = new Map<string, number>();
+/** What the models endpoint says about a model; a lookup that failed is not kept. */
+interface ModelCard {
+    contextWindow?: number;
+    /**
+     * Whether the model reasons: its thinking is sent back with the history,
+     * and a model that does not is sent no effort. Unset when the API did not say.
+     */
+    reasoning?: boolean;
+}
+const modelCards = new Map<string, ModelCard>();
+
+/**
+ * A 429 is a per-minute quota (mistral-large-2512: 15 requests a minute), so
+ * it is waited out over most of a minute rather than the connection's policy,
+ * which gives up after ~4 s.
+ */
+const RATE_LIMIT_RETRIES = 6;
+const RATE_LIMIT_FIRST_WAIT_MS = 4_000;
+const RATE_LIMIT_MAX_WAIT_MS = 60_000;
+
+/** A transport failure or an answer worth asking again: the request did not run. */
+function isTransient(error: unknown): boolean {
+    const value = error as { name?: unknown; statusCode?: unknown; status?: unknown; code?: unknown; message?: unknown };
+    const status = Number(value?.statusCode ?? value?.status);
+    return status === 408 || status === 409 || status === 429 || status >= 500 ||
+        ['ConnectionError', 'RequestTimeoutError'].includes(String(value?.name ?? '')) ||
+        ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNABORTED', 'EPIPE'].includes(String(value?.code ?? '')) ||
+        /Status (408|409|429|5\d\d)\b|fetch failed|socket hang up/i.test(String(value?.message ?? ''));
+}
+
+const isRateLimited = (error: unknown) =>
+    Number((error as { statusCode?: unknown })?.statusCode) === 429 || /Status 429\b/.test(String((error as Error)?.message ?? ''));
 
 /** A tool call as it streams in: Mistral may split one across chunks, keyed by `index`. */
 interface StreamedToolCall {
@@ -42,8 +74,15 @@ function readContent(content: unknown): { text: string; thinking: string } {
 
 export default class MistralLLMExecutor extends BaseLLMExecutor {
     protected mistralClient: Mistral;
-    /** One lookup per executor: a model the API does not answer for is not asked again on every turn. */
-    private contextWindowAsked = false;
+    /** One lookup per model: a model the API does not answer for is not asked again on every turn. */
+    private modelCardFor?: string;
+    private modelCard: ModelCard = {};
+    /**
+     * Retries happen per request, here, not by the base class re-running the
+     * whole turn: that rolled the history back to before the prompt while the
+     * files the turn had already edited stayed edited.
+     */
+    private retryPolicy: RetryPolicy = { maxRetries: 3, initialDelay: 1000, maxDelay: 10_000, backoffMultiplier: 2, useJitter: true };
 
     /** Our parameter list as the JSON-schema object Mistral requires (an array is refused before it is sent). */
     private toMistralTool(tool: Tool): { type: "function", function: FunctionT } {
@@ -116,64 +155,125 @@ export default class MistralLLMExecutor extends BaseLLMExecutor {
         return this.params.model || 'mistral-large-latest';
     }
 
+    setRetryPolicy(policy: RetryPolicy): void {
+        this.retryPolicy = { ...policy };
+    }
+
     /**
      * Everything a request carries besides its messages. `maxTokens` only when
      * the connection sets one: the API defaults to what the model can still
      * produce, where a fixed 64k–128k was a guess about every model.
+     * Temperature and top-p only when set: each model has its own default
+     * (the models endpoint's `defaultModelTemperature`: 0.3 for Large 3, 1.0
+     * for Large 4 and Medium).
      */
     private requestParams(): Omit<ChatCompletionRequest, 'messages'> {
         const tools = this.getTools();
         const useStandardTools = tools.length > 0 && !this.getAlternateToolProvider();
         return {
             model: this.modelName(),
-            temperature: this.params.temperature,
-            topP: this.params.top_p,
-            frequencyPenalty: this.params.frequency_penalty,
+            ...(this.params.temperature !== undefined ? { temperature: this.params.temperature } : {}),
+            ...(this.params.top_p !== undefined ? { topP: this.params.top_p } : {}),
+            ...(this.params.frequency_penalty !== undefined ? { frequencyPenalty: this.params.frequency_penalty } : {}),
+            ...(this.params.reasoning_effort && this.modelCard.reasoning !== false ? { reasoningEffort: this.params.reasoning_effort as ChatCompletionRequest['reasoningEffort'] } : {}),
             ...(this.params.max_completion_tokens ? { maxTokens: this.params.max_completion_tokens } : {}),
             ...(useStandardTools ? { tools: tools.map(t => this.toMistralTool(t)) } : {}),
         };
     }
 
     /**
-     * The model's context window from the API, unless the connection declared
-     * one. The name table had 32k for models of 128k–1M (2026-11: Large and
-     * Medium are 262k), so a chat moved to Mistral was compacted far too early.
+     * The model's card from the API: its context window, unless the
+     * connection declared one (the name table had 32k for models of 128k–1M),
+     * and whether it reasons.
      */
-    private async ensureContextWindow(): Promise<void> {
-        if (this.maxContextSize || this.contextWindowAsked) return;
-        this.contextWindowAsked = true;
+    private async ensureModelCard(): Promise<void> {
         const model = this.modelName();
-        let size = contextWindows.get(model);
-        if (size === undefined) {
+        if (this.modelCardFor === model) return;
+        this.modelCardFor = model;
+        this.modelCard = {};
+        let card = modelCards.get(model);
+        if (!card) {
             const models = (this.mistralClient as { models?: Mistral['models'] }).models;
             try {
-                const found = (await models?.retrieve({ modelId: model }) as { maxContextLength?: unknown } | undefined)?.maxContextLength;
-                if (typeof found === 'number' && found > 0) contextWindows.set(model, (size = found));
+                const found = await models?.retrieve({ modelId: model }) as { maxContextLength?: unknown; capabilities?: { reasoning?: unknown } } | undefined;
+                if (found) {
+                    const size = found.maxContextLength;
+                    card = {
+                        ...(typeof size === 'number' && size > 0 ? { contextWindow: size } : {}),
+                        ...(typeof found.capabilities?.reasoning === 'boolean' ? { reasoning: found.capabilities.reasoning } : {}),
+                    };
+                    modelCards.set(model, card);
+                }
             } catch {
                 // Unknown: the name table stands, and an overflow is still compacted for.
             }
         }
-        if (size && !this.maxContextSize) this.setMaxContextSize(size);
+        if (!card) return;
+        this.modelCard = card;
+        if (card.contextWindow && !this.maxContextSize) this.setMaxContextSize(card.contextWindow);
     }
 
     /**
      * Send one request under the executor's abort signal, so an interrupt
      * stops it in flight rather than after it answers. A context overflow is
      * compacted for and retried (twice at most), as the OpenAI executor does:
-     * Mistral answers "Prompt 154008 > 131072 maximum context length".
+     * Mistral answers "Prompt 154008 > 131072 maximum context length". A
+     * transient failure is retried by the connection's policy, a 429 for up to
+     * a minute, unless `canRetry` says the answer had already begun.
      */
-    private async send<T>(request: (messages: MistralMessage[], signal: AbortSignal) => Promise<T>): Promise<T> {
-        for (let compactions = 0; ; compactions++) {
+    private async send<T>(
+        request: (messages: MistralMessage[], signal: AbortSignal) => Promise<T>,
+        canRetry: () => boolean = () => true,
+    ): Promise<T> {
+        let compactions = 0;
+        for (let retry = 0; ; ) {
             try {
                 return await request(this.convertMessagesToMistralFormat(this.prepareMessageHistory()), this.getAbortSignal());
             } catch (error) {
                 if (this.isInterrupted || (error instanceof Error && (error.name === 'AbortError' || error.name === 'RequestAbortedError'))) {
                     throw new Error(this.interruptReason || "Execution interrupted by user");
                 }
-                if (compactions < 2 && await this.looksLikeContextOverflow(error) && await this.compactAfterOverflow(error)) continue;
-                throw error;
+                if (compactions < 2 && await this.looksLikeContextOverflow(error) && await this.compactAfterOverflow(error)) {
+                    compactions++;
+                    continue;
+                }
+                const limited = isRateLimited(error);
+                const allowed = limited ? Math.max(this.retryPolicy.maxRetries, RATE_LIMIT_RETRIES) : this.retryPolicy.maxRetries;
+                if (retry >= allowed || !isTransient(error) || !canRetry()) throw error;
+                const delay = this.retryDelay(retry, limited);
+                retry++;
+                this.instrumentation?.emit({
+                    type: InstrumentationEventType.PromptExecutionError,
+                    data: `Mistral request failed (${error instanceof Error ? error.message : String(error)}), ` +
+                        `retrying in ${Math.round(delay / 1000)} s (attempt ${retry}/${allowed})`,
+                    emitter: this.getName(),
+                });
+                await this.wait(delay);
             }
         }
+    }
+
+    private retryDelay(retry: number, rateLimited: boolean): number {
+        const policy = this.retryPolicy;
+        const base = rateLimited
+            ? Math.min(RATE_LIMIT_FIRST_WAIT_MS * Math.pow(2, retry), RATE_LIMIT_MAX_WAIT_MS)
+            : Math.min(policy.initialDelay * Math.pow(policy.backoffMultiplier, retry), policy.maxDelay);
+        return policy.useJitter === false ? base : base * (0.75 + Math.random() / 2);
+    }
+
+    /** A pause an interrupt cuts short. */
+    private async wait(ms: number): Promise<void> {
+        const signal = this.getAbortSignal();
+        await new Promise<void>((resolve) => {
+            const timer = setTimeout(done, ms);
+            function done() {
+                clearTimeout(timer);
+                signal.removeEventListener('abort', done);
+                resolve();
+            }
+            signal.addEventListener('abort', done, { once: true });
+        });
+        if (this.isInterrupted || signal.aborted) throw new Error(this.interruptReason || "Execution interrupted by user");
     }
 
     protected async performExecute(prompt: string, _attachments?: import("./LLMExecutor.js").MessageAttachments): Promise<Response> {
@@ -187,7 +287,7 @@ export default class MistralLLMExecutor extends BaseLLMExecutor {
 
         this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionStarted, data: { prompt }, emitter: this.getName() });
         try {
-            await this.ensureContextWindow();
+            await this.ensureModelCard();
             this.messages.push({ role: 'user', content: prompt });
             const parsedResponse = await this.doExecPrompt();
             this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionFinished, data: { response: parsedResponse }, emitter: this.getName() });
@@ -209,7 +309,7 @@ export default class MistralLLMExecutor extends BaseLLMExecutor {
 
         this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionStarted, data: { prompt, streaming: true }, emitter: this.getName() });
         try {
-            await this.ensureContextWindow();
+            await this.ensureModelCard();
             this.messages.push({ role: 'user', content: prompt });
             const response = await this.doExecPromptStreaming(chunkHandler);
             this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionFinished, data: { response, streaming: true }, emitter: this.getName() });
@@ -240,6 +340,7 @@ export default class MistralLLMExecutor extends BaseLLMExecutor {
 
     private convertMessagesToMistralFormat(messages: Message[]): MistralMessage[] {
         const out: MistralMessage[] = [];
+        const toolNames = new Map<string, string>();
         for (const msg of messages) {
             switch (msg.role) {
                 case 'developer':
@@ -253,39 +354,54 @@ export default class MistralLLMExecutor extends BaseLLMExecutor {
                 case 'assistant': {
                     const assistant = msg as NormalMessage | ToolCallMessage;
                     const toolCalls = 'tool_calls' in assistant ? assistant.tool_calls ?? [] : [];
+                    // A reasoning model gets its reasoning back as the thinking
+                    // chunk it came in: Mistral's docs say dropping it across
+                    // turns degrades the model. It went out as
+                    // `reasoning_content`, which the SDK strips, so it never
+                    // reached the API. A model that does not reason gets none.
+                    const thinking = this.modelCard.reasoning && assistant.thinking
+                        ? reasoningToSend(assistant, assistant.thinking)
+                        : '';
                     // "Assistant message must have either content or tool_calls,
-                    // but not none" (400): a turn that only reasoned, or produced
-                    // nothing, is left out rather than failing every later request.
-                    if (!assistant.content && toolCalls.length === 0) break;
+                    // but not none" (400): a turn that produced nothing is left
+                    // out rather than failing every later request.
+                    if (!assistant.content && toolCalls.length === 0 && !thinking) break;
                     const entry: MistralMessage = {
                         role: 'assistant',
-                        content: assistant.content ?? '',
+                        content: thinking
+                            ? [
+                                { type: 'thinking', thinking: [{ type: 'text', text: thinking }] },
+                                ...(assistant.content ? [{ type: 'text' as const, text: assistant.content }] : []),
+                            ]
+                            : assistant.content ?? '',
                     };
                     if (toolCalls.length > 0) {
-                        entry.toolCalls = toolCalls.map(toolCall => ({
-                            id: toolCall.id,
-                            type: 'function',
-                            function: {
-                                name: toolCall.name,
-                                arguments: toolCall.arguments ?? {},
-                            },
-                        }));
+                        entry.toolCalls = toolCalls.map(toolCall => {
+                            if (toolCall.id) toolNames.set(toolCall.id, toolCall.name);
+                            return {
+                                id: toolCall.id,
+                                type: 'function',
+                                function: {
+                                    name: toolCall.name,
+                                    arguments: toolCall.arguments ?? {},
+                                },
+                            };
+                        });
                     }
-                    // Mistral's reasoning models echo back `reasoning_content` on
-                    // assistant messages; the typed return signature here is
-                    // narrowed but the SDK forwards extra fields to the API.
-                    const thinking = assistant.thinking;
-                    if (thinking) entry.reasoning_content = thinking;
                     out.push(entry);
                     break;
                 }
-                case 'tool':
+                case 'tool': {
+                    const id = (msg as ToolMessage).tool_call_id;
+                    const name = toolNames.get(id);
                     out.push({
                         role: 'tool',
                         content: msg.content,
-                        toolCallId: (msg as ToolMessage).tool_call_id,
+                        toolCallId: id,
+                        ...(name ? { name } : {}),
                     });
                     break;
+                }
                 default:
                     throw new Error(`Unknown role: ${msg.role}`);
             }
@@ -458,11 +574,14 @@ export default class MistralLLMExecutor extends BaseLLMExecutor {
         let reasoning = "";
         let usage: unknown;
         const calls = new Map<number, StreamedToolCall>();
+        // A stream that has begun is not retried: its text already reached the client.
+        let received = false;
 
         await this.send(async (messages, signal) => {
             const stream = await this.mistralClient.chat.stream({ ...this.requestParams(), messages }, { signal });
             for await (const chunk of stream) {
                 this.checkForInterruption();
+                received = true;
                 if (chunk.data.usage) usage = { usage: chunk.data.usage };
                 for (const choice of chunk.data.choices) {
                     const { text: delta, thinking } = readContent(choice.delta.content);
@@ -478,7 +597,7 @@ export default class MistralLLMExecutor extends BaseLLMExecutor {
                     chunkHandler({ delta, finishReason: choice.finishReason ?? null });
                 }
             }
-        });
+        }, () => !received);
 
         const tool_calls: ToolCall[] | undefined = calls.size > 0
             ? [...calls.entries()].sort(([a], [b]) => a - b).map(([, call]) => ({

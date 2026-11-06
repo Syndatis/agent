@@ -42,14 +42,19 @@ describe('reasoning round-trip', () => {
     expect(assistant.reasoning_content).toContain('17*20=340');
   });
 
-  it('Mistral converter attaches reasoning_content on assistant messages', () => {
+  it('Mistral converter sends a reasoning model its thinking as a thinking chunk', () => {
+    // Not `reasoning_content`: the SDK strips fields it does not know.
     const exec = new MistralLLMExecutor('test-key');
+    (exec as any).modelCard = { reasoning: true };
     const out: any[] = (exec as any).convertMessagesToMistralFormat(
       withThinking('reasoning trace'),
     );
     const assistant = out.find((m) => m.role === 'assistant');
     expect(assistant).toBeDefined();
-    expect(assistant.reasoning_content).toBe('reasoning trace');
+    expect(assistant.content).toEqual([
+      { type: 'thinking', thinking: [{ type: 'text', text: 'reasoning trace' }] },
+      { type: 'text', text: '391' },
+    ]);
   });
 
   it('Gemini converter emits a thought:true part before the content part', () => {

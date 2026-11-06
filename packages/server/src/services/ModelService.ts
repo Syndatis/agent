@@ -35,12 +35,16 @@ export class ModelService {
     return modelsList.data.map((m) => ({ id: m.id }));
   }
 
-  static async listMistralModels(apiKey: string): Promise<Array<{ id: string }>> {
+  /** `reasoning` says whether the model takes an effort (mistral-large-2512 does not). */
+  static async listMistralModels(apiKey: string): Promise<Array<{ id: string; reasoning?: boolean }>> {
     const { Mistral } = await import('@mistralai/mistralai');
     const mistral = new Mistral({ apiKey });
     const result = await mistral.models.list();
-    const data = (result?.data ?? []) as Array<{ id: string }>;
-    return data.map((model) => ({ id: model.id }));
+    const data = (result?.data ?? []) as Array<{ id: string; capabilities?: { reasoning?: boolean } }>;
+    return data.map((model) => ({
+      id: model.id,
+      ...(typeof model.capabilities?.reasoning === 'boolean' ? { reasoning: model.capabilities.reasoning } : {}),
+    }));
   }
 
   static async listGeminiModels(apiKey: string): Promise<Array<{ id: string }>> {

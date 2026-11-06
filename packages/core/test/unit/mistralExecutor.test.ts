@@ -114,6 +114,108 @@ describe('Mistral executor requests', () => {
   });
 });
 
+describe('Mistral reasoning, sampling and effort', () => {
+  const reasoningCard = () => vi.fn(async () => ({ maxContextLength: 1048576, capabilities: { reasoning: true } }));
+
+  it('sends a reasoning model its reasoning back as thinking chunks, and names each tool result', async () => {
+    // It went out as `reasoning_content`, which the SDK strips: the API never saw it.
+    const fake = client({ retrieve: reasoningCard() });
+    const exec = executor(fake);
+    exec.addMessage({ role: 'user', content: 'Read a' });
+    exec.addMessage({ role: 'assistant', content: '', thinking: 'Read it first.', tool_calls: [{ id: 'abc123def', name: 'read_file', arguments: { path: 'a' } }] } as never);
+    exec.addMessage({ role: 'tool', content: 'alpha', tool_call_id: 'abc123def' });
+    exec.addMessage({ role: 'assistant', content: 'It says alpha.', thinking: 'The file says alpha.' } as never);
+    await exec.execute('Thanks');
+    const sent = fake.chat.complete.mock.calls[0][0].messages.filter((m: { role: string }) => m.role !== 'system');
+    expect(sent[1].content).toEqual([{ type: 'thinking', thinking: [{ type: 'text', text: 'Read it first.' }] }]);
+    expect(sent[1]).not.toHaveProperty('reasoning_content');
+    expect(sent[2]).toMatchObject({ role: 'tool', toolCallId: 'abc123def', name: 'read_file' });
+    expect(sent[3].content).toEqual([
+      { type: 'thinking', thinking: [{ type: 'text', text: 'The file says alpha.' }] },
+      { type: 'text', text: 'It says alpha.' },
+    ]);
+  });
+
+  it('gives a model that does not reason no thinking chunks', async () => {
+    const fake = client({ retrieve: vi.fn(async () => ({ maxContextLength: 262144, capabilities: { reasoning: false } })) });
+    const exec = executor(fake);
+    exec.addMessage({ role: 'user', content: 'Hi' });
+    exec.addMessage({ role: 'assistant', content: 'Hello.', thinking: 'Another model reasoned here.' } as never);
+    await exec.execute('Bye');
+    expect(fake.chat.complete.mock.calls[0][0].messages.find((m: { role: string }) => m.role === 'assistant').content).toBe('Hello.');
+  });
+
+  it('sends the effort, and temperature and top-p only when set', async () => {
+    const fake = client();
+    const exec = executor(fake);
+    await exec.execute('One');
+    expect(fake.chat.complete.mock.calls[0][0]).not.toHaveProperty('temperature');
+    expect(fake.chat.complete.mock.calls[0][0]).not.toHaveProperty('topP');
+    exec.setParams({ reasoning_effort: 'high', temperature: 0.2 });
+    await exec.execute('Two');
+    expect(fake.chat.complete.mock.calls[1][0]).toMatchObject({ reasoningEffort: 'high', temperature: 0.2 });
+  });
+
+  it('sends no effort to a model that does not reason, asking again when the model changes', async () => {
+    // A connection's effort stays on its executor when a session picks another model.
+    const retrieve = vi.fn(async ({ modelId }: { modelId: string }) => ({ capabilities: { reasoning: modelId === 'reasoner' } }));
+    const fake = client({ retrieve });
+    const exec = executor(fake, 'reasoner');
+    exec.setParams({ reasoning_effort: 'high' });
+    await exec.execute('One');
+    exec.setModel('plain');
+    await exec.execute('Two');
+    expect(fake.chat.complete.mock.calls[0][0]).toMatchObject({ reasoningEffort: 'high' });
+    expect(fake.chat.complete.mock.calls[1][0]).not.toHaveProperty('reasoningEffort');
+    expect(retrieve).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Mistral retries', () => {
+  const rateLimited = () => Object.assign(new Error('API error occurred: Status 429 Body: {"message":"Rate limit exceeded"}'), { statusCode: 429 });
+
+  it('waits out a 429 on the one request, keeping the tool rounds already done', async () => {
+    vi.useFakeTimers();
+    try {
+      const complete = vi.fn()
+        .mockResolvedValueOnce(answer('', [{ id: 'aaaaaaaa1', function: { name: 'read_file', arguments: '{"path":"a"}' } }]))
+        .mockRejectedValueOnce(rateLimited())
+        .mockResolvedValueOnce(answer('done'));
+      const exec = executor(client({ complete }));
+      const tool = vi.fn(async () => 'alpha');
+      exec.addTool({ ...readFile, executor: tool });
+      exec.setAutoPerformTool(true);
+      exec.setRetryPolicy({ maxRetries: 3, initialDelay: 1000, maxDelay: 10_000, backoffMultiplier: 2, useJitter: false });
+      const result = exec.execute('Read a');
+      await vi.advanceTimersByTimeAsync(4_000);
+      await expect(result).resolves.toMatchObject({ content: 'done' });
+      // The base class re-ran the whole turn: the tool ran again on a history rolled back past it.
+      expect(tool).toHaveBeenCalledTimes(1);
+      expect(complete).toHaveBeenCalledTimes(3);
+      expect(complete.mock.calls[2][0].messages.map((m: { role: string }) => m.role)).toEqual(['system', 'user', 'assistant', 'tool']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not retry a stream that has begun, nor an error that is not transient', async () => {
+    const stream = vi.fn(async () => (async function* () {
+      yield { data: { choices: [{ delta: { content: 'Part' } }] } };
+      throw Object.assign(new Error('Status 503'), { statusCode: 503 });
+    })());
+    const exec = executor(client({ stream }));
+    exec.setRetryPolicy({ maxRetries: 3, initialDelay: 1, maxDelay: 1, backoffMultiplier: 1, useJitter: false });
+    await expect(exec.executeStreaming('Write', () => {})).rejects.toThrow('Status 503');
+    expect(stream).toHaveBeenCalledTimes(1);
+
+    const complete = vi.fn().mockRejectedValue(Object.assign(new Error('Status 400 Body: {"message":"reasoning_effort none is not supported"}'), { statusCode: 400 }));
+    const refused = executor(client({ complete }));
+    refused.setRetryPolicy({ maxRetries: 3, initialDelay: 1, maxDelay: 1, backoffMultiplier: 1, useJitter: false });
+    await expect(refused.execute('One')).rejects.toThrow('not supported');
+    expect(complete).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('Mistral streaming', () => {
   it('joins a tool call split across chunks by index, keeps parallel calls, and reports the usage the stream gives', async () => {
     const stream = vi.fn(async () => chunks(

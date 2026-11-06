@@ -721,12 +721,14 @@ export class ConnectionService {
     // overrode each executor's own, higher default, e.g. Anthropic/Mistral
     // 64000), truncating large tool-call arguments mid-stream. Unset →
     // the executor's provider default governs.
+    // Mistral gets no sampling defaults: each model has its own
+    // (`defaultModelTemperature`: 0.3 for Large 3, 1.0 for the reasoning
+    // models), and 0.7 / top-p 0.9 overrode both.
          executor.setParams({
-           temperature: 0.7,
+           ...(connectionConfig.provider === 'mistral' ? {} : { temperature: 0.7, top_p: 0.9 }),
            ...(typeof connectionConfig.maxCompletionTokens === 'number' && connectionConfig.maxCompletionTokens > 0
              ? { max_completion_tokens: connectionConfig.maxCompletionTokens }
              : {}),
-           top_p: 0.9
          });
 
       applyReasoningEffort(executor, connectionConfig.provider, connectionConfig.reasoningEffort);
