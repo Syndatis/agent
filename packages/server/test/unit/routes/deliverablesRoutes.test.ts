@@ -214,6 +214,46 @@ describe('deliverables links and routes', () => {
     expect(outside.status).toBe(404);
   });
 
+  test('recent lists every working directory\'s folder, newest first, a page folder as one entry', async () => {
+    const other = path.join(sandbox, 'other');
+    await fs.mkdir(path.join(other, '.synagent', 'deliverables'), { recursive: true });
+    await fs.writeFile(path.join(other, '.synagent', 'deliverables', 'plan.pdf'), '%PDF');
+    const at = (day: string) => new Date(`2026-${day}T00:00:00Z`);
+    for (const f of ['site/index.html', 'site/img/a.png']) await fs.utimes(path.join(folder, f), at('01-01'), at('01-01'));
+    await fs.utimes(path.join(folder, 'report.html'), at('01-15'), at('01-15'));
+    await fs.utimes(path.join(folder, 'notes.md'), at('02-01'), at('02-01'));
+    const directories = async () => [
+      { directory: other, projectId: 'p2', sessionId: 'chat-2', updatedAt: '2026-03-02' },
+      { directory: root, projectId: 'p1', sessionId: 'chat-1', updatedAt: '2026-03-01' },
+      // An older project's use of the same directory, and a directory that is gone.
+      { directory: root, projectId: 'p3', sessionId: 'chat-3', updatedAt: '2026-02-01' },
+      { directory: path.join(sandbox, 'gone'), projectId: 'p1', sessionId: 'chat-4', updatedAt: '2026-01-01' },
+    ];
+    const app = express();
+    app.use((req, _res, next) => { (req as any).session = { apiKey: 'k' }; next(); });
+    app.use('/api/deliverables', createDeliverablesRouter(linker, directories));
+
+    const all = await request(app).get('/api/deliverables/recent');
+    expect(all.status).toBe(200);
+    expect(all.body.entries.map((e: { path: string; projectId: string }) => [e.path, e.projectId])).toEqual([
+      ['plan.pdf', 'p2'], ['notes.md', 'p1'], ['report.html', 'p1'], ['site', 'p1'],
+    ]);
+    expect(all.body.folders.map((f: { projectId: string; count: number }) => [f.projectId, f.count])).toEqual([['p2', 1], ['p1', 3]]);
+    const site = all.body.entries.find((e: { path: string }) => e.path === 'site');
+    expect(site).toMatchObject({ isDir: true, size: 25, sessionId: 'chat-1', directory: root, href: linker.href('chat-1', 'site', true) });
+    expect(site.url).toBe(`http://127.0.0.1:4040${site.href}`);
+
+    // One project: the folders it used last, newest first, cut at the limit.
+    const p1 = await request(app).get('/api/deliverables/recent').query({ projectId: 'p1', limit: 2 });
+    expect(p1.body.entries.map((e: { path: string }) => e.path)).toEqual(['notes.md', 'report.html']);
+    expect(p1.body).toMatchObject({ truncated: true, total: 3 });
+    // A project that used the directory before another did does not list it too.
+    expect((await request(app).get('/api/deliverables/recent').query({ projectId: 'p3' })).body.entries).toEqual([]);
+
+    expect((await request(buildApp(linker)).get('/api/deliverables/recent')).status).toBe(501);
+    expect((await request(buildApp(linker, false)).get('/api/deliverables/recent')).status).toBe(401);
+  });
+
   test('the public base URL honours SYNDATIS_PUBLIC_URL', () => {
     expect(resolvePublicBaseUrl({ PORT: '5050' })).toBe('http://127.0.0.1:5050');
     expect(resolvePublicBaseUrl({ SYNDATIS_PUBLIC_URL: 'https://box.lan:8443/' })).toBe('https://box.lan:8443');

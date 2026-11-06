@@ -203,6 +203,22 @@ describe('ProjectFolderView deliverables', () => {
     expect(api.listProjectFiles).not.toHaveBeenCalled();
   });
 
+  test('a parent can choose the mode, and the 📦 toggle asks it to change', async () => {
+    const onChange = vi.fn();
+    const { rerender } = render(<ProjectFolderView root={ROOT} sessionId="s1" deliverablesOnly onDeliverablesOnlyChange={onChange} />);
+    expect(await screen.findByRole('button', { name: /bench\/report\.html$/ })).toBeTruthy();
+    expect(api.listProjectFiles).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('button', { name: '📦' }));
+    expect(onChange).toHaveBeenCalledWith(false);
+    expect(localStorage.getItem('syndatis.projectFolder.deliverablesOnly')).toBe('0');
+    // Still the parent's choice until it passes the new one down.
+    expect(screen.getByText('Deliverables')).toBeTruthy();
+    rerender(<ProjectFolderView root={ROOT} sessionId="s1" deliverablesOnly={false} onDeliverablesOnlyChange={onChange} />);
+    expect(await screen.findByText('Project files')).toBeTruthy();
+    await waitFor(() => expect(api.listProjectFiles).toHaveBeenCalled());
+  });
+
   test('a deliverable opened from the file tree gets its link looked up', async () => {
     api.listProjectFiles.mockResolvedValue({ path: FOLDER, parent: ROOT, entries: [file('summary.md', FOLDER)] });
     api.getDeliverableLink.mockResolvedValue({ href: `${TOKEN_PATH}/summary.md`, url: '' });

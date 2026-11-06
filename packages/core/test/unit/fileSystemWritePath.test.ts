@@ -85,3 +85,38 @@ describe('fs_write missing-parent safety', () => {
     await expect(fs.stat(path.join(cwd, 'src/compnents'))).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });
+
+describe('fs_write shrink guard', () => {
+  // The shape of the 2026-11-06 incident: a 1,966-line component rewritten as
+  // 257 lines after a 50-line read.
+  const big = Array.from({ length: 400 }, (_, i) => `export const line${i} = ${i};`).join('\n') + '\n';
+
+  it('refuses to replace a large file with much less, naming both sizes', async () => {
+    await fs.writeFile(path.join(cwd, 'View.tsx'), big);
+    const res = await write(cwd, { path: 'View.tsx', content: 'export const only = 1;\n' });
+
+    expect(res.ok).toBe(false);
+    expect(res.existing_lines).toBe(400);
+    expect(res.new_lines).toBe(1);
+    expect(res.error).toContain('fs_edit');
+    expect(res.error).toContain('allow_shrink=true');
+    expect(await fs.readFile(path.join(cwd, 'View.tsx'), 'utf-8')).toBe(big);
+  });
+
+  it('writes it when allow_shrink is set', async () => {
+    await fs.writeFile(path.join(cwd, 'View.tsx'), big);
+    const res = await write(cwd, { path: 'View.tsx', content: 'x\n', allow_shrink: true });
+    expect(res.ok).toBe(true);
+    expect(await fs.readFile(path.join(cwd, 'View.tsx'), 'utf-8')).toBe('x\n');
+  });
+
+  it('lets through small files, rewrites of similar size, and new files', async () => {
+    await fs.writeFile(path.join(cwd, 'small.md'), 'a'.repeat(3000));
+    expect((await write(cwd, { path: 'small.md', content: 'b' })).ok).toBe(true);
+
+    await fs.writeFile(path.join(cwd, 'View.tsx'), big);
+    expect((await write(cwd, { path: 'View.tsx', content: big.slice(0, big.length * 0.6) })).ok).toBe(true);
+
+    expect((await write(cwd, { path: 'fresh.md', content: 'x' })).ok).toBe(true);
+  });
+});

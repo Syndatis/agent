@@ -51,6 +51,7 @@ import {
   getRunEvents,
   getSessionEvent,
   interruptSession,
+  listDeliverables,
   resumeSession,
   provideSessionInput,
   sendSessionMessage,
@@ -69,7 +70,7 @@ import Message, { MessageTextBlock, ThinkingBlock } from './Message';
 import { OUTLINE_ROOT_KEY, ancestorKeys } from './outline';
 import OutlineTree from './OutlineTree';
 import ProjectDashboardLink from './ProjectDashboardLink';
-import ProjectFolderView from './ProjectFolderView';
+import ProjectFolderView, { readDeliverablesOnly, writeDeliverablesOnly } from './ProjectFolderView';
 import {
   SessionViewState,
   applySessionEvent,
@@ -948,6 +949,9 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   const [shared, dispatchShared] = useSharedTranscript();
   const [sidePanelOpen, setSidePanelOpen] = useState(true);
   const [folderViewOpen, setFolderViewOpen] = useState(false);
+  // The folder panel lists only the deliverables (files published for the user).
+  const [folderDeliverables, setFolderDeliverables] = useState(readDeliverablesOnly);
+  const [deliverableCount, setDeliverableCount] = useState<number | null>(null);
   // Editable working directory (chat sessions): where the file/shell tools run.
   const [editingDir, setEditingDir] = useState(false);
   const [dirDraft, setDirDraft] = useState('');
@@ -1354,6 +1358,19 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
     return styles.statusIdle;
   }, [effectiveStatus]);
 
+  // What the chat's directory has published, for the header's Deliverables
+  // button: looked up on opening and again whenever a turn ends.
+  const hasDirectory = session?.type === 'chat'
+    && typeof (session.metadata as { projectDirectory?: unknown } | undefined)?.projectDirectory === 'string';
+  useEffect(() => {
+    if (!hasDirectory || effectiveStatus === 'running') return;
+    let current = true;
+    listDeliverables(sessionId)
+      .then((res) => { if (current) setDeliverableCount(new Set(res.entries.map((e) => e.path.split('/')[0])).size); })
+      .catch(() => { if (current) setDeliverableCount(null); });
+    return () => { current = false; };
+  }, [sessionId, hasDirectory, effectiveStatus]);
+
   if (loading || replaying) {
     return <div className={styles.loadingContainer}>Loading session…</div>;
   }
@@ -1381,6 +1398,16 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   // composer (like a persona chat), NOT the workflow graph/inspector view.
   // Only true (non-iterative) workflows get the workflow-graph layout.
   const showWorkflowView = isWorkflow && !isIterative;
+  // Show Files and Deliverables open the folder panel in their mode; the one showing closes it.
+  const toggleFolder = (deliverables: boolean) => {
+    if (folderViewOpen && folderDeliverables === deliverables) {
+      setFolderViewOpen(false);
+      return;
+    }
+    setFolderDeliverables(deliverables);
+    writeDeliverablesOnly(deliverables);
+    setFolderViewOpen(true);
+  };
 
   return (
     <div className={styles.container}>
@@ -1487,10 +1514,21 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         {projectDir && (
           <button
             className={styles.barButton}
-            onClick={() => setFolderViewOpen((o) => !o)}
+            onClick={() => toggleFolder(false)}
             title="Toggle the project folder browser beside the chat"
           >
-            {folderViewOpen ? 'Hide Files' : 'Show Files'}
+            {folderViewOpen && !folderDeliverables ? 'Hide Files' : 'Show Files'}
+          </button>
+        )}
+        {projectDir && (
+          <button
+            className={styles.barButton}
+            onClick={() => toggleFolder(true)}
+            title="Files the agents published for you (reports, pages, PDFs): preview them here, or copy a link that opens without signing in"
+          >
+            {folderViewOpen && folderDeliverables
+              ? 'Hide Deliverables'
+              : `Deliverables${deliverableCount ? ` (${deliverableCount})` : ''}`}
           </button>
         )}
         {session.type === 'chat' && !session.metadata?.externalProvider && (() => {
@@ -1781,7 +1819,12 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
             </Panel>
             <Separator className={styles.workflowResizeHandle} />
             <Panel id="chatFolder" defaultSize={32} minSize={15} className={styles.workflowPanel}>
-              <ProjectFolderView root={projectDir} sessionId={sessionId} />
+              <ProjectFolderView
+                root={projectDir}
+                sessionId={sessionId}
+                deliverablesOnly={folderDeliverables}
+                onDeliverablesOnlyChange={setFolderDeliverables}
+              />
             </Panel>
           </Group>
         ) : (

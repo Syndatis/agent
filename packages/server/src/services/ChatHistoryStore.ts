@@ -34,6 +34,14 @@ export interface SessionHead {
   goal?: ChatGoal;
 }
 
+export interface WorkingDirectory {
+  directory: string;
+  projectId: string;
+  /** The session that used it last. */
+  sessionId: string;
+  updatedAt: string;
+}
+
 export interface ChatHistoryRecord {
   activityStatus?: string;
   externalState?: Record<string, unknown>;
@@ -340,6 +348,24 @@ export class ChatHistoryStore {
       }
     }
     return [...heads.values()];
+  }
+
+  /**
+   * Every working directory chats ran in, per project, with the session that
+   * used it last: the one a deliverable link of that directory is signed
+   * under. Newest first.
+   */
+  async listWorkingDirectories(): Promise<WorkingDirectory[]> {
+    // SQLite takes the bare session_id from the row holding MAX(updated_at).
+    return this.assertReady().all<WorkingDirectory[]>(
+      `SELECT json_extract(agent_config, '$.projectDirectory') AS directory,
+         COALESCE(project_id, 'general') AS projectId,
+         session_id AS sessionId, MAX(updated_at) AS updatedAt
+       FROM chat_history
+       WHERE json_extract(agent_config, '$.projectDirectory') IS NOT NULL
+       GROUP BY directory, projectId
+       ORDER BY updatedAt DESC`,
+    );
   }
 
   /** Record (or replace) a paused task. The record is the caller's, stored as JSON. */

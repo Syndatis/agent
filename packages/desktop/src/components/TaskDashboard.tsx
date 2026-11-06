@@ -9,6 +9,7 @@ import { useDashboard } from '../lib/useDashboard';
 
 import AgentSessionView from './AgentSessionView';
 import DashboardTimeline from './DashboardTimeline';
+import RecentDeliverables from './RecentDeliverables';
 import styles from './TaskDashboard.module.css';
 
 interface Props {
@@ -205,6 +206,7 @@ export default function TaskDashboard({ onOpenSession, onOpenProject, onSelfImpr
               <div className={styles.list}>{paused.map(renderTask)}</div>
             </section>
           )}
+          <RecentDeliverables title="Recent deliverables" limit={8} projectName={projectName} />
           <p className={styles.caption}>
             A task is a top-level session with everything it started. Get status asks the default connection&apos;s model to read the task&apos;s recent records; the task itself is not disturbed. Refreshes every 5 seconds.
           </p>

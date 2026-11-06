@@ -26,6 +26,9 @@ export interface ProjectFolderViewProps {
   root: string;
   /** Session whose server-owned project root scopes every request. */
   sessionId: string;
+  /** Deliverables mode, when the parent controls it; otherwise the last choice made here. */
+  deliverablesOnly?: boolean;
+  onDeliverablesOnlyChange?: (on: boolean) => void;
 }
 
 interface DirNodeProps {
@@ -151,11 +154,20 @@ export function htmlPreviewTab(src: string, allowScripts: boolean): Blob {
   { type: 'text/html' });
 }
 
-function readDeliverablesOnly(): boolean {
+export function readDeliverablesOnly(): boolean {
   try {
     return typeof localStorage !== 'undefined' && localStorage.getItem(DELIVERABLES_ONLY_KEY) === '1';
   } catch {
     return false;
+  }
+}
+
+/** Remember the folder view's mode for the next one opened. */
+export function writeDeliverablesOnly(on: boolean): void {
+  try {
+    localStorage.setItem(DELIVERABLES_ONLY_KEY, on ? '1' : '0');
+  } catch {
+    /* storage unavailable: the choice lasts this view */
   }
 }
 
@@ -272,7 +284,7 @@ function FileContent({
  * Deliverables mode lists what runs published for the user, each with a
  * link that opens in a browser without signing in.
  */
-const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId }) => {
+const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId, deliverablesOnly: controlled, onDeliverablesOnlyChange }) => {
   const [entries, setEntries] = useState<ProjectFileEntry[]>([]);
   const [rootError, setRootError] = useState<string | null>(null);
   const [rootLoading, setRootLoading] = useState(false);
@@ -285,7 +297,8 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId }
   const [fileLoading, setFileLoading] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
   const [poppedOut, setPoppedOut] = useState(false);
-  const [deliverablesOnly, setDeliverablesOnly] = useState(readDeliverablesOnly);
+  const [ownDeliverablesOnly, setDeliverablesOnly] = useState(readDeliverablesOnly);
+  const deliverablesOnly = controlled ?? ownDeliverablesOnly;
   const [deliverables, setDeliverables] = useState<DeliverablesList | null>(null);
   const [folderLink, setFolderLink] = useState<string | null>(null);
   // The latest openFile call; an older one finishing late must not win.
@@ -350,15 +363,11 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId }
   }, [frame]);
 
   const toggleDeliverablesOnly = useCallback(() => {
-    setDeliverablesOnly((on) => {
-      try {
-        localStorage.setItem(DELIVERABLES_ONLY_KEY, on ? '0' : '1');
-      } catch {
-        /* storage unavailable: the choice lasts this view */
-      }
-      return !on;
-    });
-  }, []);
+    const next = !deliverablesOnly;
+    writeDeliverablesOnly(next);
+    if (onDeliverablesOnlyChange) onDeliverablesOnlyChange(next);
+    else setDeliverablesOnly(next);
+  }, [deliverablesOnly, onDeliverablesOnlyChange]);
 
   const openFile = useCallback(
     async (entry: ProjectFileEntry, knownHref?: string) => {

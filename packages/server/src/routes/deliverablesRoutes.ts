@@ -1,8 +1,10 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
 
+import { resolveDeliverablesDir } from '@syndatis-agent/core/services';
 import { Router, type Request, type Response } from 'express';
 
+import type { WorkingDirectory } from '../services/ChatHistoryStore.js';
 import type { DeliverableLinker } from '../services/DeliverableLinks.js';
 
 import { requireAuth } from './auth.js';
@@ -14,6 +16,10 @@ import { directoryPage, sendGeneratedPage, sendRawFile } from './rawFile.js';
  *
  *   GET /?sessionId=             what a session's folder holds, with links (auth)
  *   GET /link?sessionId=&path=   the link of one file or folder in it (auth)
+ *   GET /recent?projectId=&limit= what the folders of every working directory
+ *                                chats ran in hold, newest first; a folder is
+ *                                filed under the project that used it last
+ *                                (auth)
  *   GET /:session/:token/<path>  the file itself, or a folder's index.html or
  *                                listing (the token is the credential; see
  *                                DeliverableLinks.ts). `?scripts=1` lets an
@@ -45,14 +51,100 @@ async function walk(dir: string, base: string, out: ListedFile[]): Promise<void>
   }
 }
 
+/** Entries /recent returns at most. */
+const RECENT_LIMIT = 200;
+
+interface FolderItem { path: string; isDir: boolean; size: number; modified: string }
+
+/**
+ * A deliverables folder's top level, newest first: a file as itself, a folder
+ * (an HTML page with its assets) as one item with its total size and newest
+ * change.
+ */
+async function topLevel(folder: string): Promise<FolderItem[]> {
+  let entries;
+  try {
+    entries = await fs.readdir(folder, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const items: FolderItem[] = [];
+  for (const e of entries) {
+    const full = path.join(folder, e.name);
+    if (e.isFile()) {
+      const stat = await fs.stat(full).catch(() => null);
+      if (stat) items.push({ path: e.name, isDir: false, size: stat.size, modified: stat.mtime.toISOString() });
+    } else if (e.isDirectory()) {
+      const files: ListedFile[] = [];
+      await walk(full, full, files);
+      if (!files.length) continue;
+      items.push({
+        path: e.name,
+        isDir: true,
+        size: files.reduce((sum, f) => sum + f.size, 0),
+        modified: files.reduce((newest, f) => (f.modified > newest ? f.modified : newest), files[0].modified),
+      });
+    }
+  }
+  return items.sort((a, b) => b.modified.localeCompare(a.modified));
+}
+
+interface RecentFolder { directory: string; projectId: string; sessionId: string; count: number; folderHref: string; folderUrl: string }
+interface RecentDeliverable extends FolderItem { href: string; url: string; sessionId: string; directory: string; projectId: string }
+
+/** Where chats ran, per project, with the session that used each directory last; newest first. */
+export type WorkingDirectorySource = () => Promise<WorkingDirectory[]>;
+
 function sessionIdOf(req: Request, res: Response): string | null {
   const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId.trim() : '';
   if (!sessionId) res.status(400).json({ error: 'Query param `sessionId` is required.' });
   return sessionId || null;
 }
 
-export function createDeliverablesRouter(linker: DeliverableLinker): Router {
+export function createDeliverablesRouter(linker: DeliverableLinker, directories?: WorkingDirectorySource): Router {
   const router = Router();
+
+  router.get('/recent', requireAuth, async (req, res, next) => {
+    try {
+      if (!directories) {
+        res.status(501).json({ error: 'Working directories are not available on this server.' });
+        return;
+      }
+      const projectId = typeof req.query.projectId === 'string' && req.query.projectId.trim() ? req.query.projectId.trim() : undefined;
+      const requested = Number(req.query.limit);
+      const limit = Number.isInteger(requested) && requested > 0 ? Math.min(requested, RECENT_LIMIT) : 50;
+      const seen = new Set<string>();
+      const folders: RecentFolder[] = [];
+      const entries: RecentDeliverable[] = [];
+      // A folder belongs to a directory, and chats of several projects may
+      // have run in one (a checkout, or the server's own before chats got a
+      // directory of their own). It is filed under the project whose chat
+      // used it last, so it shows in one project, not every one that ever
+      // touched it: the list is newest first and the first sighting wins.
+      for (const dir of await directories()) {
+        const folder = await resolveDeliverablesDir(dir.directory).catch(() => null);
+        if (!folder || seen.has(folder)) continue;
+        seen.add(folder);
+        if (projectId && dir.projectId !== projectId) continue;
+        const items = await topLevel(folder);
+        if (!items.length) continue;
+        const folderHref = linker.href(dir.sessionId, '', true);
+        folders.push({ directory: dir.directory, projectId: dir.projectId, sessionId: dir.sessionId, count: items.length, folderHref, folderUrl: linker.url(folderHref) });
+        for (const item of items) {
+          const href = linker.href(dir.sessionId, item.path, item.isDir);
+          entries.push({ ...item, href, url: linker.url(href), sessionId: dir.sessionId, directory: dir.directory, projectId: dir.projectId });
+        }
+      }
+      entries.sort((a, b) => b.modified.localeCompare(a.modified));
+      res.status(200).json({
+        folders,
+        entries: entries.slice(0, limit),
+        ...(entries.length > limit ? { truncated: true, total: entries.length } : {}),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
 
   router.get('/', requireAuth, async (req, res, next) => {
     try {

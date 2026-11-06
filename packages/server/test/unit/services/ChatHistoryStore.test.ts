@@ -201,6 +201,25 @@ describe('ChatHistoryStore', () => {
     await store.close();
   });
 
+  test('working directories: one per project and directory, signed by the session that used it last', async () => {
+    const store = new ChatHistoryStore(tmpDbPath('directories'));
+    await store.initialize();
+    const write = async (sessionId: string, projectDirectory: string | undefined, projectId?: string) => {
+      await store.write({ sessionId, agentConfig: projectDirectory ? { projectDirectory } : {}, projectId, messages: [] });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    };
+    await write('a1', '/repo', 'p1');
+    await write('a2', '/repo', 'p1');
+    await write('b1', '/other', 'p2');
+    await write('g1', '/repo');
+    await write('none', undefined, 'p1');
+
+    expect((await store.listWorkingDirectories()).map((d) => [d.directory, d.projectId, d.sessionId])).toEqual([
+      ['/repo', 'general', 'g1'], ['/other', 'p2', 'b1'], ['/repo', 'p1', 'a2'],
+    ]);
+    await store.close();
+  });
+
   test('a chat with no parent reads as a root (undefined)', async () => {
     const store = new ChatHistoryStore(tmpDbPath('parent-root'));
     await store.initialize();

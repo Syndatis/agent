@@ -17,6 +17,7 @@ import { GENERAL_PROJECT_ID, defaultTaskId } from '../lib/workspace-scope';
 
 import DirectoryPicker from './DirectoryPicker';
 import ExecutionSelector from './ExecutionSelector';
+import RecentDeliverables from './RecentDeliverables';
 import styles from './WorkspaceHub.module.css';
 
 interface Props {
@@ -215,6 +216,11 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
           </article>;
         })}</div>
       </section>}
+      <RecentDeliverables
+        projectId={projectId || undefined}
+        limit={project ? 20 : 10}
+        projectName={project ? undefined : (id) => data?.projects.find((p) => p.id === id)?.name ?? id}
+      />
       <section className={styles.activity}>
         <div className={styles.sectionHeading}><h3>{taskId ? tasks.find((t) => t.id === taskId)?.name : 'Recent activity'}</h3><input aria-label="Search sessions" placeholder="Search sessions and outcomes…" value={search} onChange={(e) => setSearch(e.target.value)} /></div>
         <p className={styles.caption}>Last responses from chats, workflows, and coding tasks. A finished run does not mark a task done.</p>

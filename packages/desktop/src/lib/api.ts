@@ -1212,6 +1212,31 @@ export async function getDeliverableLink(sessionId: string, path: string): Promi
   }
 }
 
+export interface RecentDeliverable extends DeliverableEntry {
+  /** A folder at the top of a deliverables folder (an HTML page with its assets), linked as a whole. */
+  isDir: boolean;
+  /** The working directory whose folder holds it, and the project and session it is filed under. */
+  directory: string;
+  projectId: string;
+  sessionId: string;
+}
+
+export interface RecentDeliverables {
+  folders: Array<{ directory: string; projectId: string; sessionId: string; count: number; folderHref: string; folderUrl: string }>;
+  entries: RecentDeliverable[];
+  truncated?: boolean;
+  total?: number;
+}
+
+/** What the deliverables folders of every directory a project's chats ran in hold (all projects without one), newest first. */
+export async function listRecentDeliverables(options: { projectId?: string; limit?: number } = {}): Promise<RecentDeliverables> {
+  const params = new URLSearchParams();
+  if (options.projectId) params.set('projectId', options.projectId);
+  if (options.limit) params.set('limit', String(options.limit));
+  const query = params.toString();
+  return request<RecentDeliverables>(`/api/deliverables/recent${query ? `?${query}` : ''}`);
+}
+
 /** A deliverable's link on the server this client talks to (an href is origin-free). */
 export async function deliverableUrl(href: string): Promise<string> {
   return `${await resolveServerUrl()}${href}`;

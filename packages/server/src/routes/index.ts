@@ -61,7 +61,7 @@ export function mountRoutes(app: Application, options: MountRoutesOptions): void
   app.use('/api/mcp-servers', createMcpServersRouter());
   app.use('/api/plugins', createPluginsRouter());
   app.use('/api/project-files', createProjectFilesRouter(options.sessionManager));
-  if (options.deliverables) app.use(DELIVERABLES_ROUTE, createDeliverablesRouter(options.deliverables));
+  if (options.deliverables) app.use(DELIVERABLES_ROUTE, createDeliverablesRouter(options.deliverables, () => options.chatHistoryStore.listWorkingDirectories()));
   app.use('/api/stream-tickets', createStreamTicketsRouter());
   app.use('/api/models', createModelRouter());
   app.use('/api/prompts', createPromptsRouter());

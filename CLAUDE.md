@@ -1098,6 +1098,23 @@ server `services/DeliverableLinks.ts`, `routes/deliverablesRoutes.ts`,
   HTML object URLs opened in a new tab stay inside a sandboxed wrapper;
   the client checks response MIME types before creating previews. The Tauri
   CSPs carry `frame-src` for this.
+- **Where the user finds them.** A chat's header has **Deliverables (N)**
+  beside Show Files: it opens the folder panel straight in 📦 mode (the
+  panel's mode is the chat's, `deliverablesOnly` / `onDeliverablesOnlyChange`).
+  The project window and the dashboard list them (`RecentDeliverables`,
+  `GET /api/deliverables/recent?projectId=&limit=`): newest first across the
+  folders of every directory chats ran in (`listWorkingDirectories`), a
+  folder at the top of one (a page with its assets) as one entry, each link
+  signed under the session that used that directory last. **A folder is
+  filed under the project whose chat used its directory last**: chats of
+  seven projects had run in this checkout, and filing by every project that
+  ever used it put one project's report in all seven. Until 2026-11-06 the
+  📦 toggle inside Show Files was the only way in, and a chat asked to add
+  "a button" rewrote `AgentSessionView.tsx` from a 50-line read (1,966 →
+  257 lines, six imports of functions that do not exist). `fs_write` now
+  refuses to replace an existing file of 4 KB or more with content under
+  half its size (`shrinkRefusal`, naming both line counts and pointing at
+  `fs_edit`) unless the call sets `allow_shrink: true`.
 
 #### MCP Integration
 

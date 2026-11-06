@@ -33,6 +33,13 @@ const MAX_CHAR_SCAN_BYTES = 256 * 1024 * 1024;
 const DEFAULT_MAX_SEARCH_MATCHES = 50;
 /** Default surrounding-context lines per fs_search hit. */
 const DEFAULT_SEARCH_CONTEXT_LINES = 3;
+/**
+ * fs_write refuses to replace an existing file of at least this size with
+ * content under SHRINK_GUARD_RATIO of it, unless `allow_shrink` is set: a
+ * whole-file rewrite from a partial read deletes everything that was not read.
+ */
+const SHRINK_GUARD_MIN_BYTES = 4 * 1024;
+const SHRINK_GUARD_RATIO = 0.5;
 
 async function scanLines(
   file: string,
@@ -382,12 +389,47 @@ function createReadTool(): Tool {
   };
 }
 
+const countLines = (text: string) => (text ? text.split('\n').length - (text.endsWith('\n') ? 1 : 0) : 0);
+
+const kilobytes = (bytes: number) => `${(bytes / 1024).toFixed(1)} KB`;
+
+/**
+ * Why a write that would shrink an existing file to under half its size is
+ * refused, or null when it is not. On 2026-11-06 a chat rewrote a 1,966-line
+ * component as 257 lines after reading its first 50, and the web app stopped
+ * loading.
+ */
+async function shrinkRefusal(resolved: string, content: string): Promise<{ error: string; existingLines: number; newLines: number } | null> {
+  let existing: fsSync.Stats;
+  try {
+    existing = await fs.stat(resolved);
+  } catch {
+    return null;
+  }
+  const bytes = Buffer.byteLength(content, 'utf-8');
+  if (!existing.isFile() || existing.size < SHRINK_GUARD_MIN_BYTES || bytes >= existing.size * SHRINK_GUARD_RATIO) {
+    return null;
+  }
+  const { totalLines } = await scanLines(resolved);
+  const newLines = countLines(content);
+  return {
+    existingLines: totalLines,
+    newLines,
+    error:
+      `Refused: '${resolved}' has ${totalLines} lines (${kilobytes(existing.size)}) and this content has ` +
+      `${newLines} (${kilobytes(bytes)}), so the write would delete most of the file. A whole-file rewrite ` +
+      `from a partial read loses everything that was not read. To change part of the file use fs_edit; to ` +
+      `rewrite it, read it whole first. If removing the rest is intended, re-call fs_write with allow_shrink=true.`,
+  };
+}
+
 function createWriteTool(): Tool {
   return {
     name: 'fs_write',
     description:
       'Create a new file or fully overwrite an existing one at the given path. Parent directories are NOT created unless create_dirs=true. Returns the bytes written. ' +
-      'To change only PART of an existing file, use fs_edit instead of rewriting it.',
+      'To change only PART of an existing file, use fs_edit instead of rewriting it. ' +
+      'Replacing an existing file of 4 KB or more with content under half its size is refused unless allow_shrink=true.',
     parameters: [
       { name: 'path', type: 'string', description: 'Absolute or working-directory-relative file path', required: true },
       { name: 'content', type: 'string', description: 'File contents to write', required: true },
@@ -398,6 +440,13 @@ function createWriteTool(): Tool {
           'Explicitly create missing parent directories (default false). Set this only after checking that the full path is intended.',
         required: false,
       },
+      {
+        name: 'allow_shrink',
+        type: 'boolean',
+        description:
+          'Replace an existing file with content under half its size (default false). Set this only when deleting the rest of the file is intended, never to rewrite a file you have read only part of.',
+        required: false,
+      },
     ],
     executor: async (args: Record<string, unknown>) => {
       const target = String(args.path ?? '').trim();
@@ -406,6 +455,16 @@ function createWriteTool(): Tool {
       const createDirs = args.create_dirs === true;
       try {
         const resolved = resolvePath(target);
+        if (args.allow_shrink !== true) {
+          const refusal = await shrinkRefusal(resolved, content);
+          if (refusal) {
+            return fail(refusal.error, {
+              path: resolved,
+              existing_lines: refusal.existingLines,
+              new_lines: refusal.newLines,
+            });
+          }
+        }
         // Measured BEFORE mkdir, since that is what makes them exist.
         const invented = createDirs ? await missingParentDepth(resolved) : 0;
         if (!createDirs) {
