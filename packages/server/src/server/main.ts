@@ -5,7 +5,7 @@ import * as path from "path";
 
 import { MCPClientWrapper, OpenAILLMExecutor, PersonaExecutorFactory } from "@syndatis-agent/core/classes";
 import { initializeOpenTelemetry } from "@syndatis-agent/core/lib/LangfuseInstrumentation";
-import { closeKnowledgeBase, FileService, RoundRobinHardwareQueue, setDeliverableLinkProvider, setHardwareQueueProvider, setSessionHistoryProvider } from "@syndatis-agent/core/services";
+import { closeKnowledgeBase, FileService, RoundRobinHardwareQueue, setArtifactLinkProvider, setDeliverableLinkProvider, setHardwareQueueProvider, setSessionHistoryProvider } from "@syndatis-agent/core/services";
 import type { ConnectionConfig } from "@syndatis-agent/core/types/connection";
 import { registerHarnessProvider } from "@syndatis-agent/harness";
 import cors from "cors";
@@ -19,6 +19,7 @@ import { WorkflowAgentHandler } from "../handlers/WorkflowAgentHandler.js";
 import { requireAuth } from "../routes/auth.js";
 import { createHealthRouter } from "../routes/healthRoutes.js";
 import { mountRoutes } from "../routes/index.js";
+import { ArtifactLinker } from "../services/ArtifactLinks.js";
 import { ChatHistoryStore } from "../services/ChatHistoryStore.js";
 import { DeliverableLinker } from "../services/DeliverableLinks.js";
 import { createKnowledgeConsolidation, type KnowledgeConsolidation } from "../services/KnowledgeConsolidation.js";
@@ -274,6 +275,10 @@ export const initializeServer = async (
   // with the session secret so they open without a cookie.
   const deliverables = new DeliverableLinker(sessionManager, sessionSecret);
   setDeliverableLinkProvider(deliverables);
+  // Links to artifacts (artifact_create / artifact_display): the same secret,
+  // signed over the artifact rather than a session.
+  const artifacts = new ArtifactLinker(sessionSecret);
+  setArtifactLinkProvider(artifacts);
   // Unauthenticated liveness probe. Mounted before the authenticated
   // routers so the tray manager and the desktop shell can ask whether a
   // server is already up without holding a credential yet.
@@ -287,7 +292,7 @@ export const initializeServer = async (
   _consolidation = consolidation;
 
   _sessionManager = sessionManager;
-  mountRoutes(app, { sessionManager, chatHistoryStore, sessionStore, consolidation, restart: restartController, deliverables });
+  mountRoutes(app, { sessionManager, chatHistoryStore, sessionStore, consolidation, restart: restartController, deliverables, artifacts });
 
  app.post("/api/sessions", async (req, res, next) => {
     try {

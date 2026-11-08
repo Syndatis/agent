@@ -108,11 +108,16 @@ test('Streamable HTTP exposes native tools, instructions, scoped reads and attri
   expect(client.getInstructions()).toBeUndefined();
   expect(lease.instructions.split('## Knowledge base').length - 1).toBe(1);
   const listed = (await client.listTools()).tools;
-  expect(listed).toHaveLength(21);
+  expect(listed).toHaveLength(26);
   const hints = Object.fromEntries(listed.map((t) => [t.name, t.annotations]));
   expect(hints.deliverable_publish).toMatchObject({ readOnlyHint: false, destructiveHint: true });
   expect(hints.deliverable_list).toMatchObject({ readOnlyHint: true, destructiveHint: false });
   expect(lease.instructions).toContain('publish it with its deliverable_publish tool');
+  // Artifacts: finding, reading and displaying change nothing; creating only adds.
+  expect(hints.artifact_create).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+  expect(hints.artifact_write).toMatchObject({ readOnlyHint: false, destructiveHint: true });
+  for (const name of ['artifact_list', 'artifact_read', 'artifact_display']) expect(hints[name]).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+  expect(lease.instructions).toContain('use an artifact instead (artifact_create, artifact_write)');
   // The GPU queue, so a Claude Code / Codex delegate can take its turn: not a
   // destructive call (Codex would ask first), and one wait stays under Codex's
   // 60 s MCP timeout.
@@ -152,7 +157,10 @@ test('read-only coding runs can list deliverables but cannot publish through MCP
   const names = (await client.listTools()).tools.map((t) => t.name);
   expect(names).toContain('deliverable_list');
   expect(names).not.toContain('deliverable_publish');
-  expect(lease.instructions).toContain('this run cannot publish files');
+  expect(names).toEqual(expect.arrayContaining(['artifact_list', 'artifact_read', 'artifact_display']));
+  expect(names).not.toContain('artifact_create');
+  expect(names).not.toContain('artifact_write');
+  expect(lease.instructions).toContain('this run cannot publish files or change artifacts');
   await expect(call(client, 'deliverable_publish', { name: 'bad.md', content: 'bad' })).rejects.toThrow();
   expect((await call(client, 'deliverable_list')).ok).toBe(true);
 });

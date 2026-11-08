@@ -356,7 +356,7 @@ const PersonaForm: React.FC<PersonaFormProps> = ({
           </div>
         </div>
 
-        <div className={styles.formGroup}>
+        <div className={`${styles.formGroup} ${styles.fullWidth}`}>
           <label className={styles.label}>Workflow Tools</label>
           <WorkflowToolsPicker
             workflows={availableWorkflows}

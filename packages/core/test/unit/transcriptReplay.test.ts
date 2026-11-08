@@ -290,8 +290,9 @@ const INSTRUCTION =
   'then have the worker double-check the summary before you report.';
 
 // Every persona subagent also carries the user's rule tools (list always, set when it may write),
-// when it may run commands, its turn on the GPU, and the deliverable tools (publish when it may write).
-const RULE_TOOLS = ['deliverable_list', 'deliverable_publish', 'global_rule_set', 'global_rules_list', 'hardware_queue', 'project_rule_set', 'project_rules_list'];
+// when it may run commands, its turn on the GPU, the deliverable tools (publish when it may write) and
+// the artifact tools (create and write when it may write).
+const RULE_TOOLS = ['artifact_create', 'artifact_display', 'artifact_list', 'artifact_read', 'artifact_write', 'deliverable_list', 'deliverable_publish', 'global_rule_set', 'global_rules_list', 'hardware_queue', 'project_rule_set', 'project_rules_list'];
 const ORCHESTRATOR_TOOLS = ['finalize', 'give_up', ...RULE_TOOLS, 'list_coding_models', 'list_subagents', 'run_adhoc_workflow', 'run_coding_agent', 'run_review_flow', 'run_subagent', 'run_subagents'].sort();
 
 const ms = (key: string, value: string): Call => ({ name: 'memory_set', args: { key, value, wfDescription: `Store ${key}` } });

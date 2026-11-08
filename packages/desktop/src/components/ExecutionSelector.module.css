@@ -5,3 +5,12 @@
 .container select:focus-visible, .container input:focus-visible { outline: 2px solid var(--primary, #80b9f5); outline-offset: 2px; }
 .container select:disabled, .container input:disabled { opacity: .6; }
 .hint { font-size: 12px; line-height: 1.5; color: var(--text-secondary, #9da8b8); margin: 0; }
+/* Off touch screens the touch-sized controls above are oversized: match the
+   launcher's fields. Touch screens (the phone launcher) keep 40px targets. */
+@media not all and (pointer: coarse) {
+  .container { gap: 6px; margin: 0; }
+  .grid { gap: 12px 20px; }
+  .container label { gap: 4px; font-size: var(--fs-sm); font-weight: 700; color: var(--text-secondary); }
+  .container select, .container input { min-height: 30px; padding: 5px 9px; border-radius: var(--radius-sm); font-size: var(--fs-base); color: var(--text-primary); }
+  .hint { font-size: var(--fs-xs); line-height: 1.4; }
+}

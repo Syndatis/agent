@@ -1,56 +1,59 @@
-/* New-session launcher — a WIDE two-column card that actually uses the
-   horizontal space (the old version was a 520px strip lost in the page).
-   Fields flow into a 2-col grid; the type selector, long-text sections
-   (system prompt), pickers with wide rows and the action row span both
-   columns via :has() so the reading order stays sensible. */
+/* New-session launcher — a page that fills the main pane (it used to be a
+   card centred in it, with the rest of the screen empty). Fields flow into
+   up to three columns; anything that is not a field (heading, executor
+   picker, type row, hints, errors, actions) spans the row, as do long-text
+   fields, so the reading order stays sensible. */
 .container {
-  width: min(1080px, calc(100vw - 340px));
-  max-width: 1080px;
+  --launcher-gap: 20px;
+  box-sizing: border-box;
+  width: 100%;
+  flex: 1 0 auto;
   background-color: var(--bg-primary);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-md);
-  padding: 24px 28px;
+  padding: 0 24px;
   color: var(--text-primary);
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  column-gap: 28px;
-  row-gap: 14px;
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(min(100%, max(280px, calc((100% - 2 * var(--launcher-gap)) / 3))), 1fr)
+  );
+  column-gap: var(--launcher-gap);
+  row-gap: 12px;
+  align-content: start;
   align-items: start;
-  margin: 24px 0;
 }
 
-@media (max-width: 1100px) {
-  .container {
-    grid-template-columns: 1fr;
-    width: min(640px, calc(100vw - 300px));
-  }
-}
-
-.title {
+.container > :not(.field) {
   grid-column: 1 / -1;
-  margin: 0 0 2px;
-  font-size: var(--fs-xl);
+}
+
+/* Page header: a full-bleed strip, like the dashboard's and the workspace's. */
+.title {
+  margin: 0 -24px 4px;
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--border-color);
+  background-color: var(--bg-primary);
+  font-size: var(--fs-lg);
   font-weight: 700;
+  line-height: 1.3;
 }
 
 .typeRow {
-  grid-column: 1 / -1;
   display: flex;
-  gap: 10px;
+  gap: 8px;
 }
 
 .typeOption {
   flex: 1;
-  padding: 10px;
+  min-width: 0;
+  padding: 7px 12px;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
   background-color: var(--bg-primary);
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 3px;
+  align-items: flex-start;
+  gap: 1px;
   font-size: var(--fs-base);
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
@@ -87,8 +90,15 @@
   min-width: 0;
 }
 
-/* Long-form sections read better full-width. */
-.field:has(.fieldTextarea) {
+/* The hints under a field are guidance, not content: keep them quiet. */
+.field > .typeHint {
+  line-height: 1.4;
+}
+
+/* Long-form sections read better full-width, as do fields that are only
+   prose (the save-as-defaults summary, the iterative-mode note). */
+.field:has(.fieldTextarea),
+.field:has(> .typeHint:first-child) {
   grid-column: 1 / -1;
 }
 
@@ -130,7 +140,6 @@
 }
 
 .errorBanner {
-  grid-column: 1 / -1;
   background-color: var(--error-bg);
   border: 1px solid var(--error-border);
   color: var(--error-text);
@@ -139,16 +148,22 @@
   font-size: var(--fs-base);
 }
 
+/* Create stays in reach however long the form gets. */
 .actions {
-  grid-column: 1 / -1;
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
   display: flex;
-  gap: 10px;
+  gap: 8px;
   justify-content: flex-end;
-  margin-top: 4px;
+  margin: 4px -24px 0;
+  padding: 10px 24px;
+  border-top: 1px solid var(--border-color);
+  background-color: var(--bg-primary);
 }
 
 .buttonPrimary {
-  padding: 8px 20px;
+  padding: 7px 18px;
   background-color: var(--primary);
   border: none;
   color: white;
@@ -169,7 +184,7 @@
 }
 
 .buttonSecondary {
-  padding: 8px 16px;
+  padding: 7px 14px;
   background-color: var(--bg-primary);
   border: 1px solid var(--border-color);
   color: var(--text-primary);
@@ -190,7 +205,7 @@
   background-color: var(--bg-primary);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
-  max-height: 180px;
+  max-height: 200px;
   overflow-y: auto;
 }
 

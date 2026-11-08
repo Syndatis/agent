@@ -212,13 +212,17 @@ const Sidebar: React.FC<SidebarProps> = ({
         a.name.localeCompare(b.name),
     );
 
-  const commands: Array<{ key: string; icon: React.ReactNode; label: string; onClick: () => void }> = [
-    { key: 'self-improvement', icon: <AutoAwesome fontSize="small" />, label: 'Self-improvement', onClick: () => onSelfImprovement?.() },
+  type Command = { key: string; icon: React.ReactNode; label: string; onClick: () => void };
+  // Where the work happens: compact labelled rows under New Chat.
+  const navCommands: Command[] = [
     // A project's overview is its row in Projects below; this is every task's.
     { key: 'dashboard', icon: <Dashboard fontSize="small" />, label: 'Dashboard', onClick: () => handleOpen(onOpenDashboard, 'Dashboard') },
     { key: 'general-chat', icon: <Forum fontSize="small" />, label: 'General chat', onClick: () => handleOpen(() => onScopedChat?.({ projectId: GENERAL_PROJECT_ID, taskId: defaultTaskId(GENERAL_PROJECT_ID) }), 'General chat') },
-    { key: 'new-chat', icon: <AddComment fontSize="small" />, label: 'New Chat', onClick: handleNewChat },
     { key: 'workflow-runner', icon: <PlayArrow fontSize="small" />, label: 'Run Workflow', onClick: () => handleOpen(onOpenWorkflowRunner, 'Workflow Runner') },
+    { key: 'self-improvement', icon: <AutoAwesome fontSize="small" />, label: 'Self-improvement', onClick: () => onSelfImprovement?.() },
+  ];
+  // Configuration: an icon toolbar pinned to the foot of the rail, named by tooltips.
+  const toolCommands: Command[] = [
     { key: 'workflow-editor', icon: <Schema fontSize="small" />, label: 'Workflow Editor', onClick: () => handleOpen(onOpenWorkflowEditor, 'Workflow Editor') },
     { key: 'connections', icon: <SettingsEthernet fontSize="small" />, label: 'Connection Editor', onClick: () => handleOpen(onOpenConnectionEditor, 'Connection Editor') },
     { key: 'personas', icon: <People fontSize="small" />, label: 'Persona Editor', onClick: () => handleOpen(onOpenPersonaEditor, 'Persona Editor') },
@@ -249,7 +253,7 @@ const Sidebar: React.FC<SidebarProps> = ({
       const rows: React.ReactNode[] = [
         <li
           key={chat.sessionId}
-          className={styles.historyRow}
+          className={`${styles.historyRow} ${chat.sessionId === openSessionId ? styles.historyRowActive : ''}`}
           style={{ ['--chat-depth' as string]: String(depth) } as React.CSSProperties}
         >
           {hasChildren ? (
@@ -273,8 +277,10 @@ const Sidebar: React.FC<SidebarProps> = ({
             title={`${chat.title ? `${chat.title} — ` : ''}${dateLabel} — ${scope}`}
           >
             <span className={styles.historyTitle}>{chat.title || dateLabel}</span>
-            {chat.title && <span className={styles.historySubtitle}>{dateLabel}</span>}
-            <span className={styles.historyScope}>{scope}</span>
+            <span className={styles.historyMeta}>
+              {chat.title && <span className={styles.historySubtitle}>{dateLabel}</span>}
+              <span className={styles.historyScope}>{scope}</span>
+            </span>
           </button>
           {hasChildren && (
             <span
@@ -307,100 +313,118 @@ const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <div className={styles.sidebar}>
-      <div className={styles.commandGrid} aria-label="Commands">
+      <div className={styles.topActions}>
+        <button type="button" className={styles.newChatBtn} onClick={handleNewChat} title="New Chat">
+          <AddComment fontSize="small" />
+          <span>New Chat</span>
+        </button>
         {onLoadChat && <CompletionBell openId={openSessionId} onOpen={onLoadChat} />}
-        <ServerRestartButton />
-        {commands.map((c) => (
-          <button key={c.key} className={styles.commandButton} onClick={c.onClick} title={c.label}>
+      </div>
+
+      <nav className={styles.navList} aria-label="Commands">
+        {navCommands.map((c) => (
+          <button key={c.key} type="button" className={styles.navRow} onClick={c.onClick} title={c.label}>
             {c.icon}
             <span>{c.label}</span>
           </button>
         ))}
-      </div>
+      </nav>
 
-      <div className={styles.projectsSection}>
-        <div className={styles.historyHeader}>
-          <h3>Projects</h3>
-          <button
-            className={styles.historyToggle}
-            onClick={() => void handleCreateProject()}
-            aria-label="Create project"
-            title="Create project"
-          >
-            <Add fontSize="small" />
-          </button>
-        </div>
-        <ul className={styles.projectList}>
-          <li className={styles.projectRow}>
+      <div className={styles.scrollArea}>
+        <div className={styles.projectsSection}>
+          <div className={styles.historyHeader}>
+            <h3>Projects</h3>
             <button
-              type="button"
-              className={`${styles.projectButton} ${activeProjectId === '' ? styles.projectActive : ''}`}
-              onClick={() => onOpenOverview?.('')}
-              title="All projects"
+              className={styles.historyToggle}
+              onClick={() => void handleCreateProject()}
+              aria-label="Create project"
+              title="Create project"
             >
-              <span className={styles.projectName}>All projects</span>
+              <Add fontSize="small" />
             </button>
-          </li>
-          {projectList.map((p) => (
-            <li key={p.id} className={styles.projectRow}>
+          </div>
+          <ul className={styles.projectList}>
+            <li className={styles.projectRow}>
               <button
                 type="button"
-                className={`${styles.projectButton} ${activeProjectId === p.id ? styles.projectActive : ''}`}
-                onClick={() => onOpenOverview?.(p.id)}
-                title={p.name}
+                className={`${styles.projectButton} ${activeProjectId === '' ? styles.projectActive : ''}`}
+                onClick={() => onOpenOverview?.('')}
+                title="All projects"
               >
-                <span className={styles.projectName}>{p.name}</span>
-                {p.archived && <span className={styles.projectArchived}>archived</span>}
-              </button>
-              <button
-                type="button"
-                className={styles.historyAction}
-                onClick={() => onScopedChat?.({ projectId: p.id, taskId: defaultTaskId(p.id) })}
-                title={`New chat about ${p.name}`}
-                aria-label={`New chat about ${p.name}`}
-              >
-                <AddComment fontSize="small" />
+                <span className={styles.projectName}>All projects</span>
               </button>
             </li>
-          ))}
-        </ul>
-        <label className={styles.projectsArchiveToggle}>
-          <input
-            type="checkbox"
-            checked={includeArchivedProjects}
-            onChange={(e) => setIncludeArchivedProjects(e.target.checked)}
-          />
-          Include archived
-        </label>
+            {projectList.map((p) => (
+              <li key={p.id} className={styles.projectRow}>
+                <button
+                  type="button"
+                  className={`${styles.projectButton} ${activeProjectId === p.id ? styles.projectActive : ''}`}
+                  onClick={() => onOpenOverview?.(p.id)}
+                  title={p.name}
+                >
+                  <span className={styles.projectName}>{p.name}</span>
+                  {p.archived && <span className={styles.projectArchived}>archived</span>}
+                </button>
+                <button
+                  type="button"
+                  className={styles.historyAction}
+                  onClick={() => onScopedChat?.({ projectId: p.id, taskId: defaultTaskId(p.id) })}
+                  title={`New chat about ${p.name}`}
+                  aria-label={`New chat about ${p.name}`}
+                >
+                  <AddComment fontSize="small" />
+                </button>
+              </li>
+            ))}
+          </ul>
+          <label className={styles.projectsArchiveToggle}>
+            <input
+              type="checkbox"
+              checked={includeArchivedProjects}
+              onChange={(e) => setIncludeArchivedProjects(e.target.checked)}
+            />
+            Include archived
+          </label>
+        </div>
+
+        <div className={styles.historySection}>
+          <div className={styles.historyHeader}>
+            <h3>Recent Chats</h3>
+            <button
+              className={styles.historyToggle}
+              onClick={() => setIsHistoryCollapsed(!isHistoryCollapsed)}
+              aria-label={isHistoryCollapsed ? 'Show all chats' : 'Collapse chat list'}
+              title={isHistoryCollapsed ? 'Show all chats' : 'Collapse chat list'}
+            >
+              {isHistoryCollapsed ? <ExpandMore /> : <ExpandLess />}
+            </button>
+          </div>
+          {loadingChats ? (
+            <div className={styles.historyEmpty}>Loading…</div>
+          ) : error ? (
+            <div className={styles.historyError}>{error}</div>
+          ) : (
+            <ul className={styles.historyList}>
+              {rootsToShow.length === 0 ? (
+                <li key="no-chats" className={styles.historyEmpty}>
+                  No recent chats
+                </li>
+              ) : (
+                renderChatNodes(rootsToShow, 0)
+              )}
+            </ul>
+          )}
+        </div>
       </div>
 
-      <div className={styles.historySection}>
-        <div className={styles.historyHeader}>
-          <h3>Recent Chats</h3>
-          <button
-            className={styles.historyToggle}
-            onClick={() => setIsHistoryCollapsed(!isHistoryCollapsed)}
-            aria-label={isHistoryCollapsed ? 'Show all chats' : 'Collapse chat list'}
-            title={isHistoryCollapsed ? 'Show all chats' : 'Collapse chat list'}
-          >
-            {isHistoryCollapsed ? <ExpandMore /> : <ExpandLess />}
+      <div className={`${styles.commandGrid} ${styles.toolbar}`} role="toolbar" aria-label="Settings">
+        {toolCommands.map((c) => (
+          <button key={c.key} type="button" className={styles.commandButton} onClick={c.onClick} title={c.label}>
+            {c.icon}
+            <span>{c.label}</span>
           </button>
-        </div>
-        {loadingChats ? (
-          <div className={styles.historyEmpty}>Loading…</div>
-        ) : error ? (
-          <div className={styles.historyError}>{error}</div>
-        ) : (
-          <ul className={styles.historyList}>
-            {rootsToShow.length === 0 ? (
-              <li key="no-chats" className={styles.historyEmpty}>
-                No recent chats
-              </li>
-            ) : (
-              renderChatNodes(rootsToShow, 0)
-            )}
-          </ul>
-        )}
+        ))}
+        <ServerRestartButton />
       </div>
     </div>
   );

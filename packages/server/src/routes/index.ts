@@ -1,5 +1,6 @@
 import type { Application } from 'express';
 
+import { ARTIFACTS_ROUTE, type ArtifactLinker } from '../services/ArtifactLinks.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { DELIVERABLES_ROUTE, type DeliverableLinker } from '../services/DeliverableLinks.js';
 import type { KnowledgeConsolidation } from '../services/KnowledgeConsolidation.js';
@@ -8,6 +9,7 @@ import type { ServerRestart } from '../services/ServerRestart.js';
 import type { SessionStore } from '../services/SessionStore.js';
 import type { SessionManager } from '../sessions/SessionManager.js';
 
+import { createArtifactsRouter } from './artifactsRoutes.js';
 import { createChatHistoryRouter } from './chatHistoryRoutes.js';
 import { createCompletionRouter } from './completionRoutes.js';
 import { createConnectionsRouter } from './connectionsRoutes.js';
@@ -41,6 +43,8 @@ export interface MountRoutesOptions {
   restart?: ServerRestart;
   /** Signs and resolves deliverable links; without it /api/deliverables is not mounted. */
   deliverables?: DeliverableLinker;
+  /** Signs artifact links; without it /api/artifacts is not mounted. */
+  artifacts?: ArtifactLinker;
 }
 
 /**
@@ -62,6 +66,7 @@ export function mountRoutes(app: Application, options: MountRoutesOptions): void
   app.use('/api/plugins', createPluginsRouter());
   app.use('/api/project-files', createProjectFilesRouter(options.sessionManager));
   if (options.deliverables) app.use(DELIVERABLES_ROUTE, createDeliverablesRouter(options.deliverables, () => options.chatHistoryStore.listWorkingDirectories()));
+  if (options.artifacts) app.use(ARTIFACTS_ROUTE, createArtifactsRouter(options.artifacts));
   app.use('/api/stream-tickets', createStreamTicketsRouter());
   app.use('/api/models', createModelRouter());
   app.use('/api/prompts', createPromptsRouter());

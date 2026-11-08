@@ -62,6 +62,11 @@ export interface RawServeOptions {
   download?: boolean;
   /** Serve a markdown file as a rendered HTML page. */
   renderMarkdown?: boolean;
+  /**
+   * Where the document's scripts may fetch from (CSP `connect-src`); without
+   * it they may fetch nothing. Artifacts name their own base URL here.
+   */
+  connectSrc?: string;
 }
 
 /**
@@ -69,7 +74,7 @@ export interface RawServeOptions {
  * origin because a sandboxed document's origin is opaque, and browsers differ
  * on whether `'self'` still names the URL it was loaded from.
  */
-export function rawContentSecurityPolicy(req: Request, contentType: string, scripts: boolean): string | undefined {
+export function rawContentSecurityPolicy(req: Request, contentType: string, scripts: boolean, connectSrc?: string): string | undefined {
   if (contentType.startsWith('application/pdf')) return undefined;
   const host = req.get('host');
   const origin = host ? ` ${req.protocol}://${host}` : '';
@@ -82,6 +87,7 @@ export function rawContentSecurityPolicy(req: Request, contentType: string, scri
     `style-src ${src} https: 'unsafe-inline'`,
     `font-src ${src} https: data:`,
     scripts ? `script-src ${src} https: 'unsafe-inline' 'unsafe-eval'` : "script-src 'none'",
+    ...(connectSrc ? [`connect-src ${connectSrc}`] : []),
     "form-action 'none'",
     "base-uri 'none'",
   ].join('; ');
@@ -100,11 +106,11 @@ function setCommonHeaders(req: Request, res: Response, file: string, contentType
   // Files change while a run is going: always revalidate (ETag / Last-Modified).
   res.setHeader('Cache-Control', 'private, no-cache');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  const csp = rawContentSecurityPolicy(req, contentType, options.scripts === true);
+  const csp = rawContentSecurityPolicy(req, contentType, options.scripts === true, options.connectSrc);
   if (csp) res.setHeader('Content-Security-Policy', csp);
 }
 
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
   return text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 }
 
@@ -148,8 +154,8 @@ export function directoryPage(title: string, entries: Array<{ name: string; type
 }
 
 /** Send a page this module generated, under the same headers as a file. */
-export function sendGeneratedPage(req: Request, res: Response, name: string, html: string): void {
-  setCommonHeaders(req, res, name, 'text/html; charset=utf-8', {});
+export function sendGeneratedPage(req: Request, res: Response, name: string, html: string, options: Pick<RawServeOptions, 'scripts' | 'connectSrc'> = {}): void {
+  setCommonHeaders(req, res, name, 'text/html; charset=utf-8', options);
   res.status(200).send(html);
 }
 
@@ -169,7 +175,7 @@ export async function sendRawFile(req: Request, res: Response, file: string, opt
   }
   if (options.renderMarkdown && !options.download && isMarkdownFile(file)) {
     const text = await fs.readFile(file, 'utf-8');
-    sendGeneratedPage(req, res, `${path.basename(file)}.html`, renderMarkdownPage(path.basename(file), text));
+    sendGeneratedPage(req, res, `${path.basename(file)}.html`, renderMarkdownPage(path.basename(file), text), { connectSrc: options.connectSrc });
     return;
   }
   const contentType = rawContentType(file);

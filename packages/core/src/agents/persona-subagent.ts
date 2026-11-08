@@ -39,6 +39,7 @@ import {
 } from '../lib/subagent-host.js';
 import { ToolCallEventCorrelator } from '../lib/ToolCallEventCorrelator.js';
 import { runWithWorkingDirectory } from '../lib/working-directory.js';
+import { ARTIFACT_READ_TOOL_NAMES, createArtifactsTools } from '../plugins/builtin/artifacts/index.js';
 import { createDeliverablesTools, DELIVERABLE_LIST_TOOL_NAME } from '../plugins/builtin/deliverables/index.js';
 import { createHardwareQueueTool } from '../plugins/builtin/hardware-queue/index.js';
 import { appendKnowledgeContext, type KnowledgeScopeContext } from '../plugins/builtin/knowledge-base/index.js';
@@ -726,6 +727,13 @@ export async function runPersonaSubagent(
     for (const tool of createDeliverablesTools({ write: !options.readOnly })) {
       const listed = !allowedNativeTools || allowedNativeTools.has(tool.name);
       if (tool.name === DELIVERABLE_LIST_TOOL_NAME || listed) addUnlessShadowed(target, wrap(tool));
+    }
+
+    // Artifacts the user keeps across sessions (dashboards, status pages):
+    // anyone may find and read them; changing one takes a run that may write.
+    for (const tool of createArtifactsTools({ write: !options.readOnly })) {
+      const listed = !allowedNativeTools || allowedNativeTools.has(tool.name);
+      if ((ARTIFACT_READ_TOOL_NAMES as readonly string[]).includes(tool.name) || listed) addUnlessShadowed(target, wrap(tool));
     }
   }
 }

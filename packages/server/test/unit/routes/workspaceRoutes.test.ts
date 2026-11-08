@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { RulesStore, WorkspaceRegistry, getRulesStore, setRulesStore, setWorkspaceRegistry } from '@syndatis-agent/core/services';
+import { RulesStore, WorkspaceRegistry, createArtifact, getRulesStore, listArtifacts, setRulesStore, setWorkspaceRegistry } from '@syndatis-agent/core/services';
 import express, { type RequestHandler } from 'express';
 import request from 'supertest';
 
@@ -199,6 +199,29 @@ describe('workspaceRoutes', () => {
         expect(getRulesStore().list({ scope: 'global' })).toHaveLength(1);
       } finally {
         setRulesStore(null);
+      }
+    });
+
+    test('takes its artifacts and its tasks\', and a deleted task takes only its own', async () => {
+      const previous = process.env.SYNDATIS_ARTIFACTS_DIR;
+      process.env.SYNDATIS_ARTIFACTS_DIR = join(dir, 'artifacts');
+      try {
+        const project = registry.createProject({ name: 'Gone' });
+        const task = registry.createTask({ projectId: project.id, name: 'Work' });
+        const other = registry.createTask({ projectId: project.id, name: 'Other' });
+        await createArtifact({ name: 'Status', scope: 'project', workspace: { projectId: project.id, taskId: task.id } });
+        await createArtifact({ name: 'Log', scope: 'task', workspace: { projectId: project.id, taskId: task.id } });
+        await createArtifact({ name: 'Kept', scope: 'task', workspace: { projectId: project.id, taskId: other.id } });
+        await createArtifact({ name: 'Shared', scope: 'global' });
+        const taskGone = await request(buildApp()).delete(`/api/tasks/${task.id}`);
+        expect(taskGone.body.artifactsDeleted).toBe(1);
+        expect((await listArtifacts({ projectId: project.id })).map((h) => h.meta.id).sort()).toEqual([`project:${project.id}:status`, `task:${other.id}:kept`]);
+        const res = await request(buildApp()).delete(`/api/projects/${project.id}`);
+        expect(res.body.artifactsDeleted).toBe(2);
+        expect((await listArtifacts()).map((h) => h.meta.id)).toEqual(['global:shared']);
+      } finally {
+        if (previous === undefined) delete process.env.SYNDATIS_ARTIFACTS_DIR;
+        else process.env.SYNDATIS_ARTIFACTS_DIR = previous;
       }
     });
 

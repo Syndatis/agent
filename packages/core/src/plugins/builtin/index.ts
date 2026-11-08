@@ -1,6 +1,7 @@
 import type { NativePluginFactory } from '../types.js';
 
 import { createAdhocWorkflowPlugin } from './adhoc-workflow/index.js';
+import { createArtifactsPlugin } from './artifacts/index.js';
 import { createCodeStructurePlugin } from './code-structure/index.js';
 import { createDeliverablesPlugin } from './deliverables/index.js';
 import { createFileSystemPlugin } from './file-system/index.js';
@@ -26,4 +27,5 @@ export const BUILTIN_PLUGIN_FACTORIES: NativePluginFactory[] = [
   createAdhocWorkflowPlugin,
   createRulesPlugin,
   createDeliverablesPlugin,
+  createArtifactsPlugin,
 ];

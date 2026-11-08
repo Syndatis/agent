@@ -1,5 +1,6 @@
 import {
   getRulesStore,
+  purgeArtifactScopes,
   getWorkspaceRegistry,
   openKnowledgeBase,
   type DeletionResult,
@@ -20,7 +21,8 @@ import { requireAuth } from './auth.js';
  * the two kinds of thing that hang off a project or task:
  *
  * - **Knowledge** filed under it is destroyed. That is what scoping it meant:
- *   working notes for a finished task have no life after the task.
+ *   working notes for a finished task have no life after the task. Its rules
+ *   and artifacts go with it, for the same reason.
  * - **Sessions** filed under it are re-filed, never destroyed. They are the
  *   user's own conversations; a request to delete a grouping is not a request
  *   to burn the transcripts.
@@ -110,6 +112,8 @@ export function createWorkspaceRouter(history: ChatHistoryStore): Router {
       // Its rules go with it, before the registry entry, for the same reason
       // as the knowledge: a project recreated under the name would get them.
       const rulesDeleted = getRulesStore().removeProject(project.id);
+      // Its artifacts (and its tasks'), likewise.
+      const artifactsDeleted = await purgeArtifactScopes(doomed);
       const deleted = reg.deleteProject(project.id);
       // Its conversations move to where unfiled sessions live.
       const home = reg.resolveScope(undefined);
@@ -118,6 +122,7 @@ export function createWorkspaceRouter(history: ChatHistoryStore): Router {
         deleted,
         knowledgeDeleted: purge.deleted,
         rulesDeleted,
+        artifactsDeleted,
         sessionsReassigned: reassigned,
         movedTo: home,
       });
@@ -205,6 +210,7 @@ export function createTasksRouter(history: ChatHistoryStore): Router {
         res.status(503).json({ error: purge.error });
         return;
       }
+      const artifactsDeleted = await purgeArtifactScopes({ projectIds: [], taskIds: [task.id] });
       const deleted = reg.deleteTask(task.id);
       // The project keeps its conversations; they fall back to its Default task.
       const home = reg.resolveScope({ projectId: task.projectId });
@@ -212,6 +218,7 @@ export function createTasksRouter(history: ChatHistoryStore): Router {
       res.status(200).json({
         deleted,
         knowledgeDeleted: purge.deleted,
+        artifactsDeleted,
         sessionsReassigned: reassigned,
         movedTo: home,
       });

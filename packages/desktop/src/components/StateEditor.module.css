@@ -8,7 +8,8 @@
 
 .toolbar {
   display: flex;
-  padding: 10px;
+  gap: 6px;
+  padding: 8px 12px;
   background: var(--bg-secondary);
   border-bottom: 1px solid var(--border-color);
   z-index: 1;
@@ -19,8 +20,7 @@
   color: white;
   border: none;
   border-radius: 4px;
-  padding: 8px 16px;
-  margin-right: 10px;
+  padding: 6px 12px;
   cursor: pointer;
   transition: background 0.2s;
 }
@@ -153,7 +153,7 @@
 
 .stateModal {
   background: var(--bg-secondary);
-  padding: 2rem;
+  padding: 16px;
   border-radius: 8px;
   box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
   width: 400px;
@@ -164,8 +164,8 @@
 
 .modalClose {
   position: absolute;
-  top: 1rem;
-  right: 1rem;
+  top: 10px;
+  right: 10px;
   background: none;
   border: none;
   font-size: 1.5rem;
@@ -181,25 +181,26 @@
 
 .stateModal h3 {
   margin-top: 0;
-  margin-bottom: 1.5rem;
-  font-size: 1.25rem;
+  margin-bottom: 12px;
+  padding-right: 32px;
+  font-size: var(--fs-lg);
   color: var(--accent-color);
 }
 
 .stateModal label {
   display: block;
-  margin-bottom: 1rem;
+  margin-bottom: 10px;
   color: var(--text-secondary);
 }
 
 .stateModal input,
 .stateModal textarea {
   width: 100%;
-  padding: 0.5rem;
-  margin-top: 0.25rem;
+  padding: 6px 9px;
+  margin-top: 4px;
   border: 1px solid var(--border-color);
   border-radius: 4px;
-  font-size: 1rem;
+  font-size: var(--fs-base);
   background: var(--bg-primary);
   color: var(--text-primary);
 }
@@ -212,12 +213,12 @@
 .modalActions {
   display: flex;
   justify-content: flex-end;
-  gap: 0.5rem;
-  margin-top: 1.5rem;
+  gap: 8px;
+  margin-top: 12px;
 }
 
 .modalActions button {
-  padding: 0.5rem 1rem;
+  padding: 6px 14px;
   border: none;
   border-radius: 4px;
   cursor: pointer;
@@ -309,7 +310,7 @@
 .tab {
   background: none;
   border: none;
-  padding: 10px 20px;
+  padding: 8px 14px;
   cursor: pointer;
   color: var(--text-secondary);
   font-weight: 500;
@@ -404,7 +405,7 @@
 /* Workflow State Modal */
 .workflowStateModal {
   background: var(--bg-secondary);
-  padding: 1.5rem;
+  padding: 16px;
   border-radius: 8px;
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
   width: 600px;
@@ -415,18 +416,27 @@
   border: 2px solid var(--primary);
 }
 
+.workflowStateModal h3 {
+  margin: 0 0 12px;
+  padding-right: 32px;
+  font-family: var(--font-heading);
+  font-size: var(--fs-lg);
+  font-weight: 700;
+  line-height: 1.3;
+}
+
 .modalTabs {
   display: flex;
   gap: 4px;
-  margin-bottom: 1rem;
+  margin-bottom: 12px;
   border-bottom: 1px solid var(--border-color);
-  padding-bottom: 8px;
+  padding-bottom: 6px;
 }
 
 .modalTab {
   background: none;
   border: none;
-  padding: 8px 16px;
+  padding: 6px 12px;
   color: var(--text-secondary);
   cursor: pointer;
   border-radius: 4px 4px 0 0;
@@ -445,7 +455,7 @@
 }
 
 .modalTabContent {
-  padding: 1rem 0;
+  padding: 4px 0 8px;
 }
 
 .validationErrors {
@@ -453,7 +463,7 @@
   border: 1px solid var(--error-border);
   border-radius: 4px;
   padding: 8px;
-  margin-bottom: 1rem;
+  margin-bottom: 12px;
 }
 
 .validationError {
@@ -483,7 +493,7 @@
 
 /* Ability Selector */
 .abilitySelector {
-  margin-bottom: 1rem;
+  margin-bottom: 12px;
 }
 
 .abilitySelectorLabel {
@@ -646,7 +656,7 @@
 
 /* Provider Editor */
 .providerEditor {
-  margin-bottom: 1rem;
+  margin-bottom: 12px;
 }
 
 .providerLabel {
@@ -843,7 +853,7 @@
 
 /* Transition Editor */
 .transitionEditor {
-  margin-bottom: 1rem;
+  margin-bottom: 12px;
 }
 
 .transitionEditorLabel {
@@ -1100,7 +1110,7 @@
 
 /* Human Option Editor */
 .humanOptionEditor {
-  margin-bottom: 1rem;
+  margin-bottom: 12px;
 }
 
 .optionEditorLabel,
@@ -1179,7 +1189,7 @@
 
 /* Operation Param Editor */
 .operationParamEditor {
-  margin-bottom: 1rem;
+  margin-bottom: 12px;
 }
 
 .paramActions {

@@ -1,5 +1,9 @@
 /* Brand slate rail (syndatis.com dark block color) — the one deliberately
-   dark surface in the light app. All text inside is light-on-slate. */
+   dark surface in the light app. All text inside is light-on-slate.
+
+   Top to bottom: New Chat + notifications, the work commands as compact
+   rows, Projects and Recent Chats (the only part that scrolls), and the
+   configuration editors as an icon toolbar pinned to the foot. */
 .sidebar {
   width: 100%;
   height: 100%;
@@ -8,29 +12,54 @@
      Without this a long chat title cascades up the tree and forces
      the entire left column to grow. */
   min-width: 0;
+  box-sizing: border-box;
   background-color: var(--bg-sidebar);
   display: flex;
   flex-direction: column;
-  align-items: center;
-  padding-top: 12px;
-  gap: 4px;
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow: hidden;
   color: #cfd9df;
 }
 
+.newChatBtn:focus-visible,
+.navRow:focus-visible,
+.commandButton:focus-visible,
+.projectButton:focus-visible,
+.historyRowButton:focus-visible,
+.historyToggle:focus-visible,
+.historyCaret:focus-visible,
+.historyAction:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+/* ---- New Chat + notifications ------------------------------------- */
+
+.topActions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  padding: 10px 8px 6px;
+}
+
 .newChatBtn {
-  width: calc(100% - 24px);
-  padding: 8px 12px;
-  margin: 8px 0 12px;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 10px;
   background-color: var(--primary);
   color: #ffffff;
   border: none;
   border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
   cursor: pointer;
+  font-family: inherit;
   font-size: var(--fs-base);
   font-weight: 700;
-  text-align: center;
   transition: background-color 0.15s ease;
 }
 
@@ -39,20 +68,30 @@
 }
 
 .newChatBtn:active {
-  background-color: var(--primary-dark);
   transform: translateY(1px);
 }
 
-/* One uniform grid for every top-level command: Dashboard and General
-   chat sit alongside New Chat and the editors instead of in a separate
-   stacked nav. */
+.newChatBtn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topActions .commandButton {
+  background: var(--bg-sidebar-raised);
+}
+
+.topActions .commandButton:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+/* ---- Icon command buttons (notifications, the editors, restart) --- *
+ * The label stays in the DOM — it names the button for screen readers
+ * and tests — but only the icon shows; `title` gives the tooltip. */
 .commandGrid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 4px;
-  width: 100%;
-  padding: 0 12px;
-  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .commandSlot {
@@ -65,32 +104,18 @@
   flex: 1;
 }
 
-.commandError {
-  position: absolute;
-  top: 100%;
-  right: 0;
-  z-index: 40;
-  width: min(240px, 80vw);
-  margin: 0;
-  padding: 10px;
-  border: 1px solid var(--border-color, #888);
-  border-radius: 8px;
-  background: var(--bg-secondary, #242831);
-  box-shadow: 0 4px 18px #0005;
-  overflow-wrap: anywhere;
-}
-
 .commandButton {
-  display: flex;
-  flex-direction: column;
+  position: relative;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  min-width: 0;
-  padding: 8px 4px;
-  background: var(--bg-sidebar-raised);
+  padding: 0;
+  background: transparent;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   color: #b8c6ce;
   cursor: pointer;
   transition: color 0.15s ease, background-color 0.15s ease;
@@ -101,17 +126,118 @@
   color: #ffffff;
 }
 
+.commandButton:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+
 .commandButton span {
-  font-size: 10px;
-  line-height: 1.2;
-  text-align: center;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.commandBusy svg {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* A restart failure floats above the toolbar, so it never adds a cell. */
+.commandError {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  width: max-content;
+  max-width: 196px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color, #888);
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary, #242831);
+  box-shadow: var(--shadow-md);
+  overflow-wrap: anywhere;
+}
+
+/* The editors' toolbar, pinned to the foot of the rail. */
+.toolbar {
+  flex: 0 0 auto;
+  justify-content: space-between;
+  padding: 6px 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* ---- Work commands ------------------------------------------------ */
+
+.navList {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 2px 8px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.navRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: #e4ebef;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: var(--fs-base);
+  text-align: left;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.navRow svg {
+  flex: 0 0 auto;
+  font-size: 18px;
+  color: #8fa1ab;
+  transition: color 0.15s ease;
+}
+
+.navRow span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 100%;
 }
 
-/* ---- Recent chats section ----------------------------------------- */
+.navRow:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.navRow:hover svg {
+  color: var(--primary);
+}
+
+/* ---- Projects + Recent chats (the scrolling part) ----------------- */
+
+.scrollArea {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 8px 0 10px;
+}
 
 /* Constraining wrapper: child <ul> shouldn't make the sidebar wider
    than its parent column when chat titles exceed the visible width.
@@ -121,8 +247,8 @@
 .historySection {
   width: 100%;
   min-width: 0;
-  margin-top: 10px;
-  padding: 0 12px;
+  margin-top: 12px;
+  padding: 0 8px;
   box-sizing: border-box;
 }
 
@@ -130,12 +256,14 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  height: 22px;
+  padding: 0 4px 0 8px;
   color: #8fa1ab;
   font-weight: 700;
   font-size: var(--fs-xs);
   text-transform: uppercase;
   letter-spacing: 0.06em;
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 
 .historyHeader h3 {
@@ -147,26 +275,37 @@
 }
 
 .historyToggle {
+  width: 20px;
+  height: 20px;
   background: transparent;
   border: none;
+  border-radius: var(--radius-sm);
   color: #8fa1ab;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   padding: 0;
 }
 
+.historyToggle svg {
+  font-size: 18px;
+}
+
 .historyToggle:hover {
+  background: rgba(255, 255, 255, 0.1);
   color: #ffffff;
 }
 
 .historyEmpty {
+  padding: 2px 8px;
   color: #8fa1ab;
   font-style: italic;
   font-size: var(--fs-sm);
 }
 
 .historyError {
+  padding: 2px 8px;
   color: #f2b1a8;
   font-style: italic;
   font-size: var(--fs-sm);
@@ -182,27 +321,46 @@
 .historyRow {
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 5px 6px;
+  gap: 4px;
+  padding: 3px 4px;
   /* Nesting depth: a spawned child sits one step further in than its parent.
      Driven by the inline `--chat-depth` set per row. */
-  padding-left: calc(6px + var(--chat-depth, 0) * 14px);
+  padding-left: calc(4px + var(--chat-depth, 0) * 12px);
   border-radius: var(--radius-sm);
   /* Critical for truncation inside flex: the row's flex child has to
      be allowed to shrink below its intrinsic content width. */
   min-width: 0;
 }
 
+.historyRow:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+/* The chat open in the main pane. */
+.historyRowActive,
+.historyRowActive:hover {
+  background: rgba(255, 255, 255, 0.1);
+  box-shadow: inset 2px 0 0 var(--primary);
+}
+
 /* Disclosure toggle for a chat that spawned child sessions. */
 .historyCaret {
   flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
   background: transparent;
   border: none;
+  border-radius: var(--radius-sm);
   color: #8fa1ab;
   cursor: pointer;
   padding: 0;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+}
+
+.historyCaret svg {
+  font-size: 16px;
 }
 
 .historyCaret:hover {
@@ -212,24 +370,20 @@
 /* Keeps a leaf row's title aligned with rows that carry a caret. */
 .historyCaretSpacer {
   flex: 0 0 auto;
-  width: 20px;
+  width: 16px;
 }
 
 /* Subtree-size badge: how many sessions this one spawned (whole subtree). */
 .historySize {
   flex: 0 0 auto;
-  min-width: 18px;
-  padding: 0 5px;
+  min-width: 16px;
+  padding: 0 4px;
   border-radius: var(--radius-sm);
   background: var(--bg-sidebar-raised);
   color: #8fa1ab;
   font-size: var(--fs-xs);
   text-align: center;
-  line-height: 18px;
-}
-
-.historyRow:hover {
-  background: rgba(255, 255, 255, 0.06);
+  line-height: 16px;
 }
 
 .historyRowButton {
@@ -237,6 +391,7 @@
   min-width: 0;
   background: transparent;
   border: none;
+  border-radius: var(--radius-sm);
   padding: 0;
   color: #e4ebef;
   cursor: pointer;
@@ -251,52 +406,87 @@
 
 .historyTitle {
   display: block;
+  line-height: 1.35;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.historySubtitle {
-  display: block;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+/* One line under the title: when it started · where it is filed. */
+.historyMeta {
+  display: flex;
+  min-width: 0;
+  gap: 4px;
   font-size: var(--fs-xs);
+  line-height: 1.3;
+}
+
+.historySubtitle {
+  flex: 0 0 auto;
+  white-space: nowrap;
   color: #8fa1ab;
-  margin-top: 1px;
 }
 
 /* Which project/task the chat is filed under. Dimmer than the timestamp so
    the row still reads title-first, and truncating rather than wrapping so a
    long project name cannot push the list into two-line rows. */
 .historyScope {
-  display: block;
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--fs-xs);
   color: #6f828d;
-  margin-top: 1px;
+}
+
+.historySubtitle + .historyScope::before {
+  content: '·';
+  margin-right: 4px;
 }
 
 .historyAction {
   flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
   background: transparent;
   border: none;
+  border-radius: var(--radius-sm);
   color: #8fa1ab;
   cursor: pointer;
-  padding: 2px;
+  padding: 0;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+}
+
+.historyAction svg {
+  font-size: 16px;
 }
 
 .historyAction:hover {
   color: var(--primary);
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .historyAction:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* Row actions appear with the pointer (or keyboard focus) on hover-capable
+   devices; touch keeps them visible. */
+@media (hover: hover) {
+  .projectRow .historyAction,
+  .historyRow .historyAction:not(:disabled) {
+    opacity: 0;
+    transition: opacity 0.12s ease;
+  }
+
+  .projectRow:hover .historyAction,
+  .historyRow:hover .historyAction,
+  .historyAction:focus-visible {
+    opacity: 1;
+  }
 }
 
 .historyTitlingPulse {
@@ -313,8 +503,7 @@
 .projectsSection {
   width: 100%;
   min-width: 0;
-  margin-top: 10px;
-  padding: 0 12px;
+  padding: 0 8px;
   box-sizing: border-box;
 }
 
@@ -328,8 +517,9 @@
 .projectRow {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   min-width: 0;
+  padding-right: 4px;
   border-radius: var(--radius-sm);
 }
 
@@ -343,10 +533,12 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 6px;
+  height: 26px;
+  padding: 0 8px 0 6px;
   background: transparent;
   border: none;
   border-left: 2px solid transparent;
+  border-radius: var(--radius-sm);
   color: #e4ebef;
   cursor: pointer;
   text-align: left;
@@ -360,7 +552,8 @@
 
 .projectActive {
   border-left-color: var(--primary);
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
 }
 
 .projectName {
@@ -382,8 +575,13 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 8px 2px 0;
+  margin: 4px 8px 0;
   color: #8fa1ab;
   font-size: var(--fs-xs);
   cursor: pointer;
+}
+
+.projectsArchiveToggle input {
+  margin: 0;
+  accent-color: var(--primary);
 }

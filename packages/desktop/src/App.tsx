@@ -445,11 +445,7 @@ export function App() {
 
           {showWorkflowEditor && (
             <div className="modal-backdrop" onClick={() => setShowWorkflowEditor(false)}>
-              <div
-                className="state-editor-modal"
-                onClick={(e) => e.stopPropagation()}
-                style={{ width: '90vw', height: '85vh', display: 'flex', flexDirection: 'column' }}
-              >
+              <div className="state-editor-modal" onClick={(e) => e.stopPropagation()}>
                 <WorkflowEditor onClose={() => setShowWorkflowEditor(false)} />
               </div>
             </div>
@@ -505,7 +501,7 @@ export function App() {
 
           {showApiKeyManager && (
             <div className="modal-backdrop" onClick={() => setShowApiKeyManager(false)}>
-              <div className="connection-editor-modal" onClick={(e) => e.stopPropagation()}>
+              <div className="connection-editor-modal api-key-modal" onClick={(e) => e.stopPropagation()}>
                 <ApiKeyManager />
                 <button
                   className="editor-close-button"

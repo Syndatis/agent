@@ -1095,7 +1095,8 @@ server `services/DeliverableLinks.ts`, `routes/deliverablesRoutes.ts`,
   `index.html` is linked). `deliverable_list` lists them. Every chat has
   both, persona subagents too (list only when read-only), and Claude Code /
   Codex delegates through the knowledge bridge (list only for read-only
-  coding runs), whose instructions name it. Destination paths and copied
+  coding runs), whose instructions name it (and artifacts, below, for what
+  is kept up to date across runs). Destination paths and copied
   source folders cannot contain symlinks.
   Abilities `deliverable:write` / `deliverable:read`.
 - **Links carry a bearer credential.** `/api/deliverables/<session>/<token>/<path>`:
@@ -1142,6 +1143,79 @@ server `services/DeliverableLinks.ts`, `routes/deliverablesRoutes.ts`,
   refuses to replace an existing file of 4 KB or more with content under
   half its size (`shrinkRefusal`, naming both line counts and pointing at
   `fs_edit`) unless the call sets `allow_shrink: true`.
+
+#### Artifacts: what runs keep up to date for the user
+
+`core/src/services/artifacts.ts`, plugin `plugins/builtin/artifacts/`,
+server `services/ArtifactLinks.ts`, `routes/artifactsRoutes.ts`; desktop
+`components/RecentArtifacts.tsx`.
+
+- **Not a deliverable.** A deliverable is a finished file handed over once,
+  from a working directory. An artifact is a folder written, read back and
+  displayed again and again (a benchmark dashboard, a status page, a results
+  table that grows), by any session that can reach it. Deliverables are
+  unchanged.
+- **Where they go.** `~/.synagent/artifacts/` (`SYNDATIS_ARTIFACTS_DIR`
+  overrides it; every vitest config points it at a temp dir), on disk, never
+  in a checkout or a deliverables folder: `global/<slug>/`,
+  `projects/<projectId>/<slug>/`, `tasks/<projectId>/<taskSlug>/<slug>/`,
+  each holding `artifact.json` (name, description, entry, scripts, who
+  created and last updated it) beside `files/` (what is served). The record
+  sits outside `files/`, so nothing written into an artifact rewrites it.
+  The id names the place (`global:<slug>`, `project:<p>:<slug>`,
+  `task:<p>:<t>:<slug>`): finding one is a path computation, no index.
+- **Tools.** `artifact_create` (name, scope `task` (default) / `project` /
+  `global`, description, entry, scripts) files it under the session's
+  workspace scope; called again with the same name in the same scope it
+  returns the existing one, applying what changed. `artifact_write` writes
+  `content` (or appends, `mode: "append"`), copies a `source` file or folder
+  in (a folder is staged beside its place and swapped in; `path: "."` puts
+  it over the whole artifact), or deletes with `remove`. `artifact_read`
+  (200 KB per call, `offset` to page, binary as base64), `artifact_list`
+  (this task's, this project's and global artifacts, or one's files),
+  `artifact_display` (the link: the artifact itself, a `path` in it, or
+  `run` a script). Every chat has all five, persona subagents too (the three
+  reading tools when read-only), Claude Code / Codex through the knowledge
+  bridge (likewise). Abilities `artifact:write` / `artifact:read`.
+- **Reach.** A global artifact is everyone's; a project's or task's belongs
+  to the sessions of that project (any of its tasks). A session in General
+  may read any (the dashboard chat), never write another project's.
+- **Writes are whole and confined.** Each file is written aside and renamed
+  into place; the metadata record is created with a hard link (create-if-
+  absent), so concurrent creates agree on one artifact. Paths are relative,
+  `..`, absolute and NUL refused, 50 MB per file. Nothing below the root may
+  be a symlink (scope folders, the artifact's folder, its files): a write,
+  read or serve through one is refused, and a copied source folder may hold
+  none. The root itself may be one (the user's choice of disk).
+- **Links carry a bearer credential.** `/api/artifacts/<id>/<token>/<path>`,
+  the token an HMAC under `SESSION_SECRET` over the id **and its creation
+  time**: an artifact deleted (or purged) and created again under the same
+  name does not answer the old links. It belongs to no session, so no
+  session is named. Built on `SYNDATIS_PUBLIC_URL` like deliverable links.
+- **Display.** The root shows the `entry` (a page entry opens at its own
+  URL so its relative links resolve; a `.js`/`.mjs` entry runs in a page the
+  server generates: `<div id="app">`, `window.ARTIFACT`, the script; `.mjs`
+  as a module), else `index.html`, else a listing. `?run=<script>` runs any
+  script of it. Files go out as deliverables do (`rawFile.ts`: CSP sandbox,
+  opaque origin, `nosniff`, PDF unsandboxed, `?scripts=1`, `?raw=1`,
+  `?download=1`); `scripts: true` on the artifact turns its pages' scripts
+  on by default. Two additions so a script can read the data beside it:
+  `connect-src` admits the artifact's own base URL and nothing else (not the
+  API, not another artifact), and its responses carry
+  `Access-Control-Allow-Origin: *` (a sandboxed page's origin is `null`),
+  which exposes nothing the link did not already open. **No artifact code
+  runs on the server**: a script runs in the reader's browser, sandboxed.
+  Running agent-written code server-side behind an unauthenticated link
+  would be remote execution for whoever holds it.
+- **REST (authenticated).** `GET /api/artifacts?scope=&projectId=&taskId=&limit=`
+  (a project's means its own and its tasks'; each with file count, size,
+  newest change and link), `GET /api/artifacts/files?id=`,
+  `DELETE /api/artifacts?id=`. The project window and the dashboard list
+  them (`RecentArtifacts`, styled by `RecentDeliverables.module.css`) with
+  copy-link and delete.
+- **Deleting a project or task deletes its artifacts** (a project's take its
+  tasks'), after the knowledge purge and before the registry entry, as with
+  rules (`purgeArtifactScopes`; the response carries `artifactsDeleted`).
 
 #### MCP Integration
 

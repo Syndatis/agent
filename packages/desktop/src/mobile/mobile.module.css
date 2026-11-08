@@ -24,12 +24,12 @@
 .topBar {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
+  gap: 4px;
+  padding: 4px 8px;
   background: linear-gradient(140deg, #1d323e 0%, #27465a 70%, #2f5469 100%);
   color: var(--text-inverse);
   min-height: 52px;
-  box-shadow: 0 2px 10px rgba(29, 50, 62, 0.2);
+  box-shadow: 0 1px 6px rgba(29, 50, 62, 0.18);
   position: relative;
   z-index: 1;
 }
@@ -37,9 +37,11 @@
 .topTitle {
   flex: 1;
   min-width: 0;
+  padding: 0 4px;
   font-family: Montserrat, Lato, sans-serif;
   font-weight: 600;
   font-size: 16px;
+  line-height: 1.25;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -49,6 +51,7 @@
   font-family: Lato, sans-serif;
   font-weight: 400;
   font-size: 12px;
+  line-height: 1.35;
   opacity: 0.75;
   white-space: nowrap;
   overflow: hidden;
@@ -56,20 +59,26 @@
 }
 .iconButton {
   appearance: none;
+  flex: none;
   border: 0;
   background: transparent;
   color: inherit;
   font: inherit;
   min-width: 44px;
   min-height: 44px;
-  border-radius: 10px;
+  border-radius: 12px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
 .iconButton:active {
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.14);
+}
+.iconButton:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
 }
 .iconButton:disabled {
   opacity: 0.4;
@@ -112,29 +121,52 @@
   display: flex;
   background: var(--bg-primary);
   border-bottom: 1px solid var(--border-color);
+  padding: 0 4px;
 }
 .tab {
   flex: 1;
   appearance: none;
   border: 0;
-  border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--text-secondary);
   font: inherit;
   font-size: 13px;
   font-weight: 600;
-  padding: 10px 0;
+  padding: 0;
   cursor: pointer;
   min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  /* the underline sits inside the tab, so selecting one moves nothing */
+  box-shadow: inset 0 -2px 0 transparent;
+  transition: color 0.15s, box-shadow 0.15s;
+  -webkit-tap-highlight-color: transparent;
 }
 .tab[aria-selected='true'] {
   color: var(--primary-dark);
-  border-bottom-color: var(--primary);
+  box-shadow: inset 0 -2px 0 var(--primary);
+}
+.tab:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
 }
 .tabCount {
-  margin-left: 4px;
-  font-weight: 400;
-  opacity: 0.7;
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--bg-tertiary);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  font-variant-numeric: tabular-nums;
+  box-sizing: border-box;
+}
+.tab[aria-selected='true'] .tabCount {
+  background: var(--primary-light);
+  color: var(--primary-dark);
 }
 
 .scroll {
@@ -142,7 +174,8 @@
   min-height: 0;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
-  padding: 10px 12px 12px;
+  overscroll-behavior: contain;
+  padding: 10px 10px 14px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -182,10 +215,11 @@
 /* ---- transcript entries ---- */
 .bubbleUser {
   align-self: flex-end;
-  max-width: 88%;
+  max-width: 85%;
   background: var(--primary-light);
-  border-radius: 14px 14px 4px 14px;
+  border-radius: 16px 16px 4px 16px;
   padding: 8px 12px;
+  line-height: 1.45;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -196,7 +230,8 @@
   align-self: stretch;
   background: var(--bg-primary);
   border: 1px solid var(--border-light);
-  border-radius: 12px;
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm);
   padding: 8px 12px;
   word-break: break-word;
   overflow-x: hidden;
@@ -205,11 +240,18 @@
   overflow-x: auto;
   font-size: 12px;
 }
+/* A table scrolls sideways in its wrapper; breaking words anywhere squeezed
+ * every column to a letter's width instead. */
+.bubbleAgent :global(table) {
+  word-break: normal;
+  overflow-wrap: normal;
+}
 .source {
   display: inline-block;
   font-size: 11px;
+  font-weight: 600;
   color: var(--text-muted);
-  margin-bottom: 4px;
+  margin-bottom: 2px;
 }
 .streamingDot {
   display: inline-block;
@@ -238,7 +280,8 @@
 .lineError {
   color: var(--error-text);
   background: var(--error-bg);
-  border-radius: 8px;
+  border: 1px solid var(--error-border);
+  border-radius: 10px;
   padding: 6px 10px;
 }
 .lineArrow {
@@ -249,25 +292,31 @@
 /* pills that fold details away: reasoning, tool calls */
 .pill {
   appearance: none;
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-light);
   background: var(--bg-secondary);
   color: var(--text-secondary);
   font: inherit;
   font-size: 12px;
+  font-weight: 600;
   border-radius: 999px;
-  padding: 4px 10px;
-  margin: 4px 6px 4px 0;
+  padding: 4px 11px;
+  margin: 2px 6px 4px 0;
   cursor: pointer;
   min-height: 32px;
+  -webkit-tap-highlight-color: transparent;
+}
+.pill:active {
+  background: var(--bg-tertiary);
 }
 .pill[aria-expanded='true'] {
   background: var(--bg-tertiary);
+  border-color: var(--border-color);
   color: var(--text-primary);
 }
 .details {
   border-left: 2px solid var(--border-color);
-  margin: 4px 0 6px 6px;
-  padding-left: 8px;
+  margin: 2px 0 6px 4px;
+  padding-left: 10px;
   font-size: 13px;
 }
 .thinking {
@@ -280,8 +329,11 @@
 .tool {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 4px 0;
+  gap: 4px;
+  padding: 2px 0;
+}
+.tool + .tool {
+  border-top: 1px solid var(--border-light);
 }
 .toolHead {
   appearance: none;
@@ -296,11 +348,16 @@
   align-items: center;
   cursor: pointer;
   color: inherit;
-  min-height: 32px;
+  min-height: 36px;
 }
 .toolName {
-  font-family: ui-monospace, monospace;
+  font-family: var(--font-mono);
   font-size: 12px;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .toolDesc {
   font-size: 13px;
@@ -312,9 +369,11 @@
   text-align: left;
 }
 .toolStatus {
+  flex: none;
   font-size: 11px;
+  font-weight: 600;
   border-radius: 999px;
-  padding: 1px 7px;
+  padding: 1px 8px;
   background: var(--badge-bg-default);
   color: var(--badge-text-default);
 }
@@ -328,7 +387,9 @@
 }
 .pre {
   margin: 0;
+  font-family: var(--font-mono);
   font-size: 11px;
+  line-height: 1.45;
   max-height: 30vh;
   overflow: auto;
   background: var(--bg-tertiary);
@@ -342,10 +403,11 @@
 .card {
   appearance: none;
   width: 100%;
-  border: 1px solid var(--border-color);
-  background: var(--bg-secondary);
-  border-radius: 12px;
-  padding: 10px 12px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-primary);
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm);
+  padding: 8px 8px 8px 10px;
   font: inherit;
   text-align: left;
   display: flex;
@@ -353,14 +415,29 @@
   gap: 10px;
   cursor: pointer;
   color: inherit;
-  min-height: 48px;
+  min-height: 52px;
+  -webkit-tap-highlight-color: transparent;
+}
+.card:active {
+  background: var(--bg-hover);
 }
 .cardIcon {
-  font-size: 18px;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--bg-tertiary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
 }
 .cardBody {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
 }
 .cardTitle {
   font-weight: 700;
@@ -374,30 +451,44 @@
   color: var(--text-secondary);
 }
 .chevron {
+  flex: none;
+  width: 20px;
+  text-align: center;
+  font-size: 20px;
+  line-height: 1;
   color: var(--text-muted);
 }
 
 /* ---- the steps tree ---- */
 .node {
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
+  border: 1px solid var(--border-light);
+  border-radius: 12px;
   background: var(--bg-primary);
+  box-shadow: var(--shadow-sm);
   overflow: hidden;
 }
 .nodeHead {
   appearance: none;
   width: 100%;
   border: 0;
-  background: var(--bg-secondary);
+  background: var(--bg-primary);
   font: inherit;
   text-align: left;
-  padding: 8px 10px;
+  padding: 6px 12px 6px 8px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   cursor: pointer;
   color: inherit;
   min-height: 44px;
+  -webkit-tap-highlight-color: transparent;
+}
+.nodeHead:active {
+  background: var(--bg-hover);
+}
+.nodeHead[aria-expanded='true'] {
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-light);
 }
 .nodeHead[data-active='true'] .nodeLabel::after {
   content: '';
@@ -410,7 +501,9 @@
   animation: pulse 1.2s ease-in-out infinite;
 }
 .nodeCaret {
-  width: 1em;
+  flex: none;
+  width: 18px;
+  text-align: center;
   color: var(--text-muted);
 }
 .nodeLabel {
@@ -423,17 +516,21 @@
   text-overflow: ellipsis;
 }
 .nodeTally {
+  flex: none;
   font-size: 11px;
+  font-weight: 600;
   color: var(--text-secondary);
+  background: var(--bg-tertiary);
+  border-radius: 999px;
+  padding: 1px 8px;
   font-variant-numeric: tabular-nums;
 }
 .nodeBody {
-  padding: 6px 6px 6px 10px;
+  padding: 8px 8px 8px 10px;
   display: flex;
   flex-direction: column;
   gap: 6px;
   border-left: 3px solid var(--primary-light);
-  margin-left: 6px;
 }
 .empty {
   color: var(--text-muted);
@@ -446,23 +543,32 @@
 .composer {
   display: flex;
   align-items: flex-end;
-  gap: 8px;
-  padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+  gap: 6px;
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid #e5e9ee;
   background: rgba(255, 255, 255, 0.97);
 }
 .textarea {
   flex: 1;
+  min-width: 0;
   min-height: 44px;
   max-height: 30vh;
+  box-sizing: border-box;
   resize: none;
   font: inherit;
   font-size: 16px; /* under 16px iOS zooms the page on focus */
+  line-height: 1.35;
   border: 1px solid #dfe4ea;
   border-radius: 22px;
-  padding: 10px 12px;
+  padding: 10px 14px;
   background: var(--bg-secondary);
   color: inherit;
+  transition: border-color 0.15s, background 0.15s;
+}
+.textarea:focus {
+  outline: none;
+  border-color: var(--primary);
+  background: var(--bg-primary);
 }
 .textarea[data-interim='true'] {
   color: var(--text-secondary);
@@ -470,34 +576,53 @@
 }
 .send {
   appearance: none;
+  flex: none;
   border: 0;
   border-radius: 22px;
-  min-width: 52px;
+  min-width: 44px;
   min-height: 44px;
+  padding: 0 12px;
   background: var(--primary);
   color: #fff;
   font: inherit;
   font-weight: 700;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.send:active {
+  background: var(--primary-dark);
 }
 .send:disabled {
   background: var(--bg-disabled);
   color: var(--text-disabled);
 }
+.send:focus-visible,
+.mic:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
 .stop {
   background: var(--danger);
+  padding: 0 16px;
+}
+.stop:active {
+  background: var(--error-text);
 }
 .mic {
   appearance: none;
+  flex: none;
   border: 1px solid #dfe4ea;
   border-radius: 22px;
-  min-width: 48px;
+  min-width: 44px;
   min-height: 44px;
+  padding: 0;
   background: var(--bg-secondary);
   color: var(--text-primary);
-  font-size: 20px;
+  font-size: 18px;
   cursor: pointer;
   position: relative;
+  overflow: hidden;
+  -webkit-tap-highlight-color: transparent;
 }
 .mic[data-state='listening'] {
   background: var(--error-bg);
@@ -509,9 +634,9 @@
 }
 .micLevel {
   position: absolute;
-  left: 4px;
-  right: 4px;
-  bottom: 3px;
+  left: 8px;
+  right: 8px;
+  bottom: 4px;
   height: 3px;
   border-radius: 2px;
   background: var(--primary);
@@ -529,21 +654,35 @@
   align-items: center;
   background: var(--error-bg);
   color: var(--error-text);
-  padding: 8px 12px;
+  border-bottom: 1px solid var(--error-border);
+  padding: 2px 4px 2px 12px;
   font-size: 13px;
+  min-height: 44px;
 }
 .banner button {
   margin-left: auto;
+  flex: none;
+  min-width: 44px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+.form .banner {
+  border: 1px solid var(--error-border);
+  border-radius: 12px;
+  padding: 8px 12px;
 }
 
 /* ---- human input ---- */
 .question {
   background: var(--warning-light);
   border-top: 1px solid var(--border-color);
-  padding: 10px 12px;
+  padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   gap: 8px;
+  font-size: 14px;
+  line-height: 1.45;
 }
 .options {
   display: flex;
@@ -557,10 +696,13 @@
   color: var(--primary-dark);
   font: inherit;
   font-weight: 600;
-  border-radius: 10px;
-  padding: 10px 14px;
+  border-radius: 12px;
+  padding: 8px 14px;
   min-height: 44px;
   cursor: pointer;
+}
+.option:active {
+  background: var(--primary-light);
 }
 
 /* ---- lists, forms ---- */
@@ -577,29 +719,45 @@
   letter-spacing: 0.04em;
   padding: 10px 4px 2px;
 }
+/* One row of a grouped list: the list draws the card, a row only its divider. */
 .row {
   appearance: none;
+  position: relative;
   width: 100%;
   border: 0;
   background: var(--bg-primary);
-  border-radius: 14px;
-  padding: 10px 12px;
-  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 4px 12px rgba(16, 24, 40, 0.05);
+  padding: 8px 12px;
   font: inherit;
   text-align: left;
   display: flex;
-  gap: 10px;
+  gap: 12px;
   align-items: center;
   cursor: pointer;
   color: inherit;
   min-height: 56px;
+  -webkit-tap-highlight-color: transparent;
+}
+.row + .row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 56px;
+  right: 0;
+  border-top: 1px solid var(--border-light);
+}
+.row:active {
+  background: var(--bg-hover);
+}
+.row:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
 }
 .rowBody {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 .rowTitle {
   display: block;
@@ -617,7 +775,9 @@
   text-overflow: ellipsis;
 }
 .status {
+  flex: none;
   font-size: 11px;
+  font-weight: 600;
   border-radius: 999px;
   padding: 2px 8px;
   background: var(--badge-bg-default);
@@ -657,12 +817,15 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 12px;
+  padding: 4px 4px 8px;
 }
 .field {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-secondary);
 }
 .label {
   font-size: 12px;
@@ -673,12 +836,32 @@
 .select {
   font: inherit;
   font-size: 16px;
+  font-weight: 400;
   min-height: 44px;
+  box-sizing: border-box;
   border: 1px solid var(--border-color);
-  border-radius: 10px;
+  border-radius: 12px;
   padding: 8px 12px;
   background: var(--bg-primary);
-  color: inherit;
+  color: var(--text-primary);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.input:focus,
+.select:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-light);
+}
+/* The executor picker is the desktop's; on the phone its fields match ours:
+ * thumb height, and 16px so iOS does not zoom on focus. */
+.form div select,
+.form div input {
+  font-size: 16px;
+  font-weight: 400;
+  color: var(--text-primary);
+  min-height: 44px;
+  border-radius: 12px;
+  padding: 8px 12px;
 }
 .primary {
   appearance: none;
@@ -690,63 +873,99 @@
   font: inherit;
   font-weight: 700;
   font-size: 16px;
+  box-shadow: 0 2px 8px rgba(253, 125, 36, 0.25);
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.primary:active {
+  background: var(--primary-dark);
 }
 .primary:disabled {
   background: var(--bg-disabled);
   color: var(--text-disabled);
+  box-shadow: none;
+}
+.primary:focus-visible,
+.secondary:focus-visible,
+.segment:focus-visible,
+.option:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 .secondary {
   appearance: none;
   border: 1px solid var(--border-color);
   border-radius: 12px;
   min-height: 44px;
+  padding: 0 12px;
   background: var(--bg-primary);
   color: var(--text-primary);
   font: inherit;
+  font-size: 14px;
   font-weight: 600;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.secondary:active {
+  background: var(--bg-hover);
+}
+.secondary:disabled {
+  opacity: 0.5;
 }
 .segmented {
   display: flex;
-  border: 1px solid var(--border-color);
-  border-radius: 10px;
-  overflow: hidden;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 14px;
+  background: #e6eaef;
 }
 .segment {
   flex: 1;
   appearance: none;
   border: 0;
-  background: var(--bg-primary);
+  border-radius: 11px;
+  background: transparent;
   color: var(--text-secondary);
   font: inherit;
   font-weight: 600;
   min-height: 44px;
   cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+  -webkit-tap-highlight-color: transparent;
 }
 .segment[aria-pressed='true'] {
-  background: var(--primary);
-  color: #fff;
+  background: var(--bg-primary);
+  color: var(--primary-dark);
+  box-shadow: 0 1px 3px rgba(16, 24, 40, 0.1);
+}
+.segment:disabled {
+  opacity: 0.45;
 }
 .kv {
   display: grid;
   grid-template-columns: max-content 1fr;
-  gap: 6px 12px;
+  gap: 8px 14px;
+  align-items: baseline;
   font-size: 13px;
-  padding: 12px;
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-light);
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm);
 }
 .kv dt {
   color: var(--text-secondary);
 }
 .kv dd {
   margin: 0;
+  min-width: 0;
   word-break: break-word;
 }
 .actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 0 12px 12px;
 }
 .actions > * {
   flex: 1 1 40%;
@@ -758,7 +977,7 @@
   min-height: 44px;
 }
 .output {
-  margin: 0 12px 12px;
+  margin: 0;
 }
 
 /* ---- the Sessions tab, the goal on a session's Info tab ---- */
@@ -767,34 +986,57 @@
   font-size: 16px;
   width: 100%;
   box-sizing: border-box;
-  padding: 11px 14px;
-  border: 0;
-  border-radius: 14px;
+  min-height: 44px;
+  padding: 10px 14px;
+  border: 1px solid transparent;
+  border-radius: 12px;
   background: #fff;
   box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 4px 12px rgba(16, 24, 40, 0.05);
+  transition: border-color 0.15s;
 }
-.cardList { display: flex; flex-direction: column; gap: 8px; }
+.search:focus {
+  outline: none;
+  border-color: var(--primary);
+}
+.cardList {
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  border-radius: 14px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 4px 12px rgba(16, 24, 40, 0.05);
+  overflow: hidden;
+}
 .rowIcon {
   flex: 0 0 auto;
-  width: 36px;
-  height: 36px;
-  border-radius: 12px;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: #e8f1fc;
-  font-size: 17px;
+  font-size: 15px;
 }
 .rowIcon[data-kind='workflow'] { background: #fff0e3; }
-.goalRow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 4px 2px 10px; }
+.goalRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-light);
+  border-radius: 14px;
+  box-shadow: var(--shadow-sm);
+}
 .goalText { flex: 1; min-width: 0; font-size: 13px; color: var(--text-secondary); }
 
 /* ---- a session's deliverables (Info tab) ---- */
-.deliverables { padding: 0 12px 12px; display: flex; flex-direction: column; gap: 6px; }
-.deliverables h3 { margin: 0; font-size: 13px; font-weight: 700; color: var(--text-secondary); }
-.deliverables ul { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border-color); border-radius: 12px; background: var(--bg-primary); overflow: hidden; }
-.deliverables li { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; }
+.deliverables { display: flex; flex-direction: column; gap: 6px; }
+.deliverables h3 { margin: 0; padding: 4px 4px 0; font-size: 12px; font-weight: 700; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; }
+.deliverables ul { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border-light); border-radius: 14px; background: var(--bg-primary); box-shadow: var(--shadow-sm); overflow: hidden; }
+.deliverables li { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 12px; }
 .deliverables li + li { border-top: 1px solid var(--border-light, var(--border-color)); }
-.deliverables a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--primary); font-weight: 600; font-size: 14px; text-decoration: none; }
+.deliverables a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--primary-dark); font-weight: 600; font-size: 14px; line-height: 48px; text-decoration: none; }
 .deliverables time { flex: none; font-size: 12px; color: var(--text-secondary); }
-.deliverablesNote { margin: 0; font-size: 13px; color: var(--text-secondary); }
+.deliverablesNote { margin: 0; padding: 0 4px; font-size: 13px; color: var(--text-secondary); }

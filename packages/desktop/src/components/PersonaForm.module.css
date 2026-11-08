@@ -1,41 +1,58 @@
 @reference "tailwindcss";
+/* Sits under PersonaEditor's header, which carries the editor title and
+   keeps clear of the modal's close button. */
 .formContainer {
   @apply bg-[var(--bg-primary)];
-  @apply rounded-lg;
-  @apply p-6;
+  padding: 16px;
   max-height: 100%;
   overflow-y: auto;
 }
 
 .title {
-  font-size: 1.5rem;
-  @apply font-bold;
+  font-family: var(--font-heading);
+  font-size: var(--fs-md);
+  font-weight: 700;
   @apply text-[var(--text-primary)];
-  @apply mb-6;
+  margin-bottom: 12px;
 }
 
+/* Short fields pair up in two columns (one when narrow, e.g. beside the
+   prompt generator); sections and the button row take the whole width.
+   The max() keeps it at two. */
 .form {
-  display: flex;
-  flex-direction: column;
-  gap: 1.5rem;
+  display: grid;
+  grid-template-columns: repeat(
+    auto-fit,
+    minmax(min(100%, max(280px, calc((100% - 16px) / 2 - 1px))), 1fr)
+  );
+  gap: 12px 16px;
+  align-items: start;
+}
+
+.form > .formSection,
+.form > .errorBanner,
+.form > .buttonGroup,
+.form > .fullWidth {
+  grid-column: 1 / -1;
 }
 
 .formGroup {
   display: flex;
   flex-direction: column;
+  gap: 4px;
+  min-width: 0;
 }
 
 .formRow {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 1rem;
+  gap: 12px 16px;
 }
 
 .label {
-  @apply text-[var(--text-primary)];
-  font-weight: 500;
-  @apply p-2;
-  font-size: 0.875rem;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  font-weight: 700;
 }
 
 .input,
@@ -43,17 +60,20 @@
 .textarea {
   @apply bg-[var(--bg-secondary)];
   border: 1px solid var(--border-color);
-  @apply rounded-[6px];
-  @apply p-2;
+  border-radius: var(--radius-sm);
+  padding: 6px 9px;
+  font-size: var(--fs-base);
+  line-height: 1.4;
   @apply text-[var(--text-primary)];
   outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .input:focus,
 .select:focus,
 .textarea:focus {
-  box-shadow: 0 0 0 2px var(--primary);
-  border-color: transparent;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(253, 125, 36, 0.15);
 }
 
 .input::placeholder,
@@ -66,18 +86,18 @@
 }
 
 .inputError:focus {
+  border-color: var(--error-border);
   box-shadow: 0 0 0 2px var(--error-border);
 }
 
 .error {
   color: var(--error-text);
-  font-size: 0.875rem;
-  margin-top: 0.25rem;
+  font-size: var(--fs-sm);
 }
 
 .textarea {
   resize: vertical;
-  min-height: 80px;
+  min-height: 64px;
 }
 
 .largeTextarea {
@@ -86,42 +106,47 @@
 
 .formSection {
   border-top: 1px solid var(--border-color);
-  padding-top: 1.5rem;
+  padding-top: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .sectionTitle {
-  font-size: 1.125rem;
-  font-weight: 600;
+  font-family: var(--font-heading);
+  font-size: var(--fs-md);
+  font-weight: 700;
   @apply text-[var(--text-primary)];
-  @apply mb-4;
 }
 
 .errorBanner {
   background-color: var(--error-bg);
   border: 1px solid var(--error-border);
   color: var(--error-text);
-  @apply p-4;
-  @apply rounded-[6px];
-  @apply mb-4;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
 }
 
 .buttonGroup {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding-top: 1.5rem;
+  gap: 8px;
+  padding-top: 12px;
   border-top: 1px solid var(--border-color);
 }
 
 .primaryActions {
   display: flex;
-  gap: 0.75rem;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .button {
-  @apply p-4;
-  @apply rounded-[6px];
-  font-weight: 500;
+  padding: 6px 14px;
+  border-radius: var(--radius-md);
+  font-size: var(--fs-base);
+  font-weight: 600;
   transition: all 0.2s;
   border: none;
   cursor: pointer;
@@ -153,13 +178,13 @@
 /* Radio buttons */
 .radioGroup {
   display: flex;
-  gap: 1.5rem;
+  gap: 12px;
 }
 
 .radioLabel {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 6px;
   @apply text-[var(--text-primary)];
   cursor: pointer;
 }
@@ -180,41 +205,45 @@
 /* Connection info display */
 .connectionInfo {
   @apply bg-[var(--bg-secondary)];
-  @apply rounded-[6px];
-  @apply p-[0.75rem];
-  margin-top: 0.5rem;
+  border-radius: var(--radius-md);
+  padding: 6px 10px;
+  margin-top: -4px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 24px;
 }
 
 .connectionDetail {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  @apply p-[0.25rem];
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
 }
 
 .connectionLabel {
   color: var(--text-secondary);
-  font-size: 0.875rem;
+  font-size: var(--fs-sm);
 }
 
 .connectionValue {
   @apply text-[var(--text-primary)];
-  font-size: 0.875rem;
+  font-size: var(--fs-sm);
   font-weight: 500;
+  overflow-wrap: anywhere;
 }
 
 /* Help text */
 .helpText {
-  color: var(--text-secondary);
-  font-size: 0.75rem;
-  margin-top: 0.25rem;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  line-height: 1.4;
 }
 
 /* MCP server loading and status text */
 .loadingText {
   @apply text-[var(--text-muted)];
   @apply italic;
-  padding: 0.5rem;
+  padding: 6px;
   text-align: center;
 }
 
@@ -222,9 +251,9 @@
   @apply text-[var(--warning)];
   background-color: rgba(34, 197, 94, 0.1);
   border: 1px solid rgba(34, 197, 94, 0.3);
-  @apply rounded-[6px];
-  @apply p-3;
-  font-size: 0.875rem;
+  border-radius: var(--radius-md);
+  padding: 8px 10px;
+  font-size: var(--fs-sm);
   line-height: 1.4;
 }
 
@@ -268,21 +297,20 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 0.5rem;
+  gap: 8px;
 }
 
 /* Generate prompt button */
 .generateButton {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 6px;
   @apply bg-[var(--primary)];
   @apply text-[var(--text-primary)];
-  @apply px-3;
-  @apply py-2;
-  @apply rounded-[6px];
-  font-size: 0.875rem;
-  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: var(--radius-md);
+  font-size: var(--fs-sm);
+  font-weight: 600;
   transition: all 0.2s;
   border: none;
   cursor: pointer;
@@ -302,6 +330,11 @@
 
 .buttonIcon {
   font-size: 1rem;
+}
+
+.generateButton svg {
+  width: 16px;
+  height: 16px;
 }
 
 .buttonText {

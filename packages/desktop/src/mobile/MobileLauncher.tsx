@@ -33,6 +33,7 @@ import {
   visibleTasks,
 } from '../lib/workspace-scope';
 
+import { BackIcon } from './icons';
 import styles from './mobile.module.css';
 
 const DIR_KEY = 'syndatis.mobile.projectDir';
@@ -190,7 +191,7 @@ export const MobileLauncher: React.FC<{ onCreated: (id: string) => void; onCance
     <div className={styles.screen} data-testid="mobile-launcher">
       <header className={styles.topBar}>
         <button type="button" className={styles.iconButton} onClick={onCancel} aria-label="Cancel">
-          ‹
+          <BackIcon />
         </button>
         <div className={styles.topTitle}>New session</div>
       </header>

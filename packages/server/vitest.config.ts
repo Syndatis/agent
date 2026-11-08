@@ -16,7 +16,7 @@ export default defineConfig({
     // database at a temp path (tests install an in-memory store instead).
     // Consolidation's schedule is off and its state file temporary: a test
     // that starts the server must not sweep anything on a timer.
-    env: { SYNDATIS_RULES_FILE: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'rules.json'), SYNDATIS_HISTORY_DIR: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'history'), SYNDATIS_KB_COMMAND: 'syndatis-no-knowledge-engine-in-tests', SYNDATIS_KB_DB_PATH: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'knowledge'), SYNDATIS_KB_CONSOLIDATION_DISABLED: '1', SYNDATIS_KB_CONSOLIDATION_FILE: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'knowledge-consolidation.json') },
+    env: { SYNDATIS_RULES_FILE: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'rules.json'), SYNDATIS_HISTORY_DIR: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'history'), SYNDATIS_ARTIFACTS_DIR: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'artifacts'), SYNDATIS_KB_COMMAND: 'syndatis-no-knowledge-engine-in-tests', SYNDATIS_KB_DB_PATH: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'knowledge'), SYNDATIS_KB_CONSOLIDATION_DISABLED: '1', SYNDATIS_KB_CONSOLIDATION_FILE: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'knowledge-consolidation.json') },
     // Discover unit + integration + workflow-integration tests.
     include: [
       'test/unit/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}',

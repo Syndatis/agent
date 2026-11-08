@@ -19,7 +19,7 @@
 }
 
 .headerTitle {
-  font-size: 13px;
+  font-size: var(--fs-base);
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -37,8 +37,9 @@
   border-radius: 4px;
 }
 
+/* The panel itself is bg-secondary, so hover a step darker to show at all. */
 .refresh:hover {
-  background: var(--bg-secondary);
+  background: var(--bg-tertiary);
   color: var(--text-primary);
 }
 
@@ -64,7 +65,7 @@
 }
 
 .row:hover {
-  background: var(--bg-secondary);
+  background: var(--bg-tertiary);
 }
 
 .selected {

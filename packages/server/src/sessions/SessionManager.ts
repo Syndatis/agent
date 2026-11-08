@@ -12,6 +12,7 @@ import { repairToolExchanges } from '@syndatis-agent/core/lib/history-repair';
 import { getSessionContext } from '@syndatis-agent/core/lib/session-context';
 import { resolveProjectWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import { getNativePluginLoader } from '@syndatis-agent/core/plugins';
+import { createArtifactsTools } from '@syndatis-agent/core/plugins/builtin/artifacts/index';
 import { createDeliverablesTools } from '@syndatis-agent/core/plugins/builtin/deliverables/index';
 import { createHardwareQueueTool } from '@syndatis-agent/core/plugins/builtin/hardware-queue/index';
 import { createRulesTools } from '@syndatis-agent/core/plugins/builtin/rules/index';
@@ -278,6 +279,12 @@ export class SessionManager {
     // Files for the user: a report the chat writes should reach them as a
     // link the server serves, whatever plugins the chat was created with.
     for (const tool of createDeliverablesTools()) {
+      if (executor.getTool(tool.name)) continue;
+      executor.addTool(wrap(tool));
+      registered++;
+    }
+    // Artifacts: what the chat keeps up to date for the user across sessions.
+    for (const tool of createArtifactsTools()) {
       if (executor.getTool(tool.name)) continue;
       executor.addTool(wrap(tool));
       registered++;

@@ -1243,6 +1243,60 @@ export async function deliverableUrl(href: string): Promise<string> {
   return `${await resolveServerUrl()}${href}`;
 }
 
+// ---- artifacts (folders runs keep up to date for the user) ----
+
+export type ArtifactScope = 'task' | 'project' | 'global';
+
+export interface ArtifactSummary {
+  /** `global:<slug>`, `project:<projectId>:<slug>` or `task:<projectId>:<taskSlug>:<slug>`. */
+  id: string;
+  name: string;
+  scope: ArtifactScope;
+  projectId?: string;
+  taskId?: string;
+  description?: string;
+  /** The file it opens with (a page, or a script run in a generated page). */
+  entry?: string;
+  createdAt: string;
+  updatedAt: string;
+  fileCount: number;
+  size: number;
+  /** Its newest change: a file's, or the record's. */
+  modified: string;
+  /** Where it is kept on the server's disk. */
+  path: string;
+  /** Server path of its display link; the link itself needs no credential. */
+  href: string;
+  url: string;
+}
+
+export interface ArtifactList {
+  artifacts: ArtifactSummary[];
+  truncated?: boolean;
+  total?: number;
+}
+
+/** Artifacts on file, most recently updated first: one project's (its own and its tasks'), one task's, one scope's, or all. */
+export async function listArtifacts(options: { projectId?: string; taskId?: string; scope?: ArtifactScope; limit?: number } = {}): Promise<ArtifactList> {
+  const params = new URLSearchParams();
+  if (options.projectId) params.set('projectId', options.projectId);
+  if (options.taskId) params.set('taskId', options.taskId);
+  if (options.scope) params.set('scope', options.scope);
+  if (options.limit) params.set('limit', String(options.limit));
+  const query = params.toString();
+  return request<ArtifactList>(`/api/artifacts${query ? `?${query}` : ''}`);
+}
+
+/** Delete an artifact and everything in it. */
+export async function deleteArtifact(id: string): Promise<void> {
+  await request<{ deleted: string }>(`/api/artifacts?${new URLSearchParams({ id }).toString()}`, { method: 'DELETE' });
+}
+
+/** An artifact's link on the server this client talks to (an href is origin-free). */
+export async function artifactUrl(href: string): Promise<string> {
+  return `${await resolveServerUrl()}${href}`;
+}
+
 /** Read the global default project directory (PROJECT_ROOT). */
 export async function getProjectRoot(): Promise<string | null> {
   const r = await request<{ path: string | null }>('/api/project-files/root');

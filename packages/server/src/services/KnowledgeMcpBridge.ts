@@ -7,6 +7,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema, McpError, ErrorCode } fr
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { runWithSessionContext } from '@syndatis-agent/core/lib/session-context';
 import { runWithWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
+import { ARTIFACT_CREATE_TOOL_NAME, ARTIFACT_LIST_TOOL_NAME, ARTIFACT_READ_TOOL_NAMES, ARTIFACT_WRITE_TOOL_NAME, createArtifactsTools } from '@syndatis-agent/core/plugins/builtin/artifacts/index';
 import { createDeliverablesTools, DELIVERABLE_LIST_TOOL_NAME, DELIVERABLE_PUBLISH_TOOL_NAME } from '@syndatis-agent/core/plugins/builtin/deliverables/index';
 import { createHardwareQueueTool, HARDWARE_QUEUE_TOOL_NAME } from '@syndatis-agent/core/plugins/builtin/hardware-queue/index';
 import { createKnowledgeBasePlugin, KNOWLEDGE_PROTOCOL } from '@syndatis-agent/core/plugins/builtin/knowledge-base/index';
@@ -19,7 +20,7 @@ export const KNOWLEDGE_MCP_TOKEN_ENV = 'SYNDATIS_KB_MCP_TOKEN';
 const READ_TOOLS = new Set([
   'kb_query', 'kb_get', 'kb_topics', 'kb_find_conflicts', 'kb_pending_conflicts',
   'activity_query', 'activity_get', 'session_list', 'session_history', 'guideline_search',
-  DELIVERABLE_LIST_TOOL_NAME,
+  DELIVERABLE_LIST_TOOL_NAME, ...ARTIFACT_READ_TOOL_NAMES,
 ]);
 /**
  * The longest answer the bridge sends. Claude Code refused 43 knowledge
@@ -40,7 +41,7 @@ const NARROWING: Record<string, string> = {
   guideline_search: 'Give narrower keywords or lower `limit`.',
 };
 /** Writes that only add: nothing already on file is replaced or taken out of circulation. */
-const ADDITIVE_TOOLS = new Set(['kb_add', 'activity_log', 'guideline_add']);
+const ADDITIVE_TOOLS = new Set(['kb_add', 'activity_log', 'guideline_add', ARTIFACT_CREATE_TOOL_NAME]);
 /**
  * One acquire's longest wait through the bridge. Codex gives up on an MCP call
  * after 60 s by default; a waiter the queue kept after that would be granted
@@ -99,8 +100,9 @@ export function knowledgeInstructions(context: KnowledgeMcpContext): string {
     + `session's job on the GPU spoils both measurements. Work on the NPU (XDNA) has its own queue: acquire "npu" `
     + `for it, not "gpu". One call waits at most ${BRIDGE_QUEUE_WAIT_SECONDS} s; `
     + `while it answers stillQueued, call it again. Whatever you hold is released when this run ends.\n`
-    + (context.readOnly ? `Use ${DELIVERABLE_LIST_TOOL_NAME} to find files published earlier; this run cannot publish files.\n\n`
-      : `To hand the user a file to look at (an HTML or markdown report, a PDF, a chart), publish it with its ${DELIVERABLE_PUBLISH_TOOL_NAME} tool and give them the link it returns, which opens in their browser.\n\n`)
+    + (context.readOnly ? `Use ${DELIVERABLE_LIST_TOOL_NAME} to find files published earlier, and ${ARTIFACT_LIST_TOOL_NAME} for artifacts; this run cannot publish files or change artifacts.\n\n`
+      : `To hand the user a file to look at (an HTML or markdown report, a PDF, a chart), publish it with its ${DELIVERABLE_PUBLISH_TOOL_NAME} tool and give them the link it returns, which opens in their browser. `
+        + `For something you keep updating across runs (a dashboard, a status page), use an artifact instead (${ARTIFACT_CREATE_TOOL_NAME}, ${ARTIFACT_WRITE_TOOL_NAME}).\n\n`)
     + KNOWLEDGE_PROTOCOL;
 }
 
@@ -159,6 +161,7 @@ export class KnowledgeMcpBridge {
       ...createKnowledgeBasePlugin(`${grant.context.provider}:${grant.context.sessionId}`).tools,
       createHardwareQueueTool({ maxWaitSeconds: BRIDGE_QUEUE_WAIT_SECONDS }),
       ...createDeliverablesTools({ write: !grant.context.readOnly }),
+      ...createArtifactsTools({ write: !grant.context.readOnly }),
     ];
     const validator = new AjvJsonSchemaValidator();
     const definitions = tools.map((tool) => ({

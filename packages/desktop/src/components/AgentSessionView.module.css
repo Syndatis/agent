@@ -12,20 +12,33 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 6px 12px;
-  padding: 7px 16px;
+  gap: 6px 8px;
+  min-height: 40px;
+  box-sizing: border-box;
+  padding: 6px 12px;
   border-bottom: 1px solid var(--border-color);
   background-color: var(--bg-primary);
+  box-shadow: var(--shadow-sm);
+  position: relative;
+  z-index: 1;
   flex-shrink: 0;
 }
 
 .title {
+  font-family: var(--font-heading);
   font-weight: 600;
-  font-size: 14px;
+  font-size: var(--fs-md);
   flex: 1;
+  min-width: 120px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.badge,
+.statusBadge,
+.tokenBadge {
+  white-space: nowrap;
 }
 
 .badge {
@@ -112,27 +125,50 @@
   border: 1px solid var(--error-border);
 }
 
+/* Toolbar buttons: quiet until pointed at, so a row of ten reads as one
+   toolbar rather than ten competing boxes. */
 .barButton {
-  padding: 4px 10px;
-  background-color: var(--bg-secondary);
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  background-color: var(--bg-primary);
   border: 1px solid var(--border-color);
-  color: var(--text-primary);
-  border-radius: 4px;
+  color: var(--text-secondary);
+  border-radius: var(--radius-md);
   cursor: pointer;
-  font-size: 12px;
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 
-.barButton:hover {
-  background-color: var(--bg-tertiary);
+.barButton:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+  border-color: var(--border-hover);
+  color: var(--text-primary);
+}
+
+.barButton:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.barButton:focus-visible,
+.compactButton:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
 }
 
 .barButtonDanger {
   background-color: var(--error-bg);
   border-color: var(--error-border);
+  color: var(--error-text);
 }
 
-.barButtonDanger:hover {
+.barButtonDanger:hover:not(:disabled) {
   background-color: var(--danger);
+  border-color: var(--danger);
+  color: var(--text-inverse);
 }
 
 /* Icon-only trigger for on-demand context compaction, sitting flush
@@ -142,13 +178,13 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 26px;
+  height: 26px;
   padding: 0;
-  background-color: var(--bg-secondary);
+  background-color: var(--bg-primary);
   border: 1px solid var(--border-color);
   color: var(--text-secondary);
-  border-radius: 4px;
+  border-radius: var(--radius-md);
   cursor: pointer;
 }
 
@@ -323,8 +359,9 @@
   flex: 1;
   overflow-y: auto;
   /* Centre the conversation in a readable column: side padding grows
-     with the viewport so content is capped at ~880px. */
-  padding: 16px max(16px, calc((100% - 880px) / 2)) 24px;
+     with the viewport so content is capped at ~1000px (tool output and
+     code blocks use the extra width; prose stays readable). */
+  padding: 14px max(16px, calc((100% - 1000px) / 2)) 20px;
 }
 
 .emptyTranscript {
@@ -400,7 +437,7 @@
 
 .inputArea {
   border-top: 1px solid var(--border-color);
-  padding: 10px max(16px, calc((100% - 880px) / 2)) 12px;
+  padding: 8px max(16px, calc((100% - 1000px) / 2)) 10px;
   display: flex;
   flex-direction: column;
   gap: 6px;

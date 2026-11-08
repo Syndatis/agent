@@ -25,7 +25,7 @@ export default function ServerRestartButton() {
     }
   };
   return <div className={styles.commandSlot}>
-    <button className={styles.commandButton} disabled={busy} onClick={() => void restart()}>
+    <button className={`${styles.commandButton} ${busy ? styles.commandBusy : ''}`} disabled={busy} onClick={() => void restart()} title={busy ? 'Restarting…' : 'Restart server'}>
       <RestartAlt fontSize="small" /><span>{busy ? 'Restarting…' : 'Restart server'}</span>
     </button>
     {error && <p role="alert" className={`${styles.historyError} ${styles.commandError}`}>{error}</p>}

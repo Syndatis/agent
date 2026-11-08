@@ -1,8 +1,9 @@
 @reference "tailwindcss";
+/* Sits under PersonaEditor's header, which carries the editor title and
+   keeps clear of the modal's close button. */
 .container {
   @apply bg-[var(--bg-primary)];
-  @apply rounded-lg;
-  @apply p-6;
+  padding: 12px 16px 16px;
   height: 100%;
   display: flex;
   flex-direction: column;
@@ -12,21 +13,25 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
-  @apply mb-6;
+  gap: 12px;
+  margin-bottom: 12px;
 }
 
 .title {
-  font-size: 1.5rem;
-  @apply font-bold;
+  font-family: var(--font-heading);
+  font-size: var(--fs-md);
+  font-weight: 700;
   @apply text-[var(--text-primary)];
 }
 
 .createButton {
   @apply bg-[var(--primary)];
   @apply text-[var(--text-primary)];
-  @apply p-4;
-  @apply rounded-[6px];
-  font-weight: 500;
+  padding: 5px 12px;
+  border-radius: var(--radius-md);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  white-space: nowrap;
   transition: all 0.2s;
   border: none;
   cursor: pointer;
@@ -43,16 +48,16 @@
 .loading {
   color: var(--text-secondary);
   text-align: center;
-  @apply p-[2rem];
+  padding: 24px 0;
 }
 
 .error {
   background-color: var(--error-bg);
   border: 1px solid var(--error-border);
   color: var(--error-text);
-  @apply p-4;
-  @apply rounded-[6px];
-  @apply mb-4;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  margin-bottom: 12px;
 }
 
 .emptyState {
@@ -60,35 +65,43 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  @apply p-[3rem];
+  padding: 32px 16px;
   text-align: center;
 }
 
 .emptyStateIcon {
-  font-size: 4rem;
-  @apply mb-4;
+  line-height: 1;
+  margin-bottom: 10px;
   color: var(--text-secondary);
 }
 
+/* The icon carries an inline 48px size; the box is sized here instead. */
+.emptyStateIcon svg {
+  width: 32px;
+  height: 32px;
+}
+
 .emptyStateTitle {
-  font-size: 1.25rem;
-  font-weight: 600;
+  font-family: var(--font-heading);
+  font-size: var(--fs-md);
+  font-weight: 700;
   @apply text-[var(--text-primary)];
-  @apply mb-[0.5rem];
+  margin-bottom: 4px;
 }
 
 .emptyStateDescription {
   color: var(--text-secondary);
-  @apply mb-6;
+  margin-bottom: 12px;
   max-width: 28rem;
 }
 
 .emptyStateButton {
   @apply bg-[var(--primary)];
   @apply text-[var(--text-primary)];
-  @apply p-[0.75rem];
-  @apply rounded-[6px];
-  font-weight: 500;
+  padding: 6px 14px;
+  border-radius: var(--radius-md);
+  font-size: var(--fs-base);
+  font-weight: 600;
   transition: all 0.2s;
   border: none;
   cursor: pointer;
@@ -98,20 +111,26 @@
   background-color: var(--primary-hover);
 }
 
+/* Cards flow into as many columns as the modal is wide. */
 .personaList {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 400px), 1fr));
+  align-content: start;
+  gap: 8px;
 }
 
 .personaCard {
   @apply bg-[var(--bg-secondary)];
-  @apply rounded-lg;
-  @apply p-4;
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
   border: 1px solid var(--border-color);
   transition: all 0.2s;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
 .personaCard:hover {
@@ -122,37 +141,43 @@
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  @apply mb-[0.75rem];
+  gap: 8px;
+  margin-bottom: 6px;
 }
 
 .personaInfo {
   flex: 1;
+  min-width: 0;
 }
 
 .personaMainInfo {
   flex: 1;
+  min-width: 0;
 }
 
 .personaName {
-  font-size: 1.125rem;
-  font-weight: 600;
+  font-size: var(--fs-md);
+  font-weight: 700;
+  line-height: 1.3;
   @apply text-[var(--text-primary)];
-  @apply mb-[0.25rem];
+  margin-bottom: 3px;
+  overflow-wrap: anywhere;
 }
 
 .personaMeta {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
 .personaTypeBadge,
 .connectionBadge {
-  @apply p-[0.25rem];
-  @apply rounded;
-  font-size: 0.75rem;
-  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  letter-spacing: 0.02em;
   text-transform: uppercase;
 }
 
@@ -169,21 +194,33 @@
 .connectionBadge {
   background-color: var(--info-light);
   color: var(--info);
+  overflow-wrap: anywhere;
 }
 
 .personaActions {
   display: flex;
   align-items: center;
-  gap: 0.25rem;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 .actionButton {
-  @apply p-2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
   color: var(--text-secondary);
   border: none;
-  @apply rounded;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   transition: all 0.2s;
+}
+
+.actionButton svg {
+  width: 18px;
+  height: 18px;
 }
 
 .actionButton:hover:not(:disabled) {
@@ -203,8 +240,9 @@
 
 .personaDescription {
   color: var(--text-secondary);
-  font-size: 0.875rem;
-  @apply mb-[0.75rem];
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  margin-bottom: 8px;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
@@ -213,25 +251,35 @@
 
 .personaFooter {
   border-top: 1px solid var(--border-color);
-  padding-top: 0.75rem;
-  margin-top: 0.75rem;
+  padding-top: 8px;
+  margin-top: auto;
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  font-size: 0.875rem;
+  gap: 4px 12px;
+  font-size: var(--fs-sm);
 }
 
+/* Counts on one wrapping line rather than one row each. */
 .personaDetails {
   display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 12px;
+  min-width: 0;
 }
 
 .mcpServers {
   display: flex;
   align-items: center;
-  gap: 0.25rem;
+  gap: 4px;
   color: var(--text-secondary);
+}
+
+.mcpServers svg {
+  width: 15px;
+  height: 15px;
 }
 
 .settingsIcon {
@@ -240,12 +288,13 @@
 
 .promptInfo {
   color: var(--text-secondary);
+  overflow-wrap: anywhere;
 }
 
 .personaId {
   color: var(--text-secondary);
-  font-family: monospace;
-  font-size: 0.75rem;
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
 }
 
 /* Custom scrollbar for persona list */

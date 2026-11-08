@@ -1,51 +1,58 @@
 @reference "tailwindcss";
+/* Rendered in its own modal (close button top-right) and beside the
+   persona form; it pads itself in both. */
 .generatorContainer {
   @apply bg-[var(--bg-primary)];
-  @apply rounded-lg;
-  @apply p-6;
+  padding: 16px;
   max-height: 100%;
   overflow-y: auto;
 }
 
 .title {
-  font-size: 1.25rem;
-  @apply font-bold;
+  font-family: var(--font-heading);
+  font-size: var(--fs-lg);
+  font-weight: 700;
+  line-height: 1.3;
   @apply text-[var(--text-primary)];
-  @apply mb-4;
+  margin-bottom: 12px;
+  padding-right: 40px;
 }
 
 .generatorForm {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: 12px;
 }
 
 .formGroup {
   display: flex;
   flex-direction: column;
+  gap: 4px;
 }
 
 .label {
-  @apply text-[var(--text-primary)];
-  font-weight: 500;
-  @apply mb-[0.5rem];
-  font-size: 0.875rem;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  font-weight: 700;
 }
 
 .textarea,
 .select {
   @apply bg-[var(--bg-secondary)];
   border: 1px solid var(--border-color);
-  @apply rounded-[6px];
-  @apply p-2;
+  border-radius: var(--radius-sm);
+  padding: 6px 9px;
+  font-size: var(--fs-base);
+  line-height: 1.4;
   @apply text-[var(--text-primary)];
   outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 
 .textarea:focus,
 .select:focus {
-  box-shadow: 0 0 0 2px var(--primary);
-  border-color: transparent;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(253, 125, 36, 0.15);
 }
 
 .textarea::placeholder {
@@ -61,28 +68,28 @@
 }
 
 .helpText {
-  color: var(--text-secondary);
-  font-size: 0.75rem;
-  margin-top: 0.25rem;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  line-height: 1.4;
 }
 
 /* MCP Servers Info */
 .mcpInfo {
   @apply bg-[var(--bg-secondary)];
-  @apply rounded-[6px];
-  @apply p-[0.75rem];
+  border-radius: var(--radius-md);
+  padding: 8px 10px;
 }
 
 .mcpLabel {
-  @apply text-[var(--text-primary)];
-  font-weight: 500;
-  @apply mb-[0.25rem];
-  font-size: 0.875rem;
+  color: var(--text-secondary);
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  margin-bottom: 2px;
 }
 
 .mcpList {
   color: var(--text-secondary);
-  font-size: 0.875rem;
+  font-size: var(--fs-base);
 }
 
 /* Button styles */
@@ -92,9 +99,10 @@
 }
 
 .button {
-  @apply p-4;
-  @apply rounded-[6px];
-  font-weight: 500;
+  padding: 6px 14px;
+  border-radius: var(--radius-md);
+  font-size: var(--fs-base);
+  font-weight: 600;
   transition: all 0.2s;
   border: none;
   cursor: pointer;
@@ -128,37 +136,44 @@
   background-color: var(--error-bg);
   border: 1px solid var(--error-border);
   color: var(--error-text);
-  @apply p-4;
-  @apply rounded-[6px];
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
 }
 
 /* Generated prompt section */
 .generatedPromptSection {
   border-top: 1px solid var(--border-color);
-  padding-top: 1rem;
-  margin-top: 1rem;
+  padding-top: 12px;
 }
 
 .sectionHeader {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  @apply mb-[0.75rem];
+  gap: 8px;
+  margin-bottom: 8px;
 }
 
 .sectionTitle {
-  font-size: 1.125rem;
-  font-weight: 600;
+  font-family: var(--font-heading);
+  font-size: var(--fs-md);
+  font-weight: 700;
   @apply text-[var(--text-primary)];
 }
 
 .promptActions {
   display: flex;
-  gap: 0.5rem;
+  gap: 8px;
 }
 
 .promptPreview {
-  @apply mb-[0.75rem];
+  margin-bottom: 8px;
+}
+
+/* The preview textarea is a direct child: let it take the full width. */
+.promptPreview > .textarea {
+  width: 100%;
+  box-sizing: border-box;
 }
 
 .promptTextarea {
@@ -167,15 +182,16 @@
 
 .promptStats {
   display: flex;
-  gap: 1rem;
-  font-size: 0.75rem;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--fs-xs);
   color: var(--text-secondary);
 }
 
 .stat {
   @apply bg-[var(--bg-secondary)];
-  @apply p-[0.25rem];
-  @apply rounded;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
 }
 
 /* Custom scrollbar */

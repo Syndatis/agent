@@ -17,6 +17,7 @@ import { GENERAL_PROJECT_ID, defaultTaskId } from '../lib/workspace-scope';
 
 import DirectoryPicker from './DirectoryPicker';
 import ExecutionSelector from './ExecutionSelector';
+import RecentArtifacts from './RecentArtifacts';
 import RecentDeliverables from './RecentDeliverables';
 import styles from './WorkspaceHub.module.css';
 
@@ -217,6 +218,11 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
         })}</div>
       </section>}
       <RecentDeliverables
+        projectId={projectId || undefined}
+        limit={project ? 20 : 10}
+        projectName={project ? undefined : (id) => data?.projects.find((p) => p.id === id)?.name ?? id}
+      />
+      <RecentArtifacts
         projectId={projectId || undefined}
         limit={project ? 20 : 10}
         projectName={project ? undefined : (id) => data?.projects.find((p) => p.id === id)?.name ?? id}
