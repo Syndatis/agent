@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default permissions for the Syndatis app window: core, native speech-to-text, and HTTP requests from Rust to any server the user points the app at.",
+  "description": "Default permissions for the Syndatis app window: core, native speech-to-text, opening links in the system browser, and HTTP requests from Rust to any server the user points the app at.",
   "windows": [
     "main"
   ],
@@ -12,6 +12,7 @@
     "core:app:default",
     "core:webview:default",
     "speech:default",
+    "android-shell:default",
     {
       "identifier": "http:default",
       "allow": [

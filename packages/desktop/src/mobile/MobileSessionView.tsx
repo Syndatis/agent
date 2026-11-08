@@ -15,6 +15,7 @@ import { BackIcon } from './icons';
 import { MicButton } from './MicButton';
 import styles from './mobile.module.css';
 import { ChatList, StepsTree, delegationCount, type TranscriptOptions } from './MobileTranscript';
+import { SessionDeliverables } from './SessionDeliverables';
 import { useSessionStream } from './useSessionStream';
 
 export type SessionTab = 'chat' | 'steps' | 'info';
@@ -442,6 +443,7 @@ const InfoPanel: React.FC<{
           onCancel={() => setSwitching(false)}
         />
       )}
+      {snapshot && <SessionDeliverables sessionId={snapshot.id} />}
       {state.workflowOutput && (
         <pre className={`${styles.pre} ${styles.output}`}>{state.workflowOutput}</pre>
       )}

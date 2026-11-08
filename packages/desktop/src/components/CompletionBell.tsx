@@ -1,75 +1,37 @@
 import Notifications from '@mui/icons-material/Notifications';
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
-import { getSessionCompletions } from '../lib/api';
-import { emptyNotifications, notificationReducer, type NotificationAction, type NotificationState } from '../lib/completion-notifications';
+import type { NotificationAction, NotificationState } from '../lib/completion-notifications';
+import { useCompletionNotifications } from '../lib/useCompletionNotifications';
 
 import styles from './CompletionBell.module.css';
 import sidebar from './Sidebar.module.css';
 
-export function notificationStorageKey(): string {
-  return 'syndatis.completions.v1:' + (localStorage.getItem('syndatis.serverUrl') || window.location.origin);
-}
-
-function load(): NotificationState {
-  try {
-    const value = JSON.parse(localStorage.getItem(notificationStorageKey()) ?? 'null') as NotificationState | null;
-    if (value && typeof value.baselineAt === 'string' && value.read && value.unread) return value;
-  } catch { /* storage is optional */ }
-  return emptyNotifications();
-}
+export { notificationStorageKey } from '../lib/useCompletionNotifications';
 
 export default function CompletionBell({ openId, onOpen }: { openId?: string; onOpen: (id: string) => void }) {
-  const [state, setState] = useState(load);
-  const current = useRef(state);
-  const open = useRef(openId);
+  const opener = useRef(onOpen);
+  opener.current = onOpen;
+  // A system notification for what is new, while the window is in the background.
+  const notify = (before: NotificationState, after: NotificationState, apply: (action: NotificationAction) => void) => {
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted' || document.visibilityState !== 'hidden') return;
+    for (const row of Object.values(after.unread)) {
+      if (before.unread[row.id]?.finishedAt === row.finishedAt) continue;
+      try {
+        const notice = new Notification(row.error ? 'Session ended with an error' : 'Session finished', {
+          body: row.title, tag: row.id + ':' + row.finishedAt,
+        });
+        notice.onclick = () => { window.focus(); apply({ type: 'read', id: row.id }); opener.current(row.id); notice.close(); };
+      } catch { /* not every webview supports showing notifications */ }
+    }
+  };
+  const { rows, apply, error } = useCompletionNotifications({ openId, onPolled: notify });
   const [expanded, setExpanded] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<{ top: number; left: number }>({ top: 8, left: 8 });
-  const [error, setError] = useState('');
   const [permission, setPermission] = useState(() => typeof Notification === 'undefined' ? 'unsupported' : Notification.permission);
-  const apply = (action: NotificationAction) => {
-    current.current = notificationReducer(current.current, action);
-    setState(current.current);
-    try { localStorage.setItem(notificationStorageKey(), JSON.stringify(current.current)); } catch { /* storage is optional */ }
-  };
-  useEffect(() => {
-    if (open.current) apply({ type: 'read', id: open.current, at: new Date().toISOString() });
-    open.current = openId;
-    if (openId) apply({ type: 'read', id: openId, at: new Date().toISOString() });
-  }, [openId]);
-  useEffect(() => {
-    const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      try {
-        const result = await getSessionCompletions(current.current.baselineAt, controller.signal);
-        if (controller.signal.aborted) return;
-        const before = current.current;
-        apply({ type: 'poll', ...result, openId: open.current });
-        setError('');
-        if (typeof Notification !== 'undefined' && Notification.permission === 'granted' && document.visibilityState === 'hidden') {
-          for (const row of Object.values(current.current.unread)) {
-            if (before.unread[row.id]?.finishedAt === row.finishedAt) continue;
-            try {
-              const notice = new Notification(row.error ? 'Session ended with an error' : 'Session finished', {
-                body: row.title, tag: row.id + ':' + row.finishedAt,
-              });
-              notice.onclick = () => { window.focus(); apply({ type: 'read', id: row.id }); onOpen(row.id); notice.close(); };
-            } catch { /* not every webview supports showing notifications */ }
-          }
-        }
-      } catch (err) {
-        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        if (!controller.signal.aborted) timer = setTimeout(() => void poll(), 5000);
-      }
-    };
-    void poll();
-    return () => { controller.abort(); clearTimeout(timer); };
-  }, [onOpen]);
   // The panel is drawn in document.body, beside the sidebar and level with the
   // bell: inside the sidebar it took the rail's light-gray text and was cut
   // off at its edge (`overflow-x: hidden`), under the main pane.
@@ -97,7 +59,6 @@ export default function CompletionBell({ openId, onOpen }: { openId?: string; on
       document.removeEventListener('keydown', escape);
     };
   }, [expanded]);
-  const rows = Object.values(state.unread).sort((a, b) => b.finishedAt.localeCompare(a.finishedAt));
   return <div className={sidebar.commandSlot}>
     <button ref={button} className={sidebar.commandButton} aria-label={'Notifications, ' + rows.length + ' unread'} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
       <Notifications fontSize="small" />

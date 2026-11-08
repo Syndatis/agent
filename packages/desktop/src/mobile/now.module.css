@@ -415,3 +415,67 @@
 .bar h1 { margin: 0; flex: 1; font: 700 22px Montserrat, Lato, sans-serif; color: var(--m-ink); }
 .barButton { appearance: none; border: 0; background: var(--m-card); box-shadow: var(--m-shadow); width: 40px; height: 40px; border-radius: 20px; display: inline-flex; align-items: center; justify-content: center; color: var(--m-ink); cursor: pointer; }
 .barButton svg { width: 20px; height: 20px; }
+
+/* ---- finished sessions (the desktop's notification bell) ---- */
+.badge[data-kind='finished'] { background: var(--m-ok); }
+.badge[data-kind='error'] { background: var(--m-err); }
+.linkBtn {
+  appearance: none;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--m-brand-ink);
+  padding: 6px 4px;
+  min-height: 36px;
+  align-self: flex-start;
+}
+.finished {
+  background: var(--m-card);
+  border-radius: 18px;
+  box-shadow: var(--m-shadow);
+  display: flex;
+  flex-direction: column;
+  padding: 4px 6px;
+}
+.finishedRow { display: flex; align-items: center; gap: 4px; border-left: 3px solid var(--m-ok); }
+.finishedRow + .finishedRow { border-top: 1px solid var(--m-line); }
+.finishedRow[data-error] { border-left-color: var(--m-err); }
+.finishedMain {
+  appearance: none;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  flex: 1;
+  min-width: 0;
+  min-height: 52px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.finishedMeta { font-size: 12.5px; color: var(--m-muted); }
+.finishedMeta strong { color: var(--m-err); font-weight: 600; }
+.dismiss {
+  appearance: none;
+  border: 0;
+  background: none;
+  font-size: 22px;
+  line-height: 1;
+  color: var(--m-faint);
+  width: 44px;
+  height: 44px;
+  flex: none;
+}
+
+/* ---- deliverables (RecentDeliverables, given the phone's card look) ---- */
+.deliverables h3 { font: 700 15px Montserrat, Lato, sans-serif; color: var(--m-ink); padding: 0 4px; }
+.deliverables ul { border: 0; border-radius: 18px; background: var(--m-card); box-shadow: var(--m-shadow); }
+.deliverables li { min-height: 52px; padding: 8px 12px; }
+.deliverables li + li { border-top-color: var(--m-line); }
+.deliverables a { font-size: 14px; color: var(--m-ink); }
+.deliverables button { min-height: 36px; border-radius: 10px; }
+.deliverables p { font-size: 13px; }

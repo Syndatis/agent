@@ -2,7 +2,8 @@
  * The phone's home: what is going on right now. How many tasks run, need the
  * user or are paused; a card per task with its state, its goal, what it last
  * said and what runs under it, and Status / Pause / Resume within thumb's
- * reach; then the timeline of the day, by project.
+ * reach; the sessions that finished since the user last looked; what runs
+ * published for the user; then the timeline of the day, by project.
  */
 import type { DashboardTask, TaskStatusReport } from '@syndatis-agent/session-view';
 import React, { useState } from 'react';
@@ -10,8 +11,10 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import DashboardTimeline from '../components/DashboardTimeline';
+import RecentDeliverables from '../components/RecentDeliverables';
 import { KIND_LABELS, plainSummary, relativeTime, STATE_LABELS, taskLabel } from '../lib/dashboard-format';
 import type { SpeechBackend } from '../lib/speech';
+import type { CompletionNotifications } from '../lib/useCompletionNotifications';
 import type { DashboardState } from '../lib/useDashboard';
 
 import { PauseIcon, PlayIcon, PlusIcon, RefreshIcon, SparkIcon } from './icons';
@@ -25,24 +28,32 @@ export interface MobileNowProps {
   onNew: () => void;
   speech?: SpeechBackend | null;
   speechLanguage?: string;
+  /** Sessions that finished unread (the desktop's notification bell). */
+  completions?: CompletionNotifications;
 }
+
+/** Finished sessions listed before "Show all". */
+export const FINISHED_SHOWN = 3;
 
 /** Bring a section into view (a link would add a history entry, and Android's back would walk them). */
 const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
 const GOAL_LABEL = (goal: NonNullable<DashboardTask['goal']>) => (goal.state === 'on' && goal.stoppedAt ? 'on hold' : goal.state);
 
-export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, onNew, speech, speechLanguage }) => {
+export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, onNew, speech, speechLanguage, completions }) => {
   const { data, error, hours, setHours, refresh, busy, actionError, reports } = dashboard;
   const [reportFor, setReportFor] = useState<DashboardTask | null>(null);
   const [noteFor, setNoteFor] = useState<DashboardTask | null>(null);
   const [note, setNote] = useState('');
   const [interim, setInterim] = useState('');
+  const [allFinished, setAllFinished] = useState(false);
 
   const running = data?.running ?? [];
   const needs = running.filter((t) => t.state === 'needs-input');
   const working = running.filter((t) => t.state !== 'needs-input');
   const paused = data?.paused ?? [];
+  const finished = completions?.rows ?? [];
+  const projectName = (id: string) => data?.projects.find((p) => p.id === id)?.name ?? id;
 
   const askStatus = (task: DashboardTask) => {
     setReportFor(task);
@@ -157,6 +168,34 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
           </section>
         )}
 
+        {completions && finished.length > 0 && (
+          <section className={styles.section} id="finished" data-testid="m-finished">
+            <div className={styles.sectionHead}>
+              <h2>Finished</h2>
+              <button type="button" className={styles.linkBtn} onClick={() => completions.apply({ type: 'read-all' })}>Mark all read</button>
+            </div>
+            <div className={styles.finished}>
+              {(allFinished ? finished : finished.slice(0, FINISHED_SHOWN)).map((row) => (
+                <div key={row.id} className={styles.finishedRow} data-error={row.error || undefined}>
+                  <button type="button" className={styles.finishedMain} onClick={() => { completions.apply({ type: 'read', id: row.id }); onOpenSession(row.id); }}>
+                    <span className={styles.cardTitle}>{row.title}</span>
+                    <span className={styles.finishedMeta}>
+                      {KIND_LABELS[row.kind] ?? row.kind} · {relativeTime(row.finishedAt)}
+                      {row.error && <strong> · ended with an error</strong>}
+                    </span>
+                  </button>
+                  <button type="button" className={styles.dismiss} aria-label={`Dismiss ${row.title}`} onClick={() => completions.apply({ type: 'read', id: row.id })}>×</button>
+                </div>
+              ))}
+              {finished.length > FINISHED_SHOWN && (
+                <button type="button" className={styles.linkBtn} onClick={() => setAllFinished((v) => !v)} aria-expanded={allFinished}>
+                  {allFinished ? 'Show fewer' : `Show all ${finished.length}`}
+                </button>
+              )}
+            </div>
+          </section>
+        )}
+
         {data && (
           <section className={styles.section} id="running">
             <div className={styles.sectionHead}><h2>Running</h2><span>{working.length}</span></div>
@@ -176,6 +215,10 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
             {paused.map(card)}
           </section>
         )}
+
+        <section className={`${styles.section} ${styles.deliverables}`}>
+          <RecentDeliverables title="Deliverables" limit={8} projectName={projectName} />
+        </section>
 
         {data && (
           <section className={styles.section}>

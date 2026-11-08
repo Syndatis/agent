@@ -1,6 +1,6 @@
-//! No commands: the plugin only needs to exist on the Android side, where its
-//! `load` hook applies the window insets.
-const COMMANDS: &[&str] = &[];
+//! The plugin lives on the Android side: its `load` hook applies the window
+//! insets, and `open_url` hands a link to the system browser.
+const COMMANDS: &[&str] = &["open_url"];
 
 fn main() {
     let result = tauri_plugin::Builder::new(COMMANDS)

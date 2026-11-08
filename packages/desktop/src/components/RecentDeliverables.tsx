@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import { deliverableUrl, listRecentDeliverables, type RecentDeliverable, type RecentDeliverables as RecentList } from '../lib/api';
 import { relativeTime } from '../lib/dashboard-format';
+import { externalLinkClick } from '../lib/open-external';
 
 import styles from './RecentDeliverables.module.css';
 
@@ -107,7 +108,7 @@ export default function RecentDeliverables({ projectId, limit = 20, title = 'Del
               <li key={`${entry.sessionId}/${entry.path}`} className={styles.row}>
                 <span className={styles.icon} aria-hidden="true">{icon(entry)}</span>
                 <div className={styles.main}>
-                  <a href={url} target="_blank" rel="noopener noreferrer" className={styles.name} title={`Open ${entry.path} in a new tab`}>
+                  <a href={url} target="_blank" rel="noopener noreferrer" onClick={externalLinkClick} className={styles.name} title={`Open ${entry.path} in a new tab`}>
                     {entry.isDir ? `${entry.path}/` : entry.path}
                   </a>
                   <span className={styles.meta}>

@@ -1,14 +1,25 @@
 package com.syndatis.shell
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.view.ViewGroup
 import android.webkit.WebView
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Invoke
 import app.tauri.plugin.Plugin
+
+@InvokeArg
+class OpenUrlArgs {
+  var url: String? = null
+}
 
 /**
  * Keeps the page clear of the system bars and the keyboard.
@@ -24,6 +35,10 @@ import app.tauri.plugin.Plugin
  * The uncovered strips show the window background, painted the app's slate
  * so the status bar reads as part of the top bar and the navigation bar's
  * light icons stay legible.
+ *
+ * `openUrl` hands a link to the system (the browser, a PDF viewer): the
+ * webview opens no second window, so a `target="_blank"` link replaced the
+ * app's own page.
  */
 @TauriPlugin
 class ShellPlugin(private val activity: Activity) : Plugin(activity) {
@@ -45,6 +60,21 @@ class ShellPlugin(private val activity: Activity) : Plugin(activity) {
       WindowInsetsCompat.CONSUMED
     }
     webView.post { ViewCompat.requestApplyInsets(webView) }
+  }
+
+  @Command
+  fun openUrl(invoke: Invoke) {
+    val url = invoke.parseArgs(OpenUrlArgs::class.java).url
+    if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) {
+      invoke.reject("Only http and https links can be opened")
+      return
+    }
+    try {
+      activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))
+      invoke.resolve()
+    } catch (e: ActivityNotFoundException) {
+      invoke.reject("No app on this device opens the link")
+    }
   }
 
   private companion object {

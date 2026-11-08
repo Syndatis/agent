@@ -12,6 +12,7 @@ import { getDashboardChat } from '../lib/api';
 import { errorText } from '../lib/error-text';
 import { readDashboardLink, readProjectLink, readSessionLink, updateProjectLink, updateSessionLink } from '../lib/session-links';
 import { detectSpeechBackend, type SpeechBackend } from '../lib/speech';
+import { useCompletionNotifications } from '../lib/useCompletionNotifications';
 import { useDashboard } from '../lib/useDashboard';
 
 import { AskIcon, BackIcon, NowIcon, SessionsIcon, SettingsIcon } from './icons';
@@ -73,6 +74,8 @@ export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> 
   }, [opened]);
 
   const dashboard = useDashboard();
+  // Sessions that finished unread; the one open is read as it finishes.
+  const completions = useCompletionNotifications({ openId: opened?.name === 'session' ? opened.id : undefined, skipHidden: true });
   const [speech, setSpeech] = useState<SpeechBackend | null>(null);
   const [speechReady, setSpeechReady] = useState(false);
   const [speechLanguage, setSpeechLanguage] = useState(readSpeechLanguage);
@@ -156,6 +159,7 @@ export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> 
   const openSession = useCallback((id: string) => open({ name: 'session', id }), [open]);
   const usableSpeech = speechReady ? speech : null;
   const needs = (dashboard.data?.running ?? []).filter((t) => t.state === 'needs-input').length;
+  const finished = completions.rows.length;
 
   if (opened) {
     return (
@@ -188,7 +192,7 @@ export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> 
   return (
     <div className={styles.shell} data-testid="mobile-shell">
       {tab === 'now' && (
-        <MobileNow dashboard={dashboard} onOpenSession={openSession} onNew={() => open({ name: 'new' })} speech={usableSpeech} speechLanguage={speechLanguage || undefined} />
+        <MobileNow dashboard={dashboard} completions={completions} onOpenSession={openSession} onNew={() => open({ name: 'new' })} speech={usableSpeech} speechLanguage={speechLanguage || undefined} />
       )}
       {tab === 'sessions' && (
         <MobileSessions onOpen={openSession} onNew={() => open({ name: 'new' })} refreshToken={refreshToken} />
@@ -225,6 +229,9 @@ export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> 
             <span className={now.tabIcon}>{t.icon}</span>
             {t.label}
             {t.id === 'now' && needs > 0 && <span className={now.badge} aria-label={`${needs} need you`}>{needs}</span>}
+            {t.id === 'now' && needs === 0 && finished > 0 && (
+              <span className={now.badge} data-kind={completions.rows.some((r) => r.error) ? 'error' : 'finished'} aria-label={`${finished} finished`}>{finished}</span>
+            )}
           </button>
         ))}
       </nav>

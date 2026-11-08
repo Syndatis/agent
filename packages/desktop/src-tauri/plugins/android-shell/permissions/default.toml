@@ -1,5 +1,5 @@
 "$schema" = "schemas/schema.json"
 
 [default]
-description = "The plugin exposes no commands; it only shapes the window."
-permissions = []
+description = "Lets the app open a link in the system browser; the rest of the plugin only shapes the window."
+permissions = ["allow-open-url"]

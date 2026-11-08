@@ -11,6 +11,16 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('../../src/lib/api', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/lib/api')>()),
+  listRecentDeliverables: vi.fn(async () => ({
+    folders: [{ directory: '/work/repo', projectId: 'llama', sessionId: 'r1', count: 1, folderHref: '', folderUrl: '' }],
+    entries: [{ path: 'bench.html', isDir: false, size: 2048, modified: new Date().toISOString(), href: '/api/deliverables/r1/tok/bench.html', url: '', directory: '/work/repo', projectId: 'llama', sessionId: 'r1' }],
+  })),
+  deliverableUrl: vi.fn(async (href: string) => `http://srv${href}`),
+}));
+
+import type { CompletionNotifications } from '../../src/lib/useCompletionNotifications';
 import type { DashboardState } from '../../src/lib/useDashboard';
 import { MobileNow } from '../../src/mobile/MobileNow';
 import { describeSpeech } from '../../src/mobile/MobileSettings';
@@ -121,5 +131,37 @@ describe('dictation, in Settings', () => {
     expect(describeSpeech(backend('web'), { available: true, mode: 'browser-local' }).text).toMatch(/^On-device recognition in this browser/);
     expect(describeSpeech(backend('web'), { available: false, downloading: true })).toEqual({ ok: false, text: 'The speech model is downloading…' });
     expect(describeSpeech(backend('none'), { available: false }).text).toBe('Dictation is off.');
+  });
+
+  it('lists sessions that finished unread: opens one, dismisses one, marks all read', () => {
+    const rows = [
+      { id: 'f1', title: 'Wide MTP run', kind: 'codex', finishedAt: ago(2), error: false },
+      { id: 'f2', title: 'Broken build', kind: 'chat', finishedAt: ago(5), error: true },
+      { id: 'f3', title: 'Third', kind: 'chat', finishedAt: ago(6), error: false },
+      { id: 'f4', title: 'Fourth', kind: 'chat', finishedAt: ago(7), error: false },
+    ];
+    const completions: CompletionNotifications = { rows, apply: vi.fn(), error: '' };
+    const open = vi.fn();
+    render(<MobileNow dashboard={dashboard()} completions={completions} onOpenSession={open} onNew={vi.fn()} />);
+    const section = screen.getByTestId('m-finished');
+    expect(within(section).queryByText('Fourth')).toBeNull();
+    expect(within(section).getByText(/ended with an error/)).toBeTruthy();
+    fireEvent.click(within(section).getByRole('button', { name: 'Show all 4' }));
+    expect(within(section).getByText('Fourth')).toBeTruthy();
+    fireEvent.click(within(section).getByText('Wide MTP run'));
+    expect(completions.apply).toHaveBeenCalledWith({ type: 'read', id: 'f1' });
+    expect(open).toHaveBeenCalledWith('f1');
+    fireEvent.click(within(section).getByRole('button', { name: 'Dismiss Broken build' }));
+    expect(completions.apply).toHaveBeenCalledWith({ type: 'read', id: 'f2' });
+    fireEvent.click(within(section).getByRole('button', { name: 'Mark all read' }));
+    expect(completions.apply).toHaveBeenCalledWith({ type: 'read-all' });
+  });
+
+  it('shows no finished section without unread completions, and lists deliverables', async () => {
+    render(<MobileNow dashboard={dashboard()} completions={{ rows: [], apply: vi.fn(), error: '' }} onOpenSession={vi.fn()} onNew={vi.fn()} />);
+    expect(screen.queryByTestId('m-finished')).toBeNull();
+    const link = await screen.findByRole('link', { name: 'bench.html' });
+    expect(link.getAttribute('href')).toBe('http://srv/api/deliverables/r1/tok/bench.html');
+    expect(within(screen.getByRole('region', { name: 'Deliverables' })).getByText(/Llama/)).toBeTruthy();
   });
 });

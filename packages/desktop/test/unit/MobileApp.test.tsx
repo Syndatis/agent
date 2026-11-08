@@ -22,10 +22,14 @@ vi.mock('../../src/lib/api', async (importOriginal) => ({
   getRecentChats: vi.fn(async () => []),
   getRecentWorkflows: vi.fn(async () => []),
   listProjects: vi.fn(async () => []),
+  listRecentDeliverables: vi.fn(async () => ({ folders: [], entries: [] })),
+  getSessionCompletions: vi.fn(async () => ({ generatedAt: '2026-11-08T12:00:00.000Z', completions: [] })),
 }));
 
 // Imported after vi.mock above so the shell picks up the mocks.
+import { getDashboard } from '../../src/lib/api';
 import { noSpeech } from '../../src/lib/speech';
+import { notificationStorageKey } from '../../src/lib/useCompletionNotifications';
 import { MobileApp } from '../../src/mobile/MobileApp';
 
 beforeEach(() => {
@@ -60,5 +64,19 @@ describe('MobileApp', () => {
     const detect = vi.fn(async () => noSpeech);
     render(<MobileApp detectSpeech={detect} />);
     await waitFor(() => expect(detect).toHaveBeenCalledWith({ webOptIn: true, language: 'pl-PL' }));
+  });
+
+  it('badges unread finished sessions on Now when nothing needs the user', async () => {
+    vi.mocked(getDashboard).mockResolvedValueOnce({
+      generatedAt: new Date().toISOString(), projects: [], running: [], paused: [],
+      timeline: { from: Date.now() - 86_400_000, to: Date.now(), bucketMs: 300_000, lanes: [] },
+    });
+    localStorage.setItem(notificationStorageKey(), JSON.stringify({
+      baselineAt: '2026-11-08T11:00:00.000Z', read: {},
+      unread: { f1: { id: 'f1', title: 'Wide MTP run', kind: 'codex', finishedAt: '2026-11-08T11:30:00.000Z', error: false } },
+    }));
+    render(<MobileApp detectSpeech={async () => noSpeech} />);
+    expect(await screen.findByLabelText('1 finished')).toBeTruthy();
+    expect(await screen.findByTestId('m-finished')).toBeTruthy();
   });
 });

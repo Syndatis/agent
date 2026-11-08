@@ -788,3 +788,13 @@
 .rowIcon[data-kind='workflow'] { background: #fff0e3; }
 .goalRow { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 4px 2px 10px; }
 .goalText { flex: 1; min-width: 0; font-size: 13px; color: var(--text-secondary); }
+
+/* ---- a session's deliverables (Info tab) ---- */
+.deliverables { padding: 0 12px 12px; display: flex; flex-direction: column; gap: 6px; }
+.deliverables h3 { margin: 0; font-size: 13px; font-weight: 700; color: var(--text-secondary); }
+.deliverables ul { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border-color); border-radius: 12px; background: var(--bg-primary); overflow: hidden; }
+.deliverables li { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 0 12px; }
+.deliverables li + li { border-top: 1px solid var(--border-light, var(--border-color)); }
+.deliverables a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--primary); font-weight: 600; font-size: 14px; text-decoration: none; }
+.deliverables time { flex: none; font-size: 12px; color: var(--text-secondary); }
+.deliverablesNote { margin: 0; font-size: 13px; color: var(--text-secondary); }

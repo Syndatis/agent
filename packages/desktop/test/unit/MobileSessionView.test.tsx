@@ -39,6 +39,15 @@ vi.mock('../../src/lib/api', () => ({
   resumeSession: vi.fn(async () => undefined),
   getRunEvents: (...args: unknown[]) => runEventsSpy(...args),
   getSessionEvent: vi.fn(),
+  listDeliverables: vi.fn(async () => ({
+    folder: '/home/me/proj/.synagent/deliverables', folderHref: '', folderUrl: '',
+    entries: [
+      { path: 'report/index.html', size: 10, modified: '2026-11-08T10:00:00.000Z', href: '/api/deliverables/sess-1/t/report/index.html', url: '' },
+      { path: 'report/style.css', size: 10, modified: '2026-11-08T10:00:00.000Z', href: '/api/deliverables/sess-1/t/report/style.css', url: '' },
+      { path: 'plan.pdf', size: 10, modified: '2026-11-08T09:00:00.000Z', href: '/api/deliverables/sess-1/t/plan.pdf', url: '' },
+    ],
+  })),
+  deliverableUrl: vi.fn(async (href: string) => `http://srv${href}`),
 }));
 
 /* eslint-disable import-x/order -- deferred until after vi.mock() above */
@@ -294,5 +303,20 @@ describe('MobileSessionView', () => {
       fireEvent.click(screen.getByLabelText('Stop the run'));
     });
     expect(interruptSpy).toHaveBeenCalledWith('sess-1', 'User interrupt');
+  });
+
+  it("lists the session's deliverables in the Info tab, a folder as one row", async () => {
+    await mount();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('tab', { name: 'Info' }));
+    });
+    const section = await screen.findByTestId('m-deliverables');
+    await screen.findByText('report/');
+    expect(section.querySelector('h3')?.textContent).toBe('Deliverables (2)');
+    const links = Array.from(section.querySelectorAll('a')).map((a) => [a.textContent, a.getAttribute('href')]);
+    expect(links).toEqual([
+      ['report/', 'http://srv/api/deliverables/sess-1/t/report/index.html'],
+      ['plan.pdf', 'http://srv/api/deliverables/sess-1/t/plan.pdf'],
+    ]);
   });
 });
