@@ -148,6 +148,17 @@ else
     echo "[android-init] TauriActivity.kt already initializes PluginManager, skipping"
 fi
 
+# 2d. Launcher icon. `tauri android init` writes Tauri's own logo into the
+#     mipmaps; generate the Syndatis ones from src-tauri/icon-source and copy
+#     them over (adaptive foreground + white background, plus legacy icons).
+#     Generated inside gen/ so the committed desktop icons are not rewritten.
+echo "[android-init] generating the Syndatis launcher icons"
+icons_out="$gen_dir/build/syndatis-icons"
+rm -rf "$icons_out"
+(cd "$pkg_root" && pnpm exec tauri icon src-tauri/icon-source/icon-manifest.json -o "$icons_out" >/dev/null)
+cp -r "$icons_out/android/." "$gen_dir/app/src/main/res/"
+rm -rf "$icons_out"
+
 # 3. Double-check that INTERNET permission is declared. Tauri includes it
 #    by default, but warn if it's ever missing.
 if ! grep -q 'android.permission.INTERNET' "$manifest"; then
