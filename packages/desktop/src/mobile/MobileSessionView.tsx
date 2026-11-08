@@ -131,7 +131,7 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
             {stream.loading ? (
               <div className={styles.empty}>Loading…</div>
             ) : (
-              <ChatList state={state} options={options} onOpenDelegation={openDelegation} />
+              <ChatList key={sessionId} state={state} options={options} onOpenDelegation={openDelegation} />
             )}
           </div>
           {stream.replaying && !stream.loading && (

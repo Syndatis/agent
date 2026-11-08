@@ -33,6 +33,13 @@ import {
 /** How long the stream may go quiet before a replay without a marker is taken as done. */
 export const REPLAY_QUIET_MS = 1500;
 
+/**
+ * While the history replays, the screen is redrawn at most this often. A
+ * redraw per replayed event re-rendered the whole transcript hundreds of
+ * times: 1.3 s of main thread for a long chat on a 4x-throttled CPU.
+ */
+export const REPLAY_RENDER_MS = 200;
+
 export interface SessionStream {
   state: ViewState;
   snapshot: SessionSnapshot | null;
@@ -97,10 +104,27 @@ export function useSessionStream(sessionId: string): SessionStream {
     // The server marks the end of its replay; failing that (an older server,
     // a dropped stream), a pause in the flow of replayed events ends it too.
     let quiet: ReturnType<typeof setTimeout> | undefined;
+    let inReplay = true;
+    let redraw: ReturnType<typeof setTimeout> | undefined;
+    const flush = () => {
+      if (redraw) clearTimeout(redraw);
+      redraw = undefined;
+      bump();
+    };
+    // Live events redraw at once; replayed ones are drawn in batches.
+    const scheduleBump = () => {
+      if (!inReplay) bump();
+      else redraw ??= setTimeout(flush, REPLAY_RENDER_MS);
+    };
+    const endReplay = () => {
+      inReplay = false;
+      setReplaying(false);
+      flush();
+    };
     const settle = () => {
       if (quiet) clearTimeout(quiet);
       quiet = setTimeout(() => {
-        if (!cancelled) setReplaying(false);
+        if (!cancelled) endReplay();
       }, REPLAY_QUIET_MS);
     };
     settle();
@@ -110,15 +134,14 @@ export function useSessionStream(sessionId: string): SessionStream {
         if (cancelled) return;
         if (event.type === 'replay_complete') {
           if (quiet) clearTimeout(quiet);
-          setReplaying(false);
           // It carries the session's status as the replay ends.
           stateRef.current = applyEvent(stateRef.current!, event as SessionEventLike);
-          bump();
+          endReplay();
           return;
         }
-        settle();
+        if (inReplay) settle();
         stateRef.current = applyEvent(stateRef.current!, event as SessionEventLike);
-        bump();
+        scheduleBump();
       },
       () => {
         // EventSource reconnects by itself; a banner per attempt would only flicker.
@@ -136,6 +159,7 @@ export function useSessionStream(sessionId: string): SessionStream {
     return () => {
       cancelled = true;
       if (quiet) clearTimeout(quiet);
+      if (redraw) clearTimeout(redraw);
       unsub?.();
     };
   }, [sessionId]);

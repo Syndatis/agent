@@ -22,7 +22,7 @@ import {
   type ToolCallEntry,
   type ViewState,
 } from '@syndatis-agent/session-view';
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { MessageTextBlock } from '../components/Message';
 import { buildTree } from '../components/TranscriptTree';
@@ -289,20 +289,64 @@ export function chatItems(state: ViewState, entries: Entry[]): ChatItem[] {
   return items;
 }
 
+/** Chat items drawn when a session opens; earlier ones come in pages as the user scrolls up. */
+export const CHAT_PAGE = 30;
+
 export const ChatList: React.FC<{
   state: ViewState;
   options: TranscriptOptions;
   onOpenDelegation: (key: string) => void;
 }> = ({ state, options, onOpenDelegation }) => {
+  // Drawing a long chat whole (every bubble's markdown) took a second of a
+  // phone's main thread before anything was usable; the tail is enough.
+  const [shown, setShown] = useState(CHAT_PAGE);
+  const topRef = useRef<HTMLDivElement>(null);
+  const anchor = useRef<{ height: number; top: number } | null>(null);
   const entries = visibleEntries(state);
-  if (entries.length === 0) return <div className={styles.empty}>No messages yet.</div>;
+  const items = entries.length ? chatItems(state, entries) : [];
+  const hidden = Math.max(0, items.length - shown);
+
+  const showEarlier = useCallback(() => {
+    const scroller = topRef.current?.parentElement;
+    if (scroller) anchor.current = { height: scroller.scrollHeight, top: scroller.scrollTop };
+    setShown((n) => n + CHAT_PAGE);
+  }, []);
+
+  // Keep what the user was reading in place when earlier items appear above it.
+  useLayoutEffect(() => {
+    const scroller = topRef.current?.parentElement;
+    if (!scroller || !anchor.current) return;
+    scroller.scrollTop = anchor.current.top + (scroller.scrollHeight - anchor.current.height);
+    anchor.current = null;
+  }, [shown]);
+
+  // Scrolling up to the first drawn item loads the page before it.
+  useEffect(() => {
+    const el = topRef.current;
+    if (!el || hidden === 0 || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver((seen) => {
+      if (seen.some((e) => e.isIntersecting)) showEarlier();
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [hidden, showEarlier]);
+
+  if (items.length === 0) return <div className={styles.empty}>No messages yet.</div>;
+  const first = items.length - Math.min(items.length, shown);
   return (
     <>
-      {chatItems(state, entries).map((item, i) =>
+      <div ref={topRef}>
+        {hidden > 0 && (
+          <button type="button" className={styles.pill} onClick={showEarlier} data-testid="m-show-earlier">
+            Show {Math.min(hidden, CHAT_PAGE)} earlier of {hidden}
+          </button>
+        )}
+      </div>
+      {items.slice(first).map((item, j) =>
         item.kind === 'entry' ? (
           <EntryRow key={item.entry.id} entry={item.entry} options={options} />
         ) : (
-          <DelegationCard key={`${item.key}:${i}`} state={state} item={item} onOpen={onOpenDelegation} />
+          <DelegationCard key={`${item.key}:${first + j}`} state={state} item={item} onOpen={onOpenDelegation} />
         ),
       )}
     </>

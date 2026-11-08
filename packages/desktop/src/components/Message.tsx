@@ -98,7 +98,8 @@ export const ThinkingBlock: React.FC<{
  * response fragments interleaved with thinking/tool-call blocks when a
  * turn carries ordered segments (think → call → answer → call → answer).
  */
-export const MessageTextBlock: React.FC<{ text: string }> = ({ text }) => {
+// Memoized on the text: parsing markdown is most of a long transcript's render.
+export const MessageTextBlock = React.memo<{ text: string }>(function MessageTextBlock({ text }) {
   if (!text) return null;
   return (
     <div className={styles.messageText}>
@@ -118,7 +119,7 @@ export const MessageTextBlock: React.FC<{ text: string }> = ({ text }) => {
       </Markdown>
     </div>
   );
-};
+});
 
 const Message: React.FC<MessageProps> = ({ text, type, actions, onActionClick, hideReasoning, streaming, middleSlot }) => {
   // Collapsed by default (see ThinkingBlock) — live-streaming bubbles start

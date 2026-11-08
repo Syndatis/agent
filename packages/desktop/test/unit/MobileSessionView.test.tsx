@@ -46,6 +46,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 
 import type { SpeechBackend, SpeechEvent } from '../../src/lib/speech';
 import { MobileSessionView } from '../../src/mobile/MobileSessionView';
+import { CHAT_PAGE } from '../../src/mobile/MobileTranscript';
 /* eslint-enable import-x/order */
 
 let seq = 0;
@@ -130,6 +131,42 @@ describe('MobileSessionView', () => {
     });
     expect(screen.queryByTestId('mobile-replaying')).toBeNull();
     expect((screen.getByTestId('mobile-composer') as HTMLTextAreaElement).disabled).toBe(false);
+  });
+
+  it('draws a replay once it is over, not once per replayed event', async () => {
+    render(
+      <MobileSessionView sessionId="sess-1" speech={null} showReasoning={false} onToggleReasoning={() => {}} onBack={() => {}} />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      for (let i = 0; i < 5; i++) push('message_user', { role: 'user', content: `earlier ${i}` });
+    });
+    // Within the batching window nothing replayed is drawn yet.
+    expect(screen.queryAllByTestId('m-user')).toHaveLength(0);
+    await act(async () => {
+      push('replay_complete', { replayed: 5, since: 0 });
+    });
+    expect(screen.getAllByTestId('m-user').map((n) => n.textContent)).toEqual([0, 1, 2, 3, 4].map((i) => `earlier ${i}`));
+  });
+
+  it('draws the latest page of a long chat and loads earlier pages on request', async () => {
+    await mount();
+    await act(async () => {
+      for (let i = 0; i < CHAT_PAGE + 5; i++) push('message_user', { role: 'user', content: `m${i}` });
+    });
+    const shown = () => screen.getAllByTestId('m-user').map((n) => n.textContent);
+    expect(shown()).toHaveLength(CHAT_PAGE);
+    expect(shown().at(-1)).toBe(`m${CHAT_PAGE + 4}`);
+    expect(shown()[0]).toBe('m5');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('m-show-earlier'));
+    });
+    expect(shown()).toHaveLength(CHAT_PAGE + 5);
+    expect(shown()[0]).toBe('m0');
+    expect(screen.queryByTestId('m-show-earlier')).toBeNull();
   });
 
   it('shows streamed messages in the chat and sends the composer text', async () => {
