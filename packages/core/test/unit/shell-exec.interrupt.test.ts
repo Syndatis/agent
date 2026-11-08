@@ -26,6 +26,18 @@ function parse(result: string | ToolExecutionResult): Record<string, unknown> {
 }
 
 function alive(pid: number): boolean {
+  // process.kill(pid, 0) succeeds for zombies too, and a freshly killed
+  // child can linger as a zombie until init reaps it — especially on a
+  // loaded CI runner. Treat a zombie (or a vanished /proc entry) as dead.
+  if (process.platform === 'linux') {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      const state = stat.match(/\)\s+(\w)/)?.[1];
+      if (state === 'Z') return false;
+    } catch {
+      return false;
+    }
+  }
   try {
     process.kill(pid, 0);
     return true;
