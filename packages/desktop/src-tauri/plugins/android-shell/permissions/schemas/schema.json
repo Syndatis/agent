@@ -295,10 +295,22 @@
       "type": "string",
       "oneOf": [
         {
-          "description": "The plugin exposes no commands; it only shapes the window.",
+          "description": "Enables the open_url command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-open-url",
+          "markdownDescription": "Enables the open_url command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the open_url command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-open-url",
+          "markdownDescription": "Denies the open_url command without any pre-configured scope."
+        },
+        {
+          "description": "Lets the app open a link in the system browser; the rest of the plugin only shapes the window.\n#### This default permission set includes:\n\n- `allow-open-url`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "The plugin exposes no commands; it only shapes the window."
+          "markdownDescription": "Lets the app open a link in the system browser; the rest of the plugin only shapes the window.\n#### This default permission set includes:\n\n- `allow-open-url`"
         }
       ]
     }
