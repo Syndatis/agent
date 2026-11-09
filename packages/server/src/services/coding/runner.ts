@@ -138,6 +138,9 @@ Desktop-managed remote connections are not automatically attached to this CLI. U
 const CODEX_GPU_INSTRUCTIONS = `GPU work:
 The sandbox has no GPU devices: /dev/kfd and /dev/dri do not exist inside it, so a ROCm/HIP or Vulkan program, rocminfo, rocprofv3 or a benchmark fails there ("No such file", "no devices found", "hipErrorNoDevice"). That is the sandbox, not the machine. Run each command that needs the GPU with sandbox_permissions="require_escalated" and a justification naming the measurement or run; building does not need it. Take the GPU with the hardware_queue tool before such a command and release it afterwards. In a read-only run, escalate only commands that run or measure, never ones that change files.`;
 
+/** All a read-only Claude Code run gets: no shell, so no command of any kind. */
+export const CLAUDE_READ_ONLY_TOOLS: readonly string[] = ['Read', 'Glob', 'Grep'];
+
 export const runCodingAgent: CodingRunner = async (run, emit, permission, signal, askQuestion) => {
   const knowledge = knowledgeMcpBridge.issue({
     sessionId: run.sessionId ?? 'coding-task', provider: run.provider, projectDirectory: run.projectDirectory,
@@ -467,7 +470,7 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
     effort: run.effort as Options['effort'],
     permissionMode: 'auto',
     settingSources: run.access === 'workspace-write' ? ['user', 'project', 'local'] : [],
-    tools: run.access === 'workspace-write' ? undefined : ['Read', 'Glob', 'Grep'],
+    tools: run.access === 'workspace-write' ? undefined : [...CLAUDE_READ_ONLY_TOOLS],
     // Subagents' text as well as their tool calls, for their transcript boxes.
     forwardSubagentText: true,
     canUseTool: async (name, input) => {
@@ -480,7 +483,7 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
       }
       if (name.startsWith(`mcp__${KNOWLEDGE_MCP_NAME}__`)) return { behavior: 'allow', updatedInput: input };
       if (run.access !== 'workspace-write') {
-        return ['Read', 'Glob', 'Grep'].includes(name)
+        return CLAUDE_READ_ONLY_TOOLS.includes(name)
           ? { behavior: 'allow', updatedInput: input }
           : { behavior: 'deny', message: 'This is a read-only task.' };
       }

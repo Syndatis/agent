@@ -1206,8 +1206,7 @@ export class SessionManager {
     // nothing but a persistent Monitor must end rather than block it for ever.
     session.endIdleRunsAfter(DELEGATE_IDLE_END_MS);
     const personaId = req.provider;
-    // The box says what it runs on, so "Astra, xhigh" is visible, not assumed.
-    const personaName = [req.provider === 'claude-code' ? 'Claude Code' : 'Codex', chosen.model, chosen.effort].filter(Boolean).join(' · ');
+    const personaName = codingDelegateLabel(req.provider, chosen.model, chosen.effort, req.access);
     const choice = { ...(chosen.model ? { model: chosen.model } : {}), ...(chosen.effort ? { effort: chosen.effort } : {}) };
 
     // Forward the delegate's events to the parent as a nested subagent box, and
@@ -1492,4 +1491,14 @@ export function codingDelegateDirectory(req: { directory?: string; projectDirect
   if (req.projectDirectory) return req.projectDirectory;
   const projectId = req.scope?.projectId;
   return projectId ? getWorkspaceRegistry().getProject(projectId)?.defaultDirectory : undefined;
+}
+
+/**
+ * The name on a delegated coding run's box: what it runs on, so "Astra,
+ * xhigh" is visible rather than assumed, and that a read-only Claude Code run
+ * has no shell (its delegates kept being sent to run tests that way).
+ */
+export function codingDelegateLabel(provider: 'claude-code' | 'codex', model?: string, effort?: string, access?: string): string {
+  const readOnly = access === 'workspace-write' ? undefined : provider === 'claude-code' ? 'read-only, no shell' : 'read-only';
+  return [provider === 'claude-code' ? 'Claude Code' : 'Codex', model, effort, readOnly].filter(Boolean).join(' · ');
 }

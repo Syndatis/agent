@@ -208,7 +208,7 @@ export function createRunCommand(): Command {
     .option('-q, --quiet', 'Suppress non-error output')
     .option('--hide-reasoning', 'When verbose, suppress streamed reasoning content (the thinking indicator stays).')
     .option('--workflow-parameters <json>', 'Workflow-specific parameters as JSON (e.g., \'{"targetFile":"path","benchmarkCommand":"cmd"}\')')
-    .option('--log-file [path]', 'Append the full run transcript (prompts, replies, tool calls, transitions) as JSON Lines to a file. Without a path, logs to ~/.synagent/logs/<workflow>-<timestamp>.jsonl')
+    .option('--log-file [path]', 'Append the full run transcript (prompts, replies, tool calls, transitions) as JSON Lines to a file. Without a path, logs to ~/.synagent/logs/<workflow>-<timestamp>/transcript.jsonl')
     .action(async (workflow: string, options: CLIOptions) => {
       try {
         const runner = new WorkflowRunner();

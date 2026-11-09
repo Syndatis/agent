@@ -6,6 +6,7 @@ import { convertToMarkdown } from '../lib/fileConverter.js';
 import { appendHistory, type ArchivedRange } from '../lib/history-archive.js';
 import type { Instrumentation } from '../lib/instrumentation.js';
 import { InstrumentationEventType } from '../lib/instrumentation.js';
+import { isProviderServerError } from '../lib/provider-errors.js';
 import { getSessionContext } from '../lib/session-context.js';
 import { TikTokenService } from "../lib/token-counting/TikTokenService.js";
 import {
@@ -887,7 +888,8 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             String(value?.name ?? '') === 'APIConnectionTimeoutError' ||
             status === 408 || status === 409 || status === 429 || status >= 500 ||
             ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNABORTED', 'EPIPE'].includes(code) ||
-            /timeout|timed\s*out|network|connection|unable to connect/i.test(message)
+            /timeout|timed\s*out|network|connection|unable to connect/i.test(message) ||
+            isProviderServerError(error)
         );
     }
 

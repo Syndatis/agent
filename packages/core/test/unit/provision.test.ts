@@ -9,13 +9,18 @@
  * under a UI-generated name and a filename-only check would install a
  * duplicate beside it.
  */
-import * as fs from 'fs';
+import { spawnSync } from 'child_process';
+import fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { fileURLToPath } from 'url';
 
-import { beforeEach, describe, expect, test } from 'vitest';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 import {
+  brokenReason,
+  checkByName,
+  checkPersonas,
   indexPersonaIds,
   provisionByName,
   provisionPersonas,
@@ -203,6 +208,27 @@ describe('provisionPersonas', () => {
     expect(fs.existsSync(path.join(dest, 'broken.json'))).toBe(false);
   });
 
+  test('repairs an unparseable persona at the canonical path', () => {
+    writePersona(source, 'researcher.json', { id: 'researcher', name: 'Researcher' });
+    fs.mkdirSync(dest, { recursive: true });
+    fs.writeFileSync(path.join(dest, 'researcher.json'), '{ "id": "resea');
+
+    const result = provisionPersonas({ sourceDir: source, destDir: dest, log: silent });
+
+    expect(result.repaired).toEqual(['researcher.json']);
+    expect(readPersona(dest, 'researcher.json').id).toBe('researcher');
+  });
+
+  test('leaves a valid file declaring another id at the canonical path alone', () => {
+    writePersona(source, 'researcher.json', { id: 'researcher', name: 'Researcher' });
+    writePersona(dest, 'researcher.json', { id: 'my-own', name: 'Mine' });
+
+    const result = provisionPersonas({ sourceDir: source, destDir: dest, log: silent });
+
+    expect(result.skipped).toEqual(['researcher.json']);
+    expect(readPersona(dest, 'researcher.json').id).toBe('my-own');
+  });
+
   test('is idempotent', () => {
     writePersona(source, 'a.json', { id: 'a', name: 'A' });
     provisionPersonas({ sourceDir: source, destDir: dest, log: silent });
@@ -263,6 +289,51 @@ describe('provisionByName', () => {
     expect(fs.readFileSync(path.join(dest, 'p.txt'), 'utf8')).toBe('shipped');
   });
 
+  test('repairs an empty or blank installed copy without force', () => {
+    fs.writeFileSync(path.join(source, 'researcher.txt'), 'You are a researcher.');
+    fs.writeFileSync(path.join(source, 'planner.txt'), 'You are a planner.');
+    fs.mkdirSync(dest, { recursive: true });
+    fs.writeFileSync(path.join(dest, 'researcher.txt'), '');
+    fs.writeFileSync(path.join(dest, 'planner.txt'), ' \n\t\n');
+    const lines: string[] = [];
+
+    const result = provisionByName({
+      label: 'persona prompt',
+      sourceDir: source,
+      destDir: dest,
+      log: (line: string) => lines.push(line),
+    });
+
+    expect(result.repaired).toEqual(['planner.txt', 'researcher.txt']);
+    expect(result.skipped).toEqual([]);
+    expect(fs.readFileSync(path.join(dest, 'researcher.txt'), 'utf8')).toBe('You are a researcher.');
+    expect(fs.readFileSync(path.join(dest, 'planner.txt'), 'utf8')).toBe('You are a planner.');
+    expect(lines).toContain('Repaired persona prompt: researcher.txt (installed copy was empty)');
+    expect(lines).toContain('Repaired persona prompt: planner.txt (installed copy was blank)');
+  });
+
+  test('repairs an installed workflow that is not valid JSON', () => {
+    fs.writeFileSync(path.join(source, 'wf.json'), '{"name":"wf"}');
+    fs.mkdirSync(dest, { recursive: true });
+    fs.writeFileSync(path.join(dest, 'wf.json'), '{"name":"w');
+
+    const result = provisionByName({ label: 'workflow file', sourceDir: source, destDir: dest, log: silent });
+
+    expect(result.repaired).toEqual(['wf.json']);
+    expect(fs.readFileSync(path.join(dest, 'wf.json'), 'utf8')).toBe('{"name":"wf"}');
+  });
+
+  test('does not replace a broken copy with a shipped file that is broken too', () => {
+    fs.writeFileSync(path.join(source, 'p.txt'), '');
+    fs.mkdirSync(dest, { recursive: true });
+    fs.writeFileSync(path.join(dest, 'p.txt'), '');
+
+    const result = provisionByName({ label: 'prompt', sourceDir: source, destDir: dest, log: silent });
+
+    expect(result.repaired).toEqual([]);
+    expect(result.skipped).toEqual(['p.txt']);
+  });
+
   test('does nothing when the source directory is absent', () => {
     const result = provisionByName({
       label: 'x',
@@ -272,5 +343,133 @@ describe('provisionByName', () => {
     });
     expect(result.copied).toEqual([]);
     expect(fs.existsSync(dest)).toBe(false);
+  });
+});
+
+describe('brokenReason', () => {
+  test('names empty, blank and unparseable files and passes usable ones', () => {
+    fs.writeFileSync(path.join(source, 'empty.txt'), '');
+    fs.writeFileSync(path.join(source, 'blank.txt'), '\n  \n');
+    fs.writeFileSync(path.join(source, 'ok.txt'), 'not json, and fine for a prompt {');
+    fs.writeFileSync(path.join(source, 'bad.json'), '{ nope');
+    fs.writeFileSync(path.join(source, 'ok.json'), '{}');
+
+    expect(brokenReason(path.join(source, 'empty.txt'))).toBe('empty');
+    expect(brokenReason(path.join(source, 'blank.txt'))).toBe('blank');
+    expect(brokenReason(path.join(source, 'ok.txt'))).toBeNull();
+    expect(brokenReason(path.join(source, 'bad.json'))).toBe('not valid JSON');
+    expect(brokenReason(path.join(source, 'ok.json'))).toBeNull();
+  });
+});
+
+describe('checkByName / checkPersonas', () => {
+  test('reports extra local files and duplicate persona ids without changing them', () => {
+    writePersona(source, 'p.json', { id: 'p' });
+    writePersona(dest, 'p.json', { id: 'p' });
+    writePersona(dest, 'z-duplicate.json', { id: 'p' });
+    writePersona(dest, 'local.json', { id: 'local' });
+    fs.writeFileSync(path.join(dest, 'custom.txt'), 'local prompt');
+    expect(checkPersonas({ sourceDir: source, destDir: dest }).findings).toEqual([
+      { file: 'local.json', status: 'extra' },
+      { file: 'z-duplicate.json', status: 'extra', detail: "duplicate id 'p'" },
+    ]);
+    expect(checkByName({ sourceDir: source, destDir: dest, filter: (f: string) => f.endsWith('.txt') }).findings)
+      .toEqual([{ file: 'custom.txt', status: 'extra' }]);
+    expect(fs.readFileSync(path.join(dest, 'custom.txt'), 'utf8')).toBe('local prompt');
+  });
+
+  test('does not repair files it cannot read', () => {
+    fs.writeFileSync(path.join(source, 'p.txt'), 'shipped prompt');
+    writePersona(source, 'p.json', { id: 'p' });
+    writePersona(dest, 'p.json', { id: 'p', name: 'local persona' });
+    fs.writeFileSync(path.join(dest, 'p.txt'), 'local prompt');
+    const read = fs.readFileSync;
+    const spy = vi.spyOn(fs, 'readFileSync').mockImplementation(((file: fs.PathOrFileDescriptor, ...args: unknown[]) => {
+      if (file === path.join(dest, 'p.txt') || file === path.join(dest, 'p.json')) {
+        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+      }
+      return (read as (...args: unknown[]) => unknown)(file, ...args);
+    }) as typeof fs.readFileSync);
+    try {
+      expect(provisionByName({ label: 'prompt', sourceDir: source, destDir: dest, filter: (f: string) => f.endsWith('.txt'), log: silent }).skipped).toEqual(['p.txt']);
+      expect(provisionPersonas({ sourceDir: source, destDir: dest, log: silent }).skipped).toEqual(['p.json']);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.readFileSync(path.join(dest, 'p.txt'), 'utf8')).toBe('local prompt');
+    expect(readPersona(dest, 'p.json').name).toBe('local persona');
+  });
+  test('report missing, broken and differing copies, and write nothing', () => {
+    for (const [file, text] of [['a.txt', 'A'], ['b.txt', 'B'], ['c.txt', 'C'], ['d.txt', 'D']]) {
+      fs.writeFileSync(path.join(source, file), text);
+    }
+    fs.mkdirSync(dest, { recursive: true });
+    fs.writeFileSync(path.join(dest, 'a.txt'), 'A');
+    fs.writeFileSync(path.join(dest, 'b.txt'), '');
+    fs.writeFileSync(path.join(dest, 'c.txt'), 'C, edited');
+    const before = fs.readdirSync(dest).sort();
+
+    const result = checkByName({ sourceDir: source, destDir: dest, filter: (f: string) => f.endsWith('.txt') });
+
+    expect(result.same).toBe(1);
+    expect(result.findings).toEqual([
+      { file: 'b.txt', status: 'broken', detail: 'empty' },
+      { file: 'c.txt', status: 'differs' },
+      { file: 'd.txt', status: 'missing' },
+    ]);
+    expect(fs.readdirSync(dest).sort()).toEqual(before);
+    expect(fs.readFileSync(path.join(dest, 'c.txt'), 'utf8')).toBe('C, edited');
+  });
+
+  test('match personas on their declared id', () => {
+    writePersona(source, 'same.json', { id: 'same' });
+    writePersona(source, 'moved.json', { id: 'moved' });
+    writePersona(source, 'gone.json', { id: 'gone' });
+    writePersona(source, 'torn.json', { id: 'torn' });
+    fs.mkdirSync(dest, { recursive: true });
+    fs.copyFileSync(path.join(source, 'same.json'), path.join(dest, 'same.json'));
+    writePersona(dest, 'moved-x1.json', { id: 'moved', connectionId: 'mine' });
+    fs.writeFileSync(path.join(dest, 'torn.json'), '');
+
+    const result = checkPersonas({ sourceDir: source, destDir: dest });
+
+    expect(result.same).toBe(1);
+    expect(result.findings).toEqual([
+      { file: 'gone.json', status: 'missing' },
+      { file: 'moved.json', status: 'differs', detail: 'installed as moved-x1.json' },
+      { file: 'torn.json', status: 'broken', detail: 'empty' },
+    ]);
+  });
+});
+
+describe('install.js --check', () => {
+  const script = fileURLToPath(new URL('../../scripts/install.js', import.meta.url));
+  const run = (home: string, ...args: string[]) =>
+    spawnSync(process.execPath, [script, ...args], {
+      env: { ...process.env, HOME: home },
+      encoding: 'utf8',
+    });
+
+  test('exits 1 on a missing install and creates nothing; 0 once installed', () => {
+    const home = path.join(path.dirname(source), 'home');
+    fs.mkdirSync(home);
+
+    const missing = run(home, '--check');
+    expect(missing.status).toBe(1);
+    expect(missing.stdout).toMatch(/^missing  persona: researcher\.json$/m);
+    expect(fs.readdirSync(home)).toEqual([]);
+
+    expect(run(home).status).toBe(0);
+    const clean = run(home, '--check');
+    expect(clean.stdout).not.toMatch(/^(missing|broken|differs) /m);
+    expect(clean.status).toBe(0);
+
+    fs.writeFileSync(path.join(home, '.synagent', 'prompts', 'researcher.txt'), '');
+    const broken = run(home, '--check');
+    expect(broken.status).toBe(1);
+    expect(broken.stdout).toMatch(/^broken   persona prompt: researcher\.txt \(empty\)$/m);
+
+    expect(run(home).stdout).toContain('Repaired persona prompt: researcher.txt (installed copy was empty)');
+    expect(run(home, '--check').status).toBe(0);
   });
 });

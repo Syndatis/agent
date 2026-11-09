@@ -4,8 +4,9 @@ import * as path from 'path';
 
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 
+import { runWithToolAbortSignal } from '../../src/lib/tool-abort.js';
 import { runWithWorkingDirectory } from '../../src/lib/working-directory.js';
-import { createFileSystemPlugin } from '../../src/plugins/builtin/file-system/index.js';
+import { createFileSystemPlugin, quadraticConstruct } from '../../src/plugins/builtin/file-system/index.js';
 
 type ToolResult = { ok: boolean; error?: string; [key: string]: unknown };
 
@@ -116,6 +117,114 @@ describe('file-system operation contracts', () => {
       });
       expect(truncated).toMatchObject({ ok: true, match_count: 1, truncated: true });
     });
+  });
+
+  test('fs_search refuses a quadratic pattern on a megabyte line, at once and with the way round', async () => {
+    // One 1 MB line, the shape of a spilled tool result. Run, this lookbehind
+    // takes minutes (3.1 s at 100 KB), synchronously in the server process.
+    const line = JSON.stringify({ content: 'lorem ipsum dolor sit amet, '.repeat(37_500) });
+    await fs.writeFile(path.join(root, 'spill.json'), `{\n${line}\n}`);
+
+    await runWithWorkingDirectory(root, async () => {
+      const started = Date.now();
+      const refused = await execute('fs_search', { path: 'spill.json', pattern: '(?<=^.{20000}).{1000}' });
+      expect(Date.now() - started).toBeLessThan(1_000);
+      expect(refused.ok).toBe(false);
+      expect(refused.error).toContain('".{20000}"');
+      expect(refused.error).toContain(`line 2 is ${line.length} characters long`);
+      expect(refused.error).toContain('fs_read(path, start_line=2, end_line=2, start_char=OFFSET');
+
+      for (const pattern of ['.*xyz', '.{35000}$', '/ipsum[^"]+xyz/', '(?:.|x)*xyz']) {
+        expect((await execute('fs_search', { path: 'spill.json', pattern })).ok).toBe(false);
+      }
+      // Anchored, literal, narrow or small-bounded patterns still run.
+      const head = await execute('fs_search', { path: 'spill.json', pattern: '^.{20000}', context_lines: 0, max_matches: 1 });
+      expect(head).toMatchObject({ ok: true, match_count: 1 });
+      expect((await execute('fs_search', { path: 'spill.json', pattern: 'dolor', max_matches: 3 })).ok).toBe(true);
+      expect((await execute('fs_search', { path: 'spill.json', pattern: 'ipsum.{0,200}amet', max_matches: 3 })).ok).toBe(true);
+    });
+  });
+
+  test('fs_search leaves broad patterns alone on files of ordinary lines', async () => {
+    await fs.writeFile(path.join(root, 'short.txt'), 'alpha = 1\nbeta = 2\n'.repeat(5_000));
+    await runWithWorkingDirectory(root, async () => {
+      const result = await execute('fs_search', { path: 'short.txt', pattern: 'beta.*2', max_matches: 2 });
+      expect(result).toMatchObject({ ok: true, match_count: 2, truncated: true });
+    });
+  });
+
+  test('fs_search bounds missed and anchored backtracking patterns without blocking the event loop', async () => {
+    await fs.writeFile(path.join(root, 'long.txt'), 'a'.repeat(40_000) + '!');
+    await runWithWorkingDirectory(root, async () => {
+      for (const pattern of ['\\w+missing', '^(a+)+$']) {
+        let heartbeat = false;
+        const timer = setTimeout(() => { heartbeat = true; }, 20);
+        const result = await execute('fs_search', { path: 'long.txt', pattern });
+        clearTimeout(timer);
+        expect(heartbeat).toBe(true);
+        expect(result.ok).toBe(false);
+        expect(result.error).toContain('time budget');
+        expect(result.error).toContain('fs_read');
+      }
+    });
+  }, 10_000);
+
+  test('fs_search preserves long-line match columns, contexts and caps in the worker', async () => {
+    await fs.writeFile(path.join(root, 'long.txt'), 'before\n' + 'a'.repeat(40_000) + ' hit hit\nafter');
+    await runWithWorkingDirectory(root, async () => {
+      const result = await execute('fs_search', { path: 'long.txt', pattern: 'hit', max_matches: 1, context_lines: 1 });
+      expect(result).toMatchObject({ ok: true, total_lines: 3, match_count: 1, truncated: true,
+        matches: [{ line: 2, column: 40_002, match: 'hit', before: ['before'], after: ['after'] }] });
+    });
+  });
+
+  test('interrupting fs_search terminates a busy long-line worker', async () => {
+    await fs.writeFile(path.join(root, 'long.txt'), 'a'.repeat(40_000) + '!');
+    const controller = new AbortController();
+    await runWithWorkingDirectory(root, async () => {
+      const timer = setTimeout(() => controller.abort(), 50);
+      try {
+        const result = await runWithToolAbortSignal(controller.signal, () =>
+          execute('fs_search', { path: 'long.txt', pattern: '^(a+)+$' }));
+        expect(result).toMatchObject({ ok: false, error: 'Search was interrupted.' });
+      } finally {
+        clearTimeout(timer);
+      }
+    });
+  });
+
+  test('fs_search advances zero-width Unicode matches past whole code points', async () => {
+    for (const text of ['😀', '😀'.repeat(20_000)]) {
+      await fs.writeFile(path.join(root, 'unicode.txt'), text);
+      await runWithWorkingDirectory(root, async () => {
+        const result = await execute('fs_search', { path: 'unicode.txt', pattern: '/(?:)/u', max_matches: 2, context_lines: 0 });
+        expect(result).toMatchObject({ ok: true, matches: [
+          expect.objectContaining({ column: 1 }), expect.objectContaining({ column: 3 }),
+        ] });
+      });
+    }
+  });
+
+  test('quadraticConstruct names the broad repetition a long line makes quadratic', () => {
+    expect(quadraticConstruct('(?<=^.{20000}).{1000}')).toBe('.{20000}');
+    expect(quadraticConstruct('.{35000}$')).toBe('.{35000}');
+    expect(quadraticConstruct('.*xyz')).toBe('.*');
+    expect(quadraticConstruct('foo.+?bar')).toBe('.+?');
+    expect(quadraticConstruct('a[^"]*b')).toBe('[^"]*');
+    expect(quadraticConstruct('[\\s\\S]{1000,}')).toBe('[\\s\\S]{1000,}');
+    expect(quadraticConstruct('\\S+=')).toBe('\\S+');
+    expect(quadraticConstruct('(.|\\n)*end')).toBe('(.|\\n)*');
+    expect(quadraticConstruct('^a|.*b')).toBe('.*');
+    expect(quadraticConstruct('^(?<=.{5000})x')).toBe('.{5000}');
+
+    expect(quadraticConstruct('^.{100000}')).toBeNull();
+    expect(quadraticConstruct('^\\s*export .*')).toBeNull();
+    expect(quadraticConstruct('rows_per_cuda_block\\s*=')).toBeNull();
+    expect(quadraticConstruct('.{0,999}x')).toBeNull();
+    expect(quadraticConstruct('\\.\\*')).toBeNull();
+    expect(quadraticConstruct('[.*]+')).toBeNull();
+    expect(quadraticConstruct('\\w+\\s+xyz')).toBeNull();
+    expect(quadraticConstruct('(?<=sit )amet')).toBeNull();
   });
 
   test('fs_glob stays project-relative and distinguishes exact from truncated results', async () => {

@@ -240,6 +240,9 @@ describe('hardware_queue tool', () => {
     expect(createHardwareQueueTool().description).toMatch(/BEFORE running anything that uses the GPU/);
     // The NPU has its own queue: an NPU run waited behind a six-trial GPU campaign.
     expect(createHardwareQueueTool().description).toContain('acquire "npu" for it, not "gpu"');
+    // A session queued six minutes behind a GPU benchmark for jsdom tests,
+    // reading "a test suite" as every test suite.
+    expect(createHardwareQueueTool().description).toMatch(/CPU only \(unit tests, vitest\/jsdom suites.*needs no slot/);
   });
 
   test("releaseSessionHardware frees what a finished turn left held, and is safe with no queue", async () => {

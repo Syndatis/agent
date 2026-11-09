@@ -6,6 +6,7 @@ import { ChatCompletionChunk, ChatCompletionContentPart, ChatCompletionCreatePar
 import { isLocalEndpoint } from "../lib/endpoint-locality.js";
 import { getToolUse } from "../lib/extract.js"
 import { InstrumentationEventType } from "../lib/instrumentation.js";
+import { isProviderServerError } from "../lib/provider-errors.js";
 import { reasoningToSend } from "../lib/reasoning-loops.js";
 import type { TokenUsage } from "../lib/token-counting/types.js";
 import type { RetryPolicy } from "../types/connection.js";
@@ -166,7 +167,8 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
             return true;
         }
 
-        return false;
+        // A server error reported inside the stream has no status to go by.
+        return isProviderServerError(error);
     }
 
     setDisallowEmptyContent(disallow: boolean) {

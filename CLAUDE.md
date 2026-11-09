@@ -78,8 +78,14 @@ node scripts/install.js
 
 # Replace already-installed copies with the shipped ones. Without this,
 # anything already in ~/.synagent is left untouched, since it may have
-# local edits (pinned connection ids, tweaked prompts).
+# local edits (pinned connection ids, tweaked prompts) — except a copy that
+# is unusable as it stands (empty or blank, or JSON that does not parse),
+# which a plain install repairs and reports as "Repaired".
 node scripts/install.js --force-overwrite
+
+# List installed copies that are missing, broken, differ from the shipped
+# ones, or are extra local definitions. Writes nothing; exits 1 if it lists anything.
+node scripts/install.js --check
 ```
 
 Personas live in `packages/core/personas` as `<id>.json` plus a sibling
@@ -117,6 +123,8 @@ pnpm android:build:debug --target aarch64      # one ABI: much faster for a devi
 # CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=debuginfo: ~48 MB, not ~370.
 # Delete src-tauri/gen/android/app/build/outputs/apk before a release build: Gradle
 # rewrites an existing APK in place and leaves the old library's bytes in it (90 MB).
+# A release (version bump, tag, APK, GitHub pre-release) is done by hand, step by
+# step as in docs/mobile-release.md: CI has no release job.
 
 # The mobile shell in a desktop browser: append ?surface=mobile to the URL
 # (or ?surface=desktop on a phone). `src/lib/surface.ts` decides otherwise.
@@ -214,7 +222,7 @@ pnpm build
 
 # Run after building
 node dist/index.js
-# or: alias syndatis-cli='node /home/dev/syndatis-agent/packages/cli/dist/index.js'
+# or: alias syndatis-cli='node /path/to/syndatis-agent/packages/cli/dist/index.js'
 
 # List available workflows
 syndatis-cli list
@@ -327,7 +335,13 @@ Workflows come from the registry (`~/.synagent/workflows/<id>.json`, shipped fro
   each) and a user interrupt ended as a blank idle turn. The retries of an
   empty completion and of a stall go out as `PromptExecutionError`, which
   `ChatSession` mirrors as `prompt_execution_error` so the transcript shows
-  them; `progress` events are not rendered anywhere.
+  them; `progress` events are not rendered anywhere. An error a gateway
+  sends **inside** the stream reaches us with no HTTP status (the SDK raises
+  an SSE `error` as `APIError(undefined, error)`), so it is retried only when
+  it names a server error (`lib/provider-errors.ts`: `type`/`code`
+  `server_error`, or the word in its message). Before, OpenCode's "[server_error]
+  tool call stream state is inconsistent" ended a whole stage on one frame
+  (2026-11-05).
 
 #### Parallelism: where concurrent work comes from
 
@@ -556,6 +570,16 @@ streaming input (`CodingInput`).
   VS Code extension opens a scoped chat in its project's default directory
   before falling back to its workspace folder (which in code-server is this
   checkout), and `workspace_launch` defaults to it too.
+- **Read-only means no shell on Claude Code.** `run_coding_agent` and
+  `workspace_launch` default to `read-only`, which gives Claude Code
+  `CLAUDE_READ_ONLY_TOOLS` (Read, Glob, Grep) and nothing else, while Codex
+  still runs commands in a read-only sandbox. A Claude Code assignment that must run a
+  command (tests, a build, git, gh, curl) needs `workspace-write`, with "do
+  not change files" in the instruction if that applies. The tool descriptions
+  say so, the run's box reads "read-only, no shell", the session opens with a
+  notice, and the tool result carries `access` (plus `accessNote` for
+  read-only Claude Code). On 2026-11-08 four delegates sent to verify
+  changes or probe tools that way could only report what they could not run.
 - **At any depth.** `childHost` passes `runCodingAgent` / `codingModels`
   down, so an orchestrator run as a subagent, or a coder under it, can start
   a Codex / Claude Code session; a nested call runs in the child's working

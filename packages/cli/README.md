@@ -1,109 +1,75 @@
 # @syndatis-agent/cli
 
-Terminal client for running and observing workflows in the Syndatis Agent system.
+Terminal client for running and observing workflows, and for chatting with
+agents, either in-process or against a running `@syndatis-agent/server`.
 
-## Installation
-
-This package is part of the Syndatis Agent monorepo. Install all dependencies:
-
-```bash
-pnpm install
-```
-
-## Usage
-
-### Building the CLI
+## Building and running
 
 ```bash
+pnpm install            # at the monorepo root
 cd packages/cli
-pnpm build
+pnpm build              # tsc → dist/
+node dist/index.js --help
 ```
 
-### Running the CLI
-
-After building, you can run the CLI using:
+An alias saves typing (adjust the path to your checkout):
 
 ```bash
-node packages/cli/dist/index.js
+alias syndatis-cli='node /path/to/syndatis-agent/packages/cli/dist/index.js'
 ```
 
-Or create an alias:
+`syndatis-cli` with no arguments starts an interactive Claude Code REPL. Every
+command documents its own flags: `syndatis-cli <command> --help` is the
+reference; this file only gives an overview.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `run <workflow>` | Run a workflow in this process. |
+| `session` | Run a chat or a workflow **on the server** and render it in the terminal (`session list` lists recent sessions by project and task). |
+| `iterate <workflow>` | Run an iterative workflow (e.g. `coding-council`) as a chat-style REPL. |
+| `list` / `ls` | List the workflows available to `run`. |
+| `chat [prompt]` | Chat with Claude Code, OpenCode or a core agent; one-shot with `--oneshot`. |
+| `edit [workflow]` | Edit a workflow through an LLM chat (TUI), or start a new draft. |
+| `connections` | List, add, edit, test, duplicate, show or delete LLM connections. |
+| `personas` | List, add, edit, duplicate, show or delete personas. |
+| `projects` | Manage the projects and tasks sessions and knowledge are filed under. |
+
+### `run`
 
 ```bash
-alias syndatis-cli='node /home/dev/syndatis-agent/packages/cli/dist/index.js'
+syndatis-cli run <workflow> [options]
 ```
 
-### Available Commands
+- `-p, --project-folder <path>`: the project the workflow works on
+- `-t, --task-description <description>`: the task, for workflows that take one
+- `-c, --connection-id <id>`: the connection to use (prompted for otherwise)
+- `--workflow-parameters <json>`: workflow parameters as a JSON object
+- `-v, --verbose` (with `--hide-reasoning` to leave out streamed reasoning), `-q, --quiet`
+- `--log-file [path]`: append the run's transcript as JSON Lines; without a
+  path, to `~/.synagent/logs/<workflow>-<timestamp>/transcript.jsonl`
 
-#### List Workflows
+`<workflow>` is a registry id (`~/.synagent/workflows/<id>.json`, provisioned
+from `packages/core/workflows/` by `packages/core/scripts/install.js`) or a
+path, resolved against `./workflows` in the current directory.
 
-List all available workflows:
+### `session`
 
 ```bash
-syndatis-cli list
+syndatis-cli session --persona <id> [--message <text>] [--project <id|name>] [--task <id|name>]
+syndatis-cli session --workflow <id> [--param name=value ...] [--headless]
 ```
 
-#### Run a Workflow
+It talks to `--server <url>` (default `$SYNDATIS_SERVER_URL`, else
+`http://127.0.0.1:4040`) with `--api-key <key>` (default `$SYNDATIS_API_KEY`).
+`--project` / `--task` say which body of work the session is filed under;
+`--project-folder` is the directory it works in, which is a different thing.
 
-Run a specific workflow:
+## Layout
 
-```bash
-syndatis-cli run <workflow-name>
-```
-
-Options:
-- `-p, --project-folder <path>`: Specify project folder path
-- `-o, --observe`: Enable observe mode to watch workflow execution
-- `-v, --verbose`: Enable verbose output
-- `-q, --quiet`: Suppress non-error output
-
-### Example
-
-Run the Python programming workflow:
-
-```bash
-syndatis-cli run python-programming-workflow --project-folder ./my-python-project
-```
-
-## Workflows
-
-Workflows are JSON files that define a state machine for automating development tasks. Workflows are stored in the `workflows/` directory at the root of the monorepo.
-
-### Python Programming Workflow
-
-The Python programming workflow (`python-programming-workflow.json`) implements a design-driven development process:
-
-1. **Design**: Create a detailed design document
-2. **Skeleton**: Set up the project structure
-3. **Iterative Improvement**: Improve code, test, and reflect
-4. **Summary**: Create a final summary
-
-This workflow uses the harness tools for architecture detection, building, testing, and file operations.
-
-## Architecture
-
-The CLI consists of:
-
-- `commands/`: CLI command implementations
-  - `run.ts`: Run workflow command
-  - `list.ts`: List workflows command
-- `lib/`: Core functionality
-  - `workflow-runner.ts`: Workflow execution engine
-- `types/`: Type definitions
-
-## Development
-
-To contribute to the CLI:
-
-1. Make changes to the source files
-2. Build the package: `pnpm build`
-3. Test your changes
-
-## Future Enhancements
-
-- Support for configuring LLM executor
-- Real-time workflow visualization
-- Interactive mode for human-in-the-loop workflows
-- Workflow parameter prompts
-- Workflow history and replay
-- Custom workflow support
+- `src/index.ts`: the program (commander), one `addCommand` per command
+- `src/commands/`: one file per command
+- `src/lib/`: the workflow runner, the server client, the Claude Code and
+  OpenCode runners behind `chat`, and terminal rendering
+- `test/unit/`: `pnpm test:unit`

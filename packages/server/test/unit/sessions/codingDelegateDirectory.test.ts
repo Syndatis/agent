@@ -10,7 +10,7 @@ vi.mock('@syndatis-agent/core/services', async (importOriginal) => ({
   }),
 }));
 
-import { codingDelegateDirectory } from '../../../src/sessions/SessionManager.js';
+import { codingDelegateDirectory, codingDelegateLabel } from '../../../src/sessions/SessionManager.js';
 
 test('the directory the call asked for, then the chat\'s own, then the project default', () => {
   const scope = { projectId: 'lemonade' };
@@ -22,4 +22,11 @@ test('the directory the call asked for, then the chat\'s own, then the project d
 test('with none of them there is no directory, rather than the server\'s own', () => {
   expect(codingDelegateDirectory({ scope: { projectId: 'llama-cpp' } })).toBeUndefined();
   expect(codingDelegateDirectory({})).toBeUndefined();
+});
+
+test('the run\'s box names what it runs on, and that read-only Claude Code has no shell', () => {
+  expect(codingDelegateLabel('claude-code', 'opus', 'high', 'read-only')).toBe('Claude Code · opus · high · read-only, no shell');
+  expect(codingDelegateLabel('claude-code', undefined, undefined, 'workspace-write')).toBe('Claude Code');
+  expect(codingDelegateLabel('codex', 'gpt-6.1-sol', 'xhigh', 'read-only')).toBe('Codex · gpt-6.1-sol · xhigh · read-only');
+  expect(codingDelegateLabel('codex', undefined, undefined, 'workspace-write')).toBe('Codex');
 });

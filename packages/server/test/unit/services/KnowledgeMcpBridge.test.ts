@@ -126,6 +126,7 @@ test('Streamable HTTP exposes native tools, instructions, scoped reads and attri
   expect((queue.inputSchema.properties as Record<string, { description: string }>).timeout_seconds.description).toMatch(/at most 50/);
   expect(lease.instructions).toContain('hardware_queue tool is the queue for the GPU every session shares');
   expect(lease.instructions).toContain('Work on the NPU (XDNA) has its own queue: acquire "npu"');
+  expect(lease.instructions).toContain('CPU-only work (unit tests, type checks, builds) needs no slot.');
   expect(hints.session_history).toMatchObject({ readOnlyHint: true, destructiveHint: false });
   expect(hints.activity_log).toMatchObject({ readOnlyHint: false, destructiveHint: false });
   // What the run did, attributed to it: the bridge publishes the run as the session.

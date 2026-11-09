@@ -23,8 +23,8 @@ afterEach(async () => {
   await store.close();
   rmSync(dir, { recursive: true, force: true });
 });
-function make(id: string, runner: CodingRunner, access: CodingSessionParams['access'] = 'read-only') {
-  const session = new CodingSession(id, { provider: 'codex', projectDirectory: dir, projectId: 'general', taskId: 'general:default', access }, store, undefined, runner);
+function make(id: string, runner: CodingRunner, access: CodingSessionParams['access'] = 'read-only', provider: CodingSessionParams['provider'] = 'codex') {
+  const session = new CodingSession(id, { provider, projectDirectory: dir, projectId: 'general', taskId: 'general:default', access }, store, undefined, runner);
   sessions.push(session);
   return session;
 }
@@ -235,4 +235,29 @@ test('what a run took on the hardware queue it gives back when the run ends', as
   } finally {
     setHardwareQueueProvider(undefined);
   }
+});
+
+test('a read-only Claude Code session says once that it has no shell; the others say nothing', async () => {
+  const noticesOf = (session: CodingSession) => {
+    const seen: string[] = [];
+    session.sseInstrumentation.setOnEventCallback((event) => {
+      const { type, data } = event as { type?: string; data?: { message?: string } };
+      if (type === 'notice') seen.push(String(data?.message));
+    });
+    return seen;
+  };
+  const reader = make('claude-reader', async () => {}, 'read-only', 'claude-code');
+  const readerNotices = noticesOf(reader);
+  await reader.sendMessage('Inspect');
+  await reader.sendMessage('And again');
+  expect(readerNotices).toEqual(['Read-only: Claude Code has Read, Glob, Grep only, and no shell, so it cannot run commands.']);
+  expect(reader.getHead().metadata).toMatchObject({ access: 'read-only', externalProvider: 'claude-code' });
+
+  const writer = make('claude-writer', async () => {}, 'workspace-write', 'claude-code');
+  const writerNotices = noticesOf(writer);
+  await writer.sendMessage('Change');
+  const codex = make('codex-reader', async () => {});
+  const codexNotices = noticesOf(codex);
+  await codex.sendMessage('Inspect');
+  expect([...writerNotices, ...codexNotices]).toEqual([]);
 });

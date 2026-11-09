@@ -80,6 +80,27 @@ describe('run_coding_agent', () => {
     expect((await run(host, { provider: 'codex', instruction: '   ' })).ok).toBe(false);
   });
 
+  it('says what access the run had, and that read-only Claude Code had no shell', async () => {
+    const host: SubagentHost = { emit: () => {}, runCodingAgent: async () => ({ ok: true, report: 'done' }) };
+    const claude = await run(host, { provider: 'claude-code', instruction: 'run the tests' });
+    expect(claude).toMatchObject({ ok: true, access: 'read-only', accessNote: expect.stringContaining('no shell') });
+    expect(claude.accessNote).toContain('access="workspace-write"');
+
+    const codex = await run(host, { provider: 'codex', instruction: 'run the tests' });
+    expect(codex).toMatchObject({ ok: true, access: 'read-only' });
+    expect(codex.accessNote).toBeUndefined();
+
+    const writer = await run(host, { provider: 'claude-code', instruction: 'fix it', access: 'workspace-write' });
+    expect(writer).toMatchObject({ ok: true, access: 'workspace-write' });
+    expect(writer.accessNote).toBeUndefined();
+  });
+
+  it('tells the caller, in the access description, that read-only Claude Code cannot run commands', () => {
+    const access = tool().parameters.find((p) => p.name === 'access');
+    expect(access?.description).toMatch(/claude-code.*no shell/s);
+    expect(access?.description).toMatch(/workspace-write.*run a command/s);
+  });
+
   it('surfaces a host failure as a tool failure carrying the sessionId', async () => {
     const host: SubagentHost = {
       emit: () => {},

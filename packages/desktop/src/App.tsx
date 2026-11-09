@@ -1,21 +1,15 @@
 
 import type { PersonaConfig } from '@syndatis-agent/core/services/PersonaService';
 import type { ConnectionConfig } from '@syndatis-agent/core/types';
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState, lazy, Suspense } from 'react';
 
 import './App.css';
 import AgentSessionLauncher, { type LauncherMode } from './components/AgentSessionLauncher';
 import AgentSessionView from './components/AgentSessionView';
 import ApiKeyManager from './components/ApiKeyManager';
-import ConnectionEditor from './components/ConnectionEditor';
 import FirstRunSetup from './components/FirstRunSetup';
-import MCPServerEditor from './components/MCPServerEditor';
-import PersonaEditor from './components/PersonaEditor';
 import SelfImprovementForm from './components/SelfImprovementForm';
 import Sidebar from './components/Sidebar';
-import SystemPromptGenerator from './components/SystemPromptGenerator';
-import TaskDashboard from './components/TaskDashboard';
-import WorkflowEditor from './components/WorkflowEditor';
 import WorkspaceHub from './components/WorkspaceHub';
 import {
   createAgentSession,
@@ -38,6 +32,13 @@ import {
 import { initialViewFromLinks, readProjectLink, readSessionLink, updateDashboardLink, updateProjectLink, updateSessionLink } from './lib/session-links';
 import { isTauriMobile, resolveSurface } from './lib/surface';
 import MobileApp from './mobile/MobileApp';
+
+const ConnectionEditor = lazy(() => import('./components/ConnectionEditor'));
+const MCPServerEditor = lazy(() => import('./components/MCPServerEditor'));
+const PersonaEditor = lazy(() => import('./components/PersonaEditor'));
+const SystemPromptGenerator = lazy(() => import('./components/SystemPromptGenerator'));
+const TaskDashboard = lazy(() => import('./components/TaskDashboard'));
+const WorkflowEditor = lazy(() => import('./components/WorkflowEditor'));
 
 // ViewMode: which root view the main panel is showing. 'session' is
 // the unified AgentSessionView (Phase 3d); 'launcher' is the creation
@@ -417,6 +418,7 @@ export function App() {
           />
         </div>
         <div className="MainContentContainer">
+          <Suspense fallback={<div role="status">Loading view…</div>}>
           {viewMode === 'dashboard' && <TaskDashboard onOpenSession={handleOpenSession} onOpenProject={handleOpenProject} onSelfImprovement={() => setShowSelfImprovement(true)} />}
           {showSelfImprovement && <SelfImprovementForm onClose={() => setShowSelfImprovement(false)} onCreated={(id) => {
             setShowSelfImprovement(false); setChatListVersion((version) => version + 1); handleOpenSession(id);
@@ -513,6 +515,7 @@ export function App() {
               </div>
             </div>
           )}
+          </Suspense>
         </div>
       </div>
     </div>

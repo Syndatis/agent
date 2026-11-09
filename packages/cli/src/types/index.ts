@@ -19,7 +19,7 @@ export interface CLIOptions {
   hideReasoning?: boolean;
   /**
    * Opt-in transcript logging (--log-file). `true` (bare flag) logs to
-   * ~/.synagent/logs/<workflow>-<timestamp>.jsonl; a string is used as
+   * ~/.synagent/logs/<workflow>-<timestamp>/transcript.jsonl; a string is used as
    * the exact file path to append to.
    */
   logFile?: string | boolean;

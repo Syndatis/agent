@@ -203,7 +203,7 @@ function createPersonasAddCommand(): Command {
       console.log(chalk.green(`\n✅ Persona created: ${personaConfig.name} (${personaConfig.id})\n`));
       console.log(chalk.cyan('Next steps:'));
       console.log(`  • Use "syndatis-cli personas show ${personaConfig.id}" to view details`);
-      console.log(`  • Use "syndatis-cli chat --persona ${personaConfig.id}" to start chatting\n`);
+      console.log(`  • Use "syndatis-cli session --persona ${personaConfig.id}" to start chatting\n`);
     } catch (error) {
       console.error(chalk.red(`\n❌ Error: ${error instanceof Error ? error.message : String(error)}\n`));
       process.exit(1);

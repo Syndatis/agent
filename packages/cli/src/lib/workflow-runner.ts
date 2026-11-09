@@ -183,7 +183,7 @@ export class WorkflowRunner {
     runOptions: {
       /**
        * Opt-in transcript logging (--log-file). `true` logs to
-       * ~/.synagent/logs/<workflow>-<timestamp>.jsonl; a string is the
+       * ~/.synagent/logs/<workflow>-<timestamp>/transcript.jsonl; a string is the
        * exact file path to append to.
        */
       logFile?: string | boolean;

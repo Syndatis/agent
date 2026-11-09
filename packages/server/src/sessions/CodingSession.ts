@@ -8,7 +8,7 @@ import type { BufferedEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
-import { CodingInput, runCodingAgent, type CodingRunner } from '../services/coding/runner.js';
+import { CLAUDE_READ_ONLY_TOOLS, CodingInput, runCodingAgent, type CodingRunner } from '../services/coding/runner.js';
 
 import { EventJournal, SESSION_MEMORY_BYTES, SESSION_MEMORY_EVENTS } from './event-journal.js';
 import { Session, SessionConflictError } from './Session.js';
@@ -211,9 +211,14 @@ export class CodingSession extends Session {
     const input = new CodingInput();
     input.push(content);
     this.live = { input, idle: false, background: [] };
+    const firstRun = !this.messages.some((m) => m.role === 'user');
     this.addMessage('user', content);
     this.emitStatus('running');
     this.emit({ type: 'progress', data: { message: `Starting ${this.params.provider}` } });
+    if (firstRun && this.params.provider === 'claude-code' && this.params.access !== 'workspace-write') {
+      this.emit({ type: 'notice', data: { level: 'info', message:
+        `Read-only: Claude Code has ${CLAUDE_READ_ONLY_TOOLS.join(', ')} only, and no shell, so it cannot run commands.` } });
+    }
     try {
       await this.persist();
       await this.runner({ ...this.params, sessionId: this.id, prompt: content, providerSessionId: this.providerSessionId, input,

@@ -5,6 +5,8 @@ import { createInterface } from 'readline';
 import { StringDecoder } from 'string_decoder';
 
 import type { Tool } from '../../../classes/LLMExecutor.js';
+import { searchInWorker } from '../../../lib/regex-search.js';
+import { getToolAbortSignal } from '../../../lib/tool-abort.js';
 import { getEffectiveWorkingDirectory } from '../../../lib/working-directory.js';
 import type { NativePlugin } from '../../types.js';
 import { toolFailure as fail, toolSuccess as succeed } from '../tool-response.js';
@@ -584,6 +586,81 @@ function compileSearchPattern(pattern: string): RegExp {
   return new RegExp(body, flags);
 }
 
+/** fs_search refuses quadratic patterns (see `quadraticConstruct`) on files with a line this long. */
+const LONG_SEARCH_LINE = 32_768;
+/** A broad atom repeated this many times or more counts as a scan of the rest of the line. */
+const BROAD_REPEAT_LIMIT = 1_000;
+const QUANTIFIER = /(?:[*+?]|\{(\d+)(?:(,)(\d*))?\})\??/y;
+
+/**
+ * The part of a regex that makes it quadratic in a line's length, or null.
+ *
+ * fs_search runs the regex from every position of every line, synchronously in
+ * the server. A broad atom (`.`, a negated class, `[\s\S]`, `\S`, `\D`, `\W`)
+ * under an unbounded or large repetition then scans up to the rest of the line
+ * from each position. Measured on one 100 KB line: `.*xyz` 4.0 s, `.{35000}$`
+ * 4.6 s, `(?<=^.{20000}).{1000}` 3.1 s; `^.{100000}`, `dolor` and
+ * `[^,]{1000}` 0–3 ms. A pattern opening with `^` (and no alternation) starts
+ * once per line, so its repetitions are safe, except inside a lookbehind,
+ * which is evaluated at every position. A narrow atom (`\w+`, `[a-z]*`) is not
+ * caught: it is linear on ordinary text, though not on a line of nothing else.
+ */
+export function quadraticConstruct(source: string): string | null {
+  const anchored = source.startsWith('^') && !source.includes('|');
+  const groups: Array<{ lookbehind: boolean; broad: boolean; start: number }> = [];
+  let i = 0;
+  while (i < source.length) {
+    let start = i;
+    const ch = source[i];
+    let broad = false;
+    if (ch === '\\') {
+      const next = source[i + 1] ?? '';
+      broad = next !== '' && 'SDW'.includes(next);
+      i += 2;
+      if ('pPu'.includes(next) && source[i] === '{') i = source.indexOf('}', i) + 1 || source.length;
+    } else if (ch === '[') {
+      let j = i + 1;
+      if (source[j] === '^') j++;
+      if (source[j] === ']') j++;
+      while (j < source.length && source[j] !== ']') j += source[j] === '\\' ? 2 : 1;
+      const body = source.slice(i + 1, j);
+      broad = body.startsWith('^') || /\\s\\S|\\S\\s|\\w\\W|\\W\\w|\\d\\D|\\D\\d/.test(body);
+      i = j + 1;
+    } else if (ch === '(') {
+      const lookbehind = source.startsWith('(?<=', i) || source.startsWith('(?<!', i);
+      groups.push({ lookbehind, broad: false, start: i });
+      if (lookbehind) i += 4;
+      else if (/^\(\?[:=!]/.test(source.slice(i, i + 3))) i += 3;
+      else if (source.startsWith('(?<', i)) i = source.indexOf('>', i) + 1 || source.length;
+      else i += 1;
+      continue;
+    } else if (ch === ')') {
+      // A group repeats as a unit: broad if anything in it is.
+      const group = groups.pop();
+      broad = group?.broad ?? false;
+      start = group?.start ?? start;
+      i += 1;
+    } else {
+      broad = ch === '.';
+      i += 1;
+      if (ch === '^' || ch === '$' || ch === '|') continue;
+    }
+    QUANTIFIER.lastIndex = i;
+    const q = QUANTIFIER.exec(source);
+    let repeats = 1;
+    if (q) {
+      i = QUANTIFIER.lastIndex;
+      if (q[0][0] === '*' || q[0][0] === '+') repeats = Infinity;
+      else if (q[0][0] === '{') repeats = q[2] ? (q[3] ? Number(q[3]) : Infinity) : Number(q[1]);
+    }
+    if (broad && groups.length > 0) groups[groups.length - 1].broad = true;
+    if (broad && repeats >= BROAD_REPEAT_LIMIT && (!anchored || groups.some((g) => g.lookbehind))) {
+      return source.slice(start, i);
+    }
+  }
+  return null;
+}
+
 function createSearchTool(): Tool {
   return {
     name: 'fs_search',
@@ -592,7 +669,8 @@ function createSearchTool(): Tool {
       `\`path\` MUST be a specific file — this does NOT list directories or find files by name (use fs_glob for that). ` +
       `Pattern can be a bare regex body (e.g. "rows_per_cuda_block\\\\s*=") or a /.../flags literal. ` +
       `Default ${DEFAULT_SEARCH_CONTEXT_LINES} lines of context on each side, capped at ${DEFAULT_MAX_SEARCH_MATCHES} matches. ` +
-      `Use this to find a definition / call site / config value within a known file instead of reading the whole file.`,
+      `Use this to find a definition / call site / config value within a known file instead of reading the whole file. ` +
+      `In a file with a line of ${LONG_SEARCH_LINE.toLocaleString('en-US')}+ characters, likely quadratic patterns are refused and other searches have a time budget. Bound repetitions (".{0,200}") or read the line with fs_read's start_char.`,
     parameters: [
       { name: 'path', type: 'string', description: 'Absolute or working-directory-relative file path', required: true },
       { name: 'pattern', type: 'string', description: 'Regex body, or /pattern/flags literal', required: true },
@@ -638,6 +716,20 @@ function createSearchTool(): Tool {
         const lines = text.split('\n');
         const totalLines = lines.length;
 
+        let longest = 0;
+        for (let i = 1; i < totalLines; i++) if (lines[i].length > lines[longest].length) longest = i;
+        const longestChars = lines[longest]?.length ?? 0;
+        const construct = longestChars >= LONG_SEARCH_LINE ? quadraticConstruct(re.source) : null;
+        if (construct) {
+          return fail(
+            `Refused: "${construct}" repeats a broad match from every position, and line ${longest + 1} is ` +
+              `${longestChars} characters long, so this search would take seconds to minutes and block the ` +
+              `server while it runs. Bound the repetition (".{0,200}" rather than ".*"), anchor the pattern ` +
+              `with "^", or read that line in character windows: fs_read(path, start_line=${longest + 1}, ` +
+              `end_line=${longest + 1}, start_char=OFFSET, max_chars=${MAX_CHAR_WINDOW}).`,
+          );
+        }
+
         type Match = {
           line: number;
           column: number;
@@ -647,27 +739,39 @@ function createSearchTool(): Tool {
         };
         const matches: Match[] = [];
 
-        // Walk by line so the result naturally includes line numbers,
-        // and so a single multi-line file is bounded by line count
-        // rather than character offset.
-        for (let i = 0; i < totalLines; i++) {
-          re.lastIndex = 0;
-          let m: RegExpExecArray | null;
-          while ((m = re.exec(lines[i])) !== null) {
-            const before = lines.slice(Math.max(0, i - contextLines), i);
-            const after = lines.slice(i + 1, Math.min(totalLines, i + 1 + contextLines));
-            matches.push({
-              line: i + 1, // 1-indexed for human / LLM consumption
-              column: m.index + 1,
-              match: m[0],
-              before,
-              after,
-            });
+        if (longestChars >= LONG_SEARCH_LINE) {
+          const hits = await searchInWorker(lines, re, maxMatches, getToolAbortSignal());
+          for (const hit of hits) matches.push({
+            ...hit,
+            before: lines.slice(Math.max(0, hit.line - 1 - contextLines), hit.line - 1),
+            after: lines.slice(hit.line, hit.line + contextLines),
+          });
+        } else {
+          // Walk by line so the result naturally includes line numbers,
+          // and so a single multi-line file is bounded by line count
+          // rather than character offset.
+          for (let i = 0; i < totalLines; i++) {
+            re.lastIndex = 0;
+            let m: RegExpExecArray | null;
+            while ((m = re.exec(lines[i])) !== null) {
+              const before = lines.slice(Math.max(0, i - contextLines), i);
+              const after = lines.slice(i + 1, Math.min(totalLines, i + 1 + contextLines));
+              matches.push({
+                line: i + 1, // 1-indexed for human / LLM consumption
+                column: m.index + 1,
+                match: m[0],
+                before,
+                after,
+              });
+              if (matches.length > maxMatches) break;
+              // Guard against zero-length matches advancing the cursor.
+              if (m.index === re.lastIndex) {
+                const code = lines[i].codePointAt(re.lastIndex);
+                re.lastIndex += re.unicode && code !== undefined && code > 0xffff ? 2 : 1;
+              }
+            }
             if (matches.length > maxMatches) break;
-            // Guard against zero-length matches advancing the cursor.
-            if (m.index === re.lastIndex) re.lastIndex++;
           }
-          if (matches.length > maxMatches) break;
         }
 
         const truncated = matches.length > maxMatches;

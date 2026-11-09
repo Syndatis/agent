@@ -48,8 +48,10 @@ export function createHardwareQueueTool(options: HardwareQueueToolOptions = {}):
   name: HARDWARE_QUEUE_TOOL_NAME,
   description:
     'Take your turn on a shared machine resource. BEFORE running anything that uses the GPU — a benchmark, ' +
-    'a test suite, a model run — acquire "gpu" here, and release it the moment that work ends: numbers ' +
+    'a test suite that runs on the GPU, a model run — acquire "gpu" here, and release it the moment that work ends: numbers ' +
     'measured while another session\'s job shares the GPU are worthless, and so are theirs. ' +
+    'Work that runs on the CPU only (unit tests, vitest/jsdom suites, type checks, builds) needs no slot: ' +
+    'queueing it behind a GPU benchmark only delays it. ' +
     'Work on the NPU (XDNA) has its own queue: acquire "npu" for it, not "gpu". ' +
     'Queue for a shared hardware resource (gpu, cpu, disk, or any named resource) and wait until the ' +
     'scheduler grants it. The queue is shared by every session and grants round-robin ACROSS sessions, ' +

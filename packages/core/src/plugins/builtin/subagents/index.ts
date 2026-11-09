@@ -56,6 +56,16 @@ async function describeCodingAgents(host: ReturnType<typeof getSubagentHost>): P
   return lines.join('\n');
 }
 
+/**
+ * Returned with every read-only Claude Code report. Such a run has Read, Glob
+ * and Grep only: four delegates on 2026-11-08 were sent to verify changes or
+ * probe tools that way, and each reported back that it could run nothing.
+ */
+const CLAUDE_READ_ONLY_NOTE =
+  'This run had no shell (read-only Claude Code: Read, Glob and Grep only). Anything the ' +
+  'report says it could not run was not run; if the assignment needed commands, run it again ' +
+  'with access="workspace-write" and tell it not to change files.';
+
 /** A coding agent's report longer than this comes back as its head plus the saved file. */
 const REPORT_INLINE_MAX_CHARS = 30_000;
 const REPORT_HEAD_CHARS = 12_000;
@@ -332,8 +342,8 @@ export function createSubagentsPlugin(): NativePlugin {
       "consult the shared knowledge base for this project's architectural goals and conventions " +
       'before it works AND to record what it learns back into it, so name any relevant KB topics ' +
       'you already know of in the instruction. ' +
-      'Defaults to read-only (reads and reports only); pass access="workspace-write" to let it ' +
-      'edit files. Remote SSH/network assignments are supported through Codex sandbox escalation ' +
+      'Defaults to read-only, which on claude-code means NO shell (see `access`); pass ' +
+      'access="workspace-write" when editing files, or when claude-code must run commands. Remote SSH/network assignments are supported through Codex sandbox escalation ' +
       'and automatic review. Carry the user-authorized host, operations, and constraints into the ' +
       'instruction. Do not add a stop-on-sandbox-failure gate or replace required remote execution ' +
       'with an offline handoff unless the user requested that restriction or fallback. ' +
@@ -363,9 +373,13 @@ export function createSubagentsPlugin(): NativePlugin {
         type: 'string',
         enum: ['read-only', 'workspace-write'],
         description:
-          'read-only (default): the agent may read and report but not change files. ' +
-          'workspace-write: the agent may edit files and run tools, so only request it when changes ' +
-          'are intended. These constraints apply to remote work too. Neither option itself enables ' +
+          'read-only (default): the agent may read and report but not change files. On claude-code ' +
+          'it gets Read, Glob and Grep only — no shell, so it cannot run git, tests, builds, gh, curl ' +
+          'or any other command; on codex it runs commands in a read-only sandbox. ' +
+          'workspace-write: the agent may edit files and run commands. Request it for edits, or whenever a ' +
+          'Claude Code assignment must run a command (verify with tests or a build, probe a tool, read git or CI ' +
+          'state), and say in the instruction if it must not change files. ' +
+          'These constraints apply to remote work too. Neither option itself enables ' +
           'Codex sandbox networking: authorized network commands request escalation through automatic ' +
           'review, which can deny them. Claude Code uses its own automatic permission handling.',
         required: false,
@@ -461,6 +475,10 @@ export function createSubagentsPlugin(): NativePlugin {
         return toolSuccess({
           provider: providerRaw,
           ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+          access: accessRaw,
+          ...(accessRaw === 'read-only' && providerRaw === 'claude-code'
+            ? { accessNote: CLAUDE_READ_ONLY_NOTE }
+            : {}),
           ...guidelinesAdded(guided),
           ...(result.model ? { model: result.model } : {}),
           ...(result.effort ? { effort: result.effort } : {}),
