@@ -132,6 +132,8 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
      * right after the batch that contained it is answered.
      */
     private turnEndRequestedBy: string | null = null;
+    /** The tool whose repeats made the loop guard end the current turn. */
+    private loopStoppedBy: string | null = null;
     /** Consecutive dispatches of one tool that each returned only a short result. */
     private streak: { name: string; count: number } = { name: '', count: 0 };
     protected systemPrompt: string | null = `The current date is ${new Date().toDateString()}. You are an LLM agent that will be tasked with performing a variety of coding, analysis, classification and other tasks.
@@ -665,6 +667,15 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
      */
     private static readonly REPEAT_REFUSE_STREAK = 2;
     /**
+     * How many times a refused call is let through again before the guard
+     * ends the turn instead. Letting it through without limit made the guard a
+     * cycle (six runs, two refusals, repeat): a validator re-sent one fs_read
+     * 1,463 times in 55 minutes (sess_1000000000000_00000000). Ending the turn
+     * pins nothing: the caller gets control back, and the call's count starts
+     * over, so it can run again in a later turn.
+     */
+    private static readonly REPEAT_RELEASES = 1;
+    /**
      * Monotonic count of tool calls, so the guard can measure that distance.
      * Advanced for EVERY dispatch — including refusals and calls that throw —
      * so "distance" means tool activity, not just successful activity.
@@ -672,6 +683,8 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
     private repeatClock = 0;
     /** Consecutive refusals per call key, for REPEAT_REFUSE_STREAK. */
     private readonly repeatRefusals = new Map<string, number>();
+    /** Times each call key was let through again after refusals, for REPEAT_RELEASES. */
+    private readonly repeatReleases = new Map<string, number>();
     /** Last successful state-changing call, used to recognise real progress. */
     private lastMutationKey: string | undefined;
 
@@ -739,17 +752,19 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
 
     /**
      * Whether this exact call has already repeated enough that running it again
-     * is refused. Checked BEFORE dispatch, so a tool with side effects does not
-     * perform them one more time on the way to being told to stop.
+     * is refused, or, once it has been refused and let through again
+     * REPEAT_RELEASES times, that the turn ends instead. Checked BEFORE
+     * dispatch, so a tool with side effects does not perform them one more time
+     * on the way to being told to stop.
      */
-    private isRepeatRefused(toolCall: ToolCall): boolean {
-        if (BaseLLMExecutor.isRepeatExempt(toolCall.name)) return false;
+    private repeatVerdict(toolCall: ToolCall): 'run' | 'refuse' | 'stop' {
+        if (BaseLLMExecutor.isRepeatExempt(toolCall.name)) return 'run';
         const key = this.repeatKey(toolCall);
         const prev = this.repeatGuard.get(key);
-        if (prev === undefined || prev.count < BaseLLMExecutor.REPEAT_REFUSE_AT) return false;
+        if (prev === undefined || prev.count < BaseLLMExecutor.REPEAT_REFUSE_AT) return 'run';
         // Same window as the counter: a run that stalled long ago must not
         // permanently bar a call the agent has legitimately come back to.
-        if (this.repeatClock - prev.at > BaseLLMExecutor.REPEAT_WINDOW) return false;
+        if (this.repeatClock - prev.at > BaseLLMExecutor.REPEAT_WINDOW) return 'run';
         // A refusal must never be able to PIN a run. Some tools are the only
         // way out of where the agent is — a StateMachineAgent's transition
         // tools are ordinary executor-dispatched tools, so refusing one
@@ -761,12 +776,15 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         // forward progress is always eventually possible.
         const streak = (this.repeatRefusals.get(key) ?? 0) + 1;
         if (streak > BaseLLMExecutor.REPEAT_REFUSE_STREAK) {
+            const releases = this.repeatReleases.get(key) ?? 0;
             this.repeatRefusals.delete(key);
             this.repeatGuard.delete(key);
-            return false;
+            if (releases >= BaseLLMExecutor.REPEAT_RELEASES) return 'stop';
+            this.repeatReleases.set(key, releases + 1);
+            return 'run';
         }
         this.repeatRefusals.set(key, streak);
-        return true;
+        return 'refuse';
     }
 
     /** Tell the user the executor stepped in (see InstrumentationEventType.ExecutorNotice). */
@@ -951,7 +969,19 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             }
             // Returned as a normal result, not thrown: the agent has to READ this
             // to act on it, and a throw would end its turn instead.
-            if (this.isRepeatRefused(toolCall)) {
+            const verdict = this.repeatVerdict(toolCall);
+            if (verdict === 'stop') {
+                const stop =
+                    `[loop guard] Ending this turn. \`${toolCall.name}\` was refused, let through, and called ` +
+                    'with the same arguments again until it was refused again, so it was not executed. Do not ' +
+                    'repeat it: use the results you already have, or report what you could not do.';
+                this.notice('loop_guard', `Ended the turn: \`${toolCall.name}\` kept being called with the same arguments after it had been refused.`);
+                this.turnEndRequestedBy = toolCall.name;
+                this.loopStoppedBy = toolCall.name;
+                this.instrumentation?.emit({ type: InstrumentationEventType.ToolCallFinished, data: { toolCall: eventToolCall, result: stop }, emitter: this.getName() });
+                return stop;
+            }
+            if (verdict === 'refuse') {
                 const refusal = this.repeatRefusal(toolCall);
                 this.notice('loop_guard', `Refused to run \`${toolCall.name}\` again: it had been called with the same arguments ${BaseLLMExecutor.REPEAT_REFUSE_AT} times, with the same result each time.`);
                 this.instrumentation?.emit({ type: InstrumentationEventType.ToolCallFinished, data: { toolCall: eventToolCall, result: refusal }, emitter: this.getName() });
@@ -970,6 +1000,7 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
                 if (this.lastMutationKey && this.lastMutationKey !== key) {
                     this.repeatGuard.clear();
                     this.repeatRefusals.clear();
+                    this.repeatReleases.clear();
                 }
                 this.lastMutationKey = key;
             }
@@ -1013,7 +1044,10 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             });
             return out;
         } catch (error) {
-            this.instrumentation?.emit({ type: InstrumentationEventType.ToolCallFinished, data: { toolCall: eventToolCall, error }, emitter: this.getName() });
+            // The message, not the Error: an Error serializes to `{}`, which is
+            // all the transcript showed of a call to a tool that does not exist.
+            const message = error instanceof Error ? error.message : String(error);
+            this.instrumentation?.emit({ type: InstrumentationEventType.ToolCallFinished, data: { toolCall: eventToolCall, error: message }, emitter: this.getName() });
             throw error;
         }
     }
@@ -1039,6 +1073,7 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
     /** Per-turn bookkeeping that must not leak from one prompt into the next. */
     private beginTurn(): void {
         this.turnEndRequestedBy = null;
+        this.loopStoppedBy = null;
         this.streak = { name: '', count: 0 };
     }
 
@@ -1066,7 +1101,10 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
      * tool-call round for a blank turn and roll it back.
      */
     protected turnEndedResponse(parsedResponse: Response, endedBy: string): Response {
+        const loopGuardStopped = this.loopStoppedBy ?? undefined;
+        this.loopStoppedBy = null;
         return {
+            ...(loopGuardStopped ? { loopGuardStopped } : {}),
             content: parsedResponse.content ?? '',
             thinking: parsedResponse.thinking,
             thinkingSignature: parsedResponse.thinkingSignature,

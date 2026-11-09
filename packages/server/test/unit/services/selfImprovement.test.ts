@@ -7,7 +7,7 @@ import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import { SSEStreamInstrumentation } from '../../../src/instrumentation/SSEStreamInstrumentation.js';
 import { ChatHistoryStore } from '../../../src/services/ChatHistoryStore.js';
 import { resolveCodingModel } from '../../../src/services/coding/models.js';
-import { improvementStages, validateSelfImprovement, type SelfImprovementRequest } from '../../../src/services/self-improvement.js';
+import { improvementFollowUp, improvementStages, validateSelfImprovement, type SelfImprovementRequest } from '../../../src/services/self-improvement.js';
 import { SelfImprovementSession, type ImprovementProgress, type ImprovementHost } from '../../../src/sessions/SelfImprovementSession.js';
 import { Session } from '../../../src/sessions/Session.js';
 import type { SessionMessage, SessionSnapshot, SessionStatus } from '../../../src/sessions/types.js';
@@ -79,6 +79,11 @@ async function fixture() {
     },
     createCodingSession: (params) => create(params.provider),
     getOrResumeSession: async (id) => workers.get(id) ?? null,
+    continueAsChat: vi.fn(async () => {
+      const chat = new Worker('chat');
+      workers.set('chat', chat);
+      return chat;
+    }),
   };
   return { dir, store, workers, calls, host, close: async () => { await store.close(); rmSync(dir, { recursive: true, force: true }); } };
 }
@@ -131,5 +136,52 @@ test('pause and rehydrate continue the saved stage, preserving completed stage a
     const finished = events.filter(({ event }) => event.type === 'subagent_finished').map(({ event }) => (event.data as { runId: string }).runId);
     expect(new Set(started).size).toBe(started.length);
     expect(finished).toEqual(started);
+  } finally { await f.close(); }
+});
+
+test('a finished run spoken to becomes a chat that answers, instead of ending at once', async () => {
+  // "Describe improvements" sent to a finished run went running -> completed
+  // in 40 ms with nothing said (2026-11-09).
+  const f = await fixture();
+  try {
+    const parent = new SelfImprovementSession('root', base, f.dir, f.host, f.store);
+    await parent.sendMessage('Start');
+    expect(parent.isFinished()).toBe(true);
+    const stagesRun = f.calls.length;
+
+    await Promise.all([parent.sendMessage('Describe the improvements'), parent.sendMessage('And the risks?')]);
+
+    expect(f.host.continueAsChat).toHaveBeenCalledTimes(1);
+    expect(f.workers.get('chat')!.prompts).toEqual(['Describe the improvements', 'And the risks?']);
+    expect(f.calls).toHaveLength(stagesRun);
+  } finally { await f.close(); }
+});
+
+test('the chat a run becomes starts from its goals and stage reports, and opens as a chat', async () => {
+  const f = await fixture();
+  try {
+    const request = { ...base, mode: 'targeted' as const, goals: 'Faster startup', claude: {} };
+    const follow = improvementFollowUp(request, f.dir, [
+      { stage: 'plan', sessionId: 's1', report: 'Plan: 3 items' },
+      { stage: 'claude', sessionId: 's2', report: 'Did 2 of 3', error: 'Stage did not complete.' },
+    ]);
+    expect(follow.agentConfig).toMatchObject({ connectionId: 'native', projectDirectory: f.dir, selfImprovementRun: request });
+    expect(follow.agentConfig).not.toHaveProperty('selfImprovement');
+    expect(follow.agentConfig.nativePlugins).toEqual(expect.arrayContaining(['shell-exec', 'subagents']));
+    expect(follow.executorMessages.map((m) => m.role)).toEqual(['user', 'assistant']);
+    expect(follow.executorMessages[0].content).toContain('Goals: Faster startup');
+    expect(follow.executorMessages[1].content).toContain('## claude (session s2) FAILED: Stage did not complete.');
+    expect(follow.executorMessages[1].content).toContain('Plan: 3 items');
+
+    const parent = new SelfImprovementSession('root', base, f.dir, f.host, f.store);
+    await parent.sendMessage('Start');
+    await parent.shutdown();
+    const before = await f.store.readEventTail('root', 1000);
+    expect(await f.store.convertToChat('root', { agentConfig: follow.agentConfig, executorMessages: follow.executorMessages, modelName: 'm', endpoint: null })).toBe(1);
+    expect(await f.store.isSelfImprovement('root')).toBe(false);
+    const saved = await f.store.getHistory('root');
+    expect(saved.agentConfig).toMatchObject({ connectionId: 'native', selfImprovementRun: request });
+    expect(saved.executorMessages).toEqual(follow.executorMessages);
+    expect(await f.store.readEventTail('root', 1000)).toEqual(before);
   } finally { await f.close(); }
 });

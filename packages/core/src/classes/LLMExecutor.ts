@@ -231,6 +231,11 @@ export type Response = {
      * was fully answered in the history; no follow-up completion was made.
      */
     turnEndedBy?: string;
+    /**
+     * Set when the loop guard ended the turn: the tool that kept being called
+     * with the same arguments after it had been refused and let through again.
+     */
+    loopGuardStopped?: string;
 }
 
 export type StreamingChunk = {

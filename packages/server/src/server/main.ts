@@ -10,7 +10,7 @@ import type { ConnectionConfig } from "@syndatis-agent/core/types/connection";
 import { registerHarnessProvider } from "@syndatis-agent/harness";
 import cors from "cors";
 import { configDotenv } from "dotenv";
-import express, { NextFunction, Request, Response } from "express";
+import express from "express";
 import { Database, open } from "sqlite";
 import sqlite3 from "sqlite3";
 
@@ -31,6 +31,7 @@ import { SessionStore } from "../services/SessionStore.js";
 import { WorkflowManager } from "../services/WorkflowManager.js";
 import { SessionManager } from "../sessions/SessionManager.js";
 
+import { errorHandler } from "./errorHandler.js";
 import { configureHttpSession } from "./httpSession.js";
 import { LinguisticProcessor } from "./LinguisticProcessor.js";
 import { createServerListener } from "./listener.js";
@@ -534,18 +535,7 @@ export const initializeServer = async (
   // bundle being present — installs without it run unchanged.
   mountStaticBundle(app);
 
-   app.use((err: any, req: Request, res: Response, next: NextFunction) => {
-    console.error("Error handled:", err.message || err);
-    console.error("Stack trace:", err.stack);
-    if (res.headersSent) return next(err);
-    const statusCode = err.status || 500;
-    const publicMessage = statusCode >= 500
-      ? "An internal server error occurred."
-      : err.message || "Request failed.";
-    res
-      .status(statusCode)
-      .json({ error: publicMessage });
-  });
+  app.use(errorHandler);
 
   return app;
 };

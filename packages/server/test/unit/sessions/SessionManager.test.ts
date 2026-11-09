@@ -2,6 +2,7 @@ import { ConnectionService } from '@syndatis-agent/core/services';
 
 import { COORDINATOR_PROMPT } from '../../../src/services/coordinator-tools.js';
 import { ChatSession } from '../../../src/sessions/ChatSession.js';
+import { SelfImprovementSession } from '../../../src/sessions/SelfImprovementSession.js';
 import { SessionManager } from '../../../src/sessions/SessionManager.js';
 
 vi.mock('@syndatis-agent/core/services', () => ({
@@ -179,6 +180,43 @@ describe('SessionManager', () => {
       const [message] = resumed.sendMessage.mock.calls[0];
       expect(message).toContain('it now runs on Free tier (big-free), no longer on Go plan (m)');
       expect(message).toContain("The user's note: Go ran out of credit.");
+    });
+
+    test('a finished self-improvement run continues as a chat on its connection, under its id', async () => {
+      MockedConn.getConnection.mockResolvedValue({ id: 'mistral', provider: 'mistral', model: 'mistral-large-4' });
+      const store = { ...eventStore(), write: vi.fn().mockResolvedValue(undefined), convertToChat: vi.fn().mockResolvedValue(1) } as any;
+      const manager = new SessionManager(fakeWorkflowManager(), store);
+      const request = { mode: 'general' as const, connectionId: 'mistral', projectId: 'p', taskId: 'p:default' };
+      const reports = ['plan', 'implement', 'report'].map((stage) => ({ stage, sessionId: `s-${stage}`, report: `${stage} done` }));
+      const run = new SelfImprovementSession('sess_run', request, '/repo', manager, store, {
+        progress: { next: 3, reports }, messages: [], status: 'completed', events: [],
+      });
+      (manager as any).sessions.set('sess_run', run);
+      const chat = Object.assign(Object.create(ChatSession.prototype), { sendMessage: vi.fn().mockResolvedValue(undefined) });
+      vi.spyOn(manager, 'getOrResumeSession').mockResolvedValue(chat);
+
+      await run.sendMessage('What changed?');
+
+      const [id, saved] = store.convertToChat.mock.calls[0];
+      expect(id).toBe('sess_run');
+      expect(saved.agentConfig).toMatchObject({ connectionId: 'mistral', provider: 'mistral', projectDirectory: '/repo', selfImprovementRun: request });
+      expect(saved.agentConfig).not.toHaveProperty('selfImprovement');
+      expect(saved.executorMessages[1].content).toContain('implement done');
+      expect(saved).toMatchObject({ modelName: 'mistral-large-4' });
+      expect(manager.getSession('sess_run')).toBeNull();
+      expect(chat.sendMessage).toHaveBeenCalledWith('What changed?', undefined);
+    });
+
+    test('a finished run whose connection is gone stays a run and says why', async () => {
+      MockedConn.getConnection.mockResolvedValue(null);
+      const store = { ...eventStore(), write: vi.fn().mockResolvedValue(undefined), convertToChat: vi.fn() } as any;
+      const manager = new SessionManager(fakeWorkflowManager(), store);
+      const request = { mode: 'general' as const, connectionId: 'gone', projectId: 'p', taskId: 'p:default' };
+      const run = new SelfImprovementSession('sess_run', request, '/repo', manager, store, {
+        progress: { next: 3, reports: [] }, messages: [], status: 'completed', events: [],
+      });
+      await expect(run.sendMessage('Hello?')).rejects.toThrow("connection 'gone' no longer exists");
+      expect(store.convertToChat).not.toHaveBeenCalled();
     });
 
     test('switchChatConnection leaves a chat where it is when its turn does not stop', async () => {

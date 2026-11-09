@@ -10,12 +10,14 @@ import { improvementStages, IMPROVEMENT_RULES, type SelfImprovementRequest } fro
 import { CodingSession } from './CodingSession.js';
 import { EventJournal, SESSION_MEMORY_BYTES, SESSION_MEMORY_EVENTS } from './event-journal.js';
 import { Session, SessionConflictError } from './Session.js';
-import type { CreateChatSessionParams, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
+import type { CreateChatSessionParams, SessionAttachment, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
 
 export interface ImprovementHost {
   createChatSession(params: CreateChatSessionParams): Promise<string>;
   createCodingSession(params: CodingSessionParams): Promise<string>;
   getOrResumeSession(id: string): Promise<Session | null>;
+  /** Replace this finished run with the chat it becomes, and return that chat. */
+  continueAsChat(session: SelfImprovementSession): Promise<Session>;
 }
 
 export interface ImprovementProgress {
@@ -42,6 +44,7 @@ export class SelfImprovementSession extends Session {
   private initialized = false;
   private writes: Promise<void> = Promise.resolve();
   private error?: string;
+  private continuing?: Promise<Session>;
 
   constructor(
     id: string,
@@ -75,6 +78,10 @@ export class SelfImprovementSession extends Session {
     };
   }
 
+  /** Every stage has run: what is said to it now goes to the chat it becomes. */
+  isFinished(): boolean { return this.progress.next >= improvementStages(this.request).length; }
+  getReports(): ImprovementProgress['reports'] { return this.progress.reports.map((report) => ({ ...report })); }
+
   recentMessages(limit: number): SessionMessage[] { return this.messages.slice(-limit); }
   lastAssistantText(): string | undefined { return this.messages.findLast((message) => message.role === 'assistant')?.content; }
   isQuiescent(): boolean { return !this.active; }
@@ -100,8 +107,14 @@ export class SelfImprovementSession extends Session {
     this.emit({ type: role === 'user' ? 'message_user' : 'message_assistant', data: message });
   }
 
-  sendMessage(content: string): Promise<void> {
+  sendMessage(content: string, attachments?: SessionAttachment[]): Promise<void> {
     if (this.active) return Promise.reject(new SessionConflictError('Self-improvement is still running or stopping.'));
+    // A finished run used to take the message, find no stage left and end at
+    // once with nothing said. Now it becomes a chat that answers.
+    if (this.isFinished()) {
+      this.continuing ??= this.host.continueAsChat(this);
+      return this.continuing.then((chat) => chat.sendMessage(content, attachments));
+    }
     this.stopped = false;
     this.error = undefined;
     this.touch('running');

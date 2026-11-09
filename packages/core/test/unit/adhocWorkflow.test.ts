@@ -359,8 +359,11 @@ describe('createAdhocWorkflowTool', () => {
     const out = JSON.parse((await tool.executor({ definition: valid() })) as string);
     expect(out.ok).toBe(true);
     expect(out.output.validatedBy).toBe('static-checks');
-    expect(out.output.validatorNote).toMatch(/unavailable/);
+    expect(out.output.validatorNote).toMatch(/did not complete a review \(No persona with id\)/);
     expect(spawnMock).toHaveBeenCalledTimes(1);
+    // A review is one definition's worth of reading: one validator re-read a
+    // single file for 55 minutes when nothing bounded it.
+    expect(personaMock.mock.calls.at(-1)![0]).toMatchObject({ maxToolRounds: 40, maxTurns: 3 });
   });
 
   test("the run reports to the caller's relay as it is when the tool runs, not when it was built", async () => {

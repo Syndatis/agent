@@ -29,7 +29,7 @@ import { createCoordinatorTools, COORDINATOR_PROMPT } from '../services/coordina
 import { applyExecutionSettings, executionSettings, validateCodingSettings } from '../services/execution-settings.js';
 import { getExecutorModels } from '../services/ExecutorModels.js';
 import { GoalDriver } from '../services/goal-driver.js';
-import { improvementScope, validateSelfImprovement, type SelfImprovementRequest } from '../services/self-improvement.js';
+import { improvementFollowUp, improvementScope, validateSelfImprovement, type SelfImprovementRequest } from '../services/self-improvement.js';
 import type { SessionStore } from '../services/SessionStore.js';
 import { TaskDashboard } from '../services/TaskDashboard.js';
 import type { WorkflowManager } from '../services/WorkflowManager.js';
@@ -1148,6 +1148,31 @@ export class SessionManager {
     await session.persist();
     this.sessions.set(id, session);
     return id;
+  }
+
+  /**
+   * A finished self-improvement run, spoken to, becomes an ordinary chat on
+   * the run's connection under the same id: its transcript stays, and the
+   * chat starts out with the run's goals and stage reports. Clients reconnect
+   * their stream on their own, as after a connection switch.
+   */
+  async continueAsChat(session: SelfImprovementSession): Promise<Session> {
+    if (!this.chatHistoryStore) throw new Error('Continuing a self-improvement run requires a history store.');
+    const { agentConfig, executorMessages } = improvementFollowUp(session.request, session.directory, session.getReports());
+    const connection = await ConnectionService.getConnection(session.request.connectionId);
+    if (!connection) throw new Error(`This run's connection '${session.request.connectionId}' no longer exists, so it cannot continue as a chat.`);
+    await session.shutdown();
+    this.sessions.delete(session.id);
+    const changed = await this.chatHistoryStore.convertToChat(session.id, {
+      agentConfig: { ...agentConfig, provider: connection.provider },
+      executorMessages,
+      modelName: connection.model ?? null,
+      endpoint: connection.baseUrl ?? null,
+    });
+    if (changed === 0) throw new Error(`No saved self-improvement run '${session.id}'.`);
+    const chat = await this.getOrResumeSession(session.id);
+    if (!(chat instanceof ChatSession)) throw new Error(`The run '${session.id}' could not be opened as a chat.`);
+    return chat;
   }
 
   async createSelfImprovement(input: unknown): Promise<string> {

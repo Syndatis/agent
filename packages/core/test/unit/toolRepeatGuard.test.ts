@@ -254,6 +254,33 @@ describe('BaseLLMExecutor tool-repeat loop guard', () => {
     expect(runs).toBeGreaterThan(10);
   });
 
+  it('ends the turn when a call let through after refusals is repeated into refusal again', async () => {
+    // Letting it through without limit made the guard a cycle: a validator
+    // re-sent one fs_read 1,463 times in 55 minutes. The count starts over
+    // after the stop, so the call is not barred from later turns.
+    class TurnExecutor extends TestExecutor {
+      ended() {
+        const by = this.consumeTurnEnd();
+        return by ? this.turnEndedResponse({ content: '' }, by) : null;
+      }
+    }
+    let runs = 0;
+    const e = new TurnExecutor();
+    e.addTool({ name: 'fs_read', description: '', parameters: [], executor: async () => { runs++; return 'refused: end_line'; } });
+    const call = { name: 'fs_read', arguments: { path: 'a.ts', start_line: 1560 } };
+    const results: string[] = [];
+    for (let i = 0; i < 17; i++) {
+      results.push(String(await e.executeTool(call)));
+      if (i < 16) expect(e.ended()).toBeNull();
+    }
+    // 6 runs, 2 refusals, let through: 6 runs, 2 refusals, then the stop.
+    expect(runs).toBe(12);
+    expect(results.at(-1)).toContain('Ending this turn');
+    expect(e.ended()).toMatchObject({ turnEndedBy: 'fs_read', loopGuardStopped: 'fs_read' });
+    expect(String(await e.executeTool(call))).not.toContain('[loop guard]');
+    expect(runs).toBe(13);
+  });
+
   it('counts throwing calls as activity, so failures do not skew the window', async () => {
     // noteRepeat is only reached on the success path, so before this the clock
     // stood still while a run churned through errors and a legitimate re-read

@@ -52,12 +52,28 @@ describe('file-system operation contracts', () => {
     });
   });
 
-  test('fs_read refuses ambiguous, reversed, oversized, and over-cap reads', async () => {
+  test('fs_read fills in a missing bound and names where to continue', async () => {
+    // A model sent start_line alone 1,463 times against the old refusal.
+    const lines = Array.from({ length: 1000 }, (_, i) => `line-${i + 1}`);
+    await fs.writeFile(path.join(root, 'long.txt'), lines.join('\n'));
+
+    await runWithWorkingDirectory(root, async () => {
+      expect(await execute('fs_read', { path: 'long.txt', start_line: 900 })).toMatchObject({
+        ok: true, start_line: 900, end_line: 1000, line_count: 101,
+      });
+      const open = await execute('fs_read', { path: 'long.txt', start_line: 2 });
+      expect(open).toMatchObject({ ok: true, start_line: 2, end_line: 401, next_start_line: 402 });
+      expect(String(open.content).split('\n')[0]).toBe('line-2');
+      expect(await execute('fs_read', { path: 'long.txt', end_line: 3 })).toMatchObject({
+        ok: true, start_line: 1, end_line: 3, content: 'line-1\nline-2\nline-3', next_start_line: 4,
+      });
+    });
+  });
+
+  test('fs_read refuses reversed, oversized, and over-cap reads', async () => {
     await fs.writeFile(path.join(root, 'large.txt'), Array.from({ length: 20 }, (_, i) => `line-${i + 1}`).join('\n'));
 
     await runWithWorkingDirectory(root, async () => {
-      expect((await execute('fs_read', { path: 'large.txt', start_line: 2 })).error)
-        .toMatch(/Both start_line and end_line/);
       expect((await execute('fs_read', { path: 'large.txt', start_line: 4, end_line: 2 })).error)
         .toMatch(/must be >=/);
       expect((await execute('fs_read', { path: 'large.txt', start_line: 1, end_line: 5001 })).error)
@@ -154,7 +170,9 @@ describe('file-system operation contracts', () => {
   });
 
   test('fs_search bounds missed and anchored backtracking patterns without blocking the event loop', async () => {
-    await fs.writeFile(path.join(root, 'long.txt'), 'a'.repeat(40_000) + '!');
+    // `\w+missing` is quadratic in the line: at 40,000 characters it finished
+    // inside the 1 s budget on a fast machine. Three times that is ~9x the work.
+    await fs.writeFile(path.join(root, 'long.txt'), 'a'.repeat(120_000) + '!');
     await runWithWorkingDirectory(root, async () => {
       for (const pattern of ['\\w+missing', '^(a+)+$']) {
         let heartbeat = false;

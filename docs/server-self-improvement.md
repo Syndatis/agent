@@ -111,6 +111,16 @@ in the server's source workspace. It appears in history and Dashboard and uses
 the existing pause/resume controls. Its checkpoint retains the current child,
 next stage and prior reports. Resuming an interrupted stage reuses that child.
 
+A finished run becomes an ordinary chat the first time it is sent a message
+(`SessionManager.continueAsChat`): under the same id, on the run's connection,
+in its repository, with a stage worker's tools plus delegation. The row's
+config becomes a chat's (the request is kept as `selfImprovementRun`) and its
+executor history is the run's goals and stage reports, so the model starts out
+knowing them; the transcript is kept. Clients reconnect their stream as after a
+connection switch. Before, a finished run took the message, found no stage left
+and ended at once with nothing said. A run whose connection was deleted stays a
+run and says so.
+
 | Selected coding providers | Ordered stages |
 | --- | --- |
 | None | Native plan, native implementation, native report |

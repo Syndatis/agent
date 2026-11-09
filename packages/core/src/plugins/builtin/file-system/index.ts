@@ -23,6 +23,8 @@ import { toolFailure as fail, toolSuccess as succeed } from '../tool-response.js
  */
 const DEFAULT_MAX_READ_BYTES = 30 * 1024; // 30 KB
 const MAX_LINE_RANGE_LINES = 5000;
+/** Lines read when only start_line is given. */
+const OPEN_RANGE_LINES = 400;
 const DEFAULT_MAX_GLOB_RESULTS = 1000;
 /**
  * Widest character window fs_read returns, and the default when only
@@ -199,7 +201,7 @@ function createReadTool(): Tool {
     description:
       `Read a file from disk. Three modes:\n` +
       `  • Full-file: omit start_line/end_line. The whole file is returned but only up to ${DEFAULT_MAX_READ_BYTES} bytes; files larger than that fail with the total line count so you can ask for a window.\n` +
-      `  • Line-range: pass start_line and end_line (1-indexed, inclusive). Always works regardless of file size — use this for big files.\n` +
+      `  • Line-range: pass start_line and end_line (1-indexed, inclusive). Always works regardless of file size — use this for big files. start_line alone reads ${OPEN_RANGE_LINES} lines from there; end_line alone reads from line 1. A result that stops before the end names next_start_line.\n` +
       `  • Character window: pass start_char (and max_chars, at most ${MAX_CHAR_WINDOW}) for characters of the whole file, or with start_line = end_line for characters of that ONE line — the way to read a line too long to return whole (a minified file, a one-line JSON value). Offsets count UTF-16 units, as String#slice and fs_search's column do; the result names total_chars (or line_chars) and next_start_char. Continue at next_start_char; boundaries keep emoji whole (a one-unit window may return two units).\n` +
       `To find content within a file use fs_search; to find files by name use fs_glob. Reading a 50K-line file end-to-end is almost never the right tool.`,
     parameters: [
@@ -208,14 +210,14 @@ function createReadTool(): Tool {
         name: 'start_line',
         type: 'number',
         description:
-          '1-indexed first line to include (inclusive). Use together with end_line for the line-range mode.',
+          `1-indexed first line to include (inclusive). Alone, reads ${OPEN_RANGE_LINES} lines from here.`,
         required: false,
       },
       {
         name: 'end_line',
         type: 'number',
         description:
-          '1-indexed last line to include (inclusive). Use together with start_line for the line-range mode.',
+          '1-indexed last line to include (inclusive). Alone, reads from line 1.',
         required: false,
       },
       {
@@ -317,31 +319,33 @@ function createReadTool(): Tool {
         }
 
         // Line-range mode wins when *either* bound is set so a single
-        // misspelled param still lands the LLM in the safer code path.
+        // misspelled param still lands the LLM in the safer code path. A
+        // missing bound is filled in: refusing start_line alone left one model
+        // re-sending it 1,463 times (sess_1000000000000_00000000).
         if (startLine !== undefined || endLine !== undefined) {
-          if (startLine === undefined || endLine === undefined) {
-            return fail('Both start_line and end_line are required for line-range reads.');
+          const first = startLine ?? 1;
+          const last = endLine ?? first + OPEN_RANGE_LINES - 1;
+          if (last < first) {
+            return fail(`end_line (${last}) must be >= start_line (${first}).`);
           }
-          if (endLine < startLine) {
-            return fail(`end_line (${endLine}) must be >= start_line (${startLine}).`);
-          }
-          if (endLine - startLine + 1 > MAX_LINE_RANGE_LINES) {
+          if (last - first + 1 > MAX_LINE_RANGE_LINES) {
             return fail(
               `Line ranges are capped at ${MAX_LINE_RANGE_LINES.toLocaleString()} lines; request a smaller window.`,
             );
           }
           const { totalLines, selected } = await scanLines(resolved, {
-            start: startLine,
-            end: endLine,
+            start: first,
+            end: last,
           });
-          const lo = totalLines === 0 ? startLine : Math.min(startLine, totalLines);
-          const hi = totalLines === 0 ? startLine - 1 : Math.min(endLine, totalLines);
+          const lo = totalLines === 0 ? first : Math.min(first, totalLines);
+          const hi = totalLines === 0 ? first - 1 : Math.min(last, totalLines);
           return succeed({
             path: resolved,
             size: stat.size,
             total_lines: totalLines,
             start_line: lo,
             end_line: hi,
+            ...(hi < totalLines ? { next_start_line: hi + 1 } : {}),
             line_count: selected.length,
             content: selected.join('\n'),
             mode: 'line_range',

@@ -758,6 +758,25 @@ export class ChatHistoryStore {
   }
 
   /**
+   * Make a finished self-improvement run an ordinary chat: its config becomes
+   * a chat's and its executor history what the chat starts from. The
+   * transcript and its events stay as they are. Returns how many rows changed.
+   */
+  async convertToChat(
+    sessionId: string,
+    to: { agentConfig: Record<string, unknown>; executorMessages: unknown[]; modelName: string | null; endpoint: string | null },
+  ): Promise<number> {
+    const result = await this.assertReady().run(
+      `UPDATE chat_history
+         SET agent_config = ?, executor_history = ?, model_name = ?, endpoint = ?,
+             updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+       WHERE session_id = ?`,
+      [JSON.stringify(to.agentConfig), JSON.stringify(to.executorMessages), to.modelName, to.endpoint, sessionId],
+    );
+    return result.changes ?? 0;
+  }
+
+  /**
    * Re-file every chat of the named tasks (or whole projects) onto one task.
    * Returns how many rows moved.
    */

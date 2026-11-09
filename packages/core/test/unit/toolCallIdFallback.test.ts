@@ -85,4 +85,17 @@ describe('ensureToolCallId — missing tool-call ids never collide', () => {
     expect(requested.every((id) => id !== 'provider-duplicate')).toBe(true);
     expect(finished).toEqual(requested);
   });
+
+  test('a failed call reports its error as text', async () => {
+    // The Error itself serialized to `{}`: a call to a tool that does not
+    // exist showed an empty error in the transcript.
+    const ex = new TestExecutor();
+    const events: InstrumentationEvent[] = [];
+    ex.setInstrumentation({ emit: (event) => events.push(event) });
+
+    await expect(ex.executeTool({ id: 'c1', name: 'bash', arguments: {} })).rejects.toThrow("Tool 'bash' not found.");
+
+    const finished = events.find((event) => event.type === InstrumentationEventType.ToolCallFinished);
+    expect((finished?.data as { error: unknown }).error).toBe("Tool 'bash' not found.");
+  });
 });

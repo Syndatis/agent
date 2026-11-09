@@ -61,6 +61,13 @@ const INLINE_REPORT_CAP = 16_000;
 
 /** How much of the validator's review rides along when it changed nothing. */
 const VALIDATOR_NOTE_CAP = 2_000;
+/**
+ * The validator reviews one definition: it reads a little and checks that the
+ * commands it names exist. Unbounded, one re-read a single file for 55 minutes
+ * (sess_1000000000000_00000000); past these the run proceeds on the static checks.
+ */
+const VALIDATOR_TOOL_ROUNDS = 40;
+const VALIDATOR_TURNS = 3;
 
 /** The validator's veto: its reply opens with REFUSE (bold or not). */
 const REFUSAL = /^\W*REFUSE\b/i;
@@ -263,12 +270,15 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
           instruction: buildValidatorInstruction(config, staticResult, workingDirectory, await workflowDocs()),
           workingDirectory,
           host: getSubagentHost(),
+          maxToolRounds: VALIDATOR_TOOL_ROUNDS,
+          maxTurns: VALIDATOR_TURNS,
         });
         if (!sub.ok) {
-          // The persona could not run (missing, depth limit, no connection).
-          // The static checks DID run, so proceed — but say so.
+          // The persona could not run (missing, depth limit, no connection) or
+          // did not finish its review within its budget. The static checks
+          // DID run, so proceed — but say so.
           validatorNote =
-            `Validator persona '${ADHOC_WORKFLOW_PERSONA_ID}' was unavailable (${sub.error}); ` +
+            `Validator persona '${ADHOC_WORKFLOW_PERSONA_ID}' did not complete a review (${sub.error}); ` +
             'the definition ran on static validation only.';
         } else if (REFUSAL.test(sub.report)) {
           return fail(`The validator persona refused to run this definition:\n${sub.report.slice(0, INLINE_REPORT_CAP)}`, {

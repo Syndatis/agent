@@ -87,6 +87,12 @@ export interface RunPersonaSubagentOptions {
   /** Optional embedding/test bound on completed model turns, never tool calls. */
   maxTurns?: number;
   /**
+   * Optional bound on automatic tool rounds across the whole run, for a role
+   * that has no business with hundreds (the ad-hoc workflow validator). Past
+   * it the agent may still call `finalize` / `give_up`.
+   */
+  maxToolRounds?: number;
+  /**
    * Run without the power to change the working tree: no file writes or
    * edits, no shell, no symbol rewrites, no project-notes writes, no further
    * delegation, and no workflow whose states could do any of those. Reading,
@@ -375,7 +381,7 @@ export async function runPersonaSubagent(
     // A subagent's tool use is bounded by cancellation, provider context,
     // workflow maxIterations and the repeat-loop guard—not an arbitrary call
     // count. A reviewer can legitimately need hundreds of calls in one turn.
-    executor.setAutoToolRoundLimit(null);
+    executor.setAutoToolRoundLimit(options.maxToolRounds ?? null);
 
     // Kept so it can be re-applied each turn: a delegated workflow swaps the
     // executor's instrumentation to its own for the duration of the run (and
@@ -422,9 +428,11 @@ export async function runPersonaSubagent(
         let prompt = options.readOnly ? `${READ_ONLY_PREFACE}\n\n${instruction}` : instruction;
         let lastContent = '';
         let transientRecoveries = 0;
+        let loopStops = 0;
 
         while (maxTurns === null || turns < maxTurns) {
           turns++;
+          let loopGuardStopped: string | undefined;
           // Restore the subagent's own event sink: a workflow tool run in the
           // previous turn leaves the executor pointed at the workflow's
           // instrumentation (see `bridge` above).
@@ -447,6 +455,7 @@ export async function runPersonaSubagent(
               }
             });
             lastContent = response.content ?? lastContent;
+            loopGuardStopped = response.loopGuardStopped;
             // A plain executor turn emits no AgentMessage (only the workflow
             // state machine does), so the bridge never sees the subagent's OWN
             // message or reasoning. Forward it explicitly — this is what makes
@@ -501,6 +510,23 @@ export async function runPersonaSubagent(
               partial: lastContent,
               turns,
             };
+          }
+          // The loop guard ended the turn. Nudging it to continue sent it
+          // straight back into the loop, for ever (one validator: 55 minutes),
+          // so it gets one turn to finish, and a second stop ends the run.
+          if (loopGuardStopped) {
+            loopStops++;
+            if (loopStops >= 2) {
+              return {
+                ok: false,
+                persona: personaId,
+                error: `Stopped: it kept calling \`${loopGuardStopped}\` with the same arguments after the loop guard ended its turn.`,
+                partial: lastContent,
+                turns,
+              };
+            }
+            prompt = loopStopNudge(loopGuardStopped);
+            continue;
           }
           // We are this agent's user: nudge rather than answer, so it keeps
           // driving itself toward finalize instead of waiting on us.
@@ -1109,6 +1135,14 @@ You have been delegated a single assignment by another agent, not by a human.
 const CONTINUE_NUDGE =
   'Continue the assignment. If it is complete, call `finalize` with your report now; ' +
   'if you are blocked and cannot proceed, call `give_up`.';
+
+function loopStopNudge(tool: string): string {
+  return (
+    `Your last turn was stopped because you kept calling \`${tool}\` with the same arguments. ` +
+    'Do not call it with those arguments again. Call `finalize` now with what you have found, ' +
+    'saying what you could not check, or `give_up` if you have nothing.'
+  );
+}
 
 /** The current run's project and task, named, for the knowledge prompt section. */
 function describeWorkspaceScope(): KnowledgeScopeContext | undefined {

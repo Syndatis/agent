@@ -309,6 +309,25 @@ Workflows come from the registry (`~/.synagent/workflows/<id>.json`, shipped fro
   acknowledgement — the signature of a model retrying a call that never
   executes). A state visit is also capped at `DEFAULT_STATE_TOOL_ROUND_LIMIT`
   automatic tool rounds.
+- **A repeat the guard has refused and let through once ends the turn**
+  (`REPEAT_RELEASES`): six runs, two refusals, let through, six runs, two
+  refusals, then the turn ends (`Response.loopGuardStopped`). The call's count
+  starts over, so nothing is barred for good. A persona subagent whose turn
+  was ended so gets one "finalize now" prompt, and a second stop fails the run
+  with its partial output. Before, the guard let the call through for ever,
+  and the runner nudged the model back into the loop: the ad-hoc workflow
+  validator re-sent one `fs_read` 1,463 times in 55 minutes
+  (`sess_1000000000000_00000000`). Persona subagents still have no round cap
+  (a reviewer may need hundreds of calls); the validator alone gets 40 rounds
+  and 3 turns, after which the run proceeds on the static checks.
+- `fs_read` fills in a missing bound: `start_line` alone reads 400 lines,
+  `end_line` alone reads from line 1, and a range that stops early names
+  `next_start_line`. It refused `start_line` alone, which is what that
+  validator kept sending.
+- **A full disk is named**: `SQLITE_FULL` / `ENOSPC` reaching the last error
+  handler (`server/errorHandler.ts`) answer 507 `STORAGE_FULL` with a message
+  saying so, not "An internal server error occurred." (2026-11-09, 2.7 GB free
+  on the root disk; journald drops lines while the disk is full).
 - **The user sees when the executor steps in.** A long result saved to a file
   (`tool_response_truncated`), a compaction, a loop guard's warning or refusal
   and the round limit (`executor_notice`, `BaseLLMExecutor.notice`) all reach

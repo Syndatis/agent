@@ -475,6 +475,41 @@ describe('runPersonaSubagent', () => {
     expect((result as { error: string }).error).toMatch(/did not call finalize within 2 turns/);
   });
 
+  test('a turn the loop guard ended gets one nudge to finish, and a second ends the run', async () => {
+    // Nudged to "continue", a stuck validator went straight back into the
+    // loop, for 55 minutes.
+    definePersona('p', { connectionId: 'c1' });
+    currentExecutor = new FakeExecutor([
+      async () => ({ content: 'reading', loopGuardStopped: 'fs_read' }),
+      async () => ({ content: 'reading again', loopGuardStopped: 'fs_read' }),
+      async () => 'never reached',
+    ]);
+
+    const { runPersonaSubagent } = await importRunner();
+    const result = await runPersonaSubagent({ personaId: 'p', instruction: 'go' });
+
+    expect(result).toMatchObject({ ok: false, turns: 2, partial: 'reading again' });
+    expect((result as { error: string }).error).toMatch(/kept calling `fs_read` with the same arguments/);
+    expect(currentExecutor.prompts[1]).toMatch(/stopped because you kept calling `fs_read`.*Call `finalize` now/s);
+  });
+
+  test('a turn the loop guard ended can still finish with finalize', async () => {
+    definePersona('p', { connectionId: 'c1' });
+    currentExecutor = new FakeExecutor([
+      async () => ({ content: 'reading', loopGuardStopped: 'fs_read' }),
+      async (tools) => {
+        await tools.get('finalize')!.executor({ report: 'what I found' });
+        return 'done';
+      },
+    ]);
+
+    const { runPersonaSubagent } = await importRunner();
+    const result = await runPersonaSubagent({ personaId: 'p', instruction: 'go', maxToolRounds: 40 });
+
+    expect(result).toMatchObject({ ok: true, turns: 2, report: 'what I found' });
+    expect(currentExecutor.getAutoToolRoundLimit()).toBe(40);
+  });
+
   test('recovers a transient provider timeout from the preserved history', async () => {
     definePersona('p', { connectionId: 'c1' });
     currentExecutor = new FakeExecutor([
