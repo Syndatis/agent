@@ -16,6 +16,7 @@ export * from "./session-history.js";
 export * from "./hardware-queue.js";
 export * from "./deliverables.js";
 export * from "./artifacts.js";
+export * from "./disk-space.js";
 export * from "./AdhocWorkflowService.js";
 export * from "./HitlResponseCache.js";
 export * from "./LongOutputStore.js";

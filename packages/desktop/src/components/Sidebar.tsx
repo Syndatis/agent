@@ -11,6 +11,7 @@ import People from '@mui/icons-material/People';
 import PlayArrow from '@mui/icons-material/PlayArrow';
 import Schema from '@mui/icons-material/Schema';
 import SettingsEthernet from '@mui/icons-material/SettingsEthernet';
+import Storage from '@mui/icons-material/Storage';
 import VpnKey from '@mui/icons-material/VpnKey';
 import React, { useEffect, useState } from 'react';
 
@@ -36,6 +37,8 @@ import {
 } from '../lib/workspace-scope';
 
 import CompletionBell from './CompletionBell';
+import DiskSpaceAlert from './DiskSpaceAlert';
+import DiskSpacePanel from './DiskSpacePanel';
 import ServerRestartButton from './ServerRestartButton';
 import styles from './Sidebar.module.css';
 
@@ -113,6 +116,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [isHistoryCollapsed, setIsHistoryCollapsed] = useState(true);
   const [titlingId, setTitlingId] = useState<string | null>(null);
+  const [diskOpen, setDiskOpen] = useState(false);
   /** Which root/child chats are expanded to reveal their spawned sessions. */
   const [expandedChats, setExpandedChats] = useState<Set<string>>(new Set());
 
@@ -228,6 +232,7 @@ const Sidebar: React.FC<SidebarProps> = ({
     { key: 'personas', icon: <People fontSize="small" />, label: 'Persona Editor', onClick: () => handleOpen(onOpenPersonaEditor, 'Persona Editor') },
     { key: 'mcp', icon: <Build fontSize="small" />, label: 'MCP Server Editor', onClick: () => handleOpen(onOpenMcpEditor, 'MCP Server Editor') },
     { key: 'api-keys', icon: <VpnKey fontSize="small" />, label: 'API Key Manager', onClick: () => handleOpen(onOpenApiKeyManager, 'API Key Manager') },
+    { key: 'disk', icon: <Storage fontSize="small" />, label: 'Disk space', onClick: () => setDiskOpen(true) },
   ];
 
   // Render a chat row and, when it is expanded, its spawned children indented
@@ -319,7 +324,9 @@ const Sidebar: React.FC<SidebarProps> = ({
           <span>New Chat</span>
         </button>
         {onLoadChat && <CompletionBell openId={openSessionId} onOpen={onLoadChat} />}
+        <DiskSpaceAlert onOpen={() => setDiskOpen(true)} />
       </div>
+      {diskOpen && <DiskSpacePanel onClose={() => setDiskOpen(false)} onOpenSession={onLoadChat ? (id) => { setDiskOpen(false); onLoadChat(id); } : undefined} />}
 
       <nav className={styles.navList} aria-label="Commands">
         {navCommands.map((c) => (

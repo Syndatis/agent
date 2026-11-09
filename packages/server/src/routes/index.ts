@@ -3,6 +3,7 @@ import type { Application } from 'express';
 import { ARTIFACTS_ROUTE, type ArtifactLinker } from '../services/ArtifactLinks.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { DELIVERABLES_ROUTE, type DeliverableLinker } from '../services/DeliverableLinks.js';
+import type { DiskWatch } from '../services/DiskWatch.js';
 import type { KnowledgeConsolidation } from '../services/KnowledgeConsolidation.js';
 import { knowledgeMcpBridge, KNOWLEDGE_MCP_PATH } from '../services/KnowledgeMcpBridge.js';
 import type { ServerRestart } from '../services/ServerRestart.js';
@@ -15,6 +16,7 @@ import { createCompletionRouter } from './completionRoutes.js';
 import { createConnectionsRouter } from './connectionsRoutes.js';
 import { createDashboardRouter } from './dashboardRoutes.js';
 import { createDeliverablesRouter } from './deliverablesRoutes.js';
+import { createDiskRouter } from './diskRoutes.js';
 import { createExecutorRouter } from './executorRoutes.js';
 import { createHardwareQueueRouter } from './hardwareQueueRoutes.js';
 import { createKnowledgeRouter } from './knowledgeRoutes.js';
@@ -45,6 +47,8 @@ export interface MountRoutesOptions {
   deliverables?: DeliverableLinker;
   /** Signs artifact links; without it /api/artifacts is not mounted. */
   artifacts?: ArtifactLinker;
+  /** The disk-space watch; without it /api/disk is not mounted. */
+  disk?: DiskWatch;
 }
 
 /**
@@ -67,6 +71,7 @@ export function mountRoutes(app: Application, options: MountRoutesOptions): void
   app.use('/api/project-files', createProjectFilesRouter(options.sessionManager));
   if (options.deliverables) app.use(DELIVERABLES_ROUTE, createDeliverablesRouter(options.deliverables, () => options.chatHistoryStore.listWorkingDirectories()));
   if (options.artifacts) app.use(ARTIFACTS_ROUTE, createArtifactsRouter(options.artifacts));
+  if (options.disk) app.use('/api/disk', createDiskRouter(options.disk));
   app.use('/api/stream-tickets', createStreamTicketsRouter());
   app.use('/api/models', createModelRouter());
   app.use('/api/prompts', createPromptsRouter());

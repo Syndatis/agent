@@ -1260,6 +1260,42 @@ server `services/ArtifactLinks.ts`, `routes/artifactsRoutes.ts`; desktop
   tasks'), after the knowledge purge and before the registry entry, as with
   rules (`purgeArtifactScopes`; the response carries `artifactsDeleted`).
 
+#### Disk space: the alert and the cleanup
+
+`core/src/services/disk-space.ts` (settings, measuring, the guard), plugin
+`plugins/builtin/disk-cleanup/`, workflow `core/workflows/disk-cleanup.json`;
+server `services/DiskWatch.ts`, `routes/diskRoutes.ts`; desktop
+`components/DiskSpaceAlert.tsx` + `DiskSpacePanel.tsx`.
+
+- **What is watched.** `~/.synagent`, the paths in `~/.synagent/disk.json`
+  (`SYNDATIS_DISK_CONFIG_FILE` overrides it; the vitest configs point it at a
+  temp path and set `SYNDATIS_DISK_WATCH_DISABLED=1`), and the directories
+  sessions work in, grouped by filesystem. A disk with less than
+  `thresholdPercent` free (5) is low. Checked every `checkMinutes` (5); the
+  settings are re-read on each check.
+- **The alert**: `GET /api/disk`, and in the desktop sidebar a red disk icon
+  beside the notifications while a disk is low or a cleanup runs; the
+  toolbar's **Disk space** opens the panel (disks, cleanups, settings, Clean
+  up now). `PUT /api/disk/config` saves settings (a bad value is refused),
+  `POST /api/disk/cleanup` starts one by hand.
+- **The cleanup** is the `disk-cleanup` maintenance workflow, filed under
+  General and hidden from the timeline like the consolidator, one at a time, a
+  disk's next automatic one `cooldownMinutes` (60) after its last. Its agent
+  surveys (`disk_survey`), looks inside artifact folders before removing them,
+  and removes only through `disk_reclaim` until the disk has twice the
+  threshold free, then reports.
+- **What `disk_reclaim` accepts** (`classifyReclaim`, the whole of its
+  safety): build trees (`build*`/`dist`/`target`/`cmake-build-*` folders that
+  git ignores and tracks nothing in, never in the harness's own checkout,
+  whose `dist` the running server loads), a working directory's
+  `.synagent/scratch` and `.synagent/logs`, `~/.synagent/logs`, and a working
+  directory's `.synagent/artifacts`; each kind can be switched off (`kinds`).
+  Never deliverables, notes, histories, reports, the shared artifacts store,
+  the rest of `~/.synagent`, download caches, a symlink, or anything with an
+  entry modified in the last `minAgeMinutes` (60). A scratch, logs or
+  artifacts folder itself is pruned (its old entries only). Every removal is
+  appended to `~/.synagent/disk-cleanup.log` with its reason.
+
 #### MCP Integration
 
 - **File**: `packages/core/src/classes/MCPClientWrapper.ts`

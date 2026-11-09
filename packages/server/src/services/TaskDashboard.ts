@@ -87,7 +87,7 @@ const BUSY = new Set(['running', 'waiting-input']);
  * consolidation started 25 runs in a night, one per project and task, and
  * buried the timeline (2026-10-25).
  */
-export const MAINTENANCE_WORKFLOWS = new Set(['knowledge-consolidator']);
+export const MAINTENANCE_WORKFLOWS = new Set(['knowledge-consolidator', 'disk-cleanup']);
 const isBusy = (node: Node): boolean => node.live && BUSY.has(node.status);
 
 /** Buckets this close together are one span of activity. */

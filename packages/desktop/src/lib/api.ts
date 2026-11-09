@@ -465,6 +465,68 @@ export async function getConnections(): Promise<ConnectionConfig[]> {
   const r = await request<{ connections: ConnectionConfig[] }>('/api/connections');
   return r.connections;
 }
+// ---- disk space ----
+
+/** What a disk cleanup may remove (see core `services/disk-space.ts`). */
+export type ReclaimKind = 'build-trees' | 'scratch-logs' | 'work-artifacts';
+
+/** `~/.synagent/disk.json`: when a disk counts as low, and what its cleanup may remove. */
+export interface DiskConfig {
+  enabled: boolean;
+  thresholdPercent: number;
+  checkMinutes: number;
+  paths: string[];
+  workingDirectories: boolean;
+  kinds: ReclaimKind[];
+  minAgeMinutes: number;
+  cooldownMinutes: number;
+  connectionId?: string;
+}
+
+export interface DiskReading {
+  device: string;
+  mount: string;
+  paths: string[];
+  totalBytes: number;
+  freeBytes: number;
+  freePercent: number;
+  low: boolean;
+}
+
+export interface DiskCleanupRecord {
+  device: string;
+  mount: string;
+  trigger: 'auto' | 'manual';
+  startedAt: string;
+  sessionId?: string;
+  error?: string;
+  /** The run's session status; 'gone' once the server unloaded it, 'not started' when it never ran. */
+  status: string;
+}
+
+export interface DiskStatus {
+  enabled: boolean;
+  checkedAt?: string;
+  config: DiskConfig;
+  disks: DiskReading[];
+  cleanups: DiskCleanupRecord[];
+  error?: string;
+}
+
+export async function getDiskStatus(): Promise<DiskStatus> {
+  return request<DiskStatus>('/api/disk');
+}
+
+/** Save disk settings (only the ones given; `connectionId: null` = the default connection) and measure again. */
+export async function saveDiskSettings(patch: Partial<Omit<DiskConfig, 'connectionId'>> & { connectionId?: string | null }): Promise<DiskStatus> {
+  return request<DiskStatus>('/api/disk/config', { method: 'PUT', body: JSON.stringify(patch) });
+}
+
+/** Start a disk cleanup now, of `device` or of the fullest disk. */
+export async function startDiskCleanup(device?: string): Promise<Omit<DiskCleanupRecord, 'status'>> {
+  return request<Omit<DiskCleanupRecord, 'status'>>('/api/disk/cleanup', { method: 'POST', body: JSON.stringify(device ? { device } : {}) });
+}
+
 /** Activate or deactivate a connection (one out of credit, say) without deleting it. */
 export async function setConnectionActive(id: string, active: boolean): Promise<ConnectionConfig> {
   const r = await request<{ connection: ConnectionConfig }>(`/api/connections/${encodeURIComponent(id)}/active`, {

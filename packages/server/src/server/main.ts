@@ -5,7 +5,7 @@ import * as path from "path";
 
 import { MCPClientWrapper, OpenAILLMExecutor, PersonaExecutorFactory } from "@syndatis-agent/core/classes";
 import { initializeOpenTelemetry } from "@syndatis-agent/core/lib/LangfuseInstrumentation";
-import { closeKnowledgeBase, FileService, RoundRobinHardwareQueue, setArtifactLinkProvider, setDeliverableLinkProvider, setHardwareQueueProvider, setSessionHistoryProvider } from "@syndatis-agent/core/services";
+import { closeKnowledgeBase, FileService, RoundRobinHardwareQueue, setArtifactLinkProvider, setDeliverableLinkProvider, setDiskRootsSource, setHardwareQueueProvider, setSessionHistoryProvider } from "@syndatis-agent/core/services";
 import type { ConnectionConfig } from "@syndatis-agent/core/types/connection";
 import { registerHarnessProvider } from "@syndatis-agent/harness";
 import cors from "cors";
@@ -22,10 +22,11 @@ import { mountRoutes } from "../routes/index.js";
 import { ArtifactLinker } from "../services/ArtifactLinks.js";
 import { ChatHistoryStore } from "../services/ChatHistoryStore.js";
 import { DeliverableLinker } from "../services/DeliverableLinks.js";
+import { DiskWatch, sessionManagerDiskRuns } from "../services/DiskWatch.js";
 import { createKnowledgeConsolidation, type KnowledgeConsolidation } from "../services/KnowledgeConsolidation.js";
 import { knowledgeMcpBridge } from "../services/KnowledgeMcpBridge.js";
 import { resumeAfterRestart } from "../services/restart-resume.js";
-import { ServerRestart, awaitRestartHandoff } from "../services/ServerRestart.js";
+import { ServerRestart, awaitRestartHandoff, workspaceRoot } from "../services/ServerRestart.js";
 import { SessionHistoryService } from "../services/SessionHistoryService.js";
 import { SessionStore } from "../services/SessionStore.js";
 import { WorkflowManager } from "../services/WorkflowManager.js";
@@ -110,6 +111,7 @@ let workflowManager: WorkflowManager;
 let _sessionManager: SessionManager | undefined;
 let _handlerLoader: AgentHandlerLoader | undefined;
 let _consolidation: KnowledgeConsolidation | undefined;
+let _diskWatch: DiskWatch | undefined;
 let _chatHistoryStore: ChatHistoryStore | undefined;
 const restartSweep = new AbortController();
 const restartController = new ServerRestart(async () => {
@@ -292,8 +294,19 @@ export const initializeServer = async (
   consolidation.start();
   _consolidation = consolidation;
 
+  // Free space on the disks the harness stores data on: an alert below the
+  // threshold in ~/.synagent/disk.json, and a disk-cleanup run for the disk
+  // (SYNDATIS_DISK_WATCH_DISABLED=1 turns the schedule off).
+  setDiskRootsSource({
+    workingDirectories: async () => (await chatHistoryStore.listWorkingDirectories()).map((row) => row.directory).filter(Boolean),
+    harnessRoot: (() => { try { return workspaceRoot(); } catch { return undefined; } })(),
+  });
+  const disk = new DiskWatch({ runs: sessionManagerDiskRuns(sessionManager) });
+  disk.start();
+  _diskWatch = disk;
+
   _sessionManager = sessionManager;
-  mountRoutes(app, { sessionManager, chatHistoryStore, sessionStore, consolidation, restart: restartController, deliverables, artifacts });
+  mountRoutes(app, { sessionManager, chatHistoryStore, sessionStore, consolidation, restart: restartController, deliverables, artifacts, disk });
 
  app.post("/api/sessions", async (req, res, next) => {
     try {
@@ -628,6 +641,7 @@ export const closeServer = async () => {
   } catch (err) {
     console.error("Error stopping knowledge consolidation:", err);
   }
+  _diskWatch?.stop();
   await _sessionManager?.shutdown();
   await knowledgeMcpBridge.close();
   // The knowledge-base engine is spawned lazily and is NOT owned by a handler,
