@@ -298,7 +298,9 @@ Workflows come from the registry (`~/.synagent/workflows/<id>.json`, shipped fro
   `interrupt()` aborts, chained to the enclosing call's signal, so stopping a
   chat reaches its subagents' calls too. `shell_exec` kills the command's whole
   process group on it (`reapProcessGroup`: SIGTERM, SIGKILL after 2 s) and
-  answers `interrupted: true`; an MCP tool call is cancelled (the SDK sends
+  answers `interrupted: true` once the group is gone (a killed child closes
+  its pipes before it finishes exiting, so answering at `close` returned with
+  it still alive on a loaded CI runner); an MCP tool call is cancelled (the SDK sends
   the server `notifications/cancelled`) and fails as "was interrupted", with
   no reconnect-and-resend. Before, an interrupt aborted only the model
   request: a subagent's `for … llama-bench` loop ran on after its chat read

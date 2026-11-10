@@ -85,6 +85,8 @@ function createShellExecTool(): Tool {
         let stderr = '';
         let stoppedBy: 'timeout' | 'interrupt' | null = null;
         let closed = false;
+        /** The kill of the whole group, once a timeout or an interrupt started it. */
+        let reaping: Promise<void> | undefined;
         const start = Date.now();
         // `detached: true` puts the shell (and its descendants) in
         // their own process group whose pgid == child.pid, so a timeout
@@ -108,6 +110,7 @@ function createShellExecTool(): Tool {
           clearTimeout(timer);
           // Windows has no process groups: only the shell can be signalled.
           const reaped = process.platform === 'win32' ? reapChild(child) : reapProcessGroup(child.pid);
+          reaping = reaped.catch(() => {});
           void reaped.then(() => {
             // A process that left the group (setsid, a daemon) can still hold
             // our pipes, and `close` waits for them.
@@ -154,8 +157,13 @@ function createShellExecTool(): Tool {
             stdout_original_length: out.original_length,
             stderr_original_length: errOut.original_length,
           };
+          // A stopped command answers once its whole group is gone, not when
+          // the shell's pipes close: a killed child closes its files before it
+          // finishes exiting, and on a loaded CI runner the call returned while
+          // that child was still alive.
+          const afterReap = (value: string) => void (reaping ?? Promise.resolve()).then(() => resolve(value));
           if (stoppedBy === 'interrupt') {
-            resolve(
+            afterReap(
               fail('Command was interrupted and killed', {
                 ...report,
                 interrupted: true,
@@ -165,7 +173,7 @@ function createShellExecTool(): Tool {
             return;
           }
           if (stoppedBy === 'timeout') {
-            resolve(fail('Command timed out and was killed', { ...report, timeout_ms: timeoutMs }));
+            afterReap(fail('Command timed out and was killed', { ...report, timeout_ms: timeoutMs }));
             return;
           }
           resolve(succeed({ ...report, exit_code: code ?? 0 }));
