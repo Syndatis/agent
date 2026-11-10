@@ -21,7 +21,7 @@
     "clean": "rm -rf dist tsconfig.tsbuildinfo"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.3.294",
+    "@anthropic-ai/claude-agent-sdk": "^0.3.322",
     "@opencode-ai/sdk": "^1.17.13",
     "@syndatis-agent/api-client": "workspace:*",
     "@syndatis-agent/core": "workspace:*",
