@@ -70,12 +70,14 @@ export function resolveKnowledgeConfig(
 
 let config: KnowledgeBaseConfig | null = null;
 let instance: KnowledgeBase | null = null;
+let readyInstance: KnowledgeBase | null = null;
 let store: KnowledgeStore | null = null;
 let lastFailure: { at: number; message: string } | null = null;
 
 /** Install the configuration (the plugin does this from its `initialize`). */
 export function configureKnowledgeBase(next: KnowledgeBaseConfig): void {
   config = next;
+  readyInstance = null;
   if (instance) {
     void store?.close();
     instance = null;
@@ -90,6 +92,7 @@ export function getKnowledgeConfig(): KnowledgeBaseConfig {
 
 /** For tests: use an in-memory store instead of a spawned server. */
 export function setKnowledgeStoreForTests(testStore: KnowledgeStore | null): void {
+  readyInstance = null;
   store = testStore;
   instance = testStore ? new KnowledgeBase(testStore, { embeddingModel: getKnowledgeConfig().embeddingModel, similarityScale: getKnowledgeConfig().similarityScale }) : null;
   lastFailure = null;
@@ -113,6 +116,12 @@ export function getKnowledgeBase(): KnowledgeBase | null {
   return instance;
 }
 
+/** An already opened base, without constructing an engine or waiting for startup. */
+export function getReadyKnowledgeBase(): KnowledgeBase | null {
+  if (!getKnowledgeConfig().enabled || lastFailure || instance !== readyInstance) return null;
+  return readyInstance;
+}
+
 export type KnowledgeAccess = { kb: KnowledgeBase; error?: undefined } | { kb?: undefined; error: string };
 
 /**
@@ -128,6 +137,7 @@ export async function openKnowledgeBase(): Promise<KnowledgeAccess> {
   }
   try {
     await kb.ensureSchema();
+    if (instance === kb) readyInstance = kb;
     lastFailure = null;
     return { kb };
   } catch (err) {
@@ -139,6 +149,7 @@ export async function openKnowledgeBase(): Promise<KnowledgeAccess> {
 
 /** Shut the engine down (server exit, tests). */
 export async function closeKnowledgeBase(): Promise<void> {
+  readyInstance = null;
   const s = store;
   store = null;
   instance = null;

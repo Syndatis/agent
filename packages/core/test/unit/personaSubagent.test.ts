@@ -204,6 +204,9 @@ async function importRunner() {
   return import('../../src/agents/persona-subagent.js');
 }
 
+// Load the dependency graph before timed tests; resetModules still isolates each test.
+await importRunner();
+
 // ---- tests -----------------------------------------------------------------
 
 describe('runPersonaSubagent', () => {
@@ -230,6 +233,21 @@ describe('runPersonaSubagent', () => {
       report: 'RFC 9110 says X.',
       turns: 2,
     });
+  });
+
+  test('does not start the knowledge engine to prepare a persona without knowledge tools', async () => {
+    definePersona('p', { connectionId: 'c1' });
+    currentExecutor = new FakeExecutor([async (tools) => {
+      await tools.get('finalize')!.executor({ report: 'done' });
+      return 'done';
+    }]);
+    const { GrizabellaClient } = await import('../../src/services/knowledge/index.js');
+    const connect = vi.spyOn(GrizabellaClient.prototype, 'connect');
+    try {
+      const { runPersonaSubagent } = await importRunner();
+      expect(await runPersonaSubagent({ personaId: 'p', instruction: 'go' })).toMatchObject({ ok: true });
+      expect(connect).not.toHaveBeenCalled();
+    } finally { connect.mockRestore(); }
   });
 
   test('attaches the persona’s declared workflows as tools (issue: Coder++ lost its councils as a subagent)', async () => {

@@ -9,7 +9,7 @@ import { runWithSkillContext, SkillContext } from '../../src/plugins/builtin/kno
 import { SkillFiles } from '../../src/plugins/builtin/knowledge-base/skills-files.js';
 import { renderSkillCatalogue, selectSkills, skillCatalogue, SKILL_DECISION_CACHE_SIZE, SKILL_MIN_RELEVANCE, SKILL_SEARCH_LIMIT } from '../../src/plugins/builtin/knowledge-base/skills-selection.js';
 import { readSkillFiles, writeSkill, type SkillInput } from '../../src/plugins/builtin/knowledge-base/skills-store.js';
-import { closeKnowledgeBase, configureKnowledgeBase, openKnowledgeBase, resolveKnowledgeConfig, setKnowledgeStoreForTests } from '../../src/services/knowledge/index.js';
+import { closeKnowledgeBase, configureKnowledgeBase, getReadyKnowledgeBase, openKnowledgeBase, resolveKnowledgeConfig, setKnowledgeStoreForTests } from '../../src/services/knowledge/index.js';
 import { SKILL_LIMITS } from '../../src/services/knowledge/skill-format.js';
 import { runWithWorkspaceScope } from '../../src/services/workspace/scope-context.js';
 
@@ -89,6 +89,55 @@ describe('skill selection and prompt context', () => {
     expect(section.match(/## Applied skill:/g)).toHaveLength(2);
     expect(section).toContain('0'.padEnd(12_000, 'x'));
     expect(notice).toHaveBeenCalledWith(expect.stringContaining('Skill limit'));
+  });
+  it('does not start a cold engine or wait for an opening one, and applies skills once it is ready', async () => {
+    const c = context();
+    expect(await c.prepare('/skill profile-gpu', { visibleTo: a })).toBe('');
+    expect(store.calls).toEqual({});
+    expect(getReadyKnowledgeBase()).toBeNull();
+
+    const listTypes = store.listObjectTypes.bind(store);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const starting = vi.spyOn(store, 'listObjectTypes').mockImplementation(async () => { await gate; return listTypes(); });
+    const opening = openKnowledgeBase();
+    try {
+      const pending = Symbol('waiting on startup');
+      expect(await Promise.race([
+        c.prepare('/skill profile-gpu', { visibleTo: a }),
+        new Promise<symbol>((resolve) => setImmediate(() => resolve(pending))),
+      ])).toBe('');
+      expect(starting).toHaveBeenCalledTimes(1);
+      expect(getReadyKnowledgeBase()).toBeNull();
+    } finally { release(); await opening; starting.mockRestore(); }
+
+    const kb = (await opening).kb!;
+    expect(getReadyKnowledgeBase()).toBe(kb);
+    await writeSkill(kb, input);
+    expect(await c.prepare('/skill profile-gpu', { visibleTo: a })).toContain(input.body);
+    await closeKnowledgeBase();
+    expect(getReadyKnowledgeBase()).toBeNull();
+    expect(await c.prepare('/skill profile-gpu', { visibleTo: a })).toBe('');
+  });
+  it('does not retry an unavailable engine, or search an empty ready base', async () => {
+    const c = context();
+    const starting = vi.spyOn(store, 'listObjectTypes').mockRejectedValue(new Error('engine missing'));
+    expect((await openKnowledgeBase()).error).toContain('engine missing');
+    expect(await c.prepare('GPU profiling', { visibleTo: a })).toBe('');
+    expect(await c.prepare('GPU profiling', { visibleTo: a })).toBe('');
+    expect(starting).toHaveBeenCalledTimes(1);
+    expect(getReadyKnowledgeBase()).toBeNull();
+    starting.mockRestore();
+
+    setKnowledgeStoreForTests(store);
+    await base();
+    expect(await c.prepare('GPU profiling', { visibleTo: a })).toBe('');
+    const reads = store.calls.findObjects;
+    expect(await c.prepare('GPU profiling', { visibleTo: a })).toBe('');
+    expect(store.calls.findObjects).toBe(reads);
+    expect(store.calls.findSimilar ?? 0).toBe(0);
+    configureKnowledgeBase(resolveKnowledgeConfig({ skillsEnabled: false }, {}));
+    expect(getReadyKnowledgeBase()).toBeNull();
   });
   it('is empty and free of store calls when disabled; unavailable storage silently contributes nothing', async () => {
     const c = context(); const open = vi.fn().mockResolvedValue({ error: 'unavailable' });

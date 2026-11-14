@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { getSessionContext } from '../../../lib/session-context.js';
 import { FileService } from '../../../services/FileService.js';
-import { getKnowledgeConfig, openKnowledgeBase, type KnowledgeBase, type ScopeVisibility } from '../../../services/knowledge/index.js';
+import { getKnowledgeConfig, getReadyKnowledgeBase, type KnowledgeAccess, type KnowledgeBase, type ScopeVisibility } from '../../../services/knowledge/index.js';
 import { SKILL_LIMITS } from '../../../services/knowledge/skill-format.js';
 
 import { SkillFiles } from './skills-files.js';
@@ -15,6 +15,11 @@ export interface SkillContextOptions {
   notice?: (message: string) => void;
   sessionId?: string;
 }
+async function readyKnowledgeBase(): Promise<KnowledgeAccess> {
+  const kb = getReadyKnowledgeBase();
+  return kb ? { kb } : { error: 'Knowledge base is not ready.' };
+}
+
 const executing = new AsyncLocalStorage<SkillContext>();
 const sessions = new Map<string, SkillContext>();
 
@@ -32,7 +37,7 @@ export class SkillContext {
   delta = '';
 
   async prepare(prompt: string, options: SkillContextOptions = {},
-    open: typeof openKnowledgeBase = openKnowledgeBase): Promise<string> {
+    open: () => Promise<KnowledgeAccess> = readyKnowledgeBase): Promise<string> {
     this.delta = '';
     if (!getKnowledgeConfig().skillsEnabled) { this.section = ''; return ''; }
     if (this.options.workingDirectory !== options.workingDirectory && this.active.size) {
