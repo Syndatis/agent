@@ -467,6 +467,50 @@ describe('kb_get provenance option', () => {
     expect(tools().byName.kb_get.parameters).toContainEqual(expect.objectContaining({ name: 'history', type: 'boolean', required: false }));
   });
 
+  it('shortens displayed titles without truncating a complete two-node chain', async () => {
+    const { kb } = await openKnowledgeBase();
+    const a = await kb!.add({ ...input, title: 'original title '.repeat(30) });
+    const b = await kb!.update(a.id, { title: 'corrected title '.repeat(30) }, 'correction');
+    const answer = await run('kb_get', { id: b.id, history: true });
+    expect(answer.history).toMatchObject({
+      truncated: false, displayShortened: true, hidden: 0, missing: 0, cycles: [],
+      shown: { nodes: 2, edges: 1 }, counts: { nodes: 2, edges: 1 },
+      note: 'provenance, not valid-time history',
+    });
+    expect(answer.history.nodes.every((row: string) => row.endsWith('…'))).toBe(true);
+    expect(answer.history.hint).toBe('The displayed titles were shortened. Ask kb_get for one node id without history for its full entry and direct links.');
+    expect(answer.history.edges[0]).toContain(`${b.id} --${SUPERSEDES_RELATION}--> ${a.id}`);
+    expect(answer.truncated).toBeUndefined();
+  });
+
+  it('names the node cap when the walk stops early', async () => {
+    const { kb } = await openKnowledgeBase();
+    let entry = await kb!.add(input);
+    for (let i = 1; i < 65; i++) entry = await kb!.update(entry.id, {}, `correction ${i}`);
+    const answer = await run('kb_get', { id: entry.id, history: true });
+    expect(answer.history).toMatchObject({ truncated: true, hidden: 0, missing: 0, shown: { nodes: 64, edges: 63 } });
+    expect(answer.history.hint).toContain('The walk stopped at 64 nodes.');
+    expect(answer.history.displayShortened).toBeUndefined();
+  });
+
+  it('keeps dangling targets and cycles separate from truncation in the tool payload', async () => {
+    const { kb } = await openKnowledgeBase();
+    const a = await kb!.add(input);
+    await store.addRelation({ id: 'dangling-edge', relation_type_name: SUPERSEDES_RELATION,
+      source_object_instance_id: a.id, target_object_instance_id: 'missing-target', properties: {} });
+    const dangling = await run('kb_get', { id: a.id, history: true });
+    expect(dangling.history).toMatchObject({ missing: 1, hidden: 0, cycles: [], truncated: false, shown: { nodes: 1, edges: 0 } });
+    expect(dangling.history.hint).toBeUndefined();
+    const b = await kb!.add(input);
+    const c = await kb!.update(b.id, {}, 'correction');
+    await store.addRelation({ id: 'cycle-edge', relation_type_name: SUPERSEDES_RELATION,
+      source_object_instance_id: b.id, target_object_instance_id: c.id, properties: {} });
+    const cyclic = await run('kb_get', { id: c.id, history: true });
+    expect(cyclic.history).toMatchObject({ missing: 0, hidden: 0, truncated: false, shown: { nodes: 2, edges: 2 } });
+    expect(cyclic.history.cycles).toHaveLength(1);
+    expect(cyclic.history.hint).toBeUndefined();
+  });
+
   it('hides cross-project chain links and refuses an invisible start exactly as ordinary kb_get', async () => {
     const { kb } = await openKnowledgeBase();
     const a = await kb!.add(input);
@@ -479,6 +523,7 @@ describe('kb_get provenance option', () => {
       for (const id of [a.id, c.id]) {
         const answer = await run('kb_get', { id, history: true });
         expect(answer.history).toMatchObject({ hidden: 1, truncated: true, shown: { nodes: 1, edges: 0 } });
+        expect(answer.history.hint).toContain('1 node is not visible to you.');
         expect(JSON.stringify(answer)).not.toContain(hidden.id);
       }
     });
@@ -521,6 +566,9 @@ describe('kb_get provenance option', () => {
       if (oversized) {
         expect(answer.truncated).toBe(true);
         expect(answer.hint).toContain('one node');
+        expect(answer.history.truncated).toBe(true);
+        expect(answer.history.displayShortened).toBe(true);
+        expect(answer.history.hint).toContain(`The walk stopped at ${answer.history.shown.nodes} nodes.`);
       } else {
         expect(answer.history.shown).toEqual({ nodes: 42, edges: 41 });
         expect(answer.history.truncated).toBe(false);

@@ -521,27 +521,31 @@ const HISTORY_ANSWER_CHARS = 39_000;
 
 /** Render metadata and stored edges as compact rows; full properties remain on KnowledgeBase.history. */
 function historyRows(history: KnowledgeHistory, count: number) {
-  let shortened = false;
-  const text = (value: string, max: number): string => {
+  const shortened = new Set<string>();
+  const text = (value: string, max: number, field: string): string => {
     const line = value.replace(/\s+/g, ' ');
     if (line.length <= max) return line;
-    shortened = true;
+    shortened.add(field);
     return `${line.slice(0, max)}…`;
   };
   const nodes = history.nodes.slice(0, count);
   const ids = new Set(nodes.map((n) => n.id));
   const edges = history.edges.filter((e) => ids.has(e.from) && ids.has(e.to));
-  const rows = nodes.map((n) => `${n.id} v${n.version} ${n.status} ${n.updatedAt} ${text(n.path, 100)} ${text(n.title, 160)}`);
-  const links = edges.map((e) => `${e.id} ${e.from} --${e.relation}--> ${e.to} ${text(JSON.stringify(e.properties), 240)}`);
-  const truncated = history.truncated || shortened || nodes.length < history.nodes.length;
+  const rows = nodes.map((n) => `${n.id} v${n.version} ${n.status} ${n.updatedAt} ${text(n.path, 100, 'paths')} ${text(n.title, 160, 'titles')}`);
+  const links = edges.map((e) => `${e.id} ${e.from} --${e.relation}--> ${e.to} ${text(JSON.stringify(e.properties), 240, 'relation properties')}`);
+  const truncated = history.truncated || nodes.length < history.nodes.length;
+  const hints: string[] = [];
+  if (truncated) hints.push(`The walk stopped at ${nodes.length} nodes.`);
+  if (history.hidden) hints.push(`${history.hidden} ${history.hidden === 1 ? 'node is' : 'nodes are'} not visible to you.`);
+  if (shortened.size) hints.push(`The displayed ${[...shortened].join(', ')} were shortened.`);
   return {
     id: history.id, note: history.note, nodes: rows, edges: links,
     cycles: history.cycles.filter((e) => ids.has(e.from) && ids.has(e.to)).map((e) => e.id),
     hidden: history.hidden, missing: history.missing, counts: history.counts,
     shown: { nodes: rows.length, edges: links.length },
     truncated,
-    ...(truncated ? { hint: 'Partial provenance or shortened display fields; ask kb_get for one node id without history for its full entry and direct links.' } : {}),
-    ...(shortened ? { displayShortened: true } : {}),
+    ...(hints.length ? { hint: `${hints.join(' ')} Ask kb_get for one node id without history for its full entry and direct links.` } : {}),
+    ...(shortened.size ? { displayShortened: true } : {}),
   };
 }
 

@@ -402,7 +402,7 @@ export class KnowledgeBase {
     };
   }
 
-  /** A bounded walk of stored provenance, stopping at invisible or missing entries. */
+  /** A bounded provenance walk: budgets or hidden nodes truncate; dangling targets end stored lineage, and cycles are reported separately. */
   async history(id: string, options: KnowledgeHistoryOptions = {}): Promise<KnowledgeHistory> {
     const asked = options.maxNodes ?? DEFAULT_HISTORY_NODES;
     const maxNodes = Number.isFinite(asked) ? Math.max(1, Math.min(MAX_HISTORY_NODES, Math.floor(asked))) : DEFAULT_HISTORY_NODES;
@@ -420,8 +420,8 @@ export class KnowledgeBase {
       checked.set(entryId, null);
       result.counts.examined++;
       if (!entry || !visible(entry)) {
-        if (entry) result.hidden++; else result.missing++;
-        result.truncated = true;
+        if (entry) { result.hidden++; result.truncated = true; }
+        else result.missing++;
         return null;
       }
       checked.set(entryId, entry);

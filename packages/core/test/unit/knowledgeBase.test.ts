@@ -359,7 +359,7 @@ describe('bounded provenance history', () => {
     const entry = await kb.add(ggmlLayout);
     await link(entry.id, 'missing-target');
     const history = await kb.history(entry.id);
-    expect(history).toMatchObject({ missing: 1, truncated: true, edges: [], counts: { examined: 2 } });
+    expect(history).toMatchObject({ missing: 1, truncated: false, edges: [], counts: { examined: 2 } });
     expect(JSON.stringify(history)).not.toContain('missing-target');
     storedEdges(history);
   });
@@ -373,6 +373,15 @@ describe('bounded provenance history', () => {
     expect(history.cycles).toHaveLength(2);
     expect(history.counts.expanded).toBe(3);
     expect(history.truncated).toBe(false);
+    storedEdges(history);
+  });
+
+  it('reports a single directed cycle without truncating the lineage', async () => {
+    const [a, b] = await chain(2);
+    await link(a.id, b.id);
+    const history = await kb.history(b.id);
+    expect(history.cycles).toHaveLength(1);
+    expect(history).toMatchObject({ truncated: false, hidden: 0, missing: 0, counts: { nodes: 2, edges: 2 } });
     storedEdges(history);
   });
 

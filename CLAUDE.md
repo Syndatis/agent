@@ -803,6 +803,26 @@ identical results) and stop at 45 s with `truncated: true`.
   (`KNOWLEDGE_READ_PROTOCOL`). Each new path needs a real relevance score,
   so a base without similarity search answers as before.
 
+#### Knowledge-base skills
+
+Reusable procedures with longer instructions and optional text
+scripts/templates live in the knowledge base as skills (`skill_add`,
+`skill_update`, `skill_list`, `skill_read`, `skill_use`); see
+`docs/skills.md`. They default to the session's project and share
+global/project/task visibility and scope deletion. Explicit globals must be
+portable, including their files. Applicable user messages, persona
+assignments (including the ad-hoc validator), workflow-state prompts and
+coding-session inputs receive a bounded catalogue and selected full
+procedures automatically, without a selector model call; `/skill <name>` or
+`skill_use` applies one explicitly. Application is visible as a notice.
+Files are materialized privately under the run's `.synagent/skills/`
+directory and never executed automatically; existing permissions and user
+constraints still govern execution. `kb_retire` stops offering a procedure,
+and superseded versions cannot be used. Set `skillsEnabled: false` in the
+knowledge-base plugin config or `SYNDATIS_KB_SKILLS_ENABLED=0` to disable
+skills. Claims, one-sentence delegation guidelines and dated run records
+remain separate.
+
 #### Rules (global and project)
 
 - `packages/core/src/services/rules.ts` (store and prompt block), tools in
