@@ -7,12 +7,13 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import {
   DEFAULT_DISK_CONFIG,
   classifyReclaim,
   diskCleanupLogFile,
+  diskCleanupFailuresFile,
   loadDiskConfig,
   measureDisks,
   reclaimPath,
@@ -61,6 +62,7 @@ beforeEach(async () => {
   work = path.join(base, 'work');
   home = path.join(base, 'home');
   harness = path.join(base, 'harness');
+  vi.stubEnv('SYNDATIS_DISK_CONFIG_FILE', path.join(base, 'disk.json'));
 
   await file(path.join(work, '.synagent/scratch/old-run/data.bin'), 64 * 1024);
   await file(path.join(work, '.synagent/scratch/live-run/data.bin'));
@@ -89,6 +91,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await fs.rm(base, { recursive: true, force: true });
 });
 
@@ -157,7 +161,7 @@ describe('reclaimPath', () => {
 
 describe('surveyReclaimable', () => {
   test('lists only what reclaimPath accepts, largest first, marking what is too recent', async () => {
-    const found = await surveyReclaimable(context());
+    const { candidates: found } = await surveyReclaimable(context());
     const byPath = new Map(found.map((c) => [path.relative(base, c.path), c]));
     expect([...byPath.keys()]).toEqual(expect.arrayContaining([
       'work/.synagent/scratch/old-run', 'work/.synagent/scratch/live-run', 'work/.synagent/artifacts/loom',
@@ -190,5 +194,195 @@ describe('settings and disks', () => {
     expect(disks[0].paths).toEqual([work, home]);
     expect(disks[0].freePercent).toBeGreaterThan(0);
     expect(disks[0].freeBytes).toBeLessThanOrEqual(disks[0].totalBytes);
+  });
+});
+
+const permissionTest = test.skipIf(process.getuid?.() === 0);
+
+describe('access failures and failure memory', () => {
+  permissionTest('whole-tree and prune removals return EACCES without throwing', async () => {
+    const scratch = path.join(work, '.synagent/scratch');
+    const old = path.join(scratch, 'old-run');
+    await fs.chmod(scratch, 0o555);
+    try {
+      for (const target of [old, scratch]) {
+        const result = await reclaimPath(target, 'permission test', context());
+        expect(result).toMatchObject({ ok: false, path: target, error: expect.stringMatching(/EACCES.*old-run|old-run.*EACCES/), freedBytes: 0 });
+      }
+    } finally { await fs.chmod(scratch, 0o755); }
+    const store = JSON.parse(await fs.readFile(diskCleanupFailuresFile(), 'utf8'));
+    expect(store.failures[old]).toMatchObject({ count: 1, code: 'EACCES', operation: 'rm' });
+    expect(store.failures[scratch]).toMatchObject({ count: 1, code: 'EACCES', operation: 'rm' });
+  });
+
+  permissionTest('an unreadable prune returns a structured readdir failure', async () => {
+    const scratch = path.join(work, '.synagent/scratch');
+    await fs.chmod(scratch, 0o111);
+    try {
+      expect(await reclaimPath(scratch, 'permission test', context())).toMatchObject({ ok: false, error: expect.stringMatching(/readdir.*EACCES/) });
+    } finally { await fs.chmod(scratch, 0o755); }
+  });
+
+  permissionTest('three failures block without walking or removing, and a parent mode change clears the block', async () => {
+    const parent = path.join(work, '.synagent/scratch');
+    const target = path.join(parent, 'old-run');
+    await fs.chmod(parent, 0o555);
+    try {
+      for (let i = 0; i < 3; i++) expect((await reclaimPath(target, 'permission test', context())).ok).toBe(false);
+      const survey = await surveyReclaimable(context());
+      expect(survey.candidates.find((c) => c.path === target)).toMatchObject({ blocked: true, failures: 3, lastError: { code: 'EACCES' } });
+      const rm = vi.spyOn(fs, 'rm');
+      const readdir = vi.spyOn(fs, 'readdir');
+      const result = await reclaimPath(target, 'retry', context());
+      expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/failed 3 times with EACCES.*user must fix the parent/) });
+      expect(rm).not.toHaveBeenCalled();
+      expect(readdir).not.toHaveBeenCalled();
+      await expect(fs.stat(target)).resolves.toBeTruthy();
+      rm.mockRestore();
+      readdir.mockRestore();
+    } finally { await fs.chmod(parent, 0o755); }
+    const survey = await surveyReclaimable(context());
+    expect(survey.candidates.find((c) => c.path === target)?.blocked).toBeUndefined();
+    expect(JSON.parse(await fs.readFile(diskCleanupFailuresFile(), 'utf8')).failures[target]).toBeUndefined();
+    expect((await reclaimPath(target, 'fixed', context())).ok).toBe(true);
+  });
+
+  test('partial rm measures and logs what was freed, in both removal branches', async () => {
+    for (const prune of [false, true]) {
+      const target = path.join(work, '.synagent/scratch', prune ? 'prune-case' : 'whole-case');
+      const tree = target;
+      const gone = await file(path.join(tree, 'a.bin'), 64 * 1024);
+      await file(path.join(tree, 'z.bin'), 64 * 1024);
+      await age(target);
+      const nativeRm = fs.rm.bind(fs);
+      const rm = vi.spyOn(fs, 'rm').mockImplementation(async (p, options) => {
+        if (String(p) !== tree) return nativeRm(p, options);
+        await nativeRm(gone);
+        throw Object.assign(new Error(`EACCES: permission denied, unlink '${path.join(tree, 'z.bin')}'`), { code: 'EACCES', path: path.join(tree, 'z.bin') });
+      });
+      // The prune branch is selected only for the area directory itself.
+      const requested = prune ? path.join(work, '.synagent/scratch') : target;
+      const result = await reclaimPath(requested, 'partial test', context());
+      rm.mockRestore();
+      expect(result).toMatchObject({ ok: false, freedBytes: expect.any(Number), error: expect.stringContaining('EACCES') });
+      expect(result.ok ? 0 : result.freedBytes).toBeGreaterThanOrEqual(64 * 1024);
+      await expect(fs.stat(path.join(tree, 'z.bin'))).resolves.toBeTruthy();
+      const log = (await fs.readFile(diskCleanupLogFile(), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+      expect(log.at(-1)).toMatchObject({ path: requested, partial: true, freedBytes: result.ok ? 0 : result.freedBytes });
+    }
+  });
+
+  test('only access failures count, error changes reset the count, and success clears it', async () => {
+    const target = path.join(work, '.synagent/scratch/old-run');
+    for (const code of ['EACCES', 'EACCES', 'EBUSY']) {
+      const rm = vi.spyOn(fs, 'rm').mockRejectedValue(Object.assign(new Error(code), { code, path: target }));
+      expect((await reclaimPath(target, 'error test', context())).ok).toBe(false);
+      rm.mockRestore();
+    }
+    expect(JSON.parse(await fs.readFile(diskCleanupFailuresFile(), 'utf8')).failures[target]).toMatchObject({ code: 'EBUSY', count: 1 });
+    const nonAccess = vi.spyOn(fs, 'rm').mockRejectedValue(Object.assign(new Error('ENOSPC'), { code: 'ENOSPC', path: target }));
+    expect((await reclaimPath(target, 'different class', context())).ok).toBe(false);
+    nonAccess.mockRestore();
+    expect(JSON.parse(await fs.readFile(diskCleanupFailuresFile(), 'utf8')).failures).toEqual({});
+    const access = vi.spyOn(fs, 'rm').mockRejectedValue(Object.assign(new Error('EROFS'), { code: 'EROFS', path: target }));
+    expect((await reclaimPath(target, 'read-only filesystem', context())).ok).toBe(false);
+    access.mockRestore();
+    expect(JSON.parse(await fs.readFile(diskCleanupFailuresFile(), 'utf8')).failures[target]).toMatchObject({ code: 'EROFS', count: 1 });
+    expect((await reclaimPath(path.join(work, '.synagent/scratch/live-run'), 'too recent', context())).ok).toBe(false);
+    expect(Object.keys(JSON.parse(await fs.readFile(diskCleanupFailuresFile(), 'utf8')).failures)).toEqual([target]);
+    expect((await reclaimPath(target, 'fixed', context())).ok).toBe(true);
+    expect(JSON.parse(await fs.readFile(diskCleanupFailuresFile(), 'utf8')).failures).toEqual({});
+  });
+
+  test('the store expires old and missing records, notices parent uid/mtime changes, and keeps at most 200', async () => {
+    const parent = path.join(work, '.synagent/scratch');
+    const failures: Record<string, unknown> = {};
+    for (let i = 0; i < 203; i++) await file(path.join(parent, `record-${i}`));
+    const st = await fs.stat(parent);
+    const tuple = { uid: st.uid, mode: st.mode, mtimeMs: st.mtimeMs };
+    for (let i = 0; i < 203; i++) {
+      const target = path.join(parent, `record-${i}`);
+      failures[target] = { path: target, at: new Date(Date.now() - i * 1000).toISOString(), code: 'EACCES', operation: 'rm', message: 'denied', count: 3, parent: tuple };
+    }
+    const extra = (name: string, over: Record<string, unknown>): void => {
+      const target = path.join(parent, name);
+      failures[target] = { ...(failures[path.join(parent, 'record-0')] as object), path: target, ...over };
+    };
+    extra('old-run', { at: new Date(Date.now() - 31 * 24 * 60 * 60_000).toISOString() });
+    extra('missing', {});
+    extra('live-run', { parent: { ...tuple, uid: st.uid + 1 } });
+    await fs.writeFile(diskCleanupFailuresFile(), JSON.stringify({ failures }));
+    await surveyReclaimable(context());
+    const saved = JSON.parse(await fs.readFile(diskCleanupFailuresFile(), 'utf8'));
+    expect(Object.keys(saved.failures)).toHaveLength(200);
+    for (const name of ['old-run', 'missing', 'live-run', 'record-202']) expect(saved.failures[path.join(parent, name)]).toBeUndefined();
+    const nextTime = st.mtimeMs / 1000 + 5;
+    await fs.utimes(parent, nextTime, nextTime);
+    await surveyReclaimable(context());
+    expect(JSON.parse(await fs.readFile(diskCleanupFailuresFile(), 'utf8')).failures).toEqual({});
+  });
+});
+
+describe('survey diagnostics', () => {
+  permissionTest('unreadable candidates and discovery directories report path, operation and errno', async () => {
+    const target = path.join(work, '.synagent/scratch/old-run');
+    const discovery = path.join(work, 'private');
+    await fs.mkdir(discovery);
+    await fs.chmod(target, 0);
+    await fs.chmod(discovery, 0);
+    try {
+      const survey = await surveyReclaimable(context());
+      expect(survey.skipped).toEqual(expect.arrayContaining([
+        expect.objectContaining({ path: target, operation: 'readdir', code: 'EACCES', message: expect.stringContaining('EACCES') }),
+        expect.objectContaining({ path: discovery, operation: 'readdir', code: 'EACCES' }),
+      ]));
+      expect(survey.candidates.find((c) => c.path === target)?.eligible).toBe(false);
+    } finally {
+      await fs.chmod(target, 0o755);
+      await fs.chmod(discovery, 0o755);
+    }
+  });
+
+  permissionTest('skips are deduplicated and capped at 40 while the total is retained', async () => {
+    const dirs = Array.from({ length: 45 }, (_, i) => path.join(work, `private-${i}`));
+    for (const dir of dirs) { await fs.mkdir(dir); await fs.chmod(dir, 0); }
+    try {
+      const survey = await surveyReclaimable({ ...context(), roots: [work, work] });
+      expect(survey.skipped).toHaveLength(40);
+      expect(survey.skippedTotal).toBeGreaterThanOrEqual(45);
+      expect(new Set(survey.skipped.map((s) => `${s.path}:${s.code}`)).size).toBe(40);
+    } finally { for (const dir of dirs) await fs.chmod(dir, 0o755); }
+  });
+});
+
+describe('additional failure boundaries', () => {
+  permissionTest('unreadable discovery areas and unsearchable candidate parents identify readdir and stat', async () => {
+    const scratch = path.join(work, '.synagent/scratch');
+    await fs.chmod(scratch, 0);
+    try {
+      const survey = await surveyReclaimable(context());
+      expect(survey.skipped).toContainEqual(expect.objectContaining({ path: scratch, operation: 'readdir', code: 'EACCES' }));
+    } finally { await fs.chmod(scratch, 0o444); }
+    try {
+      const survey = await surveyReclaimable(context());
+      expect(survey.skipped).toContainEqual(expect.objectContaining({ path: path.join(scratch, 'old-run'), operation: 'stat', code: 'EACCES' }));
+    } finally { await fs.chmod(scratch, 0o755); }
+  });
+
+  test('blocked prune roots survive discovery and the ordinary candidate limit', async () => {
+    const target = path.join(work, '.synagent/scratch');
+    const rm = vi.spyOn(fs, 'rm').mockRejectedValue(Object.assign(new Error('EPERM'), { code: 'EPERM', path: target }));
+    for (let i = 0; i < 3; i++) expect((await reclaimPath(target, 'blocked prune', context())).ok).toBe(false);
+    rm.mockRestore();
+    const survey = await surveyReclaimable(context(), { limit: 1 });
+    expect(survey.candidates.find((c) => c.path === target)).toMatchObject({ blocked: true, failures: 3, lastError: { code: 'EPERM' }, prune: true });
+  });
+
+  test('overlapping failures are serialized without losing increments', async () => {
+    const target = path.join(work, '.synagent/scratch/old-run');
+    const rm = vi.spyOn(fs, 'rm').mockRejectedValue(Object.assign(new Error('EACCES'), { code: 'EACCES', path: target }));
+    await Promise.all(Array.from({ length: 3 }, () => reclaimPath(target, 'parallel failure', context())));
+    rm.mockRestore();
+    expect(JSON.parse(await fs.readFile(diskCleanupFailuresFile(), 'utf8')).failures[target]).toMatchObject({ count: 3, code: 'EACCES' });
   });
 });

@@ -1283,8 +1283,8 @@ server `services/DiskWatch.ts`, `routes/diskRoutes.ts`; desktop
 - **The cleanup** is the `disk-cleanup` maintenance workflow, filed under
   General and hidden from the timeline like the consolidator, one at a time, a
   disk's next automatic one `cooldownMinutes` (60) after its last. Its agent
-  surveys (`disk_survey`), looks inside artifact folders before removing them,
-  and removes only through `disk_reclaim` until the disk has twice the
+  surveys (`disk_survey`), looks inside artifact folders with `disk_inspect`
+  before removing them, and removes only through `disk_reclaim` until the disk has twice the
   threshold free, then reports.
 - **What `disk_reclaim` accepts** (`classifyReclaim`, the whole of its
   safety): build trees (`build*`/`dist`/`target`/`cmake-build-*` folders that
@@ -1296,7 +1296,18 @@ server `services/DiskWatch.ts`, `routes/diskRoutes.ts`; desktop
   the rest of `~/.synagent`, download caches, a symlink, or anything with an
   entry modified in the last `minAgeMinutes` (60). A scratch, logs or
   artifacts folder itself is pruned (its old entries only). Every removal is
-  appended to `~/.synagent/disk-cleanup.log` with its reason.
+  appended to `~/.synagent/disk-cleanup.log` with its reason, including the
+  measured bytes freed by a partial removal that failed.
+- **Inspection and failures.** `disk_inspect` is read-only metadata under the
+  watched roots (depth 1–3, at most 500 entries per directory, no link traversal
+  or `.git`); the general file tools stay confined to the working directory.
+  The survey reports skipped paths with operation and errno (40 shown, total
+  counted). Repeated access failures live beside `disk.json` in
+  `disk-cleanup-failures.json`: three with the same errno block a candidate
+  while its parent's uid, mode and mtime stay unchanged. It stays in the
+  survey for the agent to report for the user to fix, without retrying it.
+  A changed parent, successful reclaim or vanished path clears the record;
+  records expire after 30 days and the newest 200 are kept.
 
 #### MCP Integration
 

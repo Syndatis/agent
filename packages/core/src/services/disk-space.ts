@@ -18,7 +18,7 @@
  * `minAgeMinutes`: a session may be writing it.
  */
 import { execFile } from 'node:child_process';
-import { promises as fs } from 'node:fs';
+import { constants as fsConstants, promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
@@ -72,6 +72,125 @@ export function diskConfigFile(env: NodeJS.ProcessEnv = process.env): string {
 /** The cleanup's record of what it removed, one JSON line each. */
 export function diskCleanupLogFile(): string {
   return path.join(path.dirname(diskConfigFile()), 'disk-cleanup.log');
+}
+
+export function diskCleanupFailuresFile(): string {
+  return path.join(path.dirname(diskConfigFile()), 'disk-cleanup-failures.json');
+}
+
+export interface DiskPathError {
+  path: string;
+  operation: string;
+  code: string;
+  message: string;
+}
+
+type ErrorCollector = (error: DiskPathError) => void;
+
+function pathError(target: string, operation: string, err: unknown): DiskPathError {
+  const error = err as NodeJS.ErrnoException;
+  return { path: error.path ?? target, operation, code: error.code ?? 'UNKNOWN', message: error.message ?? String(err) };
+}
+
+function pathErrorMessage(error: DiskPathError): string {
+  const detail = error.message.includes(error.code) ? error.message : `${error.code}: ${error.message}`;
+  return `Could not ${error.operation} ${error.path}: ${detail}`;
+}
+
+interface FailureParent {
+  uid: number;
+  mode: number;
+  mtimeMs: number;
+}
+
+interface ReclaimFailure extends DiskPathError {
+  at: string;
+  count: number;
+  parent: FailureParent;
+}
+
+interface FailureStore {
+  failures: Record<string, ReclaimFailure>;
+}
+
+const ACCESS_ERRORS = new Set(['EACCES', 'EPERM', 'EBUSY', 'EROFS']);
+const FAILURE_MAX_AGE = 30 * 24 * 60 * 60_000;
+const FAILURE_LIMIT = 200;
+const BLOCK_THRESHOLD = 3;
+let failureStoreQueue: Promise<unknown> = Promise.resolve();
+
+function sameParent(a: FailureParent, b: FailureParent): boolean {
+  return a.uid === b.uid && a.mode === b.mode && a.mtimeMs === b.mtimeMs;
+}
+
+async function failureParent(target: string): Promise<FailureParent> {
+  const st = await fs.stat(path.dirname(target));
+  return { uid: st.uid, mode: st.mode, mtimeMs: st.mtimeMs };
+}
+
+/** Serialize read-modify-write so overlapping tool calls do not lose a failure. */
+async function withFailures<T>(action: (store: FailureStore) => Promise<T>): Promise<T> {
+  const file = diskCleanupFailuresFile();
+  const run = failureStoreQueue.then(async () => {
+    let store: FailureStore = { failures: {} };
+    try {
+      const raw = JSON.parse(await fs.readFile(file, 'utf8')) as FailureStore;
+      if (raw?.failures && typeof raw.failures === 'object' && !Array.isArray(raw.failures)) store = raw;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') console.warn(`[disk] Could not read ${file}:`, err);
+    }
+    const before = JSON.stringify(store);
+    for (const [target, failure] of Object.entries(store.failures)) {
+      if (!failure || failure.path !== target || !ACCESS_ERRORS.has(failure.code) || !Number.isInteger(failure.count) || failure.count < 1 ||
+          !failure.parent || ![failure.parent.uid, failure.parent.mode, failure.parent.mtimeMs].every(Number.isFinite) ||
+          !Number.isFinite(Date.parse(failure.at)) || Date.parse(failure.at) < Date.now() - FAILURE_MAX_AGE) {
+        delete store.failures[target];
+        continue;
+      }
+      try {
+        await fs.lstat(target);
+        if (!sameParent(failure.parent, await failureParent(target))) delete store.failures[target];
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') delete store.failures[target];
+      }
+    }
+    const result = await action(store);
+    const newest = Object.entries(store.failures).sort((a, b) => Date.parse(b[1].at) - Date.parse(a[1].at));
+    store.failures = Object.fromEntries(newest.slice(0, FAILURE_LIMIT));
+    if (JSON.stringify(store) !== before) {
+      try {
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        const temp = `${file}.${process.pid}.tmp`;
+        await fs.writeFile(temp, `${JSON.stringify(store, null, 2)}\n`);
+        await fs.rename(temp, file);
+      } catch (err) {
+        console.warn(`[disk] Could not save ${file}:`, err);
+      }
+    }
+    return result;
+  });
+  failureStoreQueue = run.catch(() => undefined);
+  return run;
+}
+
+async function recordReclaimFailure(target: string, error: DiskPathError): Promise<void> {
+  if (!ACCESS_ERRORS.has(error.code)) return clearReclaimFailure(target);
+  await withFailures(async (store) => {
+    const parent = await failureParent(target).catch(() => null);
+    if (!parent) return;
+    const previous = store.failures[target];
+    store.failures[target] = {
+      ...error,
+      path: target,
+      at: new Date().toISOString(),
+      count: previous?.code === error.code && sameParent(previous.parent, parent) ? previous.count + 1 : 1,
+      parent,
+    };
+  });
+}
+
+async function clearReclaimFailure(target: string): Promise<void> {
+  await withFailures(async (store) => { delete store.failures[target]; });
 }
 
 /**
@@ -251,12 +370,12 @@ interface TreeInfo {
 }
 
 /** Disk use and the newest modification of everything under `target`, never following a link. */
-async function inspectTree(target: string): Promise<TreeInfo> {
+async function inspectTree(target: string, skipped?: ErrorCollector): Promise<TreeInfo> {
   const info: TreeInfo = { bytes: 0, newestMs: 0, entries: 0, truncated: false };
   const stack = [target];
   while (stack.length > 0) {
     const current = stack.pop()!;
-    const st = await fs.lstat(current).catch(() => null);
+    const st = await fs.lstat(current).catch((err) => { skipped?.(pathError(current, 'lstat', err)); return null; });
     if (!st) continue;
     info.entries++;
     info.bytes += st.blocks ? st.blocks * 512 : st.size;
@@ -266,7 +385,7 @@ async function inspectTree(target: string): Promise<TreeInfo> {
       break;
     }
     if (st.isDirectory()) {
-      const names = await fs.readdir(current).catch(() => [] as string[]);
+      const names = await fs.readdir(current).catch((err) => { skipped?.(pathError(current, 'readdir', err)); return [] as string[]; });
       for (const name of names) stack.push(path.join(current, name));
     }
   }
@@ -291,6 +410,101 @@ export async function reclaimContext(config?: DiskConfig): Promise<ReclaimContex
     ...(rootsSource?.harnessRoot ? { harnessRoot: await real(rootsSource.harnessRoot) } : {}),
     config: resolved,
   };
+}
+
+export interface DiskInspectEntry {
+  name: string;
+  path: string;
+  type: 'directory' | 'file' | 'symlink' | 'other';
+  /** Allocated bytes of this entry alone; no unbounded subtree size walk. */
+  bytes: number;
+  newest: string;
+  unreadable?: boolean;
+  code?: string;
+  entries?: DiskInspectEntry[];
+}
+
+export type DiskInspectResult = { ok: true; path: string; entries: DiskInspectEntry[]; limited: boolean } | { ok: false; error: string };
+
+/** Metadata only, within watched roots; links are listed but never opened or traversed. */
+export async function inspectDiskPath(target: string, ctx: ReclaimContext, depth = 1, limit = 50): Promise<DiskInspectResult> {
+  if (!path.isAbsolute(target)) return { ok: false, error: 'Give an absolute path.' };
+  if (!Number.isInteger(depth) || depth < 1 || depth > 3) return { ok: false, error: '`depth` must be a whole number from 1 to 3.' };
+  if (!Number.isInteger(limit) || limit < 1 || limit > 500) return { ok: false, error: '`limit` must be a whole number from 1 to 500.' };
+  const resolved = path.resolve(target);
+  if (!ctx.roots.some((root) => within(root, resolved))) return { ok: false, error: 'It is outside every watched storage path.' };
+  if (resolved.split(path.sep).includes('.git')) return { ok: false, error: 'The .git directory is excluded from disk inspection.' };
+  let current = resolved;
+  let operation = 'lstat';
+  let limited = false;
+  const directory = async (dir: string): Promise<void> => {
+    operation = 'lstat';
+    let ancestor = path.parse(dir).root;
+    for (const name of dir.slice(ancestor.length).split(path.sep)) {
+      ancestor = path.join(ancestor, name);
+      current = ancestor;
+      if ((await fs.lstat(ancestor)).isSymbolicLink()) throw new Error(`A folder on the path is a symbolic link: ${ancestor}.`);
+    }
+    current = dir;
+    const st = await fs.lstat(dir);
+    if (st.isSymbolicLink()) throw new Error(`It is a symbolic link: ${dir}.`);
+    operation = 'realpath';
+    const real = await fs.realpath(dir);
+    if (real !== dir) throw new Error(`A folder on the path is a symbolic link: ${dir}.`);
+    if (!ctx.roots.some((root) => within(root, real))) throw new Error(`It is outside every watched storage path: ${dir}.`);
+    if (!st.isDirectory()) throw Object.assign(new Error(`It is not a directory: ${dir}.`), { code: 'ENOTDIR' });
+    operation = 'access';
+    await fs.access(dir, fsConstants.R_OK | fsConstants.X_OK);
+  };
+  const order = (a: DiskInspectEntry, b: DiskInspectEntry): number => b.bytes - a.bytes || a.name.localeCompare(b.name);
+  const list = async (dir: string, levels: number): Promise<DiskInspectEntry[]> => {
+    await directory(dir);
+    operation = 'readdir';
+    const handle = await fs.opendir(dir);
+    const entries: DiskInspectEntry[] = [];
+    for await (const entry of handle) {
+      if (entry.name === '.git') continue;
+      if (entries.length === limit) { limited = true; break; }
+      current = path.join(dir, entry.name);
+      operation = 'lstat';
+      const st = await fs.lstat(current);
+      const type = st.isSymbolicLink() ? 'symlink' : st.isDirectory() ? 'directory' : st.isFile() ? 'file' : 'other';
+      const inspected: DiskInspectEntry = { name: entry.name, path: current, type, bytes: st.blocks ? st.blocks * 512 : st.size, newest: st.mtime.toISOString() };
+      if (type !== 'symlink') {
+        operation = 'access';
+        try {
+          await fs.access(current, fsConstants.R_OK | (type === 'directory' ? fsConstants.X_OK : 0));
+        } catch (err) {
+          inspected.unreadable = true;
+          inspected.code = (err as NodeJS.ErrnoException).code ?? 'UNKNOWN';
+        }
+      }
+      entries.push(inspected);
+      current = dir;
+      operation = 'readdir';
+    }
+    entries.sort(order);
+    if (levels > 1) {
+      for (const entry of entries) if (entry.type === 'directory' && !entry.unreadable) {
+        try {
+          entry.entries = await list(entry.path, levels - 1);
+        } catch (err) {
+          if (!(err as NodeJS.ErrnoException).code) throw err;
+          entry.unreadable = true;
+          entry.code = (err as NodeJS.ErrnoException).code;
+        }
+      }
+    }
+    return entries;
+  };
+  try {
+    const entries = await list(resolved, depth);
+    return { ok: true, path: resolved, entries, limited };
+  } catch (err) {
+    if (!(err as NodeJS.ErrnoException).code) return { ok: false, error: (err as Error).message };
+    const error = pathError(current, operation, err);
+    return { ok: false, error: pathErrorMessage(error) };
+  }
 }
 
 const BUILD_DIR = /^(?:build|builds|dist|target|out|cmake-build-[\w.-]+|build[-_.][\w.-]+)$/i;
@@ -365,65 +579,101 @@ async function kindOf(real: string, isDirectory: boolean, ctx: ReclaimContext): 
 
 export type ReclaimResult =
   | { ok: true; path: string; kind: ReclaimKind; freedBytes: number; removed: number; kept?: number }
-  | { ok: false; path: string; error: string };
+  | { ok: false; path: string; error: string; freedBytes?: number };
 
-/**
- * Remove `target` if it is recoverable and nothing in it is recent. A
- * scratch, logs or artifacts folder itself is pruned: its entries that are old
- * enough go, the rest stay. Every removal is logged with its reason.
- */
+async function logReclaim(target: string, kind: ReclaimKind, reason: string, freedBytes: number, removed: number, error?: string): Promise<void> {
+  const entry = {
+    at: new Date().toISOString(), path: target, kind, freedBytes, removed, reason,
+    sessionId: getSessionContext()?.sessionId,
+    ...(error ? { partial: true, error } : {}),
+  };
+  const log = diskCleanupLogFile();
+  await fs.mkdir(path.dirname(log), { recursive: true })
+    .then(() => fs.appendFile(log, `${JSON.stringify(entry)}\n`))
+    .catch((err) => console.warn('[disk] Could not log a removal:', err));
+}
+
+/** Remove only recoverable, fully checked old entries; log partial removals as well. */
 export async function reclaimPath(target: string, reason: string, ctx: ReclaimContext): Promise<ReclaimResult> {
-  const verdict = await classifyReclaim(target, ctx);
+  if (!path.isAbsolute(target)) return { ok: false, path: target, error: 'Give an absolute path.' };
+  const resolved = path.resolve(target);
+  const blocked = await withFailures(async (store) => store.failures[resolved]);
+  if (blocked && blocked.count >= BLOCK_THRESHOLD) {
+    return {
+      ok: false, path: target,
+      error: `It has failed ${blocked.count} times with ${blocked.code}, last at ${blocked.at}; blocked since that failure. The user must fix the parent directory, ${path.dirname(resolved)}, before retrying.`,
+    };
+  }
+  const fail = async (error: DiskPathError, freedBytes?: number): Promise<Extract<ReclaimResult, { ok: false }>> => {
+    await recordReclaimFailure(resolved, error);
+    return {
+      ok: false, path: target,
+      error: pathErrorMessage(error),
+      ...(freedBytes !== undefined ? { freedBytes } : {}),
+    };
+  };
+  let verdict: Verdict;
+  try {
+    await fs.lstat(target);
+    verdict = await classifyReclaim(target, ctx);
+  } catch (err) {
+    return fail(pathError(target, 'inspect', err));
+  }
   if (!verdict.ok) return { ok: false, path: target, error: verdict.reason };
   const cutoff = Date.now() - ctx.config.minAgeMinutes * 60_000;
-  const recent = (info: TreeInfo) => info.truncated || info.newestMs > cutoff;
+  const recent = (info: TreeInfo): boolean => info.truncated || info.newestMs > cutoff;
 
   let freedBytes = 0;
   let removed = 0;
   let kept = 0;
-  if (verdict.prune) {
-    for (const name of await fs.readdir(verdict.path)) {
-      const child = path.join(verdict.path, name);
-      const info = await inspectTree(child);
-      if (recent(info)) {
-        kept++;
-        continue;
-      }
+  const remove = async (child: string, info: TreeInfo): Promise<ReclaimResult | undefined> => {
+    try {
       await fs.rm(child, { recursive: true, force: true });
       freedBytes += info.bytes;
       removed++;
+    } catch (err) {
+      const errors: DiskPathError[] = [];
+      const left = await inspectTree(child, (error) => { if (error.code !== 'ENOENT') errors.push(error); });
+      // An incomplete remainder could overstate reclaimed bytes; count only what we can measure.
+      if (!left.truncated && errors.length === 0) freedBytes += Math.max(0, info.bytes - left.bytes);
+      const failure = await fail(pathError(child, 'rm', err), freedBytes);
+      await logReclaim(verdict.path, verdict.kind, reason, freedBytes, removed, failure.error);
+      return failure;
     }
-  } else {
-    const info = await inspectTree(verdict.path);
+  };
+  let targets: string[];
+  if (verdict.prune) {
+    try {
+      targets = (await fs.readdir(verdict.path)).map((name) => path.join(verdict.path, name));
+    } catch (err) {
+      return fail(pathError(verdict.path, 'readdir', err));
+    }
+  } else targets = [verdict.path];
+
+  for (const child of targets) {
+    const errors: DiskPathError[] = [];
+    const info = await inspectTree(child, (error) => errors.push(error));
+    if (errors.length > 0) {
+      const failure = await fail(errors[0], freedBytes);
+      if (freedBytes > 0) await logReclaim(verdict.path, verdict.kind, reason, freedBytes, removed, failure.error);
+      return failure;
+    }
+    if (verdict.prune && recent(info)) { kept++; continue; }
     if (info.truncated) {
       return { ok: false, path: verdict.path, error: `It holds more than ${WALK_LIMIT.toLocaleString()} entries, too many to check; name a part of it.` };
     }
     if (info.newestMs > cutoff) {
       const minutes = Math.max(1, Math.round((Date.now() - info.newestMs) / 60_000));
       return {
-        ok: false,
-        path: verdict.path,
+        ok: false, path: verdict.path,
         error: `Something in it was modified ${minutes} min ago, within the last ${ctx.config.minAgeMinutes} min: a session may be using it.`,
       };
     }
-    await fs.rm(verdict.path, { recursive: true, force: true });
-    freedBytes = info.bytes;
-    removed = 1;
+    const failure = await remove(child, info);
+    if (failure) return failure;
   }
-
-  const entry = {
-    at: new Date().toISOString(),
-    path: verdict.path,
-    kind: verdict.kind,
-    freedBytes,
-    removed,
-    reason,
-    sessionId: getSessionContext()?.sessionId,
-  };
-  const log = diskCleanupLogFile();
-  await fs.mkdir(path.dirname(log), { recursive: true })
-    .then(() => fs.appendFile(log, `${JSON.stringify(entry)}\n`))
-    .catch((err) => console.warn('[disk] Could not log a removal:', err));
+  await clearReclaimFailure(resolved);
+  await logReclaim(verdict.path, verdict.kind, reason, freedBytes, removed);
   return { ok: true, path: verdict.path, kind: verdict.kind, freedBytes, removed, ...(verdict.prune ? { kept } : {}) };
 }
 
@@ -437,16 +687,19 @@ export interface ReclaimCandidate {
   /** A scratch, logs or artifacts folder itself: reclaiming it prunes its old entries. */
   prune?: boolean;
   device: string;
+  blocked?: boolean;
+  failures?: number;
+  lastError?: { code: string; at: string };
 }
 
 const SKIP_IN_SEARCH = new Set(['.git', 'node_modules', '.synagent']);
 
 /** Folders matching a build-tree name under `root`, at most `depth` levels down, not inside one another. */
-async function findBuildDirs(root: string, depth: number): Promise<string[]> {
+async function findBuildDirs(root: string, depth: number, skipped: ErrorCollector): Promise<string[]> {
   const found: string[] = [];
   const walk = async (dir: string, level: number): Promise<void> => {
     if (level > depth) return;
-    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch((err) => { skipped(pathError(dir, 'readdir', err)); return []; });
     for (const entry of entries) {
       if (!entry.isDirectory() || SKIP_IN_SEARCH.has(entry.name)) continue;
       const child = path.join(dir, entry.name);
@@ -458,8 +711,8 @@ async function findBuildDirs(root: string, depth: number): Promise<string[]> {
   return found;
 }
 
-async function children(dir: string): Promise<string[]> {
-  const names = await fs.readdir(dir).catch(() => [] as string[]);
+async function children(dir: string, skipped: ErrorCollector): Promise<string[]> {
+  const names = await fs.readdir(dir).catch((err) => { skipped(pathError(dir, 'readdir', err)); return [] as string[]; });
   return names.map((name) => path.join(dir, name));
 }
 
@@ -471,42 +724,62 @@ async function children(dir: string): Promise<string[]> {
 export async function surveyReclaimable(
   ctx: ReclaimContext,
   options: { device?: string; limit?: number } = {},
-): Promise<ReclaimCandidate[]> {
+): Promise<{ candidates: ReclaimCandidate[]; skipped: DiskPathError[]; skippedTotal: number }> {
+  const skipped: DiskPathError[] = [];
+  const seen = new Set<string>();
+  const collect: ErrorCollector = (error) => {
+    const key = `${error.path}\0${error.code}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (skipped.length < 40) skipped.push(error);
+  };
+  const stat = async (target: string) => fs.stat(target).catch((err) => { collect(pathError(target, 'stat', err)); return null; });
+  const failures = await withFailures(async (store) => ({ ...store.failures }));
   const paths = new Set<string>();
+  for (const failure of Object.values(failures)) {
+    if (failure.count >= BLOCK_THRESHOLD && ctx.roots.some((root) => within(root, failure.path))) paths.add(failure.path);
+  }
   for (const root of ctx.roots) {
     if (root === ctx.synagentDir) {
-      for (const child of await children(path.join(root, 'logs'))) paths.add(child);
+      for (const child of await children(path.join(root, 'logs'), collect)) paths.add(child);
       continue;
     }
     if (within(ctx.synagentDir, root) || within(ctx.artifactsDir, root)) continue;
     const dot = path.join(root, '.synagent');
-    for (const child of await children(path.join(dot, 'scratch'))) paths.add(child);
-    if (await fs.stat(path.join(dot, 'logs')).catch(() => null)) paths.add(path.join(dot, 'logs'));
-    for (const child of await children(path.join(dot, 'artifacts'))) {
+    for (const child of await children(path.join(dot, 'scratch'), collect)) paths.add(child);
+    if (await stat(path.join(dot, 'logs'))) paths.add(path.join(dot, 'logs'));
+    for (const child of await children(path.join(dot, 'artifacts'), collect)) {
       paths.add(child);
-      if ((await fs.stat(child).catch(() => null))?.isDirectory()) for (const grandchild of await children(child)) paths.add(grandchild);
+      if ((await stat(child))?.isDirectory()) for (const grandchild of await children(child, collect)) paths.add(grandchild);
     }
-    for (const build of await findBuildDirs(root, 3)) paths.add(build);
+    for (const build of await findBuildDirs(root, 3, collect)) paths.add(build);
   }
 
   const cutoff = Date.now() - ctx.config.minAgeMinutes * 60_000;
   const candidates: ReclaimCandidate[] = [];
   for (const candidate of paths) {
-    const st = await fs.stat(candidate).catch(() => null);
+    const st = await stat(candidate);
     if (!st || (options.device && String(st.dev) !== options.device)) continue;
-    const verdict = await classifyReclaim(candidate, ctx);
-    if (!verdict.ok) continue;
-    const info = await inspectTree(verdict.path);
+    const verdict = await classifyReclaim(candidate, ctx).catch((err) => { collect(pathError(candidate, 'classify', err)); return null; });
+    if (!verdict?.ok) continue;
+    let unreadable = false;
+    const info = await inspectTree(verdict.path, (error) => { unreadable = true; collect(error); });
+    const failure = failures[verdict.path];
     candidates.push({
       path: verdict.path,
       kind: verdict.kind,
       bytes: info.bytes,
       newest: new Date(info.newestMs).toISOString(),
-      eligible: verdict.prune || (!info.truncated && info.newestMs <= cutoff),
+      eligible: !unreadable && (verdict.prune || (!info.truncated && info.newestMs <= cutoff)),
       ...(verdict.prune ? { prune: true } : {}),
       device: String(st.dev),
+      ...(failure && failure.count >= BLOCK_THRESHOLD ? {
+        blocked: true, failures: failure.count, lastError: { code: failure.code, at: failure.at },
+      } : {}),
     });
   }
   candidates.sort((a, b) => b.bytes - a.bytes);
-  return candidates.slice(0, options.limit ?? 80);
+  const listed = new Set(candidates.slice(0, options.limit ?? 80));
+  for (const candidate of candidates) if (candidate.blocked) listed.add(candidate);
+  return { candidates: [...listed].sort((a, b) => b.bytes - a.bytes), skipped, skippedTotal: seen.size };
 }

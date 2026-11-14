@@ -1,5 +1,6 @@
 import type { Tool } from '../../../classes/LLMExecutor.js';
 import {
+  inspectDiskPath,
   measureDisks,
   reclaimContext,
   reclaimPath,
@@ -14,6 +15,7 @@ export const DISK_RECLAIM_ABILITY = 'disk:reclaim';
 export const DISK_STATUS_TOOL_NAME = 'disk_status';
 export const DISK_SURVEY_TOOL_NAME = 'disk_survey';
 export const DISK_RECLAIM_TOOL_NAME = 'disk_reclaim';
+export const DISK_INSPECT_TOOL_NAME = 'disk_inspect';
 
 const gigabytes = (bytes: number) => Math.round((bytes / 1e9) * 10) / 10;
 
@@ -51,23 +53,53 @@ function createDiskTools(): Tool[] {
     description:
       'List what could be removed to free space, largest first: build trees (gitignored build/dist/target ' +
       'folders in checkouts), scratch and spilled logs, and agent artifacts in working directories. Only ' +
-      'what `disk_reclaim` would accept is listed. `eligible: false` means something in it is too recent. ' +
+      'what the deletion policy accepts is listed. `eligible: false` means something is too recent or could not be fully checked. ' +
       'A folder\'s size includes its listed children. `prune: true` marks a scratch, logs or artifacts ' +
-      'folder itself: reclaiming it removes only its old entries. Walking large folders takes a while.',
+      'folder itself: reclaiming it removes only its old entries. `skipped` names paths that could not be ' +
+      'read, with the operation and errno; `skippedTotal` counts them before the 40-entry cap. ' +
+      '`blocked: true` means repeated access failures: report it for the user to fix; do not retry. Walking large folders takes a while.',
     parameters: [
       { name: 'device', type: 'string', description: 'Only this disk (the `device` from disk_status). Default: every watched disk.', required: false },
-      { name: 'limit', type: 'number', description: 'At most this many entries (default 80).', required: false },
+      { name: 'limit', type: 'number', description: 'At most this many ordinary entries (default 80); blocked candidates are also retained for reporting.', required: false },
     ],
     executor: async (args: Record<string, unknown>) => {
       const ctx = await reclaimContext();
       const limit = typeof args.limit === 'number' && args.limit > 0 ? Math.min(Math.floor(args.limit), 500) : undefined;
       const device = typeof args.device === 'string' && args.device.trim() ? args.device.trim() : undefined;
-      const candidates = await surveyReclaimable(ctx, { device, limit });
+      const { candidates, skipped, skippedTotal } = await surveyReclaimable(ctx, { device, limit });
       return JSON.stringify({
         ok: true,
         minAgeMinutes: ctx.config.minAgeMinutes,
         candidates: candidates.map((c) => ({ ...c, gigabytes: gigabytes(c.bytes) })),
+        skipped,
+        skippedTotal,
       });
+    },
+  };
+
+  const inspect: Tool = {
+    name: DISK_INSPECT_TOOL_NAME,
+    description:
+      'Look inside a candidate folder anywhere under the watched storage roots. Read-only metadata: ' +
+      'name, path, type, allocated bytes of the entry itself and its modification time (`newest`). ' +
+      'Inspects at most `limit` entries per directory, sorts those largest first, and descends only into ' +
+      'listed directories, to `depth` levels. `limited: true` means a listing was cut; inspect a subfolder ' +
+      'or raise the limit to see more. Directory bytes are not subtree totals. ' +
+      'A listing can be partial: unreadable children keep their metadata with `unreadable: true` and ' +
+      'an errno `code` (for example EACCES), and have no `entries`. Judge the readable rest of the folder. ' +
+      'Skips .git and never follows symbolic links (listed as symlink); refuses a link as the requested path ' +
+      'or in its ancestors, paths outside the roots and an unreadable requested folder or ancestor. Does not read file contents.',
+    parameters: [
+      { name: 'path', type: 'string', description: 'Absolute path of the folder to inspect.', required: true },
+      { name: 'depth', type: 'integer', description: 'Directory levels to list (default 1, max 3).', minimum: 1, maximum: 3, default: 1, required: false },
+      { name: 'limit', type: 'integer', description: 'Entries per directory (default 50, max 500).', minimum: 1, maximum: 500, default: 50, required: false },
+    ],
+    executor: async (args: Record<string, unknown>) => {
+      const target = typeof args.path === 'string' ? args.path.trim() : '';
+      if (!target) return JSON.stringify({ ok: false, error: '`path` is required.' });
+      if (args.depth !== undefined && typeof args.depth !== 'number') return JSON.stringify({ ok: false, error: '`depth` must be a whole number from 1 to 3.' });
+      if (args.limit !== undefined && typeof args.limit !== 'number') return JSON.stringify({ ok: false, error: '`limit` must be a whole number from 1 to 500.' });
+      return JSON.stringify(await inspectDiskPath(target, await reclaimContext(), args.depth as number | undefined, args.limit as number | undefined));
     },
   };
 
@@ -93,7 +125,7 @@ function createDiskTools(): Tool[] {
     },
   };
 
-  return [status, survey, reclaim];
+  return [status, survey, inspect, reclaim];
 }
 
 export function createDiskCleanupPlugin(): NativePlugin {
@@ -102,10 +134,10 @@ export function createDiskCleanupPlugin(): NativePlugin {
     version: '0.1.0',
     description:
       'Free disk space by removing recoverable data the harness left: build trees, scratch, spilled logs and ' +
-      'agent artifacts in working directories. Tools: disk_status, disk_survey, disk_reclaim.',
+      'agent artifacts in working directories. Tools: disk_status, disk_survey, disk_inspect, disk_reclaim.',
     abilities: {
-      [DISK_SURVEY_ABILITY]: [DISK_STATUS_TOOL_NAME, DISK_SURVEY_TOOL_NAME],
-      [DISK_RECLAIM_ABILITY]: [DISK_STATUS_TOOL_NAME, DISK_SURVEY_TOOL_NAME, DISK_RECLAIM_TOOL_NAME],
+      [DISK_SURVEY_ABILITY]: [DISK_STATUS_TOOL_NAME, DISK_SURVEY_TOOL_NAME, DISK_INSPECT_TOOL_NAME],
+      [DISK_RECLAIM_ABILITY]: [DISK_STATUS_TOOL_NAME, DISK_SURVEY_TOOL_NAME, DISK_INSPECT_TOOL_NAME, DISK_RECLAIM_TOOL_NAME],
     },
     tools: createDiskTools(),
   };
