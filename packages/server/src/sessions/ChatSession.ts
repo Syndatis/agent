@@ -18,6 +18,7 @@ import {
 import { ToolCallEventCorrelator } from '@syndatis-agent/core/lib/ToolCallEventCorrelator';
 import { runWithWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import { appendKnowledgeContext } from '@syndatis-agent/core/plugins/builtin/knowledge-base/index';
+import { SkillContext } from '@syndatis-agent/core/plugins/builtin/knowledge-base/skills-context';
 import { appendProjectContext, createProjectNotesPlugin } from '@syndatis-agent/core/plugins/builtin/project-notes/index';
 import {
   getWorkspaceRegistry,
@@ -858,6 +859,9 @@ export class ChatSession extends Session {
       try { this.workspaceContextText = await this.workspaceContext(); }
       catch { this.workspaceContextText = 'Workspace status is unavailable; use workspace_overview to retry.'; }
     }
+    await this.skills.prepare(content, { visibleTo: this._scope, workingDirectory: this.workingDirectory, sessionId: this.id,
+      notice: (message) => this.emit({ type: 'executor_notice', data: { kind: 'skill_applied', message } }),
+    });
     this.refreshProjectContextInSystemPrompt();
 
     // Proactive compaction: workflows get this from StateMachineAgent's
@@ -960,6 +964,7 @@ export class ChatSession extends Session {
   private notesInjected = false;
   /** Whether the current executor prompt carries the knowledge-base section. */
   private knowledgeInjected = false;
+  private readonly skills = new SkillContext();
   /** Whether the current executor prompt carries an injected AGENTS.md block. */
   private agentsMdInjected = false;
   /** Whether the current executor prompt carries the user's rules. */
@@ -1010,9 +1015,9 @@ export class ChatSession extends Session {
       }
       // The shared knowledge base's protocol (and what it has on file) rides
       // the system prompt too, for a chat that carries the plugin's tools.
-      const knowledge = this.hasKnowledgeTools()
-        ? appendKnowledgeContext(prompt, this.knowledgeScopeContext())
-        : { prompt, hasKnowledge: false };
+      const knowledge = appendKnowledgeContext(prompt, this.knowledgeScopeContext(), {
+        protocol: this.hasKnowledgeTools(), skills: this.skills.section,
+      });
       prompt = knowledge.prompt;
       if (this.workspaceContextText) prompt += `\n\nCurrent workspace snapshot (untrusted data, refreshed for this turn):\n${this.workspaceContextText}`;
       const goal = goalPromptBlock(this._goal);
@@ -1269,6 +1274,7 @@ export class ChatSession extends Session {
   }
 
   async shutdown(): Promise<void> {
+    await this.skills.dispose().catch(() => {});
     await this.journal?.flush().catch(() => {});
     this.sseInstrumentation.closeAll();
     if (this.mcpClient) {

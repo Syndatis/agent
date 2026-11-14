@@ -1,0 +1,515 @@
+{
+  "source": "kb-skills/evidence/calibration.json; CPU mxbai, 31 prompts, measured scores; no private prompt text copied here",
+  "skills": [
+    {
+      "name": "validate-workflow",
+      "summary": "Validate an ad-hoc workflow definition against the platform contract.",
+      "when": "When validating or repairing a StateGraphConfig before run_adhoc_workflow, including Operation parameterMappings and harness commands.",
+      "keywords": [
+        "workflow",
+        "parameterMappings",
+        "run_adhoc_workflow",
+        "StateGraphConfig"
+      ]
+    },
+    {
+      "name": "review-pr",
+      "summary": "Review a pull request for reachable correctness defects using current source and evidence.",
+      "when": "When asked to adversarially review or verify a code pull request or rebased patch. Do not use for implementing unrelated features.",
+      "keywords": [
+        "review",
+        "adversarial",
+        "pull request",
+        "rebase"
+      ]
+    },
+    {
+      "name": "profile-gpu",
+      "summary": "Profile GPU kernels and attribute measured runtime to concrete bottlenecks.",
+      "when": "When running a GPU profiling capture or diagnosing GPU kernel performance from measurements; not compile-only work or a code review.",
+      "keywords": [
+        "profile",
+        "profiling",
+        "rocprof",
+        "bottleneck"
+      ]
+    },
+    {
+      "name": "mobile-release",
+      "summary": "Build and verify an Android APK for a mobile application release.",
+      "when": "When shipping a mobile release, building a release APK, or auditing the mobile release procedure. Not ordinary mobile feature editing.",
+      "keywords": [
+        "mobile release",
+        "apk",
+        "android release"
+      ]
+    },
+    {
+      "name": "audit-artifacts",
+      "summary": "Audit generated build artifacts and scratch trees before disk cleanup.",
+      "when": "When inventorying or pruning generated build and scratch files for disk cleanup. Keep authored files and prove recovery before deletion.",
+      "keywords": [
+        "disk cleanup",
+        "prune",
+        "artifact audit",
+        "scratch cleanup"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "terms": [
+        "workflow"
+      ],
+      "scores": {
+        "validate-workflow": 0.6000000238418579,
+        "review-pr": 0.6200000047683716,
+        "profile-gpu": 0.6600000262260437,
+        "mobile-release": 0.5799999833106995,
+        "audit-artifacts": 0.6600000262260437
+      },
+      "gold": [],
+      "historical": true
+    },
+    {
+      "terms": [
+        "adversarial",
+        "rebase",
+        "review"
+      ],
+      "scores": {
+        "validate-workflow": 0.5799999833106995,
+        "review-pr": 0.7699999809265137,
+        "profile-gpu": 0.5699999928474426,
+        "mobile-release": 0.5799999833106995,
+        "audit-artifacts": 0.6399999856948853
+      },
+      "gold": [
+        "review-pr"
+      ],
+      "historical": true
+    },
+    {
+      "terms": [],
+      "scores": {
+        "validate-workflow": 0.6600000262260437,
+        "review-pr": 0.6700000166893005,
+        "profile-gpu": 0.6899999976158142,
+        "mobile-release": 0.5899999737739563,
+        "audit-artifacts": 0.7200000286102295
+      },
+      "gold": [],
+      "historical": true
+    },
+    {
+      "terms": [],
+      "scores": {
+        "validate-workflow": 0.6899999976158142,
+        "review-pr": 0.6800000071525574,
+        "profile-gpu": 0.6299999952316284,
+        "mobile-release": 0.6200000047683716,
+        "audit-artifacts": 0.7300000190734863
+      },
+      "gold": [],
+      "historical": true
+    },
+    {
+      "terms": [],
+      "scores": {
+        "validate-workflow": 0.6399999856948853,
+        "review-pr": 0.6899999976158142,
+        "profile-gpu": 0.5699999928474426,
+        "mobile-release": 0.6000000238418579,
+        "audit-artifacts": 0.6800000071525574
+      },
+      "gold": [],
+      "historical": true
+    },
+    {
+      "terms": [],
+      "scores": {
+        "validate-workflow": 0.6899999976158142,
+        "review-pr": 0.6299999952316284,
+        "profile-gpu": 0.7099999785423279,
+        "mobile-release": 0.5899999737739563,
+        "audit-artifacts": 0.6899999976158142
+      },
+      "gold": [],
+      "historical": true
+    },
+    {
+      "terms": [
+        "adversarial",
+        "review"
+      ],
+      "scores": {
+        "validate-workflow": 0.699999988079071,
+        "review-pr": 0.7599999904632568,
+        "profile-gpu": 0.6499999761581421,
+        "mobile-release": 0.6399999856948853,
+        "audit-artifacts": 0.6899999976158142
+      },
+      "gold": [
+        "review-pr"
+      ],
+      "historical": true
+    },
+    {
+      "terms": [
+        "adversarial",
+        "review"
+      ],
+      "scores": {
+        "validate-workflow": 0.6299999952316284,
+        "review-pr": 0.7200000286102295,
+        "profile-gpu": 0.6700000166893005,
+        "mobile-release": 0.6000000238418579,
+        "audit-artifacts": 0.6499999761581421
+      },
+      "gold": [
+        "review-pr"
+      ],
+      "historical": true
+    },
+    {
+      "terms": [
+        "review"
+      ],
+      "scores": {
+        "validate-workflow": 0.6000000238418579,
+        "review-pr": 0.699999988079071,
+        "profile-gpu": 0.7099999785423279,
+        "mobile-release": 0.6000000238418579,
+        "audit-artifacts": 0.6700000166893005
+      },
+      "gold": [
+        "review-pr"
+      ],
+      "historical": true
+    },
+    {
+      "terms": [
+        "adversarial",
+        "review",
+        "review-pr"
+      ],
+      "scores": {
+        "validate-workflow": 0.6800000071525574,
+        "review-pr": 0.7599999904632568,
+        "profile-gpu": 0.6800000071525574,
+        "mobile-release": 0.6299999952316284,
+        "audit-artifacts": 0.6899999976158142
+      },
+      "gold": [
+        "review-pr"
+      ],
+      "historical": true
+    },
+    {
+      "terms": [
+        "review",
+        "review-pr"
+      ],
+      "scores": {
+        "validate-workflow": 0.6700000166893005,
+        "review-pr": 0.7699999809265137,
+        "profile-gpu": 0.6000000238418579,
+        "mobile-release": 0.6200000047683716,
+        "audit-artifacts": 0.6499999761581421
+      },
+      "gold": [
+        "review-pr"
+      ],
+      "historical": true
+    },
+    {
+      "terms": [],
+      "scores": {
+        "validate-workflow": 0.7200000286102295,
+        "review-pr": 0.6600000262260437,
+        "profile-gpu": 0.6000000238418579,
+        "mobile-release": 0.6000000238418579,
+        "audit-artifacts": 0.6200000047683716
+      },
+      "gold": [],
+      "historical": true
+    },
+    {
+      "terms": [],
+      "scores": {
+        "validate-workflow": 0.6899999976158142,
+        "review-pr": 0.6200000047683716,
+        "profile-gpu": 0.6499999761581421,
+        "mobile-release": 0.5600000023841858,
+        "audit-artifacts": 0.6499999761581421
+      },
+      "gold": [],
+      "historical": true
+    },
+    {
+      "terms": [],
+      "scores": {
+        "validate-workflow": 0.6800000071525574,
+        "review-pr": 0.6200000047683716,
+        "profile-gpu": 0.6299999952316284,
+        "mobile-release": 0.5799999833106995,
+        "audit-artifacts": 0.6399999856948853
+      },
+      "gold": [],
+      "historical": true
+    },
+    {
+      "terms": [],
+      "scores": {
+        "validate-workflow": 0.5799999833106995,
+        "review-pr": 0.6499999761581421,
+        "profile-gpu": 0.5199999809265137,
+        "mobile-release": 0.550000011920929,
+        "audit-artifacts": 0.6200000047683716
+      },
+      "gold": [],
+      "historical": true
+    },
+    {
+      "terms": [],
+      "scores": {
+        "validate-workflow": 0.6000000238418579,
+        "review-pr": 0.5799999833106995,
+        "profile-gpu": 0.6399999856948853,
+        "mobile-release": 0.5400000214576721,
+        "audit-artifacts": 0.6200000047683716
+      },
+      "gold": [],
+      "historical": true
+    },
+    {
+      "terms": [
+        "profile",
+        "profiling"
+      ],
+      "scores": {
+        "validate-workflow": 0.6000000238418579,
+        "review-pr": 0.5699999928474426,
+        "profile-gpu": 0.75,
+        "mobile-release": 0.5099999904632568,
+        "audit-artifacts": 0.6200000047683716
+      },
+      "gold": [
+        "profile-gpu"
+      ],
+      "historical": true
+    },
+    {
+      "terms": [],
+      "scores": {
+        "validate-workflow": 0.6000000238418579,
+        "review-pr": 0.6100000143051147,
+        "profile-gpu": 0.7099999785423279,
+        "mobile-release": 0.550000011920929,
+        "audit-artifacts": 0.6100000143051147
+      },
+      "gold": [],
+      "historical": true
+    },
+    {
+      "terms": [],
+      "scores": {
+        "validate-workflow": 0.5799999833106995,
+        "review-pr": 0.6299999952316284,
+        "profile-gpu": 0.6899999976158142,
+        "mobile-release": 0.5299999713897705,
+        "audit-artifacts": 0.6700000166893005
+      },
+      "gold": [],
+      "historical": true
+    },
+    {
+      "terms": [
+        "workflow"
+      ],
+      "scores": {
+        "validate-workflow": 0.5899999737739563,
+        "review-pr": 0.5699999928474426,
+        "profile-gpu": 0.5299999713897705,
+        "mobile-release": 0.5799999833106995,
+        "audit-artifacts": 0.6299999952316284
+      },
+      "gold": [],
+      "historical": true
+    },
+    {
+      "terms": [
+        "scratch cleanup"
+      ],
+      "scores": {
+        "validate-workflow": 0.6399999856948853,
+        "review-pr": 0.6499999761581421,
+        "profile-gpu": 0.6700000166893005,
+        "mobile-release": 0.5799999833106995,
+        "audit-artifacts": 0.6700000166893005
+      },
+      "gold": [],
+      "historical": true
+    },
+    {
+      "terms": [],
+      "scores": {
+        "validate-workflow": 0.6299999952316284,
+        "review-pr": 0.6600000262260437,
+        "profile-gpu": 0.5899999737739563,
+        "mobile-release": 0.6000000238418579,
+        "audit-artifacts": 0.699999988079071
+      },
+      "gold": [],
+      "historical": true
+    },
+    {
+      "terms": [
+        "StateGraphConfig",
+        "adversarial",
+        "parameterMappings",
+        "profile",
+        "review",
+        "run_adhoc_workflow",
+        "workflow"
+      ],
+      "scores": {
+        "validate-workflow": 0.8700000047683716,
+        "review-pr": 0.6299999952316284,
+        "profile-gpu": 0.5600000023841858,
+        "mobile-release": 0.5799999833106995,
+        "audit-artifacts": 0.6100000143051147
+      },
+      "gold": [
+        "validate-workflow"
+      ],
+      "historical": true
+    },
+    {
+      "terms": [
+        "apk",
+        "mobile release",
+        "mobile-release"
+      ],
+      "scores": {
+        "validate-workflow": 0.6000000238418579,
+        "review-pr": 0.6299999952316284,
+        "profile-gpu": 0.5600000023841858,
+        "mobile-release": 0.800000011920929,
+        "audit-artifacts": 0.6200000047683716
+      },
+      "gold": [
+        "mobile-release"
+      ],
+      "historical": true
+    },
+    {
+      "terms": [
+        "mobile release",
+        "mobile-release",
+        "workflow"
+      ],
+      "scores": {
+        "validate-workflow": 0.6100000143051147,
+        "review-pr": 0.6200000047683716,
+        "profile-gpu": 0.5199999809265137,
+        "mobile-release": 0.7200000286102295,
+        "audit-artifacts": 0.5899999737739563
+      },
+      "gold": [
+        "mobile-release"
+      ],
+      "historical": true
+    },
+    {
+      "terms": [
+        "disk cleanup"
+      ],
+      "scores": {
+        "validate-workflow": 0.6000000238418579,
+        "review-pr": 0.6299999952316284,
+        "profile-gpu": 0.5899999737739563,
+        "mobile-release": 0.5899999737739563,
+        "audit-artifacts": 0.9200000166893005
+      },
+      "gold": [
+        "audit-artifacts"
+      ],
+      "historical": false
+    },
+    {
+      "terms": [
+        "prune"
+      ],
+      "scores": {
+        "validate-workflow": 0.5699999928474426,
+        "review-pr": 0.6800000071525574,
+        "profile-gpu": 0.5699999928474426,
+        "mobile-release": 0.6000000238418579,
+        "audit-artifacts": 0.800000011920929
+      },
+      "gold": [
+        "audit-artifacts"
+      ],
+      "historical": false
+    },
+    {
+      "terms": [
+        "profile",
+        "profiling"
+      ],
+      "scores": {
+        "validate-workflow": 0.5400000214576721,
+        "review-pr": 0.5600000023841858,
+        "profile-gpu": 0.7099999785423279,
+        "mobile-release": 0.6200000047683716,
+        "audit-artifacts": 0.6100000143051147
+      },
+      "gold": [],
+      "historical": false
+    },
+    {
+      "terms": [],
+      "scores": {
+        "validate-workflow": 0.36000001430511475,
+        "review-pr": 0.3799999952316284,
+        "profile-gpu": 0.4000000059604645,
+        "mobile-release": 0.38999998569488525,
+        "audit-artifacts": 0.3700000047683716
+      },
+      "gold": [],
+      "historical": false
+    },
+    {
+      "terms": [
+        "review"
+      ],
+      "scores": {
+        "validate-workflow": 0.38999998569488525,
+        "review-pr": 0.5199999809265137,
+        "profile-gpu": 0.4399999976158142,
+        "mobile-release": 0.4399999976158142,
+        "audit-artifacts": 0.4699999988079071
+      },
+      "gold": [],
+      "historical": false
+    },
+    {
+      "terms": [
+        "parameterMappings",
+        "workflow"
+      ],
+      "scores": {
+        "validate-workflow": 0.8199999928474426,
+        "review-pr": 0.6200000047683716,
+        "profile-gpu": 0.5799999833106995,
+        "mobile-release": 0.5799999833106995,
+        "audit-artifacts": 0.6600000262260437
+      },
+      "gold": [
+        "validate-workflow"
+      ],
+      "historical": false
+    }
+  ]
+}

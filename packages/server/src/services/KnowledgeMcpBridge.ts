@@ -19,7 +19,7 @@ export const KNOWLEDGE_MCP_NAME = 'syndatis_knowledge';
 export const KNOWLEDGE_MCP_TOKEN_ENV = 'SYNDATIS_KB_MCP_TOKEN';
 const READ_TOOLS = new Set([
   'kb_query', 'kb_get', 'kb_topics', 'kb_find_conflicts', 'kb_pending_conflicts',
-  'activity_query', 'activity_get', 'session_list', 'session_history', 'guideline_search',
+  'activity_query', 'activity_get', 'session_list', 'session_history', 'guideline_search', 'skill_list', 'skill_read',
   DELIVERABLE_LIST_TOOL_NAME, ...ARTIFACT_READ_TOOL_NAMES,
 ]);
 /**
@@ -41,7 +41,7 @@ const NARROWING: Record<string, string> = {
   guideline_search: 'Give narrower keywords or lower `limit`.',
 };
 /** Writes that only add: nothing already on file is replaced or taken out of circulation. */
-const ADDITIVE_TOOLS = new Set(['kb_add', 'activity_log', 'guideline_add', ARTIFACT_CREATE_TOOL_NAME]);
+const ADDITIVE_TOOLS = new Set(['kb_add', 'activity_log', 'guideline_add', 'skill_add', 'skill_use', ARTIFACT_CREATE_TOOL_NAME]);
 /**
  * One acquire's longest wait through the bridge. Codex gives up on an MCP call
  * after 60 s by default; a waiter the queue kept after that would be granted

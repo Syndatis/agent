@@ -25,6 +25,7 @@ export { GrizabellaClient, type GrizabellaClientOptions } from './GrizabellaClie
 
 export interface KnowledgeBaseConfig {
   enabled: boolean;
+  skillsEnabled: boolean;
   command: string;
   args: string[];
   dbPath: string;
@@ -53,6 +54,8 @@ export function resolveKnowledgeConfig(
   const disabled = env.SYNDATIS_KB_DISABLED === '1' || pluginConfig.enabled === false;
   return {
     enabled: !disabled,
+    skillsEnabled: !disabled && (env.SYNDATIS_KB_SKILLS_ENABLED === '1' ||
+      (env.SYNDATIS_KB_SKILLS_ENABLED !== '0' && pluginConfig.skillsEnabled !== false)),
     command: str(env.SYNDATIS_KB_COMMAND) ?? str(pluginConfig.command) ?? DEFAULT_KB_COMMAND,
     args: Array.isArray(pluginConfig.args) ? pluginConfig.args.filter((a): a is string => typeof a === 'string') : [],
     dbPath: str(env.SYNDATIS_KB_DB_PATH) ?? str(pluginConfig.dbPath) ?? path.join(FileService.getSynagentDir(), 'knowledge', 'db'),

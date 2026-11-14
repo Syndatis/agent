@@ -138,6 +138,16 @@ internal writers and migrations go through `add` and skip all of it.
 - **Size.** Content over 4,000 characters is refused, saying to split it or to
   put the long text in a file and cite the path; the protocol asks for 1,500
   or less. One session had filed a repository file by file, 2–11 KB each.
+  Agent merge, conflict and guideline tools enforce the same ceiling before
+  writing or superseding any source. The owner's direct API remains exempt.
+- **Global fields.** Local paths, session IDs and the recognised LAN-address
+  pattern are checked in authored metadata and evidence as well as title and
+  content. An update checks its effective scope and inherited fields even
+  when `scope` is omitted; re-file legacy local knowledge into its project
+  or replace the local evidence with a portable source. Merge/conflict checks
+  include inherited evidence and tags. This syntactic guard cannot establish
+  that a claim holds everywhere or detect every customer name: the writer
+  remains responsible for scope and confidentiality.
 
 Every write answers `{ok, id, path}` plus what is particular to it (`scope`,
 `supersedes`, `related`, `hint`), never the entry.
@@ -178,6 +188,69 @@ of three states:
 - `conflict` — a consolidated entry carrying two positions the evidence could
   not settle. Returned by queries **with a warning**, listed for the user,
   until someone resolves it.
+
+### Bounded lineage through `kb_get`
+
+`kb_get({id, history: true})` appends metadata rows and labelled stored edges.
+Without `history` (or with `false`), its existing full-entry/direct-link answer
+is unchanged. `ids` also accepts the option, with the same scope checks.
+Every lineage payload says **provenance, not valid-time history**: `created_at`
+is inherited across revisions and a superseded object's `updated_at` is
+rewritten. Neither timestamp defines a validity interval.
+
+The underlying read-only API is
+`KnowledgeBase.history(id, {maxNodes?, visibleTo?})`. It returns the starting
+`id`, `note`, metadata-only `nodes` in breadth-first discovery order, stored
+`edges` (`id`, `from`, `to`, `relation`, exact `properties` including `reason`),
+`cycles`, `hidden`, `missing`, `counts`, `maxNodes` and `truncated`. Nodes carry
+`id`, `version`, `status`, `updatedAt`, `type`, `topic`, `path`, `title`; full
+claims and creation dates are excluded. Retired entries use the existing
+`superseded` status and have no replacement edge.
+
+Both directions of `SUPERSEDES` are followed, including merge parents and
+replacements of an old entry. Incoming and outgoing `CONFLICTS_WITH` rows
+are included as labelled links to visible endpoint metadata, without expanding
+those endpoints through the conflict. Only stored relation rows produce edges;
+versions, timestamps and `supersededBy` never fabricate a link. Directed
+SUPERSEDES back edges are reported in `cycles`; a merge's converging paths
+are ordinary revisits, not cycles. Each reachable lineage node is expanded
+at most once.
+
+The default budget is **64 entry reads**, with a hard maximum of **128**
+(finite values are floored and clamped to 1–128; nonfinite values use 64).
+The November 14 audit, section 5, measured 42 ancestor nodes including the
+start and 357 revisions with multiple parents, with no cycles or dangling
+targets. 64 leaves headroom over that measured depth; successors and merge
+branches can still exceed it. Hidden, missing and conflict endpoints spend
+the same budget. Per direction only `maxNodes` relation rows are consumed
+plus an overflow sentinel, and at most `4 * maxNodes` distinct relation rows
+are examined across the walk. The existing store adapter may fetch all
+incident rows before applying its limit; this does not promise a server-side
+byte limit or introduce a new engine capability.
+
+Visibility uses the existing scope filter (global plus `visibleTo`'s project
+and task). An invisible or nonexistent start gets the same unavailable error;
+the tool reuses its existing by-id guard. Hidden and missing endpoints and
+their incident edges are omitted, counted once when read, and never traversed.
+The walk does not splice across them. `truncated` signals an omitted endpoint,
+an exhausted budget with work left, or relation overflow. Counts describe
+only the bounded observation, not the total size of a hidden/unread graph:
+`examined` counts entry reads, `expanded` lineage expansions, `relations`
+distinct rows examined, `nodes` and `edges` returned items. Absence of a cycle
+in a truncated result does not establish absence elsewhere.
+
+The tool renders one-line node and edge rows (including stored relation ids
+and labels). Display paths, titles and properties are limited to 100, 160 and
+240 characters respectively; shortened fields carry `displayShortened` and
+`truncated`. The API retains complete metadata and properties. The whole
+serialized history-enabled answer is fitted to **39,000 characters**, below
+the bridge's 40,000-character bound: omit later requested entries first, then
+reduce lineage nodes and their edges, with a `truncated` flag and a hint to
+request one node without history. A single entry whose own content cannot
+fit returns a bounded error and the provenance note. Ordinary reads keep their
+existing bridge behaviour. Tests include the measured 42-node depth with
+4,000-character content and an adversarial fixture with long escaped fields;
+the budget is asserted on the actual serialized tool result.
 
 ## The engine
 
@@ -251,6 +324,7 @@ optional):
 ```json
 {
   "enabled": true,
+  "skillsEnabled": true,
   "command": "grizabella-mcp",
   "args": [],
   "dbPath": "~/.synagent/knowledge/db",
@@ -264,11 +338,39 @@ Environment overrides: `SYNDATIS_KB_DISABLED=1`, `SYNDATIS_KB_COMMAND`,
 `SYNDATIS_KB_DB_PATH`, `SYNDATIS_KB_CONSOLIDATION_DISABLED=1`.
 `SYNDATIS_DEBUG_KB=1` echoes the server's stderr.
 
+Changing `embeddingModel` does **not** migrate an existing database. It is
+used when creating `KnowledgeEntryV2_search`; an existing definition and its
+vectors keep their original model. `similarityScale` and `minRelevance` must
+also be calibrated for that model and pooling method. The installed
+Grizabella 0.8.1 Hugging Face adapter uses mean pooling, unnormalised vectors
+and the same encoding for queries and documents. A model requiring CLS or
+last-token pooling or a query instruction needs an adapter change as well
+as a model name. Several embedding definitions can coexist in the engine,
+but this application selects the fixed `KnowledgeEntryV2_search` name.
+
+An embedding migration must be rehearsed on a separate database directory:
+export SQLite objects and relations, create a fresh schema with the selected
+embedding definition, import objects with their IDs and properties intact,
+then relations; verify object IDs, versions, scope counts, history links and
+vector coverage. Run a labelled retrieval set before choosing score floors
+or duplicate thresholds. Keep the original directory for rollback. A switch
+of the server's configured directory requires an explicitly scheduled
+restart; never open a second writer against the live three-tier directory.
+Keep `useGpu: false` for CPU evaluation. The November 14 audit exercises
+alternative models on a copied SQLite corpus, not the live base.
+
 When the engine cannot start, every knowledge tool answers
 `{ "ok": false, "error": "Knowledge base unavailable: …" }` with the install
 hint, agents carry on without it, and the prompt section is left out. A
 failed start is remembered for a minute so a burst of calls does not spawn a
 Python process each.
+
+A failure of semantic search falls back to keyword matching. `kb_query`
+marks that answer `searchMode: "keyword"` and explains that an empty answer
+does not establish absence. A new engine connection allows semantic search
+and the duplicate probe to recover; the fallback does not permanently
+disable them for the lifetime of the application. Stores without a connection
+epoch retain the fallback until the base is recreated.
 
 Known engine quirk (Grizabella 0.6.1 with fastmcp 2.14): the `tools/list`
 response cannot be serialised because `execute_complex_query`'s recursive
@@ -284,7 +386,7 @@ with three abilities:
 
 | ability | tools |
 |---|---|
-| `knowledge:read` | `kb_query` (by keys and/or a free-text `question`; brief hits), `kb_get` (entries in full with their history links; `id` or `ids`), `kb_topics` (what is on file); `activity_query` (one line per entry), `activity_get` (one entry's details), `session_list`, `session_history` (see *The activity log and session history*) |
+| `knowledge:read` | `kb_query` (by keys and/or a free-text `question`; brief hits), `kb_get` (entries in full with direct links; `id` or `ids`, optional `history: true` for bounded provenance), `kb_topics` (what is on file); `activity_query` (one line per entry), `activity_get` (one entry's details), `session_list`, `session_history` (see *The activity log and session history*) |
 | `knowledge:write` | `kb_add`, `kb_update` (new version + reason), `kb_retire`; `activity_log` |
 | `knowledge:curate` | `kb_find_conflicts`, `kb_resolve`, `kb_merge`, `kb_flag_conflict`, `kb_pending_conflicts` |
 
@@ -452,6 +554,15 @@ Configuration is the `consolidation` key of `knowledge-base.json` (`nightly`,
 `maxClustersPerRun`). By hand: `POST /api/knowledge/duplicates/sweep`,
 `GET /api/knowledge/duplicates`, `POST /api/knowledge/consolidation/run`.
 
+## Skills
+
+[Skills](skills.md) are durable procedures with applicability and optional text
+files. They share entry scopes and version history, are selected for matching
+user/assignment/state prompts without an LLM call, and expose `skill_add`,
+`skill_update`, `skill_list`, `skill_read` and `skill_use`. They stay outside
+claim queries and consolidation. The linked guide covers the prompt and file
+budgets, measured relevance floor, lifecycle, configuration and limitations.
+
 ## Guidelines
 
 Standing instructions for delegated work are entries of type `guideline`,
@@ -472,7 +583,9 @@ A guideline whose `applies:` keywords name a coding agent (`claude-code`,
 `codex`) goes only to delegations to that agent (`suitsProvider`); a persona
 subagent gets it regardless, and the decision cache is keyed by provider. In
 the week to 2026-11-01 the Claude Code absolute-paths guideline reached 15
-Codex runs and none of the 63 Claude Code runs.
+Codex runs and none of the 63 Claude Code runs. Both keyword and semantic
+candidate lists must obey the provider filter: semantic matches cannot
+reintroduce a guideline excluded from the supplied candidate set.
 
 The model's answers are read strictly. A keyword answer that is tool-call
 markup, code, JSON or prose (`parseKeywords`), or a choice whose first line is
@@ -485,8 +598,10 @@ no model call: up to 3 entries, records included, at relevance 0.80 or more and
 never a guideline already listed, go after the guidelines under "Relevant
 knowledge", one line each (id, title, path, excerpt; a record with its day),
 1,200 characters in all. The result reports them as `knowledgeAdded`. With no
-guideline visible no keywords are extracted, so nothing is listed; a store
-without similarity search adds nothing either.
+guideline visible, keywords come directly from the assignment without a
+model call. A store without similarity search adds no briefing. These brief
+excerpts locate claims; a delegate must still read any entry it relies on
+with `kb_get` and check its version and evidence against the current source.
 
 ## Two views of the base
 

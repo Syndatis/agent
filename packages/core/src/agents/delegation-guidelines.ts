@@ -357,7 +357,7 @@ export async function withGuidelines(
     const visibleTo = guidelineVisibility();
     const visible = (await visibleGuidelines(kb, visibleTo)).filter((g) => suitsProvider(g, options.provider));
     // No model calls when there is nothing to choose from.
-    if (visible.length === 0) return unchanged();
+    if (visible.length === 0) return withKnowledge(unchanged(undefined, instructionTerms(instruction, [])), kb, visibleTo);
 
     let seen: Map<string, GuidedInstruction> | undefined;
     if (host) {

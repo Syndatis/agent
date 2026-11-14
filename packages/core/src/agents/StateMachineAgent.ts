@@ -4,6 +4,7 @@ import { LLMExecutor, Response, StreamingChunk, Tool } from '../classes/LLMExecu
 import { Instrumentation, InstrumentationEventType } from '../lib/instrumentation.js';
 import { runWithWorkingDirectory } from '../lib/working-directory.js';
 import { appendKnowledgeContext, type KnowledgeScopeContext } from '../plugins/builtin/knowledge-base/index.js';
+import { runWithSkillContext, SkillContext } from '../plugins/builtin/knowledge-base/skills-context.js';
 import { ConnectionService } from '../services/ConnectionService.js';
 import { appendRules } from '../services/rules.js';
 import { WorkflowMemoryStore } from '../services/WorkflowMemoryStore.js';
@@ -1116,6 +1117,8 @@ export default class StateMachineAgent extends LLMAgent {
          transitionTools.forEach(registerTool);
      }
 
+    private readonly skills = new SkillContext();
+
     public async execute(input: Record<string, any> = {}): Promise<Response> {
          let error: Error | null = null;
          let resultContent: string;
@@ -1286,6 +1289,7 @@ export default class StateMachineAgent extends LLMAgent {
              iterations = this.iterationCount;
              throw error; // Re-throw after capturing state
          } finally {
+             await this.skills.dispose().catch(() => {});
              // Generate error summary if any errors occurred
              if (this._error) {
                  const errorSummary = `Errors occurred during execution:\n${this._error}`;
@@ -1719,6 +1723,11 @@ export default class StateMachineAgent extends LLMAgent {
               prompt = await this.getPromptForState(currentStateObj);
           }
 
+          await this.skills.prepare(prompt, { visibleTo: this.workspaceScope ?? getWorkspaceScope(), workingDirectory: this.workingDirectory,
+            notice: (message) => this.instrumentation?.emit({ type: InstrumentationEventType.ExecutorNotice,
+              data: { kind: 'skill_applied', message }, emitter: this.name }),
+          });
+
           // Inject interaction history from previous states so the LLM has
           // context about earlier user requests even when history: "clear"
           // wiped the message history between states.
@@ -1726,6 +1735,12 @@ export default class StateMachineAgent extends LLMAgent {
           if (interactionHistoryText) {
               prompt = `${interactionHistoryText}\n\n---\n\n${prompt}`;
           }
+
+          this.ensureRulesContext();
+          this.ensureKnowledgeContext();
+          const executor = this.getExecutor();
+          executor.setSystemPrompt(appendKnowledgeContext(executor.getSystemPrompt() ?? '', this.describeScope(),
+            { protocol: false, skills: this.skills.section }).prompt);
 
           // Proactive context compaction: if the projected token count
           // for {existing history + this prompt} crosses 75% of the
@@ -1761,15 +1776,13 @@ export default class StateMachineAgent extends LLMAgent {
              // file:search / shell:exec, and any nested delegate subagent
              // that sets its own) resolves relative paths against the
              // workflow's target directory instead of the server's cwd.
-             this.ensureRulesContext();
-             this.ensureKnowledgeContext();
-             const result = await runWithWorkspaceScope(this.workspaceScope, () =>
+             const result = await runWithSkillContext(this.skills, () => runWithWorkspaceScope(this.workspaceScope, () =>
                  runWithWorkingDirectory(this.workingDirectory, () =>
                      this.chunkHandler
                          ? this.getExecutor().executeStreaming(prompt, this.chunkHandler)
                          : this.getExecutor().execute(prompt),
                  ),
-             );
+             ));
              // The executor's AbortController rejects with an
              // "Execution aborted" / "Execution interrupted" message
              // when interrupt() is called mid-call. That lands in our

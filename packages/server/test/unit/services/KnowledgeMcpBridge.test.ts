@@ -108,7 +108,7 @@ test('Streamable HTTP exposes native tools, instructions, scoped reads and attri
   expect(client.getInstructions()).toBeUndefined();
   expect(lease.instructions.split('## Knowledge base').length - 1).toBe(1);
   const listed = (await client.listTools()).tools;
-  expect(listed).toHaveLength(26);
+  expect(listed).toHaveLength(31);
   const hints = Object.fromEntries(listed.map((t) => [t.name, t.annotations]));
   expect(hints.deliverable_publish).toMatchObject({ readOnlyHint: false, destructiveHint: true });
   expect(hints.deliverable_list).toMatchObject({ readOnlyHint: true, destructiveHint: false });
@@ -164,6 +164,29 @@ test('read-only coding runs can list deliverables but cannot publish through MCP
   expect(lease.instructions).toContain('this run cannot publish files or change artifacts');
   await expect(call(client, 'deliverable_publish', { name: 'bad.md', content: 'bad' })).rejects.toThrow();
   expect((await call(client, 'deliverable_list')).ok).toBe(true);
+});
+
+test.each(['codex', 'claude-code'])('%s can update and curate knowledge through a read-only workspace grant', async (provider) => {
+  const lease = bridge.issue({ projectId: 'other', taskId: 'other:default', sessionId: `curator-${provider}`, provider, projectDirectory: directory, readOnly: true });
+  grants.push(lease);
+  const client = await connect(lease);
+  const names = (await client.listTools()).tools.map((tool) => tool.name);
+  expect(names).toEqual(expect.arrayContaining(['kb_query', 'kb_get', 'kb_add', 'kb_update', 'kb_merge', 'kb_resolve', 'kb_flag_conflict', 'kb_retire']));
+  const first = await call(client, 'kb_add', { type: 'project', topic: 'bridge', title: 'First', content: 'A scoped claim.' });
+  const updated = await call(client, 'kb_update', { id: first.id, reason: 'Verify correction', content: 'A corrected scoped claim.' });
+  expect(updated).toMatchObject({ ok: true, supersedes: first.id, scope: 'project:other' });
+  const second = await call(client, 'kb_add', { type: 'project', topic: 'bridge', title: 'Second', content: 'Another part of the claim.' });
+  const merged = await call(client, 'kb_merge', { ids: `${updated.id},${second.id}`, title: 'Combined', content: 'One portable statement.', reason: 'Same subject' });
+  expect(merged).toMatchObject({ ok: true, superseded: [updated.id, second.id] });
+  const full = await call(client, 'kb_get', { id: merged.id });
+  expect(full.entry).toMatchObject({ scope: 'project:other', origin: `${provider}:curator-${provider}` });
+  expect(full.relations.supersedes.sort()).toEqual([updated.id, second.id].sort());
+  await expect(call(client, 'kb_add', { type: 'project', topic: 'bridge', title: 'Forged', content: 'No.', scopeId: 'general' })).rejects.toThrow();
+  const { kb } = await openKnowledgeBase();
+  const hidden = await kb!.add({ type: 'project', topic: 'bridge', title: 'Hidden', content: 'Other scope.', scope: 'project', scopeId: 'general' });
+  expect(await call(client, 'kb_merge', { ids: `${merged.id},${hidden.id}`, title: 'Leak', content: 'No.', reason: 'No.' }))
+    .toMatchObject({ ok: false, isError: true });
+  expect((await kb!.get(hidden.id))?.status).toBe('active');
 });
 
 test('a coding tool publishes a file, another run lists it, and the returned link serves it without a login', async () => {
@@ -363,4 +386,34 @@ test('only advertises secure remote endpoints and requires a complete TLS config
     expect(() => resolveKnowledgeMcpUrl({ SYNDATIS_KB_MCP_URL: url })).toThrow();
   }
   expect(() => createServerListener(app, { SYNDATIS_TLS_CERT_FILE: '/missing' })).toThrow('both');
+});
+
+test('skill tools preserve scoped filing and explicit use over the coding MCP bridge', async () => {
+  const { SkillContext } = await import('@syndatis-agent/core/plugins/builtin/knowledge-base/skills-context');
+  const context = new SkillContext(); const notices: string[] = [];
+  const lease = issue(); const client = await connect(lease);
+  const listed = (await client.listTools()).tools;
+  const hints = Object.fromEntries(listed.map((t) => [t.name, t.annotations]));
+  expect(hints.skill_list).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+  expect(hints.skill_read).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+  expect(hints.skill_use).toMatchObject({ readOnlyHint: false, destructiveHint: false });
+  const added = await call(client, 'skill_add', { name: 'bridge-check', summary: 'Check an API contract.', when: 'When verifying the API contract.', keywords: 'contract',
+    body: 'Inspect the request and response shapes.', files: JSON.stringify([{ path: 'example.txt', text: 'wire\n' }]) });
+  expect(added).toMatchObject({ ok: true, scope: 'project', scopeId: 'general' });
+  try {
+    await context.prepare('hello', { sessionId: 'test-general', workingDirectory: directory,
+      visibleTo: { projectId: 'general', taskId: 'general:default' }, notice: (message) => notices.push(message) });
+    const used = await call(client, 'skill_use', { id: added.id });
+    expect(used).toMatchObject({ ok: true, instruction: expect.stringContaining('Inspect the request and response shapes.'), directory: expect.any(String) });
+    expect(readFileSync(join(used.directory, 'example.txt'), 'utf8')).toBe('wire\n');
+    expect(notices).toHaveLength(1);
+    const other = await connect(issue('other'));
+    expect((await call(other, 'skill_list')).skills).toEqual([]);
+    expect(await call(other, 'skill_read', { id: added.id })).toMatchObject({ ok: false });
+    expect(await call(other, 'skill_use', { id: added.id })).toMatchObject({ ok: false });
+    expect((await call(client, 'kb_query')).entries).toEqual([]);
+    expect((await call(client, 'kb_query', { type: 'skill' })).entries).toHaveLength(1);
+    await call(client, 'kb_retire', { id: added.id, reason: 'fixture complete' });
+    expect(await call(client, 'skill_use', { id: added.id })).toMatchObject({ ok: false });
+  } finally { await context.dispose(); }
 });

@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { MetadataCachingStore } from './MetadataCache.js';
+import { SKILL_FILE_TYPE, SKILL_TYPE, skillMetadata, skillSearchText } from './skill-format.js';
 import {
   checkClaimContent,
   DEFAULT_SUBTYPE,
@@ -27,6 +28,9 @@ import type {
   KnowledgeConfidence,
   KnowledgeEntry,
   KnowledgeEntryChanges,
+  KnowledgeHistory,
+  KnowledgeHistoryEdge,
+  KnowledgeHistoryOptions,
   KnowledgeQuery,
   KnowledgeScope,
   KnowledgeStatus,
@@ -39,6 +43,7 @@ import type {
   ScopeVisibility,
   StoreObject,
   StorePropertyDef,
+  StoreRelation,
 } from './types.js';
 
 /**
@@ -93,10 +98,10 @@ export const GUIDELINE_TYPE = 'guideline';
  * campaign's dated measurements are a log of one moment each, not claims to
  * crowd answers with or to group as conflicts.
  */
-const NON_CLAIM_TYPES = new Set([ACTIVITY_LOG_TYPE, GUIDELINE_TYPE, RECORD_TYPE]);
+const NON_CLAIM_TYPES = new Set([ACTIVITY_LOG_TYPE, GUIDELINE_TYPE, RECORD_TYPE, SKILL_TYPE, SKILL_FILE_TYPE]);
 
 /** Types written only by their own tools, never compared with what an agent files through kb_add. */
-const INTERNAL_TYPES = new Set([ACTIVITY_LOG_TYPE, GUIDELINE_TYPE]);
+const INTERNAL_TYPES = new Set([ACTIVITY_LOG_TYPE, GUIDELINE_TYPE, SKILL_TYPE, SKILL_FILE_TYPE]);
 
 /**
  * Whether a read that did not name a type should skip the non-claim types
@@ -128,6 +133,16 @@ const MAX_DUPLICATE_SCAN = 150;
 const NEAR_DUPLICATE_NEIGHBOURS = 3;
 /** Topic groups a survey returns with their entries; the rest are counted. */
 const MAX_CONFLICT_GROUPS = 40;
+/**
+ * .synagent/artifacts/kb-audit-2026-11-14/report.md, section 5, measured
+ * 42 ancestor nodes and 357 merge revisions. 64 reads cover that depth with
+ * headroom; 128 is the hard
+ * work ceiling. kb_get separately fits serialized answers below the bridge's
+ * 40,000-character cap, since metadata and relation reasons have no size bound.
+ */
+export const DEFAULT_HISTORY_NODES = 64;
+export const MAX_HISTORY_NODES = 128;
+
 /**
  * Grizabella's vector table holds only the embedding, not the object's
  * properties, so a similarity search cannot be filtered server-side: fetch
@@ -197,8 +212,9 @@ export interface FlagConflictInput {
 
 export class KnowledgeBase {
   private schemaReady: Promise<void> | null = null;
-  /** Set once the store's similarity search failed; text queries then use word overlap. */
+  /** A failed semantic search falls back until the engine connection changes. */
   private similarityUnavailable = false;
+  private similarityFailureEpoch: number | undefined;
   /** Every write goes through it, which is what keeps the topic index current without re-reading the base. */
   private readonly store: MetadataCachingStore;
 
@@ -207,6 +223,17 @@ export class KnowledgeBase {
     private readonly options: KnowledgeBaseOptions = {},
   ) {
     this.store = new MetadataCachingStore(store, KNOWLEDGE_OBJECT_TYPE, entryMetadata);
+  }
+
+  usesKeywordSearch(): boolean {
+    return this.similarityUnavailable;
+  }
+
+  private canSearchByMeaning(): boolean {
+    if (this.similarityUnavailable && this.store.connectionEpoch() !== this.similarityFailureEpoch) {
+      this.similarityUnavailable = false;
+    }
+    return !this.similarityUnavailable;
   }
 
   /** Create the object type, relation types and embedding once per store. */
@@ -375,6 +402,97 @@ export class KnowledgeBase {
     };
   }
 
+  /** A bounded walk of stored provenance, stopping at invisible or missing entries. */
+  async history(id: string, options: KnowledgeHistoryOptions = {}): Promise<KnowledgeHistory> {
+    const asked = options.maxNodes ?? DEFAULT_HISTORY_NODES;
+    const maxNodes = Number.isFinite(asked) ? Math.max(1, Math.min(MAX_HISTORY_NODES, Math.floor(asked))) : DEFAULT_HISTORY_NODES;
+    const visible = scopeFilter(options);
+    const result: KnowledgeHistory = {
+      id, note: 'provenance, not valid-time history', nodes: [], edges: [], cycles: [],
+      hidden: 0, missing: 0, maxNodes, truncated: false,
+      counts: { examined: 0, expanded: 0, relations: 0, nodes: 0, edges: 0 },
+    };
+    const checked = new Map<string, KnowledgeEntry | null>();
+    const read = async (entryId: string): Promise<KnowledgeEntry | null> => {
+      if (checked.has(entryId)) return checked.get(entryId)!;
+      if (checked.size >= maxNodes) { result.truncated = true; return null; }
+      const entry = await this.get(entryId);
+      checked.set(entryId, null);
+      result.counts.examined++;
+      if (!entry || !visible(entry)) {
+        if (entry) result.hidden++; else result.missing++;
+        result.truncated = true;
+        return null;
+      }
+      checked.set(entryId, entry);
+      const { id, version, status, updatedAt, type, topic, title } = entry;
+      result.nodes.push({ id, version, status, updatedAt, type, topic, title, path: `${type}/${topic}` });
+      return entry;
+    };
+    if (!await read(id)) throw new Error('Knowledge entry is unavailable in this session scope.');
+    const queue = [id];
+    const queued = new Set(queue);
+    const seenRelations = new Set<string>();
+    // Four incident directions; bound consumed rows per direction and across the walk.
+    const relationBudget = 4 * maxNodes;
+    for (let i = 0; i < queue.length; i++) {
+      const rows = await this.historyRelations(queue[i], maxNodes + 1);
+      result.counts.expanded++;
+      for (const row of rows.rows) {
+        if (seenRelations.has(row.id)) continue;
+        if (seenRelations.size >= relationBudget) { result.truncated = true; break; }
+        seenRelations.add(row.id);
+        result.counts.relations++;
+        const from = row.source_object_instance_id;
+        const to = row.target_object_instance_id;
+        const other = from === queue[i] ? to : from;
+        if (!await read(other)) continue;
+        result.edges.push({ id: row.id, from, to, relation: row.relation_type_name, properties: { ...row.properties } });
+        if (row.relation_type_name === SUPERSEDES_RELATION && !queued.has(other)) {
+          queued.add(other);
+          queue.push(other);
+        }
+      }
+      if (rows.truncated) result.truncated = true;
+      if (seenRelations.size >= relationBudget) {
+        if (i + 1 < queue.length) result.truncated = true;
+        break;
+      }
+    }
+    const outgoing = new Map<string, KnowledgeHistoryEdge[]>();
+    for (const edge of result.edges) {
+      if (edge.relation !== SUPERSEDES_RELATION) continue;
+      const list = outgoing.get(edge.from) ?? [];
+      list.push(edge);
+      outgoing.set(edge.from, list);
+    }
+    const active = new Set<string>();
+    const done = new Set<string>();
+    const visit = (node: string): void => {
+      active.add(node);
+      for (const edge of outgoing.get(node) ?? []) {
+        if (active.has(edge.to)) result.cycles.push(edge);
+        else if (!done.has(edge.to)) visit(edge.to);
+      }
+      active.delete(node);
+      done.add(node);
+    };
+    for (const node of result.nodes) if (!done.has(node.id)) visit(node.id);
+    result.counts.nodes = result.nodes.length;
+    result.counts.edges = result.edges.length;
+    return result;
+  }
+
+  /** Stored incident rows, including incoming conflicts, with an overflow sentinel per direction. */
+  private async historyRelations(id: string, limit: number): Promise<{ rows: StoreRelation[]; truncated: boolean }> {
+    const groups = await Promise.all([SUPERSEDES_RELATION, CONFLICTS_WITH_RELATION].flatMap((relationType) =>
+      [{ sourceId: id }, { targetId: id }].map((end) => this.store.findRelations({
+        relationType, ...end, objectType: KNOWLEDGE_OBJECT_TYPE, limit,
+      })),
+    ));
+    return { rows: groups.flatMap((rows) => rows.slice(0, limit - 1)), truncated: groups.some((rows) => rows.length >= limit) };
+  }
+
   /**
    * Entries matching the metadata (exact, case-insensitive) and, when `text`
    * is given, ranked by meaning. Superseded entries stay out unless asked for.
@@ -396,7 +514,7 @@ export class KnowledgeBase {
 
     if (query.text?.trim()) {
       const text = query.text.trim();
-      if (!this.similarityUnavailable) {
+      if (this.canSearchByMeaning()) {
         try {
           return await this.similar(text, limit, query.minRelevance, (e) => matches(e, filter) && visible(e) && statuses.includes(e.status));
         } catch (err) {
@@ -404,6 +522,7 @@ export class KnowledgeBase {
           // missing embedding model) still holds the entries: fall back to
           // word overlap so a question is never answered with nothing.
           this.similarityUnavailable = true;
+          this.similarityFailureEpoch = this.store.connectionEpoch();
           console.warn(
             `[knowledge-base] semantic search unavailable, falling back to keyword matching: ` +
             `${err instanceof Error ? err.message : String(err)}`,
@@ -742,7 +861,7 @@ export class KnowledgeBase {
    * meaning: a write is never refused for want of a probe.
    */
   private async nearEntries(title: string, content: string, visibleTo: ScopeVisibility | undefined): Promise<RelatedEntry[]> {
-    if (this.similarityUnavailable) return [];
+    if (!this.canSearchByMeaning()) return [];
     const visible = scopeFilter({ visibleTo });
     const keep = (e: KnowledgeEntry) => visible(e) && LIVE.includes(e.status) && !INTERNAL_TYPES.has(e.type);
     const probe = `${title}\n${content}`.slice(0, DUPLICATE_PROBE_CHARS);
@@ -831,6 +950,7 @@ export class KnowledgeBase {
       updatedAt: nowIso(),
     };
     await this.store.upsertObject(toObject(retired));
+    await this.retireSkillFiles(entry);
     return retired;
   }
 
@@ -1037,6 +1157,18 @@ export class KnowledgeBase {
     return entries;
   }
 
+  private async retireSkillFiles(entry: KnowledgeEntry, replacement?: KnowledgeEntry | null): Promise<void> {
+    if (entry.type !== SKILL_TYPE) return;
+    const kept = new Set(replacement?.type === SKILL_TYPE ? skillMetadata(replacement.tags).files.map((f) => f.id) : []);
+    for (const ref of skillMetadata(entry.tags).files) {
+      if (kept.has(ref.id)) continue;
+      const file = await this.get(ref.id);
+      if (file?.type === SKILL_FILE_TYPE && file.scope === entry.scope && file.scopeId === entry.scopeId) {
+        await this.retire(file.id, `Owning skill ${entry.id} is no longer current.`);
+      }
+    }
+  }
+
   private async supersede(old: KnowledgeEntry, byId: string, reason: string): Promise<void> {
     const retired: KnowledgeEntry = {
       ...old,
@@ -1045,6 +1177,7 @@ export class KnowledgeBase {
       updatedAt: nowIso(),
     };
     await this.store.upsertObject(toObject(retired));
+    await this.retireSkillFiles(old, await this.get(byId));
     await this.store.addRelation({
       id: randomUUID(),
       relation_type_name: SUPERSEDES_RELATION,
@@ -1115,7 +1248,8 @@ function toObject(entry: KnowledgeEntry): StoreObject {
       topic: entry.topic,
       title: entry.title,
       content: entry.content,
-      search_text: entry.status === 'superseded' ? SUPERSEDED_SEARCH_TEXT : `${entry.title}\n${entry.content}`,
+      search_text: entry.status === 'superseded' || entry.type === SKILL_FILE_TYPE ? SUPERSEDED_SEARCH_TEXT
+        : entry.type === SKILL_TYPE ? skillSearchText(entry.title, entry.tags) : `${entry.title}\n${entry.content}`,
       evidence: entry.evidence ?? null,
       confidence: entry.confidence,
       status: entry.status,

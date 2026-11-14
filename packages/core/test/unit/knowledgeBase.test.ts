@@ -44,6 +44,26 @@ describe('schema', () => {
   });
 });
 
+describe('semantic search recovery', () => {
+  it('retries search and duplicate checks after the engine reconnects', async () => {
+    let epoch = 1;
+    Object.assign(store, { connectionEpoch: () => epoch });
+    await kb.add(ggmlLayout);
+    store.similarityBroken = true;
+    expect(await kb.query({ text: 'ggml tensor' })).toHaveLength(1);
+    expect(kb.usesKeywordSearch()).toBe(true);
+    const attempts = store.calls.findSimilar;
+    store.similarityBroken = false;
+    await kb.query({ text: 'ggml tensor' });
+    expect(store.calls.findSimilar).toBe(attempts);
+    epoch += 1;
+    const duplicate = await kb.addChecked(ggmlLayout);
+    expect(duplicate.added).toBe(false);
+    expect(kb.usesKeywordSearch()).toBe(false);
+    expect((await kb.query({ text: 'ggml tensor' }))[0].relevance).toBeDefined();
+  });
+});
+
 describe('filing and looking up', () => {
   it('normalises the metadata keys and tags, and matches them case-insensitively', async () => {
     const entry = await kb.add(ggmlLayout);
@@ -266,5 +286,159 @@ describe('store predicate', () => {
       "type = 'library' AND status IN ('active','conflict')",
     );
     expect(filterCondition({ topic: "o'reilly" })).toBe("topic = 'o''reilly'");
+  });
+});
+
+describe('bounded provenance history', () => {
+  async function chain(length = 3) {
+    const entries = [await kb.add(ggmlLayout)];
+    for (let i = 1; i < length; i++) entries.push(await kb.update(entries.at(-1)!.id, { title: `revision ${i}` }, `reason ${i}`));
+    return entries;
+  }
+
+  function storedEdges(history: Awaited<ReturnType<KnowledgeBase['history']>>) {
+    for (const edge of [...history.edges, ...history.cycles]) {
+      expect(store.relations).toContainEqual(expect.objectContaining({
+        id: edge.id, source_object_instance_id: edge.from, target_object_instance_id: edge.to,
+        relation_type_name: edge.relation, properties: edge.properties,
+      }));
+      expect(history.nodes.some((n) => n.id === edge.from)).toBe(true);
+      expect(history.nodes.some((n) => n.id === edge.to)).toBe(true);
+    }
+    expect(history.note).toBe('provenance, not valid-time history');
+    expect(history.nodes.every((n) => !('content' in n) && !('createdAt' in n))).toBe(true);
+  }
+
+  async function link(from: string, to: string, relation = SUPERSEDES_RELATION) {
+    await store.addRelation({ id: `edge-${store.relations.length}`, relation_type_name: relation,
+      source_object_instance_id: from, target_object_instance_id: to, properties: { reason: 'stored reason', legacy: true } });
+  }
+
+  it('walks a linear chain in both directions without inventing edges from version or time', async () => {
+    const [a, b, c] = await chain();
+    for (const [start, order] of [[c.id, [c.id, b.id, a.id]], [a.id, [a.id, b.id, c.id]]] as const) {
+      const history = await kb.history(start);
+      expect(history.nodes.map((n) => n.id)).toEqual(order);
+      expect(history.edges.map((e) => [e.from, e.to])).toEqual(start === c.id ? [[c.id, b.id], [b.id, a.id]] : [[b.id, a.id], [c.id, b.id]]);
+      expect(history).toMatchObject({ truncated: false, hidden: 0, missing: 0, cycles: [], counts: { examined: 3, expanded: 3, nodes: 3, edges: 2, relations: 2 } });
+      storedEdges(history);
+    }
+    store.relations.length = 0;
+    const unlinked = await kb.history(c.id);
+    expect(unlinked.nodes.map((n) => n.id)).toEqual([c.id]);
+    expect(unlinked.edges).toEqual([]);
+  });
+
+  it('includes three merge parents and does not mistake converging paths for cycles', async () => {
+    const parents = await Promise.all([1, 2, 3].map((n) => kb.add({ ...ggmlLayout, title: `parent ${n}` })));
+    const merged = await kb.merge({ ids: parents.map((p) => p.id), title: 'merged', content: 'merged claim', reason: 'same claim' });
+    const history = await kb.history(merged.id);
+    expect(history.nodes).toHaveLength(4);
+    expect(history.edges.map((e) => e.to).sort()).toEqual(parents.map((p) => p.id).sort());
+    expect(history.cycles).toEqual([]);
+    storedEdges(history);
+    const base = await kb.add(ggmlLayout);
+    for (const parent of parents) await link(parent.id, base.id);
+    const diamond = await kb.history(base.id);
+    expect(diamond.nodes).toHaveLength(5);
+    expect(diamond.cycles).toEqual([]);
+    storedEdges(diamond);
+  });
+
+  it('treats a retired entry without replacement as a terminal node', async () => {
+    const entry = await kb.add(ggmlLayout);
+    await kb.retire(entry.id, 'no longer useful');
+    const history = await kb.history(entry.id);
+    expect(history.nodes).toEqual([expect.objectContaining({ id: entry.id, status: 'superseded' })]);
+    expect(history.edges).toEqual([]);
+    expect(history.truncated).toBe(false);
+    storedEdges(history);
+  });
+
+  it('counts a dangling target without returning a dangling edge', async () => {
+    const entry = await kb.add(ggmlLayout);
+    await link(entry.id, 'missing-target');
+    const history = await kb.history(entry.id);
+    expect(history).toMatchObject({ missing: 1, truncated: true, edges: [], counts: { examined: 2 } });
+    expect(JSON.stringify(history)).not.toContain('missing-target');
+    storedEdges(history);
+  });
+
+  it('reports directed cycles, including self loops, without revisiting nodes', async () => {
+    const [a, b, c] = await chain();
+    await link(a.id, c.id);
+    await link(b.id, b.id);
+    const history = await kb.history(c.id);
+    expect(history.nodes).toHaveLength(3);
+    expect(history.cycles).toHaveLength(2);
+    expect(history.counts.expanded).toBe(3);
+    expect(history.truncated).toBe(false);
+    storedEdges(history);
+  });
+
+  it('includes incoming and outgoing conflicts as links without expanding them', async () => {
+    const [a, b, c] = await Promise.all([1, 2, 3].map((n) => kb.add({ ...ggmlLayout, title: `conflict ${n}` })));
+    const beyond = await kb.add(ggmlLayout);
+    await link(a.id, b.id, CONFLICTS_WITH_RELATION);
+    await link(c.id, a.id, CONFLICTS_WITH_RELATION);
+    await link(b.id, beyond.id);
+    const history = await kb.history(a.id);
+    expect(history.nodes.map((n) => n.id).sort()).toEqual([a.id, b.id, c.id].sort());
+    expect(history.edges).toHaveLength(2);
+    expect(history.counts.expanded).toBe(1);
+    expect(history.truncated).toBe(false);
+    storedEdges(history);
+  });
+
+  it('stops at hidden project or task nodes without splicing the chain or leaking ids', async () => {
+    for (const scope of ['project', 'task'] as const) {
+      const a = await kb.add(ggmlLayout);
+      const hidden = await kb.update(a.id, { scope, scopeId: 'other' }, 'private revision');
+      const c = await kb.update(hidden.id, { scope: 'global' }, 'public revision');
+      for (const start of [a.id, c.id]) {
+        const history = await kb.history(start, { visibleTo: { projectId: 'mine', taskId: 'mine:task' } });
+        expect(history).toMatchObject({ hidden: 1, truncated: true, edges: [] });
+        expect(history.nodes.map((n) => n.id)).toEqual([start]);
+        expect(JSON.stringify(history)).not.toContain(hidden.id);
+        storedEdges(history);
+      }
+      await expect(kb.history(hidden.id)).rejects.toThrow('Knowledge entry is unavailable in this session scope.');
+    }
+    await expect(kb.history('unknown')).rejects.toThrow('Knowledge entry is unavailable in this session scope.');
+  });
+
+  it('honours the read cap and exact boundary, including invalid and excessive limits', async () => {
+    const entries = await chain(130);
+    for (const [asked, count] of [[2, 2], [0, 1], [-3, 1], [1.9, 1], [10000, 128], [NaN, 64], [Infinity, 64]] as const) {
+      const before = store.calls.getObject ?? 0;
+      const history = await kb.history(entries[0].id, { maxNodes: asked });
+      expect(history.nodes).toHaveLength(count);
+      expect(store.calls.getObject - before).toBe(count);
+      expect(history.truncated).toBe(true);
+      storedEdges(history);
+    }
+    expect((await kb.history(entries[0].id)).nodes).toHaveLength(64);
+    const full = await kb.history(entries[0].id, { maxNodes: 128 });
+    expect(full.maxNodes).toBe(128);
+    const short = await chain(2);
+    expect((await kb.history(short[0].id, { maxNodes: 2 })).truncated).toBe(false);
+  });
+
+  it('bounds hidden and missing probes and high fan-out relation reads', async () => {
+    const root = await kb.add(ggmlLayout);
+    for (let i = 0; i < 20; i++) {
+      const hidden = await kb.add({ ...ggmlLayout, scope: 'project', scopeId: 'other' });
+      await link(root.id, hidden.id);
+    }
+    const original = store.findRelations.bind(store);
+    store.findRelations = async (query) => {
+      expect(query.limit).toBe(4);
+      return original(query);
+    };
+    const before = store.calls.getObject ?? 0;
+    const history = await kb.history(root.id, { maxNodes: 3 });
+    expect(history).toMatchObject({ hidden: 2, truncated: true, counts: { examined: 3, expanded: 1, relations: 3 } });
+    expect(store.calls.getObject - before).toBe(3);
+    storedEdges(history);
   });
 });

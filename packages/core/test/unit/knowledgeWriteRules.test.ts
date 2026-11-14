@@ -57,6 +57,40 @@ function liveCount(): number {
   return [...store.objects.values()].filter((o) => o.properties.status === 'active').length;
 }
 
+describe('all agent write routes', () => {
+  it('checks evidence and inherited global fields even when scope is omitted', async () => {
+    expect(await inMine(() => run('kb_add', { ...original, scope: 'global', evidence: '/home/user/proof.md' })))
+      .toMatchObject({ ok: false, error: expect.stringContaining('global entry') });
+    const entry = await getKnowledgeBase()!.add({ ...original, scope: 'global', evidence: '/devel/project/proof.md' });
+    expect(await inMine(() => run('kb_update', { id: entry.id, title: 'Refined claim', reason: 'Clarify' })))
+      .toMatchObject({ ok: false, error: expect.stringContaining('global entry') });
+    expect((await getKnowledgeBase()!.get(entry.id))?.status).toBe('active');
+    expect(await inMine(() => run('kb_update', { id: entry.id, scope: 'project', reason: 'Local evidence' })))
+      .toMatchObject({ ok: true, scope: 'project:strix' });
+  });
+
+  it.each(['kb_merge', 'kb_flag_conflict'])('%s validates before superseding any source', async (tool) => {
+    const kb = getKnowledgeBase()!;
+    const a = await kb.add({ ...original, scope: 'global' });
+    const b = await kb.add({ ...neighbour, scope: 'global' });
+    const args = { ids: `${a.id},${b.id}`, title: 'Combined', content: 'x'.repeat(4001), reason: 'Combine', conflict_note: 'Needs evidence' };
+    expect(await inMine(() => run(tool, args))).toMatchObject({ ok: false, error: expect.stringContaining('4,000') });
+    expect(await inMine(() => run(tool, { ...args, content: 'Measured under /devel/private/build' })))
+      .toMatchObject({ ok: false, error: expect.stringContaining('global entry') });
+    expect(liveCount()).toBe(2);
+    expect(await inMine(() => run(tool, { ...args, content: 'A compact claim with portable evidence.' }))).toMatchObject({ ok: true });
+  });
+
+  it('checks guideline evidence and the same existing content ceiling', async () => {
+    const args = { title: 'Read first', guideline: 'Read the documentation.', applies_to: 'documentation', scope: 'global' };
+    expect(await inMine(() => run('guideline_add', { ...args, why: '/home/user/session.jsonl' })))
+      .toMatchObject({ ok: false, error: expect.stringContaining('global entry') });
+    expect(await inMine(() => run('guideline_add', { ...args, guideline: 'x'.repeat(4001) })))
+      .toMatchObject({ ok: false, error: expect.stringContaining('4,000') });
+    expect(liveCount()).toBe(0);
+  });
+});
+
 describe('a near-identical add', () => {
   it('is refused, naming the entry on file and pointing at kb_update', async () => {
     const first = await inMine(() => run('kb_add', original));

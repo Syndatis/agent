@@ -261,3 +261,93 @@ test('a read-only Claude Code session says once that it has no shell; the others
   await codex.sendMessage('Inspect');
   expect([...writerNotices, ...codexNotices]).toEqual([]);
 });
+
+test.each(['codex', 'claude-code'] as const)('applies skills to %s coding delegations, scopes and materializes in the destination, with no extra model run', async (provider) => {
+  const knowledge = await import('@syndatis-agent/core/services/knowledge/index');
+  const { writeSkill } = await import('@syndatis-agent/core/plugins/builtin/knowledge-base/skills-store');
+  const { InMemoryKnowledgeStore } = await import(new URL('../../../../core/test/unit/knowledgeStoreFake.ts', import.meta.url).href);
+  const { createSubagentsPlugin } = await import('@syndatis-agent/core/plugins/builtin/subagents/index');
+  const { runWithSubagentHost } = await import('@syndatis-agent/core/lib/subagent-host');
+  const { runWithWorkspaceScope } = await import('@syndatis-agent/core/services/workspace/scope-context');
+  const { readFileSync } = await import('node:fs');
+  knowledge.configureKnowledgeBase(knowledge.resolveKnowledgeConfig({}, {})); knowledge.setKnowledgeStoreForTests(new InMemoryKnowledgeStore());
+  try {
+    await writeSkill((await knowledge.openKnowledgeBase()).kb!, { name: 'review-contract', summary: 'Review an API contract.', when: 'When verifying API behavior.',
+      keywords: ['contract'], body: 'Check argument types and exact wire results.', scope: 'project', scopeId: 'general', files: [{ path: 'fixtures/example.txt', text: 'example\n' }] });
+    const runner = vi.fn<CodingRunner>(async (run) => {
+      expect(run.prompt).toContain('Check argument types and exact wire results.');
+      const fileDir = run.prompt.match(/Files: ([^\n]+)/)![1];
+      expect(fileDir.startsWith(dir)).toBe(true);
+      expect(readFileSync(join(fileDir, 'fixtures/example.txt'), 'utf8')).toBe('example\n');
+      expect(run.access).toBe('read-only');
+    });
+    const session = make(`skills-${provider}`, runner, 'read-only', provider); const askModel = vi.fn();
+    const delegate = vi.fn(async (request: { instruction: string }) => { await session.sendMessage(request.instruction); return { ok: true, report: 'verified', sessionId: session.id }; });
+    const tool = createSubagentsPlugin().tools.find((t) => t.name === 'run_coding_agent')!;
+    const result = await runWithWorkspaceScope({ projectId: 'general', taskId: 'general:default' }, () => runWithSubagentHost({ emit: () => {}, askModel, runCodingAgent: delegate }, () => tool.executor({ provider, instruction: '/skill review-contract' })));
+    expect(JSON.parse(result as string).ok).toBe(true); expect(runner).toHaveBeenCalledTimes(1); expect(askModel).not.toHaveBeenCalled();
+    expect(session.sseInstrumentation.getRecentEvents(100).filter((e) => e.type === 'executor_notice' && (e.data as any).kind === 'skill_applied')).toHaveLength(1);
+    const second = vi.fn<CodingRunner>().mockResolvedValue(undefined);
+    const other = new CodingSession('skills-other', { provider, projectDirectory: dir, projectId: 'other', taskId: 'other:default' }, store, undefined, second); sessions.push(other);
+    await other.sendMessage('/skill review-contract'); expect(second.mock.calls[0][0].prompt).toBe('/skill review-contract');
+    await session.shutdown();
+  } finally { knowledge.setKnowledgeStoreForTests(null); }
+});
+
+test('matches a follow-up user message inside the same live Claude run', async () => {
+  const knowledge = await import('@syndatis-agent/core/services/knowledge/index');
+  const { writeSkill } = await import('@syndatis-agent/core/plugins/builtin/knowledge-base/skills-store');
+  const { InMemoryKnowledgeStore } = await import(new URL('../../../../core/test/unit/knowledgeStoreFake.ts', import.meta.url).href);
+  knowledge.configureKnowledgeBase(knowledge.resolveKnowledgeConfig({}, {})); knowledge.setKnowledgeStoreForTests(new InMemoryKnowledgeStore());
+  try {
+    await writeSkill((await knowledge.openKnowledgeBase()).kb!, { name: 'review-contract', summary: 'Review an API contract.', when: 'When verifying API behavior.',
+      keywords: ['contract'], body: 'Check follow-up input.', scope: 'project', scopeId: 'general' });
+    const received: string[] = []; const runner = vi.fn<CodingRunner>(async (run, emit) => {
+      for await (const prompt of run.input!) {
+        received.push(prompt);
+        if (received.length === 1) emit({ type: 'coding_turn_end', data: { background: ['Review contract'] } });
+        else break;
+      }
+    });
+    const session = make('skills-followup', runner, 'read-only', 'claude-code');
+    const first = session.sendMessage('Hello');
+    await vi.waitFor(() => expect(session.status).toBe('completed'));
+    const next = session.sendMessage('/skill review-contract');
+    await Promise.all([first, next]);
+    expect(received[0]).not.toContain('Check follow-up input.'); expect(received[1]).toContain('Check follow-up input.'); expect(runner).toHaveBeenCalledTimes(1);
+  } finally { knowledge.setKnowledgeStoreForTests(null); }
+});
+
+test('retains prepared skills and records input once when a live run closes during selection', async () => {
+  const knowledge = await import('@syndatis-agent/core/services/knowledge/index');
+  const { writeSkill } = await import('@syndatis-agent/core/plugins/builtin/knowledge-base/skills-store');
+  const { InMemoryKnowledgeStore } = await import(new URL('../../../../core/test/unit/knowledgeStoreFake.ts', import.meta.url).href);
+  knowledge.configureKnowledgeBase(knowledge.resolveKnowledgeConfig({}, {})); knowledge.setKnowledgeStoreForTests(new InMemoryKnowledgeStore());
+  try {
+    const kb = (await knowledge.openKnowledgeBase()).kb!;
+    await writeSkill(kb, { name: 'review-contract', summary: 'Review an API contract.', when: 'When verifying API behavior.',
+      keywords: ['contract'], body: 'Retain this prepared procedure.', scope: 'project', scopeId: 'general' });
+    let finishRun!: () => void;
+    const finishing = new Promise<void>((resolve) => { finishRun = resolve; });
+    const runner = vi.fn<CodingRunner>(async (run, emit) => {
+      if (run.prompt.startsWith('Hello')) {
+        emit({ type: 'coding_turn_end', data: { background: ['Background work'] } });
+        await finishing;
+      }
+    });
+    const session = make('skills-closing', runner, 'read-only', 'claude-code');
+    const first = session.sendMessage('Hello');
+    await vi.waitFor(() => expect(session.status).toBe('completed'));
+    let finishRead!: () => void;
+    const reading = new Promise<void>((resolve) => { finishRead = resolve; });
+    const get = kb.get.bind(kb); const blocked = vi.spyOn(kb, 'get').mockImplementation(async (id) => { await reading; return get(id); });
+    const next = session.sendMessage('/skill review-contract');
+    await vi.waitFor(() => expect(blocked).toHaveBeenCalled());
+    finishRun(); await first; finishRead(); await next;
+    expect(runner).toHaveBeenCalledTimes(2);
+    expect(runner.mock.calls[1][0].prompt).toContain('Retain this prepared procedure.');
+    await session.persist();
+    expect((await store.getHistory(session.id)).messages.map((m) => m.content)).toEqual(['Hello', '/skill review-contract']);
+    expect(session.sseInstrumentation.getRecentEvents(100).filter((e) => e.type === 'executor_notice' && (e.data as any).kind === 'skill_applied')).toHaveLength(1);
+  } finally { knowledge.setKnowledgeStoreForTests(null); }
+});

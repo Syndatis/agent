@@ -17,6 +17,7 @@ import {
   resolveKnowledgeConfig,
   setKnowledgeStoreForTests,
 } from '../../src/services/knowledge/index.js';
+import { CONFLICTS_WITH_RELATION, SUPERSEDES_RELATION } from '../../src/services/knowledge/KnowledgeBase.js';
 import { runWithWorkspaceScope } from '../../src/services/workspace/scope-context.js';
 
 import { InMemoryKnowledgeStore } from './knowledgeStoreFake.js';
@@ -78,9 +79,9 @@ describe('knowledge-base plugin', () => {
     // Reading history, the activity log and guidelines ride with reading the base; logging activity
     // and adding guidelines with writing to it.
     expect(plugin.abilities[KNOWLEDGE_READ_ABILITY]).toEqual([
-      'kb_query', 'kb_get', 'kb_topics', 'activity_query', 'activity_get', 'session_list', 'session_history', 'guideline_search',
+      'kb_query', 'kb_get', 'kb_topics', 'activity_query', 'activity_get', 'session_list', 'session_history', 'guideline_search', 'skill_list', 'skill_read', 'skill_use',
     ]);
-    expect(plugin.abilities[KNOWLEDGE_WRITE_ABILITY]).toEqual(['kb_add', 'kb_update', 'kb_retire', 'activity_log', 'guideline_add']);
+    expect(plugin.abilities[KNOWLEDGE_WRITE_ABILITY]).toEqual(['kb_add', 'kb_update', 'kb_retire', 'activity_log', 'guideline_add', 'skill_add', 'skill_update']);
     expect(plugin.abilities[KNOWLEDGE_CURATE_ABILITY]).toEqual([
       'kb_find_conflicts', 'kb_resolve', 'kb_merge', 'kb_flag_conflict', 'kb_pending_conflicts',
     ]);
@@ -355,8 +356,8 @@ describe('a question whose filter finds nothing', () => {
   it('is not widened when the store cannot search by meaning', async () => {
     store.similarityBroken = true;
     const found = await inHere(() => run('kb_query', { type: 'api', question }));
-    expect(found).toMatchObject({ count: 0, entries: [] });
-    expect(found.note).toMatch(/^Nothing on file matches that question/);
+    expect(found).toMatchObject({ count: 0, entries: [], searchMode: 'keyword' });
+    expect(found.note).toMatch(/^Semantic search is unavailable/);
   });
 });
 
@@ -446,5 +447,98 @@ describe('configuration', () => {
     expect(defaults.command).toBe('grizabella-mcp');
     expect(defaults.dbPath).toMatch(/knowledge[\\/]db$/);
     expect(defaults.embeddingModel).toBe('huggingface/mixedbread-ai/mxbai-embed-large-v1');
+  });
+});
+
+
+describe('kb_get provenance option', () => {
+  const input = { type: 'library', topic: 'lineage', title: 'Entry', content: 'The claim.' };
+
+  it('leaves the existing answer byte-for-byte unchanged when history is absent or false', async () => {
+    const { kb } = await openKnowledgeBase();
+    const entry = await kb!.add(input);
+    const tool = tools().byName.kb_get;
+    const ordinary = await tool.executor({ id: entry.id });
+    expect(await tool.executor({ id: entry.id, history: false })).toBe(ordinary);
+    expect(Object.keys(JSON.parse(String(ordinary))).sort()).toEqual(['entry', 'ok', 'relations']);
+    const withHistory = await run('kb_get', { id: entry.id, history: true });
+    expect(withHistory.entry).toEqual(JSON.parse(String(ordinary)).entry);
+    expect(withHistory.history).toMatchObject({ note: 'provenance, not valid-time history', truncated: false, shown: { nodes: 1, edges: 0 } });
+    expect(tools().byName.kb_get.parameters).toContainEqual(expect.objectContaining({ name: 'history', type: 'boolean', required: false }));
+  });
+
+  it('hides cross-project chain links and refuses an invisible start exactly as ordinary kb_get', async () => {
+    const { kb } = await openKnowledgeBase();
+    const a = await kb!.add(input);
+    const hidden = await kb!.update(a.id, { scope: 'project', scopeId: 'other' }, 'private revision');
+    const c = await kb!.update(hidden.id, { scope: 'global' }, 'public revision');
+    await runWithWorkspaceScope({ projectId: 'mine', taskId: 'mine:task' }, async () => {
+      const ordinary = await run('kb_get', { id: hidden.id });
+      expect(await run('kb_get', { id: hidden.id, history: true })).toEqual(ordinary);
+      expect(await run('kb_get', { id: 'nonexistent', history: true })).toEqual(ordinary);
+      for (const id of [a.id, c.id]) {
+        const answer = await run('kb_get', { id, history: true });
+        expect(answer.history).toMatchObject({ hidden: 1, truncated: true, shown: { nodes: 1, edges: 0 } });
+        expect(JSON.stringify(answer)).not.toContain(hidden.id);
+      }
+    });
+  });
+
+  it('renders labelled stored edges and does not walk through a conflict', async () => {
+    const { kb } = await openKnowledgeBase();
+    const a = await kb!.add(input);
+    const b = await kb!.update(a.id, { title: 'corrected' }, 'corrected reason');
+    const conflict = await kb!.add({ ...input, title: 'conflicting position' });
+    const beyond = await kb!.update(conflict.id, { title: 'beyond conflict' }, 'later');
+    await store.addRelation({ id: 'conflict-edge', relation_type_name: CONFLICTS_WITH_RELATION,
+      source_object_instance_id: conflict.id, target_object_instance_id: b.id, properties: { reason: 'disagreement' } });
+    const answer = await run('kb_get', { id: b.id, history: true });
+    expect(answer.history.edges.some((e: string) => e.includes(SUPERSEDES_RELATION) && e.includes('corrected reason'))).toBe(true);
+    expect(answer.history.edges.some((e: string) => e.includes(CONFLICTS_WITH_RELATION) && e.includes('disagreement'))).toBe(true);
+    expect(JSON.stringify(answer.history)).not.toContain(beyond.id);
+    expect(answer.history.nodes.every((row: string) => !row.includes('\n'))).toBe(true);
+  });
+
+  it('fits the measured 42-node depth below the bridge budget, even with escaped oversized metadata', async () => {
+    const { kb } = await openKnowledgeBase();
+    for (const oversized of [false, true]) {
+      const special = '\"\\'.repeat(1000);
+      let entry = await kb!.add({ ...input,
+        title: oversized ? special : 'Measured depth fixture',
+        content: oversized ? special : 'c'.repeat(4000),
+        topic: oversized ? 't'.repeat(1000) : input.topic,
+      });
+      for (let i = 1; i < 42; i++) entry = await kb!.update(entry.id, {}, oversized ? special : `correction ${i}`);
+      const before = store.calls.upsertObject;
+      const raw = String(await tools().byName.kb_get.executor({ id: entry.id, history: true }));
+      const answer = JSON.parse(raw);
+      expect(raw.length).toBeLessThan(40_000);
+      expect(raw.length).toBeLessThanOrEqual(39_000);
+      expect(JSON.stringify(answer).length).toBe(raw.length);
+      expect(store.calls.upsertObject).toBe(before);
+      expect(answer.history.note).toBe('provenance, not valid-time history');
+      expect(answer.history.counts.nodes).toBe(42);
+      if (oversized) {
+        expect(answer.truncated).toBe(true);
+        expect(answer.hint).toContain('one node');
+      } else {
+        expect(answer.history.shown).toEqual({ nodes: 42, edges: 41 });
+        expect(answer.history.truncated).toBe(false);
+      }
+      process.stdout.write(`42-node history serialized characters (oversized=${oversized}): ${raw.length}; shown=${JSON.stringify(answer.history.shown)}\n`);
+    }
+  });
+
+  it('bounds multi-entry and oversized owner-entry answers with an explicit narrowing hint', async () => {
+    const { kb } = await openKnowledgeBase();
+    const entries = await Promise.all(Array.from({ length: 10 }, () => kb!.add({ ...input, content: 'c'.repeat(4000) })));
+    const multiple = await run('kb_get', { ids: entries.map((e) => e.id).join(','), history: true });
+    expect(JSON.stringify(multiple).length).toBeLessThan(40_000);
+    expect(multiple).toMatchObject({ truncated: true, hint: expect.stringContaining('one node') });
+    expect(multiple.count).toBeLessThan(10);
+    const huge = await kb!.add({ ...input, content: 'c'.repeat(50_000) });
+    const answer = await run('kb_get', { id: huge.id, history: true });
+    expect(answer).toMatchObject({ truncated: true, note: 'provenance, not valid-time history', hint: expect.stringContaining('one node') });
+    expect(JSON.stringify(answer).length).toBeLessThan(40_000);
   });
 });

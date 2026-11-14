@@ -168,6 +168,39 @@ export interface ScopeVisibility {
   taskId?: string;
 }
 
+export interface KnowledgeHistoryOptions {
+  /** Entry reads, including hidden, missing and conflict endpoints; clamped to 1–128. */
+  maxNodes?: number;
+  visibleTo?: ScopeVisibility;
+}
+
+export type KnowledgeHistoryNode = Pick<KnowledgeEntry,
+  'id' | 'version' | 'status' | 'updatedAt' | 'type' | 'topic' | 'title'> & { path: string };
+
+export interface KnowledgeHistoryEdge {
+  /** The stored relation row's id and type, with its original direction. */
+  id: string;
+  from: string;
+  to: string;
+  relation: string;
+  properties: StoreRelation['properties'];
+}
+
+export interface KnowledgeHistory {
+  id: string;
+  note: 'provenance, not valid-time history';
+  /** Breadth-first discovery order; conflict endpoints are links only. */
+  nodes: KnowledgeHistoryNode[];
+  edges: KnowledgeHistoryEdge[];
+  /** Directed SUPERSEDES back edges; ordinary merge convergence is not a cycle. */
+  cycles: KnowledgeHistoryEdge[];
+  hidden: number;
+  missing: number;
+  counts: { examined: number; expanded: number; relations: number; nodes: number; edges: number };
+  maxNodes: number;
+  truncated: boolean;
+}
+
 export interface KnowledgeQuery {
   /** Narrow to one scope; by default every scope the reader can see. */
   scope?: KnowledgeScope;
@@ -358,6 +391,6 @@ export interface KnowledgeStore {
    * holds is good for the connection it was read on only: after a reconnect
    * the engine may have been written to by someone else.
    */
-  connectionEpoch?(): number;
+  connectionEpoch?(): number | undefined;
   close(): Promise<void>;
 }

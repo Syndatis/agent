@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
+import { appendKnowledgeContext } from '@syndatis-agent/core/plugins/builtin/knowledge-base/index';
+import { SkillContext } from '@syndatis-agent/core/plugins/builtin/knowledge-base/skills-context';
 import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
 import type { CodingSessionParams, HumanInputOption } from '@syndatis-agent/session-view';
 
@@ -41,6 +43,7 @@ const activeDirectories = new Map<string, { directory: string; write: boolean }>
 
 export class CodingSession extends Session {
   private messages: SessionMessage[];
+  private readonly skills = new SkillContext();
   private providerSessionId?: string;
   private error?: string;
   private initialized: boolean;
@@ -162,21 +165,29 @@ export class CodingSession extends Session {
   }
 
   sendMessage(content: string): Promise<void> {
+    return this.startMessage(content);
+  }
+
+  private startMessage(content: string, preparedPrompt?: string): Promise<void> {
     if (this.closed) throw new SessionConflictError('This session is closed.');
     if (!content.trim()) throw new Error('A task prompt is required.');
     if (this.live?.idle && this.active) {
       // Between turns of a run still doing background work: the message goes
       // to the same run. If the run closed its input just now, start afresh
       // once it has wound down.
-      if (!this.live.input.push(content)) return this.active.then(() => this.sendMessage(content));
+      const live = this.live;
+      const active = this.active;
       this.live.idle = false;
-      this.live.background = [];
-      this.error = undefined;
-      this.addMessage('user', content);
-      this.touch('running');
-      this.emitStatus('running');
-      void this.persist().catch(() => {});
-      return this.active;
+      return this.withSkills(content).then((prompt) => {
+        if (!live.input.push(prompt)) return active.then(() => this.startMessage(content, prompt));
+        live.background = [];
+        this.error = undefined;
+        this.addMessage('user', content);
+        this.touch('running');
+        this.emitStatus('running');
+        void this.persist().catch(() => {});
+        return active;
+      });
     }
     if (this.active) throw new SessionConflictError('This coding task is already running.');
     const directory = this.params.projectDirectory;
@@ -198,7 +209,7 @@ export class CodingSession extends Session {
       this.emit({ type: 'notice', data: { level: 'info', message:
         `Also working in ${directory}: ${sharing.join(', ')}. Edits from both land in the same checkout.` } });
     }
-    this.active = this.runTurn(content).finally(() => {
+    this.active = this.runTurn(content, preparedPrompt).finally(() => {
       activeDirectories.delete(this.id);
       this.active = undefined;
       this.controller = undefined;
@@ -206,10 +217,18 @@ export class CodingSession extends Session {
     return this.active;
   }
 
-  private async runTurn(content: string): Promise<void> {
+  private async withSkills(content: string): Promise<string> {
+    await this.skills.prepare(content, {
+      visibleTo: { projectId: this.params.projectId, taskId: this.params.taskId },
+      workingDirectory: this.params.projectDirectory, sessionId: this.id,
+      notice: (message) => this.emit({ type: 'executor_notice', data: { kind: 'skill_applied', message } }),
+    });
+    return appendKnowledgeContext(content, undefined, { protocol: false, skills: this.skills.delta }).prompt;
+  }
+
+  private async runTurn(content: string, preparedPrompt?: string): Promise<void> {
     const signal = this.controller!.signal;
     const input = new CodingInput();
-    input.push(content);
     this.live = { input, idle: false, background: [] };
     const firstRun = !this.messages.some((m) => m.role === 'user');
     this.addMessage('user', content);
@@ -221,7 +240,9 @@ export class CodingSession extends Session {
     }
     try {
       await this.persist();
-      await this.runner({ ...this.params, sessionId: this.id, prompt: content, providerSessionId: this.providerSessionId, input,
+      const prompt = preparedPrompt ?? await this.withSkills(content);
+      input.push(prompt);
+      await this.runner({ ...this.params, sessionId: this.id, prompt, providerSessionId: this.providerSessionId, input,
         ...(this.idleEndMs ? { idleEndMs: this.idleEndMs } : {}) },
         (event) => this.receive(event), (tool, input) => this.askPermission(tool, input, signal), signal,
         (prompt, options) => this.askQuestion(prompt, options, signal));
@@ -398,6 +419,7 @@ export class CodingSession extends Session {
     this.interrupt();
     await this.active;
     await this.writes;
+    await this.skills.dispose().catch(() => {});
     this.sseInstrumentation.closeAll();
   }
 }

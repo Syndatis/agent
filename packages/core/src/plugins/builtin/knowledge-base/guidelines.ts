@@ -12,6 +12,7 @@
 import type { Tool } from '../../../classes/LLMExecutor.js';
 import { getSubagentHost } from '../../../lib/subagent-host.js';
 import {
+  checkClaimContent,
   GUIDELINE_TYPE,
   openKnowledgeBase,
   scopeFilter,
@@ -21,6 +22,8 @@ import {
   type ScopeVisibility,
 } from '../../../services/knowledge/index.js';
 import { getWorkspaceScope, type WorkspaceScope } from '../../../services/workspace/index.js';
+
+import { checkGlobalFields } from './write-policy.js';
 
 export const GUIDELINE_READ_TOOLS = ['guideline_search'];
 export const GUIDELINE_WRITE_TOOLS = ['guideline_add'];
@@ -135,6 +138,7 @@ export async function findGuidelines(
   const limit = options.limit ?? GUIDELINE_SEARCH_LIMIT;
   const visibleTo = options.visibleTo ?? guidelineVisibility();
   const all = options.guidelines ?? (await visibleGuidelines(kb, visibleTo));
+  const allowed = new Set(all.map((g) => g.id));
   if (keywords.length === 0) return all.slice(0, limit);
   const relevance = new Map<string, number>();
   const semantic: Guideline[] = [];
@@ -144,6 +148,7 @@ export async function findGuidelines(
     // calls on every delegation instead of one.
     const near = await kb.query({ type: GUIDELINE_TYPE, visibleTo, text: keywords.join(' '), limit });
     for (const entry of near) {
+      if (!allowed.has(entry.id)) continue;
       if (entry.relevance !== undefined && entry.relevance < GUIDELINE_MIN_RELEVANCE) continue;
       relevance.set(entry.id, entry.relevance ?? 0);
       semantic.push(toGuideline(entry));
@@ -261,8 +266,11 @@ export function makeGuidelineTools(originOverride?: string): Tool[] {
       const appliesTo = list(args.applies_to);
       if (!guideline || !title) return fail('`guideline` and `title` are required.');
       if (appliesTo.length === 0) return fail('`applies_to` needs at least one keyword: the kinds of work this guideline is for.');
+      const where = writeScope(args.scope);
+      checkClaimContent(guideline);
+      checkGlobalFields(where.scope, title, guideline, str(args.why), str(args.applies_to), str(args.area));
       const added = await addGuideline(kb, {
-        ...writeScope(args.scope),
+        ...where,
         title,
         guideline,
         appliesTo,

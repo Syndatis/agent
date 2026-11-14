@@ -1151,3 +1151,56 @@ describe('subagents plugin', () => {
     expect(result.error).toMatch(/provider exploded/);
   });
 });
+
+describe('skills on persona and delegation surfaces', () => {
+  test.each(['direct-validator', 'run_subagent', 'run_subagents'])('%s applies a scoped procedure without a selector model call or extra abilities', async (surface) => {
+    const knowledge = await import('../../src/services/knowledge/index.js');
+    knowledge.configureKnowledgeBase(knowledge.resolveKnowledgeConfig({}, {}));
+    knowledge.setKnowledgeStoreForTests(new InMemoryKnowledgeStore());
+    const { writeSkill } = await import('../../src/plugins/builtin/knowledge-base/skills-store.js');
+    const { runWithWorkspaceScope } = await import('../../src/services/workspace/scope-context.js');
+    const { runWithSubagentHost } = await import('../../src/lib/subagent-host.js');
+    const { createSubagentsPlugin } = await import('../../src/plugins/builtin/subagents/index.js');
+    const scope = { projectId: 'skill-test', taskId: 'skill-test:default' };
+    const events: SubagentEvent[] = [];
+    const askModel = vi.fn();
+    const host: SubagentHost = { emit: (event) => events.push(event), askModel };
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'persona-skills-'));
+    try {
+      const kb = (await knowledge.openKnowledgeBase()).kb!;
+      await writeSkill(kb, { name: 'validate-workflow', summary: 'Validate a workflow.', when: 'When checking a workflow definition.',
+        keywords: ['workflow'], body: 'Check parameterMappings against the harness contract before reading source.', scope: 'project', scopeId: scope.projectId,
+        files: [{ path: 'fixture.json', text: '{}' }] });
+      const persona = surface === 'direct-validator' ? 'adhoc-workflow-runner' : 'p';
+      definePersona(persona, { connectionId: 'c1', nativePlugins: [] });
+      currentExecutor = new FakeExecutor([async (tools) => {
+        expect(currentExecutor.systemPrompt).toContain('Check parameterMappings against the harness contract');
+        expect(currentExecutor.systemPrompt).toContain('Files:');
+        expect([...tools.keys()]).not.toContain('shell_exec');
+        expect([...tools.keys()]).not.toContain('kb_add');
+        await tools.get('finalize')!.executor({ report: 'checked' }); return 'done';
+      }]);
+      const { buildValidatorInstruction, validateAdhocWorkflowDefinition } = await import('../../src/services/AdhocWorkflowService.js');
+      const definition = { name: 'test', version: '1', initialState: 'end', states: [{ type: 'End' as const, name: 'end', description: 'done' }] };
+      const instruction = surface === 'direct-validator'
+        ? buildValidatorInstruction(definition, validateAdhocWorkflowDefinition(definition), dir, 'Use /skill validate-workflow for the platform contract.')
+        : 'Apply /skill validate-workflow to this definition.';
+      await runWithWorkspaceScope(scope, () => runWithSubagentHost(host, async () => {
+        if (surface === 'direct-validator') {
+          const { runPersonaSubagent } = await importRunner();
+          expect(await runPersonaSubagent({ personaId: persona, instruction, host, workingDirectory: dir })).toMatchObject({ ok: true });
+        } else {
+          const { runWithWorkingDirectory } = await import('../../src/lib/working-directory.js');
+          const tool = createSubagentsPlugin().tools.find((t) => t.name === surface)!;
+          const args = surface === 'run_subagents' ? { tasks: [{ persona, instruction }] } : { persona, instruction };
+          const result = await runWithWorkingDirectory(dir, () => tool.executor(args));
+          expect(JSON.parse(result as string).ok).toBe(true);
+        }
+      }));
+      expect(currentExecutor.prompts).toHaveLength(1);
+      expect(askModel).not.toHaveBeenCalled();
+      expect(events.filter((e) => e.kind === 'progress' && e.phase === 'notice' && e.message.includes('Applied skill'))).toHaveLength(1);
+      expect(fs.readdirSync(path.join(dir, '.synagent/skills'))).toEqual([]);
+    } finally { knowledge.setKnowledgeStoreForTests(null); fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});

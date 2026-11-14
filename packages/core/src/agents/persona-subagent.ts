@@ -43,6 +43,7 @@ import { ARTIFACT_READ_TOOL_NAMES, createArtifactsTools } from '../plugins/built
 import { createDeliverablesTools, DELIVERABLE_LIST_TOOL_NAME } from '../plugins/builtin/deliverables/index.js';
 import { createHardwareQueueTool } from '../plugins/builtin/hardware-queue/index.js';
 import { appendKnowledgeContext, type KnowledgeScopeContext } from '../plugins/builtin/knowledge-base/index.js';
+import { runWithSkillContext, SkillContext } from '../plugins/builtin/knowledge-base/skills-context.js';
 import { appendProjectContext } from '../plugins/builtin/project-notes/index.js';
 import { createRulesTools } from '../plugins/builtin/rules/index.js';
 import { getNativePluginLoader } from '../plugins/NativePluginLoader.js';
@@ -331,6 +332,7 @@ export async function runPersonaSubagent(
   let answererExecutor: BaseLLMExecutor | undefined;
   const workflowChildren = new Set<{ requestInterrupt: (reason?: string) => void }>();
   let turns = 0;
+  const skills = new SkillContext();
 
   // The subagent's own tools narrate like everything else. The workflow path
   // already wraps inside StateMachineAgent; nothing wrapped a persona
@@ -423,7 +425,12 @@ export async function runPersonaSubagent(
     // This persona's own delegations choose their guidelines with its own model.
     if (executor.requestOneShot) nested.askModel = executor.requestOneShot.bind(executor);
 
-    const result = await runWithWorkingDirectory(options.workingDirectory, () =>
+    await skills.prepare(instruction, { visibleTo: getWorkspaceScope(), workingDirectory: options.workingDirectory,
+      notice: (message) => host?.emit({ kind: 'progress', runId, personaId, phase: 'notice', message }),
+    });
+    executor.setSystemPrompt(appendKnowledgeContext(executor.getSystemPrompt() ?? systemPrompt, describeWorkspaceScope(),
+      { protocol: false, skills: skills.section }).prompt);
+    const result = await runWithSkillContext(skills, () => runWithWorkingDirectory(options.workingDirectory, () =>
       runWithSubagentHost(nested, async (): Promise<SubagentResult> => {
         let prompt = options.readOnly ? `${READ_ONLY_PREFACE}\n\n${instruction}` : instruction;
         let lastContent = '';
@@ -550,7 +557,7 @@ export async function runPersonaSubagent(
         const delivered = report && report.trim() ? report : lastContent;
         return { ok: true, persona: personaId, report: delivered, turns };
       }),
-    );
+    ));
 
     host?.emit(
       result.ok
@@ -563,6 +570,7 @@ export async function runPersonaSubagent(
     host?.emit({ kind: 'finished', runId, personaId, ok: false, error: message });
     return { ok: false, persona: personaId, error: message, turns };
   } finally {
+    await skills.dispose().catch(() => {});
     unregisterCancel?.();
     try {
       executor.setInstrumentation(null);

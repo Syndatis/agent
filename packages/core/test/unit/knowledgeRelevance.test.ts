@@ -47,6 +47,15 @@ const claim = (topic: string, title: string, content: string, scope: 'global' | 
   ({ type: 'library', topic, title, content, scope });
 
 describe('a question', () => {
+  it('distinguishes an empty keyword fallback from evidence that nothing relevant is on file', async () => {
+    const store = new InMemoryKnowledgeStore();
+    store.similarityBroken = true;
+    setKnowledgeStoreForTests(store);
+    const answer = await inLlama(() => run('kb_query', { question: 'missing subject' }));
+    expect(answer).toMatchObject({ ok: true, count: 0, searchMode: 'keyword' });
+    expect(answer.note).toContain('Semantic search is unavailable');
+    expect(answer.note).not.toContain('Nothing on file matches');
+  });
   it('gets only entries relevant to it, each with its relevance', async () => {
     await inLlama(() => run('kb_add', claim('ggml', 'ggml allocator reshape views', 'The ggml graph allocator reuses reshape views.')));
     await inLlama(() => run('kb_add', claim('ggml', 'Winter soup', 'A winter soup recipe, written while ggml compiled.')));

@@ -143,6 +143,10 @@ export class MetadataCachingStore implements KnowledgeStore {
 
   // ---- the store, passed through -------------------------------------------
 
+  connectionEpoch(): number | undefined {
+    return this.inner.connectionEpoch?.();
+  }
+
   listObjectTypes(): Promise<string[]> {
     return this.inner.listObjectTypes();
   }

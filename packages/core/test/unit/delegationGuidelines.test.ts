@@ -213,7 +213,7 @@ describe('withGuidelines', () => {
   it('asks no model when there are no guidelines to choose from', async () => {
     const host = hostAnswering('x', 'y');
     const guided = await inLlama(() => withGuidelines(PROFILE, host));
-    expect(guided).toEqual({ instruction: PROFILE, applied: [], keywords: [] });
+    expect(guided).toEqual({ instruction: PROFILE, applied: [], keywords: fallbackKeywords(PROFILE) });
     expect(host.askModel).not.toHaveBeenCalled();
   });
 
@@ -377,6 +377,18 @@ describe('a delegation to a coding agent', () => {
   const INSTRUCTION = 'Benchmark the kernel after the change.';
   const titles = (g: GuidedInstruction) => g.applied.map((a) => a.title).sort();
 
+  it('does not reintroduce a provider-excluded guideline through semantic search', async () => {
+    for (const g of [CC_ONLY, CODEX_ONLY]) await inLlama(() => run('guideline_add', g));
+    const { kb } = await openKnowledgeBase();
+    const entries = await kb!.query({ type: 'guideline', includeAllScopes: true });
+    vi.spyOn(kb!, 'query').mockImplementation(async (query) => query.type === 'guideline'
+      ? entries.map((entry) => ({ ...entry, relevance: 0.99 })) : []);
+    const guided = await inLlama(() => withGuidelines(INSTRUCTION,
+      hostBySystem('kernel, benchmark', '1, 2'), undefined, { provider: 'codex' }));
+    expect(titles(guided)).toEqual([CODEX_ONLY.title]);
+    expect(guided.instruction).not.toContain(CC_ONLY.guideline);
+  });
+
   it('gets no guideline meant only for the other coding agent, and a persona subagent loses none', async () => {
     for (const g of [CC_ONLY, CODEX_ONLY, BOTH]) await inLlama(() => run('guideline_add', g));
     // No model: keyword matching picks every guideline naming the kernel and the benchmark.
@@ -435,6 +447,15 @@ describe('the knowledge briefing', () => {
     for (const e of entries) ids.push((await kb!.add(e)).id);
     return ids;
   }
+
+  it('can brief a claim when no guidelines are visible, without asking a model', async () => {
+    const [id] = await file({ type: 'project', topic: 'rocprof', title: 'Kernel profiling', content: 'rocprof benchmark optimization' });
+    const host = hostAnswering('unused', 'unused');
+    const guided = await withGuidelines('kernel profiling rocprof benchmark optimization', host);
+    expect(guided.knowledge?.map((entry) => entry.id)).toEqual([id]);
+    expect(guided.applied).toEqual([]);
+    expect(host.askModel).not.toHaveBeenCalled();
+  });
 
   it('lists up to three strong matches after the guidelines, within its cap, at no extra model call', async () => {
     await inLlama(() => run('guideline_add', ONE_SAMPLE));
@@ -522,10 +543,10 @@ describe('the knowledge briefing', () => {
     expect(guided.knowledge!.map((k) => k.title)).toEqual(['Profile matvec rocprof optimize']);
   });
 
-  it('is not built without keywords: with no guidelines on file, none are extracted', async () => {
+  it('keeps the relevance floor when no guidelines are visible', async () => {
     await file(...STRONG);
     const host = hostAnswering(KEYWORDS, '1');
-    expect(await inLlama(() => withGuidelines(PROFILE, host))).toEqual({ instruction: PROFILE, applied: [], keywords: [] });
+    expect(await inLlama(() => withGuidelines(PROFILE, host))).toEqual({ instruction: PROFILE, applied: [], keywords: fallbackKeywords(PROFILE) });
     expect(host.askModel).not.toHaveBeenCalled();
   });
 

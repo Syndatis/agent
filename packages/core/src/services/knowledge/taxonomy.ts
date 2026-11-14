@@ -44,6 +44,8 @@ export function filingArea(type: string, subtype: string | undefined): string {
 const INTERNAL_TYPES: Record<string, string> = {
   'activity-log': 'activity_log (what a session did)',
   guideline: 'guideline_add (a standing instruction for delegated work)',
+  skill: 'skill_add / skill_update (a reusable procedure)',
+  'skill-file': 'skill_add / skill_update (files belonging to a procedure)',
 };
 
 /** Words agents used for a type, mapped onto the list rather than refused. */

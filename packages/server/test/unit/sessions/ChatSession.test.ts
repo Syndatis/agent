@@ -1308,3 +1308,37 @@ describe('ChatSession — snapshot history', () => {
     expect(session.recentMessages(12).map((m) => m.content)).toEqual(['q', 'chunk one and done']);
   });
 });
+
+describe('ChatSession skill assembly', () => {
+  test('matches user text instead of system instructions, isolates scope, sends a notice and keeps a single body', async () => {
+    const knowledge = await import('@syndatis-agent/core/services/knowledge/index');
+    const { writeSkill } = await import('@syndatis-agent/core/plugins/builtin/knowledge-base/skills-store');
+    const { InMemoryKnowledgeStore } = await import(new URL('../../../../core/test/unit/knowledgeStoreFake.ts', import.meta.url).href);
+    knowledge.configureKnowledgeBase(knowledge.resolveKnowledgeConfig({}, {}));
+    knowledge.setKnowledgeStoreForTests(new InMemoryKnowledgeStore());
+    const executor = fakeExecutor(); const prompts: string[] = [];
+    executor.getSystemPrompt = () => 'System talks about /skill review-contract';
+    executor.setSystemPrompt = (p: string) => prompts.push(p);
+    const scope = { projectId: 'chat-skills', taskId: 'chat-skills:default' };
+    const session = new ChatSession('skills', executor, new SSEStreamInstrumentation(), { scope });
+    try {
+      await writeSkill((await knowledge.openKnowledgeBase()).kb!, { name: 'review-contract', summary: 'Review a contract.', when: 'When checking API contracts.',
+        keywords: ['contract'], body: 'Verify argument and result shapes in current source.', scope: 'project', scopeId: scope.projectId });
+      await session.sendMessage('Hello');
+      expect(prompts.at(-1)).toContain('Available skills');
+      expect(prompts.at(-1)).not.toContain('## Applied skill:');
+      await session.sendMessage('/skill review-contract');
+      expect(prompts.at(-1)).toContain('Verify argument and result shapes');
+      await session.sendMessage('/skill review-contract');
+      expect(prompts.at(-1)!.split('## Applied skill:')).toHaveLength(2);
+      const notices = session.sseInstrumentation.getRecentEvents(100).filter((e) => e.type === 'executor_notice' && (e.data as any).kind === 'skill_applied');
+      expect(notices).toHaveLength(1);
+      expect(executor.executeStreaming).toHaveBeenCalledTimes(3);
+      const otherExecutor = fakeExecutor();
+      const other = new ChatSession('other-skills', otherExecutor, new SSEStreamInstrumentation(), { scope: { projectId: 'other', taskId: 'other:default' } });
+      await other.sendMessage('/skill review-contract');
+      expect(otherExecutor.setSystemPrompt).not.toHaveBeenCalled();
+      await other.shutdown();
+    } finally { await session.shutdown(); knowledge.setKnowledgeStoreForTests(null); }
+  });
+});
