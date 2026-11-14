@@ -49,11 +49,32 @@ describe('disk_inspect', () => {
     await fs.writeFile(path.join(work, 'large'), Buffer.alloc(64 * 1024));
     await fs.mkdir(path.join(work, 'folder'));
     await fs.mkdir(path.join(work, '.git'));
+    const expected = await Promise.all(['small', 'large', 'folder'].map(async (name) => {
+      const target = path.join(work, name);
+      const st = await fs.lstat(target);
+      return { name, path: target, type: st.isDirectory() ? 'directory' : 'file', bytes: st.blocks ? st.blocks * 512 : st.size, newest: st.mtime.toISOString() };
+    }));
+    expected.sort((a, b) => b.bytes - a.bytes || a.name.localeCompare(b.name));
     const result = await call('disk_inspect', { path: work });
     expect(result).toMatchObject({ ok: true, path: work, limited: false });
-    expect(result.entries.map((e: disk.DiskInspectEntry) => e.name)).toEqual(['large', 'folder', 'small']);
-    expect(result.entries[0]).toMatchObject({ path: path.join(work, 'large'), type: 'file', bytes: 64 * 1024, newest: expect.any(String) });
+    expect(result.entries).toMatchObject(expected);
     expect(result.entries.every((e: disk.DiskInspectEntry) => e.entries === undefined)).toBe(true);
+  });
+
+  test.each([
+    { blocks: 0, size: 73, bytes: 73 },
+    { blocks: 8, size: 73, bytes: 4096 },
+  ])('uses $bytes bytes for a directory with blocks=$blocks and size=$size', async ({ blocks, size, bytes }) => {
+    const target = path.join(work, 'folder');
+    await fs.mkdir(target);
+    const lstat = fs.lstat.bind(fs);
+    vi.spyOn(fs, 'lstat').mockImplementation(async (...args) => {
+      const st = await lstat(...args);
+      return args[0] === target ? Object.assign(st, { blocks, size }) : st;
+    });
+    const result = await call('disk_inspect', { path: work });
+    expect(result.ok).toBe(true);
+    expect(result.entries).toMatchObject([{ name: 'folder', path: target, type: 'directory', bytes }]);
   });
 
   test.each([
