@@ -9,8 +9,10 @@ import styles from './RecentDeliverables.module.css';
 interface Props {
   /** One project's artifacts (its own and its tasks'); without it, every one. */
   projectId?: string;
+  taskId?: string;
   limit?: number;
   title?: string;
+  onCountChange?: (count: number) => void;
   /** Names a row's project (the dashboard lists all of them). */
   projectName?: (id: string) => string;
 }
@@ -39,7 +41,7 @@ function where(artifact: ArtifactSummary, projectName?: (id: string) => string):
  * recently updated first. A link shows the artifact as it is now and opens
  * without signing in.
  */
-export default function RecentArtifacts({ projectId, limit = 20, title = 'Artifacts', projectName }: Props) {
+export default function RecentArtifacts({ projectId, taskId, limit = 20, title = 'Artifacts', projectName, onCountChange }: Props) {
   const [list, setList] = useState<ArtifactList | null>(null);
   const [urls, setUrls] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
@@ -50,20 +52,22 @@ export default function RecentArtifacts({ projectId, limit = 20, title = 'Artifa
   const load = useCallback(async () => {
     const mine = ++seq.current;
     try {
-      const next = await listArtifacts({ projectId, limit });
+      const next = await listArtifacts({ projectId, taskId, limit });
       const resolved = await Promise.all(next.artifacts.map(async (a) => [a.href, await artifactUrl(a.href)] as const));
       if (!alive.current || mine !== seq.current) return;
       setList(next);
       setUrls(Object.fromEntries(resolved));
       setError('');
+      onCountChange?.(next.total ?? next.artifacts.length);
     } catch (err) {
-      if (alive.current && mine === seq.current) setError(message(err));
+      if (alive.current && mine === seq.current) setError(`Could not load artifacts: ${message(err)}`);
     }
-  }, [projectId, limit]);
+  }, [projectId, taskId, limit, onCountChange]);
 
   useEffect(() => {
     alive.current = true;
     setList(null);
+    setError('');
     void load();
     const timer = setInterval(() => { if (!document.hidden) void load(); }, REFRESH_MS);
     return () => { alive.current = false; clearInterval(timer); };
@@ -97,7 +101,7 @@ export default function RecentArtifacts({ projectId, limit = 20, title = 'Artifa
       </div>
       {error && <p role="alert" className={styles.error}>{error}</p>}
       {!list && !error && <p className={styles.caption}>Loading…</p>}
-      {list && list.artifacts.length === 0 && (
+      {list && !error && list.artifacts.length === 0 && (
         <p className={styles.empty}>No artifacts yet. When an agent keeps something up to date for you (a dashboard, a status page), it is listed here.</p>
       )}
       {list && list.artifacts.length > 0 && (

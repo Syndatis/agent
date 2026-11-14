@@ -37,7 +37,7 @@ import {
   type ViewState as SharedViewState,
   sessionKindLabel,
 } from '@syndatis-agent/session-view';
-import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 
 
@@ -71,6 +71,7 @@ import { OUTLINE_ROOT_KEY, ancestorKeys } from './outline';
 import OutlineTree from './OutlineTree';
 import ProjectDashboardLink from './ProjectDashboardLink';
 import ProjectFolderView, { readDeliverablesOnly, writeDeliverablesOnly } from './ProjectFolderView';
+import RecentArtifacts from './RecentArtifacts';
 import {
   SessionViewState,
   applySessionEvent,
@@ -949,9 +950,12 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   const [shared, dispatchShared] = useSharedTranscript();
   const [sidePanelOpen, setSidePanelOpen] = useState(true);
   const [folderViewOpen, setFolderViewOpen] = useState(false);
-  // The folder panel lists only the deliverables (files published for the user).
   const [folderDeliverables, setFolderDeliverables] = useState(readDeliverablesOnly);
   const [deliverableCount, setDeliverableCount] = useState<number | null>(null);
+  const [folderTab, setFolderTab] = useState<'deliverables' | 'artifacts'>('deliverables');
+  const [artifactCount, setArtifactCount] = useState<number | null>(null);
+  const folderTabsId = useId();
+  const folderTabRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   // Editable working directory (chat sessions): where the file/shell tools run.
   const [editingDir, setEditingDir] = useState(false);
   const [dirDraft, setDirDraft] = useState('');
@@ -1371,6 +1375,12 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
     return () => { current = false; };
   }, [sessionId, hasDirectory, effectiveStatus]);
 
+  useEffect(() => {
+    if (folderViewOpen && folderDeliverables && !loading && !replaying) {
+      folderTabRefs.current[folderTab]?.focus();
+    }
+  }, [folderViewOpen, folderDeliverables, folderTab, loading, replaying]);
+
   if (loading || replaying) {
     return <div className={styles.loadingContainer}>Loading session…</div>;
   }
@@ -1524,6 +1534,8 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
           <button
             className={styles.barButton}
             onClick={() => toggleFolder(true)}
+            aria-expanded={folderViewOpen && folderDeliverables}
+            aria-controls={`${folderTabsId}-panel`}
             title="Files the agents published for you (reports, pages, PDFs): preview them here, or copy a link that opens without signing in"
           >
             {folderViewOpen && folderDeliverables
@@ -1819,12 +1831,72 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
             </Panel>
             <Separator className={styles.workflowResizeHandle} />
             <Panel id="chatFolder" defaultSize={32} minSize={15} className={styles.workflowPanel}>
-              <ProjectFolderView
-                root={projectDir}
-                sessionId={sessionId}
-                deliverablesOnly={folderDeliverables}
-                onDeliverablesOnlyChange={setFolderDeliverables}
-              />
+              <div id={`${folderTabsId}-panel`} className={styles.folderPanel}>
+                {folderDeliverables && (
+                  <div role="tablist" aria-label="Session files" className={styles.folderTabs}>
+                    {(['deliverables', 'artifacts'] as const).map((tab) => (
+                      <button
+                        key={tab}
+                        type="button"
+                        role="tab"
+                        id={`${folderTabsId}-${tab}-tab`}
+                        aria-controls={`${folderTabsId}-${tab}`}
+                        aria-selected={folderTab === tab}
+                        tabIndex={folderTab === tab ? 0 : -1}
+                        ref={(element) => { folderTabRefs.current[tab] = element; }}
+                        className={styles.folderTab}
+                        onClick={() => setFolderTab(tab)}
+                        onKeyDown={(event) => {
+                          let next: typeof folderTab;
+                          if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                            next = tab === 'deliverables' ? 'artifacts' : 'deliverables';
+                          } else if (event.key === 'Home') next = 'deliverables';
+                          else if (event.key === 'End') next = 'artifacts';
+                          else return;
+                          event.preventDefault();
+                          setFolderTab(next);
+                          folderTabRefs.current[next]?.focus();
+                        }}
+                      >
+                        {tab === 'deliverables' ? 'Deliverables' : `Artifacts${artifactCount !== null ? ` (${artifactCount})` : ''}`}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <div
+                  role={folderDeliverables ? 'tabpanel' : undefined}
+                  id={`${folderTabsId}-deliverables`}
+                  aria-labelledby={folderDeliverables ? `${folderTabsId}-deliverables-tab` : undefined}
+                  tabIndex={folderDeliverables ? 0 : undefined}
+                  hidden={folderDeliverables && folderTab !== 'deliverables'}
+                  className={styles.folderTabPanel}
+                >
+                  <ProjectFolderView
+                    root={projectDir}
+                    sessionId={sessionId}
+                    deliverablesOnly={folderDeliverables}
+                    onDeliverablesOnlyChange={setFolderDeliverables}
+                  />
+                </div>
+                {folderDeliverables && (
+                  <div
+                    role="tabpanel"
+                    id={`${folderTabsId}-artifacts`}
+                    aria-labelledby={`${folderTabsId}-artifacts-tab`}
+                    tabIndex={0}
+                    hidden={folderTab !== 'artifacts'}
+                    className={`${styles.folderTabPanel} ${styles.folderArtifacts}`}
+                  >
+                    {folderTab === 'artifacts' && (
+                      <RecentArtifacts
+                        projectId={typeof session.metadata?.projectId === 'string' ? session.metadata.projectId : 'general'}
+                        taskId={typeof session.metadata?.taskId === 'string' ? session.metadata.taskId : undefined}
+                        onCountChange={setArtifactCount}
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
             </Panel>
           </Group>
         ) : (

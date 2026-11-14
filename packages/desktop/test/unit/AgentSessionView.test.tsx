@@ -16,7 +16,9 @@
  */
 import type { SessionAttachment } from '@syndatis-agent/session-view';
 import React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest'; // eslint-disable-line import-x/order -- blank line below precedes deferred post-vi.mock() imports, not a real intra-group gap.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { ArtifactList } from '../../src/lib/api';
 
 // react-resizable-panels v4 requires ResizeObserver, which jsdom does not implement.
 if (typeof globalThis.ResizeObserver === 'undefined') {
@@ -37,8 +39,23 @@ const workflowProjectSpy = vi.fn(async (_executionId: string) => 'general');
 let pushEvent: ((e: { type: string; data: unknown; timestamp?: string; seq?: number }) => void) | null = null;
 const runEventsSpy = vi.fn(async (..._args: unknown[]) => ({ events: [] as unknown[], omitted: 0 }));
 const sessionEventSpy = vi.fn(async (..._args: unknown[]) => ({ seq: 0, event: { type: '', data: {} } }));
+const deliverablesSpy = vi.fn(async (_id: string) => ({
+  folder: '/work/project/.synagent/deliverables', folderHref: '/api/deliverables/s/tok/',
+  entries: ['report/index.html', 'report/chart.png', 'notes.md'].map((path) => ({
+    path, size: 10, modified: '2026-11-15T00:00:00Z', href: `/api/deliverables/s/tok/${path}`, url: '',
+  })),
+}));
+const artifactsSpy = vi.fn<(...args: unknown[]) => Promise<ArtifactList>>();
+const artifactUrlSpy = vi.fn(async (href: string) => `http://srv${href}`);
+const projectFilesSpy = vi.fn(async (..._args: unknown[]) => ({ entries: [] }));
 
 vi.mock('../../src/lib/api', () => ({
+  DELIVERABLES_DIR: '.synagent/deliverables',
+  listDeliverables: (id: string) => deliverablesSpy(id),
+  deliverableUrl: async (href: string) => `http://srv${href}`,
+  listArtifacts: (...args: unknown[]) => artifactsSpy(...args),
+  artifactUrl: (href: string) => artifactUrlSpy(href),
+  listProjectFiles: (...args: unknown[]) => projectFilesSpy(...args),
   getWorkflowProjectId: (id: string) => workflowProjectSpy(id),
   sendSessionMessage: (
     id: string,
@@ -70,10 +87,14 @@ vi.mock('../../src/lib/api', () => ({
 }));
 
 /* eslint-disable import-x/order -- these imports are deliberately deferred until after vi.mock('../../src/lib/api') above so the component picks up the mocked api. */
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import AgentSessionView from '../../src/components/AgentSessionView';
 /* eslint-enable import-x/order */
+
+beforeEach(() => {
+  artifactsSpy.mockReset().mockResolvedValue({ artifacts: [] });
+});
 
 afterEach(() => {
   // Unmount between tests: without this the previous test's transcript is still
@@ -82,10 +103,129 @@ afterEach(() => {
   cleanup();
   sendSpy.mockClear();
   provideSpy.mockClear();
+  deliverablesSpy.mockClear();
+  artifactUrlSpy.mockClear();
+  projectFilesSpy.mockClear();
+  localStorage.clear();
   pushEvent = null;
 });
 
 describe('AgentSessionView', () => {
+  const folderSession = (metadata: Record<string, unknown> = {}) => ({
+    id: 'files-chat', type: 'chat' as const, status: 'completed' as const,
+    createdAt: '2026-11-15T00:00:00Z', updatedAt: '2026-11-15T00:00:00Z', messages: [],
+    metadata: { projectDirectory: '/work/project', projectId: 'engine', ...metadata },
+  });
+  const openDeliverables = async () => {
+    fireEvent.click(await screen.findByRole('button', { name: 'Deliverables (2)' }));
+    return screen.findByRole('tab', { name: 'Deliverables' });
+  };
+
+  it('opens the panel on Deliverables with both linked tabs and preserves the published files and count', async () => {
+    render(<AgentSessionView sessionId="files-chat" session={folderSession()} />);
+    const tab = await openDeliverables();
+    expect(screen.getByRole('tablist', { name: 'Session files' })).toBeTruthy();
+    expect(tab.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(tab);
+    expect(screen.getByRole('tab', { name: 'Artifacts' }).getAttribute('aria-selected')).toBe('false');
+    const panel = screen.getByRole('tabpanel', { name: 'Deliverables' });
+    expect(tab.getAttribute('aria-controls')).toBe(panel.id);
+    expect(panel.getAttribute('aria-labelledby')).toBe(tab.id);
+    for (const name of ['report/index.html', 'report/chart.png', 'notes.md']) {
+      expect(await screen.findByRole('button', { name: new RegExp(`${name}$`) })).toBeTruthy();
+    }
+    expect(artifactsSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Hide Deliverables' }));
+    expect(screen.getByRole('button', { name: 'Deliverables (2)' })).toBeTruthy();
+  });
+
+  it.each([undefined, 'engine:rendering'])('loads artifacts for the session project and task %s and resolves their links', async (taskId) => {
+    artifactsSpy.mockResolvedValue({ artifacts: [{
+      id: 'task:engine:rendering:status', name: 'Build status', scope: 'task', projectId: 'engine', taskId: 'engine:rendering',
+      createdAt: '', updatedAt: '', modified: '2026-11-15T00:00:00Z', path: '/artifacts/status/files',
+      fileCount: 1, size: 100, href: '/api/artifacts/status/token/', url: 'http://wrong-origin/status/',
+    }], total: 25, truncated: true });
+    render(<AgentSessionView sessionId="files-chat" session={folderSession({ taskId })} />);
+    await openDeliverables();
+    const calls = deliverablesSpy.mock.calls.length;
+    fireEvent.click(screen.getByRole('tab', { name: 'Artifacts' }));
+    const row = await screen.findByRole('link', { name: 'Build status' });
+    expect(artifactsSpy).toHaveBeenCalledExactlyOnceWith({ projectId: 'engine', taskId, limit: 20 });
+    expect(artifactUrlSpy).toHaveBeenCalledWith('/api/artifacts/status/token/');
+    expect(row.getAttribute('href')).toBe('http://srv/api/artifacts/status/token/');
+    expect(row.getAttribute('target')).toBe('_blank');
+    expect(screen.getByRole('tab', { name: 'Artifacts (25)' }).getAttribute('aria-selected')).toBe('true');
+    expect(screen.getByRole('tabpanel', { name: 'Artifacts (25)' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('tab', { name: 'Deliverables' }));
+    expect(screen.getByRole('button', { name: /report\/index.html$/ })).toBeTruthy();
+    expect(deliverablesSpy).toHaveBeenCalledTimes(calls);
+  });
+
+  it('distinguishes an empty artifacts list from a failed request and can retry', async () => {
+    render(<AgentSessionView sessionId="files-chat" session={folderSession()} />);
+    await openDeliverables();
+    fireEvent.click(screen.getByRole('tab', { name: 'Artifacts' }));
+    expect(await screen.findByText(/No artifacts yet/)).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('tab', { name: 'Artifacts (0)' })).toBeTruthy();
+    artifactsSpy.mockRejectedValueOnce(new Error('Service unavailable'));
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('Could not load artifacts: Service unavailable');
+    expect(screen.queryByText(/No artifacts yet/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    expect(await screen.findByText(/No artifacts yet/)).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('moves focus with arrow keys, Home and End, and remembers the selected tab when reopened', async () => {
+    render(<AgentSessionView sessionId="files-chat" session={folderSession()} />);
+    const deliverables = await openDeliverables();
+    fireEvent.keyDown(deliverables, { key: 'ArrowLeft' });
+    const artifacts = await screen.findByRole('tab', { name: 'Artifacts (0)' });
+    expect(document.activeElement).toBe(artifacts);
+    expect(artifacts.tabIndex).toBe(0);
+    expect(deliverables.tabIndex).toBe(-1);
+    fireEvent.keyDown(artifacts, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(deliverables);
+    fireEvent.keyDown(deliverables, { key: 'End' });
+    expect(document.activeElement).toBe(artifacts);
+    fireEvent.keyDown(artifacts, { key: 'Home' });
+    expect(document.activeElement).toBe(deliverables);
+    fireEvent.keyDown(deliverables, { key: 'ArrowRight' });
+    fireEvent.click(screen.getByRole('button', { name: 'Hide Deliverables' }));
+    expect(screen.queryByRole('tablist')).toBeNull();
+    await openDeliverables();
+    const reopened = screen.getByRole('tab', { name: 'Artifacts (0)' });
+    expect(reopened.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(reopened);
+    await screen.findByText(/No artifacts yet/);
+  });
+
+  it('keeps Show Files working and refreshes the grouped deliverable count after a turn ends on Artifacts', async () => {
+    render(<AgentSessionView sessionId="files-chat" session={folderSession()} />);
+    await screen.findByRole('button', { name: 'Deliverables (2)' });
+    fireEvent.click(screen.getByRole('button', { name: 'Show Files' }));
+    expect(await screen.findByText('Project files')).toBeTruthy();
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(projectFilesSpy).toHaveBeenCalledWith('/work/project', 'files-chat');
+    await openDeliverables();
+    fireEvent.click(screen.getByRole('tab', { name: 'Artifacts' }));
+    await screen.findByText(/No artifacts yet/);
+    const calls = deliverablesSpy.mock.calls.length;
+    await act(async () => { pushEvent!({ type: 'session_status', data: { status: 'running' } }); });
+    expect(deliverablesSpy).toHaveBeenCalledTimes(calls);
+    deliverablesSpy.mockResolvedValueOnce({
+      folder: '/work/project/.synagent/deliverables', folderHref: '/api/deliverables/s/tok/',
+      entries: ['new/index.html', 'new/chart.png'].map((path) => ({
+        path, size: 10, modified: '2026-11-15T00:00:00Z', href: `/api/deliverables/s/tok/${path}`, url: '',
+      })),
+    });
+    await act(async () => { pushEvent!({ type: 'session_status', data: { status: 'completed' } }); });
+    await waitFor(() => expect(deliverablesSpy).toHaveBeenCalledTimes(calls + 1));
+    fireEvent.click(screen.getByRole('button', { name: 'Hide Deliverables' }));
+    expect(screen.getByRole('button', { name: 'Deliverables (1)' })).toBeTruthy();
+  });
+
   it.each([undefined, 'codex', 'claude-code'])('links the session to its project dashboard for %s', async (externalProvider) => {
     const open = vi.fn();
     render(<AgentSessionView sessionId="project-chat" onOpenProject={open} session={{
