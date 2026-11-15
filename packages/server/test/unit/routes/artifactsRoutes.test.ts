@@ -81,10 +81,63 @@ describe('artifact links and routes', () => {
     const csp = res.headers['content-security-policy'];
     expect(csp).toMatch(/^sandbox allow-downloads;/);
     expect(csp).toContain("script-src 'none'");
-    expect(csp).toMatch(new RegExp(`connect-src http://127\\.0\\.0\\.1:\\d+${base().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(;|$)`));
+    expect(csp).toMatch(new RegExp(`connect-src http://127\\.0\\.0\\.1:\\d+${base().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} http://localhost:\\*\\S+ http://127\\.0\\.0\\.1:\\*\\S+(;|$)`));
     expect(csp).not.toContain('allow-same-origin');
     const interactive = await request(buildApp(linker, false)).get(`${base()}report.html?scripts=1`);
     expect(interactive.headers['content-security-policy']).toMatch(/^sandbox allow-scripts allow-downloads;/);
+  });
+
+  describe('connect-src names the address the browser used', () => {
+    const LOOPBACK = () => ` http://localhost:*${base()} http://127.0.0.1:*${base()}`;
+    const connectSrc = (csp: string) => /(?:^|; )connect-src ([^;]*)/.exec(csp)?.[1];
+    const get = (headers: Record<string, string>) => {
+      let req = request(buildApp(linker, false)).get(`${base()}report.html`);
+      for (const [name, value] of Object.entries(headers)) req = req.set(name, value);
+      return req;
+    };
+
+    test('no forwarded headers: the Host origin, plus the loopback wildcards', async () => {
+      const res = await get({ Host: 'box.lan:4040' });
+      expect(connectSrc(res.headers['content-security-policy'])).toBe(`http://box.lan:4040${base()}${LOOPBACK()}`);
+    });
+
+    test('x-forwarded-host and x-forwarded-proto: that origin replaces the Host one', async () => {
+      const res = await get({ Host: 'localhost:4040', 'X-Forwarded-Host': '192.168.0.10:3333', 'X-Forwarded-Proto': 'http' });
+      expect(connectSrc(res.headers['content-security-policy'])).toBe(`http://192.168.0.10:3333${base()}${LOOPBACK()}`);
+      const chained = await get({
+        Host: 'localhost:4040',
+        'X-Forwarded-Host': 'agent.example.com, inner:3333',
+        'X-Forwarded-Proto': 'https, http',
+      });
+      expect(connectSrc(chained.headers['content-security-policy'])).toBe(`https://agent.example.com${base()}${LOOPBACK()}`);
+    });
+
+    test.each([
+      ['a directive after a semicolon', 'evil.example.com; script-src *', 'http'],
+      ['a space and a second source', 'evil.example.com https://evil.example.com', 'http'],
+      ['quotes', "'unsafe-inline'", 'http'],
+      ['a wildcard', '*', 'http'],
+      ['a path', 'evil.example.com/x', 'http'],
+      ['an over-long port', 'evil.example.com:123456', 'http'],
+      ['a protocol that is not http(s)', 'evil.example.com', 'javascript'],
+      ['a protocol carrying a directive', 'evil.example.com', 'http; script-src *'],
+      ['no protocol at all', 'evil.example.com', ''],
+    ])('a forwarded pair with %s is ignored and Host is used', async (_what, host, proto) => {
+      const headers: Record<string, string> = { Host: 'box.lan:4040', 'X-Forwarded-Host': host };
+      if (proto) headers['X-Forwarded-Proto'] = proto;
+      const csp = (await get(headers)).headers['content-security-policy'];
+      expect(connectSrc(csp)).toBe(`http://box.lan:4040${base()}${LOOPBACK()}`);
+      expect(csp).not.toContain('evil');
+      expect(csp).not.toContain("'unsafe-inline' ");
+      expect(csp).toContain("script-src 'none'");
+      expect(csp.match(/script-src/g)).toHaveLength(1);
+    });
+
+    test('a hostile Host is not interpolated either: only the loopback wildcards remain', async () => {
+      const csp = (await get({ Host: 'evil.example.com; script-src *' })).headers['content-security-policy'];
+      expect(connectSrc(csp)).toBe(LOOPBACK().trim());
+      expect(csp).not.toContain('evil');
+    });
   });
 
   test('an artifact created with scripts on runs its pages\' scripts by default', async () => {

@@ -18,7 +18,26 @@ import type { ArtifactLinker } from '../services/ArtifactLinks.js';
 
 import { requireAuth } from './auth.js';
 import { isNotFound, isWithin, resolveExistingWithin } from './projectFilesRoutes.js';
-import { directoryPage, escapeHtml, htmlPage, sendGeneratedPage, sendRawFile } from './rawFile.js';
+import { CSP_HOST, directoryPage, escapeHtml, htmlPage, sendGeneratedPage, sendRawFile } from './rawFile.js';
+
+function firstHeaderValue(value: string | string[] | undefined): string {
+  const raw = Array.isArray(value) ? value[0] : value;
+  return (raw ?? '').split(',')[0].trim();
+}
+
+/** The origin a proxy says the browser used (X-Forwarded-Proto/-Host), or undefined unless both are well-formed. */
+export function forwardedOrigin(req: Request): string | undefined {
+  const host = firstHeaderValue(req.headers['x-forwarded-host']);
+  const proto = firstHeaderValue(req.headers['x-forwarded-proto']);
+  if ((proto !== 'http' && proto !== 'https') || !CSP_HOST.test(host)) return undefined;
+  return `${proto}://${host}`;
+}
+
+/** The origin the Host header names, or undefined when it is missing or not a plain host. */
+function hostOrigin(req: Request): string | undefined {
+  const host = firstHeaderValue(req.headers.host);
+  return CSP_HOST.test(host) ? `${req.protocol}://${host}` : undefined;
+}
 
 /**
  * Artifacts: folders runs keep up to date for the user (core
@@ -164,8 +183,17 @@ export function createArtifactsRouter(linker: ArtifactLinker): Router {
       }
       const { meta, files } = handle;
       res.setHeader('Access-Control-Allow-Origin', '*');
-      const host = req.get('host');
-      const connectSrc = host ? `${req.protocol}://${host}${linker.baseHref(meta)}` : "'none'";
+      // Behind a proxy Host is the backend's, not the address the browser used
+      // (Vite :3333 → :4040 with changeOrigin), so the page's fetch of its own
+      // files was refused. The address the proxy forwards (xfwd) is admitted
+      // when it is a plain host, else Host; and the artifact's own path on any
+      // loopback port either way, for a proxy that forwards nothing.
+      const base = linker.baseHref(meta);
+      const origin = forwardedOrigin(req) ?? hostOrigin(req);
+      const connectSrc = [origin, 'http://localhost:*', 'http://127.0.0.1:*']
+        .filter((o): o is string => !!o)
+        .map((o) => `${o}${base}`)
+        .join(' ');
       const serve = { scripts: meta.scripts === true || req.query.scripts === '1', connectSrc };
       const listing = (title: string, entries: Parameters<typeof directoryPage>[1]) =>
         sendGeneratedPage(req, res, 'index.html', directoryPage(title, entries), { connectSrc });

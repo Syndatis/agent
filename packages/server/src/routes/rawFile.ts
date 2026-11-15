@@ -69,6 +69,9 @@ export interface RawServeOptions {
   connectSrc?: string;
 }
 
+/** A host a CSP source may name: a DNS name or IPv4 address with an optional port. A header that is anything else is never written into a policy. */
+export const CSP_HOST = /^[A-Za-z0-9.-]+(:[0-9]{1,5})?$/;
+
 /**
  * The CSP for a served document. `'self'` is listed beside the request's own
  * origin because a sandboxed document's origin is opaque, and browsers differ
@@ -77,7 +80,7 @@ export interface RawServeOptions {
 export function rawContentSecurityPolicy(req: Request, contentType: string, scripts: boolean, connectSrc?: string): string | undefined {
   if (contentType.startsWith('application/pdf')) return undefined;
   const host = req.get('host');
-  const origin = host ? ` ${req.protocol}://${host}` : '';
+  const origin = host && CSP_HOST.test(host) ? ` ${req.protocol}://${host}` : '';
   const src = `'self'${origin}`;
   return [
     scripts ? 'sandbox allow-scripts allow-downloads' : 'sandbox allow-downloads',
