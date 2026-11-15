@@ -10,6 +10,7 @@ import type { BufferedEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
+import { codexSkipGitCheckReason } from '../services/coding/git-check.js';
 import { CLAUDE_READ_ONLY_TOOLS, CodingInput, runCodingAgent, type CodingRunner } from '../services/coding/runner.js';
 
 import { EventJournal, SESSION_MEMORY_BYTES, SESSION_MEMORY_EVENTS } from './event-journal.js';
@@ -242,7 +243,12 @@ export class CodingSession extends Session {
       await this.persist();
       const prompt = preparedPrompt ?? await this.withSkills(content);
       input.push(prompt);
-      await this.runner({ ...this.params, sessionId: this.id, prompt, providerSessionId: this.providerSessionId, input,
+      const skipReason = this.params.provider === 'codex'
+        ? await codexSkipGitCheckReason(this.params.projectDirectory, this.params.skipGitRepoCheck) : undefined;
+      if (skipReason) this.emit({ type: 'notice', data: { level: 'info', message:
+        `Codex is using --skip-git-repo-check because ${skipReason}.` } });
+      await this.runner({ ...this.params, ...(this.params.provider === 'codex' ? { skipGitRepoCheck: !!skipReason } : {}),
+        sessionId: this.id, prompt, providerSessionId: this.providerSessionId, input,
         ...(this.idleEndMs ? { idleEndMs: this.idleEndMs } : {}) },
         (event) => this.receive(event), (tool, input) => this.askPermission(tool, input, signal), signal,
         (prompt, options) => this.askQuestion(prompt, options, signal));

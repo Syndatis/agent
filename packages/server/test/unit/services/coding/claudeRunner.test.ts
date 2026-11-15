@@ -1,19 +1,38 @@
 
+import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { query, type Options } from '@anthropic-ai/claude-agent-sdk';
+import { withParentDeathSignal } from '@syndatis-agent/core/lib/child-reaper';
 import { RulesStore, setRulesStore } from '@syndatis-agent/core/services';
 
 import { CodingInput, runCodingAgent } from '../../../../src/services/coding/runner.js';
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: vi.fn() }));
+vi.mock('node:child_process', async (importOriginal) => ({ ...await importOriginal<typeof import('node:child_process')>(), spawn: vi.fn() }));
 
 function stream(messages: unknown[]) {
   return Object.assign((async function* () { for (const message of messages) yield message; })(), { close: vi.fn() });
 }
 beforeEach(() => vi.clearAllMocks());
+afterEach(() => vi.unstubAllEnvs());
+
+test('Codex overrides leave Claude Code process arguments byte-identical', async () => {
+  const args = ['--print', '--output-format', 'stream-json', '--resume', 'earlier'];
+  const expected = withParentDeathSignal('claude', args);
+  for (const skipGitRepoCheck of [undefined, false, true]) {
+    vi.stubEnv('SYNDATIS_CODEX_SKIP_GIT_CHECK', skipGitRepoCheck ? '1' : '');
+    vi.mocked(query).mockReturnValue(stream([{ type: 'result', subtype: 'success', is_error: false, result: 'ok', num_turns: 1 }]) as never);
+    const emit = vi.fn();
+    await runCodingAgent({ provider: 'claude-code', projectDirectory: process.cwd(), prompt: 'Review', skipGitRepoCheck }, emit, async () => false, new AbortController().signal);
+    const options = vi.mocked(query).mock.calls.at(-1)![0].options!;
+    options.spawnClaudeCodeProcess!({ command: 'claude', args, cwd: process.cwd(), env: {}, signal: new AbortController().signal });
+    expect(vi.mocked(spawn).mock.calls.at(-1)!.slice(0, 2)).toEqual([expected.command, expected.args]);
+    expect(emit.mock.calls.some(([event]) => event.type === 'notice')).toBe(false);
+  }
+});
 
 test('uses the SDK, records the provider session, forwards tool activity, and closes the query', async () => {
   const source = stream([

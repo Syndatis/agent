@@ -21,9 +21,10 @@ function binary(script: string) {
 
 test('uses automatic approval review, explicit sandbox and stdin for initial and resumed prompts', () => {
   for (const providerSessionId of [undefined, 'abc']) {
-    for (const access of ['read-only', 'workspace-write'] as const) {
-      expect(codexArgs({ ...run, providerSessionId, access })).toEqual([
+    for (const access of ['read-only', 'workspace-write'] as const) for (const skipGitRepoCheck of [undefined, false, true]) {
+      expect(codexArgs({ ...run, providerSessionId, access, skipGitRepoCheck })).toEqual([
         'exec', '-c', 'approval_policy="on-request"', '-c', 'approvals_reviewer="auto_review"', '-c', `sandbox_mode="${access}"`,
+        ...(skipGitRepoCheck ? ['--skip-git-repo-check'] : []),
         ...(providerSessionId ? ['resume', providerSessionId] : []), '--json', '--model', 'gpt-6.1-sol', '-',
       ]);
     }

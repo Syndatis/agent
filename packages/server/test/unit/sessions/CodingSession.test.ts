@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { RoundRobinHardwareQueue, setHardwareQueueProvider } from '@syndatis-agent/core/services';
 import type { CodingSessionParams, SessionMessage } from '@syndatis-agent/session-view';
@@ -19,6 +19,7 @@ beforeEach(async () => {
   await store.initialize();
 });
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(sessions.splice(0).map((s) => s.shutdown()));
   await store.close();
   rmSync(dir, { recursive: true, force: true });
@@ -118,7 +119,7 @@ test('rejects a second turn in the same session, but lets another session share 
   expect(() => first.sendMessage('Again')).toThrow('already running');
   await second.sendMessage('Inspect');
   expect(second.status).toBe('completed');
-  expect(notices).toEqual([expect.objectContaining({ level: 'info', message: expect.stringContaining('writer') })]);
+  expect(notices).toContainEqual(expect.objectContaining({ level: 'info', message: expect.stringContaining('writer') }));
   first.interrupt();
   await turn;
 });
@@ -237,7 +238,7 @@ test('what a run took on the hardware queue it gives back when the run ends', as
   }
 });
 
-test('a read-only Claude Code session says once that it has no shell; the others say nothing', async () => {
+test('a read-only Claude Code session says once that it has no shell', async () => {
   const noticesOf = (session: CodingSession) => {
     const seen: string[] = [];
     session.sseInstrumentation.setOnEventCallback((event) => {
@@ -259,7 +260,25 @@ test('a read-only Claude Code session says once that it has no shell; the others
   const codex = make('codex-reader', async () => {});
   const codexNotices = noticesOf(codex);
   await codex.sendMessage('Inspect');
-  expect([...writerNotices, ...codexNotices]).toEqual([]);
+  expect(writerNotices).toEqual([]);
+  expect(codexNotices).not.toContain(expect.stringContaining('no shell'));
+});
+
+test.each(['automatic', 'environment', 'session'] as const)('assembles the Codex %s decision and emits one persisted notice per run', async (source) => {
+  vi.stubEnv('GIT_CEILING_DIRECTORIES', dirname(dir));
+  vi.stubEnv('SYNDATIS_CODEX_SKIP_GIT_CHECK', source === 'environment' ? '1' : '');
+  const runner = vi.fn<CodingRunner>().mockResolvedValue(undefined);
+  const session = make('git-check', runner);
+  if (source === 'session') session.params.skipGitRepoCheck = true;
+  await session.sendMessage('Answer');
+  await session.sendMessage('Again');
+  expect(runner.mock.calls.map(([run]) => run.skipGitRepoCheck)).toEqual([true, true]);
+  const notices = (await store.readEvents(session.id)).map((e) => e.event).filter((e) => e.type === 'notice');
+  expect(notices).toHaveLength(2);
+  const reason = { automatic: 'not inside a Git repository', environment: 'SYNDATIS_CODEX_SKIP_GIT_CHECK=1', session: 'session operator' }[source];
+  expect(notices[0].data).toMatchObject({ message: expect.stringContaining(reason) });
+  expect(notices[1].data).toEqual(notices[0].data);
+  expect((await store.getHistory(session.id)).agentConfig?.skipGitRepoCheck).toBe(source === 'session' ? true : undefined);
 });
 
 test.each(['codex', 'claude-code'] as const)('applies skills to %s coding delegations, scopes and materializes in the destination, with no extra model run', async (provider) => {

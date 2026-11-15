@@ -1131,6 +1131,7 @@ export class SessionManager {
     if (!['codex', 'claude-code'].includes(params.provider)) throw new Error('Unknown coding provider.');
     if (!params.projectDirectory || !path.isAbsolute(params.projectDirectory)) throw new Error('An absolute project directory is required.');
     if (params.access !== undefined && !['read-only', 'workspace-write'].includes(params.access)) throw new Error('Invalid coding task access.');
+    if (params.skipGitRepoCheck !== undefined && typeof params.skipGitRepoCheck !== 'boolean') throw new Error('Invalid Codex repository check override.');
     const directory = await realpath(params.projectDirectory);
     if (!(await stat(directory)).isDirectory()) throw new Error('The project directory must be a directory.');
     const registry = getWorkspaceRegistry();
@@ -1142,6 +1143,7 @@ export class SessionManager {
     const session = new CodingSession(id, {
       provider: params.provider, projectDirectory: directory, ...scope,
       access: params.access ?? 'read-only', title: params.title?.slice(0, 200),
+      ...(params.skipGitRepoCheck !== undefined ? { skipGitRepoCheck: params.skipGitRepoCheck } : {}),
       ...(params.parentSessionId ? { parentSessionId: params.parentSessionId } : {}),
       ...validateCodingSettings(params.provider, params),
     }, this.chatHistoryStore);

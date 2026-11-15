@@ -113,6 +113,7 @@ export type CodingRunner = (
 
 export function codexArgs(run: CodingRun, knowledge?: KnowledgeMcpLease): string[] {
   const args = ['exec', '-c', 'approval_policy="on-request"', '-c', 'approvals_reviewer="auto_review"', '-c', `sandbox_mode="${run.access ?? 'read-only'}"`];
+  if (run.skipGitRepoCheck) args.push('--skip-git-repo-check');
   if (run.effort) args.push('-c', `model_reasoning_effort=${JSON.stringify(run.effort)}`);
   if (knowledge) args.push('-c', `mcp_servers.${KNOWLEDGE_MCP_NAME}={url=${JSON.stringify(knowledge.url)},bearer_token_env_var="${KNOWLEDGE_MCP_TOKEN_ENV}",enabled=true,required=true,startup_timeout_sec=30,tool_timeout_sec=120,default_tools_approval_mode="approve"}`);
   if (run.providerSessionId) args.push('resume', run.providerSessionId);
