@@ -13,6 +13,7 @@ import { createRulesPlugin } from './rules/index.js';
 import { createShellExecPlugin } from './shell-exec/index.js';
 import { createSubagentsPlugin } from './subagents/index.js';
 import { createTaskListPlugin } from './task-list/index.js';
+import { createTodoPlugin } from './todo/index.js';
 import { createWebAccessPlugin } from './web-access/index.js';
 
 export const BUILTIN_PLUGIN_FACTORIES: NativePluginFactory[] = [
@@ -22,6 +23,7 @@ export const BUILTIN_PLUGIN_FACTORIES: NativePluginFactory[] = [
   createCodeStructurePlugin,
   createProjectNotesPlugin,
   createTaskListPlugin,
+  createTodoPlugin,
   createSubagentsPlugin,
   createKnowledgeBasePlugin,
   createHardwareQueuePlugin,

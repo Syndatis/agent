@@ -1,7 +1,7 @@
 {
   "id": "orchestrator",
   "name": "Orchestrator",
-  "description": "Coordinates work: plans it as a task tree, delegates to subagents, judges their reports, integrates results.",
+  "description": "Coordinates work: plans it as a TODO tree, delegates to subagents, judges their reports, integrates results.",
   "mcpServers": [],
   "fileSizeLimit": 10485760,
   "allowedFileTypes": [],
@@ -10,7 +10,7 @@
   "promptFile": "orchestrator.txt",
   "nativePlugins": [
     "subagents",
-    "task-list",
+    "todo",
     "project-notes",
     "file-system",
     "knowledge-base"

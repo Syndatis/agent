@@ -48,7 +48,7 @@ vi.mock('../../src/services/ConnectionService.js', async () => {
   const { default: OpenAILLMExecutor } = await import('../../src/classes/OpenAILLMExecutor.js');
   return {
     ConnectionService: {
-      getDefaultConnectionId: () => 'stub',
+      getDefaultExecutorConnectionId: () => 'stub',
       getConnection: async (id: string) => ({ id, name: id, provider: 'openai-compatible' }),
       createExecutor: async () => new OpenAILLMExecutor('http://stub.local/v1', 'stub-key'),
     },

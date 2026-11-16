@@ -176,6 +176,14 @@
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
+/* Seven 30px cells do not fit a 220px rail: they share what there is, so the
+   row keeps the same inset on both sides instead of running off the right. */
+.toolbar > .commandButton,
+.toolbar > .commandSlot {
+  flex: 0 1 30px;
+  min-width: 0;
+}
+
 /* ---- Work commands ------------------------------------------------ */
 
 .navList {
@@ -473,19 +481,36 @@
   cursor: not-allowed;
 }
 
+/* A chat row's rename / generate-title pair. */
+.historyActions {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
 /* Row actions appear with the pointer (or keyboard focus) on hover-capable
-   devices; touch keeps them visible. */
+   devices; touch keeps them visible. A chat row's pair leaves the layout
+   while hidden, so the title keeps the row's full width. */
 @media (hover: hover) {
-  .projectRow .historyAction,
-  .historyRow .historyAction:not(:disabled) {
+  .projectRow .historyAction {
     opacity: 0;
     transition: opacity 0.12s ease;
   }
 
   .projectRow:hover .historyAction,
-  .historyRow:hover .historyAction,
   .historyAction:focus-visible {
     opacity: 1;
+  }
+
+  .historyRow .historyActions {
+    display: none;
+  }
+
+  .historyRow:hover .historyActions,
+  .historyRow:focus-within .historyActions,
+  .historyRow .historyActionsBusy {
+    display: flex;
   }
 }
 

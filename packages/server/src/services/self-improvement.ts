@@ -1,5 +1,5 @@
 import { ConnectionService, getWorkspaceRegistry } from '@syndatis-agent/core/services';
-import { isLLMProvider } from '@syndatis-agent/core/types/connection';
+import { isAgentProvider, isLLMProvider } from '@syndatis-agent/core/types/connection';
 import type { CodingProvider, ExecutionSettings } from '@syndatis-agent/session-view';
 
 import { resolveCodingModel } from './coding/models.js';
@@ -61,7 +61,7 @@ export async function validateSelfImprovement(
   if (goals.length > 12_000) throw new Error('Improvement goals must be at most 12000 characters.');
   if (typeof value.connectionId !== 'string' || !value.connectionId.trim()) throw new Error('A native connection is required.');
   const connection = await connectionOf(value.connectionId);
-  if (!connection || !isLLMProvider(connection.provider) || connection.active === false) throw new Error('Select an active native LLM connection.');
+  if (!connection || !isLLMProvider(connection.provider) || isAgentProvider(connection.provider) || connection.active === false) throw new Error('Select an active native LLM connection.');
   if (typeof value.projectId !== 'string' || !value.projectId || typeof value.taskId !== 'string' || !value.taskId) throw new Error('A project and task are required.');
   const result: SelfImprovementRequest = {
     mode: value.mode, goals, connectionId: value.connectionId, projectId: value.projectId, taskId: value.taskId,

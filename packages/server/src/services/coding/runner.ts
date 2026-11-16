@@ -4,13 +4,16 @@ import { StringDecoder } from 'node:string_decoder';
 import { query, type HookCallback, type Options, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { reapChild, withParentDeathSignal } from '@syndatis-agent/core/lib/child-reaper';
 import { renderRules } from '@syndatis-agent/core/services/rules';
+import { todoProtocolSection, type TodoRun } from '@syndatis-agent/core/services/todo/index';
 import type { CodingSessionParams, HumanInputOption, SessionEvent } from '@syndatis-agent/session-view';
 
 import { knowledgeMcpBridge, KNOWLEDGE_MCP_NAME, KNOWLEDGE_MCP_TOKEN_ENV, type KnowledgeMcpLease } from '../KnowledgeMcpBridge.js';
+import { todoWiderListsLine } from '../TodoService.js';
 
 import { nextCronFire } from './cron.js';
 import { DEFAULT_CODING_MODELS } from './defaults.js';
 import { withClaudeKnowledge } from './knowledge.js';
+import { CODEX_PLAN_OFF, CODEX_TODO_LINE, CodexPlanWatch, withClaudeTodo } from './todo.js';
 
 export interface CodingRun extends CodingSessionParams {
   prompt: string;
@@ -29,7 +32,17 @@ export interface CodingRun extends CodingSessionParams {
    * run to end: a persistent Monitor never ends on its own.
    */
   idleEndMs?: number;
+  /**
+   * Who this run is for the TODO (its lists, its actor, its binding when it
+   * is a delegate). Named by the session that starts the run; with it the
+   * run gets the `todo_*` tools over the bridge, the protocol, and its own
+   * plan tools taken away.
+   */
+  todo?: TodoRun;
 }
+
+/** A change to a run's model or effort: a key left out is unchanged, `null` goes back to the default. */
+export interface CodingSettingsChange { model?: string | null; effort?: string | null }
 
 /**
  * The user messages of one live Claude Code run. It stays open while Claude
@@ -42,6 +55,26 @@ export class CodingInput implements AsyncIterable<string> {
   private queue: Array<{ text: string; query: boolean }> = [];
   private wake?: () => void;
   private closed = false;
+  private settings?: CodingSettingsChange;
+  private settingsHandler?: (settings: CodingSettingsChange) => Promise<void>;
+  private settingsWrites: Promise<void> = Promise.resolve();
+
+  async updateSettings(settings: CodingSettingsChange): Promise<void> {
+    this.settings = { ...this.settings, ...settings };
+    if (this.settingsHandler) {
+      const handler = this.settingsHandler;
+      const selected = { ...this.settings };
+      const next = this.settingsWrites.then(() => handler(selected));
+      this.settingsWrites = next.catch(() => {});
+      await next;
+    }
+  }
+
+  async bindSettings(handler: (settings: CodingSettingsChange) => Promise<void>): Promise<void> {
+    this.settingsHandler = handler;
+    if (this.settings) await this.updateSettings(this.settings);
+  }
+
   /** Called on every accepted push: a new message starts a turn. */
   onPush?: () => void;
 
@@ -111,10 +144,28 @@ export type CodingRunner = (
   askQuestion?: AskQuestion,
 ) => Promise<void>;
 
-export function codexArgs(run: CodingRun, knowledge?: KnowledgeMcpLease): string[] {
+/**
+ * A run's lease on the knowledge bridge as a provider is handed it.
+ * `developerInstructions`: fixed instructions for a CLI that has a channel of
+ * its own for them (Codex), kept out of `instructions`.
+ */
+export type CodingLease = KnowledgeMcpLease & { developerInstructions?: string };
+
+export function codexArgs(run: CodingRun, knowledge?: CodingLease): string[] {
   const args = ['exec', '-c', 'approval_policy="on-request"', '-c', 'approvals_reviewer="auto_review"', '-c', `sandbox_mode="${run.access ?? 'read-only'}"`];
   if (run.skipGitRepoCheck) args.push('--skip-git-repo-check');
   if (run.effort) args.push('-c', `model_reasoning_effort=${JSON.stringify(run.effort)}`);
+  // Codex's own plan tool is switched off when the run has the TODO: one plan,
+  // not two. The key is the binary's own (checked on codex-cli 0.169:
+  // .synagent/artifacts/todo-mechanism/stage-b/codex-plan-enabled-*.jsonl).
+  if (run.todo) args.push('-c', CODEX_PLAN_OFF);
+  // The fixed TODO protocol goes to Codex as developer instructions: its
+  // config key for them puts the text in a `developer` message ahead of the
+  // user's input, on a first run and on a resumed one (captured from
+  // codex-cli 0.169: .synagent/artifacts/todo-mechanism/fixes-bc/codex-spike/).
+  // It replaces a `developer_instructions` set in the user's own Codex
+  // config for this run; `-c` has no way to add to one.
+  if (knowledge?.developerInstructions) args.push('-c', `developer_instructions=${JSON.stringify(knowledge.developerInstructions)}`);
   if (knowledge) args.push('-c', `mcp_servers.${KNOWLEDGE_MCP_NAME}={url=${JSON.stringify(knowledge.url)},bearer_token_env_var="${KNOWLEDGE_MCP_TOKEN_ENV}",enabled=true,required=true,startup_timeout_sec=30,tool_timeout_sec=120,default_tools_approval_mode="approve"}`);
   if (run.providerSessionId) args.push('resume', run.providerSessionId);
   args.push('--json');
@@ -142,23 +193,55 @@ The sandbox has no GPU devices: /dev/kfd and /dev/dri do not exist inside it, so
 /** All a read-only Claude Code run gets: no shell, so no command of any kind. */
 export const CLAUDE_READ_ONLY_TOOLS: readonly string[] = ['Read', 'Glob', 'Grep'];
 
-export const runCodingAgent: CodingRunner = async (run, emit, permission, signal, askQuestion) => {
-  const knowledge = knowledgeMcpBridge.issue({
-    sessionId: run.sessionId ?? 'coding-task', provider: run.provider, projectDirectory: run.projectDirectory,
-    projectId: run.projectId ?? 'general', taskId: run.taskId ?? `${run.projectId ?? 'general'}:default`,
-    readOnly: run.access !== 'workspace-write',
-  }, signal);
-  // The user's global and project rules go ahead of everything else we add:
-  // into Claude Code's system prompt, and at the head of Codex's input — the
-  // two places the knowledge instructions already reach.
-  let rules = '';
-  try { rules = renderRules(run.projectId); } catch { /* an unreadable rules file costs no run */ }
-  const lease = rules ? { ...knowledge, instructions: `${rules}\n\n${knowledge.instructions}` } : knowledge;
-  try {
-    if (run.provider === 'codex') return await runCodex(run, emit, signal, lease);
-    return await runClaude(run, emit, permission, signal, lease, askQuestion);
-  } finally { await knowledge.close(); }
-};
+/** One provider's run, given the lease it reaches the knowledge bridge with. */
+export type CodingProviderRunner = (
+  run: CodingRun,
+  emit: CodingEmitter,
+  permission: PermissionRequest,
+  signal: AbortSignal,
+  lease: CodingLease,
+  askQuestion?: AskQuestion,
+) => Promise<void>;
+
+/**
+ * The runner: it issues the run's lease on the knowledge bridge, puts the
+ * user's rules, the knowledge instructions and the TODO protocol into what
+ * the agent is told, and hands over to the provider. `providers` replaces a
+ * provider's CLI (tests drive the bridge as that CLI would).
+ */
+export function createCodingRunner(providers: Partial<Record<CodingRun['provider'], CodingProviderRunner>> = {}): CodingRunner {
+  return async (run, emit, permission, signal, askQuestion) => {
+    const knowledge = knowledgeMcpBridge.issue({
+      sessionId: run.sessionId ?? 'coding-task', provider: run.provider, projectDirectory: run.projectDirectory,
+      projectId: run.projectId ?? 'general', taskId: run.taskId ?? `${run.projectId ?? 'general'}:default`,
+      readOnly: run.access !== 'workspace-write',
+      ...(run.todo ? { todo: run.todo } : {}),
+    }, signal);
+    // The user's global and project rules go ahead of everything else we add:
+    // into Claude Code's system prompt, and at the head of Codex's input — the
+    // two places the knowledge instructions already reach.
+    let rules = '';
+    try { rules = renderRules(run.projectId); } catch { /* an unreadable rules file costs no run */ }
+    // The TODO protocol is fixed text, so it does not disturb the prompt
+    // cache; a delegate gets the short one, and what its list holds comes
+    // with each input. Claude Code reads it in its system prompt, after the
+    // knowledge instructions. Codex has no system prompt of ours to append
+    // to, but it has developer instructions, and gets the protocol there
+    // rather than as part of the user's input.
+    const todo = run.todo ? [todoProtocolSection(run.todo.scope.requireBinding === true), todoWiderListsLine(run.todo)].filter(Boolean).join('\n') : '';
+    const developerInstructions = todo && run.provider === 'codex' ? `${todo}\n${CODEX_TODO_LINE}` : undefined;
+    const instructions = [rules, knowledge.instructions, ...(todo && !developerInstructions ? [todo] : [])].filter(Boolean).join('\n\n');
+    const lease: CodingLease = { ...knowledge, instructions, ...(developerInstructions ? { developerInstructions } : {}) };
+    try {
+      const provider = providers[run.provider];
+      if (provider) return await provider(run, emit, permission, signal, lease, askQuestion);
+      if (run.provider === 'codex') return await runCodex(run, emit, signal, lease);
+      return await runClaude(run, emit, permission, signal, lease, askQuestion);
+    } finally { await knowledge.close(); }
+  };
+}
+
+export const runCodingAgent: CodingRunner = createCodingRunner();
 
 /**
  * Relay Claude Code's `AskUserQuestion` tool as real multiple-choice
@@ -455,7 +538,7 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
     stopCrons = Array.isArray(reported.session_crons) ? reported.session_crons : [];
     return { continue: true };
   };
-  const options: Options = withClaudeKnowledge({
+  const options: Options = withClaudeKnowledge(withClaudeTodo({
     spawnClaudeCodeProcess: (options) => {
       const command = withParentDeathSignal(options.command, options.args);
       const process = spawn(command.command, command.args, {
@@ -499,7 +582,7 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
       ...(askQuestion ? { PreToolUse: [{ hooks: [askUserQuestionHook] }] } : {}),
     },
     abortController: new AbortController(),
-  }, knowledge);
+  }, !!run.todo), knowledge);
   const abort = () => options.abortController!.abort();
   signal.addEventListener('abort', abort, { once: true });
   if (signal.aborted) abort();
@@ -586,7 +669,25 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
   const startTurnAndWake = () => { clearIdle(); clearWakeRetry(); startTurn(); };
   input.onPush = startTurnAndWake;
   let failure: string | undefined;
+  let pendingSettings: CodingSettingsChange | undefined;
+  // A change the CLI refuses must not end the run or lose the turn's result:
+  // it is already stored, so the next run starts with it, and a notice says so.
+  const applySettings = async (settings: CodingSettingsChange) => {
+    try {
+      // No model chosen is the model a new run starts on, so both agree.
+      if (settings.model !== undefined) await stream.setModel(settings.model ?? DEFAULT_CODING_MODELS['claude-code']);
+      if (settings.effort !== undefined) await stream.applyFlagSettings({ effortLevel: settings.effort as Options['effort'] | null });
+    } catch (err) {
+      emit({ type: 'notice', data: { level: 'warning', message:
+        `The running Claude Code process did not take the new model or effort (${err instanceof Error ? err.message : String(err)}). ` +
+        'The change is saved and applies when this chat next starts the CLI.' } });
+    }
+  };
   try {
+    await input.bindSettings(async (settings) => {
+      if (turnOpen) pendingSettings = { ...pendingSettings, ...settings };
+      else await applySettings(settings);
+    });
     for await (const message of stream) {
       if ('session_id' in message) emit({ type: 'provider_session', data: { id: message.session_id } });
       const parent = 'parent_tool_use_id' in message ? (message.parent_tool_use_id ?? null) : null;
@@ -619,6 +720,7 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
           throw new Error('errors' in message ? message.errors.join('; ') : 'Claude Code reported an unsuccessful result.');
         }
         turnOpen = false;
+        if (pendingSettings) { await applySettings(pendingSettings); pendingSettings = undefined; }
         emit({ type: 'coding_result', data: { text: message.result, costUsd: message.total_cost_usd, turns: message.num_turns } });
         // The Stop hook's list when it ran; otherwise the background subagents
         // this stream saw start and not finish.
@@ -661,7 +763,7 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
   }
 }
 
-async function runCodex(run: CodingRun, emit: CodingEmitter, signal: AbortSignal, knowledge: KnowledgeMcpLease): Promise<void> {
+async function runCodex(run: CodingRun, emit: CodingEmitter, signal: AbortSignal, knowledge: CodingLease): Promise<void> {
   if (signal.aborted) return;
   const command = withParentDeathSignal(process.env.SYNDATIS_CODEX_BIN || 'codex', codexArgs(run, knowledge));
   await new Promise<void>((resolve, reject) => {
@@ -676,6 +778,10 @@ async function runCodex(run: CodingRun, emit: CodingEmitter, signal: AbortSignal
     let failure: Error | undefined;
     let closed = false;
     let killTimer: NodeJS.Timeout | undefined;
+    // Codex's own plan, should it keep one in spite of the switch above. Only
+    // for a run that has the TODO: any other run keeps its plan, relayed as
+    // the step it always was, and is told nothing.
+    const plan = run.todo ? new CodexPlanWatch() : undefined;
     const decoder = new StringDecoder('utf8');
     const kill = (sig: NodeJS.Signals) => {
       try {
@@ -700,6 +806,10 @@ async function runCodex(run: CodingRun, emit: CodingEmitter, signal: AbortSignal
         if (event.type === 'error') emit({ type: 'progress', data: { message: event.message ?? 'Codex reported an error.' } });
         const item = event.item;
         if (!item) return;
+        // In a run that has the TODO, a plan of Codex's own is not a step of
+        // the work: it is noted, and reported once when the run ends, never
+        // relayed as a tool call.
+        if (plan?.observe(item)) return;
         if (item.type === 'agent_message' && event.type === 'item.completed') {
           emit({ type: 'message_assistant', data: { content: item.text ?? '' } });
         } else if (!['agent_message', 'reasoning'].includes(item.type)) {
@@ -729,6 +839,8 @@ async function runCodex(run: CodingRun, emit: CodingEmitter, signal: AbortSignal
       signal.removeEventListener('abort', stop);
       if (killTimer) clearTimeout(killTimer);
       line(buffer + decoder.end());
+      const notice = plan?.notice();
+      if (notice) emit({ type: 'notice', data: { level: 'warning', message: notice } });
       if (signal.aborted) resolve();
       else if (failure) reject(failure);
       else if (code !== 0 || !completed) reject(new Error(`Codex exited ${code ?? 'by signal'}${!completed ? ' without completing the turn' : ''}. ${stderr}`));
@@ -738,7 +850,8 @@ async function runCodex(run: CodingRun, emit: CodingEmitter, signal: AbortSignal
     if (signal.aborted) stop();
     // The only place Codex learns the knowledge protocol: it connects to the
     // MCP server but shows its `instructions` to the model nowhere (checked on
-    // codex-cli 0.163.0-alpha.11.1 with a captured request).
+    // codex-cli 0.163.0-alpha.11.1 with a captured request). The TODO
+    // protocol is not here: it goes as developer instructions (codexArgs).
     child.stdin.end(`${knowledge.instructions}\n\n${CODEX_REMOTE_INSTRUCTIONS}\n\n${CODEX_GPU_INSTRUCTIONS}\n\n---\n\nUser assignment:\n${run.prompt}`);
   });
 }

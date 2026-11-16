@@ -34,6 +34,7 @@ const sendSpy = vi.fn(async (..._args: unknown[]) => undefined);
 const provideSpy = vi.fn(async (..._args: unknown[]) => undefined);
 const interruptSpy = vi.fn(async (..._args: unknown[]) => undefined);
 const deleteSpy = vi.fn(async (..._args: unknown[]) => undefined);
+const switchConnectionSpy = vi.fn(async (..._args: unknown[]): Promise<{ ok: true; connectionId: string; model?: string; effort?: string; continued: boolean }> => ({ ok: true, connectionId: 'cc', model: 'haiku', effort: 'low', continued: false }));
 const getSpy = vi.fn((..._args: unknown[]) => undefined);
 const workflowProjectSpy = vi.fn(async (_executionId: string) => 'general');
 let pushEvent: ((e: { type: string; data: unknown; timestamp?: string; seq?: number }) => void) | null = null;
@@ -71,8 +72,25 @@ vi.mock('../../src/lib/api', () => ({
   interruptSession: (id: string, reason?: string) => interruptSpy(id, reason),
   deleteAgentSession: (id: string) => deleteSpy(id),
   getAgentSession: (id: string) => getSpy(id),
+  // The CLI's own catalogue, for a chat that runs Claude Code or Codex.
+  getExecutorModels: async () => ({
+    defaultModel: 'fable', efforts: ['low', 'high'],
+    models: [{ id: 'fable', name: 'Fable', efforts: ['low', 'high'] }, { id: 'haiku', name: 'Haiku', efforts: ['low'] }],
+  }),
+  switchSessionConnection: (...args: unknown[]) => switchConnectionSpy(...args),
   getRunEvents: (...args: unknown[]) => runEventsSpy(...args),
   getSessionEvent: (...args: unknown[]) => sessionEventSpy(...args),
+  // The TODO panel beside the session: an empty list and a stream that says nothing
+  // (AgentSessionViewTodo.test.tsx covers the panel).
+  getTodoSnapshot: async (sessionId: string) => ({
+    list: `session:${sessionId}`, scope: 'session', ownerId: sessionId, rev: 0,
+    counts: { total: 0, open: 0, finished: 0, blocked: 0 }, elements: [], derived: {},
+  }),
+  getTodoListSnapshot: async (list: string) => ({
+    list, scope: 'task', ownerId: list, rev: 0,
+    counts: { total: 0, open: 0, finished: 0, blocked: 0 }, elements: [], derived: {},
+  }),
+  subscribeTodoList: async () => () => {},
   subscribeSession: vi.fn(
     async (_id: string, onEvent: (e: { type: string; data: unknown }) => void) => {
       pushEvent = onEvent;
@@ -239,6 +257,38 @@ describe('AgentSessionView', () => {
     fireEvent.click(link);
     expect(open).toHaveBeenCalledWith('demo-project');
     await act(async () => { await Promise.resolve(); });
+  });
+
+  it('shows what a CLI chat runs on and changes its model and effort from the bar', async () => {
+    render(<AgentSessionView sessionId="cli-chat" session={{
+      id: 'cli-chat', type: 'chat', status: 'running', createdAt: '2026-11-15T12:00:00Z', updatedAt: '2026-11-15T12:00:00Z',
+      metadata: { externalProvider: 'claude-code', provider: 'claude-code', connectionId: 'cc', model: 'fable', effort: 'high' }, messages: [],
+    }} />);
+    // The model by its name, once the CLI's catalogue has loaded.
+    fireEvent.click(await screen.findByRole('button', { name: 'Claude Code · Fable · high' }));
+    // A chat on a CLI keeps its connection: there is no move to another one.
+    expect(screen.queryByRole('button', { name: 'Change Connection' })).toBeNull();
+    const form = screen.getByRole('form', { name: 'Change model and effort' });
+    expect(form.textContent).toContain('The change applies from the next turn.');
+    fireEvent.change(form.querySelectorAll('select')[0], { target: { value: 'haiku' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }));
+    await screen.findByRole('button', { name: 'Claude Code · Haiku · low' });
+    expect(switchConnectionSpy).toHaveBeenCalledWith('cli-chat', undefined, { model: 'haiku', effort: 'low' });
+    expect(screen.queryByRole('form', { name: 'Change model and effort' })).toBeNull();
+  });
+
+  it('shows a cleared effort as cleared, not the one the chat opened with', async () => {
+    switchConnectionSpy.mockResolvedValueOnce({ ok: true, connectionId: 'cc', model: 'fable', continued: false });
+    render(<AgentSessionView sessionId="cli-chat" session={{
+      id: 'cli-chat', type: 'chat', status: 'completed', createdAt: '2026-11-15T12:00:00Z', updatedAt: '2026-11-15T12:00:00Z',
+      metadata: { externalProvider: 'claude-code', provider: 'claude-code', connectionId: 'cc', model: 'fable', effort: 'high' }, messages: [],
+    }} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Claude Code · Fable · high' }));
+    const form = screen.getByRole('form', { name: 'Change model and effort' });
+    fireEvent.change(form.querySelectorAll('select')[1], { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }));
+    await screen.findByRole('button', { name: 'Claude Code · Fable' });
+    expect(switchConnectionSpy).toHaveBeenLastCalledWith('cli-chat', undefined, { effort: null });
   });
 
   it('resolves a restored workflow project through its execution ID', async () => {

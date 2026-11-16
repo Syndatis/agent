@@ -1,0 +1,287 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { ConnectionService, getWorkspaceRegistry, PersonaService, setWorkspaceRegistry, WorkspaceRegistry } from '@syndatis-agent/core/services';
+import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
+import express from 'express';
+import request from 'supertest';
+
+import { createChatHistoryRouter } from '../../../src/routes/chatHistoryRoutes.js';
+import { createSessionsRouter } from '../../../src/routes/sessionsRoutes.js';
+import { errorHandler } from '../../../src/server/errorHandler.js';
+import { ChatHistoryStore } from '../../../src/services/ChatHistoryStore.js';
+import { getExecutorModels } from '../../../src/services/ExecutorModels.js';
+import { ChatSession } from '../../../src/sessions/ChatSession.js';
+import { CodingSession } from '../../../src/sessions/CodingSession.js';
+import { SessionManager } from '../../../src/sessions/SessionManager.js';
+
+vi.mock('../../../src/services/ExecutorModels.js', () => ({ getExecutorModels: vi.fn() }));
+let dir: string;
+let store: ChatHistoryStore;
+let manager: SessionManager;
+let connections: Record<string, ConnectionConfig>;
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), 'agent-chat-'));
+  const registry = new WorkspaceRegistry(join(dir, 'workspace.json'));
+  registry.ensureDefaults(); setWorkspaceRegistry(registry);
+  store = new ChatHistoryStore(join(dir, 'chats.db')); await store.initialize();
+  manager = new SessionManager({ getExecution: async () => undefined } as never, store);
+  vi.spyOn(ConnectionService, 'getDefaultConnectionId').mockReturnValue('cli');
+  connections = {
+    cli: { id: 'cli', name: 'Codex', provider: 'codex', model: 'first', reasoningEffort: 'high', metadata: { directory: dir } },
+    text: { id: 'text', name: 'Text model', provider: 'openai', apiKey: 'k', model: 'm' },
+  };
+  vi.spyOn(ConnectionService, 'getConnection').mockImplementation(async (id) => connections[id] ?? connections.cli);
+  vi.spyOn(ConnectionService, 'getDefaultExecutorConnectionId').mockResolvedValue('text');
+  vi.mocked(getExecutorModels).mockResolvedValue({ models: ['first', 'second'].map((id) => ({ id, name: id, efforts: ['low', 'high'] })), efforts: ['low', 'high'] });
+});
+afterEach(async () => { await manager.shutdown(); await store.close(); setWorkspaceRegistry(null); vi.restoreAllMocks(); rmSync(dir, { recursive: true, force: true }); });
+
+test('starred CLI connection creates and restores a coding chat with its settings and fallback notice', async () => {
+  const id = await manager.createChatSession({ nativePlugins: ['file-system'], mcpServers: [] });
+  const session = manager.getSession(id);
+  expect(session).toBeInstanceOf(CodingSession);
+  expect((await store.getHistory(id)).agentConfig).toMatchObject({ connectionId: 'cli', provider: 'codex', externalProvider: 'codex', model: 'first', effort: 'high', access: 'workspace-write', projectDirectory: dir });
+  expect((await store.getHistory(id)).agentConfig).not.toHaveProperty('todoDelegate');
+  expect(session?.sseInstrumentation.exportLog().filter((e) => e.event.type === 'notice')).toHaveLength(2);
+  await manager.shutdown();
+  manager = new SessionManager({ getExecution: async () => undefined } as never, store);
+  expect((await manager.getOrResumeSession(id))?.getSnapshot().metadata).toMatchObject({ connectionId: 'cli', provider: 'codex', model: 'first', effort: 'high' });
+});
+
+test('refuses a relative directory and an effort the model does not take', async () => {
+  for (const params of [{ projectDirectory: 'relative' }, { effort: 'ultra' }]) {
+    await expect(manager.createChatSession(params)).rejects.toMatchObject({ status: 400 });
+  }
+});
+
+function fakeExecutor() {
+  return {
+    execute: vi.fn().mockResolvedValue({ content: '' }), executeStreaming: vi.fn().mockResolvedValue({ content: '' }),
+    setSystemPrompt: vi.fn(), getSystemPrompt: vi.fn(() => ''), setModel: vi.fn(), setParams: vi.fn(), getMessages: vi.fn(() => []),
+    interrupt: vi.fn(), setInstrumentation: vi.fn(), addTool: vi.fn(), getTool: vi.fn(() => undefined), removeTool: vi.fn(),
+    listTools: vi.fn(() => []), setAutoPerformTool: vi.fn(), clearTools: vi.fn(),
+  } as any;
+}
+
+test.each([
+  [{ coordinator: true }, 'a coordinator chat'],
+  [{ personaId: 'coder' }, 'a persona'],
+  [{ selfImprovementWorker: true }, 'a self-improvement worker'],
+  [{ workflows: [{ workflowId: 'adversarial-review' }] }, 'workflow tools'],
+] as const)('with a CLI connection starred, %j runs on the text default and says so', async (params, need) => {
+  vi.spyOn(PersonaService, 'getPersona').mockResolvedValue({ id: 'coder', name: 'Coder' } as never);
+  const create = vi.spyOn(ConnectionService, 'createExecutor').mockResolvedValue(fakeExecutor());
+  const id = await manager.createChatSession(params as never);
+  const session = manager.getSession(id);
+  expect(session).toBeInstanceOf(ChatSession);
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ id: 'text', provider: 'openai' }));
+  expect((session as ChatSession).getConnectionId()).toBe('text');
+  const notices = session!.sseInstrumentation.exportLog().filter((e) => e.event.type === 'notice').map((e) => (e.event.data as { message: string }).message);
+  expect(notices).toContain(`“Codex” runs the Codex CLI, which cannot run ${need}. This chat runs on “Text model” instead.`);
+});
+
+test('with a CLI connection starred and no text connection at all, such a chat is refused with what to do', async () => {
+  vi.mocked(ConnectionService.getDefaultExecutorConnectionId).mockResolvedValue(undefined);
+  const create = vi.spyOn(ConnectionService, 'createExecutor');
+  await expect(manager.createChatSession({ coordinator: true })).rejects.toMatchObject({
+    status: 400, message: expect.stringMatching(/“Codex” runs the Codex CLI.*Add a text connection and star it\./),
+  });
+  expect(create).not.toHaveBeenCalled();
+});
+
+test('a plain chat on a starred CLI connection still runs the CLI, and is called a Codex chat until titled', async () => {
+  const create = vi.spyOn(ConnectionService, 'createExecutor');
+  const id = await manager.createChatSession({ nativePlugins: ['file-system'] });
+  expect(manager.getSession(id)).toBeInstanceOf(CodingSession);
+  expect(create).not.toHaveBeenCalled();
+  expect(manager.getSession(id)!.getHead().title).toBe('Codex chat');
+  expect((await store.getHistory(id)).title).toBe('Codex chat');
+});
+
+test('an unknown project or task and a directory that has gone answer 400, not a server error', async () => {
+  const app = express(); app.use(express.json());
+  app.use((req, _res, next) => { (req as any).session = { apiKey: true }; next(); });
+  app.use('/api/agent-sessions', createSessionsRouter(manager));
+  app.use(errorHandler);
+  const post = (params: Record<string, unknown>) => request(app).post('/api/agent-sessions').send({ type: 'chat', ...params });
+  expect((await post({ projectId: 'no-such-project' }).expect(400)).body.error).toBe('Project not found.');
+  expect((await post({ taskId: 'general:no-such-task' }).expect(400)).body.error).toBe('Task does not belong to the selected project.');
+  const gone = join(dir, 'gone');
+  expect((await post({ projectDirectory: gone }).expect(400)).body.error).toBe(`The chat directory ${gone} does not exist or cannot be opened.`);
+});
+
+test('a model id the catalogue does not list goes to the CLI as a custom id, with a notice', async () => {
+  const id = await manager.createChatSession({ model: 'custom-wire-id' });
+  const session = manager.getSession(id) as CodingSession;
+  expect(session.params.model).toBe('custom-wire-id');
+  expect(session.sseInstrumentation.exportLog().some((e) => e.event.type === 'notice' && /custom model id/.test((e.event.data as { message: string }).message))).toBe(true);
+  expect(await manager.switchChatConnection(id, undefined, 'another-custom')).toMatchObject({ ok: true, model: 'another-custom' });
+});
+
+test('an effort-only change leaves the model alone, even one the catalogue no longer lists', async () => {
+  const id = await manager.createChatSession({});
+  const session = manager.getSession(id) as CodingSession;
+  session.params.model = 'delisted';
+  vi.mocked(getExecutorModels).mockClear();
+  expect(await manager.switchChatConnection(id, undefined, undefined, undefined, 'low')).toEqual({ ok: true, connectionId: 'cli', model: 'delisted', effort: 'low', continued: false });
+  const stored = (await store.getHistory(id)).agentConfig as Record<string, unknown>;
+  expect(stored).toMatchObject({ model: 'first', effort: 'low' });
+  // A short name is not rewritten into the catalogue's id by a change that did not name the model.
+  session.params.model = 'fir';
+  await manager.switchChatConnection(id, undefined, undefined, undefined, 'high');
+  expect(session.params.model).toBe('fir');
+});
+
+test('null puts the model and the effort back to their defaults; a model change without an effort drops the old one', async () => {
+  const id = await manager.createChatSession({});
+  const session = manager.getSession(id) as CodingSession;
+  expect(await manager.switchChatConnection(id, undefined, 'second')).toMatchObject({ ok: true, model: 'second', effort: undefined });
+  expect(session.params).not.toHaveProperty('effort');
+  expect((await store.getHistory(id)).agentConfig).not.toHaveProperty('effort');
+  await manager.switchChatConnection(id, undefined, undefined, undefined, 'low');
+  expect(await manager.switchChatConnection(id, undefined, null, undefined, null)).toMatchObject({ ok: true, model: 'gpt-6.1-sol', effort: undefined });
+  const stored = (await store.getHistory(id)).agentConfig as Record<string, unknown>;
+  expect(stored).not.toHaveProperty('model'); expect(stored).not.toHaveProperty('effort');
+  expect(stored).toMatchObject({ connectionId: 'cli', provider: 'codex' });
+  // Restored, the chat is on the defaults too.
+  await manager.shutdown();
+  manager = new SessionManager({ getExecution: async () => undefined } as never, store);
+  const metadata = (await manager.getOrResumeSession(id))?.getSnapshot().metadata as Record<string, unknown>;
+  expect(metadata.model).toBe('gpt-6.1-sol'); expect(metadata.effort).toBeUndefined();
+});
+
+test('a deactivated CLI connection refuses the chat\'s turns without starting the CLI', async () => {
+  const runner = vi.fn(async () => {});
+  (manager as unknown as { codingRunner: unknown }).codingRunner = runner;
+  const id = await manager.createChatSession({});
+  const session = manager.getSession(id) as CodingSession;
+  connections.cli = { ...connections.cli, active: false };
+  await session.sendMessage('hello');
+  expect(runner).not.toHaveBeenCalled();
+  expect(session.getSnapshot()).toMatchObject({ status: 'error', error: "The connection 'Codex' is deactivated. Activate it in the Connection Editor, or use another connection." });
+  connections.cli = { ...connections.cli, active: true };
+  await session.sendMessage('hello again');
+  expect(runner).toHaveBeenCalledOnce();
+});
+
+test('a live settings change the CLI refuses is saved all the same, and reported as a notice', async () => {
+  connections.cli = { ...connections.cli, provider: 'claude-code', name: 'Claude' };
+  let finish!: () => void;
+  const runner = vi.fn(async (run: { input: { bindSettings: (h: () => Promise<void>) => Promise<void> } }) => {
+    await run.input.bindSettings(async () => { throw new Error('refused by the CLI'); });
+    await new Promise<void>((resolve) => { finish = resolve; });
+  });
+  (manager as unknown as { codingRunner: unknown }).codingRunner = runner;
+  vi.mocked(getExecutorModels).mockResolvedValue({ models: ['first', 'second'].map((id) => ({ id, name: id, efforts: ['low', 'high'] })), efforts: ['low', 'high'] });
+  const id = await manager.createChatSession({});
+  const session = manager.getSession(id) as CodingSession;
+  const turn = session.sendMessage('work');
+  await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+  expect(await manager.switchChatConnection(id, undefined, 'second', undefined, 'low')).toMatchObject({ ok: true, model: 'second', effort: 'low' });
+  expect(session.params).toMatchObject({ model: 'second', effort: 'low' });
+  expect((await store.getHistory(id)).agentConfig).toMatchObject({ model: 'second', effort: 'low' });
+  expect(session.sseInstrumentation.exportLog().some((e) => e.event.type === 'notice' && /did not take the new model or effort \(refused by the CLI\)/.test((e.event.data as { message: string }).message))).toBe(true);
+  finish(); await turn;
+});
+
+test('changes settings without changing CLI history, persists them, refuses a different connection', async () => {
+  const id = await manager.createChatSession({});
+  const session = manager.getSession(id) as CodingSession;
+  expect(await manager.switchChatConnection(id, undefined, 'second', undefined, 'low')).toEqual({ ok: true, connectionId: 'cli', model: 'second', effort: 'low', continued: false });
+  expect(manager.getSession(id)).toBe(session);
+  expect(session.params).toMatchObject({ model: 'second', effort: 'low' });
+  expect((await store.getHistory(id)).agentConfig).toMatchObject({ model: 'second', effort: 'low' });
+  expect(await manager.switchChatConnection(id, 'other')).toMatchObject({ ok: false, status: 400 });
+  expect(await manager.switchChatConnection(id, 'cli', undefined, undefined, 'ultra')).toMatchObject({ ok: false, status: 400 });
+});
+
+
+test('directory falls back to the project, then home; explicit chat directory wins', async () => {
+  vi.mocked(ConnectionService.getConnection).mockResolvedValue({ id: 'cli', name: 'CLI', provider: 'codex' });
+  getWorkspaceRegistry().updateProject('general', { defaultDirectory: dir });
+  const project = await manager.createChatSession({});
+  expect((manager.getSession(project) as CodingSession).params.projectDirectory).toBe(dir);
+  getWorkspaceRegistry().updateProject('general', { defaultDirectory: '' });
+  const home = await manager.createChatSession({});
+  expect((manager.getSession(home) as CodingSession).params.projectDirectory).toBe(homedir());
+  const explicit = await manager.createChatSession({ projectDirectory: dir });
+  expect((manager.getSession(explicit) as CodingSession).params.projectDirectory).toBe(dir);
+});
+
+test('PATCH without a connection and with the same connection changes a coding chat', async () => {
+  const id = await manager.createChatSession({});
+  const app = express(); app.use(express.json());
+  app.use((req, _res, next) => { (req as any).session = { apiKey: true }; next(); });
+  app.use('/api/agent-sessions', createSessionsRouter(manager));
+  expect((await request(app).patch(`/api/agent-sessions/${id}/connection`).send({ model: 'second', effort: 'low' }).expect(200)).body).toMatchObject({ connectionId: 'cli', model: 'second', effort: 'low', continued: false });
+  await request(app).patch(`/api/agent-sessions/${id}/connection`).send({ connectionId: 'cli', effort: 'high' }).expect(200);
+  expect((await store.getHistory(id)).agentConfig).toMatchObject({ model: 'second', effort: 'high' });
+  await request(app).patch(`/api/agent-sessions/${id}/connection`).send({ effort: 3 }).expect(400);
+  await request(app).patch(`/api/agent-sessions/${id}/connection`).send({ model: 7 }).expect(400);
+  const cleared = (await request(app).patch(`/api/agent-sessions/${id}/connection`).send({ model: null, effort: null }).expect(200)).body;
+  expect(cleared).toMatchObject({ connectionId: 'cli', model: 'gpt-6.1-sol', continued: false }); expect(cleared).not.toHaveProperty('effort');
+  expect((await store.getHistory(id)).agentConfig).not.toHaveProperty('effort');
+  await request(app).patch(`/api/agent-sessions/${id}/connection`).send({ connectionId: 'other' }).expect(400);
+});
+
+test('a CLI chat is named after its first reply on the default text connection; a title it was given stays', async () => {
+  const executor = fakeExecutor();
+  executor.execute.mockResolvedValue({ content: '"Fix the flaky login test."' });
+  const create = vi.spyOn(ConnectionService, 'createExecutor').mockResolvedValue(executor);
+  (manager as unknown as { codingRunner: unknown }).codingRunner = vi.fn(async (_run: unknown, emit: (event: unknown) => void) => {
+    emit({ type: 'message_assistant', data: { content: 'The login test waited on a timer; it now waits on the response.' } });
+  });
+  const id = await manager.createChatSession({});
+  const session = manager.getSession(id) as CodingSession;
+  await session.sendMessage('The login test fails one run in ten. Fix it.');
+  await vi.waitFor(() => expect(session.getHead().title).toBe('Fix the flaky login test'));
+  expect(create).toHaveBeenCalledOnce();
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ id: 'text' }));
+  expect((await store.getHistory(id)).title).toBe('Fix the flaky login test');
+  expect(session.sseInstrumentation.exportLog().some((e) => e.event.type === 'title_updated')).toBe(true);
+
+  // A chat with a name of its own is not renamed.
+  const named = await manager.createChatSession({ title: 'Login flake' });
+  await (manager.getSession(named) as CodingSession).sendMessage('Again, please.');
+  expect(create).toHaveBeenCalledOnce();
+  expect(manager.getSession(named)!.getHead().title).toBe('Login flake');
+});
+
+test('a name set by hand survives a restart and is not replaced by an automatic one', async () => {
+  const create = vi.spyOn(ConnectionService, 'createExecutor').mockResolvedValue(fakeExecutor());
+  const id = await manager.createChatSession({});
+  const app = express(); app.use(express.json());
+  app.use((req, _res, next) => { (req as any).session = { apiKey: true }; next(); });
+  app.use('/api/chat-history', createChatHistoryRouter(store, manager));
+  await request(app).put(`/api/chat-history/sessions/${id}/title`).send({ title: 'Release notes' }).expect(200);
+  await manager.shutdown();
+  manager = new SessionManager({ getExecution: async () => undefined } as never, store);
+  (manager as unknown as { codingRunner: unknown }).codingRunner = vi.fn(async (_run: unknown, emit: (event: unknown) => void) => {
+    emit({ type: 'message_assistant', data: { content: 'Drafted.' } });
+  });
+  const resumed = await manager.getOrResumeSession(id) as CodingSession;
+  expect(resumed.getHead().title).toBe('Release notes');
+  await resumed.sendMessage('Draft them.');
+  expect(create).not.toHaveBeenCalled();
+  expect((await store.getHistory(id)).title).toBe('Release notes');
+});
+
+test('generating a title for a CLI chat uses the default text connection', async () => {
+  const executor = fakeExecutor();
+  executor.execute.mockResolvedValue({ content: 'Codex chat about flaky tests' });
+  const create = vi.spyOn(ConnectionService, 'createExecutor').mockResolvedValue(executor);
+  (manager as unknown as { codingTitler: unknown }).codingTitler = async () => null;
+  (manager as unknown as { codingRunner: unknown }).codingRunner = vi.fn(async (_run: unknown, emit: (event: unknown) => void) => {
+    emit({ type: 'message_assistant', data: { content: 'Looked at the flaky tests.' } });
+  });
+  const id = await manager.createChatSession({});
+  await (manager.getSession(id) as CodingSession).sendMessage('Look at the flaky tests.');
+  const app = express(); app.use(express.json());
+  app.use((req, _res, next) => { (req as any).session = { apiKey: true }; next(); });
+  app.use('/api/chat-history', createChatHistoryRouter(store, manager));
+  expect((await request(app).post(`/api/chat-history/sessions/${id}/title`).expect(200)).body.title).toBe('Codex chat about flaky tests');
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ id: 'text' }));
+  expect(manager.getSession(id)!.getHead().title).toBe('Codex chat about flaky tests');
+});

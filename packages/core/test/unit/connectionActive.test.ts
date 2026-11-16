@@ -17,7 +17,7 @@ vi.mock('os', async (importOriginal) => {
 });
 
 import { personaConnection } from '../../src/agents/persona-subagent.js';
-import { ConnectionInactiveError, ConnectionService } from '../../src/services/ConnectionService.js';
+import { ConnectionInactiveError, ConnectionKindChangeError, ConnectionService } from '../../src/services/ConnectionService.js';
 import { FileService } from '../../src/services/FileService.js';
 import { PersonaService } from '../../src/services/PersonaService.js';
 import { isConnectionActive, type ConnectionConfig } from '../../src/types/connection.js';
@@ -34,6 +34,31 @@ beforeEach(async () => {
 afterEach(() => {
   vi.restoreAllMocks();
   fs.rmSync(home.path, { recursive: true, force: true });
+});
+
+describe('updating a connection', () => {
+  it('refuses a change between a CLI and a text provider, and leaves the file as it was', async () => {
+    await FileService.saveConnectionConfig('cli', { id: 'cli', name: 'Claude', provider: 'claude-code', model: 'opus', reasoningEffort: 'max' });
+    await expect(ConnectionService.updateConnection('go', { provider: 'claude-code' })).rejects.toBeInstanceOf(ConnectionKindChangeError);
+    await expect(ConnectionService.updateConnection('cli', { provider: 'openai-compatible', baseUrl: 'http://127.0.0.1:9/v1' }))
+      .rejects.toMatchObject({ status: 400, message: 'A connection cannot change between a CLI and a text provider; create a new connection.' });
+    expect((await ConnectionService.getConnection('go'))?.provider).toBe('openai-compatible');
+    expect((await ConnectionService.getConnection('cli'))?.provider).toBe('claude-code');
+    // Within a kind the provider still changes.
+    expect((await ConnectionService.updateConnection('cli', { provider: 'codex' }))?.provider).toBe('codex');
+  });
+
+  it('null unsets a model or an effort; a CLI connection whose model changes drops an effort nobody named', async () => {
+    await FileService.saveConnectionConfig('cli', { id: 'cli', name: 'Claude', provider: 'claude-code', model: 'opus', reasoningEffort: 'max' });
+    const moved = await ConnectionService.updateConnection('cli', { model: 'haiku' });
+    expect(moved).toMatchObject({ model: 'haiku' }); expect(moved).not.toHaveProperty('reasoningEffort');
+    await ConnectionService.updateConnection('cli', { reasoningEffort: 'high' });
+    expect(await ConnectionService.updateConnection('cli', { name: 'Renamed', model: 'haiku' })).toMatchObject({ model: 'haiku', reasoningEffort: 'high' });
+    const cleared = await ConnectionService.updateConnection('cli', { model: null, reasoningEffort: null } as never);
+    expect(cleared).not.toHaveProperty('model'); expect(cleared).not.toHaveProperty('reasoningEffort');
+    const onDisk = await ConnectionService.getConnection('cli');
+    expect(onDisk).not.toHaveProperty('model'); expect(onDisk).not.toHaveProperty('reasoningEffort');
+  });
 });
 
 describe('deactivating a connection', () => {
@@ -65,5 +90,12 @@ describe('deactivating a connection', () => {
     // With the default deactivated too there is nothing to fall back to: it stays on its own, and refuses.
     await ConnectionService.setConnectionActive('free', false);
     expect((await personaConnection('coder'))?.id).toBe('go');
+  });
+
+  it('a persona pinned to a CLI connection runs on the text default too', async () => {
+    await FileService.saveConnectionConfig('cli', { id: 'cli', name: 'Claude', provider: 'claude-code' });
+    vi.spyOn(PersonaService, 'getPersona').mockResolvedValue({ id: 'coder', name: 'Coder', connectionId: 'cli' } as never);
+    vi.spyOn(ConnectionService, 'getDefaultConnectionId').mockReturnValue('free');
+    expect((await personaConnection('coder'))?.id).toBe('free');
   });
 });

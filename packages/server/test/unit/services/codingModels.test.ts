@@ -30,8 +30,15 @@ test('several matches take the CLI\'s first (its newest) and say so', async () =
   expect(await resolve('sol')).toEqual({ ok: true, model: 'gpt-6-sol', note: expect.stringContaining('gpt-5.6-sol') });
 });
 
-test('an unknown model or an effort the model lacks is refused, naming the choices', async () => {
-  expect(await resolve('nova')).toEqual({ ok: false, error: expect.stringContaining('gpt-6-astra, gpt-6-sol') });
+test('an unknown model goes through as a custom id with a note; a delegation, which relays a model\'s wording, refuses it naming the choices', async () => {
+  expect(await resolve('nova')).toEqual({ ok: true, model: 'nova', note: expect.stringContaining('custom model id') });
+  // Its effort is still checked, against the CLI's general levels.
+  expect(await resolve('nova', 'bogus')).toMatchObject({ ok: false });
+  expect(await resolveCodingModel('codex', 'nova', undefined, async () => codex, { unknownModel: 'refuse' }))
+    .toEqual({ ok: false, error: expect.stringContaining('gpt-6-astra, gpt-6-sol') });
+});
+
+test('an effort the model lacks is refused, naming the choices', async () => {
   expect(await resolve('luna', 'ultra')).toEqual({ ok: false, error: expect.stringContaining('low, medium, high, xhigh, max') });
 });
 

@@ -6,7 +6,7 @@ import { WorkflowProgressNarrator } from '../../src/services/WorkflowProgressNar
 
 vi.mock('@syndatis-agent/core/services', () => ({
   ConnectionService: {
-    getDefaultConnectionId: vi.fn(),
+    getDefaultExecutorConnectionId: vi.fn(),
     createDefaultExecutor: vi.fn(),
   },
 }));
@@ -29,7 +29,7 @@ function fakeSse() {
 
 describe('WorkflowProgressNarrator', () => {
   beforeEach(() => {
-    Mocked.getDefaultConnectionId.mockReturnValue('default-id');
+    Mocked.getDefaultExecutorConnectionId.mockReturnValue('default-id');
     Mocked.createDefaultExecutor.mockResolvedValue({
       setSystemPrompt: vi.fn(),
       execute: vi.fn().mockResolvedValue({ content: 'The primary explorer is scanning the codebase.' }),
@@ -73,7 +73,7 @@ describe('WorkflowProgressNarrator', () => {
     n1.stop();
 
     // No default connection configured → never emits even past threshold.
-    Mocked.getDefaultConnectionId.mockReturnValue(undefined);
+    Mocked.getDefaultExecutorConnectionId.mockReturnValue(undefined);
     const sse2 = fakeSse();
     const n2 = new WorkflowProgressNarrator('e2', { name: 'w', iterative: true }, {}, sse2);
     n2.start();

@@ -7,10 +7,12 @@ import PlayArrow from '@mui/icons-material/PlayArrow';
 import RadioButtonUnchecked from '@mui/icons-material/RadioButtonUnchecked';
 import Star from '@mui/icons-material/Star';
 import StarBorder from '@mui/icons-material/StarBorder';
-import { ConnectionConfig, ConnectionStatus, isConnectionActive, isLLMProvider } from '@syndatis-agent/core/types/connection';
+import { ConnectionConfig, ConnectionStatus, isAgentProvider, isConnectionActive, isLLMProvider } from '@syndatis-agent/core/types/connection';
 import React, { useState, useEffect } from 'react';
 
+import { agentName } from '../lib/agent-labels';
 
+import AgentConnectionStatus from './AgentConnectionStatus';
 import styles from './ConnectionList.module.css';
 
 export interface ConnectionListProps {
@@ -154,6 +156,9 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
 
   const getProviderColor = (provider: string) => {
     switch (provider.toLowerCase()) {
+      case 'claude-code':
+      case 'codex':
+        return styles.providerAgent;
       case 'openai':
         return styles.providerOpenAI;
       case 'anthropic':
@@ -223,10 +228,14 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
                       <span
                         className={`${styles.providerBadge} ${getProviderColor(connection.provider)}`}
                       >
-                        {connection.provider}
+                        {isAgentProvider(connection.provider) ? agentName(connection.provider) : connection.provider}
                       </span>
-                      {connection.model && (
-                        <span className={styles.modelInfo}>{connection.model}</span>
+                      {(connection.model || isAgentProvider(connection.provider)) && (
+                        <span className={styles.modelInfo}>
+                          {isAgentProvider(connection.provider)
+                            ? [connection.model ?? 'CLI default model', connection.reasoningEffort].filter(Boolean).join(' · ')
+                            : connection.model}
+                        </span>
                       )}
                     </div>
                   </div>
@@ -255,9 +264,13 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
                         defaultConnectionId === connection.id ? styles.starActive : ''
                       }`}
                       title={
-                        defaultConnectionId === connection.id
-                          ? 'Default server connection (used for titles & progress updates). Click to unset.'
-                          : 'Set as the default server connection'
+                        isAgentProvider(connection.provider)
+                          ? defaultConnectionId === connection.id
+                            ? `Default for new chats: they run the ${agentName(connection.provider)} CLI. Titles and progress updates use a text connection. Click to unset.`
+                            : `Set as the default for new chats, which then run the ${agentName(connection.provider)} CLI`
+                          : defaultConnectionId === connection.id
+                            ? 'Default server connection (used for titles & progress updates). Click to unset.'
+                            : 'Set as the default server connection'
                       }
                       aria-pressed={defaultConnectionId === connection.id}
                     >
@@ -308,7 +321,9 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
                 <div
                   className={`${styles.testResult} ${connection.testResult.success ? styles.testSuccess : styles.testError}`}
                 >
-                  {connection.testResult.success
+                  {isAgentProvider(connection.provider)
+                    ? `${connection.testResult.success ? '✓' : '✗'} ${connection.testResult.response ?? connection.testResult.error ?? ''}`
+                    : connection.testResult.success
                     ? `✓ Model replied${
                         connection.testResult.response ? `: “${connection.testResult.response}”` : ''
                       }`
@@ -316,9 +331,19 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
                 </div>
               )}
 
+              {isAgentProvider(connection.provider) && (
+                <AgentConnectionStatus connectionId={connection.id} provider={connection.provider} />
+              )}
+
               <div className={styles.connectionFooter}>
                 <div className={styles.connectionUrl}>
-                  {connection.baseUrl ? (
+                  {isAgentProvider(connection.provider) ? (
+                    <span title="Where its chats work, and what they may change. Set on the connection.">
+                      {connection.metadata?.directory || 'Project default directory'}
+                      {' · '}
+                      {connection.metadata?.access === 'read-only' ? 'read-only' : 'may change files'}
+                    </span>
+                  ) : connection.baseUrl ? (
                     <span title={connection.baseUrl}>
                       {connection.baseUrl.length > 50
                         ? `${connection.baseUrl.substring(0, 47)}...`

@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import AnthropicLLMExecutor from '../../src/classes/AnthropicLLMExecutor.js';
 import GeminiLLMExecutor from '../../src/classes/GeminiLLMExecutor.js';
 import OpenAILLMExecutor from '../../src/classes/OpenAILLMExecutor.js';
 import { PersonaExecutorFactory } from '../../src/classes/PersonaExecutorFactory.js';
+import { AgentConnectionError, ConnectionService } from '../../src/services/ConnectionService.js';
 import type { AgentConfig } from '../../src/types/agent.js';
 
 /**
@@ -80,5 +81,21 @@ describe('PersonaExecutorFactory — provider → executor class', () => {
       noMcp,
     );
     expect(exec.getParams()?.max_completion_tokens).toBeUndefined();
+  });
+});
+
+describe('PersonaExecutorFactory — a CLI connection', () => {
+  it.each(['claude-code', 'codex'])('refuses %s before any client is built, rather than an OpenAI executor for api.openai.com', async (provider) => {
+    await expect(PersonaExecutorFactory.createExecutor(agentConfig({ provider, apiKey: undefined, model: 'opus' }), noMcp))
+      .rejects.toBeInstanceOf(AgentConnectionError);
+    await expect(PersonaExecutorFactory.createExecutor(agentConfig({ provider, apiKey: undefined }), noMcp))
+      .rejects.toMatchObject({ status: 409 });
+  });
+
+  it('refuses a persona (the shape a workflow run wraps its connection in) whose connection is a CLI one, by name', async () => {
+    const get = vi.spyOn(ConnectionService, 'getConnection').mockResolvedValue({ id: 'cli', name: 'My Claude', provider: 'claude-code', model: 'opus' });
+    await expect(PersonaExecutorFactory.createExecutor({ connectionId: 'cli', systemPrompt: 'x', mcpServers: [] } as never, noMcp))
+      .rejects.toThrow(/“My Claude” runs the Claude Code CLI/);
+    get.mockRestore();
   });
 });

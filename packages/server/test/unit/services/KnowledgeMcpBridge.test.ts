@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import * as knowledgePlugin from '@syndatis-agent/core/plugins/builtin/knowledge-base/index';
 import { setDeliverableLinkProvider } from '@syndatis-agent/core/services';
 import { configureKnowledgeBase, resolveKnowledgeConfig, setKnowledgeStoreForTests, openKnowledgeBase, closeKnowledgeBase, KNOWLEDGE_OBJECT_TYPE } from '@syndatis-agent/core/services/knowledge/index';
 import type { KnowledgeStore, StoreObject, StoreRelation } from '@syndatis-agent/core/services/knowledge/types';
@@ -416,4 +417,19 @@ test('skill tools preserve scoped filing and explicit use over the coding MCP br
     await call(client, 'kb_retire', { id: added.id, reason: 'fixture complete' });
     expect(await call(client, 'skill_use', { id: added.id })).toMatchObject({ ok: false });
   } finally { await context.dispose(); }
+});
+
+
+test('CLI grants omit duplicate tools from both listing and execution', async () => {
+  const execute = vi.fn(async () => 'read');
+  vi.spyOn(knowledgePlugin, 'createKnowledgeBasePlugin').mockReturnValue({ tools: [
+    { name: 'fs_read', description: 'duplicate', parameters: [], executor: execute },
+    { name: 'kb_query', description: 'shared knowledge', parameters: [], executor: execute },
+  ] } as never);
+  const client = await connect(issue());
+  const names = (await client.listTools()).tools.map((tool) => tool.name);
+  expect(names).toContain('kb_query');
+  expect(names).not.toContain('fs_read');
+  await expect(client.callTool({ name: 'fs_read', arguments: {} })).rejects.toThrow();
+  expect(execute).not.toHaveBeenCalled();
 });

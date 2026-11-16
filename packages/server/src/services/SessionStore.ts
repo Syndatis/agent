@@ -48,6 +48,13 @@ export interface WorkflowExecutionRow {
   taskId?: string | null;
   /** The session that launched this run, when a chat spawned it. */
   parentSessionId?: string | null;
+  /**
+   * Set when the run was launched from inside a turn: the TODO list of the
+   * run that launched it. Such a run is a delegate for as long as it exists,
+   * also after a restart, whether or not its assignment was ever written
+   * (`WorkflowManager.todoRunFor`). Written once, never erased.
+   */
+  todoDelegate?: string | null;
 }
 
 /** Compact summary returned by `listRecentWorkflows`, mirroring `RecentChatSummary`. */
@@ -150,6 +157,9 @@ export class SessionStore {
       // The session that launched this run (a chat's workspace_launch), so
       // the history groups a run under the chat that started it.
       `ALTER TABLE workflow_executions ADD COLUMN parent_session_id TEXT`,
+      // The TODO list of the run that launched this one from inside its
+      // turn: what makes the run a delegate, kept with it across a restart.
+      `ALTER TABLE workflow_executions ADD COLUMN todo_delegate TEXT`,
     ]) {
       try {
         await this.db.exec(stmt);
@@ -184,8 +194,8 @@ export class SessionStore {
       `INSERT INTO workflow_executions
          (execution_id, workflow_path, params, status, current_state, result, error,
           start_time, end_time, agent_snapshot, connection_id, title, updated_at, log_to_file,
-          project_id, task_id, execution_settings, parent_session_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          project_id, task_id, execution_settings, parent_session_id, todo_delegate)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(execution_id) DO UPDATE SET
          workflow_path  = excluded.workflow_path,
          params         = excluded.params,
@@ -205,7 +215,9 @@ export class SessionStore {
          -- most updates are status/snapshot refreshes from the run itself.
          project_id     = COALESCE(excluded.project_id, workflow_executions.project_id),
          task_id        = COALESCE(excluded.task_id, workflow_executions.task_id),
-         parent_session_id = COALESCE(excluded.parent_session_id, workflow_executions.parent_session_id)`,
+         parent_session_id = COALESCE(excluded.parent_session_id, workflow_executions.parent_session_id),
+         -- What the row was first written with stands: a later write neither erases nor changes it.
+         todo_delegate  = COALESCE(workflow_executions.todo_delegate, excluded.todo_delegate)`,
       row.executionId,
       row.workflowPath,
       row.params,
@@ -224,6 +236,7 @@ export class SessionStore {
       row.taskId ?? null,
       row.executionSettings ?? null,
       row.parentSessionId ?? null,
+      row.todoDelegate ?? null,
     );
   }
 
@@ -362,6 +375,7 @@ export class SessionStore {
       projectId:     r.project_id ?? null,
       taskId:        r.task_id ?? null,
       parentSessionId: r.parent_session_id ?? null,
+      todoDelegate:  r.todo_delegate ?? null,
     };
   }
 

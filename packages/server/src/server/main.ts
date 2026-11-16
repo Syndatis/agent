@@ -17,8 +17,9 @@ import sqlite3 from "sqlite3";
 import { AgentHandlerLoader } from "../core/AgentHandlerLoader.js";
 import { WorkflowAgentHandler } from "../handlers/WorkflowAgentHandler.js";
 import { requireAuth } from "../routes/auth.js";
-import { createHealthRouter } from "../routes/healthRoutes.js";
+import { createHealthRouter, todoHealth } from "../routes/healthRoutes.js";
 import { mountRoutes } from "../routes/index.js";
+import { stopAgentLogins } from "../services/agent/login.js";
 import { ArtifactLinker } from "../services/ArtifactLinks.js";
 import { ChatHistoryStore } from "../services/ChatHistoryStore.js";
 import { DeliverableLinker } from "../services/DeliverableLinks.js";
@@ -29,6 +30,7 @@ import { resumeAfterRestart } from "../services/restart-resume.js";
 import { ServerRestart, awaitRestartHandoff, workspaceRoot } from "../services/ServerRestart.js";
 import { SessionHistoryService } from "../services/SessionHistoryService.js";
 import { SessionStore } from "../services/SessionStore.js";
+import { TodoService } from "../services/TodoService.js";
 import { WorkflowManager } from "../services/WorkflowManager.js";
 import { SessionManager } from "../sessions/SessionManager.js";
 
@@ -112,6 +114,7 @@ let _sessionManager: SessionManager | undefined;
 let _handlerLoader: AgentHandlerLoader | undefined;
 let _consolidation: KnowledgeConsolidation | undefined;
 let _diskWatch: DiskWatch | undefined;
+let _todoService: TodoService | undefined;
 let _chatHistoryStore: ChatHistoryStore | undefined;
 const restartSweep = new AbortController();
 const restartController = new ServerRestart(async () => {
@@ -255,7 +258,15 @@ export const initializeServer = async (
   const chatHistoryStore = new ChatHistoryStore();
   await chatHistoryStore.initialize();
   _chatHistoryStore = chatHistoryStore;
-  const sessionManager = new SessionManager(workflowManager, chatHistoryStore, sessionStore);
+  // The TODO store behind every `todo_*` tool (chats, persona subagents, and
+  // Claude Code / Codex through the knowledge bridge), opened on first use.
+  // SYNDATIS_TODO_DISABLED=1 leaves it out: no tools, no protocol, no routes.
+  const todos = process.env.SYNDATIS_TODO_DISABLED === '1' ? undefined : new TodoService().install();
+  _todoService = todos;
+  const sessionManager = new SessionManager(workflowManager, chatHistoryStore, sessionStore, todos);
+  // Which TODO lists on file have lost their owner (proposal D12): reported
+  // to the log and the health routes, in the background. Nothing is removed.
+  void todos?.sweepOrphans();
   // Idle sessions leave memory and come back from the store when next used.
   sessionManager.startIdleUnloading();
   // Chats with a goal on are reminded of it when they come to rest.
@@ -285,7 +296,7 @@ export const initializeServer = async (
   // Unauthenticated liveness probe. Mounted before the authenticated
   // routers so the tray manager and the desktop shell can ask whether a
   // server is already up without holding a credential yet.
-  app.use('/api/health', createHealthRouter({ host, port: Number(port), version: readOwnVersion() }));
+  app.use('/api/health', createHealthRouter({ host, port: Number(port), version: readOwnVersion(), todos: () => todoHealth(todos) }));
 
   // The knowledge base's nightly near-duplicate sweep and the weekly
   // consolidation pass on what it found (SYNDATIS_KB_CONSOLIDATION_DISABLED=1
@@ -306,7 +317,7 @@ export const initializeServer = async (
   _diskWatch = disk;
 
   _sessionManager = sessionManager;
-  mountRoutes(app, { sessionManager, chatHistoryStore, sessionStore, consolidation, restart: restartController, deliverables, artifacts, disk });
+  mountRoutes(app, { sessionManager, chatHistoryStore, sessionStore, consolidation, restart: restartController, deliverables, artifacts, disk, todos });
 
  app.post("/api/sessions", async (req, res, next) => {
     try {
@@ -642,8 +653,18 @@ export const closeServer = async () => {
     console.error("Error stopping knowledge consolidation:", err);
   }
   _diskWatch?.stop();
+  // A CLI sign-in under way holds a child process (claude auth login, or the
+  // Codex app-server) that would otherwise outlive this server.
+  await stopAgentLogins().catch((err) => console.error("Error stopping CLI sign-ins:", err));
   await _sessionManager?.shutdown();
   await knowledgeMcpBridge.close();
+  // After the sessions and the bridge: nothing is left to write to it.
+  try {
+    await _todoService?.close();
+  } catch (err) {
+    console.error("Error closing the TODO store:", err);
+  }
+  _todoService = undefined;
   // The knowledge-base engine is spawned lazily and is NOT owned by a handler,
   // so handler shutdown alone leaves it running. Close it first: it is the
   // long-lived child with a database to flush.

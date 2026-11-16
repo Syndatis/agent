@@ -1,5 +1,8 @@
 import { ConnectionService } from '@syndatis-agent/core/services';
+import { isAgentProvider } from '@syndatis-agent/core/types/connection';
 import { Router } from 'express';
+
+import { getAgentAuth } from '../services/agent/status.js';
 
 import { requireAuth } from './auth.js';
 
@@ -19,6 +22,11 @@ export function createConnectionsRouter(): Router {
       const config = req.body;
       if (!config || typeof config !== 'object') {
         res.status(400).json({ error: 'Connection data is required and must be an object.' });
+        return;
+      }
+      if (isAgentProvider(config.provider)) {
+        const auth = await getAgentAuth(config.provider);
+        res.status(200).json({ success: auth.authenticated, response: auth.authenticated ? 'The CLI is signed in.' : 'The CLI is not signed in.', auth, modalities: await ConnectionService.probeModalities(config) });
         return;
       }
       const result = await ConnectionService.testConnection(config);

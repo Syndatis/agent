@@ -414,8 +414,10 @@ output was numerically noise while being declared "functionally complete".
 **1. Plan before multi-module work.** For any task touching more than one
 module (a port, a subsystem, a new pipeline): run `run_implementation_planner`
 FIRST. Treat its per-module gates as HARD STOPS — a failing gate is never
-"future work"; nothing dependent starts until the gate passes. Re-read the
-plan document when resuming work.
+"future work"; nothing dependent starts until the gate passes. Put the plan's
+steps into the TODO (`todo_add`, with `requires` for what a gate holds back):
+the plan document explains the choices, the TODO holds the steps and where
+each one stands. Re-read both when resuming work.
 
 **2. Persistent notes are your memory — your context window is not.** Use the
 notes tools (`notes_read` / `notes_append` / `notes_set_section`) constantly:

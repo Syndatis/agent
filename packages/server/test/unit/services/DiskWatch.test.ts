@@ -2,12 +2,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { DEFAULT_DISK_CONFIG, type DiskConfig, type DiskUsage } from '@syndatis-agent/core/services';
+import { ConnectionService, DEFAULT_DISK_CONFIG, type DiskConfig, type DiskUsage } from '@syndatis-agent/core/services';
 import express from 'express';
 import request from 'supertest';
 
 import { createDiskRouter } from '../../../src/routes/diskRoutes.js';
-import { DiskWatch, type DiskCleanupRuns } from '../../../src/services/DiskWatch.js';
+import { DiskWatch, sessionManagerDiskRuns, type DiskCleanupRuns } from '../../../src/services/DiskWatch.js';
 
 vi.mock('../../../src/routes/auth.js', () => ({ requireAuth: (_req: unknown, _res: unknown, next: () => void) => next() }));
 
@@ -119,4 +119,15 @@ describe('/api/disk', () => {
       expect((await request(app).post('/api/disk/cleanup').send({ device: 7 })).status).toBe(400);
     } finally { h.close(); }
   });
+});
+
+test('a cleanup is never started on a CLI connection: a workflow cannot run on one', async () => {
+  const get = vi.spyOn(ConnectionService, 'getConnection').mockImplementation(async (id) => (
+    id === 'cli' ? { id, name: 'Claude', provider: 'claude-code' } : { id, name: 'Text', provider: 'openai' }) as never);
+  const fallback = vi.spyOn(ConnectionService, 'getDefaultExecutorConnectionId').mockResolvedValue('text');
+  const runs = sessionManagerDiskRuns({ createWorkflowSession: vi.fn(), getSession: () => null });
+  expect(await runs.resolveConnection('cli')).toEqual({ error: "The connection 'Claude' runs a CLI and cannot run the cleanup workflow: pick a text connection." });
+  expect(await runs.resolveConnection('text')).toEqual({ id: 'text' });
+  expect(await runs.resolveConnection(undefined)).toEqual({ id: 'text' });
+  get.mockRestore(); fallback.mockRestore();
 });

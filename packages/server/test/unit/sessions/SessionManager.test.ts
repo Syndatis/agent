@@ -63,6 +63,7 @@ function fakeWorkflowManager(overrides: Partial<{
   getExecutionStatus: (id: string) => any;
 }> = {}) {
   return {
+    hydrateExecutionFromRow: vi.fn().mockResolvedValue(null),
     startWorkflow: overrides.startWorkflow ?? vi.fn().mockResolvedValue('exec-1'),
     getExecutionStatus:
       overrides.getExecutionStatus ??
@@ -148,7 +149,7 @@ describe('SessionManager', () => {
       MockedConn.getConnection.mockImplementation(async (id: string) =>
         (id === 'missing' ? null : { id, provider: 'openai', model: 'm', ...(id === 'off' ? { name: 'Out of credit', active: false } : {}) }));
       MockedConn.createExecutor.mockResolvedValue(fakeExecutor());
-      const store = { ...eventStore(), write: vi.fn().mockResolvedValue(undefined), setConnection: vi.fn().mockResolvedValue(0) } as any;
+      const store = { ...eventStore(), getHistory: vi.fn().mockResolvedValue({ agentConfig: null, messages: [] }), write: vi.fn().mockResolvedValue(undefined), setConnection: vi.fn().mockResolvedValue(0) } as any;
       const manager = new SessionManager(fakeWorkflowManager(), store);
       const id = await manager.createChatSession({ connectionId: 'c' });
       expect(await manager.switchChatConnection(id, 'missing')).toMatchObject({ ok: false, status: 404 });

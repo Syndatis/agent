@@ -4,6 +4,7 @@ import AutoAwesome from '@mui/icons-material/AutoAwesome';
 import Build from '@mui/icons-material/Build';
 import ChevronRight from '@mui/icons-material/ChevronRight';
 import Dashboard from '@mui/icons-material/Dashboard';
+import Edit from '@mui/icons-material/Edit';
 import ExpandLess from '@mui/icons-material/ExpandLess';
 import ExpandMore from '@mui/icons-material/ExpandMore';
 import Forum from '@mui/icons-material/Forum';
@@ -20,6 +21,7 @@ import {
   generateChatTitle,
   getRecentChatTrees,
   listProjects,
+  setChatTitle,
   type ProjectWithTasks,
   type RecentChatSummary,
   type WorkspaceScope,
@@ -164,9 +166,30 @@ const Sidebar: React.FC<SidebarProps> = ({
         prev.map((c) => (c.sessionId === sessionId ? { ...c, title } : c)),
       );
     } catch (err) {
+      // A failure used to go to the console only, so the click seemed to do nothing.
       console.warn('[Sidebar] generateChatTitle failed:', err);
+      alert(`Could not generate a title: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setTitlingId(null);
+    }
+  };
+
+  const handleRename = async (chat: RecentChat, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const entered =
+      typeof window !== 'undefined' && typeof window.prompt === 'function'
+        ? window.prompt('Name this chat', chat.title ?? '')
+        : null;
+    const title = entered?.trim();
+    if (!title || title === chat.title) return;
+    try {
+      const saved = await setChatTitle(chat.sessionId, title);
+      setRecentChats((prev) =>
+        prev.map((c) => (c.sessionId === chat.sessionId ? { ...c, title: saved } : c)),
+      );
+    } catch (err) {
+      console.warn('[Sidebar] setChatTitle failed:', err);
+      alert(`Could not rename the chat: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -295,13 +318,22 @@ const Sidebar: React.FC<SidebarProps> = ({
               {subtreeSize}
             </span>
           )}
-          {!chat.title && (
+          <span className={`${styles.historyActions} ${isTitling ? styles.historyActionsBusy : ''}`}>
+            <button
+              type="button"
+              className={styles.historyAction}
+              onClick={(e) => void handleRename(chat, e)}
+              title="Rename this chat"
+              aria-label="Rename chat"
+            >
+              <Edit fontSize="small" />
+            </button>
             <button
               type="button"
               className={styles.historyAction}
               onClick={(e) => handleGenerateTitle(chat.sessionId, e)}
               disabled={isTitling}
-              title="Generate a title for this chat"
+              title={chat.title ? 'Generate a new title for this chat' : 'Generate a title for this chat'}
               aria-label="Generate title"
             >
               <AutoAwesome
@@ -309,7 +341,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                 className={isTitling ? styles.historyTitlingPulse : ''}
               />
             </button>
-          )}
+          </span>
         </li>,
       ];
       if (hasChildren && expanded) rows.push(...renderChatNodes(node.children, depth + 1));

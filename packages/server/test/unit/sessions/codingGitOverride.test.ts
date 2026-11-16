@@ -28,5 +28,6 @@ test.each([undefined, false, true])('preserves operator override %s through sess
 
 test('the model-facing coding delegation has no repository-check override', () => {
   const tool = createSubagentsPlugin().tools.find((t) => t.name === 'run_coding_agent')!;
-  expect(tool.parameters?.map((p) => p.name)).toEqual(['provider', 'instruction', 'access', 'title', 'directory', 'model', 'effort']);
+  // `todo` names the TODO element the delegation carries out; still nothing about the repository check.
+  expect(tool.parameters?.map((p) => p.name)).toEqual(['provider', 'instruction', 'access', 'title', 'todo', 'directory', 'model', 'effort']);
 });

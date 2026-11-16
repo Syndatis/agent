@@ -6,6 +6,7 @@
  * activity.
  */
 import { ConnectionService } from '@syndatis-agent/core/services';
+import { isAgentProvider } from '@syndatis-agent/core/types/connection';
 
 /**
  * Build a compact text sample from the chat. Prefers user/assistant
@@ -61,19 +62,25 @@ export function sanitizeTitle(raw: string): string {
 }
 
 /**
- * Generate a 4–6 word title for a chat using its connection's model.
- * Returns null when it can't (no/blank connection, connection missing,
- * nothing to summarise, or the model returned an empty title). Runs on a
- * throwaway executor so it never touches the session's own history.
+ * Generate a 4–6 word title for a chat using its connection's model, or the
+ * default text connection when the chat runs a CLI (Claude Code, Codex), which
+ * cannot answer a one-shot request. Returns null when it can't (no/blank
+ * connection, connection missing, nothing to summarise, or the model returned
+ * an empty title). Runs on a throwaway executor so it never touches the
+ * session's own history.
  */
 export async function generateChatTitle(
   connectionId: string | undefined,
   messages: Array<Record<string, unknown>>,
   systemPrompt?: string,
 ): Promise<string | null> {
-  const id = connectionId?.trim();
+  let id = connectionId?.trim();
   if (!id) return null;
-  const connection = await ConnectionService.getConnection(id);
+  let connection = await ConnectionService.getConnection(id);
+  if (connection && isAgentProvider(connection.provider)) {
+    id = await ConnectionService.getDefaultExecutorConnectionId();
+    connection = id ? await ConnectionService.getConnection(id) : null;
+  }
   if (!connection || connection.active === false) return null;
 
   const sample = sampleForTitle(messages, systemPrompt);

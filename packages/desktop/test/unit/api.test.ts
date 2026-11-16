@@ -156,4 +156,39 @@ describe('desktop API client', () => {
     unsubscribe();
     expect(FakeEventSource.instances[1].closed).toBe(true);
   });
+  test('reads a CLI connection\'s status, drives its sign-in, and changes a chat\'s model and effort alone', async () => {
+    const login = { id: 'l 1', provider: 'codex', state: 'waiting', startedAt: '2026-11-15T10:00:00.000Z' };
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const url = String(input);
+      const body = url.includes('/agent/login') ? { login }
+        : url.includes('/agent') ? { auth: { provider: 'codex', binary: { found: true }, authenticated: true, checkedAt: '' } }
+        : { ok: true, model: 'm', effort: 'high', continued: false };
+      return new Response(JSON.stringify(body), { status: init?.method === 'POST' ? 202 : 200, headers: { 'content-type': 'application/json' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const api = await import('../../src/lib/api.js');
+    api.setServerUrl('http://server.test');
+    const sent = () => { const [url, init] = fetchMock.mock.calls.at(-1)!; return { url: String(url), method: init?.method ?? 'GET', body: init?.body }; };
+
+    expect((await api.getAgentStatus('my cx')).auth.authenticated).toBe(true);
+    expect(sent()).toMatchObject({ url: 'http://server.test/api/connections/my%20cx/agent', method: 'GET' });
+    await api.getAgentStatus('cx', { usage: true });
+    expect(sent().url).toBe('http://server.test/api/connections/cx/agent?usage=1');
+    expect(await api.startAgentLogin('cx')).toEqual(login);
+    expect(sent()).toMatchObject({ url: 'http://server.test/api/connections/cx/agent/login', method: 'POST' });
+    expect(await api.getAgentLogin('cx', 'l 1')).toEqual(login);
+    expect(sent()).toMatchObject({ url: 'http://server.test/api/connections/cx/agent/login/l%201', method: 'GET' });
+    expect(await api.cancelAgentLogin('cx', 'l 1')).toEqual(login);
+    expect(sent()).toMatchObject({ url: 'http://server.test/api/connections/cx/agent/login/l%201', method: 'DELETE' });
+
+    await api.switchSessionConnection('s1', undefined, { model: 'm', effort: 'high' });
+    expect(sent()).toMatchObject({ url: 'http://server.test/api/agent-sessions/s1/connection', method: 'PATCH', body: JSON.stringify({ model: 'm', effort: 'high' }) });
+    // null is sent: it puts the model or the effort back to its default; a key left out is unchanged.
+    await api.switchSessionConnection('s1', undefined, { model: null, effort: null });
+    expect(sent().body).toBe(JSON.stringify({ model: null, effort: null }));
+    await api.switchSessionConnection('s1', undefined, { effort: null });
+    expect(sent().body).toBe(JSON.stringify({ effort: null }));
+    await api.switchSessionConnection('s1', 'other', { note: 'why' });
+    expect(sent().body).toBe(JSON.stringify({ connectionId: 'other', note: 'why' }));
+  });
 });

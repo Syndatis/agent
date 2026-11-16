@@ -730,6 +730,14 @@ export class ChatHistoryStore {
     );
   }
 
+  /** `null` removes the key (json_patch is a merge patch): no model or effort chosen, the default applies. */
+  async setExecutionSettings(sessionId: string, settings: { model?: string | null; effort?: string | null }): Promise<void> {
+    const db = this.assertReady();
+    await db.run(`UPDATE chat_history SET agent_config = json_patch(COALESCE(agent_config, '{}'), ?),
+      model_name = COALESCE(?, model_name) WHERE session_id = ?`,
+      [JSON.stringify(settings), settings.model ?? null, sessionId]);
+  }
+
   /**
    * Point a chat at another connection (and, optionally, a model on it). A
    * resume builds the executor from agent_config, so this is what moves the

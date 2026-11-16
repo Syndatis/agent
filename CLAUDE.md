@@ -1282,6 +1282,225 @@ server `services/ArtifactLinks.ts`, `routes/artifactsRoutes.ts`; desktop
   tasks'), after the knowledge purge and before the registry entry, as with
   rules (`purgeArtifactScopes`; the response carries `artifactsDeleted`).
 
+#### TODO: one plan for chats, personas and coding agents
+
+`core/src/services/todo/` (rules, SQLite store, the three tools, `host.ts`),
+plugin `plugins/builtin/todo/`; server `services/TodoService.ts`,
+`services/coding/todo.ts`, `routes/todosRoutes.ts`. The agreed proposal and
+the spike captures are under `.synagent/artifacts/todo-mechanism/` (local).
+
+- **One store, three doors.** `~/.synagent/todos.sqlite` (`SYNDATIS_TODO_DB`
+  overrides it; the core and server vitest configs point it under
+  `.synagent/scratch/`). `todo_list`, `todo_add` and `todo_update` are the
+  same tool objects for native chats, persona subagents, workflow states
+  (abilities `todo:read` / `todo:write`) and, over the knowledge MCP bridge,
+  Claude Code and Codex. The server opens the store at startup
+  (`TodoService.install`, `SYNDATIS_TODO_DISABLED=1` leaves it out).
+- **The host names every run** (`host.ts`: `runWithTodoRun`). A tool call
+  reads who is calling from that, never from its arguments; with no run named
+  it is refused. A chat owns `session:<its id>` and writes unconfined. A
+  delegate (`run_subagent`, each `run_subagents` task, `run_coding_agent`)
+  works in its caller's list: `assignDelegate` writes its assignment element
+  and its binding in one transaction before it starts, and the store confines
+  it to that element (`requireBinding`, so a missing binding refuses every
+  write). The tools take an optional `todo` naming an existing element to
+  carry out; without it one is added, titled from the delegation.
+- **Bindings are rows, keyed by run id**: a persona run's own id, a coding
+  session's session id, a workflow run's execution id, so a resumed delegate
+  finds its binding. A top-level coding session owns its own list.
+- **A delegate stays a delegate.** A coding session started by
+  `run_coding_agent` stores `todoDelegate` with its parameters
+  (`agent_config`), so after a restart it is still confined: with no
+  binding, or one the store cannot read, every write of it is refused
+  (`codingTodoRun`). `parentSessionId` alone does not make one: a session
+  `workspace_launch` started is a task of its own.
+- **A workflow run launched from a chat's turn** (the chat's workflow tool:
+  no scope of its own named at `startWorkflow`) gets an assignment element in
+  the chat's list and a binding keyed by its execution id
+  (`WorkflowManager.todoRunFor`). It used to inherit the chat's run with no
+  binding, so deleting the chat removed the list under a run that could
+  still be resumed. A resumed run finds its binding. A run started through
+  the API or `workspace_launch` owns `session:<executionId>`. **The run
+  stays a delegate when it is rebuilt**: its caller's list is stored with it
+  (`workflow_executions.todo_delegate`, written once at the start), as a
+  coding delegate's `todoDelegate` is. Rebuilt with no binding (its
+  assignment was refused, or the store failed) it is confined to that list
+  with nothing to write, and a notice says so. Before, the caller lived in
+  memory only, and such a run came back as a top-level run whose writes
+  went through.
+- **Prompts.** The fixed protocol is in the system prompt of chats and
+  Claude Code runs; delegates get the short one. Codex has no system prompt
+  of ours to append to: it gets the protocol as developer instructions
+  (`-c developer_instructions=…`, a `developer` message ahead of its input,
+  captured from codex-cli 0.169 on a first and on a resumed run), not as
+  part of its input. That replaces a `developer_instructions` in the user's
+  own Codex config for the run. What the list holds (the digest) goes with
+  each input in a `<todo-digest>` block, never in a system prompt, and not at
+  all while the list is empty. The transcript keeps the user's own words.
+  A persona's every input carries a fresh one, the nudges and the timeout
+  recovery included (`persona-subagent.ts`).
+- **Claude Code**: the TODO tools carry `_meta['anthropic/alwaysLoad']`, each
+  on its own, so they are loaded while the knowledge tools beside them stay
+  behind tool search (checked on 2.1.322). Its own planners are taken away
+  with `disallowedTools` and denied by a `PreToolUse` hook; in that build the
+  removal reached a subagent too. **Codex**: `-c tools.update_plan.enabled=false`
+  removes its plan tool (codex-cli 0.169). A plan it keeps anyway arrives as a
+  `todo_list` stream item: it is not relayed as a step, and the run ends with
+  one notice quoting it. It is never copied into the store. A Codex run with
+  no TODO keeps its plan, relayed as the step it always was, with no notice.
+- **A delegate that ends with work in progress**: the store lets no other
+  agent change the status of an element a run owns, so `releaseDelegateWork`
+  returns it to `planned` with a system note, and the caller decides.
+- **REST and SSE** (`/api/todos`, authenticated): `GET /?sessionId=` and
+  `GET /list?list=` answer a snapshot carrying `rev`; `GET /stream?list=`
+  sends `{list, rev}` and nothing else. A client subscribes, then loads,
+  ignores what is not newer, refetches on a newer revision and loads again
+  after a reconnect. These are not session events: nothing is added to the
+  session log.
+- **Stale** (in progress, two hours unchanged, owner not running) needs live
+  run state: `TodoService.runningRunIds` is the running sessions plus the
+  persona runs core tracks.
+- **The desktop panel** (`components/TodoPanel.tsx`, read-only) sits at the
+  right edge of every session window. One localStorage key
+  (`syndatis.todoPanel.desktop`, `hooks/useTodoPanel.ts`) holds `open` or
+  `hidden`: open is a 28 px rail while the list is empty and the tree once it
+  has an element; hidden shows nothing whatever arrives. `lib/todo-sync.ts`
+  keeps the list: it asks by `?sessionId=` (the server names the list), opens
+  the stream on that address with a stream ticket, and loads the snapshot
+  again on every connection, the first included. It also reloads when a
+  `todo_*` call finishes in the session stream (`lib/todo-events.ts`), on
+  window focus, and every 5 min while an element is in progress (`stale`
+  moves with time and nothing announces it). A server without the routes
+  (404) leaves the rail and stops asking until one of those. No `td_` id
+  reaches the screen: blockers and tool labels
+  (`session-view/src/tool-label.ts`, `describeToolCall(name, args, {result,
+  titleOf})`) name elements by title; an update's label takes its titles
+  from the result's `changed: {id, title}[]`. After the chase-load cap an
+  announced revision still newer than the held one is retried on a timer
+  (1 s doubling to 30 s) until the list catches up. A session whose directory
+  still holds the retired `.synagent/tasks.json` gets `legacyTasks: {path,
+  entries?}` in its snapshot, and the panel shows a hint pointing at the
+  file (dismissed per path, `syndatis.todoPanel.legacyHintDismissed`);
+  nothing is imported.
+- **The retired `task-list` plugin** keeps its name and its five tool names
+  for one release; each answers with the `todo_*` call that replaces it and
+  writes nothing. Shipped personas name the new tools; installed copies are
+  not overwritten, and every chat and persona gets the TODO tools whatever
+  its plugin or tool list says.
+- **Three scopes, one schema.** A session works in `session:<id>`; its
+  task's list is `task:<projectId>:<slug>` and its project's
+  `project:<projectId>` (General has both, like any project). The server
+  names them (`TodoService.scopesFor`, `widerTodoLists`): `GET
+  /api/todos?sessionId=` carries `scopes` (address, name, `rev`, counts),
+  `GET /scopes?sessionId=` those alone, and one `/stream` follows several
+  lists (`list=` repeated). No client builds an address. A project or task
+  that no longer exists resolves to General / Default, so a session of a
+  deleted project is never handed a purged list's address.
+- **A wider list takes adds and notes.** A top-level session (a chat, or a
+  coding session nobody delegated) may add to its task's and its project's
+  list and put a note on any element there. The status, outcome, title,
+  details, position, parent and prerequisites of an element another session
+  added stay that session's: the change is refused, naming who added it.
+  What a session added there itself is its own. `sessionTodoRun` names both
+  lists in `writableLists` **and** in `operations` (`SHARED_LIST_OPERATIONS`,
+  `['add', 'note']`): core leaves a writable list that `operations` does not
+  name unrestricted, which is the blanket grant that let a chat cancel
+  another chat's project work. One fixed line in the system prompt gives the
+  addresses and the rule (`todoWiderListsLine`). A delegate reads them and
+  writes none. Workflow runs and the digest know the session's list only.
+- **`outcome` is an operation of its own**, no longer covered by `note`. A
+  binding keeps the operations it was stored with (the store cannot change
+  one), so a delegate bound before that is refused an outcome and nothing
+  widens it. A coding delegate's refusal says so and what to do instead
+  (`explainOutcomeRefusal`, at the knowledge bridge); a resumed workflow run
+  gets a notice in its transcript, since its tool calls never pass through
+  the server. Persona run ids are new each run, so none carries an old
+  binding.
+- **Links and moves between lists do not exist.** A prerequisite or a parent
+  in another list is refused by core ("… belongs to another list"), with
+  nothing written, and there is no write route.
+- **Removing a list** (`TodoService.remove`, through the store's
+  `removeLists`): deleting a workspace task or project removes its list (a
+  project's takes its tasks'), after the artifacts and before the registry
+  entry; deleting a session removes its own. **A list a run that can still
+  come back is bound into is kept whole** (the reference check: running now,
+  a stored session, or a workflow run stored as running, paused or
+  interrupted), recorded as detached in `<todos db>.lifetimes.json`, and
+  reported (`todosKept`), never counted as deleted. A name whose detached
+  list is still on file gets a new address (`project:<id>~2`,
+  `TodoService.addressFor`), so a project created under a deleted project's
+  name never opens the old list. Nothing retires a detached list on its own:
+  `retireDetached()` is the explicit purge, by the same check, and startup
+  only reports. A stream that followed a removed list is ended, since its
+  revisions start over.
+- **The startup sweep** (`TodoService.sweepOrphans`, started from
+  `main.ts`): which lists on file have lost their owner. A session's list
+  whose session the server no longer has (loaded, stored, or a workflow run
+  on file in any state); a task's or project's list the registry no longer
+  names, or whose name has moved on to another address. It reports and
+  removes nothing: one log line, counts in `/api/health` (`todos`: lists,
+  orphans, detached, no address, since that route is unauthenticated), and
+  the lists themselves in `GET /api/todos/health` (authenticated, with the
+  detached lists and the tombstones). A database that was never written is
+  not created to be looked at. It lists what is on file from the store's
+  change rows (`changes()`): the store has no call that names its lists.
+- **A removed list cannot be written back.** Before a removal the list is
+  revoked: a session's list is closed (`TodoService.store()` is asked by core
+  before every tool call and host write, inside the calling run, and refuses
+  a run whose list went with its session, except a delegate still bound into
+  a kept list); a task's or project's list is taken out of every run that
+  was given it: out of what it may write and read, and its `operations`
+  entry with them (`withdraw`). The removal then waits one turn of the event
+  loop, so a write admitted just before is queued ahead of it in the store.
+- **A list being removed is given to nobody.** The registry names a project
+  or task until its deletion reaches the registry step, so revoking the
+  grants that existed was not enough: a run minted while the removal waited
+  on the store, or after it, got the list again and wrote it back at
+  revision 1. `purgeScopes` first puts a **tombstone** on each name
+  (`tombstones` in `<todos db>.lifetimes.json`, with the registry entry's
+  `createdAt`), on file before anything is removed. `widerTodoLists` gives
+  out no list of a tombstoned name (`TodoService.mintable`), so a session
+  filed there gets its own list alone, also after a restart. The same is
+  checked again at the store on every call (`settle`, in `store()`): a run
+  holding a list whose name is tombstoned, or that was removed since the run
+  was given it (a removal count per address, kept in memory), loses it
+  there, whether or not the revocation reached it. The tombstone goes when
+  the registry stops naming the project or task (`scopesDeleted`, in the
+  deletion's registry step); one left by a deletion that never finished is
+  lifted when the registry holds another project or task under the name.
+  `deleteSession` revokes first, interrupts a turn in flight, and
+  `ChatSession.shutdown` waits for it to unwind (15 s) before the rows and
+  the list go. Loaded sessions of a deleted project or task are re-filed
+  with the stored ones (`SessionManager.refileSessions`).
+- **Deleting a project or task can be finished**
+  (`services/scope-deletion.ts`): every store is asked first whether it can
+  do its part (503, nothing removed); a step that fails later answers 500
+  with what is already gone, the step that failed and the steps not
+  attempted, the deletion stays in `~/.synagent/workspace-deletions.json`
+  (`deletionPending` on the project, `GET /api/projects/deletions`), and the
+  same DELETE again carries on, also after the registry entry has gone. The
+  final answer reports the totals over every attempt. Before, a TODO purge
+  that failed left the knowledge, rules and artifacts destroyed and the
+  project in place, with a bare 500. **The record comes before the first
+  step**: the deletion is written to the journal once the preflight has
+  passed (a journal that cannot be written refuses the deletion, 503, with
+  nothing removed), and again after each step, so a server that stops
+  between two steps leaves what was removed and the step under way
+  (`underWay`). **The answer does not depend on the journal**: from the
+  first step on `deleteScope` does not throw, and a journal write that fails
+  is named beside the outcome (`recordError`) while the record made earlier
+  stays on file. Before, the journal was first written in the failure
+  handler: a TODO `SQLITE_FULL` followed by a journal `ENOSPC` lost both the
+  partial outcome and the record. A finishing answer after an attempt whose
+  outcome never reached the file carries `countsIncomplete`.
+- **The panel's selector** (Session / Task / Project) is in memory: every new
+  window opens on the session's list, and the two stored preferences are
+  unchanged. `TodoSync` always holds the session's list and loads a wider one
+  only while it is on display. A blocker's title, and a tool label's, is
+  looked up in the one list concerned (`todoTitlesByList`), never across
+  lists. An empty session list is still the rail; its two small buttons lead
+  to the wider lists.
+
 #### Disk space: the alert and the cleanup
 
 `core/src/services/disk-space.ts` (settings, measuring, the guard), plugin

@@ -1,20 +1,20 @@
 import { reasoningEfforts } from '@syndatis-agent/core/lib/reasoning-effort';
-import { ConnectionConfig, type ConnectionModalities } from '@syndatis-agent/core/types/connection';
+import { ConnectionConfig, isAgentProvider, type ConnectionModalities } from '@syndatis-agent/core/types/connection';
+import type { ExecutorModelCatalog } from '@syndatis-agent/session-view';
 import React, { useState, useEffect } from 'react';
 
-
-import { fetchModels, type ModelId } from '../lib/api';
+import { agentName, effortLabel, isAbsolutePath } from '../lib/agent-labels';
+import { fetchModels, getExecutorModels, type ModelId } from '../lib/api';
 
 import styles from './ConnectionForm.module.css';
+import DirectoryPicker from './DirectoryPicker';
 import Select from './Select';
+
+/** The model select's entry for typing a model id the catalogue does not list. */
+const CUSTOM_MODEL = '__custom';
 
 /** Providers that speak OpenAI's APIs, and so can use either Chat Completions or Responses. */
 const OPENAI_FAMILY = ['openai', 'openai-compatible', 'openrouter', 'chutes', 'lmstudio', 'ollama'];
-
-/** An effort level as the session picker names it. */
-function effortLabel(effort: string): string {
-  return effort === 'xhigh' ? 'Extra high' : effort.charAt(0).toUpperCase() + effort.slice(1);
-}
 
 /** Render a probed modality: yes / no / not probed. */
 function modalityLabel(value: boolean | undefined): string {
@@ -76,8 +76,15 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
   const [testResult, setTestResult] = useState<{ success: boolean; error?: string; response?: string; modalities?: ConnectionModalities } | null>(null);
   const [availableModels, setAvailableModels] = useState<ModelId[]>([]);
   const [isLoadingModels, setIsLoadingModels] = useState(false);
+  /** The CLI's own models and effort levels, for a Claude Code or Codex connection. */
+  const [agentCatalog, setAgentCatalog] = useState<ExecutorModelCatalog | null>(null);
+  const [customAgentModel, setCustomAgentModel] = useState(false);
+
+  const isAgent = isAgentProvider(formData.provider);
 
   const providers = [
+    { value: 'claude-code', label: 'Claude Code (subscription)', requiresApiKey: false, requiresBaseUrl: false },
+    { value: 'codex', label: 'Codex (subscription)', requiresApiKey: false, requiresBaseUrl: false },
     { value: 'openai', label: 'OpenAI', requiresApiKey: true, requiresBaseUrl: false },
     { value: 'openai-compatible', label: 'OpenAI Compatible', requiresApiKey: true, requiresBaseUrl: true },
     { value: 'mistral', label: 'Mistral', requiresApiKey: true, requiresBaseUrl: false },
@@ -88,6 +95,12 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
     { value: 'lmstudio', label: 'LMStudio', requiresApiKey: false, requiresBaseUrl: true },
     { value: 'ollama', label: 'Ollama', requiresApiKey: false, requiresBaseUrl: true },
   ];
+
+  // A saved connection keeps its kind: the server refuses a change between a
+  // CLI and a text provider, which would strand every chat pinned to it.
+  const selectableProviders = connection
+    ? providers.filter((p) => isAgentProvider(p.value) === isAgentProvider(connection.provider))
+    : providers;
 
   useEffect(() => {
     if (connection) {
@@ -209,6 +222,22 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
     // re-resolve the model list.
   }, [formData.provider, formData.apiKey, formData.baseUrl]);
 
+  // A CLI connection's models and efforts come from the CLI, not from a provider endpoint.
+  useEffect(() => {
+    if (!isAgentProvider(formData.provider)) {
+      setAgentCatalog(null);
+      return;
+    }
+    let alive = true;
+    setAgentCatalog(null);
+    setCustomAgentModel(false);
+    Promise.resolve()
+      .then(() => getExecutorModels(formData.provider as 'claude-code' | 'codex'))
+      .then((catalog) => { if (alive) setAgentCatalog(catalog); })
+      .catch(() => { if (alive) setAgentCatalog({ models: [], efforts: [], warning: 'Could not load the CLI\'s models. Leave the default or enter a model ID.' }); });
+    return () => { alive = false; };
+  }, [formData.provider]);
+
   useEffect(() => {
     if (testResult) setTestResult(null);
     // testResult is intentionally omitted: this effect clears a stale result
@@ -269,6 +298,14 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
     if (!formData.name?.trim()) newErrors.name = 'Connection name is required';
     if (!formData.provider) newErrors.provider = 'Provider is required';
 
+    if (isAgent) {
+      const directory = formData.metadata?.directory?.trim();
+      if (directory && !isAbsolutePath(directory)) newErrors.directory = 'Enter an absolute path, or leave it empty';
+      if (customAgentModel && !formData.model?.trim()) newErrors.model = 'Enter a model ID, or pick CLI default';
+      setErrors(newErrors);
+      return Object.keys(newErrors).length === 0;
+    }
+
     const selectedProvider = providers.find((p) => p.value === formData.provider);
     if (selectedProvider) {
       if (selectedProvider.requiresApiKey && !formData.apiKey?.trim()) {
@@ -314,7 +351,35 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
     return Object.keys(newErrors).length === 0;
   };
 
-  const buildConfig = (): ConnectionConfig => ({
+  /**
+   * A CLI connection carries only what the CLI takes: no base URL, key, wire
+   * API, timeout, window, token cap or retry policy, whatever the form held
+   * for another provider before.
+   */
+  const buildAgentConfig = (): ConnectionConfig => {
+    const { access: _access, directory: _directory, ...rest } = formData.metadata ?? {};
+    const directory = formData.metadata?.directory?.trim();
+    const model = formData.model?.trim();
+    // On an edit "CLI default" and "Model default" go out as null: the server
+    // merges an update over the saved connection, so a key left out keeps its
+    // old value and the default could never be chosen again.
+    // (The config type has no null; it is the wire's word for "unset".)
+    const unset = (connection ? null : undefined) as undefined;
+    return {
+      id: connection ? formData.id || '' : generateConnectionId(formData.name || ''),
+      name: formData.name || '',
+      provider: formData.provider as ConnectionConfig['provider'],
+      ...(model ? { model } : connection ? { model: unset } : {}),
+      ...(formData.reasoningEffort ? { reasoningEffort: formData.reasoningEffort } : connection ? { reasoningEffort: unset } : {}),
+      metadata: {
+        ...rest,
+        access: formData.metadata?.access === 'read-only' ? 'read-only' : 'workspace-write',
+        ...(directory ? { directory } : {}),
+      },
+    };
+  };
+
+  const buildConfig = (): ConnectionConfig => isAgent ? buildAgentConfig() : ({
     id: connection ? formData.id || '' : generateConnectionId(formData.name || ''),
     name: formData.name || '',
     provider: formData.provider as ConnectionConfig['provider'],
@@ -373,6 +438,18 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
   };
 
   const selectedProvider = providers.find((p) => p.value === formData.provider);
+  const agentModel = agentCatalog?.models.find((m) => m.id === (formData.model || agentCatalog.defaultModel));
+  const agentModelIsCustom = customAgentModel || (!!formData.model && !!agentCatalog && !agentCatalog.models.some((m) => m.id === formData.model));
+  const listedEfforts = agentModel?.efforts ?? agentCatalog?.efforts ?? [];
+  // An effort already saved stays selectable when the catalogue did not load or no longer lists it.
+  const agentEfforts = formData.reasoningEffort && !listedEfforts.includes(formData.reasoningEffort)
+    ? [...listedEfforts, formData.reasoningEffort]
+    : listedEfforts;
+  const agentDefault = agentCatalog?.models.find((m) => m.id === agentCatalog.defaultModel);
+  const setMetadata = (field: 'access' | 'directory', value: string) => {
+    setFormData((prev) => ({ ...prev, metadata: { ...(prev.metadata ?? {}), [field]: value } }));
+    if (errors[field]) setErrors((prev) => ({ ...prev, [field]: '' }));
+  };
   const modelProviders = ['gemini', 'openai', 'mistral', 'anthropic', 'openrouter', 'chutes'];
 
   return (
@@ -408,13 +485,135 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
               // OpenAI's own endpoint serves its newest models on the Responses API.
               if (!connection && v === 'openai' && !formData.wireApi) handleInputChange('wireApi', 'responses');
             }}
-            options={providers.map((p) => ({ value: p.value, label: p.label }))}
+            options={selectableProviders.map((p) => ({ value: p.value, label: p.label }))}
             placeholder="Select a provider"
-            disabled={isLoading}
+            disabled={isLoading || selectableProviders.length < 2}
           />
           {errors.provider && <span className={styles.error}>{errors.provider}</span>}
+          {connection && (
+            <div className={styles.helpText}>
+              {isAgentProvider(connection.provider)
+                ? 'A CLI connection stays a CLI connection: chats on it hold a CLI session. Create a new connection for a text provider.'
+                : 'A text connection cannot become a CLI connection: its chats, personas and workflows need a model endpoint. Create a new connection for Claude Code or Codex.'}
+            </div>
+          )}
         </div>
 
+        {isAgent && (
+          <>
+            <div className={styles.helpText}>
+              Chats on this connection run the {agentName(formData.provider)} CLI on the server. The CLI
+              signs in with its own subscription, so there is no API key or address here; sign in
+              from the connections list.
+            </div>
+
+            <div className={styles.formGroup}>
+              <label htmlFor="agentModel" className={styles.label}>
+                Model
+              </label>
+              <Select
+                id="agentModel"
+                value={agentModelIsCustom ? CUSTOM_MODEL : formData.model || ''}
+                onChange={(v) => {
+                  setCustomAgentModel(v === CUSTOM_MODEL);
+                  handleInputChange('model', v === CUSTOM_MODEL ? '' : v || undefined);
+                  // Effort levels differ by model: one the new model lacks would be refused.
+                  const next = agentCatalog?.models.find((m) => m.id === (v || agentCatalog.defaultModel));
+                  if (formData.reasoningEffort && next?.efforts && !next.efforts.includes(formData.reasoningEffort)) {
+                    handleInputChange('reasoningEffort', undefined);
+                  }
+                }}
+                options={[
+                  { value: '', label: agentDefault ? `CLI default · ${agentDefault.name}` : 'CLI default' },
+                  ...(agentCatalog?.models ?? []).map((m) => ({ value: m.id, label: m.name })),
+                  { value: CUSTOM_MODEL, label: 'Custom model ID…' },
+                ]}
+                placeholder="CLI default"
+                disabled={isLoading}
+              />
+              {agentModelIsCustom && (
+                <input
+                  type="text"
+                  id="agentModelCustom"
+                  aria-label="Custom model ID"
+                  value={formData.model || ''}
+                  maxLength={200}
+                  onChange={(e) => handleInputChange('model', e.target.value)}
+                  className={`${styles.input} ${errors.model ? styles.inputError : ''}`}
+                  placeholder="Exact model ID the CLI accepts"
+                  disabled={isLoading}
+                />
+              )}
+              {errors.model && <span className={styles.error}>{errors.model}</span>}
+              <div className={styles.helpText}>
+                {!agentCatalog ? 'Loading the CLI\'s models…' : agentCatalog.warning ?? 'The model new chats on this connection start with. A chat can change it while it runs.'}
+              </div>
+            </div>
+
+            <div className={styles.formGroup}>
+              <label htmlFor="agentEffort" className={styles.label}>
+                Effort
+              </label>
+              <Select
+                id="agentEffort"
+                value={formData.reasoningEffort ?? ''}
+                onChange={(v) => handleInputChange('reasoningEffort', v || undefined)}
+                options={[
+                  { value: '', label: agentModel?.defaultEffort ? `Model default · ${agentModel.defaultEffort}` : 'Model default' },
+                  ...agentEfforts.map((e) => ({ value: e, label: effortLabel(e) })),
+                ]}
+                placeholder="Model default"
+                disabled={isLoading}
+              />
+              <div className={styles.helpText}>
+                {agentCatalog && agentEfforts.length === 0
+                  ? 'The CLI reports no effort levels for this model.'
+                  : 'How hard the model thinks. The levels depend on the model.'}
+              </div>
+            </div>
+
+            <div className={styles.formGroup}>
+              <label htmlFor="agentDirectory" className={styles.label}>
+                Working directory (optional)
+              </label>
+              <DirectoryPicker
+                id="agentDirectory"
+                value={formData.metadata?.directory ?? ''}
+                onChange={(v) => setMetadata('directory', v)}
+                placeholder="Empty: the project's default directory"
+                disabled={isLoading}
+              />
+              {errors.directory && <span className={styles.error}>{errors.directory}</span>}
+              <div className={styles.helpText}>
+                An absolute path on the server. Left empty, a chat works in its project&apos;s default
+                directory. A chat started with a directory of its own uses that one.
+              </div>
+            </div>
+
+            <div className={styles.formGroup}>
+              <label htmlFor="agentAccess" className={styles.label}>
+                Access
+              </label>
+              <Select
+                id="agentAccess"
+                value={formData.metadata?.access === 'read-only' ? 'read-only' : 'workspace-write'}
+                onChange={(v) => setMetadata('access', v)}
+                options={[
+                  { value: 'workspace-write', label: 'May change files in the working directory' },
+                  { value: 'read-only', label: 'Read only' },
+                ]}
+                disabled={isLoading}
+              />
+              <div className={styles.helpText}>
+                Read only gives Claude Code no shell at all (it can read and search files); Codex
+                still runs commands, in a read-only sandbox.
+              </div>
+            </div>
+          </>
+        )}
+
+        {!isAgent && (
+        <>
         {selectedProvider?.requiresApiKey && (
           <div className={styles.formGroup}>
             <label htmlFor="apiKey" className={styles.label}>
@@ -724,6 +923,8 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
 
           {errors.retryPolicy && <span className={styles.error}>{errors.retryPolicy}</span>}
         </div>
+        </>
+        )}
 
         {errors.general && <div className={styles.errorBanner}>{errors.general}</div>}
 
@@ -731,12 +932,14 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
           <div
             className={`${styles.testResult} ${testResult.success ? styles.testSuccess : styles.testError}`}
           >
-            {testResult.success
+            {isAgent
+              ? `${testResult.success ? '✓' : '✗'} ${testResult.response ?? testResult.error ?? ''}`
+              : testResult.success
               ? `✓ Connection test successful — the model replied${
                   testResult.response ? `: “${testResult.response}”` : ''
                 }`
               : `✗ Connection test failed: ${testResult.error}`}
-            {testResult.success && testResult.modalities && (
+            {!isAgent && testResult.success && testResult.modalities && (
               <div className={styles.modalityLine}>
                 {`Input modalities — image: ${modalityLabel(testResult.modalities.image)}, audio: ${modalityLabel(testResult.modalities.audio)}`}
                 {testResult.modalities.probedAt
@@ -746,7 +949,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
             )}
           </div>
         )}
-        {!testResult && connection?.modalities && (
+        {!isAgent && !testResult && connection?.modalities && (
           <div className={styles.modalityLine}>
             {`Stored input modalities — image: ${modalityLabel(connection.modalities.image)}, audio: ${modalityLabel(connection.modalities.audio)}`}
             {connection.modalities.probedAt
@@ -763,7 +966,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
               disabled={isLoading || isTesting}
               className={`${styles.button} ${styles.testButton}`}
             >
-              {isTesting ? 'Testing...' : 'Test Connection'}
+              {isTesting ? (isAgent ? 'Checking...' : 'Testing...') : isAgent ? 'Check sign-in' : 'Test Connection'}
             </button>
           )}
 

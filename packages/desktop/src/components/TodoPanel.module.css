@@ -1,0 +1,459 @@
+/* The TODO panel at the right edge of the session window. A fixed column:
+ * its one stored preference is open or hidden, not a width. The cap is a
+ * share of the session window, not of the viewport: the dashboard embeds a
+ * chat some 420 px wide, where a 320 px panel left the composer 104 px and
+ * its buttons spilled over the panel. */
+.panel {
+  flex-shrink: 0;
+  width: min(320px, 40%);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-left: 1px solid var(--border-color);
+  background-color: var(--bg-secondary);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+/* Open, with nothing on the list: a strip that says the panel exists. */
+.rail {
+  position: relative;
+  flex-shrink: 0;
+  width: 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding-top: 6px;
+  border-left: 1px solid var(--border-color);
+  background-color: var(--bg-secondary);
+  color: var(--text-muted);
+}
+
+/* On the rail: the way to the note about the archived task list. */
+.railLegacy {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--border-color);
+  border-radius: 50%;
+  background: none;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  font-style: italic;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.railLegacy:hover,
+.railLegacy[aria-expanded='true'] {
+  background-color: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.railLegacy:focus-visible,
+.legacyDismiss:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+/* The note about the task list kept before the TODO: where it is, and that nothing was imported. */
+.legacy {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-color);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+/* Opened from the rail, which has no room for it: beside the rail, over the transcript's edge. */
+.legacyPop {
+  position: absolute;
+  top: 28px;
+  right: 100%;
+  z-index: 5;
+  width: 260px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px 0 0 6px;
+  background-color: var(--bg-secondary);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.18);
+  writing-mode: horizontal-tb;
+}
+
+.legacyText {
+  margin: 0 0 4px;
+}
+
+.legacyPath {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+}
+
+.legacyDismiss {
+  padding: 1px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: none;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.legacyDismiss:hover {
+  background-color: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.railLabel {
+  writing-mode: vertical-rl;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  user-select: none;
+}
+
+/* On the rail: one small button per wider list, the only way to it while the session's own is empty. */
+.railScope {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  width: 20px;
+  padding: 2px 0;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: none;
+  color: var(--text-muted);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.railScope:hover {
+  background-color: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.railScopeCount {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 10px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.headTitle {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.headCounts {
+  flex: 1;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hide {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: none;
+  color: var(--text-muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.hide:hover {
+  background-color: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.hide:focus-visible,
+.caret:focus-visible,
+.more:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+/* Which list is on display: the session's own, its task's or its project's. */
+.scopes {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.scopeButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* Three across in a full panel; they wrap rather than clip in a narrow one. */
+.scope {
+  flex: 1 1 auto;
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: none;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.scope:hover {
+  background-color: var(--bg-tertiary);
+}
+
+.scopeOn {
+  border-color: var(--primary);
+  background-color: var(--bg-tertiary);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.scopeCount {
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+
+.scopeShown {
+  margin-top: 4px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.empty {
+  padding: 10px 8px;
+  color: var(--text-muted);
+}
+
+.railScope:focus-visible,
+.scope:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.problem {
+  padding: 4px 10px;
+  background-color: var(--warning-light);
+  color: var(--warning);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px 6px 14px 4px;
+}
+
+.tree,
+.children,
+.notes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+/* Depth comes from structure: each level indents its children. */
+.children {
+  padding-left: 14px;
+}
+
+.item {
+  margin: 0;
+}
+
+.row {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 3px 4px;
+  border-radius: 4px;
+}
+
+.rowFocus {
+  box-shadow: inset 2px 0 0 var(--primary);
+  background-color: var(--bg-tertiary);
+}
+
+.rowClosed .title {
+  color: var(--text-muted);
+}
+
+.caret {
+  flex-shrink: 0;
+  width: 14px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  font-size: 10px;
+  text-align: center;
+  cursor: pointer;
+}
+
+span.caret {
+  cursor: default;
+}
+
+.status {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background-color: var(--bg-primary);
+  color: var(--text-secondary);
+  font-size: 9px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+}
+
+.status_in_progress {
+  border-color: var(--primary);
+  color: var(--primary-dark);
+  background-color: var(--primary-light);
+}
+
+.status_finished {
+  border-color: var(--success-border);
+  color: var(--success-text);
+  background-color: var(--success-bg);
+}
+
+.status_postponed {
+  border-color: var(--warning);
+  color: var(--warning);
+  background-color: var(--warning-light);
+}
+
+.status_rejected,
+.status_cancelled {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.title {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.folded {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+/* Everything under a row lines up with its title, past the caret. */
+.detail {
+  padding: 0 4px 2px 23px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.detail:empty {
+  display: none;
+}
+
+.blocked {
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--error-border);
+  background-color: var(--error-bg);
+  color: var(--error-text);
+}
+
+.flag {
+  color: var(--warning);
+}
+
+.focusNote {
+  color: var(--primary-dark);
+  font-weight: 600;
+}
+
+.meta,
+.outcome {
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+}
+
+.note {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 0 2px 6px;
+  border-left: 2px solid var(--border-color);
+  margin-top: 2px;
+}
+
+.noteSystem {
+  font-style: italic;
+}
+
+.noteHead {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.noteText {
+  white-space: pre-wrap;
+  color: var(--text-primary);
+}
+
+.more {
+  align-self: flex-start;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 10px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.more:hover {
+  color: var(--text-primary);
+}

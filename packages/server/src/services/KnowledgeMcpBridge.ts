@@ -5,6 +5,7 @@ import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
+import { withoutCliDuplicates } from '@syndatis-agent/core/lib/cli-native-tools';
 import { runWithSessionContext } from '@syndatis-agent/core/lib/session-context';
 import { runWithWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import { ARTIFACT_CREATE_TOOL_NAME, ARTIFACT_LIST_TOOL_NAME, ARTIFACT_READ_TOOL_NAMES, ARTIFACT_WRITE_TOOL_NAME, createArtifactsTools } from '@syndatis-agent/core/plugins/builtin/artifacts/index';
@@ -12,7 +13,11 @@ import { createDeliverablesTools, DELIVERABLE_LIST_TOOL_NAME, DELIVERABLE_PUBLIS
 import { createHardwareQueueTool, HARDWARE_QUEUE_TOOL_NAME } from '@syndatis-agent/core/plugins/builtin/hardware-queue/index';
 import { createKnowledgeBasePlugin, KNOWLEDGE_PROTOCOL } from '@syndatis-agent/core/plugins/builtin/knowledge-base/index';
 import { getWorkspaceRegistry, runWithWorkspaceScope, type WorkspaceScope } from '@syndatis-agent/core/services';
+import { createHostedTodoTools, runWithTodoRun, TODO_TOOL_NAMES, type TodoRun } from '@syndatis-agent/core/services/todo/index';
+import { isAgentProvider } from '@syndatis-agent/core/types/connection';
 import { Router, type Request, type Response } from 'express';
+
+import { explainOutcomeRefusal } from './TodoService.js';
 
 export const KNOWLEDGE_MCP_PATH = '/api/mcp/knowledge';
 export const KNOWLEDGE_MCP_NAME = 'syndatis_knowledge';
@@ -20,8 +25,16 @@ export const KNOWLEDGE_MCP_TOKEN_ENV = 'SYNDATIS_KB_MCP_TOKEN';
 const READ_TOOLS = new Set([
   'kb_query', 'kb_get', 'kb_topics', 'kb_find_conflicts', 'kb_pending_conflicts',
   'activity_query', 'activity_get', 'session_list', 'session_history', 'guideline_search', 'skill_list', 'skill_read',
-  DELIVERABLE_LIST_TOOL_NAME, ...ARTIFACT_READ_TOOL_NAMES,
+  DELIVERABLE_LIST_TOOL_NAME, ...ARTIFACT_READ_TOOL_NAMES, 'todo_list',
 ]);
+/**
+ * The TODO tools are marked always-load, each on its own: Claude Code defers
+ * an MCP server's tools behind tool search unless told otherwise, and a plan
+ * tool the model has to search for is not used. Marked per tool, so the
+ * knowledge tools beside them stay deferred (checked on Claude Code 2.1.322:
+ * .synagent/artifacts/todo-mechanism/stage-b/claude-alwaysload-*.jsonl).
+ */
+const ALWAYS_LOADED_TOOLS = new Set<string>(TODO_TOOL_NAMES);
 /**
  * The longest answer the bridge sends. Claude Code refused 43 knowledge
  * answers of 64–85 KB in two weeks ("exceeds maximum allowed tokens") and the
@@ -41,7 +54,7 @@ const NARROWING: Record<string, string> = {
   guideline_search: 'Give narrower keywords or lower `limit`.',
 };
 /** Writes that only add: nothing already on file is replaced or taken out of circulation. */
-const ADDITIVE_TOOLS = new Set(['kb_add', 'activity_log', 'guideline_add', 'skill_add', 'skill_use', ARTIFACT_CREATE_TOOL_NAME]);
+const ADDITIVE_TOOLS = new Set(['kb_add', 'activity_log', 'guideline_add', 'skill_add', 'skill_use', ARTIFACT_CREATE_TOOL_NAME, 'todo_add']);
 /**
  * One acquire's longest wait through the bridge. Codex gives up on an MCP call
  * after 60 s by default; a waiter the queue kept after that would be granted
@@ -54,6 +67,14 @@ export interface KnowledgeMcpContext extends WorkspaceScope {
   provider: string;
   projectDirectory: string;
   readOnly?: boolean;
+  /**
+   * Who this run is for the TODO: its lists, its actor and, for a delegate,
+   * the binding that confines it. Fixed when the lease is issued. With it the
+   * bridge also serves the three `todo_*` tools; without it the tool list is
+   * what it always was. A read-only run keeps them: read-only is about the
+   * working tree, and the store confines a delegate whatever its access.
+   */
+  todo?: TodoRun;
 }
 export interface KnowledgeMcpLease {
   url: string;
@@ -158,12 +179,14 @@ export class KnowledgeMcpBridge {
   }
 
   private createServer(grant: Grant): Server {
-    const tools = [
+    const candidates = [
       ...createKnowledgeBasePlugin(`${grant.context.provider}:${grant.context.sessionId}`).tools,
       createHardwareQueueTool({ maxWaitSeconds: BRIDGE_QUEUE_WAIT_SECONDS }),
       ...createDeliverablesTools({ write: !grant.context.readOnly }),
       ...createArtifactsTools({ write: !grant.context.readOnly }),
+      ...(grant.context.todo ? createHostedTodoTools() : []),
     ];
+    const tools = isAgentProvider(grant.context.provider) ? withoutCliDuplicates(candidates) : candidates;
     const validator = new AjvJsonSchemaValidator();
     const definitions = tools.map((tool) => ({
       name: tool.name, description: tool.description,
@@ -178,6 +201,7 @@ export class KnowledgeMcpBridge {
         destructiveHint: !READ_TOOLS.has(tool.name) && !ADDITIVE_TOOLS.has(tool.name) && tool.name !== HARDWARE_QUEUE_TOOL_NAME,
         openWorldHint: false,
       },
+      ...(ALWAYS_LOADED_TOOLS.has(tool.name) ? { _meta: { 'anthropic/alwaysLoad': true } } : {}),
     }));
     const validators = definitions.map((definition) => validator.getValidator<Record<string, unknown>>(definition.inputSchema));
     // No `instructions`: the run's prompt carries them (withClaudeKnowledge,
@@ -197,8 +221,10 @@ export class KnowledgeMcpBridge {
       if (!input.valid) throw new McpError(ErrorCode.InvalidParams, input.errorMessage);
       const result = await runWithSessionContext({ sessionId: grant.context.sessionId, kind: grant.context.provider },
         () => runWithWorkspaceScope({ projectId, taskId }, () => runWithWorkingDirectory(projectDirectory,
-          () => tools[index].executor(input.data))));
-      const text = typeof result === 'string' ? result : result.content;
+          () => runWithTodoRun(grant.context.todo, () => tools[index].executor(input.data)))));
+      const raw = typeof result === 'string' ? result : result.content;
+      // A delegate bound before `outcome` was an operation of its own is told why its outcome is refused.
+      const text = tools[index].name === 'todo_update' ? await explainOutcomeRefusal(grant.context.todo, raw) : raw;
       let isError = false;
       try { isError = JSON.parse(text).ok === false; } catch { /* text result */ }
       return { content: [{ type: 'text' as const, text: capAnswer(text, tools[index].name) }], isError };

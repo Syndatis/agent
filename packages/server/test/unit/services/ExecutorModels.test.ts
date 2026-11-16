@@ -31,10 +31,10 @@ test('Codex reads all model pages with their exact effort levels without startin
 require('node:readline').createInterface({input:process.stdin}).on('line', line => {
   const message = JSON.parse(line);
   if (message.method === 'initialized') return;
-  if (message.method === 'initialize') { console.log(JSON.stringify({id:1,result:{}})); return; }
+  if (message.method === 'initialize') { console.log(JSON.stringify({id:message.id,result:{}})); return; }
   if (message.method !== 'model/list') throw Error('Unexpected task operation');
   const second = !!message.params.cursor;
-  console.log(JSON.stringify({id:2,result:{data:[{model:second?'second-model':'first-model',displayName:'Available',supportedReasoningEfforts:[{reasoningEffort:'ultra'}],defaultReasoningEffort:'ultra'}],nextCursor:second?null:'page-2'}}));
+  console.log(JSON.stringify({id:message.id,result:{data:[{model:second?'second-model':'first-model',displayName:'Available',supportedReasoningEfforts:[{reasoningEffort:'ultra'}],defaultReasoningEffort:'ultra'}],nextCursor:second?null:'page-2'}}));
 });
 `, { mode: 0o700 });
   vi.stubEnv('SYNDATIS_CODEX_BIN', executable);

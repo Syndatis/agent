@@ -32,14 +32,16 @@ import {
   type WorkspaceScope,
 } from '@syndatis-agent/api-client';
 import type { PersonaConfig } from '@syndatis-agent/core/services/PersonaService';
+import type { TodoDerived, TodoElement } from '@syndatis-agent/core/services/todo/types';
 import type { ConnectionConfig, ConnectionModalities } from '@syndatis-agent/core/types/connection';
 import type { StateGraphConfig } from '@syndatis-agent/core/types/state-machine';
-import type { ChatGoal, CodingSessionParams, DashboardData, GoalState, TaskPauseRecord, TaskStatusReport, WorkspaceActivity, WorkStatusFields, SessionAttachment, SessionEvent, SessionSnapshot  } from '@syndatis-agent/session-view';
+import type { AgentLogin, AgentStatusReport, ChatGoal, CodingSessionParams, DashboardData, GoalState, TaskPauseRecord, TaskStatusReport, WorkspaceActivity, WorkStatusFields, SessionAttachment, SessionEvent, SessionSnapshot  } from '@syndatis-agent/session-view';
 
 import { resolveFetch, usesNativeFetch } from './native-fetch';
 import { subscribeOverFetch } from './sse-fetch';
 
 export type { ConnectionConfig, PersonaConfig, StateGraphConfig };
+export type { TodoElement, TodoNote } from '@syndatis-agent/core/services/todo/types';
 export type { Project, ProjectWithTasks, Task, WorkspaceScope };
 export { ApiError } from '@syndatis-agent/api-client';
 
@@ -579,6 +581,25 @@ export async function testConnection(
     body: JSON.stringify(config),
   });
 }
+// ---- CLI connections (Claude Code, Codex): sign-in state, plan usage, login ----
+
+/** Whether a CLI connection is signed in, and its plan usage when `usage` is asked for. */
+export async function getAgentStatus(id: string, opts: { usage?: boolean } = {}): Promise<AgentStatusReport> {
+  return request<AgentStatusReport>(`/api/connections/${encodeURIComponent(id)}/agent${opts.usage ? '?usage=1' : ''}`);
+}
+/** Start signing the CLI in. Poll the login with {@link getAgentLogin} until it leaves `waiting`. */
+export async function startAgentLogin(id: string): Promise<AgentLogin> {
+  const r = await request<{ login: AgentLogin }>(`/api/connections/${encodeURIComponent(id)}/agent/login`, { method: 'POST', body: '{}' });
+  return r.login;
+}
+export async function getAgentLogin(id: string, loginId: string): Promise<AgentLogin> {
+  const r = await request<{ login: AgentLogin }>(`/api/connections/${encodeURIComponent(id)}/agent/login/${encodeURIComponent(loginId)}`);
+  return r.login;
+}
+export async function cancelAgentLogin(id: string, loginId: string): Promise<AgentLogin> {
+  const r = await request<{ login: AgentLogin }>(`/api/connections/${encodeURIComponent(id)}/agent/login/${encodeURIComponent(loginId)}`, { method: 'DELETE' });
+  return r.login;
+}
 /** The connection id starred as the server default (null if none). */
 export async function getDefaultConnectionId(): Promise<string | null> {
   const r = await request<{ id: string | null }>('/api/connections/default');
@@ -1027,15 +1048,25 @@ export async function compactSession(id: string): Promise<{ ok: boolean; message
 /**
  * Move a chat to another connection (and model). A running chat's turn is
  * stopped and it carries on on the new connection, given `note`.
+ *
+ * Without a `connectionId` only the model and effort change, on the
+ * connection the chat already has. That is the one change a chat on a CLI
+ * connection (Claude Code, Codex) takes: it applies from its next turn.
  */
 export async function switchSessionConnection(
   id: string,
-  connectionId: string,
-  options: { model?: string; note?: string } = {},
-): Promise<{ ok: true; connectionId: string; model?: string; continued: boolean }> {
+  connectionId: string | undefined,
+  options: { model?: string | null; effort?: string | null; note?: string } = {},
+): Promise<{ ok: true; connectionId?: string; model?: string; effort?: string; continued: boolean }> {
   return request(`/api/agent-sessions/${encodeURIComponent(id)}/connection`, {
     method: 'PATCH',
-    body: JSON.stringify({ connectionId, ...(options.model ? { model: options.model } : {}), ...(options.note ? { note: options.note } : {}) }),
+    body: JSON.stringify({
+      ...(connectionId ? { connectionId } : {}),
+      // null is sent: it puts the model or the effort back to its default. A key left out is unchanged.
+      ...(options.model || options.model === null ? { model: options.model } : {}),
+      ...(options.effort || options.effort === null ? { effort: options.effort } : {}),
+      ...(options.note ? { note: options.note } : {}),
+    }),
   });
 }
 
@@ -1095,10 +1126,20 @@ async function subscribeEventStream(
   streamPath: string,
   onEvent: (event: SessionEvent) => void,
   onError?: (err: Event) => void,
-  query: Record<string, string> = {},
+  /** A list value is sent as a repeated parameter. */
+  query: Record<string, string | string[]> = {},
+  /** Called each time a connection is established, the first one included. */
+  onOpen?: () => void,
 ): Promise<() => void> {
   const base = await resolveServerUrl();
-  const extra = new URLSearchParams(query).toString();
+  const queryParams = (): URLSearchParams => {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) {
+      for (const item of Array.isArray(value) ? value : [value]) params.append(key, item);
+    }
+    return params;
+  };
+  const extra = queryParams().toString();
 
   // Through Rust there is no EventSource, and no need for a ticket: the
   // streaming fetch carries the key as a header like every other request.
@@ -1106,7 +1147,7 @@ async function subscribeEventStream(
     const fetchImpl = await resolveFetch();
     return subscribeOverFetch(
       `${base}${streamPath}${extra ? `?${extra}` : ''}`,
-      { fetchImpl, headers: apiKey ? { 'x-api-key': apiKey } : {} },
+      { fetchImpl, headers: apiKey ? { 'x-api-key': apiKey } : {}, onOpen },
       (msg) => {
         try {
           const parsed = JSON.parse(msg.data) as SessionEvent;
@@ -1142,12 +1183,16 @@ async function subscribeEventStream(
       { method: 'POST', body: JSON.stringify({ path: streamPath }) },
     );
     if (stopped) return;
-    const params = new URLSearchParams({ ...query, stream_ticket: ticket });
+    const params = queryParams();
+    params.set('stream_ticket', ticket);
     if (lastEventId) params.set('last_event_id', lastEventId);
     const es = new EventSource(`${base}${streamPath}?${params.toString()}`, {
       withCredentials: true,
     });
     current = es;
+    es.onopen = () => {
+      if (!stopped && current === es) onOpen?.();
+    };
     es.onmessage = (event) => {
       if (event.lastEventId) lastEventId = event.lastEventId;
       try {
@@ -1176,6 +1221,107 @@ async function subscribeEventStream(
     current?.close();
     current = null;
   };
+}
+
+// ---- TODO lists (read-only) ----
+
+/** A TODO element's status. */
+export type TodoStatus = TodoElement['status'];
+
+/** What the server derives for an element; only the flags that are set are sent. */
+export type TodoFlags = Partial<TodoDerived>;
+
+/** Which list of a session: the one it works in, its task's, or its project's. */
+export type TodoScopeKind = 'session' | 'task' | 'project';
+
+/**
+ * One of the lists a session can look at, as the server names it: the
+ * address, the task's or project's name, and the list's revision and counts
+ * when the answer was made. The client never builds an address.
+ */
+export interface TodoScopeEntry {
+  scope: TodoScopeKind;
+  list: string;
+  name?: string;
+  rev: number;
+  open: number;
+  total: number;
+}
+
+/**
+ * The task list a working directory kept before the TODO (`.synagent/tasks.json`),
+ * frozen where it was: its absolute path, and how many entries it holds when
+ * the server could count them. Nothing is imported from it.
+ */
+export interface TodoLegacyTasks {
+  path: string;
+  entries?: number;
+}
+
+/**
+ * One TODO list as the server read it: its elements (each with all its
+ * notes), what is derived from them, and the revision it was read at.
+ * `focus` is the assignment element of a delegate's session, whose list is
+ * its caller's. `derived[id].blockers` are element ids of the same list.
+ * `scopes` comes with a session's own list only (`getTodoSnapshot`): the
+ * lists that session can look at, its own first. So does `legacyTasks`, and
+ * only while that file exists in the session's working directory.
+ */
+export interface TodoSnapshot {
+  list: string;
+  scope: TodoScopeKind;
+  ownerId: string;
+  rev: number;
+  counts: { total: number; open: number; finished: number; blocked: number };
+  elements: TodoElement[];
+  derived: Record<string, TodoFlags>;
+  focus?: string;
+  scopes?: TodoScopeEntry[];
+  legacyTasks?: TodoLegacyTasks;
+}
+
+/** A list moved on: its address and the revision it reached. Nothing else is sent. */
+export interface TodoInvalidation {
+  list: string;
+  rev: number;
+}
+
+/**
+ * The list a session works in. The server resolves it (a delegate's is its
+ * caller's), so the client never builds a list address: it reads `list` from
+ * here and hands that to `subscribeTodoList`.
+ */
+export async function getTodoSnapshot(sessionId: string): Promise<TodoSnapshot> {
+  return request(`/api/todos?sessionId=${encodeURIComponent(sessionId)}`);
+}
+
+/** One list by the address the server named for it (a task's or a project's list, from `scopes`). */
+export async function getTodoListSnapshot(list: string): Promise<TodoSnapshot> {
+  return request(`/api/todos/list?list=${encodeURIComponent(list)}`);
+}
+
+/**
+ * Invalidations for one list or several, by the addresses a snapshot named,
+ * on one connection. Every connection opens with each list's current
+ * revision; nothing is replayed, so `onOpen` (each connection, the first
+ * included) is the moment to load a fresh snapshot. The server ends the
+ * connection when a followed list is removed; the reconnect loads again.
+ */
+export async function subscribeTodoList(
+  list: string | string[],
+  onChange: (change: TodoInvalidation) => void,
+  handlers: { onOpen?: () => void; onError?: (err: Event) => void } = {},
+): Promise<() => void> {
+  return subscribeEventStream(
+    '/api/todos/stream',
+    (frame) => {
+      const change = frame as unknown as Partial<TodoInvalidation>;
+      if (typeof change.list === 'string' && typeof change.rev === 'number') onChange({ list: change.list, rev: change.rev });
+    },
+    handlers.onError,
+    { list },
+    handlers.onOpen,
+  );
 }
 
 // ---- project files (directory picker + project folder view) ----
@@ -1452,6 +1598,15 @@ export async function getRecentChatTrees(roots: number): Promise<RecentChatSumma
     `/api/chat-history/sessions?roots=${roots}&limit=${roots * 10}`,
   );
   return r.sessions;
+}
+
+/** Set a chat's title by hand. Returns the title the server stored (trimmed). */
+export async function setChatTitle(sessionId: string, title: string): Promise<string> {
+  const r = await request<{ sessionId: string; title: string }>(
+    `/api/chat-history/sessions/${encodeURIComponent(sessionId)}/title`,
+    { method: 'PUT', body: JSON.stringify({ title }) },
+  );
+  return r.title;
 }
 
 export async function generateChatTitle(sessionId: string): Promise<string> {

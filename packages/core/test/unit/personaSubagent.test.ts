@@ -34,11 +34,21 @@ vi.mock('../../src/services/PersonaService.js', () => ({
 
 vi.mock('../../src/services/ConnectionService.js', () => ({
   ConnectionService: {
-    getDefaultConnectionId: () => 'default-conn',
-    getConnection: async (id: string) => ({ id, name: id, provider: 'openai' }),
-    createExecutor: async () => currentExecutor,
+    getDefaultExecutorConnectionId: async () => 'default-conn',
+    getConnection: async (id: string) => ({ id, name: id, provider: id === 'cli-conn' ? 'claude-code' : 'openai' }),
+    createExecutor: async (connection: { id: string }) => {
+      builtOn.push(connection.id);
+      if (executorFailure) throw new Error(executorFailure);
+      return currentExecutor;
+    },
   },
+  ConnectionInactiveError: class extends Error {},
+  AgentConnectionError: class extends Error {},
 }));
+
+/** Set to make building the executor fail; the connections executors were built on. */
+let executorFailure: string | undefined;
+const builtOn: string[] = [];
 
 vi.mock('../../src/classes/MCPClientWrapper.js', () => ({
   MCPClientWrapper: class {
@@ -193,6 +203,8 @@ function definePersona(id: string, over: Record<string, unknown> = {}): void {
 }
 
 beforeEach(() => {
+  executorFailure = undefined;
+  builtOn.length = 0;
   personas.clear();
   prompts.clear();
   nativeTools.clear();
@@ -233,6 +245,31 @@ describe('runPersonaSubagent', () => {
       report: 'RFC 9110 says X.',
       turns: 2,
     });
+  });
+
+  test('a connection that cannot give an executor fails the run with a result, never a rejection', async () => {
+    definePersona('researcher', { connectionId: 'c1' });
+    currentExecutor = new FakeExecutor([]);
+    executorFailure = 'no executor for this connection';
+    const events: SubagentEvent[] = [];
+    const { runPersonaSubagent } = await importRunner();
+    // run_subagents awaits its workers together: one rejection lost every finished report.
+    await expect(runPersonaSubagent({ personaId: 'researcher', instruction: 'go', host: { emit: (e: SubagentEvent) => events.push(e) } as SubagentHost }))
+      .resolves.toEqual({ ok: false, persona: 'researcher', error: 'no executor for this connection', turns: 0 });
+    expect(events.at(-1)).toMatchObject({ kind: 'finished', ok: false, error: 'no executor for this connection' });
+  });
+
+  test('a persona pinned to a CLI connection runs on the text default, and its box says so', async () => {
+    definePersona('researcher', { connectionId: 'cli-conn' });
+    currentExecutor = new FakeExecutor([
+      async (tools) => { await tools.get('finalize')!.executor({ report: 'done' }); return 'done'; },
+    ]);
+    const events: SubagentEvent[] = [];
+    const { runPersonaSubagent } = await importRunner();
+    const result = await runPersonaSubagent({ personaId: 'researcher', instruction: 'go', host: { emit: (e: SubagentEvent) => events.push(e) } as SubagentHost });
+    expect(result).toMatchObject({ ok: true, report: 'done' });
+    expect(builtOn).toEqual(['default-conn']);
+    expect(events.some((e) => e.kind === 'progress' && /'cli-conn' runs a CLI and cannot run a persona; it runs on the default connection 'default-conn'/.test(String((e as { message?: string }).message)))).toBe(true);
   });
 
   test('does not start the knowledge engine to prepare a persona without knowledge tools', async () => {
@@ -346,6 +383,64 @@ describe('runPersonaSubagent', () => {
 
     expect(currentExecutor.prompts[0]).toBe('THE ASSIGNMENT');
     expect(currentExecutor.prompts[1]).toMatch(/Continue the assignment/);
+  });
+
+  test('every input carries the TODO as it is then: the first, a continuation, a loop stop and a recovery', async () => {
+    definePersona('p', { connectionId: 'c1' });
+    const todo = await import('../../src/services/todo/index.js');
+    const { fixture } = await import('./todoTestSupport.js');
+    const fx = await fixture();
+    todo.setTodoHost({ store: async () => fx.store });
+    try {
+      const caller = todo.topLevelTodoRun('chat-1', 'Chat');
+      const write = (receipt: string, items: object[]) => todo.applyHostTodoCommands(caller.scope, caller.actor, { receipt, items } as never);
+      expect((await write('plan', [
+        { type: 'add', title: 'Survey the site' },
+        { type: 'add', title: 'Dig the trench', requires: ['Survey the site'] },
+      ])).ok).toBe(true);
+      const timeout = () => { const error = new Error('Request timed out.'); error.name = 'APIConnectionTimeoutError'; throw error; };
+      currentExecutor = new FakeExecutor([
+        // While the delegate works, its caller finishes the prerequisite.
+        async () => {
+          expect((await write('surveyed', [{ type: 'update', ref: 'Survey the site', status: 'in_progress' }, { type: 'update', ref: 'Survey the site', status: 'finished', note: 'Surveyed.' }])).ok).toBe(true);
+          return 'thinking';
+        },
+        // And adds work under the delegate's element before the loop guard stops the next turn.
+        async () => {
+          expect((await write('more', [{ type: 'add', title: 'Shore the walls', parent: 'Dig the trench' }])).ok).toBe(true);
+          return { content: 'reading', loopGuardStopped: 'fs_read' };
+        },
+        async () => { expect((await write('closed', [{ type: 'update', ref: 'Shore the walls', status: 'rejected', note: 'Not needed in clay.' }])).ok).toBe(true); return timeout(); },
+        async (tools) => { await tools.get('finalize')!.executor({ report: 'dug' }); return 'done'; },
+      ]);
+
+      const { runPersonaSubagent } = await importRunner();
+      const result = await todo.runWithTodoRun(caller, () => runPersonaSubagent({ personaId: 'p', instruction: 'Dig it.', todo: 'Dig the trench' }));
+      expect(result).toMatchObject({ ok: true, report: 'dug', turns: 4 });
+
+      const [first, continued, stopped, recovered] = currentExecutor.prompts;
+      const digest = (input: string) => /<todo-digest>\n([\s\S]*)\n<\/todo-digest>$/.exec(input)?.[1] ?? '';
+      // The first input: the assignment, blocked on the survey.
+      expect(first.startsWith('Dig it.\n\n<todo-digest>\nYour element: Dig the trench [')).toBe(true);
+      expect(digest(first)).toContain('waits for Survey the site');
+      // The continuation: the same nudge as ever, with the list as it is now.
+      expect(continued).toMatch(/^Continue the assignment\. /);
+      expect(digest(continued)).toContain('Your element: Dig the trench [');
+      expect(digest(continued)).not.toContain('waits for');
+      expect(digest(continued)).not.toContain('Shore the walls');
+      // The loop stop, and then the recovery from a provider timeout.
+      expect(stopped).toMatch(/stopped because you kept calling `fs_read`/);
+      expect(digest(stopped)).toContain('Dig the trench › Shore the walls');
+      expect(recovered).toMatch(/prior tool results are preserved/);
+      expect(digest(recovered)).toContain('Closed work: 1.');
+      expect(digest(recovered)).not.toContain('Ready next: Dig the trench › Shore the walls');
+      // In the input, never in the system prompt.
+      expect(currentExecutor.systemPrompt).not.toContain('<todo-digest>');
+      expect(currentExecutor.systemPrompt).not.toContain('Shore the walls');
+    } finally {
+      todo.setTodoHost(undefined);
+      await fx.cleanup();
+    }
   });
 
   test('appends the subagent protocol to the persona’s own prompt', async () => {
@@ -1117,7 +1212,8 @@ describe('subagents plugin', () => {
   test('does not expose a model-chosen absolute turn limit', async () => {
     const { createSubagentsPlugin } = await import('../../src/plugins/builtin/subagents/index.js');
     const tool = createSubagentsPlugin().tools.find((candidate) => candidate.name === 'run_subagent')!;
-    expect(tool.parameters.map((parameter) => parameter.name)).toEqual(['persona', 'instruction']);
+    // `todo` names the TODO element the assignment carries out; still no turn limit.
+    expect(tool.parameters.map((parameter) => parameter.name)).toEqual(['persona', 'instruction', 'todo']);
   });
 
   test('rejects a blank instruction rather than delegating a guess', async () => {

@@ -1,4 +1,4 @@
-import { getWorkspaceRegistry } from '@syndatis-agent/core/services';
+import { ConnectionService, getWorkspaceRegistry } from '@syndatis-agent/core/services';
 import { Router } from 'express';
 
 import { generateChatTitle } from '../services/chat-title.js';
@@ -172,6 +172,12 @@ export function createChatHistoryRouter(
           connectionId: live.getConnectionId(),
           systemPrompt: undefined,
         };
+      } else if (live instanceof CodingSession) {
+        // generateChatTitle runs a CLI chat's title on the default text connection.
+        source = {
+          messages: live.recentMessages(Number.MAX_SAFE_INTEGER) as unknown as Array<Record<string, unknown>>,
+          connectionId: live.getConnectionId() ?? await ConnectionService.getDefaultExecutorConnectionId(),
+        };
       }
 
       if (!source || source.messages.length === 0 || !source.connectionId) {
@@ -182,6 +188,11 @@ export function createChatHistoryRouter(
           connectionId: typeof cfg.connectionId === 'string' ? cfg.connectionId : undefined,
           systemPrompt: typeof cfg.systemPrompt === 'string' ? cfg.systemPrompt : undefined,
         };
+        // A delegated CLI session has no connection of its own; its title comes
+        // from the default text connection, as a CLI chat's does.
+        if (!persisted.connectionId && typeof cfg.externalProvider === 'string') {
+          persisted.connectionId = await ConnectionService.getDefaultExecutorConnectionId();
+        }
         // Prefer the source with the most signal: more messages wins;
         // fall back to whichever has a connectionId.
         if (!source) {

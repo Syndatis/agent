@@ -4,7 +4,7 @@ import React from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 
 vi.mock('../../src/lib/api', () => ({
-  getConnections: async () => [{ id: 'native', name: 'Native', provider: 'openai', model: 'test' }],
+  getConnections: async () => [{ id: 'native', name: 'Native', provider: 'openai', model: 'test' }, { id: 'cc', name: 'My Claude', provider: 'claude-code', model: 'opus' }],
   listProjects: async () => [{ id: 'general', name: 'General', tasks: [{ id: 'general:default', name: 'Default' }] }],
   getSelfImprovementInfo: async () => ({ directory: '/repo' }),
   getExecutorModels: async () => ({ models: [{ id: 'chosen', name: 'Chosen', efforts: ['high'] }], efforts: ['high'] }),
@@ -25,6 +25,8 @@ test('both optional providers are off initially; only explicitly selected provid
   const created = vi.fn();
   render(<SelfImprovementForm onCreated={created} onClose={() => {}} />);
   await screen.findByRole('option', { name: 'Native · test' });
+  // The native stages need an executor: a CLI connection is not offered for them.
+  expect([...(screen.getByLabelText('Native connection') as HTMLSelectElement).options].map((o) => o.value)).not.toContain('cc');
   expect((screen.getByLabelText('Use Claude') as HTMLInputElement).checked).toBe(false);
   expect((screen.getByLabelText('Use Codex') as HTMLInputElement).checked).toBe(false);
   fireEvent.change(screen.getByLabelText('Native connection'), { target: { value: 'native' } });

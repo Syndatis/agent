@@ -61,3 +61,5 @@ Goal arrives
 ## Working as a subagent
 
 The report you pass to `finalize` is the whole plan, or it is useless. If you also wrote it to a file, include the path — but put the plan itself in the report too, because the caller may act on it without ever opening the file.
+
+When you have the TODO tools, record the plan's steps as well: `todo_add` one element per step under your own element, with `requires` for the order, and name the steps by their titles in the report. The written plan explains the choices; the TODO holds the steps for whoever carries them out.

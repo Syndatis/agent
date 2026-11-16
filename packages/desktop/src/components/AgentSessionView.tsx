@@ -33,6 +33,7 @@ import {
   type ToolCallEntry as SharedToolCallEntry,
   type SessionSnapshotLike,
   type ChatGoal,
+  type ExecutorModelCatalog,
   type SessionAttachment,
   type ViewState as SharedViewState,
   sessionKindLabel,
@@ -42,12 +43,16 @@ import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panel
 
 
 import { useShowReasoning } from '../hooks/useShowReasoning';
+import { useTodoList } from '../hooks/useTodoList';
+import { useTodoPanel } from '../hooks/useTodoPanel';
+import { runsOnLabel } from '../lib/agent-labels';
 import {
   SessionEvent,
   SessionSnapshot,
   compactSession,
   deleteAgentSession,
   getAgentSession,
+  getExecutorModels,
   getRunEvents,
   getSessionEvent,
   interruptSession,
@@ -59,9 +64,12 @@ import {
   subscribeSession,
 } from '../lib/api';
 import { errorText } from '../lib/error-text';
+import { todoCallFinished } from '../lib/todo-events';
+import { todoCallList, todoTitlesByList } from '../lib/todo-tree';
 
 
 import styles from './AgentSessionView.module.css';
+import AgentSettingsSwitcher, { type AgentSettings } from './AgentSettingsSwitcher';
 import ConnectionSwitcher, { type SwitchedConnection } from './ConnectionSwitcher';
 import DirectoryPicker from './DirectoryPicker';
 import ExecutionLog from './ExecutionLog';
@@ -79,6 +87,8 @@ import {
   seedSessionViewState,
 } from './sessionEventReducer';
 import SessionLaunchNotice from './SessionLaunchNotice';
+import TodoPanel from './TodoPanel';
+import { TodoTitlesContext } from './todoTitles';
 import TranscriptTree, { buildTree } from './TranscriptTree';
 import WorkflowGraphView from './WorkflowGraphView';
 import WorkflowOutputModal from './WorkflowOutputModal';
@@ -802,8 +812,11 @@ const ToolCallPanel: React.FC<{
   const statusText =
     call.status === 'pending' ? 'running…' : call.status === 'error' ? 'error' : 'done';
   // The model's own wfDescription, else a short account of what the call
-  // touches; the raw name only when there is neither, and in the hover.
-  const description = describeToolCall(call.name, call.args);
+  // touches; the raw name only when there is neither, and in the hover. A TODO
+  // call is labelled from its result, with its elements named by title.
+  const todoTitleOf = React.useContext(TodoTitlesContext);
+  const todoList = todoCallList(call.args);
+  const description = describeToolCall(call.name, call.args, { result: call.result ?? call.error, titleOf: (id) => todoTitleOf(id, todoList) });
   return (
     <>
       <SessionLaunchNotice call={call} onOpenSession={onOpenSession} />
@@ -964,7 +977,31 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   const [switchingConnection, setSwitchingConnection] = useState(false);
   // Where it was moved to, until the reloaded session says so itself.
   const [movedTo, setMovedTo] = useState<SwitchedConnection | null>(null);
+  // A chat that runs a CLI (Claude Code, Codex): its model and effort, changed from the bar.
+  const [changingAgentSettings, setChangingAgentSettings] = useState(false);
+  const [agentSettings, setAgentSettings] = useState<AgentSettings | null>(null);
+  const [agentCatalog, setAgentCatalog] = useState<ExecutorModelCatalog | null>(null);
+  const externalProvider = session?.metadata?.externalProvider;
+  const agentProvider = typeof externalProvider === 'string' ? externalProvider : undefined;
+  useEffect(() => {
+    if (agentProvider !== 'claude-code' && agentProvider !== 'codex') return;
+    let alive = true;
+    // The CLI's own catalogue: it names the model in the bar and fills the pickers.
+    Promise.resolve()
+      .then(() => getExecutorModels(agentProvider))
+      .then((catalog) => { if (alive) setAgentCatalog(catalog); })
+      .catch(() => { if (alive) setAgentCatalog({ models: [], efforts: [], warning: 'Could not load the CLI\'s models; enter a model ID.' }); });
+    return () => { alive = false; };
+  }, [agentProvider]);
+  useEffect(() => { setAgentSettings(null); setChangingAgentSettings(false); }, [sessionId]);
   const [showReasoning, setShowReasoning] = useShowReasoning();
+  // The TODO list this session works in, and whether its panel is open or hidden.
+  const [todoPanel, setTodoPanel] = useTodoPanel();
+  const { state: todo, refreshSoon: refreshTodoSoon, select: selectTodoScope } = useTodoList(sessionId);
+  // Titles for tool-call labels: each loaded list on its own, the session's by default.
+  const todoTitleOf = useMemo(() => todoTitlesByList([todo.snapshot, todo.wider], todo.snapshot?.list), [todo.snapshot, todo.wider]);
+  // Ids of the TODO tool calls in the stream that have not answered yet.
+  const pendingTodoCalls = useRef(new Set<string>());
   const [outputModalOpen, setOutputModalOpen] = useState(false);
   // The delegation-tree outline beside the chat transcript, and the box the
   // user last jumped to from it (highlighted in its header).
@@ -1095,6 +1132,8 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
           return;
         }
         settle();
+        // The list is not in this stream; a finished TODO call says it moved.
+        if (todoCallFinished(pendingTodoCalls.current, event)) refreshTodoSoon();
         if ((event as { type?: string }).type === 'goal_updated') {
           setGoal(((event as { data?: { goal?: ChatGoal | null } }).data?.goal) ?? null);
         }
@@ -1127,7 +1166,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
       unsub?.();
     };
 
-  }, [dispatchShared, sessionId]);
+  }, [dispatchShared, refreshTodoSoon, sessionId]);
 
   // --- transcript scrolling & truncation --------------------------
   // atBottomRef drives the autoscroll decision (ref: no stale closure);
@@ -1514,6 +1553,18 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         )}
         <button
           className={styles.barButton}
+          onClick={() => setTodoPanel(todoPanel === 'hidden' ? 'open' : 'hidden')}
+          aria-pressed={todoPanel !== 'hidden'}
+          title={todoPanel === 'hidden'
+            ? 'Show the TODO panel: the plan this session works from'
+            : 'Hide the TODO panel. It stays hidden until you show it again.'}
+        >
+          {todoPanel === 'hidden'
+            ? `Show TODO${todo.snapshot?.counts.open ? ` (${todo.snapshot.counts.open})` : ''}`
+            : 'Hide TODO'}
+        </button>
+        <button
+          className={styles.barButton}
           onClick={() => setShowReasoning(!showReasoning)}
           title={showReasoning
             ? 'Hide model reasoning content (the thinking indicator stays visible)'
@@ -1553,6 +1604,20 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
               title={`Runs on ${connectionId ?? 'its connection'}${model ? ` · ${model}` : ''}. Move it to another connection, also while it runs.`}
             >
               {switchingConnection ? 'Cancel Connection' : 'Change Connection'}
+            </button>
+          );
+        })()}
+        {agentProvider && (() => {
+          const meta = (session.metadata ?? {}) as { model?: string; effort?: string };
+          const label = runsOnLabel(agentProvider, agentSettings ? agentSettings.model : meta.model, agentSettings ? agentSettings.effort : meta.effort, agentCatalog);
+          return (
+            <button
+              className={styles.barButton}
+              onClick={() => setChangingAgentSettings((v) => !v)}
+              aria-expanded={changingAgentSettings}
+              title={`Runs on ${label}. Change the model or the effort; the change applies from the next turn.`}
+            >
+              {changingAgentSettings ? 'Cancel Model' : label}
             </button>
           );
         })()}
@@ -1617,6 +1682,18 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
           running={effectiveStatus === 'running' || effectiveStatus === 'waiting-input'}
           onSwitched={(to) => { setMovedTo(to); setSwitchingConnection(false); }}
           onCancel={() => setSwitchingConnection(false)}
+        />
+      )}
+      {changingAgentSettings && agentProvider && (
+        <AgentSettingsSwitcher
+          sessionId={session.id}
+          provider={agentProvider}
+          model={agentSettings ? agentSettings.model : (session.metadata as { model?: string } | undefined)?.model}
+          effort={agentSettings ? agentSettings.effort : (session.metadata as { effort?: string } | undefined)?.effort}
+          catalog={agentCatalog}
+          running={effectiveStatus === 'running' || effectiveStatus === 'waiting-input'}
+          onChanged={(to) => { setAgentSettings(to); setChangingAgentSettings(false); }}
+          onCancel={() => setChangingAgentSettings(false)}
         />
       )}
       {editingDir && session.type === 'chat' && !session.metadata?.externalProvider && (
@@ -1902,6 +1979,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         ) : (
           renderChatMain()
         )}
+        <TodoPanel state={todo} preference={todoPanel} onPreferenceChange={setTodoPanel} onSelectScope={selectTodoScope} />
       </div>
       {/* Completion banner — shows once the workflow's terminal state
           has produced an output. Renders below the body, above
@@ -2010,6 +2088,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
                       by TranscriptTree, on the first un-nested turn rather than ahead
                       of a leading delegation box on a tail-capped run. */}
                   <SessionIdContext.Provider value={session?.id}>
+                  <TodoTitlesContext.Provider value={todoTitleOf}>
                   <TranscriptTree
                     state={shared}
                     entries={visibleEntries}
@@ -2021,6 +2100,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
                       <SharedEntryRow key={entry.id} entry={entry} showReasoning={showReasoning} onOpenSession={onOpenSession} />
                     )}
                   />
+                  </TodoTitlesContext.Provider>
                   </SessionIdContext.Provider>
                 </>
               )}

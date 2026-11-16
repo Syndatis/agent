@@ -12,7 +12,7 @@ import type {
   ConnectionModalities,
   RetryPolicy
 } from '../types/connection.js';
-import { ConnectionStatus, isConnectionActive, isLLMProvider } from '../types/connection.js';
+import { ConnectionStatus, isAgentProvider, isConnectionActive, isLLMProvider, isTextConnection } from '../types/connection.js';
 
 import {
   applyConnectionAdapters,
@@ -38,6 +38,23 @@ export class ConnectionInactiveError extends Error {
     this.name = 'ConnectionInactiveError';
     // The server answers it as a refusal with this reason, not as a fault.
     (this as { status?: number }).status = 409;
+  }
+}
+
+export class AgentConnectionError extends Error {
+  readonly status = 409;
+  constructor(connection: ConnectionConfig) {
+    super(`“${connection.name}” runs the ${connection.provider === 'codex' ? 'Codex' : 'Claude Code'} CLI, so it cannot back a workflow state, a persona or a one-shot request. Pick a text connection for those.`);
+    this.name = 'AgentConnectionError';
+  }
+}
+
+/** An update that would turn a CLI connection into a text one, or back. Answered 400. */
+export class ConnectionKindChangeError extends Error {
+  readonly status = 400;
+  constructor() {
+    super('A connection cannot change between a CLI and a text provider; create a new connection.');
+    this.name = 'ConnectionKindChangeError';
   }
 }
 
@@ -167,8 +184,28 @@ export class ConnectionService {
         return null;
       }
 
-      // Merge updates with existing configuration
+      // A chat, persona or workflow pinned to this connection was built for
+      // its kind: a text connection turned into a CLI one (or back) leaves
+      // every one of them unopenable.
+      if (updates.provider !== undefined && isAgentProvider(updates.provider) !== isAgentProvider(existingConfig.provider)) {
+        throw new ConnectionKindChangeError();
+      }
+
+      // Merge updates with existing configuration. An explicit null for the
+      // model or the effort unsets it ("CLI default", "Model default"): the
+      // merge alone can only replace a value, never remove one.
       const mergedConfig = { ...existingConfig, ...updates };
+      const sent = updates as Record<string, unknown>;
+      for (const key of ['model', 'reasoningEffort'] as const) {
+        if (sent[key] === null) delete mergedConfig[key];
+      }
+      // An effort belongs to the model it was chosen for: a CLI connection
+      // whose model changes without naming an effort drops the old one, which
+      // the new model may not take (every new chat on it was then refused).
+      if (isAgentProvider(mergedConfig.provider) && 'model' in sent && !('reasoningEffort' in sent)
+        && (mergedConfig.model ?? undefined) !== (existingConfig.model ?? undefined)) {
+        delete mergedConfig.reasoningEffort;
+      }
 
       // Validate the updated configuration
       const validation = await this.validateConnection(mergedConfig);
@@ -185,6 +222,7 @@ export class ConnectionService {
 
       return updatedConfig;
     } catch (error) {
+      if (error instanceof ConnectionKindChangeError) throw error;
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`Failed to update connection '${connectionId}': ${message}`);
     }
@@ -354,6 +392,7 @@ export class ConnectionService {
     config: ConnectionConfig,
     options?: { probeModalities?: boolean },
   ): Promise<{ success: boolean; error?: string; response?: string; modalities?: ConnectionModalities }> {
+    if (isAgentProvider(config.provider)) throw new AgentConnectionError(config);
     // Basic shape validation first — a malformed config can't be tested.
     const validation = await this.validateConnection(config);
     if (!validation.isValid) {
@@ -454,6 +493,7 @@ export class ConnectionService {
    * text-only. Unknown answers stay `undefined`.
    */
   static async probeModalities(config: ConnectionConfig): Promise<ConnectionModalities> {
+    if (isAgentProvider(config.provider)) return { image: false, audio: false, source: 'manual', detail: 'The CLI is sent text only; attachments are not passed to it.' };
     const provider = config.provider.toLowerCase();
     const probedAt = new Date().toISOString();
 
@@ -603,6 +643,7 @@ export class ConnectionService {
       allowInactive?: boolean;
     },
   ): Promise<LLMExecutor> {
+    if (isAgentProvider(connectionConfig.provider)) throw new AgentConnectionError(connectionConfig);
     if (!options?.allowInactive && !isConnectionActive(connectionConfig)) throw new ConnectionInactiveError(connectionConfig);
     try {
       const provider = connectionConfig.provider.toLowerCase();
@@ -784,17 +825,21 @@ export class ConnectionService {
     EnvService.set('DEFAULT_CONNECTION_ID', id);
   }
 
-  /**
-   * Construct the executor referenced by DEFAULT_CONNECTION_ID.
-   * Throws if the env var is unset or the referenced connection
-   * cannot be loaded — callers that want a soft failure should check
-   * `getDefaultConnectionId()` themselves.
-   */
+  /** Active text default for workflows, personas and one-shot requests. */
+  static async getDefaultExecutorConnectionId(): Promise<string | undefined> {
+    for (const id of new Set([this.getDefaultConnectionId(), process.env.DEFAULT_CONNECTION_ID])) {
+      if (!id) continue;
+      const connection = await this.getConnection(id);
+      if (connection && isConnectionActive(connection) && isTextConnection(connection)) return id;
+    }
+    return (await this.listConnections()).find((c) => isConnectionActive(c) && isTextConnection(c))?.id;
+  }
+
   static async createDefaultExecutor(): Promise<LLMExecutor> {
-    const id = this.getDefaultConnectionId();
+    const id = await this.getDefaultExecutorConnectionId();
     if (!id) {
       throw new Error(
-        'DEFAULT_CONNECTION_ID is not set. Add it to ~/.synagent/.env or set it in the environment before constructing agents that need a default executor.',
+        'No active text connection is configured. Add one for workflows, personas and one-shot requests.',
       );
     }
     const config = await this.getConnection(id);
@@ -992,6 +1037,14 @@ export class ConnectionService {
    */
   private static async validateProviderSpecific(config: ConnectionConfig, errors: string[]): Promise<void> {
     const provider = config.provider.toLowerCase();
+
+    if (isAgentProvider(config.provider)) {
+      if (config.model !== undefined && (typeof config.model !== 'string' || !config.model.trim() || config.model.length > 200)) errors.push('Model must be a non-empty identifier of at most 200 characters.');
+      if (config.reasoningEffort !== undefined && (typeof config.reasoningEffort !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/.test(config.reasoningEffort))) errors.push('Invalid effort level.');
+      if (config.metadata?.access !== undefined && !['read-only', 'workspace-write'].includes(config.metadata.access)) errors.push('Invalid coding task access.');
+      if (config.metadata?.directory !== undefined && typeof config.metadata.directory !== 'string') errors.push('Directory must be a string.');
+      return;
+    }
 
     // Check if this is a speech provider
     const isSpeechProvider = [

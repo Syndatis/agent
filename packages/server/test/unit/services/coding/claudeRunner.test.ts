@@ -398,3 +398,58 @@ test('the idle limit waits for real background work, and for a scheduled wakeup'
     vi.useRealTimers();
   }
 });
+
+test('changes model and effort on the held-open SDK query without restarting it', async () => {
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  const source = Object.assign((async function* () {
+    await hold;
+    yield { type: 'result', subtype: 'success', is_error: false, result: 'done', num_turns: 1 };
+  })(), { close: vi.fn(), setModel: vi.fn(async () => {}), applyFlagSettings: vi.fn(async () => {}) });
+  vi.mocked(query).mockReturnValue(source as never);
+  const input = new CodingInput();
+  const running = runCodingAgent({ provider: 'claude-code', projectDirectory: process.cwd(), prompt: 'Review', input }, vi.fn(), async () => false, new AbortController().signal);
+  await vi.waitFor(() => expect(query).toHaveBeenCalled());
+  await input.updateSettings({ model: 'next-model', effort: 'high' });
+  expect(source.setModel).not.toHaveBeenCalled();
+  expect(source.close).not.toHaveBeenCalled();
+  release(); await running;
+  expect(source.setModel).toHaveBeenCalledWith('next-model');
+  expect(source.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: 'high' });
+  expect(query).toHaveBeenCalledOnce();
+  expect(source.close).toHaveBeenCalledOnce();
+});
+
+test('a live change the CLI refuses leaves the turn result in place and is reported as a notice; null goes back to the defaults', async () => {
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  const source = Object.assign((async function* () {
+    await hold;
+    yield { type: 'result', subtype: 'success', is_error: false, result: 'done', num_turns: 1 };
+  })(), { close: vi.fn(), setModel: vi.fn(async () => { throw new Error('unknown model'); }), applyFlagSettings: vi.fn(async () => {}) });
+  vi.mocked(query).mockReturnValue(source as never);
+  const input = new CodingInput();
+  const emit = vi.fn();
+  const running = runCodingAgent({ provider: 'claude-code', projectDirectory: process.cwd(), prompt: 'Review', input }, emit, async () => false, new AbortController().signal);
+  await vi.waitFor(() => expect(query).toHaveBeenCalled());
+  await input.updateSettings({ model: null, effort: null });
+  release(); await running;
+  // No model chosen is the model a new run starts on; no effort is the model's own.
+  expect(source.setModel).toHaveBeenCalledWith('opus');
+  expect(source.applyFlagSettings).not.toHaveBeenCalled();
+  const types = emit.mock.calls.map(([event]) => event.type);
+  expect(types).toContain('coding_result');
+  expect(emit.mock.calls.find(([event]) => event.type === 'notice' && /did not take the new model or effort \(unknown model\)/.test(event.data.message))).toBeTruthy();
+});
+
+test('an effort set back to the default reaches the SDK as null', async () => {
+  const source = Object.assign((async function* () {
+    yield { type: 'result', subtype: 'success', is_error: false, result: 'done', num_turns: 1 };
+  })(), { close: vi.fn(), setModel: vi.fn(async () => {}), applyFlagSettings: vi.fn(async () => {}) });
+  vi.mocked(query).mockReturnValue(source as never);
+  const input = new CodingInput();
+  await input.updateSettings({ effort: null });
+  await runCodingAgent({ provider: 'claude-code', projectDirectory: process.cwd(), prompt: 'Review', input }, vi.fn(), async () => false, new AbortController().signal);
+  expect(source.applyFlagSettings).toHaveBeenCalledWith({ effortLevel: null });
+  expect(source.setModel).not.toHaveBeenCalled();
+});

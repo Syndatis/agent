@@ -1,12 +1,9 @@
-import { spawn } from 'node:child_process';
-import { createInterface } from 'node:readline';
-
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import { reapChild, withParentDeathSignal } from '@syndatis-agent/core/lib/child-reaper';
 import { reasoningEfforts } from '@syndatis-agent/core/lib/reasoning-effort';
 import { ConnectionService } from '@syndatis-agent/core/services';
 import type { ExecutorModel, ExecutorModelCatalog, TaskExecutor } from '@syndatis-agent/session-view';
 
+import { CodexAppServer } from './agent/codex-app-server.js';
 import { DEFAULT_CODING_MODELS } from './coding/defaults.js';
 import { ModelService } from './ModelService.js';
 
@@ -25,7 +22,7 @@ export function getExecutorModels(executor: TaskExecutor, connectionId?: string)
 async function discoverModels(executor: TaskExecutor, connectionId?: string): Promise<ExecutorModelCatalog> {
   if (executor === 'codex') return { models: await codexModels(), efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] };
   if (executor === 'claude-code') return { models: await claudeModels(), efforts: reasoningEfforts('anthropic') };
-  const id = connectionId || ConnectionService.getDefaultConnectionId();
+  const id = connectionId || (await ConnectionService.getDefaultExecutorConnectionId());
   const connection = id ? await ConnectionService.getConnection(id) : null;
   if (!connection) return { models: [], efforts: [], warning: 'Select a configured model connection.' };
   const efforts = reasoningEfforts(connection.provider);
@@ -80,41 +77,20 @@ export async function claudeModels(): Promise<ExecutorModel[]> {
 }
 
 export async function codexModels(): Promise<ExecutorModel[]> {
-  const command = withParentDeathSignal(process.env.SYNDATIS_CODEX_BIN || 'codex', ['app-server']);
-  const child = spawn(command.command, command.args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-  const lines = createInterface({ input: child.stdout });
-  let timer: NodeJS.Timeout | undefined;
+  const client = new CodexAppServer();
+  const models: ExecutorModel[] = [];
+  const cursors = new Set<string>();
+  let cursor: string | undefined;
   try {
-    return await new Promise<ExecutorModel[]>((resolve, reject) => {
-      const models: ExecutorModel[] = [];
-      const cursors = new Set<string>();
-      const send = (message: unknown) => child.stdin.write(JSON.stringify(message) + '\n');
-      timer = setTimeout(() => reject(new Error('Codex model discovery timed out')), 15_000);
-      child.once('error', reject);
-      child.once('exit', () => reject(new Error('Codex model discovery exited')));
-      child.stdin.on('error', reject);
-      child.stderr.resume();
-      lines.on('line', (line) => {
-        try {
-          const message = JSON.parse(line);
-          if (message.error) { reject(new Error('Codex model discovery failed')); return; }
-          if (message.id === 1) {
-            send({ method: 'initialized', params: {} });
-            send({ id: 2, method: 'model/list', params: { limit: 100, includeHidden: false } });
-          } else if (message.id === 2) {
-            for (const row of message.result.data) {
-              if (row.hidden) continue;
-              models.push({ id: row.model, name: row.displayName || row.model, efforts: row.supportedReasoningEfforts.map((e: { reasoningEffort: string }) => e.reasoningEffort), defaultEffort: row.defaultReasoningEffort });
-            }
-            const cursor = message.result.nextCursor;
-            if (cursor && !cursors.has(cursor) && cursors.size < 20) {
-              cursors.add(cursor);
-              send({ id: 2, method: 'model/list', params: { limit: 100, includeHidden: false, cursor } });
-            } else resolve(models);
-          }
-        } catch { reject(new Error('Invalid Codex model catalog')); }
-      });
-      send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'syndatis-model-picker', version: '1.0.0' }, capabilities: {} } });
-    });
-  } finally { clearTimeout(timer); lines.close(); child.stdin.end(); await reapChild(child); }
+    do {
+      const result = await client.request('model/list', { limit: 100, includeHidden: false, ...(cursor ? { cursor } : {}) });
+      for (const row of result.data) {
+        if (!row.hidden) models.push({ id: row.model, name: row.displayName || row.model, efforts: row.supportedReasoningEfforts.map((e: { reasoningEffort: string }) => e.reasoningEffort), defaultEffort: row.defaultReasoningEffort });
+      }
+      cursor = result.nextCursor;
+      if (!cursor || cursors.has(cursor)) break;
+      cursors.add(cursor);
+    } while (cursors.size < 20);
+    return models;
+  } finally { await client.close(); }
 }

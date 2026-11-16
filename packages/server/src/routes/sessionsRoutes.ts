@@ -278,26 +278,29 @@ export function createSessionsRouter(manager: SessionManager): Router {
   });
 
   /**
-   * Move a chat to another connection (and model): `{ connectionId, model?, note? }`.
+   * Move a chat to another connection (and model): `{ connectionId?, model?, effort?, note? }`.
+   * Without a connection it changes the chat's model or effort; `null` for either unsets it.
    * A running chat's turn is stopped and it carries on on the new connection;
    * `note` is passed on to it.
    */
   router.patch('/:id/connection', async (req, res, next) => {
     try {
-      const { connectionId, model, note } = req.body ?? {};
-      if (typeof connectionId !== 'string' || !connectionId.trim()) {
+      const { connectionId, model, effort, note } = req.body ?? {};
+      if (connectionId !== undefined && (typeof connectionId !== 'string' || !connectionId.trim())) {
         res.status(400).json({ error: 'connectionId is required.' });
         return;
       }
-      if (model !== undefined && typeof model !== 'string') {
-        res.status(400).json({ error: 'model must be a string.' });
+      // null for model or effort means "none chosen": the CLI's (or the connection's) default.
+      if (model !== undefined && model !== null && typeof model !== 'string') {
+        res.status(400).json({ error: 'model must be a string, or null for the default.' });
         return;
       }
       if (note !== undefined && typeof note !== 'string') {
         res.status(400).json({ error: 'note must be a string.' });
         return;
       }
-      const result = await manager.switchChatConnection(req.params.id, connectionId.trim(), model, note);
+      try { executionSettings({ model: model ?? undefined, effort: effort ?? undefined }); } catch (error) { res.status(400).json({ error: (error as Error).message }); return; }
+      const result = await manager.switchChatConnection(req.params.id, connectionId?.trim(), model, note, effort);
       if (!result.ok) {
         res.status(result.status).json({ error: result.error });
         return;

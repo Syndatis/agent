@@ -19,6 +19,7 @@ test('targeted mode requires goals and every request requires an active native c
   await expect(validateSelfImprovement({ ...base, mode: 'targeted', goals: '  ' }, resolveCodingModel, connectionOf)).rejects.toThrow('requires improvement goals');
   await expect(validateSelfImprovement({ ...base, connectionId: '' }, resolveCodingModel, connectionOf)).rejects.toThrow('native connection');
   await expect(validateSelfImprovement(base, resolveCodingModel, async () => ({ ...await connectionOf(), provider: 'openai-tts' }))).rejects.toThrow('active native');
+  await expect(validateSelfImprovement(base, resolveCodingModel, async () => ({ ...await connectionOf(), provider: 'claude-code' }))).rejects.toThrow('active native');
 });
 
 test('uses the live resolver normalization and preserves its invalid effort message', async () => {

@@ -3,15 +3,20 @@ import path from 'node:path';
 
 import { appendKnowledgeContext } from '@syndatis-agent/core/plugins/builtin/knowledge-base/index';
 import { SkillContext } from '@syndatis-agent/core/plugins/builtin/knowledge-base/skills-context';
+import { ConnectionInactiveError, ConnectionService } from '@syndatis-agent/core/services';
 import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
+import { todoDigestFor, withTodoDigest, type TodoRun } from '@syndatis-agent/core/services/todo/index';
+import { isConnectionActive } from '@syndatis-agent/core/types/connection';
 import type { CodingSessionParams, HumanInputOption } from '@syndatis-agent/session-view';
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
+import { generateChatTitle } from '../services/chat-title.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
 import { codexSkipGitCheckReason } from '../services/coding/git-check.js';
-import { CLAUDE_READ_ONLY_TOOLS, CodingInput, runCodingAgent, type CodingRunner } from '../services/coding/runner.js';
+import { CLAUDE_READ_ONLY_TOOLS, CodingInput, runCodingAgent, type CodingRunner, type CodingSettingsChange } from '../services/coding/runner.js';
+import { codingTodoRun } from '../services/TodoService.js';
 
 import { EventJournal, SESSION_MEMORY_BYTES, SESSION_MEMORY_EVENTS } from './event-journal.js';
 import { Session, SessionConflictError } from './Session.js';
@@ -40,7 +45,38 @@ interface CodingSeed {
   updatedAt?: string;
 }
 
+/** What a CLI chat is called until it is given a title. */
+export function untitledCodingChat(provider: CodingSessionParams['provider']): string {
+  return provider === 'codex' ? 'Codex chat' : 'Claude Code chat';
+}
+
+/** Whether `title` is a real name rather than the placeholder stored for an untitled CLI chat. */
+export function isCodingChatTitled(title: string | undefined | null): title is string {
+  return !!title?.trim() && title !== untitledCodingChat('codex') && title !== untitledCodingChat('claude-code');
+}
+
+/** Names a CLI chat from its messages; null when it cannot. */
+export type CodingTitler = (connectionId: string | undefined, messages: SessionMessage[]) => Promise<string | null>;
+
+/**
+ * The titler the server uses. A CLI cannot answer a one-shot request, so the
+ * title comes from the default text connection (`generateChatTitle` swaps a
+ * CLI connection for it; a session with no connection, such as one started
+ * as a coding task, asks for it directly).
+ */
+export const titleCodingChat: CodingTitler = async (connectionId, messages) =>
+  generateChatTitle(connectionId ?? await ConnectionService.getDefaultExecutorConnectionId(),
+    messages as unknown as Array<Record<string, unknown>>);
+
 const activeDirectories = new Map<string, { directory: string; write: boolean }>();
+
+/**
+ * A coding session's parameters as they are stored with it. `todoDelegate`:
+ * it was started by a delegation (`run_coding_agent`), so it works inside its
+ * caller's TODO and never becomes a run with a list of its own, however it
+ * is restored.
+ */
+export type StoredCodingParams = CodingSessionParams & { todoDelegate?: boolean };
 
 export class CodingSession extends Session {
   private messages: SessionMessage[];
@@ -70,13 +106,17 @@ export class CodingSession extends Session {
   private pending?: { event: SessionEvent; settle: (option: string | null) => void; valid: Set<string> };
   /** Writes this session's events to the store as they happen. */
   private readonly journal: EventJournal;
+  /** Set once an automatic title has been asked for: it is asked for once per load. */
+  private autoTitleStarted = false;
 
   constructor(
     id: string,
-    readonly params: CodingSessionParams,
+    readonly params: StoredCodingParams,
     private readonly history: ChatHistoryStore,
     seed?: CodingSeed,
     private readonly runner: CodingRunner = runCodingAgent,
+    /** Names an untitled chat after its first reply; without one it keeps its placeholder. */
+    private readonly titler?: CodingTitler,
   ) {
     super(id, 'chat', new SSEStreamInstrumentation(SESSION_MEMORY_EVENTS, SESSION_MEMORY_BYTES));
     // Events go to the store as they happen; memory keeps a recent tail.
@@ -117,7 +157,7 @@ export class CodingSession extends Session {
 
   override getHead(): SessionSnapshot {
     return {
-      id: this.id, type: 'chat', title: this.params.title ?? this.params.provider,
+      id: this.id, type: 'chat', title: this.params.title ?? untitledCodingChat(this.params.provider),
       status: this.status, createdAt: this.createdAt.toISOString(), updatedAt: this._updatedAt.toISOString(),
       error: this.error,
       metadata: {
@@ -142,7 +182,7 @@ export class CodingSession extends Session {
 
   persist(): Promise<void> {
     const record = {
-      sessionId: this.id, title: this.params.title ?? this.params.provider,
+      sessionId: this.id, title: this.params.title ?? untitledCodingChat(this.params.provider),
       modelName: this.params.model ?? this.params.provider,
       messages: structuredClone(this.messages) as unknown as Array<Record<string, unknown>>,
       activityStatus: this.status,
@@ -165,6 +205,41 @@ export class CodingSession extends Session {
     return next;
   }
 
+  getConnectionId(): string | undefined { return this.params.connectionId; }
+
+  /**
+   * Change the model or effort; `null` goes back to the default. Stored and
+   * assigned first: a live Claude Code run that refuses the change must not
+   * lose it, and the next run starts with it either way.
+   */
+  async setExecutionSettings(settings: CodingSettingsChange): Promise<void> {
+    await this.persist();
+    await this.history.setExecutionSettings(this.id, settings);
+    if (settings.model !== undefined) this.params.model = settings.model ?? DEFAULT_CODING_MODELS[this.params.provider];
+    if (settings.effort === null) delete this.params.effort;
+    else if (settings.effort !== undefined) this.params.effort = settings.effort;
+    let live: string | undefined;
+    if (this.params.provider === 'claude-code') {
+      try { await this.live?.input.updateSettings(settings); } catch (err) { live = err instanceof Error ? err.message : String(err); }
+    }
+    this.emit({ type: 'notice', data: live
+      ? { level: 'warning', message: `The running CLI process did not take the new model or effort (${live}). The change is saved and applies when this chat next starts the CLI.` }
+      : { level: 'info', message: 'Model and effort changes apply from the next turn.' } });
+  }
+
+  /**
+   * Set when this chat's connection has been deactivated. The chat is still
+   * opened; its turns refuse, as a chat on a deactivated text connection's do,
+   * rather than start the CLI on a plan the user switched off.
+   */
+  private async inactiveConnection(): Promise<ConnectionInactiveError | undefined> {
+    if (!this.params.connectionId) return undefined;
+    const connection = await ConnectionService.getConnection(this.params.connectionId).catch(() => null);
+    return connection && !isConnectionActive(connection) ? new ConnectionInactiveError(connection) : undefined;
+  }
+
+  addNotice(message: string): void { this.emit({ type: 'notice', data: { level: 'info', message } }); }
+
   sendMessage(content: string): Promise<void> {
     return this.startMessage(content);
   }
@@ -179,7 +254,13 @@ export class CodingSession extends Session {
       const live = this.live;
       const active = this.active;
       this.live.idle = false;
-      return this.withSkills(content).then((prompt) => {
+      return this.inactiveConnection().then((inactive) => {
+        if (!inactive) return this.prepareInput(content);
+        live.idle = true;
+        this.addMessage('user', content);
+        this.emit({ type: 'error', data: { message: inactive.message } });
+        throw inactive;
+      }).then(({ prompt }) => {
         if (!live.input.push(prompt)) return active.then(() => this.startMessage(content, prompt));
         live.background = [];
         this.error = undefined;
@@ -218,13 +299,32 @@ export class CodingSession extends Session {
     return this.active;
   }
 
-  private async withSkills(content: string): Promise<string> {
+  /**
+   * What the agent is sent for `content`: the message, the skills that apply
+   * to it, and what its TODO list holds now. The digest goes with every
+   * input (never into the system prompt), so a run resumed after a restart or
+   * a compaction reads the list as it is.
+   */
+  private async prepareInput(content: string): Promise<{ prompt: string; todo?: TodoRun }> {
     await this.skills.prepare(content, {
       visibleTo: { projectId: this.params.projectId, taskId: this.params.taskId },
       workingDirectory: this.params.projectDirectory, sessionId: this.id,
       notice: (message) => this.emit({ type: 'executor_notice', data: { kind: 'skill_applied', message } }),
     });
-    return appendKnowledgeContext(content, undefined, { protocol: false, skills: this.skills.delta }).prompt;
+    const todo = await this.todoRun();
+    const prompt = appendKnowledgeContext(content, undefined, { protocol: false, skills: this.skills.delta }).prompt;
+    return { prompt: withTodoDigest(prompt, await todoDigestFor(todo)), ...(todo ? { todo } : {}) };
+  }
+
+  /**
+   * Who this session is for the TODO. A binding (written before a delegate
+   * starts, and kept) confines it to its caller's list; without one it owns
+   * its own list, unless it was delegated (`params.todoDelegate`, stored with
+   * the session and so still true after a restart), when it may write nothing.
+   */
+  todoRun(): Promise<TodoRun | undefined> {
+    return codingTodoRun(this.id, this.params.provider === 'codex' ? 'Codex' : 'Claude Code', this.params.todoDelegate === true,
+      this.params.parentSessionId, { projectId: this.params.projectId, taskId: this.params.taskId });
   }
 
   private async runTurn(content: string, preparedPrompt?: string): Promise<void> {
@@ -241,7 +341,12 @@ export class CodingSession extends Session {
     }
     try {
       await this.persist();
-      const prompt = preparedPrompt ?? await this.withSkills(content);
+      const inactive = await this.inactiveConnection();
+      if (inactive) throw inactive;
+      // A message handed over by a live run that had just closed comes prepared;
+      // who the run is for the TODO is read again either way.
+      const prepared = preparedPrompt !== undefined ? { prompt: preparedPrompt, todo: await this.todoRun() } : await this.prepareInput(content);
+      const prompt = prepared.prompt;
       input.push(prompt);
       const skipReason = this.params.provider === 'codex'
         ? await codexSkipGitCheckReason(this.params.projectDirectory, this.params.skipGitRepoCheck) : undefined;
@@ -249,6 +354,7 @@ export class CodingSession extends Session {
         `Codex is using --skip-git-repo-check because ${skipReason}.` } });
       await this.runner({ ...this.params, ...(this.params.provider === 'codex' ? { skipGitRepoCheck: !!skipReason } : {}),
         sessionId: this.id, prompt, providerSessionId: this.providerSessionId, input,
+        ...(prepared.todo ? { todo: prepared.todo } : {}),
         ...(this.idleEndMs ? { idleEndMs: this.idleEndMs } : {}) },
         (event) => this.receive(event), (tool, input) => this.askPermission(tool, input, signal), signal,
         (prompt, options) => this.askQuestion(prompt, options, signal));
@@ -278,9 +384,28 @@ export class CodingSession extends Session {
   }
 
   async setTitle(title: string): Promise<void> {
-    await this.history.setTitle(this.id, title);
     this.params.title = title;
+    // After any save already queued, which carries the title it was given.
+    const next = this.writes.then(() => this.history.setTitle(this.id, title));
+    this.writes = next.catch(() => {});
+    await next;
     this.emit({ type: 'title_updated', data: { title } });
+  }
+
+  /**
+   * Name the chat from its first exchange, as a native chat is named, unless
+   * it already has a title (given at creation, by hand, or by a delegation).
+   */
+  private async maybeAutoTitle(): Promise<void> {
+    if (!this.titler || this.autoTitleStarted || isCodingChatTitled(this.params.title)) return;
+    this.autoTitleStarted = true;
+    try {
+      const title = await this.titler(this.params.connectionId, [...this.messages]);
+      // Named by hand while this was being generated: that name stays.
+      if (title && !this.closed && !isCodingChatTitled(this.params.title)) await this.setTitle(title);
+    } catch (err) {
+      console.warn(`[CodingSession ${this.id}] auto-title failed:`, err);
+    }
   }
 
   private addMessage(role: 'user' | 'assistant', content: string): void {
@@ -296,8 +421,10 @@ export class CodingSession extends Session {
       this.providerSessionId = data.id;
     } else if (event.type === 'message_assistant') {
       this.addMessage('assistant', String(data.content ?? ''));
+      if (String(data.content ?? '').trim()) void this.maybeAutoTitle();
     } else if (event.type === 'coding_result') {
       if (typeof data.text === 'string' && data.text && this.messages.at(-1)?.content !== data.text) this.addMessage('assistant', data.text);
+      if (typeof data.text === 'string' && data.text.trim()) void this.maybeAutoTitle();
     } else if (event.type === 'coding_turn_end') {
       // The agent's turn is over but its background work is not: the run
       // stays open, and the session reads as finished so the user can reply.

@@ -75,6 +75,8 @@ export interface SubscribeOptions {
   headers?: Record<string, string>;
   /** Delay before reconnecting after the stream ends or fails. */
   retryMs?: number;
+  /** Called each time a connection is established, the first one included. */
+  onOpen?: () => void;
 }
 
 /**
@@ -113,6 +115,7 @@ export function subscribeOverFetch(
     try {
       const res = await options.fetchImpl(url, { method: 'GET', headers, signal: controller.signal });
       if (!res.ok || !res.body) throw new Error(`stream answered ${res.status}`);
+      options.onOpen?.();
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       const parser = new SseParser();

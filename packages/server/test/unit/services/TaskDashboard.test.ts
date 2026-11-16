@@ -337,7 +337,7 @@ describe('status report', () => {
         { type: 'subagent_message', data: { content: 'Both runs still in progress.' }, timestamp: at(3) },
       ] },
     ]);
-    vi.spyOn(ConnectionService, 'getDefaultConnectionId').mockReturnValue('default');
+    vi.spyOn(ConnectionService, 'getDefaultExecutorConnectionId').mockResolvedValue('default');
     vi.spyOn(ConnectionService, 'getConnection').mockResolvedValue({ id: 'default', name: 'DS Flash', model: 'deepseek' } as never);
     let release!: () => void;
     const requestOneShot = vi.fn(async () => {
@@ -364,7 +364,7 @@ describe('status report', () => {
   });
 
   it('says so when no default connection is set', async () => {
-    vi.spyOn(ConnectionService, 'getDefaultConnectionId').mockReturnValue(undefined);
+    vi.spyOn(ConnectionService, 'getDefaultExecutorConnectionId').mockResolvedValue(undefined);
     const dashboard = new TaskDashboard(manager([{ id: 'root', status: 'running' }]) as never, store);
     await expect(dashboard.statusReport('root')).rejects.toMatchObject({ status: 409 });
   });

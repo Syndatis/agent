@@ -11,10 +11,11 @@
  * is the easy mistake — several projects can live in one checkout.
  *
  */
-import { isConnectionActive } from '@syndatis-agent/core/types/connection';
+import { isAgentProvider, isConnectionActive } from '@syndatis-agent/core/types/connection';
 import type { ExecutionSettings, TaskExecutor } from '@syndatis-agent/session-view';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 
+import { agentName, isAbsolutePath } from '../lib/agent-labels';
 import type {
   ConnectionConfig,
   McpServerConfig,
@@ -30,6 +31,7 @@ import {
   createProject,
   createTask,
   getConnections,
+  getDefaultConnectionId,
   getMcpServers,
   getNativePlugins,
   getPersona,
@@ -185,19 +187,29 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
       // A server too old to know about projects must not stop a session being
       // created: it files everything under General anyway.
       listProjects().catch(() => [generalFallback()]),
+      // The starred connection is the one a new session starts on.
+      Promise.resolve().then(() => getDefaultConnectionId()).catch(() => null),
     ])
-      .then(([cs, ps, ms, pl, ws, root, projs]) => {
+      .then(([cs, ps, ms, pl, ws, root, projs, starred]) => {
         if (!alive) return;
         // A deactivated connection (out of credit, say) is not offered.
-        setConnections(cs.filter((c) => isConnectionActive(c)));
+        const active = cs.filter((c) => isConnectionActive(c));
+        setConnections(active);
         setPersonas(ps);
         setMcpServers(ms);
         setNativePlugins(pl);
         setWorkflows(ws);
         setProjects(projs);
         setScope(resolveScopeSelection(projs, initialScope ?? readRememberedScope()));
-        if (cs.length > 0 && !connectionId) setConnectionId(cs[0].id);
-        if (root) setProjectDirectory((prev) => prev || root);
+        // The starred connection first; a starred Claude Code or Codex
+        // connection makes a new chat run that CLI.
+        const first = connectionId ? undefined : active.find((c) => c.id === starred) ?? active[0] ?? cs[0];
+        if (first) {
+          setConnectionId(first.id);
+          if (isAgentProvider(first.provider)) setExecutor(first.provider);
+        }
+        const preset = first && isAgentProvider(first.provider) ? first.metadata?.directory : undefined;
+        if (preset || root) setProjectDirectory((prev) => prev || preset || root || '');
       })
       .catch((err: unknown) => {
         if (!alive) return;
@@ -217,6 +229,50 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
     if (initialScope) setScope(resolveScopeSelection(projects, initialScope));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialScope]);
+
+  /** The chosen connection when it is a Claude Code or Codex connection of the chosen executor. */
+  const agentConnection = connections.find(
+    (c) => c.id === connectionId && isAgentProvider(c.provider) && c.provider === executor,
+  );
+
+  /**
+   * Executor and connection are one choice seen twice, so each follows the
+   * other: a CLI connection switches the executor to its CLI, a text
+   * connection switches it back, and an executor the connection does not
+   * belong to drops the connection.
+   */
+  const lastTextConnection = useRef<string>('');
+  const chooseConnection = (id: string) => {
+    const previous = connections.find((c) => c.id === connectionId);
+    if (previous && !isAgentProvider(previous.provider)) lastTextConnection.current = previous.id;
+    setConnectionId(id);
+    const chosen = connections.find((c) => c.id === id);
+    if (!chosen) return;
+    if (isAgentProvider(chosen.provider)) {
+      setExecutor(chosen.provider);
+      setMode('chat');
+      if (chosen.metadata?.directory) setProjectDirectory(chosen.metadata.directory);
+    } else {
+      setExecutor('syndatis');
+    }
+  };
+
+  const chooseExecutor = (value: TaskExecutor) => {
+    setExecutor(value);
+    setMode('chat');
+    const current = connections.find((c) => c.id === connectionId);
+    if (value === 'syndatis') {
+      // Back to the text connection it had, never a CLI one or none.
+      if (!current || isAgentProvider(current.provider)) {
+        const text = connections.filter((c) => !isAgentProvider(c.provider));
+        setConnectionId((text.find((c) => c.id === lastTextConnection.current) ?? text[0])?.id ?? '');
+      }
+    } else if (current?.provider !== value) {
+      if (current && !isAgentProvider(current.provider)) lastTextConnection.current = current.id;
+      // No connection: a one-off session of that CLI, as before connections existed for it.
+      setConnectionId('');
+    }
+  };
 
   const toggleMcpServer = (name: string) => {
     setSelectedMcpServers((prev) => {
@@ -293,7 +349,23 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
     setBusy(true);
     try {
       let params: CreateSessionParams;
-      if (executor !== 'syndatis') {
+      if (agentConnection) {
+        // A chat on a CLI connection: the chat path records the connection,
+        // and the server runs its CLI with the connection's model and effort
+        // unless this launch picked others.
+        const directory = projectDirectory.trim();
+        if (directory && !isAbsolutePath(directory)) throw new Error('The working directory must be an absolute path');
+        params = {
+          type: 'chat',
+          connectionId: agentConnection.id,
+          ...(settings.model ? { model: settings.model } : {}),
+          ...(settings.effort ? { effort: settings.effort } : {}),
+          ...(directory ? { projectDirectory: directory } : {}),
+          title: title.trim() || undefined,
+          projectId: scope.projectId,
+          taskId: scope.taskId,
+        };
+      } else if (executor !== 'syndatis') {
         if (!projectDirectory.trim()) throw new Error('Please choose a working directory');
         params = { type: 'coding', provider: executor, ...settings, access, projectDirectory: projectDirectory.trim(), ...scope, title: title.trim() || undefined };
       } else if (mode === 'chat') {
@@ -501,7 +573,7 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
     <div className={styles.container}>
       <h2 className={styles.title}>New agent session</h2>
 
-      <ExecutionSelector executor={executor} onExecutorChange={(value) => { setExecutor(value); setMode('chat'); }} settings={settings} onChange={setSettings} connections={connections} connectionId={connectionId} onConnectionChange={setConnectionId} disabled={busy} />
+      <ExecutionSelector executor={executor} onExecutorChange={chooseExecutor} settings={settings} onChange={setSettings} connections={connections} connectionId={connectionId} onConnectionChange={chooseConnection} disabled={busy} />
       {executor === 'syndatis' && <div className={styles.typeRow}>
         <div className={typeOptionClass('chat')} onClick={() => setMode('chat')}>
           <span className={styles.typeLabel}>Chat</span>
@@ -864,7 +936,21 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
         </>
       )}
 
-      {executor !== 'syndatis' && <>
+      {agentConnection && <>
+        <div className={styles.field}>
+          <label className={styles.fieldLabel} htmlFor="agent-project-dir">Working directory on server (optional)</label>
+          <DirectoryPicker id="agent-project-dir" value={projectDirectory} onChange={setProjectDirectory} placeholder="Empty: the connection's or the project's directory" />
+          <span className={styles.typeHint}>
+            Left empty, the chat works in {agentConnection.metadata?.directory ? `the connection's directory (${agentConnection.metadata.directory})` : "the project's default directory"}.
+          </span>
+        </div>
+        <p className={styles.typeHint}>
+          This chat runs the {agentName(agentConnection.provider)} CLI, which brings its own tools, so there is no persona,
+          MCP server, plugin or workflow to pick. It {agentConnection.metadata?.access === 'read-only' ? 'is read-only' : 'may change files in its working directory'};
+          that is set on the connection. Shared knowledge is connected automatically.
+        </p>
+      </>}
+      {executor !== 'syndatis' && !agentConnection && <>
         <div className={styles.field}><label className={styles.fieldLabel} htmlFor="coding-project-dir">Working directory on server</label><DirectoryPicker id="coding-project-dir" value={projectDirectory} onChange={setProjectDirectory} /></div>
         <div className={styles.field}><label className={styles.fieldLabel} htmlFor="coding-access">Access</label><select id="coding-access" className={styles.fieldInput} value={access} onChange={(e) => setAccess(e.target.value as typeof access)}><option value="read-only">Read only</option><option value="workspace-write">Allow workspace changes</option></select></div>
         <p className={styles.typeHint}>Shared knowledge is connected automatically. Describe the assignment in the conversation after creating the session.</p>

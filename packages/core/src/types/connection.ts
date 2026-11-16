@@ -47,7 +47,8 @@ export type ConnectionStrategy =
   /** Distribute requests across multiple connections for load balancing */
   | 'load-balance';
 
-export type LLMProvider = 'openai' | 'lmstudio' | 'ollama' | 'mistral' | 'gemini' | 'anthropic' | 'openrouter' | 'openai-compatible' | 'chutes';
+export type AgentProvider = 'claude-code' | 'codex';
+export type LLMProvider = AgentProvider | 'openai' | 'lmstudio' | 'ollama' | 'mistral' | 'gemini' | 'anthropic' | 'openrouter' | 'openai-compatible' | 'chutes';
 export type SpeechProvider = 'openai-stt' | 'openai-tts' | 'google-stt' | 'google-tts' | 'gemini-stt' | 'gemini-tts' | 'faster-whisper';
 export type Provider = LLMProvider | SpeechProvider;
 
@@ -55,8 +56,7 @@ export type Provider = LLMProvider | SpeechProvider;
 export type WireApi = 'chat' | 'responses';
 
 export function isLLMProvider(provider: Provider) {
-  console.log("[isLLMProvider] checking " + provider);
-  return new Set(['openai', 'lmstudio', 'ollama',  'mistral', 'gemini', 'anthropic', 'openrouter', 'openai-compatible', 'chutes']).has(provider);
+  return new Set(['claude-code', 'codex', 'openai', 'lmstudio', 'ollama',  'mistral', 'gemini', 'anthropic', 'openrouter', 'openai-compatible', 'chutes']).has(provider);
 }
 
 /**
@@ -151,6 +151,8 @@ export interface ConnectionConfig {
   metadata?: Record<string, unknown> & {
     /** Default language code for speech processing (e.g., 'en-US', 'es-ES') */
     defaultLanguage?: string;
+    access?: 'read-only' | 'workspace-write';
+    directory?: string;
     /** Default voice for TTS providers */
     defaultVoice?: string;
     /** Path to local model files for local providers */
@@ -184,4 +186,17 @@ export interface Connection {
 /** Whether a connection may be used: everything is, unless it was deactivated (`active: false`). */
 export function isConnectionActive(connection: Pick<ConnectionConfig, 'active'> | null | undefined): boolean {
   return !!connection && connection.active !== false;
+}
+
+export function isAgentProvider(provider: Provider | string | undefined): provider is AgentProvider {
+  return provider === 'claude-code' || provider === 'codex';
+}
+
+/**
+ * A connection an executor can be built on: an LLM provider that is not a CLI
+ * (Claude Code, Codex). What a workflow, a persona, a one-shot request and
+ * every picker for them need; a CLI connection runs plain chats only.
+ */
+export function isTextConnection(connection: Pick<ConnectionConfig, 'provider'> | null | undefined): boolean {
+  return !!connection && isLLMProvider(connection.provider) && !isAgentProvider(connection.provider);
 }

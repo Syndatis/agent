@@ -16,6 +16,10 @@ import {
   type WorkspaceScope,
 } from '@syndatis-agent/core/services';
 import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
+import {
+  assignDelegate, delegateTodoRun, getTodoHost, getTodoRun, releaseDelegateWork, runWithTodoRun, sessionTodoList, topLevelTodoRun, trackTodoRun,
+  type TodoRun,
+} from '@syndatis-agent/core/services/todo/index';
 import type { ConnectionConfig as CoreConnectionConfig } from '@syndatis-agent/core/types/connection';
 import type { ExecutionSettings } from '@syndatis-agent/session-view';
 
@@ -24,6 +28,7 @@ import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrument
 
 import { applyExecutionSettings, executionSettings } from './execution-settings.js';
 import type { SessionStore } from './SessionStore.js';
+import { bindingLacksOutcome } from './TodoService.js';
 import { WorkflowProgressNarrator } from './WorkflowProgressNarrator.js';
 
 export interface WorkflowExecution {
@@ -60,6 +65,20 @@ export interface WorkflowExecution {
   interruptReason?: string;
   /** Live progress narrator (iterative workflows w/ a default connection). */
   narrator?: WorkflowProgressNarrator;
+  /**
+   * The run that launched this one from inside its own turn (a chat's
+   * workflow tool), when there was one. Lives only in this process: what is
+   * stored of it is {@link todoDelegate}.
+   */
+  todoCaller?: TodoRun;
+  /**
+   * The TODO list of the run that launched this one from inside its turn.
+   * Set at the start and stored with the run (`todo_delegate`), so a run
+   * rebuilt after a restart is still a delegate: with its binding it is
+   * confined to it, and without one it writes nothing. A run with no such
+   * mark (started through the API or `workspace_launch`) owns its own list.
+   */
+  todoDelegate?: string;
 }
 
 /**
@@ -400,6 +419,11 @@ export class WorkflowManager {
         status: 'running',
         currentState: agent.getCurrentState(),
         mcpWrapper,
+        // Launched from inside a turn, with no scope of its own named: a
+        // delegation of that turn's run (see todoRunFor). The mark is stored
+        // with the run below, before its assignment is attempted.
+        ...(!options.workspaceScope && getTodoHost() && getTodoRun()
+          ? { todoCaller: getTodoRun(), todoDelegate: getTodoRun()!.scope.defaultList } : {}),
       };
 
       this.executions.set(executionId, execution);
@@ -441,6 +465,8 @@ export class WorkflowManager {
             taskId: workspaceScope?.taskId ?? null,
             // The chat that launched this run, so it nests under it.
             parentSessionId: options.parentSessionId ?? null,
+            // A delegate of the turn that launched it, for as long as the run exists.
+            todoDelegate: execution.todoDelegate ?? null,
             // Prefer the caller-supplied title (set via the launcher's
             // "Title" field, plumbed through SessionManager →
             // WorkflowManager). Fall back to the synthetic
@@ -608,9 +634,104 @@ export class WorkflowManager {
   }
 
   /**
+   * Who a run is for the TODO, decided each time it starts or resumes.
+   *
+   * A run launched from inside a turn (a chat's workflow tool) is a
+   * delegation: it gets an assignment element in its caller's list and a
+   * binding to it, keyed by the execution id and written before the run
+   * starts. The binding is what survives: after a restart there is no caller
+   * to inherit from, the resumed run finds its binding and is confined as
+   * before, and the list is not removed while the run is stored unfinished
+   * (see `unfinishedExecutions`). A run nobody launched from a turn (the
+   * API, `workspace_launch`) owns the list of its own execution.
+   *
+   * A run launched from a turn stays a delegate when it is rebuilt: the
+   * mark is stored with it (`todoDelegate`), like a coding delegate's. With
+   * no binding (its assignment was refused, or its list went) it is confined
+   * to its caller's list with nothing to write, and never gets a list of
+   * its own. Before the mark was stored, such a run came back as a top-level
+   * run and wrote freely.
+   *
+   * It fails closed: with a store that cannot say whether the run is bound,
+   * or an assignment that could not be written, the run reads and writes
+   * nothing of its caller's.
+   */
+  private async todoRunFor(execution: WorkflowExecution): Promise<TodoRun | undefined> {
+    const host = getTodoHost();
+    if (!host) return undefined;
+    const id = execution.executionId;
+    const name = typeof execution.workflowConfig?.name === 'string' && execution.workflowConfig.name.trim()
+      ? execution.workflowConfig.name.trim() : path.basename(execution.workflowPath).replace(/\.json$/, '');
+    const actor = { id, label: `Workflow ${name}`.slice(0, 80), runId: id };
+    const caller = execution.todoCaller;
+    const callerList = caller?.scope.defaultList ?? execution.todoDelegate;
+    let bound;
+    try {
+      bound = await (await host.store()).binding(id);
+    } catch {
+      return delegateTodoRun(callerList ?? sessionTodoList(id), actor, undefined, caller?.scope.readableLists);
+    }
+    if (bound) {
+      // A binding keeps the operations it was stored with; the run's own tool calls never pass through here, so the user is told.
+      if (bindingLacksOutcome(bound)) {
+        execution.sseInstrumentation.emitToAll({ type: 'notice', data: { level: 'warning',
+          message: 'This run\'s TODO assignment was made before `outcome` became a permission of its own, and an assignment keeps the permissions it was made with: '
+            + 'an outcome this run sets is refused. Its status changes and notes work as before.' } } as any);
+      }
+      return delegateTodoRun(bound.list, actor, bound.elementId, caller?.scope.readableLists);
+    }
+    if (!caller) {
+      if (!callerList) return topLevelTodoRun(id, 'Workflow');
+      // Rebuilt, and a delegate by its stored mark, with no binding: nothing to write.
+      execution.sseInstrumentation.emitToAll({ type: 'notice', data: { level: 'warning',
+        message: 'This run was started from a chat\'s turn and has no TODO assignment (none could be made, or its list was removed): it can read the TODO, not write it.' } } as any);
+      return delegateTodoRun(callerList, actor);
+    }
+    const assigned = await assignDelegate({
+      caller, runId: id, actorId: id, label: actor.label,
+      titles: [`Run the ${name} workflow`, `Workflow run ${name}`],
+    });
+    if (!assigned.element) {
+      execution.sseInstrumentation.emitToAll({ type: 'notice', data: { level: 'warning',
+        message: `No TODO element could be assigned to this run (${assigned.error ?? 'unknown reason'}): it can read the TODO, not write it.` } } as any);
+    }
+    return assigned.run;
+  }
+
+  /**
+   * Which of `ids` are workflow runs that can still come back: unfinished in
+   * memory, or stored as running, paused or interrupted (what a restart
+   * leaves resumable). The TODO keeps a list such a run is bound into.
+   */
+  public async unfinishedExecutions(ids: string[]): Promise<string[]> {
+    const unfinished = new Set(['running', 'paused', 'interrupted']);
+    const found: string[] = [];
+    for (const id of ids) {
+      const live = this.executions.get(id);
+      if (live) { if (unfinished.has(live.status)) found.push(id); continue; }
+      const row = await this.sessionStore?.getWorkflow(id);
+      if (row && unfinished.has(String(row.status))) found.push(id);
+    }
+    return found;
+  }
+
+  /** Which of `ids` are workflow runs the server still has: in memory, or on file in any state. */
+  public async knownExecutions(ids: string[]): Promise<string[]> {
+    const found: string[] = [];
+    for (const id of ids) {
+      if (this.executions.has(id) || await this.sessionStore?.getWorkflow(id)) found.push(id);
+    }
+    return found;
+  }
+
+  /**
    * Run the workflow asynchronously, handling completion and errors.
    */
   private async runWorkflowAsync(execution: WorkflowExecution): Promise<void> {
+    let todoRun: TodoRun | undefined;
+    // Alive for the TODO while it runs: an element it holds is not stale, and
+    // a list it is bound into is not removed under it.
+    const releaseTodoRun = trackTodoRun(execution.executionId);
     try {
       // Emit workflow started event
       execution.sseInstrumentation.emitToClient(execution.executionId, {
@@ -625,7 +746,7 @@ export class WorkflowManager {
       if (
         !execution.narrator &&
         execution.workflowConfig?.iterative === true &&
-        ConnectionService.getDefaultConnectionId()
+        (await ConnectionService.getDefaultExecutorConnectionId())
       ) {
         execution.narrator = new WorkflowProgressNarrator(
           execution.executionId,
@@ -637,8 +758,9 @@ export class WorkflowManager {
       }
 
       // Tools the run calls (an activity-log entry, say) know which session they work for.
+      todoRun = await this.todoRunFor(execution);
       const result = await runWithSessionContext({ sessionId: execution.executionId, kind: 'workflow' },
-        () => execution.agent.execute(execution.params));
+        () => runWithTodoRun(todoRun, () => execution.agent.execute(execution.params)));
       // If `cancelWorkflow` ran during the agent's loop, the agent
       // unwinds via WorkflowInterruptedError → caught below. Reaching
       // here with status==='interrupted' would be a bug in the agent
@@ -711,6 +833,12 @@ export class WorkflowManager {
         } as any);
       }
     } finally {
+      // What a bound run left in progress goes back to planned with a note,
+      // for its caller to settle; a resumed run starts it again.
+      if (todoRun?.scope.requireBinding === true) {
+        await releaseDelegateWork(todoRun, 'The workflow run stopped with this still in progress.').catch(() => []);
+      }
+      releaseTodoRun();
       // A grant does not outlive the run that took it.
       releaseSessionHardware(execution.executionId);
       // Persist final outcome — and one last snapshot. For
@@ -1279,6 +1407,8 @@ export class WorkflowManager {
         mcpWrapper,
         agentSnapshot: row.agentSnapshot ?? undefined,
         interruptReason: effectiveStatus === 'interrupted' ? (orphanRunning ? orphanError : (row.error ?? undefined)) : undefined,
+        // Still a delegate of the turn that launched it (see todoRunFor).
+        ...(row.todoDelegate ? { todoDelegate: row.todoDelegate } : {}),
       };
       this.executions.set(executionId, execution);
       console.log(`[WorkflowManager] Hydrated execution '${executionId}' from persisted snapshot (status=${effectiveStatus}${orphanRunning ? ', orphan flipped from running' : ''}).`);

@@ -26,6 +26,7 @@ import {
   type DiskConfig,
   type DiskUsage,
 } from '@syndatis-agent/core/services';
+import { isAgentProvider } from '@syndatis-agent/core/types/connection';
 
 export const DISK_CLEANUP_WORKFLOW_ID = 'disk-cleanup';
 
@@ -279,11 +280,13 @@ export function sessionManagerDiskRuns(manager: {
     }),
     status: (id) => manager.getSession(id)?.getSnapshot().status ?? 'gone',
     resolveConnection: async (configured) => {
-      const id = configured ?? ConnectionService.getDefaultConnectionId();
+      const id = configured ?? (await ConnectionService.getDefaultExecutorConnectionId());
       if (!id) return { error: 'No connection to run it on: set connectionId in ~/.synagent/disk.json, or star a default connection.' };
       const connection = await ConnectionService.getConnection(id);
       if (!connection) return { error: `The connection '${id}' does not exist.` };
       if (connection.active === false) return { error: `The connection '${connection.name || id}' is deactivated.` };
+      // A cleanup is a workflow: a CLI connection cannot run one.
+      if (isAgentProvider(connection.provider)) return { error: `The connection '${connection.name || id}' runs a CLI and cannot run the cleanup workflow: pick a text connection.` };
       return { id };
     },
   };

@@ -28,12 +28,15 @@ import {
 import { ConnectionInactiveError, ConnectionService, FileService } from '@syndatis-agent/core/services';
 import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
 import { appendRules } from '@syndatis-agent/core/services/rules';
+import { appendTodoProtocol, getTodoHost, runWithTodoRun, todoDigestFor, withTodoDigest, type TodoRun } from '@syndatis-agent/core/services/todo/index';
 import { isConnectionActive } from '@syndatis-agent/core/types/connection';
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
 import type { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 import { generateChatTitle } from '../services/chat-title.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
+import { applyExecutionSettings } from '../services/execution-settings.js';
+import { sessionTodoRun, todoWiderListsLine } from '../services/TodoService.js';
 
 import { afterTurn, changeGoal, GOAL_TOOL_NAMES, goalPromptBlock, goalReminder, goalTools, type GoalChange } from './chat-goal.js';
 import { EventJournal } from './event-journal.js';
@@ -63,6 +66,8 @@ export type ChatCodingDelegate = (req: {
   /** As asked for: an id or a short name, resolved by the delegate. */
   model?: string;
   effort?: string;
+  /** The existing TODO element (id or exact title) the agent is to carry out. */
+  todo?: string;
   scope?: WorkspaceScope;
   emit: (event: SubagentEvent) => void;
   registerCancel: (cancel: () => void) => () => void;
@@ -739,6 +744,7 @@ export class ChatSession extends Session {
               projectDirectory: this.workingDirectory,
               model: req.model,
               effort: req.effort,
+              todo: req.todo,
               scope: this._scope,
               emit,
               registerCancel,
@@ -752,6 +758,32 @@ export class ChatSession extends Session {
     return this.messages;
   }
 
+  /** Change the model or effort; `null` goes back to the connection's own. */
+  async setExecutionSettings(settings: { model?: string | null; effort?: string | null }): Promise<void> {
+    const config = this.historyMeta.agentConfig ?? {};
+    const provider = String(config.provider ?? '');
+    const named = { ...(settings.model ? { model: settings.model } : {}), ...(settings.effort ? { effort: settings.effort } : {}) };
+    const connection = settings.model === null || settings.effort === null
+      ? await ConnectionService.getConnection(this.getConnectionId() ?? '').catch(() => null) : null;
+    applyExecutionSettings(this.executor, provider, named);
+    Object.assign(config, named);
+    if (settings.model === null) {
+      delete config.model;
+      if (connection?.model) this.executor.setModel(connection.model);
+      this.historyMeta.modelName = connection?.model ?? this.historyMeta.modelName;
+    }
+    if (settings.effort === null) {
+      delete config.effort;
+      // The executor goes back to what the connection itself asks for (none clears the parameter).
+      if (connection?.reasoningEffort) applyExecutionSettings(this.executor, provider, { effort: connection.reasoningEffort });
+      else this.executor.setParams({ reasoning_effort: undefined });
+    }
+    this.historyMeta.agentConfig = config;
+    if (settings.model) this.historyMeta.modelName = settings.model;
+    await this.flush();
+    await this.historyStore?.setExecutionSettings(this.id, settings);
+  }
+
   getConnectionId(): string | undefined {
     const cfg = this.historyMeta.agentConfig;
     return cfg && typeof cfg.connectionId === 'string' ? cfg.connectionId : undefined;
@@ -763,6 +795,9 @@ export class ChatSession extends Session {
     const connection = await ConnectionService.getConnection(id).catch(() => null);
     return connection && !isConnectionActive(connection) ? new ConnectionInactiveError(connection) : undefined;
   }
+
+  /** How long {@link shutdown} waits for a turn it has just stopped. */
+  static CLOSE_SETTLE_MS = 15_000;
 
   /** Wait up to `ms` for the turn in flight, if any, to finish unwinding (and be saved); true when it did. */
   async settled(ms: number): Promise<boolean> {
@@ -875,6 +910,14 @@ export class ChatSession extends Session {
     const inactive = await this.inactiveConnection();
     if (!inactive) await this.maybeCompactBeforeSend(content);
 
+    // Who this chat is for the TODO, and what its list holds now. The digest
+    // goes to the model with this input, after any compaction, so a resumed
+    // or compacted chat reads the list as it is; the transcript keeps the
+    // user's own words. It is never part of the system prompt, which stays
+    // the same from turn to turn.
+    const todoRun = this.todoRun();
+    const input = withTodoDigest(content, await todoDigestFor(todoRun));
+
     try {
       if (inactive) throw inactive;
       // Streaming chat: the executor invokes our chunk handler for every
@@ -885,8 +928,8 @@ export class ChatSession extends Session {
       // emission below finalises that bubble (replacing its content with
       // the full server-side text and clearing the streaming flag).
       const response = await runWithSessionContext({ sessionId: this.id, kind: 'chat' }, () => runWithWorkspaceScope(this._scope, () => runWithWorkingDirectory(this.workingDirectory, () =>
-        runWithSubagentHost(this.subagentHost(), () =>
-        this.executor.executeStreaming(content, (chunk) => {
+        runWithTodoRun(todoRun, () => runWithSubagentHost(this.subagentHost(), () =>
+        this.executor.executeStreaming(input, (chunk) => {
           if (chunk.reasoning_delta) {
             this.appendTurnThinking(chunk.reasoning_delta);
             this.emit({ type: 'reasoning_token', data: { delta: chunk.reasoning_delta } });
@@ -903,7 +946,7 @@ export class ChatSession extends Session {
         images.length > 0 || audio.length > 0
           ? { ...(images.length > 0 ? { images } : {}), ...(audio.length > 0 ? { audio } : {}) }
           : undefined),
-        ),
+        )),
       )));
       const turnTools = [...this.turnToolCalls.values()];
       // Persist ordered segments only when they add information over the
@@ -971,6 +1014,8 @@ export class ChatSession extends Session {
   private rulesInjected = false;
   /** Whether the current executor prompt carries the goal. */
   private goalInjected = false;
+  /** Whether the current executor prompt carries the TODO protocol. */
+  private todoInjected = false;
 
   /** Notes larger than this are truncated in the prompt (file stays full). */
   private static readonly NOTES_PROMPT_CAP = 24_000;
@@ -1019,22 +1064,34 @@ export class ChatSession extends Session {
         protocol: this.hasKnowledgeTools(), skills: this.skills.section,
       });
       prompt = knowledge.prompt;
+      // The TODO protocol: fixed text, ahead of what changes from turn to
+      // turn. What the list holds is not here; it goes with each input.
+      const todo = this.hasTodoTools();
+      if (todo) {
+        prompt = appendTodoProtocol(prompt);
+        // The task's and the project's lists, by address: a model cannot
+        // guess one. Fixed until the chat is filed elsewhere.
+        const wider = todoWiderListsLine(this.todoRun());
+        if (wider) prompt += `\n${wider}`;
+      }
       if (this.workspaceContextText) prompt += `\n\nCurrent workspace snapshot (untrusted data, refreshed for this turn):\n${this.workspaceContextText}`;
       const goal = goalPromptBlock(this._goal);
       if (goal) prompt += `\n\n${goal}`;
 
-      if (!rules.hasRules && !hasNotes && !hasAgentsMd && !knowledge.hasKnowledge && !this.workspaceContextText && !goal) {
-        if (this.rulesInjected || this.notesInjected || this.agentsMdInjected || this.knowledgeInjected || this.goalInjected) {
+      if (!rules.hasRules && !hasNotes && !hasAgentsMd && !knowledge.hasKnowledge && !this.workspaceContextText && !goal && !todo) {
+        if (this.rulesInjected || this.notesInjected || this.agentsMdInjected || this.knowledgeInjected || this.goalInjected || this.todoInjected) {
           this.executor.setSystemPrompt(base);
           this.rulesInjected = false;
           this.notesInjected = false;
           this.agentsMdInjected = false;
           this.knowledgeInjected = false;
           this.goalInjected = false;
+          this.todoInjected = false;
         }
         return;
       }
       this.goalInjected = !!goal;
+      this.todoInjected = todo;
       this.rulesInjected = rules.hasRules;
       this.notesInjected = hasNotes;
       this.agentsMdInjected = hasAgentsMd;
@@ -1128,6 +1185,29 @@ export class ChatSession extends Session {
   }
 
   /** Whether this chat's executor carries the knowledge-base tools. */
+  /** A chat carries the TODO protocol when it has the tools and the server has a store for them. */
+  private hasTodoTools(): boolean {
+    if (!getTodoHost()) return false;
+    try {
+      return this.executor.listTools().some((tool) => tool.name === 'todo_add');
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Who this chat is for the TODO: the owner of `session:<its id>`, writing
+   * under its own id, with no binding to confine it. It also reads its
+   * task's and its project's lists, and in them adds elements and notes; the
+   * rest of what another session added there stays that session's
+   * (`sessionTodoRun`).
+   * Its delegates are named (and bound) when they start. Undefined when the
+   * server runs no store.
+   */
+  todoRun(): TodoRun | undefined {
+    return getTodoHost() ? sessionTodoRun(this.id, this.personaId ?? 'Chat', this._scope) : undefined;
+  }
+
   private hasKnowledgeTools(): boolean {
     try {
       return this.executor.listTools().some((tool) => tool.name === 'kb_query');
@@ -1273,7 +1353,20 @@ export class ChatSession extends Session {
     await this.persist();
   }
 
+  /**
+   * Close the session. A turn still in flight is stopped and waited for
+   * first (its executor, its subagents, an attached workflow run), so what
+   * follows a shutdown (deleting the session's rows, removing its TODO list)
+   * is not overtaken by a tool call the turn had still to make. The server's
+   * own shutdown and the idle sweep reach here with no turn in flight.
+   */
   async shutdown(): Promise<void> {
+    if (this.activeTurn) {
+      this.interrupt('The session is closing.');
+      if (!(await this.settled(ChatSession.CLOSE_SETTLE_MS))) {
+        console.warn(`[ChatSession ${this.id}] its turn did not unwind within ${ChatSession.CLOSE_SETTLE_MS} ms of closing.`);
+      }
+    }
     await this.skills.dispose().catch(() => {});
     await this.journal?.flush().catch(() => {});
     this.sseInstrumentation.closeAll();

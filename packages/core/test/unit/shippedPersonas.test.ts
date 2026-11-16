@@ -199,13 +199,29 @@ describe('shipped personas', () => {
     }
   });
 
+  test('no shipped persona names the retired task list or a built-in planner, and none loads its plugin', () => {
+    // The TODO tools replaced them. An installed copy keeps its old prompt
+    // (installs never overwrite); the shipped ones must not teach it.
+    for (const persona of personas as Array<typeof personas[number] & { nativePlugins?: string[] }>) {
+      expect(persona.nativePlugins ?? [], persona.id).not.toContain('task-list');
+      if (!persona.promptFile) continue;
+      const prompt = fs.readFileSync(path.join(personasDir, persona.promptFile), 'utf8');
+      expect(prompt, persona.id).not.toMatch(/\btask_(?:list|add|set_status|note|move)\b|\bTodoWrite\b|\bupdate_plan\b/);
+    }
+    const orchestrator = personas.find((p) => p.id === 'orchestrator') as typeof personas[number] & { nativePlugins?: string[] };
+    expect(orchestrator.nativePlugins).toContain('todo');
+    const prompt = fs.readFileSync(path.join(personasDir, 'orchestrator.txt'), 'utf8');
+    for (const tool of ['todo_add', 'todo_update', 'todo_list']) expect(prompt).toContain(tool);
+  });
+
   test('a persona’s prompt only names tools it can actually call', () => {
     // A live run showed the researcher told to `fs_write` its report while its
     // allow-list had no such tool — it delegated the write to a coder. Every
     // tool a prompt names in backticks must be reachable: allowed natively,
     // one of its workflows' `run_*` tools, or a subagent built-in.
-    const builtin = new Set(['finalize', 'give_up', 'list_subagents', 'run_subagent']);
-    const prefixes = /`((?:fs_|kb_|notes_|task_|web_|fetch_|shell_|run_|show_|list_|find_|referencing_|symbol_|browse)[a-z_]+)`/g;
+    // The TODO tools are attached to every persona, whatever its allow-list.
+    const builtin = new Set(['finalize', 'give_up', 'list_subagents', 'run_subagent', 'todo_list', 'todo_add', 'todo_update']);
+    const prefixes = /`((?:fs_|kb_|notes_|task_|todo_|web_|fetch_|shell_|run_|show_|list_|find_|referencing_|symbol_|browse)[a-z_]+)`/g;
     for (const persona of personas as Array<typeof personas[number] & {
       allowedNativeTools?: string[];
       workflows?: Array<{ workflowId: string }>;

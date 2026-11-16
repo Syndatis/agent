@@ -128,7 +128,7 @@ export class WorkflowProgressNarrator {
     this.toolCallsSinceSummary = 0;
 
     try {
-      if (!ConnectionService.getDefaultConnectionId()) {
+      if (!(await ConnectionService.getDefaultExecutorConnectionId())) {
         this.stop();
         return;
       }

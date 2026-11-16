@@ -506,7 +506,7 @@ export function sessionManagerRuns(manager: {
       return !!workflow?.inputParameters?.some((p) => p.name === 'clusters');
     },
     resolveConnection: async (configured) => {
-      const id = configured ?? ConnectionService.getDefaultConnectionId();
+      const id = configured ?? (await ConnectionService.getDefaultExecutorConnectionId());
       if (!id) {
         return { error: 'No connection to run it on: set consolidation.connectionId in ~/.synagent/plugins/knowledge-base.json, or star a default connection.' };
       }

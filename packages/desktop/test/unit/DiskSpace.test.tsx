@@ -62,13 +62,16 @@ describe('DiskSpaceAlert', () => {
 describe('DiskSpacePanel', () => {
   it('saves the settings as the server takes them, and starts a cleanup by hand', async () => {
     api.getDiskStatus.mockResolvedValue(status());
-    api.getConnections.mockResolvedValue([{ id: 'mistral', name: 'Mistral', provider: 'mistral' }]);
+    api.getConnections.mockResolvedValue([{ id: 'mistral', name: 'Mistral', provider: 'mistral' }, { id: 'cc', name: 'My Claude', provider: 'claude-code' }]);
     api.saveDiskSettings.mockImplementation(async (patch) => status({ config: { ...config, ...patch, connectionId: undefined } }));
     api.startDiskCleanup.mockResolvedValue({ device: '64769', mount: '/', trigger: 'manual', startedAt: '2026-11-09T18:00:00Z', sessionId: 'wf_2' });
     const onOpenSession = vi.fn();
     render(<DiskSpacePanel onClose={vi.fn()} onOpenSession={onOpenSession} />);
 
     await screen.findByText(/300.0 GB free of 1000.0 GB/);
+    // A cleanup is a workflow: a CLI connection cannot run one, so it is not offered.
+    const models = [...(screen.getByLabelText('Cleanup model') as HTMLSelectElement).options].map((o) => o.value);
+    expect(models).toContain('mistral'); expect(models).not.toContain('cc');
     fireEvent.change(screen.getByLabelText('Low below (% free)'), { target: { value: '8' } });
     fireEvent.change(screen.getByLabelText(/Other storage paths/), { target: { value: '/data/models\n\n /scratch ' } });
     fireEvent.click(screen.getByLabelText('Agent artifacts in working directories'));

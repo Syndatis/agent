@@ -1,4 +1,4 @@
-import { isConnectionActive, isLLMProvider } from '@syndatis-agent/core/types/connection';
+import { isConnectionActive, isTextConnection } from '@syndatis-agent/core/types/connection';
 import type { ExecutionSettings } from '@syndatis-agent/session-view';
 import React, { useEffect, useState } from 'react';
 
@@ -31,7 +31,7 @@ export default function SelfImprovementForm({ onCreated, onClose }: { onCreated:
     let alive = true;
     Promise.all([getConnections(), listProjects(), getSelfImprovementInfo()]).then(([all, registry, info]) => {
       if (!alive) return;
-      setConnections(all.filter((connection) => isLLMProvider(connection.provider) && isConnectionActive(connection)));
+      setConnections(all.filter((connection) => isTextConnection(connection) && isConnectionActive(connection)));
       setProjects(registry);
       const project = registry.find((row) => row.id === 'syndatis-agent') ?? registry.find((row) => row.id === 'general') ?? registry[0];
       setProjectId(project?.id ?? '');

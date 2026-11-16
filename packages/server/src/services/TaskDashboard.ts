@@ -704,7 +704,7 @@ export class TaskDashboard {
 
   private async writeReport(id: string): Promise<TaskStatusReport> {
     const digest = await this.digest(id);
-    const connectionId = ConnectionService.getDefaultConnectionId();
+    const connectionId = (await ConnectionService.getDefaultExecutorConnectionId());
     const connection = connectionId ? await ConnectionService.getConnection(connectionId) : undefined;
     if (!connection) throw new DashboardError('No default connection is set: star one in the Connection Editor.', 409);
     const executor = await ConnectionService.createExecutor(connection);

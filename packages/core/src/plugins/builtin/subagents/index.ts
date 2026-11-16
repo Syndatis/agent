@@ -122,6 +122,11 @@ function guidelinesAdded(guided: GuidedInstruction): Record<string, unknown> {
   return { ...(guided.note ? { guidelines: guided.note } : {}), ...knowledge };
 }
 
+/** A `todo` argument as an element reference, or undefined when none was given. */
+function todoRef(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
+}
+
 export function createSubagentsPlugin(): NativePlugin {
   const runSubagent: Tool = {
     name: 'run_subagent',
@@ -148,6 +153,15 @@ export function createSubagentsPlugin(): NativePlugin {
           'goal, the relevant paths or context, any constraints, and exactly what the report ' +
           'should contain. Be specific — vague assignments come back vague.',
         required: true,
+      },
+      {
+        name: 'todo',
+        type: 'string',
+        description:
+          'The TODO element this assignment carries out, by exact title or id, when you have already ' +
+          'planned it. Omit it and an element is added for the assignment. Either way the run works ' +
+          'inside that element: it may add children and notes there and close it, and nothing else.',
+        required: false,
       },
     ],
     executor: async (args: Record<string, unknown>): Promise<string> => {
@@ -186,6 +200,7 @@ export function createSubagentsPlugin(): NativePlugin {
           workingDirectory,
           host,
           ...(guided.note ? { guidelinesNote: guided.note } : {}),
+          ...(todoRef(args.todo) ? { todo: todoRef(args.todo) } : {}),
         });
 
         // The report is the subagent's whole deliverable, and as a tool result
@@ -230,6 +245,7 @@ export function createSubagentsPlugin(): NativePlugin {
               type: 'string',
               description: 'One short line naming this assignment; it titles its box in the transcript.',
             },
+            todo: { type: 'string', description: 'The TODO element this assignment carries out (exact title or id); omitted, one is added for it.' },
           },
           required: ['persona', 'instruction'],
         },
@@ -244,6 +260,7 @@ export function createSubagentsPlugin(): NativePlugin {
           instruction: String(t?.instruction ?? '').trim(),
           // Each box its own title; the call's one description fits none of them.
           description: typeof t?.description === 'string' ? t.description.trim() : '',
+          todo: todoRef(t?.todo),
         }));
         if (tasks.length === 0) return toolFailure('`tasks` must list at least one assignment.');
         if (tasks.length > MAX_PARALLEL_TASKS) {
@@ -280,7 +297,7 @@ export function createSubagentsPlugin(): NativePlugin {
         const worker = async (): Promise<void> => {
           while (next < tasks.length) {
             const i = next++;
-            const { persona, instruction, description } = tasks[i];
+            const { persona, instruction, description, todo } = tasks[i];
             const guided = await withGuidelines(instruction, host);
             const result = await runPersonaSubagent({
               personaId: persona,
@@ -290,6 +307,7 @@ export function createSubagentsPlugin(): NativePlugin {
               host,
               readOnly: true,
               ...(guided.note ? { guidelinesNote: guided.note } : {}),
+              ...(todo ? { todo } : {}),
             });
             if (result.ok) {
               const saved = saveReportFiles(result.report, persona, workingDirectory, undefined);
@@ -391,6 +409,15 @@ export function createSubagentsPlugin(): NativePlugin {
         required: false,
       },
       {
+        name: 'todo',
+        type: 'string',
+        description:
+          'The TODO element this assignment carries out, by exact title or id, when you have already ' +
+          'planned it. Omit it and an element is added for the assignment. Either way the run works ' +
+          'inside that element: it may add children and notes there and close it, and nothing else.',
+        required: false,
+      },
+      {
         name: 'directory',
         type: 'string',
         description:
@@ -464,6 +491,7 @@ export function createSubagentsPlugin(): NativePlugin {
           directory,
           model,
           effort,
+          ...(todoRef(args.todo) ? { todo: todoRef(args.todo) } : {}),
         });
         if (!result.ok) {
           return toolFailure(result.error ?? 'The coding agent did not finish successfully.', {

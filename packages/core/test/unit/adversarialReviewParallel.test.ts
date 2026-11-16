@@ -26,7 +26,7 @@ const CONNECTIONS: Record<string, ConnectionConfig> = {
 vi.mock('../../src/services/ConnectionService.js', () => ({
   ConnectionService: {
     getConnection: async (id: string) => CONNECTIONS[id] ?? null,
-    getDefaultConnectionId: () => 'main',
+    getDefaultExecutorConnectionId: () => 'main',
     createExecutor: async (conn: ConnectionConfig) => {
       const executor = new OpenAILLMExecutor(conn.baseUrl!, 'k');
       executor.setAutoPerformTool(true);

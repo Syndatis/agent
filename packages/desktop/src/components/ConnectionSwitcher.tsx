@@ -3,7 +3,7 @@
  * turn and has it carry on on the new one. A chat used to stay on a model
  * that had run out of credit until its turn ended, which it no longer could.
  */
-import { isConnectionActive, isLLMProvider, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
+import { isConnectionActive, isTextConnection, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import React, { useEffect, useState } from 'react';
 
 import { getConnections, switchSessionConnection } from '../lib/api';
@@ -39,7 +39,8 @@ export default function ConnectionSwitcher({ sessionId, connectionId, running, o
     getConnections()
       .then((all) => {
         if (!alive) return;
-        const usable = all.filter((c) => isLLMProvider(c.provider) && isConnectionActive(c));
+        // A chat with its own history cannot move onto a CLI connection: the server refuses it.
+        const usable = all.filter((c) => isTextConnection(c) && isConnectionActive(c));
         setConnections(usable);
         setTarget((t) => t || usable[0]?.id || '');
       })
@@ -57,7 +58,7 @@ export default function ConnectionSwitcher({ sessionId, connectionId, running, o
     setError('');
     try {
       const result = await switchSessionConnection(sessionId, target, { model: model.trim() || undefined, note: note.trim() || undefined });
-      onSwitched({ connectionId: result.connectionId, model: result.model ?? chosen?.model, continued: result.continued });
+      onSwitched({ connectionId: result.connectionId ?? target, model: result.model ?? chosen?.model, continued: result.continued });
     } catch (err) {
       setError(errorText(err));
     } finally {

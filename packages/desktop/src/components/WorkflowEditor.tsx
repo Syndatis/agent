@@ -9,7 +9,7 @@
  */
 
 import type { StateConfig } from '@syndatis-agent/core/types';
-import { isConnectionActive } from '@syndatis-agent/core/types/connection';
+import { isConnectionActive, isTextConnection } from '@syndatis-agent/core/types/connection';
 import type { ExecutionSettings } from '@syndatis-agent/session-view';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -145,9 +145,11 @@ const WorkflowEditor: React.FC<WorkflowEditorProps> = ({ onClose }) => {
     Promise.all([getConnections(), listWorkflows()])
       .then(([conns, ws]) => {
         if (cancelled) return;
-        setConnections(conns.filter((c) => isConnectionActive(c)));
+        // A workflow's states, its default and its test run all need an executor: no CLI connections.
+        const usable = conns.filter((c) => isTextConnection(c) && isConnectionActive(c));
+        setConnections(usable);
         setWorkflows(ws);
-        if (conns.length > 0) setSelectedConnectionId(conns[0].id);
+        if (usable.length > 0) setSelectedConnectionId(usable[0].id);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -647,8 +649,9 @@ const WorkflowEditor: React.FC<WorkflowEditorProps> = ({ onClose }) => {
         {error && <div className={styles.errorBanner}>{error}</div>}
         <div style={{ padding: 20, maxWidth: 480 }}>
           <div className={styles.field}>
-            <label>Connection</label>
+            <label htmlFor="workflow-editor-connection">Connection</label>
             <Select
+              id="workflow-editor-connection"
               value={selectedConnectionId}
               onChange={setSelectedConnectionId}
               options={connections.map((c) => ({ value: c.id, label: `${c.name} (${c.provider})` }))}

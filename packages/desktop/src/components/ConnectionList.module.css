@@ -179,9 +179,10 @@
   color: var(--success-text);
 }
 
+/* --secondary-light and --info are the same slate, so text in --info vanished on it. */
 .providerAnthropic {
   background-color: var(--secondary-light);
-  color: var(--info);
+  color: var(--text-inverse);
 }
 
 .providerLMStudio {
@@ -329,3 +330,30 @@
 /* A deactivated connection: kept, but nothing runs on it. */
 .connectionInactive { opacity: 0.6; }
 .inactiveBadge { margin-left: 6px; padding: 1px 6px; border-radius: var(--radius-sm); font-size: var(--fs-xs); font-weight: 600; vertical-align: middle; color: var(--text-secondary); background: var(--bg-tertiary, var(--bg-secondary)); border: 1px solid var(--border-color); }
+
+/* A CLI connection (Claude Code, Codex): sign-in state, plan usage, sign-in. */
+.providerAgent { background-color: var(--secondary-light); color: var(--text-inverse); }
+.agentStatus { display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px; font-size: var(--fs-sm); color: var(--text-primary); }
+.agentLine { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; }
+.agentAuth { min-width: 0; overflow-wrap: anywhere; color: var(--text-secondary); }
+.agentAuthOk { color: var(--success-text); }
+.agentAuthBad { color: var(--error-text); }
+.agentButtons { display: flex; gap: 4px; flex-shrink: 0; }
+.agentButton { font: inherit; font-size: var(--fs-xs); padding: 2px 8px; border-radius: var(--radius-sm); border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-secondary); cursor: pointer; white-space: nowrap; }
+.agentButton:hover:not(:disabled) { color: var(--text-primary); border-color: var(--border-hover, var(--border-color)); }
+.agentButton:disabled { opacity: 0.55; cursor: default; }
+.agentNote { color: var(--text-secondary); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.agentError { color: var(--error-text); background: var(--error-bg); border: 1px solid var(--error-border); border-radius: var(--radius-sm); padding: 4px 8px; font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.agentLogin { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-primary); overflow-wrap: anywhere; }
+.agentLogin a { color: var(--info); }
+.agentCodeRow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.agentCode { font-family: var(--font-mono); font-size: var(--fs-md); letter-spacing: 0.08em; padding: 2px 8px; border-radius: var(--radius-sm); background: var(--bg-secondary); border: 1px solid var(--border-color); user-select: all; }
+.agentUsage { display: flex; flex-direction: column; gap: 6px; }
+.agentUsagePlan { color: var(--text-secondary); font-size: var(--fs-xs); }
+.usageRow { display: flex; flex-direction: column; gap: 2px; }
+.usageHead { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; font-size: var(--fs-xs); color: var(--text-secondary); }
+.usageTrack { height: 6px; border-radius: 3px; background: var(--bg-primary); border: 1px solid var(--border-color); overflow: hidden; }
+.usageFill { height: 100%; }
+.usage_normal { background: var(--success-text); }
+.usage_warning { background: var(--warning); }
+.usage_critical { background: var(--error-text); }

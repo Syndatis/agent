@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { realpath, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import path from 'node:path';
 
 import { ADHOC_WORKFLOW_TOOL_NAME, createAdhocWorkflowTool } from '@syndatis-agent/core/agents/adhoc-workflow-tool';
@@ -18,13 +19,16 @@ import { createHardwareQueueTool } from '@syndatis-agent/core/plugins/builtin/ha
 import { createRulesTools } from '@syndatis-agent/core/plugins/builtin/rules/index';
 import { getWorkspaceRegistry, ConnectionInactiveError, ConnectionService, PersonaService, WorkflowService  } from '@syndatis-agent/core/services';
 import { getHardwareQueueProvider } from '@syndatis-agent/core/services/hardware-queue';
-import { isConnectionActive, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
+import { assignDelegate, createHostedTodoTools, getTodoHost, getTodoRun, releaseDelegateWork } from '@syndatis-agent/core/services/todo/index';
+import { isAgentProvider, isConnectionActive, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import type { CodingSessionParams } from '@syndatis-agent/session-view';
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
+import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
 import { resolveCodingModel } from '../services/coding/models.js';
+import { runCodingAgent, type CodingRunner, type CodingSettingsChange } from '../services/coding/runner.js';
 import { createCoordinatorTools, COORDINATOR_PROMPT } from '../services/coordinator-tools.js';
 import { applyExecutionSettings, executionSettings, validateCodingSettings } from '../services/execution-settings.js';
 import { getExecutorModels } from '../services/ExecutorModels.js';
@@ -32,12 +36,13 @@ import { GoalDriver } from '../services/goal-driver.js';
 import { improvementFollowUp, improvementScope, validateSelfImprovement, type SelfImprovementRequest } from '../services/self-improvement.js';
 import type { SessionStore } from '../services/SessionStore.js';
 import { TaskDashboard } from '../services/TaskDashboard.js';
+import type { TodoService } from '../services/TodoService.js';
 import type { WorkflowManager } from '../services/WorkflowManager.js';
 import { WorkspaceOverview } from '../services/WorkspaceOverview.js';
 
 import { ChatSession, type ChatCodingDelegate } from './ChatSession.js';
 import { ChatWorkflowRunner } from './ChatWorkflowRunner.js';
-import { CodingSession } from './CodingSession.js';
+import { CodingSession, titleCodingChat, type CodingTitler, type StoredCodingParams } from './CodingSession.js';
 import { SESSION_MEMORY_BYTES, SESSION_MEMORY_EVENTS } from './event-journal.js';
 import { createMcpAttachTools, MCP_ATTACH_TOOL_NAME, type McpConnection } from './mcp-attach.js';
 import { synthesizeEventLog } from './message-events.js';
@@ -74,8 +79,24 @@ export class SessionManager {
   readonly dashboard: TaskDashboard;
   /** Reminds chats with a goal on to carry on when they come to rest. */
   readonly goals: GoalDriver;
+  /** What drives a coding session's CLI (Claude Code, Codex). Tests put a stand-in here. */
+  codingRunner: CodingRunner = runCodingAgent;
+  /** Names untitled CLI chats; tests replace it, as they do the runner. */
+  codingTitler: CodingTitler = titleCodingChat;
 
-  constructor(workflowManager: WorkflowManager, chatHistoryStore?: ChatHistoryStore, sessionStore?: SessionStore) {
+  /**
+   * `todos`: the TODO service. With it, a deleted session's list is handed
+   * to the service (which removes it unless a delegate still needs it; see
+   * TodoService.sessionDeleted), and the service learns which sessions are
+   * running (for the "stale" flag), what each is filed under (for its task's
+   * and project's lists) and which still exist.
+   */
+  constructor(workflowManager: WorkflowManager, chatHistoryStore?: ChatHistoryStore, sessionStore?: SessionStore, private readonly todos?: TodoService) {
+    todos?.setRunningSessions(() => this.runningSessionIds());
+    todos?.setSessionScopes((id) => this.todoScopeOf(id));
+    todos?.setStoredSessions((ids) => this.existingSessionIds(ids));
+    todos?.setKnownSessions((ids) => this.knownSessionIds(ids));
+    todos?.setSessionDirectories((id) => this.directoryOf(id));
     this.overview = new WorkspaceOverview(this, chatHistoryStore, sessionStore);
     this.dashboard = new TaskDashboard(this, chatHistoryStore, sessionStore);
     this.goals = new GoalDriver(this, chatHistoryStore);
@@ -97,7 +118,7 @@ export class SessionManager {
     // Empty string counts as absent: the checked-in persona definitions in
     // packages/core/personas use `""` to mean "unset", so `??` alone would
     // sail past the fallback and then fail on a lookup for ''.
-    const connectionId =
+    let connectionId =
       params.connectionId?.trim() || ConnectionService.getDefaultConnectionId();
     if (!connectionId) {
       throw new Error(
@@ -105,13 +126,60 @@ export class SessionManager {
       );
     }
 
-    const savedConnection = await ConnectionService.getConnection(connectionId);
+    let savedConnection = await ConnectionService.getConnection(connectionId);
     if (!savedConnection) {
       throw new Error(`Connection '${connectionId}' not found.`);
     }
 
+    // A CLI connection runs a plain chat. A chat that needs an executor (a
+    // coordinator, a persona, a self-improvement worker, workflow tools) runs
+    // on the text default instead, and says so: with a CLI connection starred,
+    // the dashboard chat and the coordinator's chat launches otherwise failed
+    // for good, with nothing naming the star as the cause.
+    let agentFallback: string | undefined;
+    if (isAgentProvider(savedConnection.provider) && needsExecutorChat(params)) {
+      const cli = savedConnection;
+      const cliName = cli.provider === 'codex' ? 'Codex' : 'Claude Code';
+      const textId = await ConnectionService.getDefaultExecutorConnectionId();
+      const text = textId ? await ConnectionService.getConnection(textId) : null;
+      if (!textId || !text) {
+        throw Object.assign(new Error(
+          `“${cli.name}” runs the ${cliName} CLI, which cannot run ${executorChatNeed(params)}, and there is no text connection to use instead. Add a text connection and star it.`,
+        ), { status: 400 });
+      }
+      agentFallback = `“${cli.name}” runs the ${cliName} CLI, which cannot run ${executorChatNeed(params)}. This chat runs on “${text.name}” instead.`;
+      connectionId = textId;
+      savedConnection = text;
+    }
+
     const selected = executionSettings(params);
     const connection = { ...savedConnection, ...(selected.model ? { model: selected.model } : {}), ...(selected.effort ? { reasoningEffort: selected.effort } : {}) };
+
+    if (isAgentProvider(connection.provider)) {
+      if (!isConnectionActive(connection)) throw new ConnectionInactiveError(connection);
+      const refuse = (message: string): never => { throw Object.assign(new Error(message), { status: 400 }); };
+      const registry = getWorkspaceRegistry();
+      registry.ensureDefaults();
+      const scope = registry.resolveScope(params);
+      const directory = params.projectDirectory ?? connection.metadata?.directory ?? registry.getProject(scope.projectId)?.defaultDirectory ?? homedir();
+      if (!path.isAbsolute(directory)) refuse('An absolute project directory is required for a CLI connection.');
+      const chosen = await resolveCodingModel(connection.provider, selected.model ?? connection.model, selected.effort ?? connection.reasoningEffort);
+      if (!chosen.ok) return refuse(chosen.error);
+      // An unknown project or task and a directory that has gone are the
+      // caller's to fix: answered 400, where they read as a server error.
+      const id = await this.createCodingSession({
+        connectionId, provider: connection.provider, projectDirectory: directory,
+        projectId: params.projectId, taskId: params.taskId, title: params.title,
+        access: connection.metadata?.access ?? 'workspace-write',
+        ...(chosen.model ? { model: chosen.model } : {}), ...(chosen.effort ? { effort: chosen.effort } : {}),
+      }).catch((err: unknown) => { throw badCodingRequest(err, directory); });
+      const coding = this.sessions.get(id) as CodingSession;
+      if (chosen.note) coding.addNotice(chosen.note);
+      if (!params.projectDirectory) coding.addNotice(`No chat directory was supplied; using ${directory}.`);
+      if (params.mcpServers?.length || params.nativePlugins?.length || params.workflows?.length) coding.addNotice('The CLI brings its own tools. Chat MCP servers, native plugins and workflows are ignored.');
+      await coding.persist();
+      return id;
+    }
 
     const persona = params.personaId
       ? await PersonaService.getPersona(params.personaId)
@@ -204,6 +272,7 @@ export class SessionManager {
     });
     workflowRunner.setEmitter((event) => session.pushEvent(event));
     this.sessions.set(id, session);
+    if (agentFallback) session.pushEvent({ type: 'notice', data: { level: 'info', message: agentFallback } });
     return id;
   }
 
@@ -285,6 +354,15 @@ export class SessionManager {
     }
     // Artifacts: what the chat keeps up to date for the user across sessions.
     for (const tool of createArtifactsTools()) {
+      if (executor.getTool(tool.name)) continue;
+      executor.addTool(wrap(tool));
+      registered++;
+    }
+    // The TODO tree, on every chat whatever plugins it was created with: an
+    // installed persona still lists the retired `task-list`, whose tools only
+    // point here. The tools act for the run the chat names each turn. Only
+    // where the server runs a store for them.
+    for (const tool of getTodoHost() ? createHostedTodoTools() : []) {
       if (executor.getTool(tool.name)) continue;
       executor.addTool(wrap(tool));
       registered++;
@@ -944,19 +1022,63 @@ export class SessionManager {
    */
   async switchChatConnection(
     id: string,
-    connectionId: string,
-    model?: string,
+    connectionId?: string,
+    model?: string | null,
     note?: string,
-  ): Promise<{ ok: true; connectionId: string; model?: string; continued: boolean } | { ok: false; status: number; error: string }> {
+    effort?: string | null,
+  ): Promise<{ ok: true; connectionId?: string; model?: string; effort?: string; continued: boolean } | { ok: false; status: number; error: string }> {
+    const current = await this.getOrResumeSession(id);
+    if (!current) return { ok: false, status: 404, error: `No saved chat '${id}'.` };
+    let selected;
+    try { selected = executionSettings({ model: model ?? undefined, effort: effort ?? undefined }); } catch (error) { return { ok: false, status: 400, error: (error as Error).message }; }
+    const ownId = current instanceof CodingSession || (!connectionId && current instanceof ChatSession) ? current.getConnectionId() : undefined;
+    const pairingError = 'A chat on a CLI connection keeps its CLI session; start a new chat on the other connection.';
+    if (current instanceof CodingSession) {
+      if (connectionId && connectionId !== ownId) return { ok: false, status: 400, error: pairingError };
+      // Only what the caller sent is resolved and written: an effort-only
+      // change used to put the current model through the resolver too, and
+      // was refused over a model the user never touched. `null` unsets.
+      const provider = current.params.provider;
+      const change: CodingSettingsChange = {};
+      if (model === null) change.model = null;
+      else if (selected.model) {
+        const chosen = await resolveCodingModel(provider, selected.model, undefined);
+        if (!chosen.ok) return { ok: false, status: 400, error: chosen.error };
+        change.model = chosen.model ?? selected.model;
+      }
+      const nextModel = change.model === undefined ? current.params.model : change.model ?? DEFAULT_CODING_MODELS[provider];
+      if (effort === null) change.effort = null;
+      else if (selected.effort) {
+        const chosen = await resolveCodingModel(provider, nextModel, selected.effort);
+        if (!chosen.ok) return { ok: false, status: 400, error: chosen.error };
+        change.effort = chosen.effort ?? selected.effort;
+      } else if (change.model !== undefined && nextModel !== current.params.model) {
+        // An effort belongs to the model it was chosen for.
+        change.effort = null;
+      }
+      await current.setExecutionSettings(change);
+      return { ok: true, connectionId: ownId, model: current.params.model, effort: current.params.effort, continued: false };
+    }
+    if (!(current instanceof ChatSession)) return { ok: false, status: 400, error: 'Only chats have execution settings.' };
+    if (!connectionId) {
+      await current.setExecutionSettings({ ...selected, ...(model === null ? { model: null } : {}), ...(effort === null ? { effort: null } : {}) });
+      const metadata = current.getSnapshot().metadata as { model?: string; effort?: string };
+      return {
+        ok: true, connectionId: ownId, continued: false,
+        model: model === null ? metadata?.model : selected.model ?? metadata?.model,
+        effort: effort === null ? undefined : selected.effort ?? metadata?.effort,
+      };
+    }
     const connection = await ConnectionService.getConnection(connectionId);
     if (!connection) return { ok: false, status: 404, error: `Connection '${connectionId}' not found.` };
+    if (isAgentProvider(connection.provider)) return { ok: false, status: 400, error: pairingError };
     if (!isConnectionActive(connection)) return { ok: false, status: 409, error: new ConnectionInactiveError(connection).message };
     if (!this.chatHistoryStore) return { ok: false, status: 503, error: 'No chat history store.' };
     const live = this.sessions.get(id);
     if (live && !(live instanceof ChatSession)) {
       return { ok: false, status: 400, error: 'Only chats run on a connection; this session drives its own provider.' };
     }
-    const wanted = model?.trim() || undefined;
+    const wanted = selected.model;
     // A running chat is moved too: the reason to move one is usually that its
     // model stopped answering mid-turn (out of credit, rate-limited). Its turn
     // is stopped and saved, and it is told to carry on on the new connection.
@@ -985,6 +1107,7 @@ export class SessionManager {
       changed = await this.chatHistoryStore.setConnection(id, target);
     }
     if (changed === 0) return { ok: false, status: 404, error: `No saved chat '${id}'.` };
+    if (selected.effort) await this.chatHistoryStore.setExecutionSettings(id, { effort: selected.effort });
     if (live) {
       try {
         await live.shutdown();
@@ -1010,7 +1133,7 @@ export class SessionManager {
         void resumed.sendMessage(message).catch((err) => console.warn(`[SessionManager] continuing ${id} after the move:`, err));
       }
     }
-    return { ok: true, connectionId, ...(wanted ? { model: wanted } : {}), continued: busy };
+    return { ok: true, connectionId, ...(wanted ? { model: wanted } : {}), ...(selected.effort ? { effort: selected.effort } : {}), continued: busy };
   }
 
   /** Events of a session the store does not hold yet (a live session's newest). */
@@ -1049,8 +1172,121 @@ export class SessionManager {
     return this.chatHistoryStore ? this.chatHistoryStore.readEvent(id, seq) : null;
   }
 
+  /** The sessions working now: an element one of them holds in progress is not stale. */
+  runningSessionIds(): string[] {
+    const ids: string[] = [];
+    for (const [id, session] of this.sessions) {
+      if (session.status === 'running' || session.status === 'waiting-input') ids.push(id);
+    }
+    return ids;
+  }
+
+  /**
+   * What a session is filed under, for the TODO: a live session's own scope,
+   * else the stored chat's. `undefined` when nobody knows the session; an
+   * unfiled one reads as General / Default, like everywhere else.
+   */
+  private async todoScopeOf(id: string): Promise<{ projectId?: string; taskId?: string } | undefined> {
+    const live = this.sessions.get(id);
+    if (live) {
+      const metadata = live.getHead().metadata as { projectId?: unknown; taskId?: unknown } | undefined;
+      return {
+        ...(typeof metadata?.projectId === 'string' ? { projectId: metadata.projectId } : {}),
+        ...(typeof metadata?.taskId === 'string' ? { taskId: metadata.taskId } : {}),
+      };
+    }
+    const [head] = (await this.chatHistoryStore?.listSessionHeads([id])) ?? [];
+    return head ? { projectId: head.projectId, taskId: head.taskId } : undefined;
+  }
+
+  /**
+   * Which of `ids` can still come back: a session that is loaded or stored as
+   * a chat, or a workflow run that is stored and unfinished (running, paused
+   * or interrupted: the ones a restart leaves resumable).
+   */
+  private async existingSessionIds(ids: string[]): Promise<string[]> {
+    const found = new Set(ids.filter((id) => this.sessions.has(id)));
+    let rest = ids.filter((id) => !found.has(id));
+    if (rest.length && this.chatHistoryStore) {
+      for (const head of await this.chatHistoryStore.listSessionHeads(rest)) found.add(head.id);
+      rest = rest.filter((id) => !found.has(id));
+    }
+    if (rest.length && typeof this.workflowManager.unfinishedExecutions === 'function') {
+      for (const id of await this.workflowManager.unfinishedExecutions(rest)) found.add(id);
+    }
+    return [...found];
+  }
+
+  /**
+   * Which of `ids` are sessions the server still has: loaded, stored as a
+   * chat or coding session, or a workflow run on file in any state. Wider
+   * than {@link existingSessionIds}: a finished run cannot come back, but it
+   * is still there, and its list is not an orphan.
+   */
+  private async knownSessionIds(ids: string[]): Promise<string[]> {
+    const found = new Set(ids.filter((id) => this.sessions.has(id)));
+    let rest = ids.filter((id) => !found.has(id));
+    if (rest.length && this.chatHistoryStore) {
+      for (const head of await this.chatHistoryStore.listSessionHeads(rest)) found.add(head.id);
+      rest = rest.filter((id) => !found.has(id));
+    }
+    if (rest.length && typeof this.workflowManager.knownExecutions === 'function') {
+      for (const id of await this.workflowManager.knownExecutions(rest)) found.add(id);
+    }
+    return [...found];
+  }
+
+  /** The directory a session works in: a live session's, else the stored chat's. */
+  private async directoryOf(id: string): Promise<string | undefined> {
+    const live = this.sessions.get(id);
+    const config = live
+      ? live.getHead().metadata as { projectDirectory?: unknown } | undefined
+      : (await this.chatHistoryStore?.getHistory(id).catch(() => undefined))?.agentConfig as { projectDirectory?: unknown } | undefined;
+    return typeof config?.projectDirectory === 'string' && config.projectDirectory ? config.projectDirectory : undefined;
+  }
+
+  /**
+   * A project or task was deleted and its stored sessions re-filed under
+   * `home`: the loaded ones follow, so their next turn is not still filed
+   * under a name somebody may give to a new project.
+   */
+  refileSessions(deleted: { projectIds: string[]; taskIds: string[] }, home: { projectId: string; taskId: string }): number {
+    let moved = 0;
+    for (const session of this.sessions.values()) {
+      if (!(session instanceof ChatSession || session instanceof CodingSession)) continue;
+      const filed = session.getHead().metadata as { projectId?: unknown; taskId?: unknown } | undefined;
+      const inProject = typeof filed?.projectId === 'string' && deleted.projectIds.includes(filed.projectId);
+      const inTask = typeof filed?.taskId === 'string' && deleted.taskIds.includes(filed.taskId);
+      if (!inProject && !inTask) continue;
+      session.setScope(home);
+      moved += 1;
+    }
+    return moved;
+  }
+
+  /**
+   * The TODO side of deleting a session, once the session itself is stopped
+   * and gone: its own list goes with it, unless a run that can still come
+   * back is bound into it (a delegate's session, an unfinished workflow run),
+   * when the list is detached and kept whole. Never fails the deletion: a
+   * list that could not be removed stays closed to the deleted session and is
+   * reported here.
+   */
+  private async dropTodoList(id: string): Promise<void> {
+    if (!this.todos) return;
+    try {
+      const outcome = await this.todos.sessionDeleted(id);
+      if (outcome.neededBy.length) console.log(`[SessionManager] ${outcome.list} kept after its session was deleted: still needed by ${outcome.neededBy.join(', ')}.`);
+    } catch (err) {
+      console.warn(`[SessionManager] TODO list of deleted session ${id} was not removed:`, err);
+    }
+  }
+
   async deleteSession(id: string): Promise<boolean> {
     const session = this.sessions.get(id);
+    // Its own TODO list is closed to it first: a turn still unwinding below
+    // is refused from here on, and cannot write the list back once it is gone.
+    this.todos?.revokeSession(id);
     if (!session) {
       // Not live in memory — it is shown from the DB, either as a persisted
       // chat (chat_history) or a workflow run (executions). Try both stores;
@@ -1068,7 +1304,15 @@ export class SessionManager {
       } catch (err) {
         if (!removed) console.warn(`[SessionManager] deleteExecution for unknown session ${id}:`, err);
       }
+      if (removed) await this.dropTodoList(id);
       return removed;
+    }
+    // A turn in flight is stopped, and shutdown waits for it to unwind (a
+    // chat's, a coding run's), so nothing of it is still working afterwards.
+    try {
+      if (['running', 'waiting-input'].includes(session.getHead().status)) session.interrupt('The session was deleted.');
+    } catch (err) {
+      console.warn(`[SessionManager] interrupt error for ${id}:`, err);
     }
     try {
       await session.shutdown();
@@ -1098,6 +1342,8 @@ export class SessionManager {
       }
     }
     this.sessions.delete(id);
+    // Last, with the session stopped (see above) and gone.
+    await this.dropTodoList(id);
     return true;
   }
 
@@ -1126,7 +1372,7 @@ export class SessionManager {
     executor.setAutoPerformTool(true);
   }
 
-  async createCodingSession(params: CodingSessionParams): Promise<string> {
+  async createCodingSession(params: StoredCodingParams): Promise<string> {
     if (!this.chatHistoryStore) throw new Error('Coding sessions require a history store.');
     if (!['codex', 'claude-code'].includes(params.provider)) throw new Error('Unknown coding provider.');
     if (!params.projectDirectory || !path.isAbsolute(params.projectDirectory)) throw new Error('An absolute project directory is required.');
@@ -1142,11 +1388,13 @@ export class SessionManager {
     const id = this.generateId();
     const session = new CodingSession(id, {
       provider: params.provider, projectDirectory: directory, ...scope,
+      ...(params.connectionId ? { connectionId: params.connectionId } : {}),
       access: params.access ?? 'read-only', title: params.title?.slice(0, 200),
       ...(params.skipGitRepoCheck !== undefined ? { skipGitRepoCheck: params.skipGitRepoCheck } : {}),
       ...(params.parentSessionId ? { parentSessionId: params.parentSessionId } : {}),
+      ...(params.todoDelegate === true ? { todoDelegate: true } : {}),
       ...validateCodingSettings(params.provider, params),
-    }, this.chatHistoryStore);
+    }, this.chatHistoryStore, undefined, this.codingRunner, this.codingTitler);
     await session.persist();
     this.sessions.set(id, session);
     return id;
@@ -1206,8 +1454,10 @@ export class SessionManager {
       return { ok: false, error: `This chat has no working directory, and project '${req.scope?.projectId ?? 'general'}' `
         + 'has no default directory. Pass `directory`: the absolute path of the checkout the work belongs in.' };
     }
-    const chosen = await resolveCodingModel(req.provider, req.model, req.effort);
+    // The name comes from a model's own wording: one that matches nothing is refused with the choices.
+    const chosen = await resolveCodingModel(req.provider, req.model, req.effort, undefined, { unknownModel: 'refuse' });
     if (!chosen.ok) return { ok: false, error: `${chosen.error} (list_coding_models shows the choices)` };
+    const todoCaller = getTodoHost() ? getTodoRun() : undefined;
     let id: string;
     try {
       id = await this.createCodingSession({
@@ -1221,13 +1471,33 @@ export class SessionManager {
         taskId: req.scope?.taskId,
         // The chat whose run_coding_agent tool call is running right now.
         parentSessionId: getSessionContext()?.sessionId,
-      } as CodingSessionParams);
+        // Stored with the session: started by a delegation, it works inside
+        // its caller's TODO and never becomes a run with a list of its own.
+        ...(todoCaller ? { todoDelegate: true } : {}),
+      } as StoredCodingParams);
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
     const session = this.sessions.get(id);
     if (!(session instanceof CodingSession)) {
       return { ok: false, error: 'The coding session failed to start.', sessionId: id };
+    }
+    // Its place in the caller's TODO, before it starts: the assignment element
+    // and the binding that confines the run to it, in one transaction. The
+    // binding is keyed by the session's id, so a resumed delegate finds it.
+    // Without one (the write was refused) the delegate may read the TODO and
+    // write nothing.
+    let todoNotice: string | undefined;
+    if (todoCaller) {
+      const assigned = await assignDelegate({
+        caller: todoCaller, runId: id, actorId: id, label: req.provider === 'codex' ? 'Codex' : 'Claude Code',
+        titles: [req.title, getCallDescription(), req.instruction], details: req.instruction, element: req.todo,
+      });
+      if (req.todo && !assigned.element) {
+        await this.deleteSession(id).catch(() => {});
+        return { ok: false, error: `todo: ${assigned.error ?? 'that element could not be assigned.'}` };
+      }
+      if (!assigned.element) todoNotice = `No TODO element could be assigned to this run (${assigned.error ?? 'unknown reason'}): it can read the TODO, not write it.`;
     }
     // Unattended: its caller waits for the run to end, so a run left waiting on
     // nothing but a persistent Monitor must end rather than block it for ever.
@@ -1266,6 +1536,7 @@ export class SessionManager {
     // description — "Codex · high" alone said nothing about which run it was.
     const description = req.title?.trim() || getCallDescription();
     req.emit({ kind: 'started', runId: id, personaId, personaName, instruction: req.instruction, ...(description ? { description } : {}) });
+    if (todoNotice) req.emit({ kind: 'progress', runId: id, personaId, phase: 'notice', message: todoNotice });
     try {
       await session.sendMessage(req.instruction);
       const snapshot = session.getSnapshot();
@@ -1283,6 +1554,9 @@ export class SessionManager {
       // Stop forwarding; the delegated session stays registered/inspectable.
       session.sseInstrumentation.setOnEventCallback(() => {});
       unregister();
+      // What the delegate left in progress goes back to planned with a note,
+      // so the caller can settle it (the store lets no other agent do so).
+      if (todoCaller) await releaseDelegateWork(await session.todoRun(), `${req.provider === 'codex' ? 'Codex' : 'Claude Code'} ended with this still in progress.`);
     }
   };
 
@@ -1292,14 +1566,14 @@ export class SessionManager {
     const config = history.agentConfig;
     if (!config || !['codex', 'claude-code'].includes(String(config.externalProvider))) return null;
     const session = new CodingSession(id, {
-      ...(config as unknown as CodingSessionParams), title: history.title,
+      ...(config as unknown as StoredCodingParams), title: history.title,
       provider: config.externalProvider as CodingSessionParams['provider'],
       ...getWorkspaceRegistry().resolveScope(history),
     }, this.chatHistoryStore, {
       messages: history.messages as unknown as SessionMessage[],
       events: await this.chatHistoryStore.readEventTail(id, SESSION_MEMORY_EVENTS),
       state: history.externalState, createdAt: history.createdAt, updatedAt: history.updatedAt,
-    });
+    }, this.codingRunner, this.codingTitler);
     this.sessions.set(id, session);
     return session;
   }
@@ -1409,6 +1683,32 @@ export class SessionManager {
 
 /** A chat in these states has a turn in flight, which a connection switch stops first. */
 const BUSY_STATUSES = new Set(['running', 'waiting-input']);
+
+/** Whether a chat request needs an executor of ours, which a CLI connection cannot give. */
+function needsExecutorChat(params: CreateChatSessionParams): boolean {
+  return params.coordinator === true || !!params.personaId || params.selfImprovementWorker === true || (params.workflows?.length ?? 0) > 0;
+}
+
+/** What such a request asks for, for the notice and the refusal. */
+function executorChatNeed(params: CreateChatSessionParams): string {
+  if (params.coordinator === true) return 'a coordinator chat';
+  if (params.personaId) return 'a persona';
+  if (params.selfImprovementWorker === true) return 'a self-improvement worker';
+  return 'workflow tools';
+}
+
+/** The caller's mistakes in a CLI chat request, answered 400: an unknown project or task, a directory that is not there. */
+function badCodingRequest(err: unknown, directory: string): unknown {
+  if (!(err instanceof Error) || (err as { status?: number }).status) return err;
+  const code = (err as NodeJS.ErrnoException).code;
+  if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES') {
+    return Object.assign(new Error(`The chat directory ${directory} does not exist or cannot be opened.`), { status: 400 });
+  }
+  if (/^(Project not found\.|Task does not belong to the selected project\.|The project directory must be a directory\.|An absolute project directory is required\.|Invalid )/.test(err.message)) {
+    return Object.assign(err, { status: 400 });
+  }
+  return err;
+}
 
 function restrictImprovementWorker(executor: LLMExecutor): void {
   for (const name of [ADHOC_WORKFLOW_TOOL_NAME, 'run_coding_agent', 'run_subagent', 'run_subagents', 'mcp_attach', 'global_rule_set', 'project_rule_set']) {

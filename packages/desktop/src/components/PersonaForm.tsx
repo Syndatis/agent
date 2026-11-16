@@ -1,6 +1,6 @@
 import AutoFixHigh from '@mui/icons-material/AutoFixHigh';
 import { PersonaConfig } from '@syndatis-agent/core/services/PersonaService';
-import { ConnectionConfig, isConnectionActive } from '@syndatis-agent/core/types/connection';
+import { ConnectionConfig, isConnectionActive, isTextConnection } from '@syndatis-agent/core/types/connection';
 import type { StateGraphConfig } from '@syndatis-agent/core/types/state-machine';
 import React, { useState, useEffect } from 'react';
 
@@ -283,7 +283,9 @@ const PersonaForm: React.FC<PersonaFormProps> = ({
               id="connectionId"
               value={formData.connectionId || ''}
               onChange={(v) => handleInputChange('connectionId', v)}
-              options={connections.map((c) => ({ value: c.id, label: `${c.name} (${c.provider})${isConnectionActive(c) ? '' : ' — inactive'}` }))}
+              // A persona needs an executor: CLI connections (Claude Code, Codex) are not offered.
+              // One already pinned stays listed, so the form shows what is saved.
+              options={connections.filter((c) => isTextConnection(c) || c.id === formData.connectionId).map((c) => ({ value: c.id, label: `${c.name} (${c.provider})${isTextConnection(c) ? '' : ' — CLI, cannot run a persona'}${isConnectionActive(c) ? '' : ' — inactive'}` }))}
               placeholder="Select a connection"
               disabled={isLoading}
               emptyLabel="No connections configured"

@@ -71,6 +71,7 @@ vi.mock('../../src/lib/api', async (importOriginal) => ({
   getConnections: async () => [
     { id: 'conn-1', name: 'Local', provider: 'ollama', model: 'llama' },
   ],
+  getDefaultConnectionId: async () => null,
   getPersonas: async () => [],
   getMcpServers: async () => [],
   getNativePlugins: async () => [],

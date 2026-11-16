@@ -56,6 +56,17 @@ test('launches with the selected task, provider, directory and read-only default
   expect(api.sendSessionMessage).toHaveBeenCalledWith('created', 'Review the parser');
 });
 
+test('the task launcher offers text connections only: a CLI one would start a CLI chat with the Syndatis tools ignored', async () => {
+  vi.mocked(api.getConnections).mockResolvedValue([{ id: 'text', name: 'Text', provider: 'openai' }, { id: 'cc', name: 'My Claude', provider: 'claude-code' }] as never);
+  render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'New task' }));
+  await screen.findByRole('option', { name: 'Text · openai' });
+  expect([...(screen.getByLabelText('Connection') as HTMLSelectElement).options].map((o) => o.value)).toEqual(['', 'text']);
+  // Under the CLI executor there is then no connection to pick: a one-off session, as before.
+  fireEvent.change(screen.getByLabelText('Executor'), { target: { value: 'claude-code' } });
+  expect(screen.queryByLabelText('Connection')).toBeNull();
+});
+
 test('saves a project status and next step through the API', async () => {
   render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" />);
   fireEvent.click(await screen.findByRole('button', { name: 'Update status' }));

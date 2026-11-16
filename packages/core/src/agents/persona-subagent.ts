@@ -47,12 +47,16 @@ import { runWithSkillContext, SkillContext } from '../plugins/builtin/knowledge-
 import { appendProjectContext } from '../plugins/builtin/project-notes/index.js';
 import { createRulesTools } from '../plugins/builtin/rules/index.js';
 import { getNativePluginLoader } from '../plugins/NativePluginLoader.js';
-import { ConnectionInactiveError, ConnectionService } from '../services/ConnectionService.js';
+import { AgentConnectionError, ConnectionInactiveError, ConnectionService } from '../services/ConnectionService.js';
 import { PersonaService, type PersonaConfig } from '../services/PersonaService.js';
 import { appendRules } from '../services/rules.js';
+import {
+  assignDelegate, createHostedTodoTools, getTodoHost, getTodoRun, releaseDelegateWork, runWithTodoRun, todoDigestFor,
+  todoProtocolSection, trackTodoRun, withTodoDigest, type TodoRun,
+} from '../services/todo/host.js';
 import { WorkflowService } from '../services/WorkflowService.js';
 import { getWorkspaceRegistry, getWorkspaceScope } from '../services/workspace/index.js';
-import { isConnectionActive, type ConnectionConfig } from '../types/connection.js';
+import { isAgentProvider, isConnectionActive, type ConnectionConfig } from '../types/connection.js';
 
 import { createAdhocWorkflowTool } from './adhoc-workflow-tool.js';
 import { wrapToolForDescriptive } from './descriptive-tool.js';
@@ -108,6 +112,12 @@ export interface RunPersonaSubagentOptions {
    * base's guidelines, shown in the run's box right after it opens.
    */
   guidelinesNote?: string;
+  /**
+   * The existing TODO element (id or exact title) this assignment carries
+   * out. It becomes the run's assignment element; without it one is added
+   * for the run. Either way the run may write only inside that element.
+   */
+  todo?: string;
 }
 
 /** Native tools a read-only run does not get: each changes the tree, or delegates to something that could. */
@@ -152,20 +162,21 @@ export async function personaConnection(personaId: string): Promise<ConnectionCo
  * The connection a persona runs on: its own, else the default. A deactivated
  * own connection gives way to an active default (`replaced` names it): a
  * connection out of credit is deactivated, and every persona pinned to it
- * must not stop working with it.
+ * must not stop working with it. One pinned to a CLI connection (Claude Code,
+ * Codex), which cannot build an executor, gives way the same way.
  */
-async function connectionFor(own: string | undefined): Promise<{ id?: string; connection: ConnectionConfig | null; replaced?: string }> {
+async function connectionFor(own: string | undefined): Promise<{ id?: string; connection: ConnectionConfig | null; replaced?: string; replacedWhy?: 'inactive' | 'agent' }> {
   // A blank connectionId (e.g. the portable reference personas ship with "")
   // means "use the default" — treat empty/whitespace as absent, not as a value
   // (`??` would let "" win and skip the default-connection fallback).
   const ownId = own?.trim();
-  const defaultId = ConnectionService.getDefaultConnectionId();
+  const defaultId = await ConnectionService.getDefaultExecutorConnectionId();
   const id = ownId || defaultId;
   if (!id) return { connection: null };
   const connection = ((await ConnectionService.getConnection(id)) as ConnectionConfig | null) ?? null;
-  if (connection && !isConnectionActive(connection) && ownId && defaultId && defaultId !== ownId) {
+  if (connection && (!isConnectionActive(connection) || isAgentProvider(connection.provider)) && ownId && defaultId && defaultId !== ownId) {
     const fallback = ((await ConnectionService.getConnection(defaultId).catch(() => null)) as ConnectionConfig | null) ?? null;
-    if (fallback && isConnectionActive(fallback)) return { id: defaultId, connection: fallback, replaced: connection.name || connection.id };
+    if (fallback && isConnectionActive(fallback)) return { id: defaultId, connection: fallback, replaced: connection.name || connection.id, replacedWhy: isAgentProvider(connection.provider) ? 'agent' : 'inactive' };
   }
   return { id, connection };
 }
@@ -305,19 +316,32 @@ export async function runPersonaSubagent(
   if (!isConnectionActive(connection)) {
     return { ok: false, persona: personaId, error: new ConnectionInactiveError(connection).message, turns: 0 };
   }
+  if (isAgentProvider(connection.provider)) {
+    return { ok: false, persona: personaId, error: new AgentConnectionError(connection).message, turns: 0 };
+  }
 
-  const executor = (await ConnectionService.createExecutor(connection)) as BaseLLMExecutor;
-  // Stamps every event this executor emits, which is what lets the parent
-  // attribute interleaved child activity to the right subagent.
-  trySetName(executor, `subagent:${persona.name}`);
+  // Its place in the caller's TODO: the assignment element and the binding
+  // that confines this run to it are written, in one transaction, before the
+  // run exists. With no element (the write was refused) the run starts with
+  // no binding, and the store refuses every write it attempts.
+  const todoCaller = getTodoHost() ? getTodoRun() : undefined;
+  let todoRun: TodoRun | undefined;
+  let todoNotice: string | undefined;
+  if (todoCaller) {
+    const assigned = await assignDelegate({
+      caller: todoCaller, runId, actorId: `persona:${personaId}`, label: persona.name,
+      titles: [options.description, getCallDescription(), instruction], details: instruction, element: options.todo,
+    });
+    if (options.todo && !assigned.element) {
+      return { ok: false, persona: personaId, error: `todo: ${assigned.error ?? 'that element could not be assigned.'}`, turns: 0 };
+    }
+    todoRun = assigned.run;
+    if (!assigned.element) todoNotice = `No TODO element could be assigned to this run (${assigned.error ?? 'unknown reason'}): it can read the TODO, not write it.`;
+  }
 
-  // The user's rules come before the project's notes and AGENTS.md, as in a
-  // chat; a subagent runs in its parent's project (the inherited scope).
-  const protocolPrompt = appendRules(`${basePrompt}\n\n${SUBAGENT_PROTOCOL}`, getWorkspaceScope()?.projectId).prompt;
-  const systemPrompt = options.workingDirectory
-    ? appendProjectContext(protocolPrompt, options.workingDirectory).prompt
-    : protocolPrompt;
-  executor.setSystemPrompt(systemPrompt);
+  // Built inside the try below: a connection that cannot give an executor fails
+  // this run with a result, where a rejection took a whole run_subagents batch with it.
+  let executor!: BaseLLMExecutor;
 
   // Terminator state, flipped from inside the `finalize` tool.
   let finalized = false;
@@ -333,6 +357,9 @@ export async function runPersonaSubagent(
   const workflowChildren = new Set<{ requestInterrupt: (reason?: string) => void }>();
   let turns = 0;
   const skills = new SkillContext();
+  // Alive from here to the end of the run: an element it left in progress is
+  // not stale while it works.
+  const releaseTodoRun = trackTodoRun(runId);
 
   // The subagent's own tools narrate like everything else. The workflow path
   // already wraps inside StateMachineAgent; nothing wrapped a persona
@@ -344,6 +371,22 @@ export async function runPersonaSubagent(
   const wrap = (t: Tool): Tool => (descriptive ? wrapToolForDescriptive(t) : t);
 
   try {
+    executor = (await ConnectionService.createExecutor(connection)) as BaseLLMExecutor;
+    // Stamps every event this executor emits, which is what lets the parent
+    // attribute interleaved child activity to the right subagent.
+    trySetName(executor, `subagent:${persona.name}`);
+
+    // The user's rules come before the project's notes and AGENTS.md, as in a
+    // chat; a subagent runs in its parent's project (the inherited scope).
+    // A delegate gets the short TODO protocol here; its element and the digest
+    // go with the assignment (they change, and the system prompt is cached).
+    const protocolPrompt = appendRules(
+      `${basePrompt}\n\n${SUBAGENT_PROTOCOL}${todoRun ? `\n\n${todoProtocolSection(true)}` : ''}`, getWorkspaceScope()?.projectId).prompt;
+    const systemPrompt = options.workingDirectory
+      ? appendProjectContext(protocolPrompt, options.workingDirectory).prompt
+      : protocolPrompt;
+    executor.setSystemPrompt(systemPrompt);
+
     await attachPersonaTools(executor, persona, host, personaId, runId);
     // The knowledge-base protocol rides the system prompt of every persona
     // that carries the plugin's tools: query before relying on how something
@@ -410,10 +453,13 @@ export async function runPersonaSubagent(
       if (options.guidelinesNote) {
         host.emit({ kind: 'progress', runId, personaId, phase: 'notice', message: options.guidelinesNote });
       }
+      if (todoNotice) host.emit({ kind: 'progress', runId, personaId, phase: 'notice', message: todoNotice });
       if (resolved.replaced) {
         host.emit({
           kind: 'progress', runId, personaId, phase: 'notice',
-          message: `Its connection '${resolved.replaced}' is deactivated; it runs on the default connection '${connection.name || connection.id}'.`,
+          message: resolved.replacedWhy === 'agent'
+            ? `Its connection '${resolved.replaced}' runs a CLI and cannot run a persona; it runs on the default connection '${connection.name || connection.id}'.`
+            : `Its connection '${resolved.replaced}' is deactivated; it runs on the default connection '${connection.name || connection.id}'.`,
         });
       }
     }
@@ -430,7 +476,7 @@ export async function runPersonaSubagent(
     });
     executor.setSystemPrompt(appendKnowledgeContext(executor.getSystemPrompt() ?? systemPrompt, describeWorkspaceScope(),
       { protocol: false, skills: skills.section }).prompt);
-    const result = await runWithSkillContext(skills, () => runWithWorkingDirectory(options.workingDirectory, () =>
+    const result = await runWithTodoRun(todoRun, () => runWithSkillContext(skills, () => runWithWorkingDirectory(options.workingDirectory, () =>
       runWithSubagentHost(nested, async (): Promise<SubagentResult> => {
         let prompt = options.readOnly ? `${READ_ONLY_PREFACE}\n\n${instruction}` : instruction;
         let lastContent = '';
@@ -447,7 +493,7 @@ export async function runPersonaSubagent(
           try {
             const streamingStartedAt = Date.now();
             let lastHeartbeat = streamingStartedAt;
-            const response = await executor.executeStreaming(prompt, () => {
+            const response = await executor.executeStreaming(withTodoDigest(prompt, await todoDigestFor(todoRun)), () => {
               const now = Date.now();
               if (host && now - lastHeartbeat >= 30_000) {
                 lastHeartbeat = now;
@@ -557,7 +603,7 @@ export async function runPersonaSubagent(
         const delivered = report && report.trim() ? report : lastContent;
         return { ok: true, persona: personaId, report: delivered, turns };
       }),
-    ));
+    )));
 
     host?.emit(
       result.ok
@@ -571,13 +617,17 @@ export async function runPersonaSubagent(
     return { ok: false, persona: personaId, error: message, turns };
   } finally {
     await skills.dispose().catch(() => {});
+    // What it left in progress goes back to planned with a note, so its
+    // caller can settle it; then the run no longer counts as alive.
+    await releaseDelegateWork(todoRun, `${persona.name} ended with this still in progress.`);
+    releaseTodoRun();
     unregisterCancel?.();
     try {
-      executor.setInstrumentation(null);
+      executor?.setInstrumentation(null);
     } catch {
       /* not all executors accept a null instrumentation */
     }
-    executor.clearTools();
+    executor?.clearTools();
     try {
       answererExecutor?.clearTools();
     } catch {
@@ -743,6 +793,13 @@ export async function runPersonaSubagent(
         ),
       );
     }
+
+    // The TODO tools, whatever the persona's plugin list or curated tool list
+    // says: an installed persona still names the retired task list. They act
+    // for the run named above, so this run writes only inside its assignment.
+    // A read-only run keeps them: read-only is about the working tree. Only
+    // where a host runs a store for them.
+    for (const tool of getTodoHost() ? createHostedTodoTools() : []) addUnlessShadowed(target, wrap(tool));
 
     // The user's rules: anyone may read them; changing one takes a run that
     // may write, and a persona whose tool list is curated must name the tool.

@@ -1,0 +1,41 @@
+import { afterEach, expect, test, vi } from 'vitest';
+
+import { withoutCliDuplicates } from '../../src/lib/cli-native-tools.js';
+import { AgentConnectionError, ConnectionService } from '../../src/services/ConnectionService.js';
+import { isAgentProvider, isLLMProvider, isTextConnection, type ConnectionConfig } from '../../src/types/connection.js';
+
+const agent: ConnectionConfig = { id: 'cli', name: 'CLI', provider: 'codex' };
+const text: ConnectionConfig = { id: 'text', name: 'Text', provider: 'openai' };
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+
+test('agent providers are chat providers and refuse executor construction and testing', async () => {
+  expect(isAgentProvider('codex')).toBe(true);
+  expect(isAgentProvider('claude-code')).toBe(true);
+  expect(isAgentProvider(undefined)).toBe(false);
+  expect(isLLMProvider('claude-code')).toBe(true);
+  expect([agent, text, { provider: 'openai-tts' }, null].map((c) => isTextConnection(c as never))).toEqual([false, true, false, false]);
+  expect(await ConnectionService.validateConnection(agent)).toEqual({ isValid: true, errors: [] });
+  expect((await ConnectionService.validateConnection({ ...agent, reasoningEffort: 3 })).isValid).toBe(false);
+  await expect(ConnectionService.createExecutor(agent)).rejects.toBeInstanceOf(AgentConnectionError);
+  await expect(ConnectionService.testConnection(agent)).rejects.toBeInstanceOf(AgentConnectionError);
+  expect(await ConnectionService.probeModalities(agent)).toMatchObject({ image: false, audio: false, source: 'manual' });
+});
+
+test('executor defaults prefer active text, then environment, then first active text, or none', async () => {
+  vi.spyOn(ConnectionService, 'getDefaultConnectionId').mockReturnValue(agent.id);
+  vi.spyOn(ConnectionService, 'getConnection').mockImplementation(async (id) => id === agent.id ? agent : id === text.id ? text : null);
+  const listing = vi.spyOn(ConnectionService, 'listConnections').mockResolvedValue([agent, { ...text, active: false }]);
+  vi.stubEnv('DEFAULT_CONNECTION_ID', text.id);
+  expect(await ConnectionService.getDefaultExecutorConnectionId()).toBe(text.id);
+  vi.stubEnv('DEFAULT_CONNECTION_ID', 'missing');
+  expect(await ConnectionService.getDefaultExecutorConnectionId()).toBeUndefined();
+  listing.mockResolvedValue([agent, text]);
+  expect(await ConnectionService.getDefaultExecutorConnectionId()).toBe(text.id);
+  vi.mocked(ConnectionService.getDefaultConnectionId).mockReturnValue(text.id);
+  expect(await ConnectionService.getDefaultExecutorConnectionId()).toBe(text.id);
+});
+
+test('filters the tools both CLIs provide themselves but keeps shared knowledge and TODO', () => {
+  const tools = ['fs_read', 'shell_exec', 'task_list', 'todo_list', 'kb_query', 'deliverable_publish'].map((name) => ({ name }));
+  expect(withoutCliDuplicates(tools).map((t) => t.name)).toEqual(['todo_list', 'kb_query', 'deliverable_publish']);
+});

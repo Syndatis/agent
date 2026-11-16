@@ -15,8 +15,11 @@ export default defineConfig({
     // looks up guidelines, so the engine command points nowhere and its
     // database at a temp path (tests install an in-memory store instead).
     // Consolidation's schedule is off and its state file temporary: a test
-    // that starts the server must not sweep anything on a timer.
-    env: { SYNDATIS_RULES_FILE: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'rules.json'), SYNDATIS_HISTORY_DIR: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'history'), SYNDATIS_ARTIFACTS_DIR: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'artifacts'), SYNDATIS_KB_COMMAND: 'syndatis-no-knowledge-engine-in-tests', SYNDATIS_KB_DB_PATH: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'knowledge'), SYNDATIS_KB_CONSOLIDATION_DISABLED: '1', SYNDATIS_DISK_WATCH_DISABLED: '1', SYNDATIS_DISK_CONFIG_FILE: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'disk.json'), SYNDATIS_KB_CONSOLIDATION_FILE: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'knowledge-consolidation.json') },
+    // that starts the server must not sweep anything on a timer. The TODO
+    // store is a file under the project's scratch directory, never the
+    // user's ~/.synagent/todos.sqlite; so is the record of project and task
+    // deletions that stopped part-way.
+    env: { SYNDATIS_TODO_DB: new URL('../../.synagent/scratch/todo-b/vitest-' + process.pid + '/todos.sqlite', import.meta.url).pathname, SYNDATIS_WORKSPACE_DELETIONS_FILE: new URL('../../.synagent/scratch/todo-b/vitest-' + process.pid + '/workspace-deletions.json', import.meta.url).pathname, SYNDATIS_RULES_FILE: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'rules.json'), SYNDATIS_HISTORY_DIR: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'history'), SYNDATIS_ARTIFACTS_DIR: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'artifacts'), SYNDATIS_KB_COMMAND: 'syndatis-no-knowledge-engine-in-tests', SYNDATIS_KB_DB_PATH: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'knowledge'), SYNDATIS_KB_CONSOLIDATION_DISABLED: '1', SYNDATIS_DISK_WATCH_DISABLED: '1', SYNDATIS_DISK_CONFIG_FILE: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'disk.json'), SYNDATIS_KB_CONSOLIDATION_FILE: join(tmpdir(), `syndatis-vitest-${process.pid}`, 'knowledge-consolidation.json') },
     // Discover unit + integration + workflow-integration tests.
     include: [
       'test/unit/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts,jsx,tsx}',

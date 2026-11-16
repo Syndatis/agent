@@ -153,6 +153,8 @@ export interface SubagentHost {
     model?: string;
     /** Reasoning effort (`low` … `xhigh`, `max`); the model's default when absent. */
     effort?: string;
+    /** The existing TODO element (id or exact title) the agent is to carry out; one is added for it when absent. */
+    todo?: string;
   }): Promise<{ ok: boolean; report?: string; sessionId?: string; error?: string; model?: string; effort?: string }>;
 
   /**

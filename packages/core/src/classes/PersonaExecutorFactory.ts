@@ -15,10 +15,10 @@ import {
   collectAdapterHeaders,
   createAdapterContext,
 } from '../services/ConnectionAdapters.js';
-import { ConnectionService } from '../services/ConnectionService.js';
+import { AgentConnectionError, ConnectionService } from '../services/ConnectionService.js';
 import { FileService } from '../services/FileService.js';
 import { AgentConfig } from '../types/agent.js'
-import type { ConnectionConfig, LLMProvider, SpeechProvider } from '../types/connection.js';
+import { isAgentProvider, type ConnectionConfig, type LLMProvider, type SpeechProvider } from '../types/connection.js';
 
 let __filename, __dirname;
 try {
@@ -106,6 +106,13 @@ export class PersonaExecutorFactory {
      // Create the appropriate executor based on provider
      let executor: BaseLLMExecutor;
      const provider = config.provider || 'openai';
+
+     // A CLI connection (Claude Code, Codex) has no executor. Refused here,
+     // before any client is built: the switch below would turn it into an
+     // OpenAI executor pointed at api.openai.com.
+     if (isAgentProvider(provider)) {
+       throw new AgentConnectionError({ ...(connectionConfig ?? {}), name: connectionConfig?.name ?? provider, provider } as ConnectionConfig);
+     }
 
      // Provider quirks must apply on THIS path too. Workflows and personas
      // build their executor here rather than through

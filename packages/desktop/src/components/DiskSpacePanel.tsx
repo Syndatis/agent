@@ -1,4 +1,4 @@
-import { isConnectionActive, isLLMProvider } from '@syndatis-agent/core/types/connection';
+import { isConnectionActive, isTextConnection } from '@syndatis-agent/core/types/connection';
 import React, { useCallback, useEffect, useState } from 'react';
 
 import {
@@ -74,7 +74,7 @@ export default function DiskSpacePanel({ onClose, onOpenSession }: { onClose: ()
   useEffect(() => {
     void load();
     getConnections()
-      .then((all) => setConnections(all.filter((c) => isLLMProvider(c.provider) && isConnectionActive(c))))
+      .then((all) => setConnections(all.filter((c) => isTextConnection(c) && isConnectionActive(c))))
       .catch(() => {});
     const timer = setInterval(() => { if (!document.hidden) void load(); }, 10_000);
     return () => clearInterval(timer);

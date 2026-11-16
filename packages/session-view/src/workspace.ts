@@ -25,6 +25,7 @@ export interface ExecutorModelCatalog {
   warning?: string;
 }
 export interface CodingSessionParams extends ExecutionSettings {
+  connectionId?: string;
   provider: CodingProvider;
   projectDirectory: string;
   projectId?: string;
