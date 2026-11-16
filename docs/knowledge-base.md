@@ -579,6 +579,16 @@ lists at most 0.65). A run reuses its decision for an identical assignment.
 `guideline_add` is for a rule whose absence cost real time twice: one
 sentence, after `guideline_search` found nothing like it.
 
+A subagent that Claude Code starts with its own `Agent` tool is no delegation
+of ours, yet it gets the same briefing (`server/services/coding/subagents.ts`).
+A `PreToolUse` hook puts its prompt through `withGuidelines` (provider
+`claude-code`). The default text connection's model picks the guidelines,
+since the model behind the CLI cannot be asked a side question; with no such
+connection, keyword matching picks them. The skills selected for the prompt
+go with them. A `SubagentStart` hook adds the rules, the knowledge protocol
+and the skills catalogue, which the parent reads in its system prompt and a
+subagent does not get.
+
 A guideline whose `applies:` keywords name a coding agent (`claude-code`,
 `codex`) goes only to delegations to that agent (`suitsProvider`); a persona
 subagent gets it regardless, and the decision cache is keyed by provider. In

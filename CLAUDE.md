@@ -648,6 +648,25 @@ streaming input (`CodingInput`).
   them as the parent's own steps made a background reviewer's work look like
   the parent carrying on after it had said it was done. `forwardSubagentText`
   is on, so the box has the subagent's text as well as its tool calls.
+- **Claude Code's own subagents are briefed like our delegates**
+  (`services/coding/subagents.ts`). A subagent started with the `Agent` tool
+  reaches the knowledge tools through the parent's lease, but it never sees the
+  parent's system prompt, and `withGuidelines` ran only for `run_subagent` /
+  `run_coding_agent`. So no rule, knowledge instruction or guideline could
+  reach the six background subagents of `sess_1000000000000_00000000`. Now a `SubagentStart` hook gives each one the
+  rules, the knowledge instructions, a TODO line ("the plan is your
+  parent's") and the skills catalogue. A `PreToolUse` hook on `Agent` (runs
+  that may write only) appends the guidelines and relevant knowledge that fit
+  the prompt, and the skills selected for it. The guidelines are picked by the
+  default text connection's model, or by keyword matching when there is none.
+  What was added shows as a notice in the subagent's box. **Under
+  `permissionMode: 'auto'` a hook that changes a call's input must also allow
+  it**: the classifier reviewed the input as the model wrote it, so without
+  the allow it refuses the call and tells the model to send it again (CLI
+  2.1.322). The hook allows a call only when it changed the prompt. The
+  subagent's own tool calls are still reviewed. `SubagentStart` is told the
+  agent's id and type, never its prompt, so per-assignment text has to go
+  through the `Agent` call.
 
 Code navigation: `find_symbol` / `referencing_symbols` directory scans parse
 only files whose text contains the name (a whole-llama.cpp scan: 57 s → 0.4 s,

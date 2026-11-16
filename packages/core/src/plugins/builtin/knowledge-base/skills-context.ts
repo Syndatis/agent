@@ -78,6 +78,11 @@ export class SkillContext {
     }
   }
 
+  /** The procedures applied so far, without the catalogue. */
+  get procedures(): string {
+    return [...this.active.values()].map((s) => s.section).join('\n\n');
+  }
+
   private assemble(bodies: string[], catalogue = true): string {
     return [catalogue ? this.catalogue : '', ...bodies].filter(Boolean).join('\n\n');
   }

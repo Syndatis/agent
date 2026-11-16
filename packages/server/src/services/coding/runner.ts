@@ -13,6 +13,7 @@ import { todoWiderListsLine } from '../TodoService.js';
 import { nextCronFire } from './cron.js';
 import { DEFAULT_CODING_MODELS } from './defaults.js';
 import { withClaudeKnowledge } from './knowledge.js';
+import { defaultConnectionModel, SUBAGENT_TODO_LINE, SubagentBriefing, withClaudeSubagents } from './subagents.js';
 import { CODEX_PLAN_OFF, CODEX_TODO_LINE, CodexPlanWatch, withClaudeTodo } from './todo.js';
 
 export interface CodingRun extends CodingSessionParams {
@@ -149,7 +150,15 @@ export type CodingRunner = (
  * `developerInstructions`: fixed instructions for a CLI that has a channel of
  * its own for them (Codex), kept out of `instructions`.
  */
-export type CodingLease = KnowledgeMcpLease & { developerInstructions?: string };
+export type CodingLease = KnowledgeMcpLease & {
+  developerInstructions?: string;
+  /**
+   * What each subagent Claude Code starts is told at its start: the rules and
+   * the knowledge instructions, which reach the main agent through its system
+   * prompt and a subagent not at all.
+   */
+  subagentInstructions?: string;
+};
 
 export function codexArgs(run: CodingRun, knowledge?: CodingLease): string[] {
   const args = ['exec', '-c', 'approval_policy="on-request"', '-c', 'approvals_reviewer="auto_review"', '-c', `sandbox_mode="${run.access ?? 'read-only'}"`];
@@ -231,7 +240,8 @@ export function createCodingRunner(providers: Partial<Record<CodingRun['provider
     const todo = run.todo ? [todoProtocolSection(run.todo.scope.requireBinding === true), todoWiderListsLine(run.todo)].filter(Boolean).join('\n') : '';
     const developerInstructions = todo && run.provider === 'codex' ? `${todo}\n${CODEX_TODO_LINE}` : undefined;
     const instructions = [rules, knowledge.instructions, ...(todo && !developerInstructions ? [todo] : [])].filter(Boolean).join('\n\n');
-    const lease: CodingLease = { ...knowledge, instructions, ...(developerInstructions ? { developerInstructions } : {}) };
+    const subagentInstructions = [rules, knowledge.instructions, ...(run.todo ? [SUBAGENT_TODO_LINE] : [])].filter(Boolean).join('\n\n');
+    const lease: CodingLease = { ...knowledge, instructions, subagentInstructions, ...(developerInstructions ? { developerInstructions } : {}) };
     try {
       const provider = providers[run.provider];
       if (provider) return await provider(run, emit, permission, signal, lease, askQuestion);
@@ -321,6 +331,8 @@ interface SubagentRun {
  */
 class ClaudeRelay {
   readonly runs = new Map<string, SubagentRun>();
+  /** Notices for a subagent whose start this stream has not shown yet. */
+  private early = new Map<string, string[]>();
   /** Task ids of background work the last finished turn left in flight. */
   pending = new Set<string>();
   private settled = new Set<string>();
@@ -386,6 +398,20 @@ class ClaudeRelay {
     }
   }
 
+  /**
+   * A notice in the box of the subagent the `Agent` call `toolUseId` starts.
+   * The hook that sends it runs before or after the stream shows the call;
+   * held until then, it follows the box's start rather than opening one.
+   */
+  notice(toolUseId: string, message: string): void {
+    const run = this.runs.get(toolUseId);
+    if (!run) {
+      this.early.set(toolUseId, [...(this.early.get(toolUseId) ?? []), message]);
+      return;
+    }
+    this.emit({ type: 'subagent_progress', data: { ...this.ids(toolUseId, run), phase: 'notice', message } });
+  }
+
   /** End every run still open, as failed with `error` when one is given. */
   finishAll(error?: string): void {
     for (const id of this.runs.keys()) this.finish(id, !error, error);
@@ -426,6 +452,9 @@ class ClaudeRelay {
     const run: SubagentRun = { personaId: seed.personaId, personaName: seed.personaName, background: seed.background ?? true, finished: false };
     this.runs.set(id, run);
     this.emit({ type: 'subagent_started', data: { ...this.ids(id, run), personaName: run.personaName, instruction: seed.instruction ?? run.personaName } });
+    const early = this.early.get(id);
+    this.early.delete(id);
+    for (const message of early ?? []) this.notice(id, message);
     return run;
   }
 
@@ -522,7 +551,7 @@ class WakeupSchedule {
   }
 }
 
-async function runClaude(run: CodingRun, emit: CodingEmitter, permission: PermissionRequest, signal: AbortSignal, knowledge: KnowledgeMcpLease, askQuestion?: AskQuestion): Promise<void> {
+async function runClaude(run: CodingRun, emit: CodingEmitter, permission: PermissionRequest, signal: AbortSignal, knowledge: CodingLease, askQuestion?: AskQuestion): Promise<void> {
   let child: ChildProcess | undefined;
   const input = run.input ?? new CodingInput();
   if (!run.input) input.push(run.prompt);
@@ -538,7 +567,18 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
     stopCrons = Array.isArray(reported.session_crons) ? reported.session_crons : [];
     return { continue: true };
   };
-  const options: Options = withClaudeKnowledge(withClaudeTodo({
+  const relay = new ClaudeRelay(emit);
+  const projectId = run.projectId ?? 'general';
+  const subagents = new SubagentBriefing({
+    context: knowledge.subagentInstructions ?? knowledge.instructions,
+    scope: { projectId, taskId: run.taskId ?? `${projectId}:default` },
+    sessionId: run.sessionId ?? 'coding-task',
+    workingDirectory: run.projectDirectory,
+    signal,
+    model: defaultConnectionModel,
+    notice: (toolUseId, message) => relay.notice(toolUseId, message),
+  });
+  const options: Options = withClaudeSubagents(withClaudeKnowledge(withClaudeTodo({
     spawnClaudeCodeProcess: (options) => {
       const command = withParentDeathSignal(options.command, options.args);
       const process = spawn(command.command, command.args, {
@@ -582,12 +622,11 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
       ...(askQuestion ? { PreToolUse: [{ hooks: [askUserQuestionHook] }] } : {}),
     },
     abortController: new AbortController(),
-  }, !!run.todo), knowledge);
+  }, !!run.todo), knowledge), subagents, run.access === 'workspace-write');
   const abort = () => options.abortController!.abort();
   signal.addEventListener('abort', abort, { once: true });
   if (signal.aborted) abort();
 
-  const relay = new ClaudeRelay(emit);
   // Which background tasks are Monitors. Claude Code reports a Monitor to the
   // Stop hook as type `shell`, like a real background job, so the type cannot
   // tell a watcher from work: it is recognised from the Monitor call itself.
@@ -760,6 +799,7 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
     signal.removeEventListener('abort', abort);
     stream.close();
     await reapChild(child);
+    await subagents.dispose();
   }
 }
 
