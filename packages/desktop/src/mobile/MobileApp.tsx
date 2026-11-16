@@ -1,14 +1,15 @@
 /**
  * The mobile shell, for the phone's browser and the Android app alike: four
  * tabs — Now (what is running, what needs the user, the timeline), Sessions,
- * Ask (the dashboard's chat) and Settings — with a session, the launcher or a
- * project's page opened over them. Android's back gesture closes what was
- * opened. Detects the speech engine and hands it to every composer.
+ * Ask (the dashboard's chat) and Settings — with a session, the launcher, a
+ * project's page (or every project's) or one of the desktop's editors opened
+ * over them. Android's back gesture closes what was opened. Detects the
+ * speech engine and hands it to every composer.
  */
 import React, { useCallback, useEffect, useState } from 'react';
 
 import WorkspaceHub from '../components/WorkspaceHub';
-import { getDashboardChat } from '../lib/api';
+import { getDashboardChat, type WorkspaceScope } from '../lib/api';
 import { errorText } from '../lib/error-text';
 import { readDashboardLink, readProjectLink, readSessionLink, updateProjectLink, updateSessionLink } from '../lib/session-links';
 import { detectSpeechBackend, type SpeechBackend } from '../lib/speech';
@@ -18,6 +19,7 @@ import { useDashboard } from '../lib/useDashboard';
 import { AskIcon, BackIcon, NowIcon, SessionsIcon, SettingsIcon } from './icons';
 import styles from './mobile.module.css';
 import { MobileLauncher } from './MobileLauncher';
+import { MobileManage, type ManageKind } from './MobileManage';
 import { MobileNow } from './MobileNow';
 import { MobileSessions } from './MobileSessions';
 import { MobileSessionView } from './MobileSessionView';
@@ -25,7 +27,12 @@ import { MobileSettings, SPEECH_LANGUAGE_KEY, WEB_DICTATION_KEY, readSpeechLangu
 import now from './now.module.css';
 
 type Tab = 'now' | 'sessions' | 'ask' | 'settings';
-type Opened = { name: 'session'; id: string } | { name: 'workspace'; projectId: string } | { name: 'new' };
+type Opened =
+  | { name: 'session'; id: string }
+  /** A project's overview; '' for every project's. */
+  | { name: 'workspace'; projectId: string }
+  | { name: 'new'; scope?: WorkspaceScope }
+  | { name: 'manage'; what: ManageKind };
 
 const REASONING_KEY = 'syndatis.mobile.showReasoning';
 const TAB_KEY = 'syndatis.mobile.tab';
@@ -173,18 +180,24 @@ export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> 
             onToggleReasoning={toggleReasoning}
             onBack={close}
             onOpenProject={(projectId) => open({ name: 'workspace', projectId })}
+            onDeleted={close}
           />
         )}
         {opened.name === 'workspace' && (
           <div className={styles.screen}>
             <header className={styles.topBar}>
               <button type="button" className={styles.iconButton} onClick={close} aria-label="Back"><BackIcon /></button>
-              <div className={styles.topTitle}>Project</div>
+              <div className={styles.topTitle}>{opened.projectId ? 'Project' : 'Projects'}</div>
             </header>
-            <WorkspaceHub projectId={opened.projectId} onNewChat={() => open({ name: 'new' })} onOpenSession={openSession} />
+            <WorkspaceHub projectId={opened.projectId || undefined} onNewChat={(scope) => open({ name: 'new', scope })} onOpenSession={openSession} />
           </div>
         )}
-        {opened.name === 'new' && <MobileLauncher onCreated={(id) => setOpened({ name: 'session', id })} onCancel={close} />}
+        {opened.name === 'new' && (
+          <MobileLauncher initialScope={opened.scope} onCreated={(id) => setOpened({ name: 'session', id })} onCancel={close} />
+        )}
+        {opened.name === 'manage' && (
+          <MobileManage what={opened.what} onClose={close} onOpenSession={(id) => setOpened({ name: 'session', id })} />
+        )}
       </div>
     );
   }
@@ -192,10 +205,23 @@ export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> 
   return (
     <div className={styles.shell} data-testid="mobile-shell">
       {tab === 'now' && (
-        <MobileNow dashboard={dashboard} completions={completions} onOpenSession={openSession} onNew={() => open({ name: 'new' })} speech={usableSpeech} speechLanguage={speechLanguage || undefined} />
+        <MobileNow
+          dashboard={dashboard}
+          completions={completions}
+          onOpenSession={openSession}
+          onNew={() => open({ name: 'new' })}
+          onOpenDisk={() => open({ name: 'manage', what: 'disk' })}
+          speech={usableSpeech}
+          speechLanguage={speechLanguage || undefined}
+        />
       )}
       {tab === 'sessions' && (
-        <MobileSessions onOpen={openSession} onNew={() => open({ name: 'new' })} refreshToken={refreshToken} />
+        <MobileSessions
+          onOpen={openSession}
+          onNew={() => open({ name: 'new' })}
+          onOpenProject={(projectId) => open({ name: 'workspace', projectId })}
+          refreshToken={refreshToken}
+        />
       )}
       {tab === 'ask' && (askId ? (
         <MobileSessionView
@@ -221,6 +247,7 @@ export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> 
           onWebDictation={changeWebDictation}
           onSpeechPrepared={() => setSpeechEpoch((n) => n + 1)}
           onServerChanged={() => { setRefreshToken((t) => t + 1); void dashboard.refresh(); }}
+          onManage={(what) => open({ name: 'manage', what })}
         />
       )}
       <nav className={now.tabbar} aria-label="Sections">

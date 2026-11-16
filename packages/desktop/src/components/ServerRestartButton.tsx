@@ -5,7 +5,8 @@ import { restartServer, waitForServerRestart } from '../lib/api';
 
 import styles from './Sidebar.module.css';
 
-export default function ServerRestartButton() {
+/** Restart the server and wait for it to come back; `busy` until it answers again. */
+export function useServerRestart(): { busy: boolean; error: string; restart: () => Promise<void> } {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const abort = useRef<AbortController | null>(null);
@@ -24,6 +25,11 @@ export default function ServerRestartButton() {
       if (!controller.signal.aborted) setBusy(false);
     }
   };
+  return { busy, error, restart };
+}
+
+export default function ServerRestartButton() {
+  const { busy, error, restart } = useServerRestart();
   return <div className={styles.commandSlot}>
     <button className={`${styles.commandButton} ${busy ? styles.commandBusy : ''}`} disabled={busy} onClick={() => void restart()} title={busy ? 'Restarting…' : 'Restart server'}>
       <RestartAlt fontSize="small" /><span>{busy ? 'Restarting…' : 'Restart server'}</span>

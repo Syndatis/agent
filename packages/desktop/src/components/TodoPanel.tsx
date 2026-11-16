@@ -16,7 +16,12 @@
  * another list.
  *
  * Elements are named by title. Their ids never reach the screen. Notes are
- * the authors' own words and are shown as written.
+ * the authors' own words and are shown as written, folded under each element
+ * (with its details and done-when) until the user opens them. The fold says
+ * how many there are and when the latest was written.
+ *
+ * The `sheet` variant fills its container (the phone's TODO tab): no rail and
+ * no hide button, since the tab itself is the way in and out.
  *
  * A working directory that still holds the task list kept before the TODO
  * gets one note saying where that file is and that nothing was imported from
@@ -37,10 +42,13 @@ import styles from './TodoPanel.module.css';
 
 export interface TodoPanelProps {
   state: TodoSyncState;
-  preference: TodoPanelPreference;
-  onPreferenceChange: (value: TodoPanelPreference) => void;
+  /** The side column's stored preference. A sheet is always open. */
+  preference?: TodoPanelPreference;
+  onPreferenceChange?: (value: TodoPanelPreference) => void;
   /** Put another of the session's lists on display. Without it the panel shows the session's own list only. */
   onSelectScope?: (scope: TodoScopeKind) => void;
+  /** `side`: the column at the session window's edge (default). `sheet`: fills its container. */
+  variant?: 'side' | 'sheet';
 }
 
 const SCOPE_LABEL: Record<TodoScopeKind, string> = { session: 'Session', task: 'Task', project: 'Project' };
@@ -80,7 +88,8 @@ const LegacyHint: React.FC<{ legacy: TodoLegacyTasks; onDismiss: () => void; cla
   );
 };
 
-const TodoPanel: React.FC<TodoPanelProps> = ({ state, preference, onPreferenceChange, onSelectScope }) => {
+const TodoPanel: React.FC<TodoPanelProps> = ({ state, preference = 'open', onPreferenceChange, onSelectScope, variant = 'side' }) => {
+  const sheet = variant === 'sheet';
   const sessionList = state.snapshot;
   const selected = state.selected;
   // The one list on display, and only it: the tree, the counts and the blockers' titles all come from this snapshot.
@@ -99,9 +108,9 @@ const TodoPanel: React.FC<TodoPanelProps> = ({ state, preference, onPreferenceCh
   const [legacyOpen, setLegacyOpen] = useState(false);
 
   // An explicit hide wins over everything, a first element included.
-  if (preference === 'hidden') return null;
+  if (!sheet && preference === 'hidden') return null;
 
-  const hide = (
+  const hide = sheet || !onPreferenceChange ? null : (
     <button
       type="button"
       className={styles.hide}
@@ -115,14 +124,18 @@ const TodoPanel: React.FC<TodoPanelProps> = ({ state, preference, onPreferenceCh
   const scopes = onSelectScope ? state.scopes : [];
   const widerScopes = scopes.filter((entry) => entry.scope !== 'session');
 
-  if (selected === 'session' && (!sessionList || sessionList.elements.length === 0)) {
-    const why = state.unavailable
-      ? 'This server has no TODO list.'
-      : state.error
-        ? `The TODO list could not be loaded: ${state.error}`
-        : state.loading
-          ? 'Loading the TODO list…'
+  const sessionEmpty = selected === 'session' && (!sessionList || sessionList.elements.length === 0);
+  const why = state.unavailable
+    ? 'This server has no TODO list.'
+    : state.error
+      ? `The TODO list could not be loaded: ${state.error}`
+      : state.loading
+        ? 'Loading the TODO list…'
+        : sheet
+          ? 'Nothing on the TODO list yet.'
           : 'Nothing on the TODO list yet. It opens here when the first element is added.';
+
+  if (sessionEmpty && !sheet) {
     return (
       <aside className={styles.rail} data-testid="todo-rail" aria-label="TODO list, empty" title={why}>
         {hide}
@@ -172,7 +185,7 @@ const TodoPanel: React.FC<TodoPanelProps> = ({ state, preference, onPreferenceCh
     setFolds((prev) => ({ ...prev, [node.element.id]: !isFolded(node) }));
 
   return (
-    <aside className={styles.panel} data-testid="todo-panel" data-scope={selected} aria-label="TODO list">
+    <aside className={`${styles.panel} ${sheet ? styles.sheet : ''}`} data-testid="todo-panel" data-scope={selected} aria-label="TODO list">
       <div className={styles.head}>
         <span className={styles.headTitle}>TODO</span>
         <span className={styles.headCounts} data-testid="todo-counts">
@@ -213,7 +226,11 @@ const TodoPanel: React.FC<TodoPanelProps> = ({ state, preference, onPreferenceCh
         </div>
       )}
       <div className={styles.scroll}>
-        {!shown ? (
+        {sessionEmpty ? (
+          <div className={styles.empty} data-testid="todo-empty">
+            {why}
+          </div>
+        ) : !shown ? (
           <div className={styles.empty} data-testid="todo-empty">
             {state.error ? 'This list could not be loaded.' : 'Loading…'}
           </div>
@@ -242,11 +259,10 @@ const TodoRow: React.FC<{
   const { element, flags } = node;
   const hasChildren = node.children.length > 0;
   const folded = hasChildren && isFolded(node);
-  const [allNotes, setAllNotes] = useState(false);
+  // Notes, details and done-when stay folded until asked for, element by element.
+  const [notesOpen, setNotesOpen] = useState(false);
   const notes = element.notes;
-  const shownNotes = allNotes ? notes : notes.slice(-1);
-  const earlier = notes.length - 1;
-  const hasMore = earlier > 0 || !!element.details || !!element.doneWhen;
+  const fold = notesFoldLabel(notes, !!element.details || !!element.doneWhen);
 
   return (
     <li className={styles.item} data-testid="todo-element" data-status={element.status}>
@@ -300,27 +316,33 @@ const TodoRow: React.FC<{
             <strong>Outcome:</strong> {element.outcome}
           </div>
         )}
-        {allNotes && element.details && <div className={styles.meta}>{element.details}</div>}
-        {allNotes && element.doneWhen && (
+        {fold && (
+          <button
+            type="button"
+            className={styles.notesToggle}
+            data-testid="todo-notes-toggle"
+            aria-expanded={notesOpen}
+            aria-label={`${fold} — ${element.title}`}
+            onClick={() => setNotesOpen((v) => !v)}
+          >
+            <span className={styles.notesCaret} aria-hidden="true">
+              {notesOpen ? '▾' : '▸'}
+            </span>
+            {fold}
+          </button>
+        )}
+        {notesOpen && element.details && <div className={styles.meta}>{element.details}</div>}
+        {notesOpen && element.doneWhen && (
           <div className={styles.meta}>
             <strong>Done when:</strong> {element.doneWhen}
           </div>
         )}
-        {shownNotes.length > 0 && (
+        {notesOpen && notes.length > 0 && (
           <ul className={styles.notes} data-testid="todo-notes">
-            {shownNotes.map((note) => (
+            {notes.map((note) => (
               <NoteRow key={note.id} note={note} />
             ))}
           </ul>
-        )}
-        {hasMore && (
-          <button type="button" className={styles.more} aria-expanded={allNotes} onClick={() => setAllNotes((v) => !v)}>
-            {allNotes
-              ? 'Show less'
-              : earlier > 0
-                ? `Show ${earlier} earlier ${earlier === 1 ? 'note' : 'notes'}`
-                : 'Show details'}
-          </button>
         )}
       </div>
       {hasChildren && !folded && (
@@ -333,6 +355,17 @@ const TodoRow: React.FC<{
     </li>
   );
 };
+
+/**
+ * What an element's fold holds: "3 notes, latest 14:02", "Details", "Details
+ * and 1 note". Nothing when there is nothing to fold.
+ */
+export function notesFoldLabel(notes: readonly TodoNote[], hasDetails: boolean): string | null {
+  if (notes.length === 0) return hasDetails ? 'Details' : null;
+  const count = `${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`;
+  const latest = shortTime(notes[notes.length - 1].at);
+  return `${hasDetails ? `Details and ${count}` : count}${latest ? `, latest ${latest}` : ''}`;
+}
 
 const NoteRow: React.FC<{ note: TodoNote }> = ({ note }) => {
   const when = shortTime(note.at);

@@ -9,7 +9,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@te
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import TodoPanel from '../../src/components/TodoPanel';
+import TodoPanel, { notesFoldLabel } from '../../src/components/TodoPanel';
 import { TODO_LEGACY_HINT_STORAGE_KEY, useTodoLegacyHint } from '../../src/hooks/useTodoLegacyHint';
 import { TODO_PANEL_STORAGE_KEY, useTodoPanel } from '../../src/hooks/useTodoPanel';
 import type { TodoSnapshot } from '../../src/lib/api';
@@ -147,7 +147,7 @@ describe('TodoPanel: the tree', () => {
     expect(within(rows[0]).getByText('Worked on by Coder')).toBeTruthy();
   });
 
-  it('renders the latest note with its author, and the earlier ones, details and done-when on request', () => {
+  it('folds every note, the details and done-when under one toggle per element, closed until opened', () => {
     open(ready(snapshot([
       element(1, 'Rewrite the parser', {
         status: 'in_progress', details: 'Recursive descent, no generator.', doneWhen: 'The fixture corpus parses.',
@@ -157,23 +157,54 @@ describe('TodoPanel: the tree', () => {
           note(3, 'Returned to planned: the delegate ended.', { kind: 'system', by: { kind: 'system', id: 'delegation', label: 'Delegation' } }),
         ],
       }),
+      element(2, 'Collect the fixture corpus', { notes: [note(4, 'Forty files so far.')] }),
+      element(3, 'Cover the parser with tests'),
     ])));
-    const shown = () => screen.getAllByTestId('todo-note').map((n) => n.textContent);
-    expect(shown()).toHaveLength(1);
-    expect(shown()[0]).toContain('Delegation');
-    expect(shown()[0]).toContain('Returned to planned: the delegate ended.');
+    const shown = () => screen.queryAllByTestId('todo-note').map((n) => n.textContent);
+    // Closed on load: no note, no details, no done-when.
+    expect(shown()).toHaveLength(0);
     expect(screen.queryByText(/Recursive descent/)).toBeNull();
+    expect(screen.queryByText(/fixture corpus parses/)).toBeNull();
+    // Each fold says what it holds; an element with nothing to fold has none.
+    const toggles = screen.getAllByTestId('todo-notes-toggle');
+    expect(toggles).toHaveLength(2);
+    expect(toggles[0].textContent).toMatch(/^▸Details and 3 notes/);
+    expect(toggles[0].getAttribute('aria-expanded')).toBe('false');
+    expect(toggles[1].textContent).toMatch(/^▸1 note/);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Show 2 earlier notes' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Details and 3 notes.* — Rewrite the parser$/ }));
+    expect(toggles[0].getAttribute('aria-expanded')).toBe('true');
     expect(shown()).toHaveLength(3);
     expect(shown()[0]).toContain('Chat → in progress');
     expect(shown()[0]).toContain('Started with the tokenizer.');
     expect(shown()[1]).toContain('Coder');
     expect(shown()[1]).toContain('Tokenizer done; 3 of 40 fixtures fail.');
+    expect(shown()[2]).toContain('Delegation');
     expect(screen.getByText('Recursive descent, no generator.')).toBeTruthy();
     expect(screen.getByText('The fixture corpus parses.')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Show less' }));
-    expect(shown()).toHaveLength(1);
+    // Opening one element leaves the others folded.
+    expect(screen.queryByText('Forty files so far.')).toBeNull();
+
+    fireEvent.click(toggles[0]);
+    expect(shown()).toHaveLength(0);
+    expect(screen.queryByText(/Recursive descent/)).toBeNull();
+  });
+
+  it('names the fold by what it holds', () => {
+    const at = (iso: string) => ({ ...note(1, 'x'), at: iso });
+    expect(notesFoldLabel([], false)).toBeNull();
+    expect(notesFoldLabel([], true)).toBe('Details');
+    expect(notesFoldLabel([at('not a date')], false)).toBe('1 note');
+    expect(notesFoldLabel([at('not a date'), at('not a date')], true)).toBe('Details and 2 notes');
+    expect(notesFoldLabel([at(new Date().toISOString())], false)).toMatch(/^1 note, latest \S/);
+  });
+
+  it('fills its container as a sheet: no rail and no hide button, the empty list said in the panel', () => {
+    render(<TodoPanel state={ready(snapshot([]))} variant="sheet" />);
+    expect(screen.queryByTestId('todo-rail')).toBeNull();
+    expect(screen.getByTestId('todo-panel')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Hide the TODO panel' })).toBeNull();
+    expect(screen.getByTestId('todo-empty').textContent).toBe('Nothing on the TODO list yet.');
   });
 
   it('marks a blocked element and names its blockers by title, with no id anywhere on screen', () => {

@@ -1,6 +1,8 @@
 /**
  * The sessions list: recent chats and workflow runs, grouped by the project
- * and task they are filed under, newest first inside each group.
+ * and task they are filed under, newest first inside each group. A group's
+ * heading opens its project's overview; the folder button opens every
+ * project's, where projects and tasks are created.
  */
 import React, { useEffect, useMemo, useState } from 'react';
 
@@ -14,7 +16,7 @@ import {
 } from '../lib/api';
 import { GENERAL_PROJECT_ID, defaultTaskId, scopeLabel } from '../lib/workspace-scope';
 
-import { PlusIcon, RefreshIcon } from './icons';
+import { FolderIcon, PlusIcon, RefreshIcon } from './icons';
 import styles from './mobile.module.css';
 import now from './now.module.css';
 
@@ -78,7 +80,9 @@ export const MobileSessions: React.FC<{
   onOpen: (id: string) => void;
   onNew: () => void;
   refreshToken?: number;
-}> = ({ onOpen, onNew, refreshToken }) => {
+  /** Open a project's overview, or every project's with ''. */
+  onOpenProject?: (projectId: string) => void;
+}> = ({ onOpen, onNew, refreshToken, onOpenProject }) => {
   const [rows, setRows] = useState<SessionRow[] | null>(null);
   const [projects, setProjects] = useState<ProjectWithTasks[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -116,6 +120,9 @@ export const MobileSessions: React.FC<{
     <div className={now.app} data-testid="mobile-sessions">
       <header className={now.bar}>
         <h1>Sessions</h1>
+        {onOpenProject && (
+          <button type="button" className={now.barButton} onClick={() => onOpenProject('')} aria-label="Projects" data-testid="m-projects"><FolderIcon /></button>
+        )}
         <button type="button" className={now.barButton} onClick={() => setTick((t) => t + 1)} aria-label="Refresh"><RefreshIcon /></button>
         <button type="button" className={now.barButton} onClick={onNew} aria-label="New session"><PlusIcon /></button>
       </header>
@@ -136,7 +143,18 @@ export const MobileSessions: React.FC<{
         ) : (
           groups.map((g) => (
             <section key={`${g.projectId}/${g.taskId}`} className={now.section}>
-              <div className={now.sectionHead}><h2>{scopeLabel(projects, g)}</h2><span>{g.rows.length}</span></div>
+              <div className={now.sectionHead}>
+                {onOpenProject ? (
+                  <h2>
+                    <button type="button" className={now.linkBtn} onClick={() => onOpenProject(g.projectId)} title="Open the project's overview">
+                      {scopeLabel(projects, g)}
+                    </button>
+                  </h2>
+                ) : (
+                  <h2>{scopeLabel(projects, g)}</h2>
+                )}
+                <span>{g.rows.length}</span>
+              </div>
               <div className={styles.cardList}>
                 {g.rows.map((row) => (
                   <button key={row.id} type="button" className={styles.row} onClick={() => onOpen(row.id)} data-testid="mobile-session-row">

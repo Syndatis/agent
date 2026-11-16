@@ -263,3 +263,32 @@
 .kvRow input {
   flex: 1;
 }
+
+/* A phone (the mobile shell's Manage screen): the chat above the graph, one
+ * scrolling column, instead of two panes that need 680 px side by side. */
+@media (max-width: 760px) {
+  .body {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .chatPane,
+  .graphPane {
+    flex: none;
+    min-width: 0;
+    border-right: none;
+  }
+
+  .chatPane {
+    min-height: 60vh;
+    border-bottom: 1px solid var(--border-color);
+  }
+
+  .graphPane {
+    min-height: 50vh;
+  }
+
+  .modalCard {
+    min-width: 0;
+  }
+}

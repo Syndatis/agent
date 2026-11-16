@@ -45,6 +45,16 @@ export const EntryRow: React.FC<{ entry: Entry; options: TranscriptOptions }> = 
       return (
         <div className={styles.bubbleUser} data-pending={entry.pending ? 'true' : undefined} data-testid="m-user">
           {entry.content}
+          {(entry.images?.length || entry.audio?.length) ? (
+            <div className={styles.bubbleFiles} data-testid="m-user-files">
+              {entry.images?.map((image, i) => (
+                <img key={`i${i}`} className={styles.bubbleImage} src={`data:${image.mimeType};base64,${image.data}`} alt={image.name ?? 'Attached image'} />
+              ))}
+              {entry.audio?.map((clip, i) => (
+                <span key={`a${i}`} className={styles.bubbleAudio}>♪ {clip.name ?? 'audio'}</span>
+              ))}
+            </div>
+          ) : null}
         </div>
       );
     case 'assistant':

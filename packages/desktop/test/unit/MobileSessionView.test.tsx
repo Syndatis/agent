@@ -4,7 +4,9 @@
  * The phone's session screen against a mocked server: streamed events land
  * in the chat, a delegation folds into a card that opens the Steps tab,
  * a dictated sentence lands in the composer and is sent, and a question
- * from the run is answered with a tap.
+ * from the run is answered with a tap. The TODO tab shows the session's list
+ * and reloads when a TODO call finishes; photos and audio ride a message;
+ * the Info tab renames, moves the working directory and deletes.
  */
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest'; // eslint-disable-line import-x/order -- deferred imports below follow vi.mock()
@@ -14,6 +16,15 @@ const answerSpy = vi.fn(async (..._args: unknown[]) => undefined);
 const interruptSpy = vi.fn(async (..._args: unknown[]) => undefined);
 let pushEvent: ((e: { type: string; data: unknown; seq?: number }) => void) | null = null;
 const runEventsSpy = vi.fn(async (..._args: unknown[]) => ({ events: [] as unknown[], omitted: 0 }));
+const attachSpy = vi.fn((_attachments: unknown) => undefined);
+let sendFails = false;
+/** What the server answers for the session's TODO list. */
+let todoList: unknown = null;
+const todoSpy = vi.fn(async (_sessionId: string) => todoList ?? snapshot([], { list: 'session:sess-1' }));
+const titleSpy = vi.fn(async (_id: string, title: string) => title);
+const generateSpy = vi.fn(async (_id: string) => 'Parser split into modules');
+const dirSpy = vi.fn(async (_id: string, dir: string) => dir);
+const deleteSpy = vi.fn(async (_id: string) => undefined);
 
 vi.mock('../../src/lib/api', () => ({
   getAgentSession: vi.fn(async (id: string) => ({
@@ -32,7 +43,22 @@ vi.mock('../../src/lib/api', () => ({
       pushEvent = null;
     };
   }),
-  sendSessionMessage: (id: string, content: string) => sendSpy(id, content),
+  sendSessionMessage: async (id: string, content: string, attachments?: unknown) => {
+    attachSpy(attachments);
+    if (sendFails) throw new Error('Attachment too large');
+    return sendSpy(id, content);
+  },
+  getTodoSnapshot: (sessionId: string) => todoSpy(sessionId),
+  getTodoListSnapshot: vi.fn(async () => null),
+  subscribeTodoList: vi.fn(async () => () => {}),
+  setChatTitle: (id: string, title: string) => titleSpy(id, title),
+  generateChatTitle: (id: string) => generateSpy(id),
+  setSessionWorkingDirectory: (id: string, dir: string) => dirSpy(id, dir),
+  deleteAgentSession: (id: string) => deleteSpy(id),
+  getExecutorModels: vi.fn(async () => ({ models: [], efforts: [] })),
+  listArtifacts: vi.fn(async () => ({ artifacts: [] })),
+  artifactUrl: vi.fn(async (href: string) => href),
+  deleteArtifact: vi.fn(),
   provideSessionInput: (id: string, option: string, params?: unknown) => answerSpy(id, option, params),
   interruptSession: (id: string, reason?: string) => interruptSpy(id, reason),
   compactSession: vi.fn(async () => ({ ok: true, message: '' })),
@@ -51,11 +77,13 @@ vi.mock('../../src/lib/api', () => ({
 }));
 
 /* eslint-disable import-x/order -- deferred until after vi.mock() above */
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 
 import type { SpeechBackend, SpeechEvent } from '../../src/lib/speech';
 import { MobileSessionView } from '../../src/mobile/MobileSessionView';
 import { CHAT_PAGE } from '../../src/mobile/MobileTranscript';
+
+import { element, note, snapshot } from './todoFixtures';
 /* eslint-enable import-x/order */
 
 let seq = 0;
@@ -82,7 +110,7 @@ function fakeSpeech() {
   return { backend, fire: (e: SpeechEvent) => sink?.(e) };
 }
 
-async function mount(speech: SpeechBackend | null = null) {
+async function mount(speech: SpeechBackend | null = null, onDeleted?: () => void) {
   const view = render(
     <MobileSessionView
       sessionId="sess-1"
@@ -90,6 +118,7 @@ async function mount(speech: SpeechBackend | null = null) {
       showReasoning={false}
       onToggleReasoning={() => {}}
       onBack={() => {}}
+      onDeleted={onDeleted}
     />,
   );
   await act(async () => {
@@ -109,8 +138,22 @@ afterEach(() => {
   sendSpy.mockClear();
   answerSpy.mockClear();
   interruptSpy.mockClear();
+  attachSpy.mockClear();
+  todoSpy.mockClear();
+  titleSpy.mockClear();
+  generateSpy.mockClear();
+  dirSpy.mockClear();
+  deleteSpy.mockClear();
+  sendFails = false;
+  todoList = null;
   pushEvent = null;
+  vi.restoreAllMocks();
 });
+
+/** A picked file whose bytes the reader can turn into base64. */
+function file(name: string, type: string, text = 'bytes'): File {
+  return new File([text], name, { type });
+}
 
 describe('MobileSessionView', () => {
   it('opens the project dashboard from the session header', async () => {
@@ -318,5 +361,145 @@ describe('MobileSessionView', () => {
       ['report/', 'http://srv/api/deliverables/sess-1/t/report/index.html'],
       ['plan.pdf', 'http://srv/api/deliverables/sess-1/t/plan.pdf'],
     ]);
+  });
+
+  it("shows the session's TODO list in its own tab, notes folded, and reloads it when a TODO call finishes", async () => {
+    todoList = snapshot([
+      element(1, 'Rewrite the parser', { status: 'in_progress', notes: [note(1, 'Tokenizer done.')] }),
+      element(2, 'Cover it with tests'),
+    ], { list: 'session:sess-1' });
+    await mount();
+    const tab = screen.getByRole('tab', { name: /TODO/ });
+    // The tab counts what is open on the list.
+    expect(tab.textContent).toBe('TODO2');
+    await act(async () => {
+      fireEvent.click(tab);
+    });
+    const panel = screen.getByTestId('m-todo');
+    expect(panel.textContent).toContain('Rewrite the parser');
+    expect(panel.textContent).toContain('Cover it with tests');
+    expect(screen.queryByText('Tokenizer done.')).toBeNull();
+    fireEvent.click(screen.getByTestId('todo-notes-toggle'));
+    expect(screen.getByText('Tokenizer done.')).toBeTruthy();
+
+    const loads = todoSpy.mock.calls.length;
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        push('tool_call', { id: 'call-1', name: 'todo_update', arguments: {} });
+        push('tool_result', { id: 'call-1', result: '{"ok":true}' });
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(todoSpy.mock.calls.length).toBeGreaterThan(loads);
+  });
+
+  it('attaches images and audio from the phone, sends them with the message and shows them in the bubble', async () => {
+    await mount();
+    fireEvent.click(screen.getByTestId('m-attach'));
+    const input = screen.getByTestId('m-attach-input') as HTMLInputElement;
+    await act(async () => {
+      fireEvent.change(input, { target: { files: [file('shot.png', 'image/png'), file('memo.ogg', 'audio/ogg')] } });
+    });
+    await screen.findByText('shot.png');
+    expect(screen.getByText('memo.ogg')).toBeTruthy();
+    // Nothing typed: the files alone can be sent.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('mobile-send'));
+    });
+    expect(sendSpy).toHaveBeenCalledWith('sess-1', '');
+    const sent = attachSpy.mock.calls[0][0] as Array<{ mimeType: string; name: string; data: string }>;
+    expect(sent.map((a) => [a.mimeType, a.name])).toEqual([['image/png', 'shot.png'], ['audio/ogg', 'memo.ogg']]);
+    expect(sent[0].data).toBe(btoa('bytes'));
+    expect(screen.queryByTestId('m-attachments')).toBeNull();
+    const bubble = screen.getAllByTestId('m-user-files').at(-1)!;
+    expect(bubble.querySelector('img')?.getAttribute('src')).toBe(`data:image/png;base64,${btoa('bytes')}`);
+    expect(bubble.textContent).toContain('memo.ogg');
+  });
+
+  it('refuses audio the server would refuse, saying what it takes, and keeps the files when the send fails', async () => {
+    await mount();
+    fireEvent.click(screen.getByTestId('m-attach'));
+    await act(async () => {
+      fireEvent.change(screen.getByTestId('m-attach-input'), { target: { files: [file('call.m4a', 'audio/mp4'), file('a.png', 'image/png')] } });
+    });
+    await screen.findByText('a.png');
+    expect(screen.getByTestId('m-attach-error').textContent).toContain('audio as audio/mp4 is not accepted');
+
+    sendFails = true;
+    fireEvent.change(screen.getByTestId('mobile-composer'), { target: { value: 'Look at this.' } });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('mobile-send'));
+    });
+    // The failure gives the files and the text back for a retry.
+    expect(screen.getByText('a.png')).toBeTruthy();
+    expect((screen.getByTestId('mobile-composer') as HTMLTextAreaElement).value).toBe('Look at this.');
+  });
+
+  it('renames the chat, titles it from its transcript and moves its working directory from the Info tab', async () => {
+    await mount();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('tab', { name: 'Info' }));
+    });
+    const title = screen.getByTestId('m-title-editor');
+    fireEvent.click(within(title).getByRole('button', { name: 'Rename' }));
+    fireEvent.change(within(title).getByLabelText('Title'), { target: { value: 'Lexer work' } });
+    await act(async () => {
+      fireEvent.click(within(title).getByRole('button', { name: 'Save' }));
+    });
+    expect(titleSpy).toHaveBeenCalledWith('sess-1', 'Lexer work');
+    // The header follows.
+    expect(document.querySelector('header')?.textContent).toContain('Lexer work');
+
+    await act(async () => {
+      fireEvent.click(within(title).getByRole('button', { name: 'Title from transcript' }));
+    });
+    expect(generateSpy).toHaveBeenCalledWith('sess-1');
+    expect(document.querySelector('header')?.textContent).toContain('Parser split into modules');
+
+    const dir = screen.getByTestId('m-directory-editor');
+    expect(dir.textContent).toContain('/home/me/proj');
+    fireEvent.click(within(dir).getByRole('button', { name: 'Change directory' }));
+    fireEvent.change(within(dir).getByLabelText('Working directory'), { target: { value: 'relative/path' } });
+    await act(async () => {
+      fireEvent.click(within(dir).getByRole('button', { name: 'Save' }));
+    });
+    expect(dirSpy).not.toHaveBeenCalled();
+    expect(dir.textContent).toContain('Give the full path');
+    fireEvent.change(within(dir).getByLabelText('Working directory'), { target: { value: '/home/me/lexer' } });
+    await act(async () => {
+      fireEvent.click(within(dir).getByRole('button', { name: 'Save' }));
+    });
+    expect(dirSpy).toHaveBeenCalledWith('sess-1', '/home/me/lexer');
+    expect(dir.textContent).toContain('/home/me/lexer');
+  });
+
+  it('deletes the session after asking, and only where the screen can be left', async () => {
+    const deleted = vi.fn();
+    await mount(null, deleted);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('tab', { name: 'Info' }));
+    });
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(false);
+    fireEvent.click(screen.getByTestId('m-delete-session'));
+    expect(deleteSpy).not.toHaveBeenCalled();
+    vi.spyOn(window, 'confirm').mockReturnValueOnce(true);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('m-delete-session'));
+    });
+    expect(deleteSpy).toHaveBeenCalledWith('sess-1');
+    expect(deleted).toHaveBeenCalled();
+    cleanup();
+
+    // The Ask tab's chat has nowhere to go back to: no Delete.
+    await mount();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('tab', { name: 'Info' }));
+    });
+    expect(screen.queryByTestId('m-delete-session')).toBeNull();
   });
 });

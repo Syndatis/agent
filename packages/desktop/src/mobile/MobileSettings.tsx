@@ -1,16 +1,21 @@
 /**
- * The phone's settings: where the server is and the key it takes; dictation
- * (always on the device: the app's own recogniser, or — when the user opts in
- * — the browser's on-device one); and which shell to show.
+ * The phone's settings: where the server is and the key it takes, and a
+ * restart of it; dictation (always on the device: the app's own recogniser,
+ * or — when the user opts in — the browser's on-device one); what the
+ * desktop's editors manage (connections, personas, MCP servers, workflows,
+ * disk space, self-improvement), each opened as a screen; and which shell to
+ * show.
  */
 import React, { useEffect, useState } from 'react';
 
+import { useServerRestart } from '../components/ServerRestartButton';
 import { probeServer, setApiKey, setServerUrl } from '../lib/api';
 import { errorText } from '../lib/error-text';
 import { hasWebRecognition, type SpeechAvailability, type SpeechBackend } from '../lib/speech';
 import { rememberSurface } from '../lib/surface';
 
 import styles from './mobile.module.css';
+import { MANAGE_ENTRIES, type ManageKind } from './MobileManage';
 import now from './now.module.css';
 
 export const SPEECH_LANGUAGE_KEY = 'syndatis.mobile.speechLanguage';
@@ -59,7 +64,10 @@ export const MobileSettings: React.FC<{
   /** A speech model was downloaded: look at the engine again. */
   onSpeechPrepared: () => void;
   onServerChanged: () => void;
-}> = ({ serverUrl, speech, speechReady, speechLanguage, onSpeechLanguage, webDictation, onWebDictation, onSpeechPrepared, onServerChanged }) => {
+  /** Open one of the desktop's editors as a screen. Without it, Settings lists none. */
+  onManage?: (what: ManageKind) => void;
+}> = ({ serverUrl, speech, speechReady, speechLanguage, onSpeechLanguage, webDictation, onWebDictation, onSpeechPrepared, onServerChanged, onManage }) => {
+  const restart = useServerRestart();
   const [url, setUrl] = useState(serverUrl);
   const [key, setKey] = useState('');
   const [probe, setProbe] = useState<string | null>(null);
@@ -156,7 +164,23 @@ export const MobileSettings: React.FC<{
             <button type="button" className={styles.primary} onClick={() => void save()} disabled={busy}>
               {busy ? 'Checking…' : 'Save'}
             </button>
+            <button type="button" className={styles.secondary} onClick={() => void restart.restart()} disabled={restart.busy} data-testid="m-restart-server">
+              {restart.busy ? 'Restarting the server…' : 'Restart the server'}
+            </button>
+            {restart.error && <div className={styles.hint} role="alert">{restart.error}</div>}
           </section>
+
+          {onManage && (
+            <section className={now.panel} data-testid="m-manage">
+              <h2>Manage</h2>
+              {MANAGE_ENTRIES.map((entry) => (
+                <button key={entry.id} type="button" className={now.manageRow} onClick={() => onManage(entry.id)}>
+                  <span className={now.manageLabel}>{entry.label}</span>
+                  <span className={now.manageNote}>{entry.note}</span>
+                </button>
+              ))}
+            </section>
+          )}
 
           <section className={now.panel}>
             <h2>Dictation</h2>

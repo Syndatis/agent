@@ -6,7 +6,7 @@
  */
 import { isConnectionActive } from '@syndatis-agent/core/types/connection';
 import type { ExecutionSettings, TaskExecutor } from '@syndatis-agent/session-view';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 
 import ExecutionSelector from '../components/ExecutionSelector';
 import {
@@ -22,6 +22,7 @@ import {
   type PersonaConfig,
   type ProjectWithTasks,
   type WorkflowRegistryEntry,
+  type WorkspaceScope,
 } from '../lib/api';
 import { errorText } from '../lib/error-text';
 import {
@@ -66,10 +67,14 @@ export function missingParams(params: WorkflowParam[], typed: Record<string, str
   return params.filter((p) => p.required !== false && p.default === undefined && !(typed[p.name] ?? '').trim());
 }
 
-export const MobileLauncher: React.FC<{ onCreated: (id: string) => void; onCancel: () => void }> = ({
-  onCreated,
-  onCancel,
-}) => {
+export const MobileLauncher: React.FC<{
+  onCreated: (id: string) => void;
+  onCancel: () => void;
+  /** File the new session here (a project overview's "chat about this task"), not where the last one went. */
+  initialScope?: WorkspaceScope;
+}> = ({ onCreated, onCancel, initialScope }) => {
+  // The scope asked for when the launcher opened; the projects load once.
+  const askedScope = useRef(initialScope);
   const [executor, setExecutor] = useState<TaskExecutor>('syndatis');
   const [execution, setExecution] = useState<ExecutionSettings>({});
   const [access, setAccess] = useState<'read-only' | 'workspace-write'>('read-only');
@@ -106,7 +111,7 @@ export const MobileLauncher: React.FC<{ onCreated: (id: string) => void; onCance
     ]).then(([projs, conns, defaultConn, ps, wfs]) => {
       if (!alive) return;
       setProjects(projs);
-      const scope = resolveScopeSelection(projs, readRememberedScope());
+      const scope = resolveScopeSelection(projs, askedScope.current ?? readRememberedScope());
       setProjectId(scope.projectId);
       setTaskId(scope.taskId);
       // A deactivated connection (out of credit, say) is not offered, nor started on as the default.

@@ -13,6 +13,7 @@ import {
   pushOptimisticUser,
   removeOptimisticUser,
   seedFromSnapshot,
+  type SessionAttachment,
   type SessionEventLike,
   type SessionSnapshotLike,
   type ViewState,
@@ -29,6 +30,8 @@ import {
   subscribeSession,
   type SessionSnapshot,
 } from '../lib/api';
+
+import { splitAttachments } from './attachments';
 
 /** How long the stream may go quiet before a replay without a marker is taken as done. */
 export const REPLAY_QUIET_MS = 1500;
@@ -52,7 +55,8 @@ export interface SessionStream {
    * flight, so the screen says so instead of looking like a running chat.
    */
   replaying: boolean;
-  send(text: string): Promise<void>;
+  /** Resolves true once the server took the message; false after a failure the stream reported. */
+  send(text: string, attachments?: SessionAttachment[]): Promise<boolean>;
   answer(option: string, params?: Record<string, unknown>): Promise<void>;
   interrupt(): Promise<void>;
   compact(): Promise<void>;
@@ -60,7 +64,14 @@ export interface SessionStream {
   clearError(): void;
 }
 
-export function useSessionStream(sessionId: string): SessionStream {
+export interface SessionStreamOptions {
+  /** Every event of the stream, replayed ones included, after the projection took it. */
+  onEvent?: (event: { type?: string; data?: unknown }) => void;
+}
+
+export function useSessionStream(sessionId: string, options: SessionStreamOptions = {}): SessionStream {
+  const onEventRef = useRef(options.onEvent);
+  onEventRef.current = options.onEvent;
   // The projection mutates in place, so it lives in a ref and a counter tells React.
   const stateRef = useRef<ViewState | null>(null);
   if (stateRef.current === null) stateRef.current = initialState();
@@ -142,6 +153,7 @@ export function useSessionStream(sessionId: string): SessionStream {
         if (inReplay) settle();
         stateRef.current = applyEvent(stateRef.current!, event as SessionEventLike);
         scheduleBump();
+        onEventRef.current?.(event as { type?: string; data?: unknown });
       },
       () => {
         // EventSource reconnects by itself; a banner per attempt would only flicker.
@@ -165,15 +177,18 @@ export function useSessionStream(sessionId: string): SessionStream {
   }, [sessionId]);
 
   const send = useCallback(
-    async (text: string) => {
-      const id = pushOptimisticUser(stateRef.current!, text);
+    async (text: string, attachments?: SessionAttachment[]) => {
+      const files = attachments && attachments.length > 0 ? attachments : undefined;
+      const id = pushOptimisticUser(stateRef.current!, text, files ? splitAttachments(files) : undefined);
       bump();
       try {
-        await sendSessionMessage(sessionId, text);
+        await sendSessionMessage(sessionId, text, files);
+        return true;
       } catch (err) {
         removeOptimisticUser(stateRef.current!, id);
         bump();
         setError(err instanceof Error ? err.message : 'Failed to send');
+        return false;
       }
     },
     [sessionId],

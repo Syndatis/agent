@@ -604,3 +604,15 @@
 }
 .deliverables section button:active { background: var(--m-bg); }
 .deliverables p { font-size: 13px; padding: 0 4px; }
+
+/* Settings → Manage: one row per editor. */
+.manageRow { appearance: none; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-height: 52px; padding: 8px 12px; border: 1px solid var(--border-light); border-radius: 12px; background: var(--m-card); color: var(--m-ink); font: inherit; text-align: left; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.manageRow:active { background: var(--m-bg); }
+.manageRow:focus-visible { outline: 2px solid var(--m-brand); outline-offset: 2px; }
+.manageLabel { font-weight: 700; font-size: 14px; }
+.manageNote { font-size: 12px; color: var(--m-muted); }
+
+/* The Now tab's disk-space alert. */
+.diskAlert { appearance: none; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 14px; border: 1px solid var(--error-border); border-radius: 14px; background: var(--error-bg); color: var(--error-text); font: inherit; font-size: 14px; font-weight: 600; text-align: left; cursor: pointer; }
+.diskAlert[data-kind='cleaning'] { border-color: var(--warning); background: var(--warning-light); color: var(--warning); }
+.diskAlert strong { margin-left: auto; font-variant-numeric: tabular-nums; }

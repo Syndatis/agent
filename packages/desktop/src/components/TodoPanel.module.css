@@ -15,6 +15,14 @@
   color: var(--text-primary);
 }
 
+/* The phone's TODO tab: the whole screen, no column edge. */
+.sheet {
+  flex: 1;
+  width: auto;
+  border-left: none;
+  font-size: 13px;
+}
+
 /* Open, with nothing on the list: a strip that says the panel exists. */
 .rail {
   position: relative;
@@ -198,8 +206,7 @@
 }
 
 .hide:focus-visible,
-.caret:focus-visible,
-.more:focus-visible {
+.caret:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 1px;
 }
@@ -442,18 +449,38 @@ span.caret {
   color: var(--text-primary);
 }
 
-.more {
+.notesToggle {
   align-self: flex-start;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
   padding: 0;
   border: none;
   background: none;
   color: var(--text-muted);
   font-family: inherit;
   font-size: 10px;
-  text-decoration: underline;
   cursor: pointer;
 }
 
-.more:hover {
+.notesToggle:hover,
+.notesToggle[aria-expanded='true'] {
   color: var(--text-primary);
+}
+
+.notesToggle:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.notesCaret {
+  width: 8px;
+  font-size: 9px;
+}
+
+/* On the phone the fold is a thumb's target. */
+.sheet .notesToggle {
+  min-height: 32px;
+  align-items: center;
+  font-size: 12px;
 }

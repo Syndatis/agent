@@ -1,24 +1,36 @@
 /**
- * One session on a phone: Chat / Steps / Info tabs above a composer with a
- * microphone. Everything a run can ask of the user — a question with
- * options, an interrupt, a resume — is reachable with a thumb.
+ * One session on a phone: Chat / Steps / TODO / Info tabs above a composer
+ * with a microphone and attachments (a photo from the camera, images or
+ * audio from the phone). Everything a run can ask of the user — a question
+ * with options, an interrupt, a resume — is reachable with a thumb, and so is
+ * what the desktop's session bar offers: goal, connection, model, working
+ * directory, title, files, deliverables, artifacts, compaction, deletion.
  */
-import type { ChatGoal, HumanInputOption, HumanInputRequest } from '@syndatis-agent/session-view';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { ChatGoal, HumanInputOption, HumanInputRequest, SessionAttachment } from '@syndatis-agent/session-view';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import ConnectionSwitcher, { type SwitchedConnection } from '../components/ConnectionSwitcher';
 import GoalControl from '../components/GoalControl';
 import ProjectDashboardLink from '../components/ProjectDashboardLink';
+import RecentArtifacts from '../components/RecentArtifacts';
+import TodoPanel from '../components/TodoPanel';
+import { useTodoList } from '../hooks/useTodoList';
 import type { SpeechBackend } from '../lib/speech';
+import { todoCallFinished } from '../lib/todo-events';
 
-import { BackIcon } from './icons';
+import { ATTACHMENT_LIMITS, attachmentsProblem, readAttachment } from './attachments';
+import { AttachIcon, BackIcon } from './icons';
 import { MicButton } from './MicButton';
 import styles from './mobile.module.css';
 import { ChatList, StepsTree, delegationCount, type TranscriptOptions } from './MobileTranscript';
+import { AgentModelEditor, DeleteSessionButton, DirectoryEditor, TitleEditor } from './SessionActions';
 import { SessionDeliverables } from './SessionDeliverables';
+import { useBackClose } from './useBackClose';
 import { useSessionStream } from './useSessionStream';
 
-export type SessionTab = 'chat' | 'steps' | 'info';
+const ProjectFolderView = lazy(() => import('../components/ProjectFolderView'));
+
+export type SessionTab = 'chat' | 'steps' | 'todo' | 'info';
 
 export interface MobileSessionViewProps {
   sessionId: string;
@@ -31,6 +43,8 @@ export interface MobileSessionViewProps {
   onOpenProject?: (projectId: string) => void;
   /** A title for the header in place of the session's own. */
   titleOverride?: string;
+  /** The session was deleted from its Info tab. Without it, the tab offers no Delete. */
+  onDeleted?: () => void;
 }
 
 export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
@@ -42,9 +56,22 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
   onBack,
   onOpenProject,
   titleOverride,
+  onDeleted,
 }) => {
-  const stream = useSessionStream(sessionId);
+  // The TODO list this session works in; a finished TODO call is the earliest sign it moved.
+  const todo = useTodoList(sessionId);
+  const pendingTodoCalls = useRef(new Set<string>());
+  const refreshTodoSoon = todo.refreshSoon;
+  const onEvent = useCallback((event: { type?: string; data?: unknown }) => {
+    if (todoCallFinished(pendingTodoCalls.current, event)) refreshTodoSoon();
+  }, [refreshTodoSoon]);
+  const stream = useSessionStream(sessionId, { onEvent });
   const { state } = stream;
+  // What the Info tab changed, until a reload of the session brings it.
+  const [renamed, setRenamed] = useState<string>();
+  const [movedDir, setMovedDir] = useState<string>();
+  const [filesOpen, setFilesOpen] = useState(false);
+  const closeFiles = useBackClose(filesOpen, () => setFilesOpen(false));
   const [tab, setTab] = useState<SessionTab>('chat');
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const options = useMemo<TranscriptOptions>(() => ({ showReasoning, sessionId }), [showReasoning, sessionId]);
@@ -52,6 +79,10 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
   useEffect(() => {
     setTab('chat');
     setOpen(new Set());
+    setRenamed(undefined);
+    setMovedDir(undefined);
+    setFilesOpen(false);
+    pendingTodoCalls.current = new Set();
   }, [sessionId]);
 
   const toggle = useCallback((key: string) => {
@@ -82,7 +113,32 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
   });
 
   const running = state.status === 'running';
-  const title = titleOverride || stream.snapshot?.title?.trim() || (stream.snapshot?.type === 'workflow' ? 'Workflow' : 'Chat');
+  const title = titleOverride || renamed || stream.snapshot?.title?.trim() || (stream.snapshot?.type === 'workflow' ? 'Workflow' : 'Chat');
+  const meta = (stream.snapshot?.metadata ?? {}) as Record<string, unknown>;
+  const directory = movedDir ?? (typeof meta.projectDirectory === 'string' && meta.projectDirectory ? meta.projectDirectory : undefined);
+  const todoOpen = todo.state.snapshot?.counts.open ?? 0;
+
+  if (filesOpen && directory) {
+    return (
+      <div className={styles.screen} data-testid="m-files">
+        <header className={styles.topBar}>
+          <button type="button" className={styles.iconButton} onClick={closeFiles} aria-label="Back">
+            <BackIcon />
+          </button>
+          <div className={styles.topTitle}>
+            Files
+            <span className={styles.topSub}>{directory}</span>
+          </div>
+        </header>
+        <div className={styles.filesBody}>
+          <Suspense fallback={<div className={styles.empty}>Loading…</div>}>
+            <ProjectFolderView root={directory} sessionId={sessionId} />
+          </Suspense>
+        </div>
+      </div>
+    );
+  }
+
   const goal = state.goal !== undefined ? state.goal : ((stream.snapshot?.metadata as { goal?: ViewGoal } | undefined)?.goal ?? null);
   const steps = delegationCount(state);
 
@@ -114,6 +170,7 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
       <div className={styles.tabs} role="tablist">
         <TabButton id="chat" current={tab} onSelect={setTab} label="Chat" />
         <TabButton id="steps" current={tab} onSelect={setTab} label="Steps" count={steps} />
+        <TabButton id="todo" current={tab} onSelect={setTab} label="TODO" count={todoOpen} />
         <TabButton id="info" current={tab} onSelect={setTab} label="Info" />
       </div>
 
@@ -148,9 +205,24 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
           <StepsTree state={state} options={options} open={open} onToggle={toggle} />
         </div>
       )}
+      {tab === 'todo' && (
+        <div className={styles.todoTab} role="tabpanel" data-testid="m-todo">
+          <TodoPanel state={todo.state} onSelectScope={todo.select} variant="sheet" />
+        </div>
+      )}
       {tab === 'info' && (
         <div className={styles.scroll} role="tabpanel">
-          <InfoPanel stream={stream} showReasoning={showReasoning} onToggleReasoning={onToggleReasoning} />
+          <InfoPanel
+            stream={stream}
+            showReasoning={showReasoning}
+            onToggleReasoning={onToggleReasoning}
+            title={title}
+            onRenamed={setRenamed}
+            directory={directory}
+            onDirectoryChanged={setMovedDir}
+            onBrowseFiles={() => setFilesOpen(true)}
+            onDeleted={onDeleted}
+          />
         </div>
       )}
 
@@ -194,25 +266,82 @@ const Composer: React.FC<{
   running: boolean;
   speech: SpeechBackend | null;
   speechLanguage?: string;
-  onSend: (text: string) => Promise<void>;
+  onSend: (text: string, attachments?: SessionAttachment[]) => Promise<boolean>;
   onStop: () => Promise<void>;
 }> = ({ disabled, running, speech, speechLanguage, onSend, onStop }) => {
   const [draft, setDraft] = useState('');
   const [interim, setInterim] = useState('');
   const [micError, setMicError] = useState<string | null>(null);
+  const [attachments, setAttachments] = useState<SessionAttachment[]>([]);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [reading, setReading] = useState(0);
+  const [attachMenu, setAttachMenu] = useState(false);
   const shown = interim ? `${draft}${draft && !draft.endsWith(' ') ? ' ' : ''}${interim}` : draft;
+  const canSend = !!draft.trim() || attachments.length > 0;
+
+  const addFiles = useCallback(async (files: File[]) => {
+    setAttachMenu(false);
+    if (files.length === 0) return;
+    const room = ATTACHMENT_LIMITS.files - attachments.length;
+    const taken = files.slice(0, Math.max(0, room));
+    const problems: string[] = taken.length < files.length ? [`Up to ${ATTACHMENT_LIMITS.files} files per message.`] : [];
+    setReading((n) => n + taken.length);
+    const read = await Promise.all(taken.map(async (file) => {
+      try {
+        return await readAttachment(file);
+      } catch (err) {
+        problems.push(err instanceof Error ? err.message : String(err));
+        return null;
+      } finally {
+        setReading((n) => n - 1);
+      }
+    }));
+    const added = read.filter((a): a is SessionAttachment => a !== null);
+    setAttachments((prev) => {
+      const next = [...prev, ...added];
+      const whole = attachmentsProblem(next);
+      setAttachError([...problems, ...(whole ? [whole] : [])].join(' ') || null);
+      return next;
+    });
+  }, [attachments.length]);
+
+  const remove = useCallback((index: number) => {
+    setAttachments((prev) => {
+      const next = prev.filter((_, i) => i !== index);
+      setAttachError(attachmentsProblem(next));
+      return next;
+    });
+  }, []);
 
   const submit = useCallback(async () => {
     const text = draft.trim();
-    if (!text || running) return;
+    if ((!text && attachments.length === 0) || running || reading > 0) return;
+    const whole = attachmentsProblem(attachments);
+    if (whole) {
+      setAttachError(whole);
+      return;
+    }
+    const sent = attachments;
     setDraft('');
-    await onSend(text);
-  }, [draft, onSend, running]);
+    setAttachments([]);
+    setAttachError(null);
+    // A failed send gives the files back for a retry; the text is in the banner's message.
+    if (!(await onSend(text, sent.length > 0 ? sent : undefined))) {
+      setAttachments(sent);
+      setDraft((d) => d || text);
+    }
+  }, [attachments, draft, onSend, reading, running]);
 
   const onResult = useCallback((text: string) => {
     setInterim('');
     setDraft((d) => (d && !d.endsWith(' ') ? `${d} ${text}` : `${d}${text}`));
   }, []);
+
+  const picked = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    void addFiles(files);
+  };
 
   return (
     <>
@@ -221,7 +350,53 @@ const Composer: React.FC<{
           {micError}
         </div>
       )}
+      {attachError && (
+        <div className={styles.hint} role="alert" data-testid="m-attach-error">
+          {attachError}
+        </div>
+      )}
+      {(attachments.length > 0 || reading > 0) && (
+        <div className={styles.chips} data-testid="m-attachments">
+          {attachments.map((a, i) => (
+            <span key={`${a.name ?? a.mimeType}-${i}`} className={styles.chip}>
+              {a.mimeType.startsWith('image/') ? (
+                <img className={styles.chipThumb} src={`data:${a.mimeType};base64,${a.data}`} alt="" />
+              ) : (
+                <span aria-hidden="true">♪</span>
+              )}
+              <span className={styles.chipName}>{a.name ?? a.mimeType}</span>
+              <button type="button" className={styles.chipRemove} onClick={() => remove(i)} aria-label={`Remove ${a.name ?? 'attachment'}`}>
+                ×
+              </button>
+            </span>
+          ))}
+          {reading > 0 && <span className={styles.chip}>Reading {reading}…</span>}
+        </div>
+      )}
+      {attachMenu && (
+        <div className={styles.attachMenu} data-testid="m-attach-menu">
+          <label className={styles.secondary}>
+            Take a photo
+            <input type="file" accept="image/*" capture="environment" className={styles.hiddenInput} onChange={picked} />
+          </label>
+          <label className={styles.secondary}>
+            Images or audio
+            <input type="file" accept="image/*,audio/*" multiple className={styles.hiddenInput} onChange={picked} data-testid="m-attach-input" />
+          </label>
+        </div>
+      )}
       <div className={styles.composer}>
+        <button
+          type="button"
+          className={styles.mic}
+          onClick={() => setAttachMenu((v) => !v)}
+          aria-expanded={attachMenu}
+          aria-label="Attach a photo, images or audio"
+          disabled={disabled}
+          data-testid="m-attach"
+        >
+          <AttachIcon />
+        </button>
         <textarea
           className={styles.textarea}
           data-interim={interim ? 'true' : undefined}
@@ -255,7 +430,7 @@ const Composer: React.FC<{
             type="button"
             className={styles.send}
             onClick={() => void submit()}
-            disabled={disabled || !draft.trim()}
+            disabled={disabled || !canSend || reading > 0}
             aria-label="Send"
             data-testid="mobile-send"
           >
@@ -340,7 +515,13 @@ const InfoPanel: React.FC<{
   stream: ReturnType<typeof useSessionStream>;
   showReasoning: boolean;
   onToggleReasoning: () => void;
-}> = ({ stream, showReasoning, onToggleReasoning }) => {
+  title: string;
+  onRenamed: (title: string) => void;
+  directory?: string;
+  onDirectoryChanged: (directory: string) => void;
+  onBrowseFiles: () => void;
+  onDeleted?: () => void;
+}> = ({ stream, showReasoning, onToggleReasoning, title, onRenamed, directory, onDirectoryChanged, onBrowseFiles, onDeleted }) => {
   const { state, snapshot } = stream;
   const meta = (snapshot?.metadata ?? {}) as Record<string, unknown>;
   const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
@@ -356,6 +537,12 @@ const InfoPanel: React.FC<{
   const [movedTo, setMovedTo] = useState<SwitchedConnection | null>(null);
   const connectionId = movedTo?.connectionId ?? str(meta.connectionId);
   const model = movedTo ? movedTo.model : str(meta.model);
+  const busy = state.status === 'running' || state.status === 'waiting-input';
+  // A chat on Claude Code or Codex: its model and effort change, not its connection.
+  const agentProvider = snapshot?.type === 'chat' && (meta.externalProvider === 'claude-code' || meta.externalProvider === 'codex')
+    ? (meta.externalProvider as 'claude-code' | 'codex')
+    : undefined;
+  const projectId = str(meta.projectId) ?? 'general';
   return (
     <>
       {goalable && snapshot && (
@@ -394,10 +581,10 @@ const InfoPanel: React.FC<{
             </dd>
           </>
         )}
-        {str(meta.projectDirectory) && (
+        {directory && !switchable && (
           <>
             <dt>Directory</dt>
-            <dd>{str(meta.projectDirectory)}</dd>
+            <dd>{directory}</dd>
           </>
         )}
         {switchable && (connectionId || model) && (
@@ -438,16 +625,36 @@ const InfoPanel: React.FC<{
         <ConnectionSwitcher
           sessionId={snapshot.id}
           connectionId={connectionId}
-          running={state.status === 'running' || state.status === 'waiting-input'}
+          running={busy}
           onSwitched={(to) => { setMovedTo(to); setSwitching(false); }}
           onCancel={() => setSwitching(false)}
         />
       )}
+      {snapshot && agentProvider && (
+        <AgentModelEditor sessionId={snapshot.id} provider={agentProvider} model={str(meta.model)} effort={str(meta.effort)} running={busy} />
+      )}
+      {snapshot?.type === 'chat' && <TitleEditor sessionId={snapshot.id} title={title} onChanged={onRenamed} />}
+      {snapshot && switchable && (
+        <DirectoryEditor sessionId={snapshot.id} directory={directory} running={busy} onChanged={onDirectoryChanged} />
+      )}
+      {directory && (
+        <div className={styles.actions}>
+          <button type="button" className={styles.secondary} onClick={onBrowseFiles} data-testid="m-browse-files">
+            Browse files
+          </button>
+        </div>
+      )}
       {snapshot && <SessionDeliverables sessionId={snapshot.id} />}
+      {snapshot && (
+        <div className={styles.infoArtifacts}>
+          <RecentArtifacts projectId={projectId} taskId={str(meta.taskId)} limit={10} />
+        </div>
+      )}
       {state.workflowOutput && (
         <pre className={`${styles.pre} ${styles.output}`}>{state.workflowOutput}</pre>
       )}
       {state.error && <div className={`${styles.line} ${styles.lineError}`}>{state.error}</div>}
+      {snapshot && onDeleted && <DeleteSessionButton sessionId={snapshot.id} onDeleted={onDeleted} />}
     </>
   );
 };

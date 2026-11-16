@@ -3,7 +3,8 @@
  * user or are paused; a card per task with its state, its goal, what it last
  * said and what runs under it, and Status / Pause / Resume within thumb's
  * reach; the sessions that finished since the user last looked; what runs
- * published for the user; then the timeline of the day, by project.
+ * published for the user (deliverables and artifacts); then the timeline of
+ * the day, by project. A disk running low is said at the top.
  */
 import type { DashboardTask, TaskStatusReport } from '@syndatis-agent/session-view';
 import React, { useState } from 'react';
@@ -11,6 +12,8 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import DashboardTimeline from '../components/DashboardTimeline';
+import { diskAlert, useDiskStatus } from '../components/DiskSpaceAlert';
+import RecentArtifacts from '../components/RecentArtifacts';
 import RecentDeliverables from '../components/RecentDeliverables';
 import { KIND_LABELS, plainSummary, relativeTime, STATE_LABELS, taskLabel } from '../lib/dashboard-format';
 import type { SpeechBackend } from '../lib/speech';
@@ -30,6 +33,8 @@ export interface MobileNowProps {
   speechLanguage?: string;
   /** Sessions that finished unread (the desktop's notification bell). */
   completions?: CompletionNotifications;
+  /** Open the disk-space screen. Without it, a low disk is not mentioned. */
+  onOpenDisk?: () => void;
 }
 
 /** Finished sessions listed before "Show all". */
@@ -40,8 +45,9 @@ const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ b
 
 const GOAL_LABEL = (goal: NonNullable<DashboardTask['goal']>) => (goal.state === 'on' && goal.stoppedAt ? 'on hold' : goal.state);
 
-export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, onNew, speech, speechLanguage, completions }) => {
+export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, onNew, speech, speechLanguage, completions, onOpenDisk }) => {
   const { data, error, hours, setHours, refresh, busy, actionError, reports } = dashboard;
+  const disk = diskAlert(useDiskStatus());
   const [reportFor, setReportFor] = useState<DashboardTask | null>(null);
   const [noteFor, setNoteFor] = useState<DashboardTask | null>(null);
   const [note, setNote] = useState('');
@@ -160,6 +166,12 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
           </div>
         )}
         {!data && !error && <div className={styles.thinking}><span className={styles.spin} />Loading…</div>}
+        {disk && onOpenDisk && (
+          <button type="button" className={styles.diskAlert} data-kind={disk.lowest ? 'low' : 'cleaning'} onClick={onOpenDisk} data-testid="m-disk-alert">
+            <span>{disk.label}</span>
+            {disk.lowest && <strong>{Math.floor(disk.lowest.freePercent)}%</strong>}
+          </button>
+        )}
 
         {needs.length > 0 && (
           <section className={styles.section} id="needs">
@@ -218,6 +230,10 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
 
         <section className={`${styles.section} ${styles.deliverables}`}>
           <RecentDeliverables title="Deliverables" limit={8} projectName={projectName} />
+        </section>
+
+        <section className={`${styles.section} ${styles.deliverables}`}>
+          <RecentArtifacts title="Artifacts" limit={8} projectName={projectName} />
         </section>
 
         {data && (

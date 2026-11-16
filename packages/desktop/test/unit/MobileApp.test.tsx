@@ -3,7 +3,8 @@
  *
  * The phone's shell: it opens on Now, switches tabs, badges the tasks that
  * need the user, and asks for the browser's speech engine only when the user
- * opted in.
+ * opted in. A low disk is said on Now and opens the disk screen; Settings
+ * opens the desktop's editors as screens; Sessions opens every project.
  */
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
@@ -24,6 +25,15 @@ vi.mock('../../src/lib/api', async (importOriginal) => ({
   listProjects: vi.fn(async () => []),
   listRecentDeliverables: vi.fn(async () => ({ folders: [], entries: [] })),
   getSessionCompletions: vi.fn(async () => ({ generatedAt: '2026-11-08T12:00:00.000Z', completions: [] })),
+  listArtifacts: vi.fn(async () => ({ artifacts: [] })),
+  getConnections: vi.fn(async () => []),
+  getWorkspaceOverview: vi.fn(async () => ({ generatedAt: '2026-11-16T12:00:00.000Z', projects: [], sessions: [], historyLimits: { chats: 100, workflows: 100 }, historyMayBeTruncated: false })),
+  getDiskStatus: vi.fn(async () => ({
+    enabled: true,
+    config: { enabled: true, thresholdPercent: 5, checkMinutes: 5, paths: [], workingDirectories: true, kinds: [], minAgeMinutes: 60, cooldownMinutes: 60 },
+    disks: [{ device: '/dev/nvme0n1p2', mount: '/', paths: ['/home/me/.synagent'], totalBytes: 1e12, freeBytes: 3e10, freePercent: 3, low: true }],
+    cleanups: [],
+  })),
 }));
 
 // Imported after vi.mock above so the shell picks up the mocks.
@@ -78,5 +88,31 @@ describe('MobileApp', () => {
     render(<MobileApp detectSpeech={async () => noSpeech} />);
     expect(await screen.findByLabelText('1 finished')).toBeTruthy();
     expect(await screen.findByTestId('m-finished')).toBeTruthy();
+  });
+
+  it('says a low disk on Now and opens the disk screen from it, which Back closes', async () => {
+    render(<MobileApp detectSpeech={async () => noSpeech} />);
+    const alert = await screen.findByTestId('m-disk-alert');
+    expect(alert.textContent).toContain('Disk space low: / has 3.0% free');
+    fireEvent.click(alert);
+    expect(await screen.findByTestId('m-manage-disk')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(await screen.findByTestId('mobile-now')).toBeTruthy();
+  });
+
+  it("opens the desktop's editors from Settings, and every project's overview from Sessions", async () => {
+    render(<MobileApp detectSpeech={async () => noSpeech} />);
+    fireEvent.click(screen.getByRole('button', { name: /^Settings/ }));
+    const manage = await screen.findByTestId('m-manage');
+    expect(Array.from(manage.querySelectorAll('button')).map((b) => b.firstChild?.textContent)).toEqual([
+      'Connections', 'Personas', 'MCP servers', 'Workflow editor', 'Disk space', 'Self-improvement',
+    ]);
+    fireEvent.click(screen.getByRole('button', { name: /^Connections/ }));
+    expect(await screen.findByTestId('m-manage-connections')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+
+    fireEvent.click(await screen.findByRole('button', { name: /^Sessions/ }));
+    fireEvent.click(await screen.findByTestId('m-projects'));
+    expect(await screen.findByText('Projects')).toBeTruthy();
   });
 });
