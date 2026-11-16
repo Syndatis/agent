@@ -44,6 +44,41 @@ reasoning, tool calls with their results, workflow state transitions,
 delegated sub-agent and subagent attribution, human-in-the-loop prompts, and
 an interrupt button.
 
+The transcript is replayed in outline: a finished subagent run arrives as its
+start and its end, and **Show this run's steps** reads its steps when asked;
+a long tool result arrives cut, with **Show all N characters**. The header
+also carries:
+
+- the chat's **goal** pill (set, pause, mark realized, abort, clear);
+- **Resume** on a workflow run that stopped short;
+- **TODO**: the list the session works from, and its task's and project's,
+  read-only. Each element's notes, details and done-when sit behind one
+  toggle, closed until opened. The pane opens by itself once the session's
+  list has an element (as a drawer on a narrow pane, only when asked);
+- **Hide/Show reasoning** for every reasoning block at once;
+- **Actions…**: change the connection (a running turn is stopped and carries
+  on there), the model and effort of a Claude Code / Codex chat, the working
+  directory, browse the session's files, its deliverables, compact, rename,
+  generate a title, move, delete.
+
+A workflow's final output (its End state's `outputParams`) shows under the
+transcript. Persisted workflow runs are listed with the chats, so a run a
+restart cut off can be resumed from its row.
+
+**Dashboard** — every task across the projects: what needs you, what runs,
+what is paused, with what runs under each. Pause, Resume, Resume with a note
+and a Status Report are on the task row; the title bar opens the dashboard's
+own chat.
+
+**Projects** also get a default directory (asked for at creation, changed
+from the row), their recent deliverables and their artifacts (open, copy the
+link, delete). From the Sessions view's `…` menu: all artifacts, all recent
+deliverables, **Disk Space…** and **Restart Server…**. A status-bar warning
+appears while a watched disk is low or a cleanup runs; it opens the disks,
+the cleanups, **Clean up now** and the settings. A top-level chat or
+workflow that finishes while the editor is open raises a notification with
+an Open button (`syndatis.notifyOnCompletion`).
+
 The extension contributes one activity-bar tab, **Syndatis Agent**, with two
 states: the Sessions/Knowledge/Connections/Personas/MCP lists, and the live
 transcript.
@@ -89,6 +124,8 @@ empty, which is a different thing entirely.
 **Configuration** — tree views for Connections, Personas and MCP Servers with
 create / edit / duplicate / delete, a form editor for each, live model
 listing for providers that support it, and connection / MCP test buttons.
+A Claude Code or Codex connection's menu has **Sign-in and Usage…**: whether
+the CLI is found and signed in, its plan usage, and signing it in.
 
 ## Setup
 
@@ -125,6 +162,7 @@ Use 2 or 3 for an unattended/networked server so restarts stop wiping the key.
 | `syndatis.projectDirectory` | *(empty)* | Project dir for new sessions; empty means the first workspace folder |
 | `syndatis.logToFile` | `false` | Append workflow transcripts to `~/.synagent/logs/<executionId>/transcript.jsonl` |
 | `syndatis.openSessionsIn` | `sidebar` | Where opening a session puts it: the side panel, or an editor tab |
+| `syndatis.notifyOnCompletion` | `true` | Notify when a top-level chat or workflow run finishes or fails |
 
 ## Building
 

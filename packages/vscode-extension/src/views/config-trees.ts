@@ -23,7 +23,17 @@ export class ConfigItem<T> extends vscode.TreeItem {
   }
 }
 
-type Renderer<T> = (value: T, extra: { defaultId?: string | null }) => ConfigItem<T>;
+interface RenderExtra {
+  defaultId?: string | null;
+  /** The connection chosen as the default native one, and the one actually used. */
+  nativeDefault?: { id: string | null; effectiveId: string | null } | null;
+}
+
+type Renderer<T> = (value: T, extra: RenderExtra) => ConfigItem<T>;
+
+/** Providers that answer a one-shot request: neither a CLI nor speech. Mirrors core's isTextConnection. */
+const TEXT_PROVIDERS = new Set(['openai', 'lmstudio', 'ollama', 'mistral', 'gemini', 'anthropic', 'openrouter', 'openai-compatible', 'chutes']);
+export const isTextProvider = (provider: string | undefined): boolean => !!provider && TEXT_PROVIDERS.has(provider);
 
 export class ConfigTreeProvider<T>
   implements vscode.TreeDataProvider<ConfigItem<T>>, vscode.Disposable
@@ -36,10 +46,7 @@ export class ConfigTreeProvider<T>
     private readonly link: ServerLink,
     /** Human-readable view name, used only in log messages. */
     private readonly name: string,
-    private readonly fetch: (link: ServerLink) => Promise<{
-      items: T[];
-      defaultId?: string | null;
-    }>,
+    private readonly fetch: (link: ServerLink) => Promise<{ items: T[] } & RenderExtra>,
     private readonly render: Renderer<T>,
   ) {
     this.disposables.push(link.onDidChange(() => this.refresh()));
@@ -59,8 +66,8 @@ export class ConfigTreeProvider<T>
     // manual reload (the link connects asynchronously).
     if (!(await this.link.ensureClient())) return [];
     try {
-      const { items, defaultId } = await this.fetch(this.link);
-      return items.map((item) => this.render(item, { defaultId }));
+      const { items, ...extra } = await this.fetch(this.link);
+      return items.map((item) => this.render(item, extra));
     } catch (err) {
       logError(`${this.name} view: failed to load`, err);
       return [];
@@ -83,26 +90,39 @@ export function createConnectionsTree(link: ServerLink): ConfigTreeProvider<Conn
       const client = l.client!;
       // The default marker is a separate endpoint; a failure there should
       // not cost us the list itself.
-      const [items, defaultId] = await Promise.all([
+      const [items, defaultId, nativeDefault] = await Promise.all([
         client.getConnections(),
         client.getDefaultConnectionId().catch(() => null),
+        client.getDefaultNativeConnection().catch(() => null),
       ]);
-      return { items, defaultId };
+      return { items, defaultId, nativeDefault };
     },
-    (conn, { defaultId }) => {
+    (conn, { defaultId, nativeDefault }) => {
       const isDefault = conn.id === defaultId;
+      const text = isTextProvider(conn.provider);
+      const isNative = text && conn.id === nativeDefault?.id;
+      // Used for one-shot requests without being chosen: say so, since that
+      // is how an out-of-credit connection came to answer every title.
+      const usedForNative = text && !isNative && conn.id === nativeDefault?.effectiveId;
       const item = new ConfigItem(conn, conn.id, conn.name || conn.id);
       // Deactivated (out of credit, say): kept, but nothing new runs on it.
       const active = conn.active !== false;
-      item.description = [active ? undefined : 'inactive', conn.provider, conn.model].filter(Boolean).join(' · ');
+      item.description = [
+        active ? undefined : 'inactive',
+        isNative ? 'native default' : usedForNative ? 'native (fallback)' : undefined,
+        conn.provider,
+        conn.model,
+      ].filter(Boolean).join(' · ');
       item.iconPath = new vscode.ThemeIcon(
         !active ? 'circle-slash' : isDefault ? 'star-full' : 'plug',
         active && isDefault ? new vscode.ThemeColor('charts.yellow') : undefined,
       );
       item.tooltip = new vscode.MarkdownString(
         [
-          `**${conn.name}**${isDefault ? ' — _default_' : ''}${active ? '' : ' — _inactive_'}`,
+          `**${conn.name}**${isDefault ? ' — _default_' : ''}${isNative ? ' — _default native_' : ''}${active ? '' : ' — _inactive_'}`,
           '',
+          isNative ? '- Workflows, personas, titles and progress updates run on it.' : undefined,
+          usedForNative ? '- Workflows, personas, titles and progress updates run on it because no default native connection is chosen. Use **Set as Default Native Connection** to choose one.' : undefined,
           `- Provider: \`${conn.provider}\``,
           conn.model ? `- Model: \`${conn.model}\`` : undefined,
           conn.baseUrl ? `- Base URL: ${conn.baseUrl}` : undefined,
@@ -112,7 +132,13 @@ export function createConnectionsTree(link: ServerLink): ConfigTreeProvider<Conn
           .filter((l) => l !== undefined)
           .join('\n'),
       );
-      item.contextValue = `${isDefault ? 'connection.default' : 'connection.notdefault'} ${active ? 'active' : 'inactive'}`;
+      item.contextValue = [
+        isDefault ? 'connection.default' : 'connection.notdefault',
+        active ? 'active' : 'inactive',
+        text ? (isNative ? 'native' : 'notnative') : undefined,
+        // Claude Code / Codex: their sign-in and usage are on the menu.
+        conn.provider === 'claude-code' || conn.provider === 'codex' ? 'agent' : undefined,
+      ].filter(Boolean).join(' ');
       item.command = {
         command: 'syndatis.connection.edit',
         title: 'Edit Connection',

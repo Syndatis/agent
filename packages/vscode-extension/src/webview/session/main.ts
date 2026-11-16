@@ -11,6 +11,7 @@ import {
   describeToolCall,
   dismissNotice,
   isGroupVisible,
+  projectRun,
   stepMeter,
   initialState,
   pushOptimisticUser,
@@ -26,12 +27,25 @@ import {
   sessionKindLabel,
 } from '@syndatis-agent/session-view';
 
+import type { TodoSyncState } from '../../todo/todo-sync';
+import { todoCallList, todoTitlesByList } from '../../todo/todo-tree';
 import { escapeHtml, renderMarkdown } from '../markdown';
 import { getVsCodeApi } from '../vscode-api';
 
 import { openDisclosures, restoreDisclosures, toggleDisclosure } from './disclosures';
 import { revealGroup, setAllCollapsed, setGroupCollapsed, setSubtreeCollapsed } from './groups';
 import { OUTLINE_ROOT_KEY, buildOutlineTree, outlineHtml, outlineKeys, type OutlineNode } from './outline';
+import { runBodyHtml } from './run-view';
+import {
+  goalPillLabel,
+  headerFacts,
+  todoPanelShown,
+  wholeFromEvent,
+  type SessionMeta,
+  type TodoPreference,
+  type WholeEvent,
+} from './session-header';
+import { todoButtonLabel, todoPanelHtml } from './todo-panel';
 
 
 const vscode = getVsCodeApi();
@@ -57,18 +71,54 @@ let ownScrollUntil = 0;
 let selectedKey: string | undefined;
 /** Outline nodes whose children are folded, in the outline only. */
 const outlineFolded = new Set<string>();
-/** Persisted webview state: which session, and whether the outline is open. */
+/** Persisted webview state: which session, and what the user showed or hid. */
 interface PersistedState {
   sessionId?: string;
   outlineShown?: boolean;
+  showReasoning?: boolean;
+  todoPreference?: TodoPreference;
+  legacyDismissed?: string[];
 }
 function persisted(): PersistedState {
   return vscode.getState<PersistedState>() ?? {};
+}
+function persist(patch: Partial<PersistedState>): void {
+  vscode.setState({ ...persisted(), ...patch });
 }
 /** The pane follows this alone; a session with no delegations shows a placeholder. */
 let outlineShown = persisted().outlineShown ?? true;
 let lastOutlineHtml = '';
 let lastOutline: OutlineNode[] = [];
+
+/** The snapshot's metadata: connection, external CLI, parent, directory, goal. */
+let meta: SessionMeta = {};
+/** Reasoning blocks are drawn (folded) unless the user hid them all. */
+let showReasoning = persisted().showReasoning ?? true;
+
+/** The session's TODO lists as the host keeps them. */
+let todoState: TodoSyncState | undefined;
+let todoPreference: TodoPreference = persisted().todoPreference ?? 'auto';
+const todoNotesOpen = new Set<string>();
+const todoFolds: Record<string, boolean> = {};
+const legacyDismissed = new Set<string>(persisted().legacyDismissed ?? []);
+let lastTodoHtml = '';
+
+/**
+ * Subagent runs the outline replay left closed, by run id: whether the user
+ * opened one, and its steps once read. Kept across re-seeds (entry ids are
+ * not, run ids are).
+ */
+interface RunView {
+  open: boolean;
+  loading: boolean;
+  error?: string;
+  state?: ViewState;
+  omitted?: number;
+}
+const runViews = new Map<string, RunView>();
+/** Tool results and arguments the outline cut short, read whole, by event seq. */
+const wholeEvents = new Map<number, WholeEvent>();
+let lastOutputHtml = '';
 
 // ---- shell ----
 
@@ -79,9 +129,13 @@ root.innerHTML = `
       <span class="session-title" id="title">Session</span>
       <span class="status-pill" id="status">idle</span>
       <span class="state-chip" id="state" hidden></span>
+      <button class="goal-pill" id="goal" hidden></button>
     </div>
     <div class="header-side">
       <span class="usage" id="usage" hidden></span>
+      <button class="icon-button" id="resume" title="Resume the workflow from where it stopped" hidden>Resume</button>
+      <button class="icon-button" id="todoToggle" title="Show or hide the TODO list this session works from">TODO</button>
+      <button class="icon-button" id="reasoningToggle" title="Show or hide the models' reasoning">Reasoning</button>
       <button class="icon-button" id="collapseAll" title="Collapse every subagent and workflow box">Collapse all</button>
       <button class="icon-button" id="expandAll" title="Expand every subagent and workflow box">Expand all</button>
       <button class="icon-button" id="outlineToggle" title="Show or hide the delegation tree">Outline</button>
@@ -89,6 +143,7 @@ root.innerHTML = `
       <button class="icon-button" id="detach" title="Open this session in its own editor tab">Detach</button>
       <button class="icon-button" id="compact" title="Compact context" hidden>Compact</button>
       <button class="icon-button danger" id="interrupt" title="Interrupt run" hidden>Stop</button>
+      <button class="icon-button" id="actions" title="Goal, connection, model, working directory, files, deliverables and more">Actions…</button>
     </div>
   </header>
   <div class="banner" id="banner" hidden></div>
@@ -103,7 +158,9 @@ root.innerHTML = `
       <div class="outline-tree" id="outlineTree"></div>
     </aside>
     <main class="transcript" id="transcript" tabindex="0"></main>
+    <aside class="todo" id="todo" aria-label="TODO list" hidden></aside>
   </div>
+  <section class="workflow-output" id="output" hidden></section>
   <section class="human-input" id="humanInput" hidden></section>
   <footer class="composer" id="composer" hidden>
     <div class="attachment-chips" id="attachmentChips" hidden></div>
@@ -124,6 +181,13 @@ const els = {
   compact: document.getElementById('compact') as HTMLButtonElement,
   detach: document.getElementById('detach') as HTMLButtonElement,
   interrupt: document.getElementById('interrupt') as HTMLButtonElement,
+  goal: document.getElementById('goal') as HTMLButtonElement,
+  resume: document.getElementById('resume') as HTMLButtonElement,
+  todoToggle: document.getElementById('todoToggle') as HTMLButtonElement,
+  reasoningToggle: document.getElementById('reasoningToggle') as HTMLButtonElement,
+  actions: document.getElementById('actions') as HTMLButtonElement,
+  todo: document.getElementById('todo')!,
+  output: document.getElementById('output')!,
   banner: document.getElementById('banner')!,
   transcript: document.getElementById('transcript')!,
   outline: document.getElementById('outline')!,
@@ -149,16 +213,69 @@ window.addEventListener('message', (event: MessageEvent) => {
   const msg = event.data as { type: string; [k: string]: unknown };
   switch (msg.type) {
     case 'seed': {
-      state = seedFromSnapshot(msg.snapshot as SessionSnapshotLike);
+      const snapshot = msg.snapshot as SessionSnapshotLike;
+      if (persisted().sessionId !== snapshot.id) {
+        // Another session in this pane: what was opened or read belongs to the old one.
+        runViews.clear();
+        wholeEvents.clear();
+        todoNotesOpen.clear();
+        for (const key of Object.keys(todoFolds)) delete todoFolds[key];
+      }
+      state = seedFromSnapshot(snapshot);
+      meta = (snapshot.metadata ?? {}) as SessionMeta;
       for (const e of (msg.events ?? []) as SessionEventLike[]) {
         state = applyEvent(state, e);
       }
-      vscode.setState({ ...persisted(), sessionId: state.sessionId });
+      if (msg.todo) todoState = msg.todo as TodoSyncState;
+      persist({ sessionId: state.sessionId });
       rendered.clear();
       groupBoxes.clear();
       els.transcript.innerHTML = '';
       selectedKey = undefined;
       lastOutlineHtml = '';
+      lastTodoHtml = '';
+      lastOutputHtml = '';
+      scheduleRender();
+      return;
+    }
+    case 'meta': {
+      const snapshot = msg.snapshot as SessionSnapshotLike;
+      meta = (snapshot.metadata ?? {}) as SessionMeta;
+      if (snapshot.title) state.title = snapshot.title;
+      scheduleRender();
+      return;
+    }
+    case 'todo': {
+      todoState = msg.state as TodoSyncState;
+      scheduleRender();
+      return;
+    }
+    case 'run-loaded': {
+      const view = runViews.get(String(msg.runId));
+      if (!view) return;
+      const events = (msg.events ?? []) as Array<{ seq: number; event: SessionEventLike }>;
+      view.loading = false;
+      view.error = undefined;
+      view.state = projectRun(events);
+      view.omitted = Number(msg.omitted) || 0;
+      scheduleRender();
+      return;
+    }
+    case 'run-failed': {
+      const view = runViews.get(String(msg.runId));
+      if (!view) return;
+      view.loading = false;
+      view.error = String(msg.message ?? 'Could not read the run.');
+      scheduleRender();
+      return;
+    }
+    case 'event-loaded': {
+      wholeEvents.set(Number(msg.seq), wholeFromEvent(msg.event as SessionEventLike));
+      scheduleRender();
+      return;
+    }
+    case 'event-failed': {
+      wholeEvents.set(Number(msg.seq), { error: String(msg.message ?? 'Could not read it.') });
       scheduleRender();
       return;
     }
@@ -217,6 +334,74 @@ els.composer.addEventListener('drop', (e: DragEvent) => {
 els.interrupt.addEventListener('click', () => vscode.postMessage({ type: 'interrupt' }));
 els.compact.addEventListener('click', () => vscode.postMessage({ type: 'compact' }));
 els.detach.addEventListener('click', () => vscode.postMessage({ type: 'detach' }));
+
+/** Ask the host to run one of the session's commands; it checks the id against its own list. */
+function runCommand(command: string): void {
+  vscode.postMessage({ type: 'command', command, goal: headerFacts(state, meta).goal });
+}
+els.goal.addEventListener('click', () => runCommand('syndatis.session.goal'));
+els.resume.addEventListener('click', () => runCommand('syndatis.session.resume'));
+els.actions.addEventListener('click', () => runCommand('syndatis.session.actions'));
+els.reasoningToggle.addEventListener('click', () => {
+  showReasoning = !showReasoning;
+  persist({ showReasoning });
+  renderToggles();
+});
+els.todoToggle.addEventListener('click', () => {
+  todoPreference = els.todo.hasAttribute('hidden') ? 'open' : 'hidden';
+  persist({ todoPreference });
+  renderTodo();
+});
+
+els.todo.addEventListener('click', (e: MouseEvent) => {
+  const target = e.target as HTMLElement;
+  const notes = target.closest('[data-todo-notes]') as HTMLElement | null;
+  if (notes) {
+    const id = notes.dataset.todoNotes ?? '';
+    if (todoNotesOpen.has(id)) todoNotesOpen.delete(id);
+    else todoNotesOpen.add(id);
+    renderTodo();
+    return;
+  }
+  const fold = target.closest('[data-todo-fold]') as HTMLElement | null;
+  if (fold) {
+    // Expanded now means folded next.
+    todoFolds[fold.dataset.todoFold ?? ''] = fold.getAttribute('aria-expanded') === 'true';
+    renderTodo();
+    return;
+  }
+  const scope = target.closest('[data-todo-scope]') as HTMLElement | null;
+  if (scope) {
+    vscode.postMessage({ type: 'todo-select', scope: scope.dataset.todoScope });
+    return;
+  }
+  const act = target.closest('[data-todo-act]') as HTMLElement | null;
+  if (!act) return;
+  switch (act.dataset.todoAct) {
+    case 'refresh':
+      vscode.postMessage({ type: 'todo-refresh' });
+      return;
+    case 'hide':
+      todoPreference = 'hidden';
+      persist({ todoPreference });
+      renderTodo();
+      return;
+    case 'dismiss-legacy':
+      legacyDismissed.add(act.dataset.path ?? '');
+      persist({ legacyDismissed: [...legacyDismissed] });
+      renderTodo();
+      return;
+  }
+});
+
+els.output.addEventListener('click', (e: MouseEvent) => {
+  if (!(e.target as HTMLElement).closest('[data-output-copy]')) return;
+  // The button sits in the summary; copying must not also fold the output.
+  e.preventDefault();
+  vscode.postMessage({ type: 'copy', text: state.workflowOutput ?? '' });
+});
+// `auto` keeps the TODO pane off a narrow pane, so a resize can change whether it shows.
+window.addEventListener('resize', () => renderTodo());
 
 els.collapseAll.addEventListener('click', () => {
   setAllCollapsed(els.transcript, true, collapsedGroups);
@@ -292,6 +477,23 @@ els.transcript.addEventListener('click', (e: MouseEvent) => {
     return;
   }
 
+  const runToggle = target.closest('[data-run]') as HTMLElement | null;
+  if (runToggle) {
+    toggleRun(runToggle);
+    return;
+  }
+
+  const whole = target.closest('[data-whole]') as HTMLElement | null;
+  if (whole) {
+    const seq = Number(whole.dataset.whole);
+    if (Number.isInteger(seq) && !wholeEvents.get(seq)?.loading) {
+      wholeEvents.set(seq, { loading: true });
+      vscode.postMessage({ type: 'load-event', seq });
+      scheduleRender();
+    }
+    return;
+  }
+
   const groupTool = target.closest('.group-tool') as HTMLElement | null;
   if (groupTool) {
     const box = groupTool.closest('.group') as HTMLElement | null;
@@ -341,6 +543,21 @@ function selectGroup(key: string): void {
   scrollOwn(() => box.scrollIntoView({ block: 'start' }));
   renderFollow();
   renderOutline();
+}
+
+/** Open or close a run the outline replay left closed; its steps are read the first time. */
+function toggleRun(button: HTMLElement): void {
+  const runId = button.dataset.run ?? '';
+  if (!runId) return;
+  const view = runViews.get(runId) ?? { open: false, loading: false };
+  view.open = !view.open;
+  runViews.set(runId, view);
+  if (view.open && !view.state && !view.loading) {
+    view.loading = true;
+    view.error = undefined;
+    vscode.postMessage({ type: 'load-run', runId, from: Number(button.dataset.from), to: Number(button.dataset.to) });
+  }
+  scheduleRender();
 }
 
 /** Run a programmatic scroll without it being read as the user's. */
@@ -464,9 +681,12 @@ function render(): void {
   const pinned = follow && isScrolledToBottom();
 
   renderHeader();
+  renderToggles();
   renderBanner();
   renderTranscript();
   renderOutline();
+  renderTodo();
+  renderOutput();
   renderFollow();
   renderHumanInput();
   renderComposer();
@@ -527,8 +747,55 @@ function renderHeader(): void {
     els.usage.setAttribute('hidden', '');
   }
 
+  const facts = headerFacts(state, meta);
   toggle(els.interrupt, state.status === 'running');
-  toggle(els.compact, state.sessionType === 'chat');
+  toggle(els.compact, facts.showCompact);
+  toggle(els.resume, facts.showResume);
+  toggle(els.goal, facts.showGoal);
+  if (facts.showGoal) {
+    const label = goalPillLabel(facts.goal);
+    if (els.goal.textContent !== label) els.goal.textContent = label;
+    els.goal.dataset.state = facts.goal ? (facts.goal.state === 'on' && facts.goal.stoppedAt ? 'held' : facts.goal.state) : 'none';
+    els.goal.title = facts.goal
+      ? `${facts.goal.text}${facts.goal.outcome ? `\n\n${facts.goal.outcome}` : ''}`
+      : 'Give this chat a goal it keeps working toward';
+  }
+}
+
+/** The reasoning and TODO buttons, which say what pressing them does. */
+function renderToggles(): void {
+  document.body.classList.toggle('hide-reasoning', !showReasoning);
+  els.reasoningToggle.textContent = showReasoning ? 'Hide reasoning' : 'Show reasoning';
+  els.reasoningToggle.classList.toggle('active', showReasoning);
+  const label = todoButtonLabel(todoState);
+  if (els.todoToggle.textContent !== label) els.todoToggle.textContent = label;
+}
+
+/** The TODO pane: drawn only while on screen, and only when its markup changed. */
+function renderTodo(): void {
+  const shown = todoPanelShown(todoPreference, todoState, window.innerWidth < 560);
+  toggle(els.todo, shown);
+  els.todoToggle.classList.toggle('active', shown);
+  if (!shown) return;
+  const html = todoPanelHtml(todoState, { notesOpen: todoNotesOpen, folds: todoFolds, legacyDismissed });
+  if (html !== lastTodoHtml) {
+    lastTodoHtml = html;
+    els.todo.innerHTML = html;
+  }
+}
+
+/** A workflow's final output (its End state's outputParams), under the transcript. */
+function renderOutput(): void {
+  const output = state.workflowOutput;
+  toggle(els.output, !!output);
+  if (!output) return;
+  const html =
+    `<details open><summary>Output<button class="group-tool" data-output-copy title="Copy the output">Copy</button></summary>` +
+    `<div class="output-body">${renderMarkdown(output)}</div></details>`;
+  if (html !== lastOutputHtml) {
+    lastOutputHtml = html;
+    els.output.innerHTML = html;
+  }
 }
 
 function renderBanner(): void {
@@ -787,9 +1054,31 @@ function entryHtml(entry: Entry): string {
       );
 
     case 'collapsed':
-      // Only an outline replay (`?outline=1`, which this view does not ask for) closes a run.
-      return `<div class="notice info"><span class="notice-text">This run's steps were not replayed.</span></div>`;
+      return collapsedRunHtml(entry);
   }
+}
+
+/**
+ * A finished subagent run the outline replay sent as its start and its end.
+ * Its steps are read from the server when the user opens it, and drawn on
+ * their own (`projectRun`) inside this entry.
+ */
+function collapsedRunHtml(entry: Extract<Entry, { kind: 'collapsed' }>): string {
+  const view = runViews.get(entry.runId);
+  const open = view?.open === true;
+  const button =
+    `<button class="link-button run-toggle" data-run="${escapeHtml(entry.runId)}" data-from="${entry.fromSeq}" data-to="${entry.toSeq}" aria-expanded="${open}">` +
+    `${open ? '▾ Hide this run’s steps' : '▸ Show this run’s steps'}</button>`;
+  if (!open || !view) return `<div class="collapsed-run">${button}</div>`;
+  let body: string;
+  if (view.loading) body = `<div class="run-note">Loading…</div>`;
+  else if (view.error) body = `<div class="run-note error">${escapeHtml(view.error)}</div>`;
+  else if (view.state) {
+    body =
+      (view.omitted ? `<div class="run-note">${view.omitted.toLocaleString()} earlier steps not shown</div>` : '') +
+      runBodyHtml(view.state, entry.runId, entryHtml);
+  } else body = '';
+  return `<div class="collapsed-run">${button}${body}</div>`;
 }
 
 /** Render one ordered slice of an assistant turn. */
@@ -827,25 +1116,40 @@ function legacyAssistantBody(entry: Extract<Entry, { kind: 'assistant' }>): stri
 
 function toolHtml(tool: ToolCallEntry): string {
   const icon = tool.status === 'pending' ? '⋯' : tool.status === 'error' ? '✕' : '✓';
-  const detail = tool.status === 'error' ? tool.error : tool.result;
+  // The outline replay cut a long result (or argument); read whole, it replaces the preview.
+  const whole = tool.truncated ? wholeEvents.get(tool.truncated.seq) : undefined;
+  const detail = tool.status === 'error' ? tool.error : whole?.result ?? tool.result;
+  const args = whole?.args ?? tool.args;
 
   // The model's own one-line `wfDescription` when it wrote one; for a Claude
   // Code / Codex call, its tool's own description or a short account of what
   // it touches (`describeToolCall`). The raw name only when there is neither.
-  const wfDesc = describeToolCall(tool.name, tool.args);
+  const wfDesc = describeToolCall(tool.name, tool.args, { result: tool.result ?? tool.error, titleOf: (id) => todoTitleOf(id, todoCallList(tool.args)) });
   const label = wfDesc ?? tool.name;
 
   // Keep the head to a single label so it no longer wraps against inline args.
   // Everything else goes behind a hover (ⓘ): the real tool name — only worth
   // revealing when a wfDescription has hidden it — and the call's arguments.
-  const argsText = stringifyArgs(tool.args);
+  const argsText = stringifyArgs(args);
   const info = [wfDesc ? tool.name : '', argsText].filter((s) => s.trim()).join('\n\n');
 
+  const readWhole = !tool.truncated || whole?.args !== undefined || whole?.result !== undefined
+    ? ''
+    : whole?.loading
+      ? `<div class="run-note">Loading…</div>`
+      : `<button class="link-button" data-whole="${tool.truncated.seq}">Show all ${tool.truncated.length.toLocaleString()} characters</button>` +
+        (whole?.error ? ` <span class="run-note error">${escapeHtml(whole.error)}</span>` : '');
+  const wholeArgs = whole?.args !== undefined
+    ? `<div class="disclosure" data-disc="args:${escapeHtml(tool.id)}">Arguments</div>
+       <pre class="tool-result" hidden>${escapeHtml(argsText)}</pre>`
+    : '';
   const body =
     detail === undefined || detail === null
-      ? ''
-      : `<div class="disclosure" data-disc="result:${escapeHtml(tool.id)}">Result</div>
-         <pre class="tool-result" hidden>${escapeHtml(stringify(detail))}</pre>`;
+      ? readWhole
+        ? `<div class="tool-whole">${readWhole}</div>${wholeArgs}`
+        : wholeArgs
+      : `${wholeArgs}<div class="disclosure" data-disc="result:${escapeHtml(tool.id)}">Result</div>
+         <div class="tool-result-wrap" hidden><pre class="tool-result">${escapeHtml(stringify(detail))}</pre>${readWhole}</div>`;
   return `
     <div class="tool tool-${tool.status}">
       <div class="tool-head">
@@ -859,6 +1163,11 @@ function toolHtml(tool: ToolCallEntry): string {
       </div>
       ${body}
     </div>`;
+}
+
+/** A TODO element's title for a tool label, from the list the call named (the session's own by default). */
+function todoTitleOf(id: string, list: string | undefined): string | undefined {
+  return todoTitlesByList([todoState?.snapshot, todoState?.wider], todoState?.snapshot?.list)(id, list);
 }
 
 /** Pretty-print a call's arguments for the hover tooltip, minus wfDescription. */

@@ -18,12 +18,35 @@
 import { sessionKindLabel, type SessionAttachment } from '@syndatis-agent/session-view';
 import * as vscode from 'vscode';
 
+import type { SyndatisClient } from '../api/client';
 import type { SseSubscription } from '../api/sse';
+import type { TodoScopeKind } from '../api/todo-types';
 import type { SessionEvent, SessionSnapshot } from '../api/types';
 import { logInfo } from '../log';
 import type { ServerLink } from '../server-link';
+import { todoCallFinished } from '../todo/todo-events';
+import { TodoSync, shownTodoList, type TodoSyncState } from '../todo/todo-sync';
 
 import { renderWebviewDocument } from './webview-document';
+
+/**
+ * Commands the webview may ask the host to run on its session. Anything else
+ * a message names is ignored: the webview renders agent output, and a command
+ * id taken from it unchecked would let that output drive the editor.
+ */
+export const WEBVIEW_SESSION_COMMANDS: ReadonlySet<string> = new Set([
+  'syndatis.session.actions',
+  'syndatis.session.goal',
+  'syndatis.session.changeConnection',
+  'syndatis.session.changeModel',
+  'syndatis.session.setWorkingDirectory',
+  'syndatis.session.browseFiles',
+  'syndatis.session.resume',
+  'syndatis.openDeliverable',
+]);
+
+/** How often an in-progress TODO element is re-read: `stale` moves with time and nothing announces it. */
+const TODO_STALE_REFRESH_MS = 5 * 60_000;
 
 /** Which surface a runtime is rendered on; drives surface-specific CSS. */
 export type SessionSurface = 'view' | 'panel';
@@ -55,11 +78,32 @@ const STATUS_EVENTS = new Set([
 ]);
 
 export class SessionRuntime {
+  /** Every runtime alive, so a command run elsewhere can tell the surfaces of a session it changed it. */
+  private static readonly live = new Set<SessionRuntime>();
+
+  /** Re-read the snapshot of `sessionId` on every surface showing it (a connection or directory changed). */
+  static async refreshSnapshot(sessionId: string): Promise<void> {
+    await Promise.all([...SessionRuntime.live].filter((r) => r.sessionId === sessionId).map((r) => r.reloadSnapshot()));
+  }
+
+  /** The snapshot a surface holds for `sessionId`, if one is open. */
+  static snapshotOf(sessionId: string): SessionSnapshot | undefined {
+    for (const runtime of SessionRuntime.live) if (runtime.sessionId === sessionId && runtime.snapshot) return runtime.snapshot;
+    return undefined;
+  }
+
   private subscription: SseSubscription | undefined;
   private events: SessionEvent[] = [];
   /** The head of `events` has been dropped; the copy no longer seeds a full transcript. */
   private truncated = false;
   private snapshot: SessionSnapshot | undefined;
+
+  /** The session's TODO lists, kept current while the surface lives. */
+  private todo: TodoSync | undefined;
+  private todoState: TodoSyncState | undefined;
+  /** TODO calls seen in the stream and not yet answered. */
+  private readonly todoPending = new Set<string>();
+  private todoTimer: ReturnType<typeof setInterval> | undefined;
 
   private webview: vscode.Webview | undefined;
   private webviewReady = false;
@@ -85,7 +129,9 @@ export class SessionRuntime {
     private readonly link: ServerLink,
     private readonly extensionUri: vscode.Uri,
     readonly sessionId: string,
-  ) {}
+  ) {
+    SessionRuntime.live.add(this);
+  }
 
   get title(): string {
     return this.snapshot ? sessionTitle(this.snapshot) : 'Syndatis Session';
@@ -145,10 +191,15 @@ export class SessionRuntime {
     }
 
     this.subscribe(client);
+    this.startTodo(client);
   }
 
-  /** Open the event stream; the server replays its whole log first, then streams. */
-  private subscribe(client: NonNullable<ServerLink['client']>): void {
+  /**
+   * Open the event stream. The server replays the log in outline first (a
+   * finished subagent run as its start and its end, long results cut), then
+   * streams. A run's steps and a cut result are read when the user asks.
+   */
+  private subscribe(client: SyndatisClient): void {
     this.subscription = client.subscribeSession(
       this.sessionId,
       (event) => this.onSessionEvent(event),
@@ -159,6 +210,7 @@ export class SessionRuntime {
         logInfo(
           `Session ${this.sessionId} stream dropped: ${err instanceof Error ? err.message : String(err)}`,
         ),
+      { outline: true },
     );
   }
 
@@ -171,6 +223,45 @@ export class SessionRuntime {
     this.post({ type: 'event', event });
     if (event.type === 'title_updated') this.applyTitle(event);
     if (STATUS_EVENTS.has(event.type)) this._onDidChangeStatus.fire();
+    if (todoCallFinished(this.todoPending, event)) this.todo?.refresh();
+  }
+
+  /** Follow the session's TODO lists and hand every change to the webview. */
+  private startTodo(client: SyndatisClient): void {
+    if (this.todo) return;
+    this.todo = new TodoSync(
+      this.sessionId,
+      {
+        snapshot: (id) => client.getTodoSnapshot(id),
+        list: (address) => client.getTodoList(address),
+        subscribe: async (lists, onChange, handlers) => {
+          const sub = client.subscribeTodoLists(lists, onChange, handlers);
+          return () => sub.close();
+        },
+      },
+      (state) => {
+        this.todoState = state;
+        this.post({ type: 'todo', state });
+      },
+    );
+    this.todo.start();
+    this.todoTimer = setInterval(() => {
+      const shown = this.todoState ? shownTodoList(this.todoState) : undefined;
+      if (shown?.elements.some((element) => element.status === 'in_progress')) this.todo?.refresh();
+    }, TODO_STALE_REFRESH_MS);
+  }
+
+  /** Read the snapshot again and hand its metadata to the webview (connection, directory, goal). */
+  private async reloadSnapshot(): Promise<void> {
+    const client = this.link.client;
+    if (!client) return;
+    try {
+      this.snapshot = await client.getSession(this.sessionId);
+      this.post({ type: 'meta', snapshot: this.snapshot });
+      this._onDidChangeStatus.fire();
+    } catch (err) {
+      logInfo(`Session ${this.sessionId}: snapshot reload failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   private applyTitle(event: SessionEvent): void {
@@ -192,16 +283,16 @@ export class SessionRuntime {
     if (!this.webviewReady || !this.snapshot) return;
     if (!this.truncated) {
       logInfo(`Session ${this.sessionId}: seeding webview from the host copy (${this.events.length} events).`);
-      this.post({ type: 'seed', snapshot: this.snapshot, events: this.events });
+      this.post({ type: 'seed', snapshot: this.snapshot, events: this.events, todo: this.todoState });
       return;
     }
     const client = this.link.client;
     if (!client) {
-      this.post({ type: 'seed', snapshot: this.snapshot, events: this.events });
+      this.post({ type: 'seed', snapshot: this.snapshot, events: this.events, todo: this.todoState });
       return;
     }
     logInfo(`Session ${this.sessionId}: host copy truncated; seeding the snapshot and replaying from the server.`);
-    this.post({ type: 'seed', snapshot: this.snapshot, events: [] });
+    this.post({ type: 'seed', snapshot: this.snapshot, events: [], todo: this.todoState });
     this.subscription?.close();
     this.subscription = undefined;
     this.events = [];
@@ -311,6 +402,56 @@ export class SessionRuntime {
         // The webview's "open in editor" affordance.
         await vscode.commands.executeCommand('syndatis.openSessionInEditor', this.sessionId);
         return;
+
+      case 'load-run': {
+        // A subagent run the outline replay left closed: its steps, read now.
+        const runId = String(message.runId ?? '');
+        const from = Number(message.from);
+        const to = Number(message.to);
+        if (!client || !runId || !Number.isInteger(from) || !Number.isInteger(to)) return;
+        try {
+          const { events, omitted } = await client.getRunEvents(this.sessionId, runId, from, to);
+          this.post({ type: 'run-loaded', runId, events, omitted });
+        } catch (err) {
+          this.post({ type: 'run-failed', runId, message: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      case 'load-event': {
+        // A tool result or argument the outline cut short, read whole.
+        const seq = Number(message.seq);
+        if (!client || !Number.isInteger(seq) || seq < 1) return;
+        try {
+          const { event } = await client.getSessionEvent(this.sessionId, seq);
+          this.post({ type: 'event-loaded', seq, event });
+        } catch (err) {
+          this.post({ type: 'event-failed', seq, message: err instanceof Error ? err.message : String(err) });
+        }
+        return;
+      }
+
+      case 'todo-select': {
+        const scope = String(message.scope ?? '');
+        if (scope === 'session' || scope === 'task' || scope === 'project') this.todo?.select(scope as TodoScopeKind);
+        return;
+      }
+
+      case 'todo-refresh':
+        this.todo?.refresh();
+        return;
+
+      case 'command': {
+        const command = String(message.command ?? '');
+        if (!WEBVIEW_SESSION_COMMANDS.has(command)) {
+          logInfo(`Session ${this.sessionId}: refused webview command '${command}'.`);
+          return;
+        }
+        // The webview's view of the goal is newer than the snapshot's: it
+        // follows `goal_updated` events.
+        await vscode.commands.executeCommand(command, this.sessionId, { goal: message.goal });
+        return;
+      }
     }
   }
 
@@ -338,6 +479,11 @@ export class SessionRuntime {
   }
 
   dispose(): void {
+    SessionRuntime.live.delete(this);
+    this.todo?.stop();
+    this.todo = undefined;
+    if (this.todoTimer) clearInterval(this.todoTimer);
+    this.todoTimer = undefined;
     this.subscription?.close();
     this.subscription = undefined;
     this.binding?.dispose();

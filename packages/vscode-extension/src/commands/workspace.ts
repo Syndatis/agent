@@ -19,6 +19,7 @@ import { GENERAL_PROJECT_ID, defaultTaskId } from '../views/session-grouping';
 import { ProjectItem, SessionItem, TaskItem } from '../views/sessions-tree';
 
 import { projectForFolders } from './folder-project';
+import { pickDirectory } from './server-files';
 
 /** Where the last scope a session was started in is remembered. */
 const LAST_SCOPE_KEY = 'syndatis.lastWorkspaceScope';
@@ -60,9 +61,40 @@ export async function createProject({ link, refresh }: WorkspaceCommandDeps): Pr
   if (!name) return;
   const description = await askDescription('What this project is');
   if (description === undefined) return;
+  // Where a chat filed under it opens. Optional, and changeable later.
+  const directory = await pickDirectory(client, {
+    title: `Default directory of ${name} (optional)`,
+    emptyChoice: 'No default directory',
+  });
+  if (directory === undefined) return;
   await run('create the project', refresh, async () => {
-    const project = await client.createProject(name, description || undefined);
+    const project = await client.createProject(name, description || undefined, directory || undefined);
     logInfo(`Created project '${project.id}'.`);
+  });
+}
+
+/**
+ * Set or clear the directory a chat filed under the project opens in. A
+ * project is not a directory, and this does not make it one: it is only the
+ * default a new chat starts from.
+ */
+export async function setProjectDirectory({ link, refresh }: WorkspaceCommandDeps, item: ProjectItem | undefined): Promise<void> {
+  const client = await link.requireClient();
+  if (!client || !item) return;
+  const { project } = item.node;
+  const current = project.defaultDirectory?.trim() || undefined;
+  const directory = await pickDirectory(client, {
+    title: `Default directory of ${project.name}`,
+    current,
+    emptyChoice: current ? 'No default directory' : undefined,
+  });
+  if (directory === undefined || directory === (current ?? '')) return;
+  await run('set the default directory', refresh, async () => {
+    const saved = await client.setProjectDirectory(project.id, directory);
+    vscode.window.setStatusBarMessage(
+      saved.defaultDirectory ? `New chats in ${project.name} open in ${saved.defaultDirectory}.` : `${project.name} has no default directory now.`,
+      5_000,
+    );
   });
 }
 

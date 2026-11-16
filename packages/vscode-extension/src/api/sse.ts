@@ -27,6 +27,8 @@ export interface SseHandlers {
    * which would otherwise leave us retrying a dead cookie forever.
    */
   onUnauthorized?(): Promise<void>;
+  /** Each time a connection is established, the first one included. */
+  onOpen?(): void;
 }
 
 export interface SseSubscription {
@@ -80,6 +82,7 @@ export function openSseStream(
         }
 
         attempt = 0;
+        handlers.onOpen?.();
         // `res.body` is a web ReadableStream in undici; async iteration over
         // it is supported in Node 20+.
         const decoder = new TextDecoder();

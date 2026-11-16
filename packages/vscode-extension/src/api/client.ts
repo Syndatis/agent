@@ -24,9 +24,21 @@ import {
   SyndatisClient as SharedSyndatisClient,
   type RequestOptions,
 } from '@syndatis-agent/api-client';
-import type { SessionAttachment } from '@syndatis-agent/session-view';
+import type {
+  AgentLogin,
+  AgentStatusReport,
+  ChatGoal,
+  DashboardData,
+  ExecutorModelCatalog,
+  GoalState,
+  SessionAttachment,
+  TaskExecutor,
+  TaskPauseRecord,
+  TaskStatusReport,
+} from '@syndatis-agent/session-view';
 
 import { openSseStream, type SseSubscription } from './sse';
+import type { TodoInvalidation, TodoSnapshot } from './todo-types';
 import {
   type ConnectionConfig,
   type CreateSessionParams,
@@ -54,6 +66,21 @@ import {
   type WorkflowRegistryEntry,
   type WorkspaceScope,
 } from './types';
+import type {
+  ArtifactList,
+  ArtifactScope,
+  CompletionNotice,
+  DeliverablesList,
+  DiskConfig,
+  DiskCleanupRecord,
+  DiskStatus,
+  ProjectListResult,
+  ProjectReadResult,
+  RecentDeliverables,
+  RecentWorkflowSummary,
+  ServerHealth,
+  ServerRestart,
+} from './workspace-types';
 
 export interface ClientConfig {
   baseUrl: string;
@@ -263,6 +290,21 @@ export class SyndatisClient {
     return r.id;
   }
 
+  /**
+   * The default native connection: what workflows, personas and one-shot
+   * requests run on. `id` is the one chosen; `effectiveId` the one used.
+   */
+  async getDefaultNativeConnection(): Promise<{ id: string | null; effectiveId: string | null; source: string }> {
+    return this.request('/api/connections/default-native');
+  }
+
+  async setDefaultNativeConnectionId(id: string | null): Promise<{ id: string | null; effectiveId: string | null; source: string }> {
+    return this.request('/api/connections/default-native', {
+      method: 'PUT',
+      body: JSON.stringify({ id }),
+    });
+  }
+
   // ---- personas ----
 
   async getPersonas(): Promise<PersonaConfig[]> {
@@ -386,12 +428,36 @@ export class SyndatisClient {
    * What a session's deliverables folder holds (files its runs published for
    * the user), newest first. Each `href` opens without credentials.
    */
-  async listDeliverables(sessionId: string): Promise<{
-    folder: string;
-    folderHref: string;
-    entries: Array<{ path: string; size: number; modified: string; href: string }>;
-  }> {
+  async listDeliverables(sessionId: string): Promise<DeliverablesList> {
     return this.request(`/api/deliverables?sessionId=${encodeURIComponent(sessionId)}`);
+  }
+
+  /**
+   * What the deliverables folders of every directory a project's chats ran in
+   * hold (all projects without one), newest first.
+   */
+  async listRecentDeliverables(options: { projectId?: string; limit?: number } = {}): Promise<RecentDeliverables> {
+    return this.request(`/api/deliverables/recent${query({ projectId: options.projectId, limit: options.limit })}`);
+  }
+
+  /** Artifacts on file, most recently updated first: one project's (with its tasks'), one task's, one scope's, or all. */
+  async listArtifacts(
+    options: { projectId?: string; taskId?: string; scope?: ArtifactScope; limit?: number } = {},
+  ): Promise<ArtifactList> {
+    return this.request(`/api/artifacts${query(options)}`);
+  }
+
+  /** Delete an artifact and everything in it. */
+  async deleteArtifact(id: string): Promise<void> {
+    await this.request(`/api/artifacts${query({ id })}`, { method: 'DELETE' });
+  }
+
+  /**
+   * A link the server answers without credentials (a deliverable's or an
+   * artifact's `href`), made absolute on this client's server.
+   */
+  linkUrl(href: string): string {
+    return `${this.baseUrl}${href}`;
   }
 
   /**
@@ -405,10 +471,10 @@ export class SyndatisClient {
     return r.projects;
   }
 
-  async createProject(name: string, description?: string): Promise<ProjectWithTasks> {
+  async createProject(name: string, description?: string, defaultDirectory?: string): Promise<ProjectWithTasks> {
     const r = await this.request<{ project: Project; tasks: Task[] }>('/api/projects', {
       method: 'POST',
-      body: JSON.stringify({ name, description }),
+      body: JSON.stringify({ name, description, ...(defaultDirectory ? { defaultDirectory } : {}) }),
     });
     // The project and its freshly-minted Default task come back separately;
     // the tree only ever wants them together.
@@ -420,6 +486,15 @@ export class SyndatisClient {
       method: 'PATCH',
       body: JSON.stringify(changes),
     });
+  }
+
+  /** Set (or clear with '') the directory a chat filed under the project opens in. */
+  async setProjectDirectory(projectId: string, directory: string): Promise<Project> {
+    const r = await this.request<{ project: Project }>(`/api/projects/${encodeURIComponent(projectId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ defaultDirectory: directory }),
+    });
+    return r.project;
   }
 
   /**
@@ -512,6 +587,192 @@ export class SyndatisClient {
       { method: 'POST' },
     );
     return r.title;
+  }
+
+  /**
+   * Repoint a chat's working directory (where its file and shell tools run).
+   * Applies from its next turn and persists for resume. Returns the directory
+   * the server stored.
+   */
+  async setSessionWorkingDirectory(sessionId: string, directory: string): Promise<string> {
+    const r = await this.request<{ directory: string }>(
+      `/api/chat-history/sessions/${encodeURIComponent(sessionId)}/working-directory`,
+      { method: 'PATCH', body: JSON.stringify({ directory }) },
+    );
+    return r.directory;
+  }
+
+  // ---- workflow history (persisted workflow runs) ----
+
+  /** Workflow runs persisted to the server, newest first; a restart leaves them out of `listSessions`. */
+  async listRecentWorkflows(limit = 50): Promise<RecentWorkflowSummary[]> {
+    const r = await this.request<{ sessions: RecentWorkflowSummary[] }>(`/api/workflow-history/sessions?limit=${limit}`);
+    return r.sessions;
+  }
+
+  // ---- project files (the server's file system) ----
+
+  /**
+   * List a directory on the server. With `sessionId` the listing is confined
+   * to that session's working directory (and starts there); without, it is
+   * the server's directory picker and starts in its home directory.
+   */
+  async listProjectFiles(path?: string, sessionId?: string): Promise<ProjectListResult> {
+    return this.request(`/api/project-files/list${query({ path, sessionId })}`);
+  }
+
+  /** Read one file inside a session's working directory. */
+  async readProjectFile(path: string, sessionId: string): Promise<ProjectReadResult> {
+    return this.request(`/api/project-files/read${query({ path, sessionId })}`);
+  }
+
+  // ---- dashboard ----
+
+  /** Running and paused tasks across every project, and the activity of the last `hours`. */
+  async getDashboard(hours = 24): Promise<DashboardData> {
+    return this.request(`/api/dashboard?hours=${encodeURIComponent(String(hours))}`);
+  }
+
+  /** The dashboard's own coordinator chat, created on first use. */
+  async getDashboardChat(): Promise<string> {
+    const r = await this.request<{ sessionId: string }>('/api/dashboard/chat', { method: 'POST', body: '{}' });
+    return r.sessionId;
+  }
+
+  /** Stop a task and everything running under it, recording where each stood. */
+  async pauseTask(sessionId: string): Promise<TaskPauseRecord> {
+    const r = await this.request<{ pause: TaskPauseRecord }>(
+      `/api/dashboard/tasks/${encodeURIComponent(sessionId)}/pause`,
+      { method: 'POST', body: '{}' },
+    );
+    return r.pause;
+  }
+
+  /** Resume a paused task; it is sent where it stood, plus the note. */
+  async resumeTask(sessionId: string, note?: string): Promise<void> {
+    await this.request(`/api/dashboard/tasks/${encodeURIComponent(sessionId)}/resume`, {
+      method: 'POST',
+      body: JSON.stringify(note ? { note } : {}),
+    });
+  }
+
+  /** A quick status report on a task from the default native connection's model. */
+  async getTaskStatusReport(sessionId: string): Promise<TaskStatusReport> {
+    const r = await this.request<{ report: TaskStatusReport }>(
+      `/api/dashboard/tasks/${encodeURIComponent(sessionId)}/status`,
+      { method: 'POST', body: '{}' },
+    );
+    return r.report;
+  }
+
+  // ---- disk space ----
+
+  async getDiskStatus(): Promise<DiskStatus> {
+    return this.request('/api/disk');
+  }
+
+  /** Save disk settings (only the ones given; `connectionId: null` = the default) and measure again. */
+  async saveDiskSettings(
+    patch: Partial<Omit<DiskConfig, 'connectionId'>> & { connectionId?: string | null },
+  ): Promise<DiskStatus> {
+    return this.request('/api/disk/config', { method: 'PUT', body: JSON.stringify(patch) });
+  }
+
+  /** Start a disk cleanup now, of `device` or of the fullest disk. */
+  async startDiskCleanup(device?: string): Promise<Omit<DiskCleanupRecord, 'status'>> {
+    return this.request('/api/disk/cleanup', { method: 'POST', body: JSON.stringify(device ? { device } : {}) });
+  }
+
+  // ---- completions and the server itself ----
+
+  /** Top-level sessions that finished since `since`. */
+  async getSessionCompletions(since?: string): Promise<{ generatedAt: string; completions: CompletionNotice[] }> {
+    return this.request(`/api/session-completions${query({ since })}`);
+  }
+
+  async getServerHealth(): Promise<ServerHealth> {
+    return this.request('/api/health');
+  }
+
+  /** Ask the server to restart itself; it answers before it goes. */
+  async restartServer(): Promise<ServerRestart> {
+    return this.request('/api/system/restart', { method: 'POST', body: '{}' });
+  }
+
+  // ---- CLI connections (Claude Code, Codex): sign-in and usage ----
+
+  async getAgentStatus(connectionId: string, opts: { usage?: boolean } = {}): Promise<AgentStatusReport> {
+    return this.request(`/api/connections/${encodeURIComponent(connectionId)}/agent${opts.usage ? '?usage=1' : ''}`);
+  }
+
+  /** Start signing the CLI in; poll {@link getAgentLogin} until it leaves `waiting`. */
+  async startAgentLogin(connectionId: string): Promise<AgentLogin> {
+    const r = await this.request<{ login: AgentLogin }>(
+      `/api/connections/${encodeURIComponent(connectionId)}/agent/login`,
+      { method: 'POST', body: '{}' },
+    );
+    return r.login;
+  }
+
+  async getAgentLogin(connectionId: string, loginId: string): Promise<AgentLogin> {
+    const r = await this.request<{ login: AgentLogin }>(
+      `/api/connections/${encodeURIComponent(connectionId)}/agent/login/${encodeURIComponent(loginId)}`,
+    );
+    return r.login;
+  }
+
+  async cancelAgentLogin(connectionId: string, loginId: string): Promise<AgentLogin> {
+    const r = await this.request<{ login: AgentLogin }>(
+      `/api/connections/${encodeURIComponent(connectionId)}/agent/login/${encodeURIComponent(loginId)}`,
+      { method: 'DELETE' },
+    );
+    return r.login;
+  }
+
+  /** The models and efforts a CLI offers (Claude Code, Codex), or the native executor's. */
+  async getExecutorModels(executor: TaskExecutor, connectionId?: string): Promise<ExecutorModelCatalog> {
+    return this.request(`/api/executors/${executor}/models${query({ connectionId })}`);
+  }
+
+  // ---- TODO lists (read-only) ----
+
+  /** The list a session works in (the server resolves a delegate's to its caller's), with the lists it can look at. */
+  async getTodoSnapshot(sessionId: string): Promise<TodoSnapshot> {
+    return this.request(`/api/todos${query({ sessionId })}`);
+  }
+
+  /** One list by the address the server named for it. */
+  async getTodoList(list: string): Promise<TodoSnapshot> {
+    return this.request(`/api/todos/list${query({ list })}`);
+  }
+
+  /**
+   * Invalidations for several lists on one connection. Each connection opens
+   * with every list's current revision and replays nothing, so `onOpen` (each
+   * connection, the first included) is when to load a fresh snapshot.
+   */
+  subscribeTodoLists(
+    lists: string[],
+    onChange: (change: TodoInvalidation) => void,
+    handlers: { onOpen?: () => void; onError?: (err: unknown) => void } = {},
+  ): SseSubscription {
+    const params = new URLSearchParams();
+    for (const list of lists) params.append('list', list);
+    return openSseStream(`${this.baseUrl}/api/todos/stream?${params.toString()}`, () => this.headers(), {
+      onEvent: (raw) => {
+        try {
+          const change = JSON.parse(raw) as Partial<TodoInvalidation>;
+          if (typeof change.list === 'string' && typeof change.rev === 'number') {
+            onChange({ list: change.list, rev: change.rev });
+          }
+        } catch {
+          // A malformed frame is not worth tearing the stream down for.
+        }
+      },
+      onOpen: handlers.onOpen,
+      onError: handlers.onError,
+      onUnauthorized: () => this.relogin(),
+    });
   }
 
   // ---- knowledge base ----
@@ -664,15 +925,82 @@ export class SyndatisClient {
   }
 
   /**
+   * Move a chat to another connection (and model). A running chat's turn is
+   * stopped and it carries on on the new connection, given `note`.
+   *
+   * Without a `connectionId` only the model and effort change, on the
+   * connection the chat already has: the one change a chat on a CLI
+   * connection (Claude Code, Codex) takes, from its next turn. `null` puts a
+   * model or an effort back to its default; a key left out is unchanged.
+   */
+  async switchSessionConnection(
+    id: string,
+    connectionId: string | undefined,
+    options: { model?: string | null; effort?: string | null; note?: string } = {},
+  ): Promise<{ ok: true; connectionId?: string; model?: string; effort?: string; continued: boolean }> {
+    return this.request(`/api/agent-sessions/${encodeURIComponent(id)}/connection`, {
+      method: 'PATCH',
+      body: JSON.stringify(connectionSwitchBody(connectionId, options)),
+    });
+  }
+
+  /** Set, change or clear (state "off") a top-level chat's goal. */
+  async setSessionGoal(id: string, change: { state: GoalState | 'off'; text?: string }): Promise<ChatGoal | null> {
+    const r = await this.request<{ goal: ChatGoal | null }>(`/api/agent-sessions/${encodeURIComponent(id)}/goal`, {
+      method: 'PUT',
+      body: JSON.stringify(change),
+    });
+    return r.goal;
+  }
+
+  /** Resume an interrupted workflow run from its persisted snapshot. */
+  async resumeSession(id: string): Promise<void> {
+    await this.request(`/api/agent-sessions/${encodeURIComponent(id)}/resume`, { method: 'POST', body: '{}' });
+  }
+
+  /**
+   * A collapsed subagent run's events, for its box: the newest few thousand
+   * (`omitted` counts the earlier ones), long results cut as in the outline.
+   */
+  async getRunEvents(
+    sessionId: string,
+    runId: string,
+    fromSeq: number,
+    toSeq: number,
+  ): Promise<{ events: Array<{ seq: number; event: SessionEvent }>; omitted: number }> {
+    return this.request(
+      `/api/agent-sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/events${query({ from: fromSeq, to: toSeq })}`,
+    );
+  }
+
+  /** One event whole: a tool result or argument the outline cut short. */
+  async getSessionEvent(sessionId: string, seq: number): Promise<{ seq: number; event: SessionEvent }> {
+    return this.request(`/api/agent-sessions/${encodeURIComponent(sessionId)}/events/${seq}`);
+  }
+
+  /** Drop the session credential and log in again; failures are left to the next attempt. */
+  private async relogin(): Promise<void> {
+    this.loginAttempt = undefined;
+    this.sessionCookie = undefined;
+    await this.login().catch(() => undefined);
+  }
+
+  /**
    * Subscribe to a session's event stream. Reconnects on its own; the
    * caller only has to `close()` when the panel goes away.
+   *
+   * `outline` asks for the outline replay: every finished subagent run comes
+   * as its start and its end (the end marked `collapsed`), and long results
+   * come cut. The run's steps and a cut result are read on demand
+   * ({@link getRunEvents}, {@link getSessionEvent}).
    */
   subscribeSession(
     id: string,
     onEvent: (event: SessionEvent) => void,
     onError?: (err: unknown) => void,
+    options: { outline?: boolean } = {},
   ): SseSubscription {
-    const url = `${this.baseUrl}/api/agent-sessions/${encodeURIComponent(id)}/stream`;
+    const url = `${this.baseUrl}/api/agent-sessions/${encodeURIComponent(id)}/stream${options.outline ? '?outline=1' : ''}`;
     return openSseStream(url, () => this.headers(), {
       onEvent: (raw, id) => {
         try {
@@ -688,15 +1016,28 @@ export class SyndatisClient {
         }
       },
       onError,
-      onUnauthorized: async () => {
-        this.loginAttempt = undefined;
-        this.sessionCookie = undefined;
-        // Swallow: a failed re-login just means the next retry 401s again,
-        // which the backoff already handles.
-        await this.login().catch(() => undefined);
-      },
+      // A failed re-login just means the next retry 401s again, which the
+      // backoff already handles.
+      onUnauthorized: () => this.relogin(),
     });
   }
+}
+
+/**
+ * The body of `PATCH /:id/connection`: a key is sent only when it changes
+ * something. `null` is sent (it resets a model or an effort to its default);
+ * `undefined` and the empty string are left out.
+ */
+export function connectionSwitchBody(
+  connectionId: string | undefined,
+  options: { model?: string | null; effort?: string | null; note?: string },
+): Record<string, string | null> {
+  return {
+    ...(connectionId ? { connectionId } : {}),
+    ...(options.model || options.model === null ? { model: options.model } : {}),
+    ...(options.effort || options.effort === null ? { effort: options.effort } : {}),
+    ...(options.note ? { note: options.note } : {}),
+  };
 }
 
 /**

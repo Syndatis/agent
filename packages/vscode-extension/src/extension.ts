@@ -8,6 +8,8 @@
 import * as vscode from 'vscode';
 
 import type { ConnectionConfig, McpServerConfig, PersonaConfig } from './api/types';
+import { showAgentStatus } from './commands/agent-login';
+import { showArtifacts, showRecentDeliverables } from './commands/artifacts';
 import {
   deleteEntry as deleteKnowledgeEntry,
   openEntry as openKnowledgeEntry,
@@ -18,6 +20,20 @@ import {
   type KnowledgeCommandDeps,
 } from './commands/knowledge';
 import { newChat, runWorkflow } from './commands/launch';
+import { restartServer } from './commands/server-restart';
+import {
+  browseFiles,
+  changeConnection,
+  changeModel,
+  compactNow,
+  editGoal,
+  resumeWorkflow,
+  setWorkingDirectory,
+  showDeliverables,
+  showSessionActions,
+  type SessionActionDeps,
+  type SessionArg,
+} from './commands/session-actions';
 import {
   ScopeMemory,
   createProject,
@@ -26,9 +42,12 @@ import {
   remove as removeScope,
   rename as renameScope,
   setArchived,
+  setProjectDirectory,
   type WorkspaceCommandDeps,
 } from './commands/workspace';
+import { DiskWatch, editDiskSettings, showDiskSpace, startCleanup } from './disk/disk-watch';
 import { initLog, logError, logInfo } from './log';
+import { CompletionNotifier } from './notifications/completions';
 import { FormPanel, type FormKind } from './panels/form-panel';
 import { KnowledgePanel } from './panels/knowledge-panel';
 import { SESSION_PANEL_VIEW_TYPE, SessionPanel } from './panels/session-panel';
@@ -41,16 +60,25 @@ import {
   type ConfigItem,
 } from './views/config-trees';
 import {
+  DashboardTreeProvider,
+  openDashboardChat,
+  pauseTask,
+  resumeTask,
+  taskStatusReport,
+  type DashboardRow,
+  type DashboardTaskItem,
+} from './views/dashboard-tree';
+import {
   KnowledgeTreeProvider,
   type KnowledgeEntryItem,
   type KnowledgeTreeRow,
 } from './views/knowledge-tree';
 import { SessionDragAndDropController } from './views/session-drag-drop';
 import {
+  ProjectItem,
   SessionsTreeProvider,
-  type ProjectItem,
+  TaskItem,
   type SessionItem,
-  type TaskItem,
 } from './views/sessions-tree';
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
@@ -73,7 +101,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // Also globalState: the knowledge base is shared across every window, so the
   // history toggle belongs to the user rather than to the open folder.
   const knowledge = new KnowledgeTreeProvider(link, context.globalState);
-  context.subscriptions.push(sessions, connections, personas, mcpServers, knowledge);
+  const dashboard = new DashboardTreeProvider(link);
+  context.subscriptions.push(sessions, connections, personas, mcpServers, knowledge, dashboard);
 
   // The session surface in the side panel. Sessions open here by default;
   // the editor-area panel is the opt-in "give it its own window" surface.
@@ -104,9 +133,23 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     treeDataProvider: knowledge,
   });
   knowledge.attach(knowledgeView);
+  const dashboardView = vscode.window.createTreeView<DashboardRow>('syndatis.dashboard', {
+    treeDataProvider: dashboard,
+  });
+  dashboard.attach(dashboardView);
+
+  /** The session on screen: the focused editor tab's, else the side panel's. */
+  const currentSessionId = (): string | undefined => SessionPanel.activeSessionId() ?? sessionView.sessionId;
+
+  // A warning in the status bar while a disk is low; "finished" notifications.
+  const diskWatch = new DiskWatch(link);
+  const completions = new CompletionNotifier(link, currentSessionId);
   context.subscriptions.push(
     sessionsView,
     knowledgeView,
+    dashboardView,
+    diskWatch,
+    completions,
     vscode.window.createTreeView('syndatis.connections', { treeDataProvider: connections }),
     vscode.window.createTreeView('syndatis.personas', { treeDataProvider: personas }),
     vscode.window.createTreeView('syndatis.mcpServers', { treeDataProvider: mcpServers }),
@@ -121,6 +164,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     personas.refresh();
     mcpServers.refresh();
     knowledge.refresh();
+    dashboard.refresh();
   };
 
   const register = (id: string, handler: (...args: never[]) => unknown): void => {
@@ -152,6 +196,20 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   register('syndatis.project.archive', (item: ProjectItem) => setArchived(workspace, item, true));
   register('syndatis.project.unarchive', (item: ProjectItem) => setArchived(workspace, item, false));
   register('syndatis.project.delete', (item: ProjectItem) => removeScope(workspace, item));
+  register('syndatis.project.setDirectory', (item: ProjectItem) => setProjectDirectory(workspace, item));
+  register('syndatis.project.deliverables', (item?: ProjectItem) =>
+    showRecentDeliverables(link, item ? { id: item.projectId, name: item.node.project.name } : undefined),
+  );
+  register('syndatis.scope.artifacts', (item?: ProjectItem | TaskItem) =>
+    showArtifacts(
+      link,
+      item instanceof ProjectItem
+        ? { projectId: item.projectId, title: item.node.project.name }
+        : item instanceof TaskItem
+          ? { taskId: item.taskId, title: `${item.projectName} / ${item.node.task.name}` }
+          : { title: 'every project' },
+    ),
+  );
 
   register('syndatis.task.create', (item?: ProjectItem | TaskItem) => createTask(workspace, item));
   register('syndatis.task.rename', (item: TaskItem) => renameScope(workspace, item));
@@ -160,6 +218,40 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   register('syndatis.task.delete', (item: TaskItem) => removeScope(workspace, item));
 
   register('syndatis.session.move', (item: SessionItem) => moveSession(workspace, item));
+
+  // ---- one session: from the webview header, its Actions menu, a Sessions row or the palette ----
+
+  const sessionActions: SessionActionDeps = {
+    link,
+    currentSessionId,
+    refreshSessions: () => sessions.refresh(),
+  };
+  type Extra = { goal?: unknown } | undefined;
+  register('syndatis.session.actions', (arg: SessionArg, extra: Extra) => showSessionActions(sessionActions, arg, extra));
+  register('syndatis.session.goal', (arg: SessionArg, extra: Extra) => editGoal(sessionActions, arg, extra));
+  register('syndatis.session.changeConnection', (arg: SessionArg) => changeConnection(sessionActions, arg));
+  register('syndatis.session.changeModel', (arg: SessionArg) => changeModel(sessionActions, arg));
+  register('syndatis.session.setWorkingDirectory', (arg: SessionArg) => setWorkingDirectory(sessionActions, arg));
+  register('syndatis.session.browseFiles', (arg: SessionArg) => browseFiles(sessionActions, arg));
+  register('syndatis.session.resume', (arg: SessionArg) => resumeWorkflow(sessionActions, arg));
+  register('syndatis.session.compact', (arg: SessionArg) => compactNow(sessionActions, arg));
+
+  // ---- dashboard ----
+
+  register('syndatis.dashboard.refresh', () => dashboard.refresh());
+  register('syndatis.dashboard.openChat', () => openDashboardChat(link));
+  register('syndatis.dashboard.pause', (item: DashboardTaskItem) => pauseTask(link, item, () => dashboard.refresh()));
+  register('syndatis.dashboard.resume', (item: DashboardTaskItem) => resumeTask(link, item, () => dashboard.refresh(), { askNote: false }));
+  register('syndatis.dashboard.resumeWithNote', (item: DashboardTaskItem) => resumeTask(link, item, () => dashboard.refresh(), { askNote: true }));
+  register('syndatis.dashboard.status', (item: DashboardTaskItem) => taskStatusReport(link, item, () => dashboard.refresh()));
+
+  // ---- disk space and the server ----
+
+  register('syndatis.disk.show', () => showDiskSpace(link, diskWatch));
+  register('syndatis.disk.cleanup', () => startCleanup(link, diskWatch));
+  register('syndatis.disk.settings', () => editDiskSettings(link, diskWatch));
+  register('syndatis.restartServer', () => restartServer(link, refreshAll));
+  register('syndatis.artifacts', () => showArtifacts(link, { title: 'every project' }));
 
   // ---- knowledge base ----
 
@@ -287,31 +379,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // browser: HTML rendered, PDF in its viewer, markdown as a page. The link
   // carries its own token; asExternalUri maps a loopback server onto an
   // address the browser can reach (code-server's port proxy).
-  register('syndatis.openDeliverable', async (item: SessionItem) => {
-    const client = link.client;
-    if (!client || !item?.snapshot) return;
-    try {
-      const list = await client.listDeliverables(item.snapshot.id);
-      type Pick = vscode.QuickPickItem & { href: string };
-      const picks: Pick[] = [
-        { label: '$(folder-opened) All deliverables', description: list.folder, href: list.folderHref },
-        ...list.entries.map((e) => ({
-          label: e.path,
-          description: `${(e.size / 1024).toFixed(1)} KB · ${new Date(e.modified).toLocaleString()}`,
-          href: e.href,
-        })),
-      ];
-      const choice = await vscode.window.showQuickPick(picks, {
-        title: list.entries.length ? 'Open a deliverable in the browser' : 'Nothing published yet: open the (empty) folder?',
-        matchOnDescription: true,
-      });
-      if (!choice) return;
-      const external = await vscode.env.asExternalUri(vscode.Uri.parse(`${client.server}${choice.href}`));
-      await vscode.env.openExternal(external);
-    } catch (err) {
-      showError('list the deliverables', err);
-    }
-  });
+  register('syndatis.openDeliverable', (arg: SessionArg) => showDeliverables(sessionActions, arg));
 
   register('syndatis.generateSessionTitle', async (item: SessionItem) => {
     const client = link.client;
@@ -336,6 +404,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     try {
       await client.deleteSession(item.snapshot.id);
       SessionPanel.get(item.snapshot.id)?.dispose();
+      // Deleted from its own Actions menu: the side panel must not keep showing it.
+      if (sessionView.sessionId === item.snapshot.id) sessionView.clear();
       sessions.refresh();
     } catch (err) {
       showError('delete the session', err);
@@ -384,9 +454,32 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }
   });
 
+  register('syndatis.connection.setDefaultNative', async (item: ConfigItem<ConnectionConfig>) => {
+    const client = link.client;
+    if (!client || !item) return;
+    try {
+      await client.setDefaultNativeConnectionId(item.key);
+      connections.refresh();
+    } catch (err) {
+      showError('set the default native connection', err);
+    }
+  });
+
+  register('syndatis.connection.unsetDefaultNative', async () => {
+    const client = link.client;
+    if (!client) return;
+    try {
+      await client.setDefaultNativeConnectionId(null);
+      connections.refresh();
+    } catch (err) {
+      showError('clear the default native connection', err);
+    }
+  });
+
   register('syndatis.connection.duplicate', (item: ConfigItem<ConnectionConfig>) =>
     duplicate(item, 'connection', (id, name) => link.client!.duplicateConnection(id, name), refreshAll),
   );
+  register('syndatis.connection.agentStatus', (item: ConfigItem<ConnectionConfig>) => showAgentStatus(link, item?.value));
   register('syndatis.persona.duplicate', (item: ConfigItem<PersonaConfig>) =>
     duplicate(item, 'persona', (id, name) => link.client!.duplicatePersona(id, name), refreshAll),
   );

@@ -99,6 +99,12 @@ export class SessionPanel {
     return SessionPanel.open.get(sessionId);
   }
 
+  /** The session of the editor tab that has focus, if one of ours does. */
+  static activeSessionId(): string | undefined {
+    for (const panel of SessionPanel.open.values()) if (panel.panel.active) return panel.sessionId;
+    return undefined;
+  }
+
   static disposeAll(): void {
     for (const panel of [...SessionPanel.open.values()]) panel.panel.dispose();
     SessionPanel._onDidChangeSessions.dispose();

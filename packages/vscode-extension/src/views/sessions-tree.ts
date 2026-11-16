@@ -31,6 +31,7 @@ import type {
   SessionType,
   Task,
 } from '../api/types';
+import type { RecentWorkflowSummary } from '../api/workspace-types';
 import { logError, logInfo } from '../log';
 import type { ServerLink } from '../server-link';
 
@@ -49,6 +50,12 @@ const POLL_INTERVAL_MS = 10_000;
  * of the back-catalogue as the endpoint will give us".
  */
 const RECENT_CHAT_LIMIT = 250;
+/**
+ * How many persisted workflow runs the view lists. A restart leaves them out
+ * of the live list, and an interrupted run is only resumable from where the
+ * user can see it.
+ */
+const RECENT_WORKFLOW_LIMIT = 100;
 
 /** Where the "show archived" toggle is remembered between window reloads. */
 const SHOW_ARCHIVED_KEY = 'syndatis.showArchivedScopes';
@@ -308,13 +315,14 @@ export class SessionsTreeProvider
       // since between them they are the only record the user has that a chat
       // ever existed; and losing the project list must not hide either, which
       // is why the grouping invents General when it has to.
-      const [liveResult, recentResult, projectsResult] = await Promise.all([
+      const [liveResult, recentResult, projectsResult, workflowResult] = await Promise.all([
         attempt('live sessions', () => client.listSessions()),
         attempt('saved chats', () => client.getRecentChats(RECENT_CHAT_LIMIT)),
         // Always asked for WITH archived groups: the grouping needs to tell
         // "archived" from "deleted" to decide whether a session is hidden
         // with its group or has simply lost its home.
         attempt('projects', () => client.listProjects(true)),
+        attempt('saved workflow runs', () => client.listRecentWorkflows(RECENT_WORKFLOW_LIMIT)),
       ]);
 
       const items = new Map<string, SessionItem>();
@@ -326,6 +334,10 @@ export class SessionsTreeProvider
       for (const chat of recentResult.items) {
         if (items.has(chat.sessionId)) continue;
         items.set(chat.sessionId, new SessionItem(fromHistory(chat), false));
+      }
+      for (const run of workflowResult.items) {
+        if (items.has(run.executionId)) continue;
+        items.set(run.executionId, new SessionItem(fromWorkflowHistory(run), false));
       }
       const merged = [...items.values()];
 
@@ -350,7 +362,7 @@ export class SessionsTreeProvider
       // and that is unanswerable after the fact.
       logInfo(
         `Sessions view: ${shown} session(s) in ${tree.length} project(s) | ` +
-          `${describe(liveResult)} | ${describe(recentResult)} | ${describe(projectsResult)} | ` +
+          `${describe(liveResult)} | ${describe(recentResult)} | ${describe(workflowResult)} | ${describe(projectsResult)} | ` +
           `archived hidden=${hidden} | showArchived=${showArchived} | ` +
           `server=${this.link.current.status}`,
       );
@@ -469,6 +481,7 @@ function scopeTooltip(scope: Project | Task, count: number, extra: string): vsco
     [
       `**${scope.name}**${scope.archived ? ' — _archived_' : ''}`,
       scope.description ? `\n${scope.description}\n` : undefined,
+      'defaultDirectory' in scope && scope.defaultDirectory ? `- Default directory: \`${scope.defaultDirectory}\`` : undefined,
       `- ${count} session(s), ${extra}`,
       scope.builtin ? '- Built in: cannot be archived or deleted' : undefined,
       `- Id: \`${scope.id}\``,
@@ -526,6 +539,30 @@ function fromHistory(chat: RecentChatSummary): SessionSnapshot {
   };
 }
 
+/**
+ * A persisted workflow run, as a snapshot. A run the server no longer holds
+ * cannot be running: one recorded as running or paused was cut off (a
+ * restart), and reads as interrupted, which is what Resume is offered on.
+ */
+export function fromWorkflowHistory(run: RecentWorkflowSummary): SessionSnapshot {
+  const status: SessionStatus = run.status === 'running' || run.status === 'paused' ? 'interrupted' : run.status;
+  return {
+    id: run.executionId,
+    type: 'workflow',
+    status,
+    createdAt: run.startTime,
+    updatedAt: run.updatedAt ?? run.startTime,
+    title: run.title ?? undefined,
+    ...(run.currentState ? { currentState: run.currentState } : {}),
+    metadata: {
+      workflowPath: run.workflowPath,
+      ...(run.projectId ? { projectId: run.projectId } : {}),
+      ...(run.taskId ? { taskId: run.taskId } : {}),
+      ...(run.parentSessionId ? { parentSessionId: run.parentSessionId } : {}),
+    },
+  };
+}
+
 function isIterative(s: SessionSnapshot): boolean {
   return (s.metadata as { iterative?: boolean } | undefined)?.iterative === true;
 }
@@ -540,6 +577,7 @@ function sessionDescription(s: SessionSnapshot, live: boolean, directory?: strin
   const bits: string[] = [];
   if (s.currentState) bits.push(s.currentState);
   bits.push(live ? s.status : new Date(s.createdAt).toLocaleDateString());
+  if (!live && s.type === 'workflow') bits.push(s.status);
   if (directory) bits.push(shortenPath(directory));
   return bits.join(' · ');
 }

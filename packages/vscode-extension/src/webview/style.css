@@ -1250,3 +1250,331 @@ body.knowledge {
   margin: 0;
   padding-left: 18px;
 }
+
+/* ---------- header additions: goal, toggles ---------- */
+
+.header-side {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.icon-button.active {
+  outline: 1px solid var(--vscode-focusBorder, rgba(97, 175, 239, 0.6));
+  outline-offset: -1px;
+}
+.goal-pill {
+  font-size: 0.78em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: var(--border);
+  background: transparent;
+  color: inherit;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+.goal-pill:hover:not(:disabled) {
+  background: var(--vscode-list-hoverBackground, rgba(128, 128, 128, 0.15));
+  opacity: 1;
+}
+.goal-pill[data-state='on'] {
+  color: var(--vscode-charts-green);
+  border-color: var(--vscode-charts-green);
+}
+.goal-pill[data-state='paused'],
+.goal-pill[data-state='held'] {
+  color: var(--vscode-charts-yellow);
+  border-color: var(--vscode-charts-yellow);
+}
+.goal-pill[data-state='aborted'] {
+  color: var(--vscode-errorForeground);
+  border-color: var(--vscode-errorForeground);
+}
+.goal-pill[data-state='realized'] {
+  color: var(--vscode-charts-blue);
+  border-color: var(--vscode-charts-blue);
+}
+
+/* "Hide reasoning": the reasoning blocks go, the answer stays. */
+body.hide-reasoning .disclosure[data-disc^='thinking'],
+body.hide-reasoning .thinking {
+  display: none !important;
+}
+
+/* A button that reads as a link: run toggles, "show all", dismiss. */
+.link-button {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--vscode-textLink-foreground);
+  font-size: 0.82em;
+  cursor: pointer;
+}
+.link-button:hover:not(:disabled) {
+  background: none;
+  color: var(--vscode-textLink-activeForeground);
+  text-decoration: underline;
+}
+
+/* ---------- runs the outline replay left closed ---------- */
+
+.collapsed-run {
+  margin: 4px 0;
+}
+.run-note {
+  font-size: 0.8em;
+  opacity: 0.7;
+  margin: 4px 0;
+}
+.run-note.error {
+  color: var(--vscode-errorForeground);
+  opacity: 1;
+}
+.run-body {
+  margin: 6px 0 4px 8px;
+  padding-left: 8px;
+  border-left: 2px solid var(--vscode-charts-blue, rgba(97, 175, 239, 0.5));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.run-group-body {
+  margin-left: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.tool-whole {
+  margin: 4px 0;
+}
+
+/* ---------- workflow output ---------- */
+
+.workflow-output {
+  flex: 0 0 auto;
+  max-height: 35vh;
+  overflow: auto;
+  padding: 6px 14px;
+  border-top: var(--border);
+  background: var(--vscode-editorWidget-background, transparent);
+}
+.workflow-output summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.85em;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.output-body {
+  margin-top: 6px;
+}
+
+/* ---------- TODO pane ---------- */
+
+.workspace {
+  position: relative;
+}
+.todo {
+  flex: 0 0 clamp(200px, 32%, 340px);
+  min-width: 0;
+  overflow: auto;
+  border-left: var(--border);
+  background: var(--vscode-sideBar-background, var(--vscode-editorWidget-background, transparent));
+  font-size: 0.84em;
+  padding-bottom: 8px;
+}
+/* On a narrow pane the list opens over the transcript, as a drawer. */
+@media (max-width: 559px) {
+  .todo {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 88%;
+    z-index: 5;
+    box-shadow: -4px 0 12px rgba(0, 0, 0, 0.25);
+  }
+}
+.todo-head {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: var(--border);
+  background: inherit;
+  font-weight: 600;
+  z-index: 1;
+}
+.todo-counts {
+  flex: 1 1 auto;
+  font-weight: 400;
+  opacity: 0.7;
+  font-size: 0.92em;
+}
+.todo-scopes {
+  display: flex;
+  gap: 4px;
+  padding: 6px 8px 0;
+}
+.todo-scope {
+  padding: 2px 8px;
+  font-size: 0.9em;
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+}
+.todo-scope.on {
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+}
+.todo-scope-count {
+  opacity: 0.75;
+}
+.todo-shown,
+.todo-problem,
+.todo-legacy,
+.todo-empty {
+  padding: 6px 8px;
+  opacity: 0.75;
+}
+.todo-problem {
+  color: var(--vscode-errorForeground);
+  opacity: 1;
+}
+.todo-empty {
+  font-style: italic;
+}
+.todo-tree,
+.todo-children,
+.todo-notes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.todo-tree {
+  padding: 4px 4px 0;
+}
+.todo-children {
+  margin-left: 14px;
+  border-left: 1px solid var(--vscode-tree-indentGuidesStroke, rgba(128, 128, 128, 0.4));
+  padding-left: 4px;
+}
+.todo-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 0;
+}
+.todo-row.closed .todo-title {
+  opacity: 0.6;
+  text-decoration: line-through;
+}
+.todo-row.focus .todo-title {
+  font-weight: 600;
+}
+.todo-caret {
+  flex: 0 0 1.1em;
+  width: 1.1em;
+  padding: 0;
+  background: none;
+  border: none;
+  color: inherit;
+  opacity: 0.7;
+  text-align: center;
+}
+.todo-caret:hover:not(:disabled) {
+  background: none;
+  opacity: 1;
+}
+.todo-status {
+  flex: 0 0 auto;
+  font-size: 0.82em;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: var(--border);
+  white-space: nowrap;
+  opacity: 0.85;
+}
+.todo-status.status-in_progress {
+  color: var(--vscode-charts-blue);
+  border-color: var(--vscode-charts-blue);
+}
+.todo-status.status-finished {
+  color: var(--vscode-charts-green);
+  border-color: var(--vscode-charts-green);
+}
+.todo-status.status-postponed,
+.todo-status.status-scoped {
+  color: var(--vscode-charts-yellow);
+  border-color: var(--vscode-charts-yellow);
+}
+.todo-status.status-rejected,
+.todo-status.status-cancelled {
+  opacity: 0.55;
+}
+.todo-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.todo-folded {
+  flex: 0 0 auto;
+  margin-left: auto;
+  font-size: 0.85em;
+  opacity: 0.55;
+}
+.todo-detail {
+  margin: 0 0 4px 1.5em;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.todo-meta,
+.todo-flag,
+.todo-outcome,
+.todo-focus-note {
+  opacity: 0.8;
+}
+.todo-text,
+.todo-note-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.todo-blocked {
+  color: var(--vscode-charts-orange, var(--vscode-charts-yellow));
+}
+.todo-flag {
+  font-style: italic;
+}
+.todo-notes-toggle {
+  align-self: flex-start;
+  padding: 0;
+  background: none;
+  border: none;
+  color: var(--vscode-textLink-foreground);
+  font-size: 0.95em;
+}
+.todo-notes-toggle:hover:not(:disabled) {
+  background: none;
+  text-decoration: underline;
+}
+.todo-notes-caret {
+  display: inline-block;
+  width: 1em;
+}
+.todo-notes {
+  border-left: 2px solid var(--vscode-charts-purple, rgba(128, 128, 128, 0.5));
+  padding-left: 8px;
+  margin: 2px 0;
+}
+.todo-note {
+  display: flex;
+  flex-direction: column;
+  margin: 3px 0;
+}
+.todo-note.system {
+  opacity: 0.65;
+}
+.todo-note-head {
+  font-size: 0.88em;
+  opacity: 0.7;
+}

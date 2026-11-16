@@ -46,6 +46,11 @@
           "when": "syndatis.mode != session"
         },
         {
+          "id": "syndatis.dashboard",
+          "name": "Dashboard",
+          "when": "syndatis.mode != session"
+        },
+        {
           "id": "syndatis.knowledge",
           "name": "Knowledge",
           "when": "syndatis.mode != session"
@@ -316,6 +321,18 @@
         "icon": "$(star-empty)"
       },
       {
+        "command": "syndatis.connection.setDefaultNative",
+        "title": "Set as Default Native Connection",
+        "category": "Syndatis",
+        "icon": "$(pin)"
+      },
+      {
+        "command": "syndatis.connection.unsetDefaultNative",
+        "title": "Unset Default Native Connection",
+        "category": "Syndatis",
+        "icon": "$(pinned)"
+      },
+      {
         "command": "syndatis.connection.deactivate",
         "title": "Deactivate Connection",
         "category": "Syndatis",
@@ -372,6 +389,144 @@
         "title": "Delete MCP Server",
         "category": "Syndatis",
         "icon": "$(trash)"
+      },
+      {
+        "command": "syndatis.session.actions",
+        "title": "Session Actions…",
+        "category": "Syndatis",
+        "icon": "$(ellipsis)"
+      },
+      {
+        "command": "syndatis.session.goal",
+        "title": "Session Goal…",
+        "category": "Syndatis",
+        "icon": "$(target)"
+      },
+      {
+        "command": "syndatis.session.changeConnection",
+        "title": "Change Session Connection…",
+        "category": "Syndatis",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "syndatis.session.changeModel",
+        "title": "Change Session Model and Effort…",
+        "category": "Syndatis",
+        "icon": "$(settings)"
+      },
+      {
+        "command": "syndatis.session.setWorkingDirectory",
+        "title": "Change Session Working Directory…",
+        "category": "Syndatis",
+        "icon": "$(folder)"
+      },
+      {
+        "command": "syndatis.session.browseFiles",
+        "title": "Browse Session Files…",
+        "category": "Syndatis",
+        "icon": "$(files)"
+      },
+      {
+        "command": "syndatis.session.resume",
+        "title": "Resume Workflow",
+        "category": "Syndatis",
+        "icon": "$(debug-continue)"
+      },
+      {
+        "command": "syndatis.session.compact",
+        "title": "Compact Session Context Now",
+        "category": "Syndatis",
+        "icon": "$(fold)"
+      },
+      {
+        "command": "syndatis.project.setDirectory",
+        "title": "Set Default Directory…",
+        "category": "Syndatis",
+        "icon": "$(folder)"
+      },
+      {
+        "command": "syndatis.project.deliverables",
+        "title": "Recent Deliverables…",
+        "category": "Syndatis",
+        "icon": "$(file-media)"
+      },
+      {
+        "command": "syndatis.scope.artifacts",
+        "title": "Artifacts…",
+        "category": "Syndatis",
+        "icon": "$(package)"
+      },
+      {
+        "command": "syndatis.artifacts",
+        "title": "Show Artifacts…",
+        "category": "Syndatis",
+        "icon": "$(package)"
+      },
+      {
+        "command": "syndatis.dashboard.refresh",
+        "title": "Refresh Dashboard",
+        "category": "Syndatis",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "syndatis.dashboard.openChat",
+        "title": "Open Dashboard Chat",
+        "category": "Syndatis",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "syndatis.dashboard.pause",
+        "title": "Pause Task",
+        "category": "Syndatis",
+        "icon": "$(debug-pause)"
+      },
+      {
+        "command": "syndatis.dashboard.resume",
+        "title": "Resume Task",
+        "category": "Syndatis",
+        "icon": "$(debug-continue)"
+      },
+      {
+        "command": "syndatis.dashboard.resumeWithNote",
+        "title": "Resume Task with a Note…",
+        "category": "Syndatis",
+        "icon": "$(comment)"
+      },
+      {
+        "command": "syndatis.dashboard.status",
+        "title": "Task Status Report",
+        "category": "Syndatis",
+        "icon": "$(pulse)"
+      },
+      {
+        "command": "syndatis.disk.show",
+        "title": "Disk Space…",
+        "category": "Syndatis",
+        "icon": "$(database)"
+      },
+      {
+        "command": "syndatis.disk.cleanup",
+        "title": "Clean Up Disk Now…",
+        "category": "Syndatis",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "syndatis.disk.settings",
+        "title": "Disk Space Settings…",
+        "category": "Syndatis",
+        "icon": "$(settings-gear)"
+      },
+      {
+        "command": "syndatis.restartServer",
+        "title": "Restart Server…",
+        "category": "Syndatis",
+        "icon": "$(debug-restart)"
+      },
+      {
+        "command": "syndatis.connection.agentStatus",
+        "title": "Sign-in and Usage…",
+        "category": "Syndatis",
+        "icon": "$(account)"
       }
     ],
     "menus": {
@@ -470,6 +625,41 @@
           "command": "syndatis.showSession",
           "when": "view == syndatis.sessions",
           "group": "navigation@0"
+        },
+        {
+          "command": "syndatis.dashboard.openChat",
+          "when": "view == syndatis.dashboard",
+          "group": "navigation@1"
+        },
+        {
+          "command": "syndatis.dashboard.refresh",
+          "when": "view == syndatis.dashboard",
+          "group": "navigation@9"
+        },
+        {
+          "command": "syndatis.session.actions",
+          "when": "view == syndatis.chatPane && syndatis.sessionInView",
+          "group": "navigation@7"
+        },
+        {
+          "command": "syndatis.artifacts",
+          "when": "view == syndatis.sessions",
+          "group": "8_server@1"
+        },
+        {
+          "command": "syndatis.project.deliverables",
+          "when": "view == syndatis.sessions",
+          "group": "8_server@2"
+        },
+        {
+          "command": "syndatis.disk.show",
+          "when": "view == syndatis.sessions",
+          "group": "8_server@3"
+        },
+        {
+          "command": "syndatis.restartServer",
+          "when": "view == syndatis.sessions",
+          "group": "8_server@9"
         }
       ],
       "view/item/context": [
@@ -584,6 +774,16 @@
           "group": "1_modify@1"
         },
         {
+          "command": "syndatis.connection.setDefaultNative",
+          "when": "view == syndatis.connections && viewItem =~ /\\bnotnative\\b/",
+          "group": "1_modify@1"
+        },
+        {
+          "command": "syndatis.connection.unsetDefaultNative",
+          "when": "view == syndatis.connections && viewItem =~ /\\bnative\\b/",
+          "group": "1_modify@1"
+        },
+        {
           "command": "syndatis.connection.deactivate",
           "when": "view == syndatis.connections && viewItem =~ /\\bactive\\b/",
           "group": "1_modify@3"
@@ -647,6 +847,56 @@
           "command": "syndatis.project.create",
           "when": "view == syndatis.sessions && viewItem =~ /^(project|task)\\b/",
           "group": "navigation@1"
+        },
+        {
+          "command": "syndatis.session.actions",
+          "when": "view == syndatis.sessions && viewItem =~ /^session\\b/",
+          "group": "0_open@3"
+        },
+        {
+          "command": "syndatis.session.resume",
+          "when": "view == syndatis.sessions && viewItem =~ /^session\\.workflow\\.(interrupted|error|idle)\\b/",
+          "group": "inline@1"
+        },
+        {
+          "command": "syndatis.project.setDirectory",
+          "when": "view == syndatis.sessions && viewItem =~ /^project\\b/",
+          "group": "1_modify@3"
+        },
+        {
+          "command": "syndatis.project.deliverables",
+          "when": "view == syndatis.sessions && viewItem =~ /^project\\b/",
+          "group": "0_open@1"
+        },
+        {
+          "command": "syndatis.scope.artifacts",
+          "when": "view == syndatis.sessions && viewItem =~ /^(project|task)\\b/",
+          "group": "0_open@2"
+        },
+        {
+          "command": "syndatis.dashboard.pause",
+          "when": "view == syndatis.dashboard && viewItem == dashboard.task.active",
+          "group": "inline@0"
+        },
+        {
+          "command": "syndatis.dashboard.resume",
+          "when": "view == syndatis.dashboard && viewItem == dashboard.task.paused",
+          "group": "inline@0"
+        },
+        {
+          "command": "syndatis.dashboard.resumeWithNote",
+          "when": "view == syndatis.dashboard && viewItem == dashboard.task.paused",
+          "group": "1_modify@1"
+        },
+        {
+          "command": "syndatis.dashboard.status",
+          "when": "view == syndatis.dashboard && viewItem =~ /^dashboard\\.task\\b/",
+          "group": "inline@1"
+        },
+        {
+          "command": "syndatis.connection.agentStatus",
+          "when": "view == syndatis.connections && viewItem =~ /\\bagent\\b/",
+          "group": "1_modify@4"
         }
       ],
       "commandPalette": [
@@ -668,6 +918,10 @@
         },
         {
           "command": "syndatis.connection.setDefault",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.connection.setDefaultNative",
           "when": "false"
         },
         {
@@ -769,6 +1023,34 @@
         {
           "command": "syndatis.knowledge.delete",
           "when": "false"
+        },
+        {
+          "command": "syndatis.scope.artifacts",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.project.setDirectory",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.dashboard.pause",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.dashboard.resume",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.dashboard.resumeWithNote",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.dashboard.status",
+          "when": "false"
+        },
+        {
+          "command": "syndatis.connection.agentStatus",
+          "when": "false"
         }
       ]
     },
@@ -814,6 +1096,11 @@
           ],
           "default": "sidebar",
           "description": "Where opening a session puts it. Sidebar mode shows one session at a time; editor mode supports several draggable tabs."
+        },
+        "syndatis.notifyOnCompletion": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a notification when a top-level chat or workflow run finishes or fails while the editor is open, with a button that opens it."
         }
       }
     }
