@@ -15,6 +15,8 @@
  * name would inherit. That refusal is worth a second, separate answer.
  */
 
+import { resolve } from 'node:path';
+
 import chalk from 'chalk';
 import { Command } from 'commander';
 import inquirer from 'inquirer';
@@ -43,6 +45,7 @@ export function createProjectsCommand(): Command {
     .addCommand(createProjectsTaskCommand())
     .addCommand(createProjectsArchiveCommand('archive'))
     .addCommand(createProjectsArchiveCommand('unarchive'))
+    .addCommand(createProjectsDirCommand())
     .addCommand(createProjectsDeleteCommand());
 }
 
@@ -86,6 +89,9 @@ function createProjectsListCommand(): Command {
         if (project.description) {
           console.log(`    Description: ${project.description}`);
         }
+        if (project.defaultDirectory) {
+          console.log(`    Directory: ${project.defaultDirectory}`);
+        }
         console.log(`    Tasks:`);
         if (project.tasks.length === 0) {
           console.log(`      ${chalk.yellow('(none)')}`);
@@ -118,14 +124,16 @@ function createProjectsAddCommand(): Command {
     new Command('add')
       .description('Create a project')
       .argument('<name>', 'Project name, as you would say it out loud')
-      .option('-d, --description <text>', 'What this body of work is'),
-  ).action(async (name: string, options: ServerOptions & { description?: string }) => {
+      .option('-d, --description <text>', 'What this body of work is')
+      .option('--directory <path>', 'The directory a chat filed under it opens in by default'),
+  ).action(async (name: string, options: ServerOptions & { description?: string; directory?: string }) => {
     await run(async () => {
       const spinner = ora('Creating project...').start();
       try {
         const project = await clientFor(options).createProject({
           name,
           description: options.description,
+          ...(options.directory ? { defaultDirectory: resolve(options.directory) } : {}),
         });
         spinner.succeed(chalk.green(`Project created: ${project.name} (${project.id})`));
         const fallback = project.tasks.find((task) => task.builtin);
@@ -205,6 +213,37 @@ function createProjectsArchiveCommand(verb: 'archive' | 'unarchive'): Command {
         spinner.fail(`Failed to ${verb}`);
         throw error;
       }
+    });
+  });
+}
+
+// ===============================================================================================
+// DEFAULT DIRECTORY
+// ===============================================================================================
+
+/**
+ * The directory a chat filed under the project opens in when it names none.
+ * Still not the project: several projects can share a checkout.
+ */
+function createProjectsDirCommand(): Command {
+  return withServerOptions(
+    new Command('dir')
+      .description('Show or set the directory a chat filed under a project opens in by default')
+      .argument('<project>', 'Project id or name')
+      .argument('[path]', 'The directory (relative to this shell\'s); without it, show the current one')
+      .option('--clear', 'Unset it'),
+  ).action(async (project: string, path: string | undefined, options: ServerOptions & { clear?: boolean }) => {
+    await run(async () => {
+      const client = clientFor(options);
+      const target = await pickProject(client, project);
+      if (!path && !options.clear) {
+        console.log(target.defaultDirectory ? target.defaultDirectory : chalk.yellow('(no default directory)'));
+        return;
+      }
+      const updated = await client.updateProject(target.id, { defaultDirectory: options.clear ? '' : resolve(path!) });
+      console.log(
+        chalk.green(`${updated.name}: ${updated.defaultDirectory ? `opens in ${updated.defaultDirectory}` : 'no default directory'}`),
+      );
     });
   });
 }

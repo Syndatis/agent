@@ -18,6 +18,7 @@ import {
   ApiError,
   SseFrameDecoder,
   SyndatisClient,
+  type McpServerConfig,
   type Project,
   type ProjectWithTasks,
   type RecentChatSummary,
@@ -26,10 +27,43 @@ import {
   type SseFrame,
   type Task,
 } from '@syndatis-agent/api-client';
-import type { SessionEvent, SessionSnapshot } from '@syndatis-agent/session-view';
+import type {
+  AgentLogin,
+  AgentStatusReport,
+  ChatGoal,
+  DashboardData,
+  ExecutorModelCatalog,
+  GoalState,
+  SessionAttachment,
+  SessionEvent,
+  SessionSnapshot,
+  TaskExecutor,
+  TaskPauseRecord,
+  TaskStatusReport,
+} from '@syndatis-agent/session-view';
+
+import type {
+  ArtifactFiles,
+  ArtifactList,
+  ArtifactScope,
+  DeliverablesList,
+  DiskCleanupRecord,
+  DiskConfigPatch,
+  DiskStatus,
+  HardwareQueueStatus,
+  NativeDefault,
+  RecentDeliverables,
+  RecentWorkflowSummary,
+  RestartStatus,
+  RestartTicket,
+  ServerHealth,
+  TodoInvalidation,
+  TodoSnapshot,
+} from './wire-types.js';
 
 export { ApiError } from '@syndatis-agent/api-client';
 export type {
+  McpServerConfig,
   Project,
   ProjectWithTasks,
   RecentChatSummary,
@@ -184,9 +218,10 @@ export class ServerClient {
     return r.workflows ?? [];
   }
 
-  async listConnections(): Promise<Array<{ id: string; name?: string; provider?: string; model?: string }>> {
+  /** `active: false` marks a deactivated connection (kept, but nothing new runs on it). */
+  async listConnections(): Promise<Array<{ id: string; name?: string; provider?: string; model?: string; active?: boolean }>> {
     const r = await this.request<{
-      connections: Array<{ id: string; name?: string; provider?: string; model?: string }>;
+      connections: Array<{ id: string; name?: string; provider?: string; model?: string; active?: boolean }>;
     }>('/api/connections');
     return r.connections ?? [];
   }
@@ -229,7 +264,7 @@ export class ServerClient {
   }
 
   /** Creates the project and its built-in `Default` task in one call. */
-  async createProject(input: { name: string; description?: string }): Promise<ProjectWithTasks> {
+  async createProject(input: { name: string; description?: string; defaultDirectory?: string }): Promise<ProjectWithTasks> {
     const r = await this.request<{ project: ProjectWithTasks; tasks: Task[] }>('/api/projects', {
       method: 'POST',
       body: JSON.stringify(input),
@@ -248,7 +283,8 @@ export class ServerClient {
     return r.task;
   }
 
-  async updateProject(id: string, changes: ScopeChanges): Promise<Project> {
+  /** `defaultDirectory: ''` clears the directory a chat filed under the project opens in. */
+  async updateProject(id: string, changes: ScopeChanges & { defaultDirectory?: string }): Promise<Project> {
     const r = await this.request<{ project: Project }>(`/api/projects/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       body: JSON.stringify(changes),
@@ -314,10 +350,14 @@ export class ServerClient {
     return r.session;
   }
 
-  async sendMessage(id: string, content: string): Promise<void> {
+  /**
+   * `attachments` ride the body only when there are any: the server checks
+   * the array (10 files, 8 MB each, 20 MB in all) and answers 400 otherwise.
+   */
+  async sendMessage(id: string, content: string, attachments?: SessionAttachment[]): Promise<void> {
     await this.request(`/api/agent-sessions/${encodeURIComponent(id)}/messages`, {
       method: 'POST',
-      body: JSON.stringify({ content }),
+      body: JSON.stringify(attachments && attachments.length > 0 ? { content, attachments } : { content }),
     });
   }
 
@@ -338,13 +378,52 @@ export class ServerClient {
   /**
    * Stream a session's events until the server closes the stream or `signal`
    * aborts. Yields events in wire order so the caller can fold them straight
-   * into the shared reducer.
+   * into the shared reducer. `outline` asks for the outline replay the
+   * desktop opens with: finished subagent runs folded to their start and end,
+   * long tool results cut.
    */
   async *streamSession(
     id: string,
     signal?: AbortSignal,
+    options: { outline?: boolean } = {},
   ): AsyncGenerator<ServerSessionEvent, void, void> {
-    const path = `/api/agent-sessions/${encodeURIComponent(id)}/stream`;
+    const path = `/api/agent-sessions/${encodeURIComponent(id)}/stream${options.outline ? '?outline=1' : ''}`;
+    for await (const frame of this.sse(path, signal)) {
+      const event = sessionEventFromFrame(frame);
+      if (event) yield event;
+    }
+  }
+
+  /**
+   * `{list, rev}` invalidations for TODO lists, by the addresses the server
+   * named. Every connection opens with each list's current revision, so a
+   * consumer compares and reloads; nothing else is sent.
+   */
+  async *streamTodoInvalidations(
+    lists: string[],
+    signal?: AbortSignal,
+  ): AsyncGenerator<TodoInvalidation, void, void> {
+    const query = new URLSearchParams();
+    for (const list of lists) query.append('list', list);
+    for await (const frame of this.sse(`/api/todos/stream?${query.toString()}`, signal)) {
+      if (!frame.data) continue;
+      try {
+        const parsed = JSON.parse(frame.data) as Partial<TodoInvalidation>;
+        if (typeof parsed.list === 'string' && typeof parsed.rev === 'number') {
+          yield { list: parsed.list, rev: parsed.rev };
+        }
+      } catch {
+        // not a frame of ours
+      }
+    }
+  }
+
+  /**
+   * Server-sent frames from `path`, reconnecting with `Last-Event-ID` (when
+   * the frames carry numeric ids) until `signal` aborts. A 400, 403 or 404 is
+   * thrown: retrying would get the same answer.
+   */
+  private async *sse(path: string, signal?: AbortSignal): AsyncGenerator<SseFrame, void, void> {
     let lastEventId: number | undefined;
     let reconnectDelay = 250;
 
@@ -365,11 +444,8 @@ export class ServerClient {
           const { done, value } = await reader.read();
           if (done) break;
           for (const frame of frameDecoder.push(decoder.decode(value, { stream: true }))) {
-            const event = sessionEventFromFrame(frame);
-            if (event) {
-              if (event.seq !== undefined) lastEventId = event.seq;
-              yield event;
-            }
+            if (frame.id && /^\d+$/.test(frame.id)) lastEventId = Number(frame.id);
+            yield frame;
           }
         }
       } catch (error) {
@@ -381,6 +457,344 @@ export class ServerClient {
       await abortableDelay(reconnectDelay, signal);
       reconnectDelay = Math.min(reconnectDelay * 2, 5_000);
     }
+  }
+
+  // ---- one session ----
+
+  /** On-demand compaction of a chat's context. `ok: false` says why nothing was done. */
+  async compactSession(id: string): Promise<{ ok: boolean; message: string }> {
+    const res = await this.authenticatedFetch(`/api/agent-sessions/${encodeURIComponent(id)}/compact`, { method: 'POST' });
+    const body = (await res.json().catch(() => null)) as { ok?: boolean; message?: string; error?: string } | null;
+    // 409 carries the reason the compaction was refused; it is an answer, not a failure.
+    if (res.status === 409 && body && typeof body.message === 'string') return { ok: false, message: body.message };
+    if (!res.ok) throw new ApiError(body?.error ?? `HTTP ${res.status}`, res.status, body);
+    return { ok: body?.ok ?? true, message: body?.message ?? '' };
+  }
+
+  /**
+   * Move a chat to another connection, or change only its model and effort
+   * (no `connectionId`: the one change a Claude Code / Codex chat takes).
+   * `null` for model or effort puts it back to the default; a key left out is unchanged.
+   */
+  async switchConnection(
+    id: string,
+    change: { connectionId?: string; model?: string | null; effort?: string | null; note?: string },
+  ): Promise<{ ok: true; connectionId?: string; model?: string; effort?: string; continued: boolean }> {
+    return this.request(`/api/agent-sessions/${encodeURIComponent(id)}/connection`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        ...(change.connectionId ? { connectionId: change.connectionId } : {}),
+        ...(change.model !== undefined ? { model: change.model } : {}),
+        ...(change.effort !== undefined ? { effort: change.effort } : {}),
+        ...(change.note ? { note: change.note } : {}),
+      }),
+    });
+  }
+
+  /** Set, change or clear (`off`) a top-level chat's goal. */
+  async setGoal(id: string, change: { state: GoalState | 'off'; text?: string }): Promise<ChatGoal | null> {
+    const r = await this.request<{ goal: ChatGoal | null }>(`/api/agent-sessions/${encodeURIComponent(id)}/goal`, {
+      method: 'PUT',
+      body: JSON.stringify(change),
+    });
+    return r.goal ?? null;
+  }
+
+  /** Resume an interrupted workflow run from its saved snapshot. */
+  async resumeWorkflow(id: string): Promise<void> {
+    await this.request(`/api/agent-sessions/${encodeURIComponent(id)}/resume`, { method: 'POST', body: '{}' });
+  }
+
+  /** Delete a session, live or stored (a chat or a workflow run). */
+  async deleteSession(id: string): Promise<void> {
+    await this.request(`/api/agent-sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  async setTitle(id: string, title: string): Promise<string> {
+    const r = await this.request<{ title: string }>(`/api/chat-history/sessions/${encodeURIComponent(id)}/title`, {
+      method: 'PUT',
+      body: JSON.stringify({ title }),
+    });
+    return r.title;
+  }
+
+  /** Have the default native connection's model title the chat. */
+  async generateTitle(id: string): Promise<string> {
+    const r = await this.request<{ title: string }>(`/api/chat-history/sessions/${encodeURIComponent(id)}/title`, {
+      method: 'POST',
+    });
+    return r.title;
+  }
+
+  /** Repoint where a chat's file and shell tools work; applies from its next turn. */
+  async setWorkingDirectory(id: string, directory: string): Promise<string> {
+    const r = await this.request<{ directory: string }>(
+      `/api/chat-history/sessions/${encodeURIComponent(id)}/working-directory`,
+      { method: 'PATCH', body: JSON.stringify({ directory }) },
+    );
+    return r.directory;
+  }
+
+  /** The steps of a subagent run the outline replay folded (`collapsed: {fromSeq, toSeq}`). */
+  async getRunEvents(
+    id: string,
+    runId: string,
+    fromSeq: number,
+    toSeq: number,
+  ): Promise<{ events: Array<{ seq: number; event: SessionEvent }>; omitted: number }> {
+    const query = new URLSearchParams({ from: String(fromSeq), to: String(toSeq) });
+    return this.request(
+      `/api/agent-sessions/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/events?${query.toString()}`,
+    );
+  }
+
+  /** One event whole: a tool result or argument the outline cut short. */
+  async getSessionEvent(id: string, seq: number): Promise<{ seq: number; event: SessionEvent }> {
+    return this.request(`/api/agent-sessions/${encodeURIComponent(id)}/events/${seq}`);
+  }
+
+  /** The models and efforts an executor offers (Claude Code, Codex), as the server's catalog has them. */
+  async getExecutorModels(executor: TaskExecutor, connectionId?: string): Promise<ExecutorModelCatalog> {
+    const query = connectionId ? `?connectionId=${encodeURIComponent(connectionId)}` : '';
+    return this.request(`/api/executors/${encodeURIComponent(executor)}/models${query}`);
+  }
+
+  /** Workflow runs, newest first. */
+  async listRecentWorkflows(limit = 50): Promise<RecentWorkflowSummary[]> {
+    const r = await this.request<{ sessions: RecentWorkflowSummary[] }>(
+      `/api/workflow-history/sessions?limit=${encodeURIComponent(String(limit))}`,
+    );
+    return r.sessions ?? [];
+  }
+
+  // ---- TODO lists (read only) ----
+
+  /** The list a session works in (a delegate's is its caller's), with the lists it can look at. */
+  async getTodoSnapshot(sessionId: string): Promise<TodoSnapshot> {
+    return this.request(`/api/todos?sessionId=${encodeURIComponent(sessionId)}`);
+  }
+
+  /** One list by the address the server named for it. */
+  async getTodoList(list: string): Promise<TodoSnapshot> {
+    return this.request(`/api/todos/list?list=${encodeURIComponent(list)}`);
+  }
+
+  // ---- deliverables and artifacts ----
+
+  async listDeliverables(sessionId: string): Promise<DeliverablesList> {
+    return this.request(`/api/deliverables?${new URLSearchParams({ sessionId }).toString()}`);
+  }
+
+  async listRecentDeliverables(options: { projectId?: string; limit?: number } = {}): Promise<RecentDeliverables> {
+    const query = new URLSearchParams();
+    if (options.projectId) query.set('projectId', options.projectId);
+    if (options.limit) query.set('limit', String(options.limit));
+    const qs = query.toString();
+    return this.request(`/api/deliverables/recent${qs ? `?${qs}` : ''}`);
+  }
+
+  async listArtifacts(
+    options: { projectId?: string; taskId?: string; scope?: ArtifactScope; limit?: number } = {},
+  ): Promise<ArtifactList> {
+    const query = new URLSearchParams();
+    if (options.projectId) query.set('projectId', options.projectId);
+    if (options.taskId) query.set('taskId', options.taskId);
+    if (options.scope) query.set('scope', options.scope);
+    if (options.limit) query.set('limit', String(options.limit));
+    const qs = query.toString();
+    return this.request(`/api/artifacts${qs ? `?${qs}` : ''}`);
+  }
+
+  async getArtifactFiles(id: string): Promise<ArtifactFiles> {
+    return this.request(`/api/artifacts/files?${new URLSearchParams({ id }).toString()}`);
+  }
+
+  async deleteArtifact(id: string): Promise<void> {
+    await this.request(`/api/artifacts?${new URLSearchParams({ id }).toString()}`, { method: 'DELETE' });
+  }
+
+  // ---- dashboard ----
+
+  async getDashboard(hours = 24): Promise<DashboardData> {
+    return this.request(`/api/dashboard?hours=${encodeURIComponent(String(hours))}`);
+  }
+
+  /** The dashboard's own coordinator chat, created on first use. */
+  async getDashboardChat(): Promise<string> {
+    const r = await this.request<{ sessionId: string }>('/api/dashboard/chat', { method: 'POST', body: '{}' });
+    return r.sessionId;
+  }
+
+  async pauseTask(sessionId: string): Promise<TaskPauseRecord> {
+    const r = await this.request<{ pause: TaskPauseRecord }>(
+      `/api/dashboard/tasks/${encodeURIComponent(sessionId)}/pause`,
+      { method: 'POST', body: '{}' },
+    );
+    return r.pause;
+  }
+
+  async resumeTask(sessionId: string, note?: string): Promise<void> {
+    await this.request(`/api/dashboard/tasks/${encodeURIComponent(sessionId)}/resume`, {
+      method: 'POST',
+      body: JSON.stringify(note ? { note } : {}),
+    });
+  }
+
+  async getTaskStatusReport(sessionId: string): Promise<TaskStatusReport> {
+    const r = await this.request<{ report: TaskStatusReport }>(
+      `/api/dashboard/tasks/${encodeURIComponent(sessionId)}/status`,
+      { method: 'POST', body: '{}' },
+    );
+    return r.report;
+  }
+
+  // ---- disk space ----
+
+  async getDiskStatus(): Promise<DiskStatus> {
+    return this.request('/api/disk');
+  }
+
+  /** Save the settings given (`connectionId: null` = the default connection) and measure again. */
+  async saveDiskSettings(patch: DiskConfigPatch): Promise<DiskStatus> {
+    return this.request('/api/disk/config', { method: 'PUT', body: JSON.stringify(patch) });
+  }
+
+  /** Measure the disks again now. */
+  async checkDisk(): Promise<DiskStatus> {
+    return this.request('/api/disk/check', { method: 'POST', body: '{}' });
+  }
+
+  /** Start a cleanup now, of `device` or of the fullest disk. */
+  async startDiskCleanup(device?: string): Promise<DiskCleanupRecord> {
+    return this.request('/api/disk/cleanup', { method: 'POST', body: JSON.stringify(device ? { device } : {}) });
+  }
+
+  // ---- connections (what the server holds: the defaults, CLI sign-in) ----
+
+  /** Star a connection as the server default, or clear the star with null. */
+  async setDefaultConnectionId(id: string | null): Promise<string | undefined> {
+    const r = await this.request<{ id: string | null }>('/api/connections/default', {
+      method: 'PUT',
+      body: JSON.stringify({ id }),
+    });
+    return r.id ?? undefined;
+  }
+
+  async getDefaultNativeConnection(): Promise<NativeDefault> {
+    return this.request('/api/connections/default-native');
+  }
+
+  async setDefaultNativeConnectionId(id: string | null): Promise<NativeDefault> {
+    return this.request('/api/connections/default-native', { method: 'PUT', body: JSON.stringify({ id }) });
+  }
+
+  /** Whether a Claude Code / Codex connection is signed in, and its plan usage with `usage`. */
+  async getAgentStatus(id: string, options: { usage?: boolean } = {}): Promise<AgentStatusReport> {
+    return this.request(`/api/connections/${encodeURIComponent(id)}/agent${options.usage ? '?usage=1' : ''}`);
+  }
+
+  async startAgentLogin(id: string): Promise<AgentLogin> {
+    const r = await this.request<{ login: AgentLogin }>(`/api/connections/${encodeURIComponent(id)}/agent/login`, {
+      method: 'POST',
+      body: '{}',
+    });
+    return r.login;
+  }
+
+  async getAgentLogin(id: string, loginId: string): Promise<AgentLogin> {
+    const r = await this.request<{ login: AgentLogin }>(
+      `/api/connections/${encodeURIComponent(id)}/agent/login/${encodeURIComponent(loginId)}`,
+    );
+    return r.login;
+  }
+
+  async cancelAgentLogin(id: string, loginId: string): Promise<AgentLogin> {
+    const r = await this.request<{ login: AgentLogin }>(
+      `/api/connections/${encodeURIComponent(id)}/agent/login/${encodeURIComponent(loginId)}`,
+      { method: 'DELETE' },
+    );
+    return r.login;
+  }
+
+  // ---- MCP servers ----
+
+  async listMcpServers(): Promise<McpServerConfig[]> {
+    return (await this.api.getMcpServers()) ?? [];
+  }
+
+  async getMcpServer(name: string): Promise<McpServerConfig> {
+    const r = await this.request<{ server: McpServerConfig }>(`/api/mcp-servers/${encodeURIComponent(name)}`);
+    return r.server;
+  }
+
+  async saveMcpServer(config: McpServerConfig): Promise<McpServerConfig> {
+    const r = await this.request<{ server: McpServerConfig }>('/api/mcp-servers', {
+      method: 'POST',
+      body: JSON.stringify(config),
+    });
+    return r.server;
+  }
+
+  async updateMcpServer(name: string, updates: Partial<McpServerConfig>): Promise<McpServerConfig> {
+    const r = await this.request<{ server: McpServerConfig }>(`/api/mcp-servers/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify(updates),
+    });
+    return r.server;
+  }
+
+  async deleteMcpServer(name: string): Promise<void> {
+    await this.request(`/api/mcp-servers/${encodeURIComponent(name)}`, { method: 'DELETE' });
+  }
+
+  async duplicateMcpServer(name: string, newName?: string): Promise<McpServerConfig> {
+    const r = await this.request<{ server: McpServerConfig }>(
+      `/api/mcp-servers/${encodeURIComponent(name)}/duplicate`,
+      { method: 'POST', body: JSON.stringify(newName ? { newName } : {}) },
+    );
+    return r.server;
+  }
+
+  /**
+   * Connect to a server as configured and list its tools. A server that does
+   * not connect answers 502 with the reason; that is a test result, not an
+   * error of the call.
+   */
+  async testMcpServer(config: McpServerConfig): Promise<{ ok: boolean; toolCount?: number; transport?: string; error?: string }> {
+    const res = await this.authenticatedFetch('/api/mcp-servers/test', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(config),
+    });
+    const body = (await res.json().catch(() => null)) as { ok?: boolean; toolCount?: number; transport?: string; error?: string } | null;
+    if (res.status === 502) return { ok: false, error: body?.error ?? 'could not connect' };
+    if (!res.ok) throw new ApiError(body?.error ?? `HTTP ${res.status}`, res.status, body);
+    return { ok: body?.ok ?? true, toolCount: body?.toolCount, transport: body?.transport };
+  }
+
+  // ---- the server itself ----
+
+  /** `/api/health` needs no credential: it is how a client finds out a server is there. */
+  async getHealth(): Promise<ServerHealth> {
+    const res = await fetch(`${this.baseUrl}/api/health`);
+    const body = (await res.json().catch(() => null)) as ServerHealth | null;
+    if (!res.ok || !body) throw new ApiError(`health check failed: HTTP ${res.status}`, res.status, body);
+    return body;
+  }
+
+  async getRestartStatus(): Promise<RestartStatus> {
+    return this.request('/api/system/status');
+  }
+
+  /** Ask the server to restart itself; it answers before it goes. */
+  async restartServer(): Promise<RestartTicket> {
+    return this.request('/api/system/restart', { method: 'POST', body: '{}' });
+  }
+
+  /** Each queued resource (the GPU, the NPU): who holds it, for how long, and who waits. */
+  async getHardwareQueue(): Promise<HardwareQueueStatus[]> {
+    const r = await this.request<{ queues: HardwareQueueStatus[] }>('/api/hardware-queue');
+    return r.queues ?? [];
   }
 }
 

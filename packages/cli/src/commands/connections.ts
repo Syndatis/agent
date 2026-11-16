@@ -3,11 +3,16 @@
  */
 
 import { ConnectionService } from '@syndatis-agent/core/services/ConnectionService';
-import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
+import { isAgentProvider, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import chalk from 'chalk';
 import { Command } from 'commander';
 import inquirer from 'inquirer';
 import ora from 'ora';
+
+import type { ServerClient } from '../lib/server-client.js';
+import { clientFor, print, runAction, withServerOptions, type ServerOptions } from '../lib/server-command.js';
+import { resolveConnectionRef } from '../lib/session-actions.js';
+import { formatAgentStatus, formatNativeDefault } from '../lib/views.js';
 
 export function createConnectionsCommand(): Command {
   const command = new Command('connections')
@@ -18,7 +23,13 @@ export function createConnectionsCommand(): Command {
     .addCommand(createConnectionsDeleteCommand())
     .addCommand(createConnectionsTestCommand())
     .addCommand(createConnectionsDuplicateCommand())
-    .addCommand(createConnectionsShowCommand());
+    .addCommand(createConnectionsShowCommand())
+    .addCommand(createConnectionsActiveCommand('activate'))
+    .addCommand(createConnectionsActiveCommand('deactivate'))
+    .addCommand(createConnectionsDefaultCommand())
+    .addCommand(createConnectionsDefaultNativeCommand())
+    .addCommand(createConnectionsAgentStatusCommand())
+    .addCommand(createConnectionsLoginCommand());
 
   return command;
 }
@@ -45,9 +56,14 @@ function createConnectionsListCommand(): Command {
       }
 
       console.log(chalk.cyan(`\n📡 Found ${connections.length} connection(s)\n`));
+      // The star lives in ~/.synagent/.env, which the server reads too.
+      const starred = ConnectionService.getDefaultConnectionId();
 
       for (const conn of connections) {
-     console.log(chalk.bold(`  ${conn.name}`));
+        const tags = [conn.id === starred ? chalk.yellow('★ default') : '', conn.active === false ? chalk.red('[inactive]') : '']
+          .filter(Boolean)
+          .join(' ');
+        console.log(`${chalk.bold(`  ${conn.name}`)}${tags ? `  ${tags}` : ''}`);
         console.log(`    ID: ${chalk.yellow(conn.id)}`);
         console.log(`    Provider: ${chalk.yellow(conn.provider)}`);
         console.log(`    Model: ${chalk.yellow(conn.model || 'default')}`);
@@ -355,6 +371,13 @@ function createConnectionsTestCommand(): Command {
         process.exit(1);
       }
 
+      if (isAgentProvider(connection.provider)) {
+        // A CLI connection is tested by asking whether its CLI is signed in.
+        console.log(chalk.cyan(`${connection.name} drives the ${connection.provider} CLI; its sign-in, from the server:\n`));
+        await printAgentStatus(clientFor({}), id, false);
+        return;
+      }
+
       console.log(chalk.cyan(`\nTesting connection: ${connection.name} (${connection.provider})\n`));
 
       const testSpinner = ora('Testing...').start();
@@ -447,5 +470,149 @@ function createConnectionsShowCommand(): Command {
       console.error(chalk.red(`\n❌ Error: ${error instanceof Error ? error.message : String(error)}\n`));
       process.exit(1);
     }
+  });
+}
+
+// ===============================================================================================
+// ACTIVATE / DEACTIVATE
+// ===============================================================================================
+
+/**
+ * A connection out of credit is deactivated rather than deleted: nothing new
+ * runs on it, and pickers leave it out, until it is activated again.
+ */
+function createConnectionsActiveCommand(verb: 'activate' | 'deactivate'): Command {
+  const active = verb === 'activate';
+  return new Command(verb)
+    .description(active ? 'Let new work run on a deactivated connection again' : 'Keep a connection but run nothing new on it (out of credit, say)')
+    .argument('<id>', 'Connection ID')
+    .action(async (id: string) => {
+      await runAction(async () => {
+        const updated = await ConnectionService.setConnectionActive(id, active);
+        if (!updated) throw new Error(`Connection not found: ${id}`);
+        print(chalk.green(`${updated.name} (${updated.id}) is ${active ? 'active' : 'deactivated'}.\n`));
+      });
+    });
+}
+
+// ===============================================================================================
+// DEFAULTS (held by the server)
+// ===============================================================================================
+
+async function resolveOnServer(client: ServerClient, ref: string): Promise<string> {
+  return resolveConnectionRef(await client.listConnections(), ref).id;
+}
+
+function createConnectionsDefaultCommand(): Command {
+  return withServerOptions(
+    new Command('default')
+      .description('Show or set the starred default: where new chats start (may be a Claude Code / Codex connection)')
+      .argument('[id]', 'connection id or name to star')
+      .option('--clear', 'remove the star'),
+  ).action(async (ref: string | undefined, options: ServerOptions & { clear?: boolean }) => {
+    await runAction(async () => {
+      const client = clientFor(options);
+      if (options.clear) {
+        await client.setDefaultConnectionId(null);
+        print('No connection is starred now.\n');
+        return;
+      }
+      if (!ref) {
+        const id = await client.getDefaultConnectionId();
+        print(id ? `Default connection: ${chalk.yellow(id)}\n` : 'No connection is starred.\n');
+        return;
+      }
+      const id = await client.setDefaultConnectionId(await resolveOnServer(client, ref));
+      print(chalk.green(`Default connection: ${id}\n`));
+    });
+  });
+}
+
+function createConnectionsDefaultNativeCommand(): Command {
+  return withServerOptions(
+    new Command('default-native')
+      .description('Show or set the default native connection: what workflows, personas and titles run on (text only)')
+      .argument('[id]', 'connection id or name')
+      .option('--clear', 'choose none (the server then falls back, and says to what)'),
+  ).action(async (ref: string | undefined, options: ServerOptions & { clear?: boolean }) => {
+    await runAction(async () => {
+      const client = clientFor(options);
+      try {
+        const native = options.clear
+          ? await client.setDefaultNativeConnectionId(null)
+          : ref
+            ? await client.setDefaultNativeConnectionId(await resolveOnServer(client, ref))
+            : await client.getDefaultNativeConnection();
+        print(formatNativeDefault(native));
+      } catch (error) {
+        // A server older than the route reads "default-native" as a connection id.
+        if (error instanceof Error && /not found/i.test(error.message) && /default-native/.test(error.message)) {
+          throw new Error('this server has no default native connection yet (it predates the route); restart it on a newer build.');
+        }
+        throw error;
+      }
+    });
+  });
+}
+
+// ===============================================================================================
+// CLAUDE CODE / CODEX SIGN-IN (held by the server)
+// ===============================================================================================
+
+async function printAgentStatus(client: ServerClient, id: string, usage: boolean): Promise<void> {
+  print(formatAgentStatus(id, await client.getAgentStatus(id, { usage })));
+}
+
+function createConnectionsAgentStatusCommand(): Command {
+  return withServerOptions(
+    new Command('status')
+      .description('Whether a Claude Code / Codex connection is signed in, and its plan usage with --usage')
+      .argument('<id>', 'Connection ID')
+      .option('-u, --usage', 'also read the plan usage'),
+  ).action(async (id: string, options: ServerOptions & { usage?: boolean }) => {
+    await runAction(async () => printAgentStatus(clientFor(options), id, options.usage === true));
+  });
+}
+
+function createConnectionsLoginCommand(): Command {
+  return withServerOptions(
+    new Command('login')
+      .description('Sign a Claude Code / Codex connection in: prints the link (and code) to open, then waits')
+      .argument('<id>', 'Connection ID')
+      .option('--timeout <seconds>', 'give up after this long', '600'),
+  ).action(async (id: string, options: ServerOptions & { timeout?: string }) => {
+    await runAction(async () => {
+      const client = clientFor(options);
+      let login = await client.startAgentLogin(id);
+      let shown = '';
+      const deadline = Date.now() + Number(options.timeout ?? 600) * 1000;
+      const cancel = () => {
+        void client.cancelAgentLogin(id, login.id).catch(() => {});
+        process.exitCode = 130;
+      };
+      process.once('SIGINT', cancel);
+      try {
+        while (login.state === 'waiting') {
+          const say = [login.url ? `Open ${chalk.underline(login.url)}` : '', login.code ? `code ${chalk.bold(login.code)}` : '', login.message ?? '']
+            .filter(Boolean)
+            .join(' · ');
+          if (say && say !== shown) {
+            shown = say;
+            print(`${say}\n`);
+          }
+          if (Date.now() > deadline) {
+            await client.cancelAgentLogin(id, login.id).catch(() => undefined);
+            throw new Error('the sign-in did not finish in time; cancelled.');
+          }
+          await new Promise((r) => setTimeout(r, 2_000));
+          if (process.exitCode === 130) return;
+          login = await client.getAgentLogin(id, login.id);
+        }
+      } finally {
+        process.removeListener('SIGINT', cancel);
+      }
+      if (login.state === 'succeeded') print(chalk.green('Signed in.\n'));
+      else throw new Error(`sign-in ${login.state}${login.error ? `: ${login.error}` : ''}`);
+    });
   });
 }

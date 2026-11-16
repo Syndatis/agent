@@ -12,7 +12,7 @@
  * subagent steps become indented, labelled blocks — the terminal equivalent of
  * the webview's collapsible boxes.
  */
-import { isGroupVisible, stepMeter } from '@syndatis-agent/session-view';
+import { describeToolCall, isGroupVisible, stepMeter } from '@syndatis-agent/session-view';
 import type { Entry, GroupPath, ToolCallEntry, ViewState } from '@syndatis-agent/session-view';
 import chalk from 'chalk';
 
@@ -24,14 +24,29 @@ export interface TranscriptRendererOptions {
   verbose?: boolean;
   /** Where to write. Defaults to stdout. */
   write?: (text: string) => void;
+  /**
+   * How to open a subagent run the outline replay folded (number `n`, 1-based
+   * in the order printed), e.g. `/expand 2`. Without it the line only says the
+   * run is folded.
+   */
+  expandHint?: (n: number) => string;
+  /** How to read a tool result the outline cut short, by its event seq. */
+  fullHint?: (seq: number) => string;
 }
+
+/** A subagent run the outline replay left closed. */
+export type CollapsedRun = Extract<Entry, { kind: 'collapsed' }>;
 
 const INDENT = '  ';
 
 export class TranscriptRenderer {
-  private readonly showReasoning: boolean;
-  private readonly verbose: boolean;
+  private showReasoning: boolean;
+  private verbose: boolean;
   private readonly write: (text: string) => void;
+  private readonly expandHint?: (n: number) => string;
+  private readonly fullHint?: (seq: number) => string;
+  /** Folded runs in the order they were printed; `/expand n` reads `n - 1`. */
+  private readonly folded: CollapsedRun[] = [];
 
   /** Characters of each entry already emitted, so we can print only deltas. */
   private readonly printed = new Map<string, number>();
@@ -56,6 +71,57 @@ export class TranscriptRenderer {
     this.showReasoning = opts.showReasoning ?? false;
     this.verbose = opts.verbose ?? false;
     this.write = opts.write ?? ((t) => process.stdout.write(t));
+    this.expandHint = opts.expandHint;
+    this.fullHint = opts.fullHint;
+  }
+
+  /** True while `skip` records what is there as printed without writing it. */
+  private muted = false;
+
+  private out(text: string): void {
+    if (!this.muted) this.write(text);
+  }
+
+  /**
+   * Take everything in `state` as already printed, writing nothing: the next
+   * `render` prints only what comes after. For opening a session without
+   * its history.
+   */
+  skip(state: ViewState): void {
+    this.muted = true;
+    try {
+      this.render(state);
+    } finally {
+      this.muted = false;
+      this.openLine = false;
+    }
+  }
+
+  /** Show or hide reasoning from now on (what is already printed stays). */
+  setShowReasoning(on: boolean): void {
+    this.showReasoning = on;
+  }
+
+  /** Show tool-call arguments and results from now on. */
+  setVerbose(on: boolean): void {
+    this.verbose = on;
+  }
+
+  get reasoningShown(): boolean {
+    return this.showReasoning;
+  }
+
+  get verboseShown(): boolean {
+    return this.verbose;
+  }
+
+  /** The `n`th folded run printed so far (1-based), if there is one. */
+  foldedRun(n: number): CollapsedRun | undefined {
+    return this.folded[n - 1];
+  }
+
+  get foldedCount(): number {
+    return this.folded.length;
   }
 
   /** Emit whatever is new in `state` since the last call. */
@@ -84,13 +150,21 @@ export class TranscriptRenderer {
     }
   }
 
+  /** Close a streamed line left open, so whatever is written next starts on a line of its own. */
+  finishLine(): void {
+    if (this.openLine) {
+      this.out('\n');
+      this.openLine = false;
+    }
+  }
+
   /** Write a block that must own its line(s), closing any open streamed line. */
   private line(text: string): void {
     if (this.openLine) {
-      this.write('\n');
+      this.out('\n');
       this.openLine = false;
     }
-    this.write(text);
+    this.out(text);
   }
 
   /**
@@ -98,7 +172,7 @@ export class TranscriptRenderer {
    * and no trailing newline is added — the stream may resume mid-line.
    */
   private stream(delta: string, pad: string): void {
-    this.write(delta.replace(/\n/g, `\n${pad}`));
+    this.out(delta.replace(/\n/g, `\n${pad}`));
     this.openLine = !delta.endsWith('\n');
   }
 
@@ -110,6 +184,12 @@ export class TranscriptRenderer {
     if (total != null) bits.push(chalk.dim(`tokens: ${formatCount(total)}`));
     if (state.error) bits.push(chalk.red(state.error));
     this.line(`\n${bits.join(chalk.dim(' · '))}\n`);
+    if (state.workflowOutput) this.renderOutput(state.workflowOutput);
+  }
+
+  /** A finished workflow's output (its End state's parameters), printed whole. */
+  renderOutput(output: string): void {
+    this.line(`${chalk.bold.cyan('output')}\n${output.trimEnd()}\n`);
   }
 
   private renderEntry(state: ViewState, entry: Entry): void {
@@ -125,7 +205,8 @@ export class TranscriptRenderer {
       case 'user': {
         if (this.printed.has(entry.id)) return;
         this.printed.set(entry.id, 1);
-        this.line(`\n${pad}${chalk.bold.cyan('you')} ${entry.content}\n`);
+        const files = attachedFiles(entry.images?.length ?? 0, entry.audio?.length ?? 0);
+        this.line(`\n${pad}${chalk.bold.cyan('you')} ${entry.content}${files ? chalk.dim(` [${files}]`) : ''}\n`);
         return;
       }
 
@@ -168,6 +249,19 @@ export class TranscriptRenderer {
         if (this.printed.has(entry.id)) return;
         this.printed.set(entry.id, 1);
         this.line(`${pad}${chalk.dim('— context compacted —')}\n`);
+        return;
+      }
+
+      case 'collapsed': {
+        if (this.printed.has(entry.id)) return;
+        this.printed.set(entry.id, 1);
+        this.folded.push(entry);
+        const n = this.folded.length;
+        const how = this.expandHint ? `: ${this.expandHint(n)}` : '';
+        // Its box header may be far above by now, so the line names the run itself.
+        const key = path[path.length - 1];
+        const label = (key && state.groupLabels[key]) || entry.personaId || 'subagent';
+        this.line(`${pad}${INDENT}${chalk.dim(`… ${label}: finished, its steps folded${how}`)}\n`);
         return;
       }
     }
@@ -223,9 +317,10 @@ export class TranscriptRenderer {
     else this.settled.add(call.id);
 
     const glyph = pending ? chalk.blue('⋯') : call.status === 'error' ? chalk.red('✗') : chalk.green('✓');
-    // A wfDescription is the model's own one-line summary of the call; prefer it
-    // over the bare tool name, exactly as the webview does.
-    const label = readWfDescription(call.args) ?? call.name;
+    // The label the other surfaces show: the model's own wfDescription, or one
+    // built from the arguments (a command, a path, a TODO change by title),
+    // else the bare tool name.
+    const label = describeToolCall(call.name, call.args, { result: call.result }) ?? call.name;
     const suffix = label === call.name ? '' : chalk.dim(` (${call.name})`);
     this.line(`${pad}${INDENT}${glyph} ${label}${suffix}\n`);
 
@@ -235,6 +330,10 @@ export class TranscriptRenderer {
     const detail = call.status === 'error' ? call.error : call.result;
     if (detail !== undefined && detail !== null) {
       this.line(indentBlock(chalk.dim(truncate(stringify(detail), 2000)), `${pad}${INDENT}${INDENT}`));
+    }
+    if (call.truncated) {
+      const how = this.fullHint ? `: ${this.fullHint(call.truncated.seq)}` : '';
+      this.line(`${pad}${INDENT}${INDENT}${chalk.dim(`(cut short; ${call.truncated.length} characters in all${how})`)}\n`);
     }
   }
 
@@ -264,12 +363,12 @@ export class TranscriptRenderer {
   }
 }
 
-function readWfDescription(args: unknown): string | undefined {
-  if (!args || typeof args !== 'object') return undefined;
-  const v = (args as Record<string, unknown>).wfDescription;
-  if (typeof v !== 'string') return undefined;
-  const trimmed = v.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
+/** "2 images, 1 audio clip", or '' when nothing was attached. */
+function attachedFiles(images: number, audio: number): string {
+  const parts: string[] = [];
+  if (images) parts.push(`${images} image${images === 1 ? '' : 's'}`);
+  if (audio) parts.push(`${audio} audio clip${audio === 1 ? '' : 's'}`);
+  return parts.join(', ');
 }
 
 function stringifyArgs(args: unknown): string {
