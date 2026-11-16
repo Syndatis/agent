@@ -1,14 +1,23 @@
 /**
- * Persona management commands for Syndatis CLI
+ * Persona management commands for Syndatis CLI.
+ *
+ * Everything goes through the server's `/api/personas` routes, as the
+ * desktop's Persona Editor does: the server owns `~/.synagent/personas` and
+ * the prompt files a persona's `systemPrompt` is saved to. A command finds
+ * (or starts) the server through `server-discovery.ts`.
  */
 
-import { ConnectionService } from '@syndatis-agent/core/services/ConnectionService';
-import { PersonaService } from '@syndatis-agent/core/services/PersonaService';
+import { readFile, writeFile } from 'node:fs/promises';
+
 import type { PersonaConfig } from '@syndatis-agent/core/services/PersonaService';
+import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import chalk from 'chalk';
 import { Command } from 'commander';
 import inquirer from 'inquirer';
 import ora from 'ora';
+
+import { configId } from '../lib/config-ids.js';
+import { clientFor, print, runAction, withServerOptions, type ServerOptions } from '../lib/server-command.js';
 
 export function createPersonasCommand(): Command {
   const command = new Command('personas')
@@ -18,7 +27,9 @@ export function createPersonasCommand(): Command {
     .addCommand(createPersonasEditCommand())
     .addCommand(createPersonasDeleteCommand())
     .addCommand(createPersonasDuplicateCommand())
-    .addCommand(createPersonasShowCommand());
+    .addCommand(createPersonasShowCommand())
+    .addCommand(createPersonasExportCommand())
+    .addCommand(createPersonasImportCommand());
 
   return command;
 }
@@ -28,14 +39,20 @@ export function createPersonasCommand(): Command {
 // ===============================================================================================
 
 function createPersonasListCommand(): Command {
-  return new Command('list')
+  return withServerOptions(
+    new Command('list')
     .alias('ls')
     .description('List all personas')
     .option('-v, --verbose', 'Show detailed information including connections')
-    .action(async (options) => {
+  ).action(async (options) => {
+    const client = clientFor(options);
     try {
       const spinner = ora('Loading personas...').start();
-      const personas = await PersonaService.listPersonas();
+      const [personas, connectionList] = await Promise.all([
+        client.listPersonaConfigs(),
+        client.listConnectionConfigs().catch((): ConnectionConfig[] => []),
+      ]);
+      const connectionsById = new Map(connectionList.map((c): [string, ConnectionConfig] => [c.id, c]));
       spinner.stop();
 
       if (personas.length === 0) {
@@ -52,7 +69,7 @@ function createPersonasListCommand(): Command {
         
         // Show connection info
         if (persona.connectionId) {
-          const conn = await ConnectionService.getConnection(persona.connectionId);
+          const conn = connectionsById.get(persona.connectionId);
           if (conn) {
             console.log(`    Connection: ${chalk.yellow(conn.name)} (${conn.provider})`);
           } else {
@@ -91,7 +108,8 @@ function createPersonasListCommand(): Command {
 // ===============================================================================================
 
 function createPersonasAddCommand(): Command {
-  return new Command('add')
+  return withServerOptions(
+    new Command('add')
     .description('Add a new persona')
     .option('-i, --interactive', 'Use interactive prompts (default)', true)
     .option('--name <name>', 'Persona name')
@@ -99,10 +117,11 @@ function createPersonasAddCommand(): Command {
     .option('--connection-id <id>', 'Connection ID to use')
     .option('--system-prompt <prompt>', 'System prompt text')
     .option('--prompt-file <file>', 'Path to prompt file')
-    .action(async (options) => {
+  ).action(async (options) => {
+    const client = clientFor(options);
     try {
       // Get available connections for selection
-      const connections = await ConnectionService.listConnections();
+      const connections = await client.listConnectionConfigs();
 
       if (options.interactive || !options.name || !options.connectionId) {
         // Interactive mode
@@ -173,32 +192,21 @@ function createPersonasAddCommand(): Command {
 
       // Verify connection exists if provided
       if (options.connectionId) {
-        const conn = await ConnectionService.getConnection(options.connectionId);
+        const conn = await client.findConnection(options.connectionId);
         if (!conn) {
           throw new Error(`Connection not found: ${options.connectionId}`);
         }
       }
 
-      // If systemPrompt is provided directly, we'll save it to a file
-      let personaConfig: PersonaConfig;
-      if (options.systemPrompt) {
-        personaConfig = await PersonaService.createPersonaWithPromptFile({
-          id: PersonaService.generatePersonaId(options.name),
-          name: options.name,
-          description: options.description,
-          connectionId: options.connectionId,
-          systemPrompt: options.systemPrompt,
-          promptFile: options.promptFile
-        });
-      } else {
-        personaConfig = await PersonaService.createPersona({
-          id: PersonaService.generatePersonaId(options.name),
-          name: options.name,
-          description: options.description,
-          connectionId: options.connectionId,
-          promptFile: options.promptFile
-        });
-      }
+      // The server saves a systemPrompt to the persona's prompt file.
+      const personaConfig: PersonaConfig = await client.createPersona({
+        id: configId(options.name),
+        name: options.name,
+        description: options.description,
+        connectionId: options.connectionId,
+        ...(options.systemPrompt ? { systemPrompt: options.systemPrompt } : {}),
+        promptFile: options.promptFile,
+      });
 
       console.log(chalk.green(`\n✅ Persona created: ${personaConfig.name} (${personaConfig.id})\n`));
       console.log(chalk.cyan('Next steps:'));
@@ -216,13 +224,15 @@ function createPersonasAddCommand(): Command {
 // ===============================================================================================
 
 function createPersonasEditCommand(): Command {
-  return new Command('edit')
+  return withServerOptions(
+    new Command('edit')
     .description('Edit a persona')
     .argument('<id>', 'Persona ID')
-    .action(async (id) => {
+  ).action(async (id, options) => {
+    const client = clientFor(options);
     try {
       const spinner = ora(`Loading persona '${id}'...`).start();
-      const existing = await PersonaService.getPersona(id);
+      const existing = await client.findPersona(id);
       spinner.stop();
 
       if (!existing) {
@@ -231,7 +241,7 @@ function createPersonasEditCommand(): Command {
       }
 
       // Get connections for selection
-      const connections = await ConnectionService.listConnections();
+      const connections = await client.listConnectionConfigs();
       const connectionChoices = connections.map(conn => ({
         name: `${conn.name} (${conn.provider})`,
         value: conn.id
@@ -285,10 +295,12 @@ function createPersonasEditCommand(): Command {
         }
       ] as any);
 
+      // Emptied fields go as '' (no connection: the server default); a field
+      // left out of the JSON would keep its old value.
       const updates: Partial<PersonaConfig> = {
         name: answers.name,
-        description: answers.description || undefined,
-        connectionId: answers.connectionId || undefined
+        description: answers.description || '',
+        connectionId: answers.connectionId || ''
       };
 
       // Handle prompt updates
@@ -302,7 +314,7 @@ function createPersonasEditCommand(): Command {
 
       const updateSpinner = ora('Updating persona...').start();
       try {
-        const updated = await PersonaService.updatePersonaWithPromptFile(id, updates);
+        const updated = await client.updatePersona(id, updates);
         updateSpinner.succeed(chalk.green(`Persona updated: ${updated?.name || id}`));
       } catch (error: any) {
         updateSpinner.fail('Failed to update persona');
@@ -320,14 +332,16 @@ function createPersonasEditCommand(): Command {
 // ===============================================================================================
 
 function createPersonasDeleteCommand(): Command {
-  return new Command('delete')
+  return withServerOptions(
+    new Command('delete')
     .description('Delete a persona')
     .argument('<id>', 'Persona ID')
     .option('-f, --force', 'Skip confirmation')
-    .action(async (id, options) => {
+  ).action(async (id, options) => {
+    const client = clientFor(options);
     try {
       const spinner = ora(`Checking persona '${id}'...`).start();
-      const existing = await PersonaService.getPersona(id);
+      const existing = await client.findPersona(id);
       spinner.stop();
 
       if (!existing) {
@@ -353,7 +367,7 @@ function createPersonasDeleteCommand(): Command {
 
       const deleteSpinner = ora('Deleting persona...').start();
       try {
-        const deleted = await PersonaService.deletePersona(id);
+        const deleted = await client.deletePersona(id);
         if (deleted) {
           deleteSpinner.succeed(chalk.green(`Persona deleted: ${existing.name}`));
         } else {
@@ -376,14 +390,16 @@ function createPersonasDeleteCommand(): Command {
 // ===============================================================================================
 
 function createPersonasDuplicateCommand(): Command {
-  return new Command('duplicate')
+  return withServerOptions(
+    new Command('duplicate')
     .description('Duplicate a persona')
     .argument('<id>', 'Persona ID')
     .option('-n, --name <name>', 'Name for the duplicated persona')
-    .action(async (id, options) => {
+  ).action(async (id, options) => {
+    const client = clientFor(options);
     try {
       const spinner = ora(`Loading persona '${id}'...`).start();
-      const source = await PersonaService.getPersona(id);
+      const source = await client.findPersona(id);
       spinner.stop();
 
       if (!source) {
@@ -395,7 +411,7 @@ function createPersonasDuplicateCommand(): Command {
 
       const duplicateSpinner = ora('Duplicating persona...').start();
       try {
-        const duplicated = await PersonaService.duplicatePersona(id, name);
+        const duplicated = await client.duplicatePersona(id, name);
         duplicateSpinner.succeed(chalk.green(`Persona duplicated: ${duplicated?.name} (${duplicated?.id})`));
       } catch (error: any) {
         duplicateSpinner.fail('Failed to duplicate persona');
@@ -413,13 +429,15 @@ function createPersonasDuplicateCommand(): Command {
 // ===============================================================================================
 
 function createPersonasShowCommand(): Command {
-  return new Command('show')
+  return withServerOptions(
+    new Command('show')
     .description('Show persona details')
     .argument('<id>', 'Persona ID')
-    .action(async (id) => {
+  ).action(async (id, options) => {
+    const client = clientFor(options);
     try {
       const spinner = ora(`Loading persona '${id}'...`).start();
-      const persona = await PersonaService.getPersona(id);
+      const persona = await client.findPersona(id);
       spinner.stop();
 
       if (!persona) {
@@ -437,7 +455,7 @@ function createPersonasShowCommand(): Command {
 
       // Show connection info
       if (persona.connectionId) {
-        const conn = await ConnectionService.getConnection(persona.connectionId);
+        const conn = await client.findConnection(persona.connectionId);
         if (conn) {
           console.log(chalk.bold(`Connection:  ${conn.name} (${conn.provider})`));
           console.log(`             ID: ${conn.id}`);
@@ -459,7 +477,7 @@ function createPersonasShowCommand(): Command {
       }
 
       // Show system prompt or prompt file
-      const systemPrompt = await PersonaService.getPersonaSystemPrompt(id);
+      const systemPrompt = await client.getPersonaPrompt(id);
       if (systemPrompt) {
         console.log(chalk.bold(`\nSystem Prompt:`));
         console.log(`  ${systemPrompt.split('\n').join('\n  ')}`);
@@ -492,5 +510,40 @@ function createPersonasShowCommand(): Command {
       console.error(chalk.red(`\n❌ Error: ${error instanceof Error ? error.message : String(error)}\n`));
       process.exit(1);
     }
+  });
+}
+
+// ===============================================================================================
+// EXPORT / IMPORT
+// ===============================================================================================
+
+function createPersonasExportCommand(): Command {
+  return withServerOptions(
+    new Command('export')
+      .description('Print a persona as JSON (as the desktop exports it), or write it to a file')
+      .argument('<id>', 'Persona ID')
+      .option('-o, --output <file>', 'write it here instead'),
+  ).action(async (id: string, options: ServerOptions & { output?: string }) => {
+    await runAction(async () => {
+      const json = await clientFor(options).exportPersona(id);
+      const text = json.endsWith('\n') ? json : `${json}\n`;
+      if (options.output) {
+        await writeFile(options.output, text);
+        print(chalk.green(`Wrote ${id} to ${options.output}.\n`));
+      } else {
+        print(text);
+      }
+    });
+  });
+}
+
+function createPersonasImportCommand(): Command {
+  return withServerOptions(
+    new Command('import').description('Add a persona from a JSON file made by export').argument('<file>', 'the JSON file'),
+  ).action(async (file: string, options: ServerOptions) => {
+    await runAction(async () => {
+      const created = await clientFor(options).importPersona(await readFile(file, 'utf8'));
+      print(chalk.green(`Persona imported: ${created.name} (${created.id})\n`));
+    });
   });
 }

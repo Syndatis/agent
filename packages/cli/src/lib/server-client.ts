@@ -27,6 +27,8 @@ import {
   type SseFrame,
   type Task,
 } from '@syndatis-agent/api-client';
+import type { PersonaConfig } from '@syndatis-agent/core/services/PersonaService';
+import type { ConnectionConfig, ConnectionModalities } from '@syndatis-agent/core/types/connection';
 import type {
   AgentLogin,
   AgentStatusReport,
@@ -75,6 +77,8 @@ export type {
 export interface ServerClientOptions {
   baseUrl: string;
   apiKey: string;
+  /** Where the key came from, named when the server refuses it. */
+  keySource?: string;
 }
 
 /** A raw event off the session stream, as the shared reducer consumes it. */
@@ -125,16 +129,46 @@ export type CreateSessionParams =
     };
 
 export class ServerClient {
-  private readonly baseUrl: string;
-  private readonly apiKey: string;
+  private baseUrl = '';
+  private apiKey = '';
+  private keySource: string | undefined;
   private sessionCookie: string | undefined;
   private loginAttempt: Promise<void> | undefined;
   private readonly api: SyndatisClient;
+  /** Where the server is: known, or found (and started) on first use. */
+  private readonly locate: () => Promise<ServerClientOptions>;
+  private located: Promise<void> | undefined;
 
-  constructor(opts: ServerClientOptions) {
-    this.baseUrl = opts.baseUrl.replace(/\/$/, '');
-    this.apiKey = opts.apiKey;
+  /**
+   * `opts` names the server, or is a function that finds it (see
+   * `server-discovery.ts`); that runs once, on the first request.
+   */
+  constructor(opts: ServerClientOptions | (() => Promise<ServerClientOptions>)) {
+    this.locate = typeof opts === 'function' ? opts : async () => opts;
     this.api = new SyndatisClient((path, init) => this.authenticatedFetch(path, init));
+  }
+
+  /** Find the server once; a failure is retried by the next call. */
+  private async target(): Promise<void> {
+    if (!this.located) {
+      this.located = this.locate()
+        .then((found) => {
+          this.baseUrl = found.baseUrl.replace(/\/+$/, '');
+          this.apiKey = found.apiKey;
+          this.keySource = found.keySource;
+        })
+        .catch((err: unknown) => {
+          this.located = undefined;
+          throw err;
+        });
+    }
+    return this.located;
+  }
+
+  /** The server's base URL, once found. */
+  async url(): Promise<string> {
+    await this.target();
+    return this.baseUrl;
   }
 
   private headers(extra: Record<string, string> = {}): Record<string, string> {
@@ -147,13 +181,18 @@ export class ServerClient {
   async login(): Promise<void> {
     if (!this.loginAttempt) {
       this.loginAttempt = (async () => {
+        await this.target();
+        if (!this.apiKey) {
+          throw new ApiError(`no API key for the server at ${this.baseUrl}: pass --api-key or set SYNDATIS_API_KEY.`, 401);
+        }
         const res = await fetch(`${this.baseUrl}/api/sessions`, {
           method: 'POST',
           headers: this.headers({ 'content-type': 'application/json' }),
         });
-        const body = (await res.json().catch(() => null)) as { sessionCookie?: string } | null;
+        const body = (await res.json().catch(() => null)) as { sessionCookie?: string; error?: string } | null;
         if (!res.ok) {
-          throw new ApiError(`login failed: HTTP ${res.status}`, res.status, body);
+          const from = this.keySource ? ` (the key from ${this.keySource})` : '';
+          throw new ApiError(`login failed: ${body?.error ?? `HTTP ${res.status}`}${from}`, res.status, body);
         }
         if (typeof body?.sessionCookie === 'string' && body.sessionCookie) {
           this.sessionCookie = body.sessionCookie;
@@ -246,6 +285,137 @@ export class ServerClient {
   async getDefaultConnectionId(): Promise<string | undefined> {
     const r = await this.request<{ id: string | null }>('/api/connections/default');
     return r.id ?? undefined;
+  }
+
+  // ---- connections (stored by the server, in ~/.synagent/connections) ----
+
+  /** Every connection in full. */
+  async listConnectionConfigs(): Promise<ConnectionConfig[]> {
+    const r = await this.request<{ connections: ConnectionConfig[] }>('/api/connections');
+    return r.connections ?? [];
+  }
+
+  /** One connection, or null when there is none by that id. */
+  async findConnection(id: string): Promise<ConnectionConfig | null> {
+    return orNull(this.request<{ connection: ConnectionConfig }>(`/api/connections/${encodeURIComponent(id)}`).then((r) => r.connection));
+  }
+
+  /** Create a connection (the caller names its id); the server probes what input it takes. */
+  async createConnection(config: ConnectionConfig): Promise<ConnectionConfig> {
+    const r = await this.request<{ connection: ConnectionConfig }>('/api/connections', {
+      method: 'POST',
+      body: JSON.stringify(config),
+    });
+    return r.connection;
+  }
+
+  /** Change some of a connection's fields; null when there is none by that id. */
+  async updateConnection(id: string, updates: Partial<ConnectionConfig>): Promise<ConnectionConfig | null> {
+    return orNull(
+      this.request<{ connection: ConnectionConfig }>(`/api/connections/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        body: JSON.stringify(updates),
+      }).then((r) => r.connection),
+    );
+  }
+
+  /** False when there was none by that id. */
+  async deleteConnection(id: string): Promise<boolean> {
+    return (await orNull(this.request(`/api/connections/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(() => true))) ?? false;
+  }
+
+  async duplicateConnection(id: string, newName?: string): Promise<ConnectionConfig | null> {
+    return orNull(
+      this.request<{ connection: ConnectionConfig }>(`/api/connections/${encodeURIComponent(id)}/duplicate`, {
+        method: 'POST',
+        body: JSON.stringify(newName ? { newName } : {}),
+      }).then((r) => r.connection),
+    );
+  }
+
+  /**
+   * Test a connection as configured: a model connection is sent a request; a
+   * Claude Code / Codex one is asked whether its CLI is signed in.
+   */
+  async testConnection(
+    config: ConnectionConfig,
+  ): Promise<{ success: boolean; error?: string; response?: string; modalities?: ConnectionModalities; auth?: AgentStatusReport['auth'] }> {
+    return this.request('/api/connections/test', { method: 'POST', body: JSON.stringify(config) });
+  }
+
+  /** Activate or deactivate (kept, but nothing new runs on it); null when there is none by that id. */
+  async setConnectionActive(id: string, active: boolean): Promise<ConnectionConfig | null> {
+    return orNull(
+      this.request<{ connection: ConnectionConfig }>(`/api/connections/${encodeURIComponent(id)}/active`, {
+        method: 'PUT',
+        body: JSON.stringify({ active }),
+      }).then((r) => r.connection),
+    );
+  }
+
+  async exportConnection(id: string): Promise<string> {
+    return (await this.request<{ json: string }>(`/api/connections/${encodeURIComponent(id)}/export`)).json;
+  }
+
+  async importConnection(json: string): Promise<ConnectionConfig> {
+    const r = await this.request<{ connection: ConnectionConfig }>('/api/connections/import', {
+      method: 'POST',
+      body: JSON.stringify({ json }),
+    });
+    return r.connection;
+  }
+
+  // ---- personas (stored by the server, in ~/.synagent/personas) ----
+
+  async listPersonaConfigs(): Promise<PersonaConfig[]> {
+    const r = await this.request<{ personas: PersonaConfig[] }>('/api/personas');
+    return r.personas ?? [];
+  }
+
+  async findPersona(id: string): Promise<PersonaConfig | null> {
+    return orNull(this.request<{ persona: PersonaConfig }>(`/api/personas/${encodeURIComponent(id)}`).then((r) => r.persona));
+  }
+
+  /** Create a persona (the caller names its id); a `systemPrompt` is saved to its prompt file. */
+  async createPersona(config: PersonaConfig): Promise<PersonaConfig> {
+    const r = await this.request<{ persona: PersonaConfig }>('/api/personas', { method: 'POST', body: JSON.stringify(config) });
+    return r.persona;
+  }
+
+  async updatePersona(id: string, updates: Partial<PersonaConfig>): Promise<PersonaConfig | null> {
+    return orNull(
+      this.request<{ persona: PersonaConfig }>(`/api/personas/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        body: JSON.stringify(updates),
+      }).then((r) => r.persona),
+    );
+  }
+
+  async deletePersona(id: string): Promise<boolean> {
+    return (await orNull(this.request(`/api/personas/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(() => true))) ?? false;
+  }
+
+  async duplicatePersona(id: string, newName?: string): Promise<PersonaConfig | null> {
+    return orNull(
+      this.request<{ persona: PersonaConfig }>(`/api/personas/${encodeURIComponent(id)}/duplicate`, {
+        method: 'POST',
+        body: JSON.stringify(newName ? { newName } : {}),
+      }).then((r) => r.persona),
+    );
+  }
+
+  /** The persona's system prompt (from its prompt file or inline), or null when it has none. */
+  async getPersonaPrompt(id: string): Promise<string | null> {
+    return orNull(this.request<{ prompt: string }>(`/api/personas/${encodeURIComponent(id)}/prompt`).then((r) => r.prompt));
+  }
+
+  async exportPersona(id: string): Promise<string> {
+    return (await this.request<{ json: string }>(`/api/personas/${encodeURIComponent(id)}/export`)).json;
+  }
+
+  async importPersona(json: string): Promise<PersonaConfig> {
+    const r = await this.request<{ persona: PersonaConfig }>('/api/personas/import', { method: 'POST', body: JSON.stringify({ json }) });
+    return r.persona;
   }
 
   // ---- projects and tasks ----
@@ -776,6 +946,7 @@ export class ServerClient {
 
   /** `/api/health` needs no credential: it is how a client finds out a server is there. */
   async getHealth(): Promise<ServerHealth> {
+    await this.target();
     const res = await fetch(`${this.baseUrl}/api/health`);
     const body = (await res.json().catch(() => null)) as ServerHealth | null;
     if (!res.ok || !body) throw new ApiError(`health check failed: HTTP ${res.status}`, res.status, body);
@@ -828,6 +999,16 @@ function sessionEventFromFrame(frame: SseFrame): ServerSessionEvent | undefined 
     return parsed;
   } catch {
     return undefined;
+  }
+}
+
+/** The answer, or null when the server says there is no such thing (404). */
+async function orNull<T>(pending: Promise<T>): Promise<T | null> {
+  try {
+    return await pending;
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) return null;
+    throw error;
   }
 }
 

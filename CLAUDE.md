@@ -233,6 +233,8 @@ syndatis-cli run <workflow-name> [--project-folder <path>] [--verbose] [--quiet]
 
 Workflows come from the registry (`~/.synagent/workflows/<id>.json`, shipped from `packages/core/workflows/`); a path is resolved against `./workflows`. Connections are stored under `~/.synagent/connections/` (managed via the desktop app's Connection Editor, or directly on disk).
 
+Every server-backed command, `connections` and `personas` included (they no longer write `~/.synagent` themselves), finds its server through `src/lib/server-discovery.ts`: `--server` / `$SYNDATIS_SERVER_URL` as given; `server.runtime.json` once health answers with the pid it names; `127.0.0.1:4040`. If nothing answers it starts one (`--no-start` / `SYNDATIS_CLI_NO_START=1` turn that off): the tray manager when it is built and set to start its server on launch, otherwise `node packages/server/dist/src/server/main.js`, detached, logging to `~/.synagent/logs/cli-server.log`, with a fresh `SIDECAR_AUTH_TOKEN` and `SESSION_SECRET` as the tray gives its own. That token is kept in `~/.synagent/cli-server.json` (0600; never `server.runtime.json`, which only the tray writes) and sent only while health answers with the same boot id. The CLI never stops a server.
+
 ### Testing Configuration
 
 - **Framework**: Vitest

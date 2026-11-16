@@ -7,21 +7,48 @@ import chalk from 'chalk';
 import type { Command } from 'commander';
 import inquirer from 'inquirer';
 
-import { ApiError, ServerClient, resolveServer } from './server-client.js';
+import { ApiError, ServerClient } from './server-client.js';
+import { discoverServer, type DiscoveredServer } from './server-discovery.js';
 
 export interface ServerOptions {
   server?: string;
   apiKey?: string;
+  /** The server key where `--api-key` means something else (a connection's own key). */
+  serverApiKey?: string;
+  /** `false` (`--no-start`): never start a server. */
+  start?: boolean;
 }
 
-export function withServerOptions(command: Command): Command {
+/**
+ * `--server`, `--api-key` and `--no-start`. Pass `keyFlag` for a command
+ * whose own `--api-key` is not the server's (connections add).
+ */
+export function withServerOptions(command: Command, keyFlag: 'api-key' | 'server-api-key' = 'api-key'): Command {
   return command
-    .option('--server <url>', 'server base URL (default $SYNDATIS_SERVER_URL or http://127.0.0.1:4040)')
-    .option('--api-key <key>', 'API key (default $SYNDATIS_API_KEY)');
+    .option('--server <url>', 'server base URL (default: $SYNDATIS_SERVER_URL, the running server manager\'s, or http://127.0.0.1:4040)')
+    .option(`--${keyFlag} <key>`, 'server API key (default: $SYNDATIS_API_KEY, the server manager\'s token, or ~/.synagent/.env)')
+    .option('--no-start', 'do not start a server when none answers');
 }
+
+/** One discovery per process and set of flags: several clients share it, and a server is started at most once. */
+const discoveries = new Map<string, Promise<DiscoveredServer>>();
 
 export function clientFor(options: ServerOptions): ServerClient {
-  return new ServerClient(resolveServer({ url: options.server, apiKey: options.apiKey }));
+  const flags = {
+    url: options.server,
+    apiKey: options.serverApiKey ?? options.apiKey,
+    start: options.start === false || process.env.SYNDATIS_CLI_NO_START === '1' ? false : undefined,
+  };
+  const key = JSON.stringify(flags);
+  return new ServerClient(() => {
+    let found = discoveries.get(key);
+    if (!found) {
+      found = discoverServer(flags);
+      discoveries.set(key, found);
+      found.catch(() => discoveries.delete(key));
+    }
+    return found;
+  });
 }
 
 /** Print an error the way every server command does, and set a failing exit code. */

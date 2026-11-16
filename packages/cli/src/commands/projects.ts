@@ -24,18 +24,13 @@ import ora from 'ora';
 
 import {
   ApiError,
-  ServerClient,
-  resolveServer,
   type ProjectWithTasks,
   type ScopeDeletionResult,
+  type ServerClient,
   type Task,
 } from '../lib/server-client.js';
+import { clientFor, withServerOptions, type ServerOptions } from '../lib/server-command.js';
 import { resolveProject, resolveTask } from '../lib/workspace-scope.js';
-
-interface ServerOptions {
-  server?: string;
-  apiKey?: string;
-}
 
 export function createProjectsCommand(): Command {
   return new Command('projects')
@@ -47,17 +42,6 @@ export function createProjectsCommand(): Command {
     .addCommand(createProjectsArchiveCommand('unarchive'))
     .addCommand(createProjectsDirCommand())
     .addCommand(createProjectsDeleteCommand());
-}
-
-/** Every subcommand talks to the same server the `session` command does. */
-function withServerOptions(command: Command): Command {
-  return command
-    .option('--server <url>', 'server base URL (default $SYNDATIS_SERVER_URL or http://127.0.0.1:4040)')
-    .option('--api-key <key>', 'API key (default $SYNDATIS_API_KEY)');
-}
-
-function clientFor(options: ServerOptions): ServerClient {
-  return new ServerClient(resolveServer({ url: options.server, apiKey: options.apiKey }));
 }
 
 // ===============================================================================================

@@ -38,15 +38,39 @@ reference; this file only gives an overview.
 | `deliverables [session\|recent]` | Files runs published, with their links. |
 | `artifacts` | Folders runs keep up to date: `list`, `files <id>`, `delete <id>`. |
 | `disk` | Disk space: status, `check`, `config`, `cleanup [device]`. |
-| `connections` | List, add, edit, test, duplicate, show or delete LLM connections (local files); `activate` / `deactivate`; through the server: `default`, `default-native`, `status` and `login` (Claude Code / Codex sign-in). |
-| `personas` | List, add, edit, duplicate, show or delete personas. |
+| `connections` | List, add, edit, test, duplicate, show, delete, `activate` / `deactivate`, `export` / `import`; `default`, `default-native`; `status` and `login` (Claude Code / Codex sign-in). |
+| `personas` | List, add, edit, duplicate, show, delete, `export` / `import`. |
 | `mcp` | MCP servers through the server: `list`, `show`, `add`, `edit`, `duplicate`, `delete`, `test`. |
 | `projects` | Projects and tasks: `list`, `add [--directory]`, `task add`, `archive`, `unarchive`, `dir` (default directory), `delete`. |
 | `server` | The server: `status`, `restart`, `queue` (who holds the GPU). |
 
-Every command that talks to the server takes `--server <url>` (default
-`$SYNDATIS_SERVER_URL`, else `http://127.0.0.1:4040`) and `--api-key <key>`
-(default `$SYNDATIS_API_KEY`).
+### Which server
+
+`connections` and `personas` go through the server too, as the desktop does:
+nothing in the CLI writes `~/.synagent/connections` or `~/.synagent/personas`
+any more (`run`, `iterate`, `chat` and `edit` still run in this process).
+
+Every server command finds its server the same way (`src/lib/server-discovery.ts`):
+
+1. `--server <url>` or `$SYNDATIS_SERVER_URL`, used as given (never started);
+2. `~/.synagent/server.runtime.json`, which only the server manager writes,
+   trusted once its URL answers `/api/health` with the pid it names;
+3. `http://127.0.0.1:4040`;
+4. nothing answers: the CLI starts one and waits for it (up to 90 s), saying
+   so on stderr. It launches the server manager when that is built and set to
+   start its server on launch (`startOnLaunch`), with a display for its tray;
+   otherwise `node packages/server/dist/src/server/main.js`, detached, logging
+   to `~/.synagent/logs/cli-server.log`. Without a build it says to run
+   `pnpm build`. `--no-start` (or `SYNDATIS_CLI_NO_START=1`) turns this off.
+
+The key, first that applies: `--api-key` (`--server-api-key` on
+`connections add`, whose `--api-key` is the connection's own) or
+`$SYNDATIS_API_KEY`; the server manager's token from its runtime file; the
+token of a server the CLI started; `SYNDATIS_API_KEY` in `~/.synagent/.env`.
+A server the CLI starts gets a fresh `SIDECAR_AUTH_TOKEN` and `SESSION_SECRET`;
+the CLI keeps the token in `~/.synagent/cli-server.json` (0600) and sends it
+only to a server that answers health with the same boot id. The CLI never
+stops a server; `server restart` asks the server to restart itself.
 
 ### The interactive session
 

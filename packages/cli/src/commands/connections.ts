@@ -1,14 +1,21 @@
 /**
- * Connection management commands for Syndatis CLI
+ * Connection management commands for Syndatis CLI.
+ *
+ * Everything goes through the server's `/api/connections` routes, as the
+ * desktop's Connection Editor does: the server owns `~/.synagent/connections`
+ * and the defaults, and probes what a new connection's model accepts. A
+ * command finds (or starts) the server through `server-discovery.ts`.
  */
 
-import { ConnectionService } from '@syndatis-agent/core/services/ConnectionService';
-import { isAgentProvider, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
+import { readFile, writeFile } from 'node:fs/promises';
+
+import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import chalk from 'chalk';
 import { Command } from 'commander';
 import inquirer from 'inquirer';
 import ora from 'ora';
 
+import { configId } from '../lib/config-ids.js';
 import type { ServerClient } from '../lib/server-client.js';
 import { clientFor, print, runAction, withServerOptions, type ServerOptions } from '../lib/server-command.js';
 import { resolveConnectionRef } from '../lib/session-actions.js';
@@ -29,7 +36,9 @@ export function createConnectionsCommand(): Command {
     .addCommand(createConnectionsDefaultCommand())
     .addCommand(createConnectionsDefaultNativeCommand())
     .addCommand(createConnectionsAgentStatusCommand())
-    .addCommand(createConnectionsLoginCommand());
+    .addCommand(createConnectionsLoginCommand())
+    .addCommand(createConnectionsExportCommand())
+    .addCommand(createConnectionsImportCommand());
 
   return command;
 }
@@ -39,14 +48,16 @@ export function createConnectionsCommand(): Command {
 // ===============================================================================================
 
 function createConnectionsListCommand(): Command {
-  return new Command('list')
+  return withServerOptions(
+    new Command('list')
     .alias('ls')
     .description('List all connections')
     .option('-v, --verbose', 'Show detailed information')
-    .action(async (options) => {
+  ).action(async (options) => {
+    const client = clientFor(options);
     try {
       const spinner = ora('Loading connections...').start();
-      const connections = await ConnectionService.listConnections();
+      const connections = await client.listConnectionConfigs();
       spinner.stop();
 
       if (connections.length === 0) {
@@ -56,8 +67,7 @@ function createConnectionsListCommand(): Command {
       }
 
       console.log(chalk.cyan(`\n📡 Found ${connections.length} connection(s)\n`));
-      // The star lives in ~/.synagent/.env, which the server reads too.
-      const starred = ConnectionService.getDefaultConnectionId();
+      const starred = await client.getDefaultConnectionId().catch(() => undefined);
 
       for (const conn of connections) {
         const tags = [conn.id === starred ? chalk.yellow('★ default') : '', conn.active === false ? chalk.red('[inactive]') : '']
@@ -84,7 +94,8 @@ function createConnectionsListCommand(): Command {
 // ===============================================================================================
 
 function createConnectionsAddCommand(): Command {
-  return new Command('add')
+  return withServerOptions(
+    new Command('add')
     .description('Add a new connection')
     .option('--non-interactive', 'Do not prompt for missing fields (fail fast)', false)
     .option('--provider <provider>', 'Provider name (openai, anthropic, etc.)')
@@ -92,7 +103,9 @@ function createConnectionsAddCommand(): Command {
     .option('--api-key <key>', 'API key')
     .option('--base-url <url>', 'Base URL (for OpenAI-compatible)')
     .option('--model <model>', 'Model name')
-    .action(async (options) => {
+  , 'server-api-key').action(async (options) => {
+    // `--api-key` here is the connection's own key, never the server's.
+    const client = clientFor({ server: options.server, serverApiKey: options.serverApiKey, start: options.start });
     try {
       // Determine if we need interactive mode
       // Need it if required fields are missing AND non-interactive is not set
@@ -196,7 +209,7 @@ function createConnectionsAddCommand(): Command {
       }
 
       // Create connection config
-      const connectionId = ConnectionService.generateConnectionId(options.name);
+      const connectionId = configId(options.name);
       const config: ConnectionConfig = {
         id: connectionId,
         name: options.name,
@@ -208,7 +221,7 @@ function createConnectionsAddCommand(): Command {
 
       const spinner = ora('Creating connection...').start();
       try {
-        const created = await ConnectionService.createConnection(config);
+        const created = await client.createConnection(config);
         spinner.succeed(chalk.green(`Connection created: ${created.name} (${created.id})`));
         console.log(chalk.cyan('\nNext steps:'));
         console.log(`  • Use "syndatis-cli connections test ${created.id}" to verify the connection`);
@@ -230,13 +243,15 @@ function createConnectionsAddCommand(): Command {
 // ===============================================================================================
 
 function createConnectionsEditCommand(): Command {
-  return new Command('edit')
+  return withServerOptions(
+    new Command('edit')
     .description('Edit a connection')
     .argument('<id>', 'Connection ID')
-    .action(async (id) => {
+  ).action(async (id, options) => {
+    const client = clientFor(options);
     try {
       const spinner = ora(`Loading connection '${id}'...`).start();
-      const existing = await ConnectionService.getConnection(id);
+      const existing = await client.findConnection(id);
       spinner.stop();
 
       if (!existing) {
@@ -283,7 +298,7 @@ function createConnectionsEditCommand(): Command {
 
       const updateSpinner = ora('Updating connection...').start();
       try {
-        const updated = await ConnectionService.updateConnection(id, updates);
+        const updated = await client.updateConnection(id, updates);
         updateSpinner.succeed(chalk.green(`Connection updated: ${updated?.name || id}`));
       } catch (error: any) {
         updateSpinner.fail('Failed to update connection');
@@ -301,14 +316,16 @@ function createConnectionsEditCommand(): Command {
 // ===============================================================================================
 
 function createConnectionsDeleteCommand(): Command {
-  return new Command('delete')
+  return withServerOptions(
+    new Command('delete')
     .description('Delete a connection')
     .argument('<id>', 'Connection ID')
     .option('-f, --force', 'Skip confirmation')
-    .action(async (id, options) => {
+  ).action(async (id, options) => {
+    const client = clientFor(options);
     try {
       const spinner = ora(`Checking connection '${id}'...`).start();
-      const existing = await ConnectionService.getConnection(id);
+      const existing = await client.findConnection(id);
       spinner.stop();
 
       if (!existing) {
@@ -334,7 +351,7 @@ function createConnectionsDeleteCommand(): Command {
 
       const deleteSpinner = ora('Deleting connection...').start();
       try {
-        const deleted = await ConnectionService.deleteConnection(id);
+        const deleted = await client.deleteConnection(id);
         if (deleted) {
           deleteSpinner.succeed(chalk.green(`Connection deleted: ${existing.name}`));
         } else {
@@ -357,13 +374,15 @@ function createConnectionsDeleteCommand(): Command {
 // ===============================================================================================
 
 function createConnectionsTestCommand(): Command {
-  return new Command('test')
+  return withServerOptions(
+    new Command('test')
     .description('Test a connection')
     .argument('<id>', 'Connection ID')
-    .action(async (id) => {
+  ).action(async (id, options) => {
+    const client = clientFor(options);
     try {
       const spinner = ora(`Loading connection '${id}'...`).start();
-      const connection = await ConnectionService.getConnection(id);
+      const connection = await client.findConnection(id);
       spinner.stop();
 
       if (!connection) {
@@ -371,21 +390,23 @@ function createConnectionsTestCommand(): Command {
         process.exit(1);
       }
 
-      if (isAgentProvider(connection.provider)) {
-        // A CLI connection is tested by asking whether its CLI is signed in.
-        console.log(chalk.cyan(`${connection.name} drives the ${connection.provider} CLI; its sign-in, from the server:\n`));
-        await printAgentStatus(clientFor({}), id, false);
-        return;
-      }
-
       console.log(chalk.cyan(`\nTesting connection: ${connection.name} (${connection.provider})\n`));
 
       const testSpinner = ora('Testing...').start();
-      const result = await ConnectionService.testConnection(connection);
+      const result = await client.testConnection(connection);
 
+      if (result.auth) {
+        // A Claude Code / Codex connection: the server asked its CLI whether it is signed in.
+        testSpinner.stop();
+        print(formatAgentStatus(id, { auth: result.auth }));
+        if (!result.success) process.exitCode = 1;
+        return;
+      }
       if (result.success) {
         testSpinner.succeed(chalk.green('✅ Connection test passed!'));
         console.log(chalk.green('\nThe connection configuration is valid.\n'));
+        const m = result.modalities;
+        if (m) console.log(`Input it accepts: images ${m.image === undefined ? 'unknown' : m.image ? 'yes' : 'no'}, audio ${m.audio === undefined ? 'unknown' : m.audio ? 'yes' : 'no'}\n`);
       } else {
         testSpinner.fail(chalk.red('❌ Connection test failed'));
         console.error(chalk.red(`\nError: ${result.error}\n`));
@@ -403,14 +424,16 @@ function createConnectionsTestCommand(): Command {
 // ===============================================================================================
 
 function createConnectionsDuplicateCommand(): Command {
-  return new Command('duplicate')
+  return withServerOptions(
+    new Command('duplicate')
     .description('Duplicate a connection')
     .argument('<id>', 'Connection ID')
     .option('-n, --name <name>', 'Name for the duplicated connection')
-    .action(async (id, options) => {
+  ).action(async (id, options) => {
+    const client = clientFor(options);
     try {
       const spinner = ora(`Loading connection '${id}'...`).start();
-      const source = await ConnectionService.getConnection(id);
+      const source = await client.findConnection(id);
       spinner.stop();
 
       if (!source) {
@@ -422,7 +445,7 @@ function createConnectionsDuplicateCommand(): Command {
 
       const duplicateSpinner = ora('Duplicating connection...').start();
       try {
-        const duplicated = await ConnectionService.duplicateConnection(id, name);
+        const duplicated = await client.duplicateConnection(id, name);
         duplicateSpinner.succeed(chalk.green(`Connection duplicated: ${duplicated?.name} (${duplicated?.id})`));
       } catch (error: any) {
         duplicateSpinner.fail('Failed to duplicate connection');
@@ -440,13 +463,15 @@ function createConnectionsDuplicateCommand(): Command {
 // ===============================================================================================
 
 function createConnectionsShowCommand(): Command {
-  return new Command('show')
+  return withServerOptions(
+    new Command('show')
     .description('Show connection details')
     .argument('<id>', 'Connection ID')
-    .action(async (id) => {
+  ).action(async (id, options) => {
+    const client = clientFor(options);
     try {
       const spinner = ora(`Loading connection '${id}'...`).start();
-      const connection = await ConnectionService.getConnection(id);
+      const connection = await client.findConnection(id);
       spinner.stop();
 
       if (!connection) {
@@ -464,6 +489,9 @@ function createConnectionsShowCommand(): Command {
       }
       if (connection.timeout) {
         console.log(chalk.bold(`Timeout:   ${connection.timeout}ms`));
+      }
+      if (connection.active === false) {
+        console.log(chalk.bold(`Status:    ${chalk.red('deactivated')}`));
       }
       console.log('');
     } catch (error) {
@@ -483,12 +511,13 @@ function createConnectionsShowCommand(): Command {
  */
 function createConnectionsActiveCommand(verb: 'activate' | 'deactivate'): Command {
   const active = verb === 'activate';
-  return new Command(verb)
-    .description(active ? 'Let new work run on a deactivated connection again' : 'Keep a connection but run nothing new on it (out of credit, say)')
-    .argument('<id>', 'Connection ID')
-    .action(async (id: string) => {
+  return withServerOptions(
+    new Command(verb)
+      .description(active ? 'Let new work run on a deactivated connection again' : 'Keep a connection but run nothing new on it (out of credit, say)')
+      .argument('<id>', 'Connection ID'),
+  ).action(async (id: string, options: ServerOptions) => {
       await runAction(async () => {
-        const updated = await ConnectionService.setConnectionActive(id, active);
+        const updated = await clientFor(options).setConnectionActive(id, active);
         if (!updated) throw new Error(`Connection not found: ${id}`);
         print(chalk.green(`${updated.name} (${updated.id}) is ${active ? 'active' : 'deactivated'}.\n`));
       });
@@ -613,6 +642,40 @@ function createConnectionsLoginCommand(): Command {
       }
       if (login.state === 'succeeded') print(chalk.green('Signed in.\n'));
       else throw new Error(`sign-in ${login.state}${login.error ? `: ${login.error}` : ''}`);
+    });
+  });
+}
+
+// ===============================================================================================
+// EXPORT / IMPORT
+// ===============================================================================================
+
+function createConnectionsExportCommand(): Command {
+  return withServerOptions(
+    new Command('export')
+      .description('Print a connection as JSON (as the desktop exports it), or write it to a file')
+      .argument('<id>', 'Connection ID')
+      .option('-o, --output <file>', 'write it here instead'),
+  ).action(async (id: string, options: ServerOptions & { output?: string }) => {
+    await runAction(async () => {
+      const json = await clientFor(options).exportConnection(id);
+      if (options.output) {
+        await writeFile(options.output, json.endsWith('\n') ? json : `${json}\n`, { mode: 0o600 });
+        print(chalk.green(`Wrote ${id} to ${options.output} (it may hold the API key; mode 0600).\n`));
+      } else {
+        print(json.endsWith('\n') ? json : `${json}\n`);
+      }
+    });
+  });
+}
+
+function createConnectionsImportCommand(): Command {
+  return withServerOptions(
+    new Command('import').description('Add a connection from a JSON file made by export').argument('<file>', 'the JSON file'),
+  ).action(async (file: string, options: ServerOptions) => {
+    await runAction(async () => {
+      const created = await clientFor(options).importConnection(await readFile(file, 'utf8'));
+      print(chalk.green(`Connection imported: ${created.name} (${created.id})\n`));
     });
   });
 }
