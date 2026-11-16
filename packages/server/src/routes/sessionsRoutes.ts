@@ -160,8 +160,9 @@ export function createSessionsRouter(manager: SessionManager): Router {
         res.status(400).json({ error: attachmentCheck.error });
         return;
       }
-      if (session.status === 'running' || session.status === 'waiting-input') {
-        res.status(409).json({ error: 'Session is busy or awaiting input.' });
+      const refusal = session.messageRefusal();
+      if (refusal) {
+        res.status(409).json({ error: refusal });
         return;
       }
       // Run asynchronously — return 202 once we've accepted the message.

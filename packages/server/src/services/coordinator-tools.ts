@@ -137,7 +137,8 @@ export function createCoordinatorTools(manager: SessionManager): Tool[] {
     tool('workspace_send', 'Send a follow-up to an idle session. A running session must finish or be stopped first.', [string('sessionId', true), string('prompt', true)], async (input) => {
       const session = await manager.getOrResumeSession(required(input, 'sessionId'));
       if (!session) throw new Error('Session not found.');
-      if (['running', 'waiting-input'].includes(session.status)) throw new Error('Session is busy or awaiting user approval.');
+      const refusal = session.messageRefusal();
+      if (refusal) throw new Error(refusal);
       void session.sendMessage(required(input, 'prompt')).catch((error) => console.warn(`[coordinator] ${session.id}:`, error));
       return { sessionId: session.id, status: 'accepted' };
     }, true),

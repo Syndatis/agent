@@ -495,7 +495,13 @@ each save, and nothing ever left memory. Now:
   session's status**, and every client applies it: a replayed log cannot say
   it (a failed turn's `error` is not stored), and a client that reduced the
   replay before its snapshot arrived showed a running chat as idle — composer
-  open, no stop button. Resume loads the tail; `settleInterruptedTurn` reads every
+  open, no stop button. **A workflow session's status is its run's**
+  (`WorkflowSession.status` reads the manager, as its snapshot does): it was
+  set to `running` when the session was built and never changed, so every
+  client showed a finished or revived run as running, the dashboard counted
+  it, and the message route refused every iterative workflow with 409. The
+  route and `workspace_send` now ask `Session.messageRefusal()`: an iterative
+  run takes a message while it waits for one, any other run refuses it. Resume loads the tail; `settleInterruptedTurn` reads every
   run start/finish from the store (a cut-off run's start can be long out of
   the tail); `session_history` reads the store plus whatever is not written
   yet. A failed or stopped chat turn also stores `turn_ended` (its `error`

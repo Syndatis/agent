@@ -55,6 +55,15 @@ export abstract class Session {
     return this._status;
   }
 
+  /**
+   * Why a free-text message cannot be taken now, or null when it can: a turn
+   * in flight or a pending question refuses it. Asked by the message route and
+   * the coordinator's `workspace_send`.
+   */
+  messageRefusal(): string | null {
+    return this.status === 'running' || this.status === 'waiting-input' ? 'Session is busy or awaiting input.' : null;
+  }
+
   /** When it last did anything. */
   get lastActivityAt(): Date {
     return this._updatedAt;

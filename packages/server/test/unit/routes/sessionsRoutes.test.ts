@@ -6,6 +6,7 @@ import { createSessionsRouter } from '../../../src/routes/sessionsRoutes.js';
 import { ChatSession } from '../../../src/sessions/ChatSession.js';
 import { SessionManager } from '../../../src/sessions/SessionManager.js';
 import type { SessionMessage } from '../../../src/sessions/types.js';
+import { WorkflowSession } from '../../../src/sessions/WorkflowSession.js';
 
 function fakeSession(overrides: Partial<{
   id: string;
@@ -22,6 +23,7 @@ function fakeSession(overrides: Partial<{
     provideInput: overrides.provideInput ?? vi.fn(() => false),
     interrupt: overrides.interrupt ?? vi.fn(),
     sendMessage: overrides.sendMessage ?? vi.fn().mockResolvedValue(undefined),
+    messageRefusal: vi.fn(() => null),
     getSnapshot:
       overrides.getSnapshot ??
       vi.fn(() => ({ id: 's1', type: 'chat', status: 'idle' })),
@@ -209,6 +211,46 @@ describe('sessionsRoutes', () => {
         .post('/api/agent-sessions/nope/messages')
         .send({ content: 'hi' });
       expect(res.status).toBe(404);
+    });
+
+    /** A workflow run as the manager reports it, behind a real WorkflowSession. */
+    function workflowRun(opts: { iterative: boolean; status: string; awaiting: boolean }) {
+      const workflows = {
+        getExecutionStatus: vi.fn(() => ({ status: opts.status })),
+        isAwaitingInput: vi.fn(() => opts.awaiting),
+        getPendingInputOptions: vi.fn(() => (opts.awaiting ? [{ name: 'continue', requiredParams: [{ name: 'ask' }] }] : null)),
+        provideHumanInput: vi.fn(() => true),
+        cancelWorkflow: vi.fn(() => true),
+      };
+      const session = new WorkflowSession('s1', workflows as any, 'exec-1', 'wf.json', new SSEStreamInstrumentation(), { iterative: opts.iterative });
+      return { session, workflows };
+    }
+
+    test('an iterative workflow waiting for its next message takes it, as the answer it awaits', async () => {
+      const { session, workflows } = workflowRun({ iterative: true, status: 'paused', awaiting: true });
+      const res = await request(buildApp(fakeManager({ getSession: vi.fn(() => session) })))
+        .post('/api/agent-sessions/s1/messages')
+        .send({ content: 'next iteration' });
+      expect(res.status).toBe(202);
+      await new Promise((r) => setImmediate(r));
+      expect(workflows.provideHumanInput).toHaveBeenCalledWith('exec-1', 'continue', { ask: 'next iteration' });
+    });
+
+    test('an iterative workflow mid-iteration, and any other workflow run, refuse a message saying why', async () => {
+      const busy = workflowRun({ iterative: true, status: 'running', awaiting: false });
+      let res = await request(buildApp(fakeManager({ getSession: vi.fn(() => busy.session) })))
+        .post('/api/agent-sessions/s1/messages')
+        .send({ content: 'too early' });
+      expect(res.status).toBe(409);
+      expect(res.body.error).toMatch(/not waiting for a message/);
+
+      const plain = workflowRun({ iterative: false, status: 'completed', awaiting: false });
+      res = await request(buildApp(fakeManager({ getSession: vi.fn(() => plain.session) })))
+        .post('/api/agent-sessions/s1/messages')
+        .send({ content: 'hello' });
+      expect(res.status).toBe(409);
+      expect(res.body.error).toMatch(/through \/input/);
+      expect(plain.workflows.provideHumanInput).not.toHaveBeenCalled();
     });
   });
 

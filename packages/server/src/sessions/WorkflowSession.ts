@@ -48,6 +48,29 @@ export class WorkflowSession extends Session {
     this.touch('running');
   }
 
+  /**
+   * What the run is doing now, read from the workflow manager as the
+   * snapshot reads it. The status set when the session was built (running)
+   * never followed the run, so a finished run, or one revived from its row
+   * after it ended, read as running in `replay_complete`, the dashboard, goal
+   * reminders and the message route.
+   */
+  override get status(): SessionStatus {
+    const exec = this.manager.getExecutionStatus(this.executionId);
+    return this.mapExecutionStatus(exec?.status, this.manager.isAwaitingInput(this.executionId));
+  }
+
+  /**
+   * An iterative run takes a message as the answer it is waiting for, and
+   * only then; any other run takes answers through `provideInput`. The base
+   * rule refused an iterative run exactly when it was waiting for one.
+   */
+  override messageRefusal(): string | null {
+    if (!this.iterative) return 'A workflow run takes no messages: answer its questions through /input.';
+    if (this.status === 'waiting-input' && (this.manager.getPendingInputOptions(this.executionId)?.length ?? 0) > 0) return null;
+    return 'The workflow is not waiting for a message right now: wait for the current iteration to finish.';
+  }
+
   async sendMessage(content: string, attachments?: SessionAttachment[]): Promise<void> {
     if (attachments && attachments.length > 0) {
       // An iterative workflow delivers the message as a HumanInTheLoop
