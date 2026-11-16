@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
+import type { SubagentEvent } from '@syndatis-agent/core/lib/subagent-host';
 import { appendKnowledgeContext } from '@syndatis-agent/core/plugins/builtin/knowledge-base/index';
 import { SkillContext } from '@syndatis-agent/core/plugins/builtin/knowledge-base/skills-context';
 import { ConnectionInactiveError, ConnectionService } from '@syndatis-agent/core/services';
@@ -76,7 +77,15 @@ const activeDirectories = new Map<string, { directory: string; write: boolean }>
  * caller's TODO and never becomes a run with a list of its own, however it
  * is restored.
  */
-export type StoredCodingParams = CodingSessionParams & { todoDelegate?: boolean };
+export type StoredCodingParams = CodingSessionParams & {
+  todoDelegate?: boolean;
+  /**
+   * How many coding sessions up the chain started this one through the
+   * bridge's coding_agent_start (absent: none). Stored, so a resumed session
+   * keeps its place, and capped, since coding agents can now start each other.
+   */
+  codingDepth?: number;
+};
 
 export class CodingSession extends Session {
   private messages: SessionMessage[];
@@ -537,6 +546,25 @@ export class CodingSession extends Session {
   interrupt(): void {
     this.live?.input.close();
     this.controller?.abort();
+    for (const listener of [...this.interruptListeners]) {
+      try { listener(); } catch { /* one listener's failure must not stop the others */ }
+    }
+  }
+
+  private readonly interruptListeners = new Set<() => void>();
+
+  /**
+   * Called when this session is stopped: the coding agents it started with
+   * coding_agent_start stop with it, as a chat's delegates stop with its turn.
+   */
+  onInterrupt(listener: () => void): () => void {
+    this.interruptListeners.add(listener);
+    return () => { this.interruptListeners.delete(listener); };
+  }
+
+  /** A coding agent this session started, shown as a box in its transcript. */
+  relaySubagent(event: SubagentEvent): void {
+    this.emit({ type: `subagent_${event.kind}`, data: event as unknown as Record<string, unknown> });
   }
 
   isQuiescent(): boolean {

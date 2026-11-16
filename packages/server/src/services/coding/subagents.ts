@@ -4,11 +4,15 @@ import { runWithSessionContext } from '@syndatis-agent/core/lib/session-context'
 import type { SubagentHost } from '@syndatis-agent/core/lib/subagent-host';
 import { SkillContext } from '@syndatis-agent/core/plugins/builtin/knowledge-base/skills-context';
 import { renderSkillCatalogue, skillCatalogue } from '@syndatis-agent/core/plugins/builtin/knowledge-base/skills-selection';
-import { ConnectionService, runWithWorkspaceScope } from '@syndatis-agent/core/services';
+import { runWithWorkspaceScope } from '@syndatis-agent/core/services';
 import { getKnowledgeConfig, openKnowledgeBase, type KnowledgeAccess, type KnowledgeBase } from '@syndatis-agent/core/services/knowledge/index';
 import type { WorkspaceScope } from '@syndatis-agent/core/services/workspace/index';
 
 import { KNOWLEDGE_MCP_NAME } from '../KnowledgeMcpBridge.js';
+
+import { defaultConnectionModel } from './model.js';
+
+export { defaultConnectionModel };
 
 /** The Claude Code tools that start a subagent. */
 export const CLAUDE_AGENT_TOOLS: ReadonlySet<string> = new Set(['Agent', 'Task']);
@@ -22,8 +26,6 @@ export const SUBAGENT_TODO_LINE = `## TODO\nThe todo_* tools of the ${KNOWLEDGE_
 
 /** How long one assignment's guidelines, knowledge and skills may take before the subagent starts without them. */
 const BRIEFING_BUDGET_MS = 40_000;
-/** One question to the model that picks guidelines. */
-const ASK_TIMEOUT_MS = 12_000;
 
 type AskModel = NonNullable<SubagentHost['askModel']>;
 type OpenKnowledge = () => Promise<KnowledgeAccess>;
@@ -60,26 +62,6 @@ function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), ms); });
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
-}
-
-/**
- * The default text connection's model, asked one question at a time, each
- * capped at ASK_TIMEOUT_MS; undefined when there is no such connection. The
- * model behind a Claude Code run cannot be asked a side question, so this is
- * what picks guidelines for its subagents, as it writes a task's status
- * report on the dashboard.
- */
-export async function defaultConnectionModel(): Promise<AskModel | undefined> {
-  const id = await ConnectionService.getDefaultExecutorConnectionId();
-  const config = id ? await ConnectionService.getConnection(id) : undefined;
-  if (!config) return undefined;
-  let executor: ReturnType<typeof ConnectionService.createExecutor> | undefined;
-  return async (system, user, maxTokens) => {
-    executor ??= ConnectionService.createExecutor(config);
-    const model = await executor;
-    if (!model.requestOneShot) return undefined;
-    return within(model.requestOneShot(system, user, maxTokens), ASK_TIMEOUT_MS);
-  };
 }
 
 function plural(n: number, one: string, many: string): string {

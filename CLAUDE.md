@@ -604,10 +604,24 @@ streaming input (`CodingInput`).
 - **At any depth.** `childHost` passes `runCodingAgent` / `codingModels`
   down, so an orchestrator run as a subagent, or a coder under it, can start
   a Codex / Claude Code session; a nested call runs in the child's working
-  directory unless it names one. A coding agent is a leaf, so this creates no
-  recursion. A read-only run (`run_subagents`) keeps the capability but is
-  refused `workspace-write`. Before, it stopped one level down, and the
-  orchestrator's prompt never mentioned it, so it was never used.
+  directory unless it names one. A read-only run (`run_subagents`) keeps the
+  capability but is refused `workspace-write`. Before, it stopped one level
+  down, and the orchestrator's prompt never mentioned it, so it was never used.
+- **Claude Code and Codex start each other** (`services/coding/delegation.ts`,
+  `SessionManager.codingDelegator`). The knowledge bridge gives every Claude
+  Code and Codex run `coding_agent_start`, `coding_agent_wait`,
+  `coding_agent_stop` and `list_coding_models`, and its instructions say so.
+  The child is a delegate like `run_coding_agent`'s: a session of its own
+  under the caller (`parentSessionId`), in the caller's TODO, its prompts
+  approved, its steps in a box in the caller's transcript, given the
+  guidelines and knowledge-base entries that fit. Unlike it, the start returns
+  at once, and `wait` blocks up to 10 minutes per call: the bridge's calls get
+  11 (Claude Code's MCP `timeout`, Codex's `tool_timeout_sec`, which was 120 s).
+  Stopping the caller stops its children (`CodingSession.onInterrupt`). A
+  chain is capped at depth 2 (`codingDepth`, stored) and a caller at 3
+  running children. A read-only caller starts read-only children only.
+  Before, the only way was to run the other CLI from a shell, which no session
+  list, knowledge base, rule or TODO ever saw.
 - **What a run is on.** `run_coding_agent` takes `model` and `effort`;
   `resolveCodingModel` (`services/coding/models.ts`) maps what was asked for
   (`astra`, `xHigh`) onto the CLI's own catalog (`gpt-6-astra`, `xhigh`) and

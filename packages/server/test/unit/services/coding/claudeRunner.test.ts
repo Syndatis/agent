@@ -48,6 +48,8 @@ test('uses the SDK, records the provider session, forwards tool activity, and cl
   const options = vi.mocked(query).mock.calls[0][0].options!;
   expect(options).toMatchObject({ cwd: '/tmp', resume: 'earlier', model: 'chosen-model', effort: 'xhigh', permissionMode: 'auto', tools: ['Read', 'Glob', 'Grep'], settingSources: [] });
   expect(options.mcpServers?.syndatis_knowledge).toMatchObject({ type: 'http', url: expect.stringContaining('/api/mcp/knowledge'), headers: { Authorization: expect.stringMatching(/^Bearer [A-Za-z0-9_-]{43}$/) } });
+  // coding_agent_wait blocks up to 10 minutes: the server's calls get 11.
+  expect(options.mcpServers?.syndatis_knowledge).toMatchObject({ timeout: 660_000 });
   // The protocol reaches Claude Code once, here: the knowledge server declares
   // no MCP instructions, and run_coding_agent no longer prefaces the assignment.
   const append = (options.systemPrompt as { append: string }).append;

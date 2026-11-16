@@ -587,7 +587,10 @@ since the model behind the CLI cannot be asked a side question; with no such
 connection, keyword matching picks them. The skills selected for the prompt
 go with them. A `SubagentStart` hook adds the rules, the knowledge protocol
 and the skills catalogue, which the parent reads in its system prompt and a
-subagent does not get.
+subagent does not get. A Claude Code or Codex session starting another coding
+agent with `coding_agent_start` (served by the knowledge bridge) has its
+instruction put through `withGuidelines` the same way, filtered for the CLI
+it starts, and the start's result lists what was added.
 
 A guideline whose `applies:` keywords name a coding agent (`claude-code`,
 `codex`) goes only to delegations to that agent (`suitsProvider`); a persona

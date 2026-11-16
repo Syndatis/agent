@@ -109,7 +109,10 @@ test('Streamable HTTP exposes native tools, instructions, scoped reads and attri
   expect(client.getInstructions()).toBeUndefined();
   expect(lease.instructions.split('## Knowledge base').length - 1).toBe(1);
   const listed = (await client.listTools()).tools;
-  expect(listed).toHaveLength(31);
+  // 31 before Claude Code and Codex could start each other: a coding run gets start, wait, stop and the model list.
+  expect(listed).toHaveLength(35);
+  expect(listed.map((t) => t.name)).toEqual(expect.arrayContaining(['coding_agent_start', 'coding_agent_wait', 'coding_agent_stop', 'list_coding_models']));
+  expect(lease.instructions).toContain('start it with coding_agent_start and collect its report with coding_agent_wait');
   const hints = Object.fromEntries(listed.map((t) => [t.name, t.annotations]));
   expect(hints.deliverable_publish).toMatchObject({ readOnlyHint: false, destructiveHint: true });
   expect(hints.deliverable_list).toMatchObject({ readOnlyHint: true, destructiveHint: false });
@@ -334,7 +337,7 @@ process.stdin.on('end', async () => {
     const config = process.argv.find(arg => arg.startsWith('mcp_servers.syndatis_knowledge='));
     const url = JSON.parse(config.match(/url=("[^"]+")/)[1]);
     const token = process.env.SYNDATIS_KB_MCP_TOKEN;
-    if (!config.includes('required=true') || config.includes(token) || prompt.split('## Knowledge base').length !== 2) throw Error('Missing private configuration, or the protocol not exactly once');
+    if (!config.includes('required=true') || !config.includes('tool_timeout_sec=660') || config.includes(token) || prompt.split('## Knowledge base').length !== 2) throw Error('Missing private configuration, or the protocol not exactly once');
     const response = await fetch(url, { method: 'POST', headers: {
       Authorization: 'Bearer ' + token, Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json'
     }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'kb_query', arguments: {} } }) });

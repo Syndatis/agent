@@ -7,6 +7,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema, McpError, ErrorCode } fr
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { withoutCliDuplicates } from '@syndatis-agent/core/lib/cli-native-tools';
 import { runWithSessionContext } from '@syndatis-agent/core/lib/session-context';
+import { runWithToolAbortSignal } from '@syndatis-agent/core/lib/tool-abort';
 import { runWithWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import { ARTIFACT_CREATE_TOOL_NAME, ARTIFACT_LIST_TOOL_NAME, ARTIFACT_READ_TOOL_NAMES, ARTIFACT_WRITE_TOOL_NAME, createArtifactsTools } from '@syndatis-agent/core/plugins/builtin/artifacts/index';
 import { createDeliverablesTools, DELIVERABLE_LIST_TOOL_NAME, DELIVERABLE_PUBLISH_TOOL_NAME } from '@syndatis-agent/core/plugins/builtin/deliverables/index';
@@ -17,6 +18,7 @@ import { createHostedTodoTools, runWithTodoRun, TODO_TOOL_NAMES, type TodoRun } 
 import { isAgentProvider } from '@syndatis-agent/core/types/connection';
 import { Router, type Request, type Response } from 'express';
 
+import { codingAgentInstructions, createCodingAgentTools } from './coding/delegation.js';
 import { explainOutcomeRefusal } from './TodoService.js';
 
 export const KNOWLEDGE_MCP_PATH = '/api/mcp/knowledge';
@@ -125,6 +127,7 @@ export function knowledgeInstructions(context: KnowledgeMcpContext): string {
     + (context.readOnly ? `Use ${DELIVERABLE_LIST_TOOL_NAME} to find files published earlier, and ${ARTIFACT_LIST_TOOL_NAME} for artifacts; this run cannot publish files or change artifacts.\n\n`
       : `To hand the user a file to look at (an HTML or markdown report, a PDF, a chart), publish it with its ${DELIVERABLE_PUBLISH_TOOL_NAME} tool and give them the link it returns, which opens in their browser. `
         + `For something you keep updating across runs (a dashboard, a status page), use an artifact instead (${ARTIFACT_CREATE_TOOL_NAME}, ${ARTIFACT_WRITE_TOOL_NAME}).\n\n`)
+    + (isAgentProvider(context.provider) ? `${codingAgentInstructions(context.provider, context.readOnly === true)}\n\n` : '')
     + KNOWLEDGE_PROTOCOL;
 }
 
@@ -185,6 +188,8 @@ export class KnowledgeMcpBridge {
       ...createDeliverablesTools({ write: !grant.context.readOnly }),
       ...createArtifactsTools({ write: !grant.context.readOnly }),
       ...(grant.context.todo ? createHostedTodoTools() : []),
+      // A Claude Code or Codex run starts the other (or another of its own kind) as a delegate.
+      ...(isAgentProvider(grant.context.provider) ? createCodingAgentTools({ readOnly: grant.context.readOnly }) : []),
     ];
     const tools = isAgentProvider(grant.context.provider) ? withoutCliDuplicates(candidates) : candidates;
     const validator = new AjvJsonSchemaValidator();
@@ -209,7 +214,7 @@ export class KnowledgeMcpBridge {
     // so a delegate read the protocol twice; Codex never shows them to the model.
     const server = new Server({ name: KNOWLEDGE_MCP_NAME, version: '1.0.0' }, { capabilities: { tools: {} } });
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: definitions }));
-    server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    server.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
       const registry = getWorkspaceRegistry();
       const { projectId, taskId, projectDirectory } = grant.context;
       if (!grant.active || !registry.getProject(projectId) || registry.getTask(taskId)?.projectId !== projectId) {
@@ -221,7 +226,8 @@ export class KnowledgeMcpBridge {
       if (!input.valid) throw new McpError(ErrorCode.InvalidParams, input.errorMessage);
       const result = await runWithSessionContext({ sessionId: grant.context.sessionId, kind: grant.context.provider },
         () => runWithWorkspaceScope({ projectId, taskId }, () => runWithWorkingDirectory(projectDirectory,
-          () => runWithTodoRun(grant.context.todo, () => tools[index].executor(input.data)))));
+          // The client's cancellation (a stopped turn) reaches a tool that waits.
+          () => runWithTodoRun(grant.context.todo, () => runWithToolAbortSignal(extra.signal, () => tools[index].executor(input.data))))));
       const raw = typeof result === 'string' ? result : result.content;
       // A delegate bound before `outcome` was an operation of its own is told why its outcome is refused.
       const text = tools[index].name === 'todo_update' ? await explainOutcomeRefusal(grant.context.todo, raw) : raw;

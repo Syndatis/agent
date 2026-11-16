@@ -12,6 +12,7 @@ import { todoWiderListsLine } from '../TodoService.js';
 
 import { nextCronFire } from './cron.js';
 import { DEFAULT_CODING_MODELS } from './defaults.js';
+import { CODING_AGENT_CALL_TIMEOUT_MS } from './delegation.js';
 import { withClaudeKnowledge } from './knowledge.js';
 import { defaultConnectionModel, SUBAGENT_TODO_LINE, SubagentBriefing, withClaudeSubagents } from './subagents.js';
 import { CODEX_PLAN_OFF, CODEX_TODO_LINE, CodexPlanWatch, withClaudeTodo } from './todo.js';
@@ -175,7 +176,7 @@ export function codexArgs(run: CodingRun, knowledge?: CodingLease): string[] {
   // It replaces a `developer_instructions` set in the user's own Codex
   // config for this run; `-c` has no way to add to one.
   if (knowledge?.developerInstructions) args.push('-c', `developer_instructions=${JSON.stringify(knowledge.developerInstructions)}`);
-  if (knowledge) args.push('-c', `mcp_servers.${KNOWLEDGE_MCP_NAME}={url=${JSON.stringify(knowledge.url)},bearer_token_env_var="${KNOWLEDGE_MCP_TOKEN_ENV}",enabled=true,required=true,startup_timeout_sec=30,tool_timeout_sec=120,default_tools_approval_mode="approve"}`);
+  if (knowledge) args.push('-c', `mcp_servers.${KNOWLEDGE_MCP_NAME}={url=${JSON.stringify(knowledge.url)},bearer_token_env_var="${KNOWLEDGE_MCP_TOKEN_ENV}",enabled=true,required=true,startup_timeout_sec=30,tool_timeout_sec=${CODING_AGENT_CALL_TIMEOUT_MS / 1000},default_tools_approval_mode="approve"}`);
   if (run.providerSessionId) args.push('resume', run.providerSessionId);
   args.push('--json');
   args.push('--model', run.model ?? DEFAULT_CODING_MODELS.codex);

@@ -61,7 +61,7 @@ async function describeCodingAgents(host: ReturnType<typeof getSubagentHost>): P
  * and Grep only: four delegates on 2026-11-08 were sent to verify changes or
  * probe tools that way, and each reported back that it could run nothing.
  */
-const CLAUDE_READ_ONLY_NOTE =
+export const CLAUDE_READ_ONLY_NOTE =
   'This run had no shell (read-only Claude Code: Read, Glob and Grep only). Anything the ' +
   'report says it could not run was not run; if the assignment needed commands, run it again ' +
   'with access="workspace-write" and tell it not to change files.';
@@ -77,7 +77,7 @@ const REPORT_HEAD_CHARS = 12_000;
  * Returned whole, a 150 KB Codex report overflowed the tool-result budget,
  * and the chat spent its next turns trying to page the spill.
  */
-function codingReport(report: string, provider: string): Record<string, unknown> {
+export function codingReport(report: string, provider: string): Record<string, unknown> {
   const saved = saveReportFiles(report, provider, getExplicitWorkingDirectory(), undefined);
   if (!saved.autoPath) return { report };
   if (report.length <= REPORT_INLINE_MAX_CHARS) return { report, savedTo: saved.autoPath };
@@ -116,7 +116,7 @@ function describeCatalogueEntry(e: SubagentCatalogueEntry): string {
  */
 
 /** What a delegation's result says about the guidelines and knowledge-base entries it was given. */
-function guidelinesAdded(guided: GuidedInstruction): Record<string, unknown> {
+export function guidelinesAdded(guided: GuidedInstruction): Record<string, unknown> {
   const knowledge = guided.knowledge?.length ? { knowledgeAdded: guided.knowledge } : {};
   if (guided.applied.length > 0) return { guidelinesAdded: guided.applied.map((g) => g.title), guidelines: guided.note, ...knowledge };
   return { ...(guided.note ? { guidelines: guided.note } : {}), ...knowledge };

@@ -27,6 +27,7 @@ import type { BufferedEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
+import type { CodingDelegator } from '../services/coding/delegation.js';
 import { resolveCodingModel } from '../services/coding/models.js';
 import { runCodingAgent, type CodingRunner, type CodingSettingsChange } from '../services/coding/runner.js';
 import { createCoordinatorTools, COORDINATOR_PROMPT } from '../services/coordinator-tools.js';
@@ -1393,6 +1394,7 @@ export class SessionManager {
       ...(params.skipGitRepoCheck !== undefined ? { skipGitRepoCheck: params.skipGitRepoCheck } : {}),
       ...(params.parentSessionId ? { parentSessionId: params.parentSessionId } : {}),
       ...(params.todoDelegate === true ? { todoDelegate: true } : {}),
+      ...(Number.isInteger(params.codingDepth) && params.codingDepth! > 0 ? { codingDepth: params.codingDepth } : {}),
       ...validateCodingSettings(params.provider, params),
     }, this.chatHistoryStore, undefined, this.codingRunner, this.codingTitler);
     await session.persist();
@@ -1449,6 +1451,16 @@ export class SessionManager {
    * permission prompts here — the caller opted into workspace-write.
    */
   runCodingDelegate: ChatCodingDelegate = async (req) => {
+    const started = await this.startCodingDelegateRun(req);
+    return 'completion' in started ? started.completion : started;
+  };
+
+  /**
+   * Everything `runCodingDelegate` does up to the start of the run, which
+   * then goes on without the caller: `completion` settles when it ends. A
+   * failure to start comes back as the result itself.
+   */
+  private async startCodingDelegateRun(req: CodingDelegateRequest): Promise<CodingDelegateResult | StartedCodingDelegate> {
     const projectDirectory = codingDelegateDirectory(req);
     if (!projectDirectory) {
       return { ok: false, error: `This chat has no working directory, and project '${req.scope?.projectId ?? 'general'}' `
@@ -1470,7 +1482,8 @@ export class SessionManager {
         projectId: req.scope?.projectId,
         taskId: req.scope?.taskId,
         // The chat whose run_coding_agent tool call is running right now.
-        parentSessionId: getSessionContext()?.sessionId,
+        parentSessionId: req.parentSessionId ?? getSessionContext()?.sessionId,
+        ...(req.codingDepth ? { codingDepth: req.codingDepth } : {}),
         // Stored with the session: started by a delegation, it works inside
         // its caller's TODO and never becomes a run with a list of its own.
         ...(todoCaller ? { todoDelegate: true } : {}),
@@ -1537,27 +1550,119 @@ export class SessionManager {
     const description = req.title?.trim() || getCallDescription();
     req.emit({ kind: 'started', runId: id, personaId, personaName, instruction: req.instruction, ...(description ? { description } : {}) });
     if (todoNotice) req.emit({ kind: 'progress', runId: id, personaId, phase: 'notice', message: todoNotice });
-    try {
-      await session.sendMessage(req.instruction);
+    for (const message of req.notes ?? []) req.emit({ kind: 'progress', runId: id, personaId, phase: 'notice', message });
+    const completion = (async (): Promise<CodingDelegateResult> => {
+      try {
+        await session.sendMessage(req.instruction);
+        const snapshot = session.getSnapshot();
+        const report = session.lastAssistantMessage()?.content ?? '';
+        const ok = snapshot.status !== 'error';
+        req.emit({ kind: 'finished', runId: id, personaId, ok, report, ...(ok ? {} : { error: snapshot.error }) });
+        return ok
+          ? { ok: true, report, sessionId: id, ...choice }
+          : { ok: false, error: snapshot.error ?? 'The coding agent did not finish successfully.', report, sessionId: id, ...choice };
+      } catch (err) {
+        const error = err instanceof Error ? err.message : String(err);
+        req.emit({ kind: 'finished', runId: id, personaId, ok: false, error });
+        return { ok: false, error, sessionId: id };
+      } finally {
+        // Stop forwarding; the delegated session stays registered/inspectable.
+        session.sseInstrumentation.setOnEventCallback(() => {});
+        unregister();
+        // What the delegate left in progress goes back to planned with a note,
+        // so the caller can settle it (the store lets no other agent do so).
+        if (todoCaller) await releaseDelegateWork(await session.todoRun(), `${req.provider === 'codex' ? 'Codex' : 'Claude Code'} ended with this still in progress.`);
+      }
+    })();
+    return { sessionId: id, completion, ...choice };
+  }
+
+  /**
+   * Coding agents that Claude Code and Codex sessions started through the
+   * knowledge bridge (coding_agent_start), until the caller has been told
+   * how each ended. After that, or after a restart, the stored session says.
+   */
+  private readonly codingDelegations = new Map<string, CodingDelegation>();
+
+  /**
+   * What the knowledge bridge's coding_agent_* tools call: a Claude Code or
+   * Codex session starting another coding agent (either CLI), waiting on it,
+   * stopping it. The child is a delegate like run_coding_agent's: a session
+   * of its own under the caller, in the caller's TODO, shown as a box in the
+   * caller's transcript, its prompts approved. Unlike it, the start returns
+   * at once: a CLI drops an MCP call long before most runs end.
+   */
+  readonly codingDelegator: CodingDelegator = {
+    start: async (parentId, req) => {
+      const parent = this.sessions.get(parentId) ?? await this.getOrResumeSession(parentId).catch(() => null);
+      if (!(parent instanceof CodingSession)) {
+        return { ok: false, error: 'Only a Claude Code or Codex session can start a coding agent with this tool.' };
+      }
+      const depth = parent.params.codingDepth ?? 0;
+      if (depth >= MAX_CODING_DEPTH) {
+        return { ok: false, error: `This session is ${depth} coding agents down a chain of them, the most there may be; `
+          + 'do the work yourself, or report back what needs doing.' };
+      }
+      const running = [...this.codingDelegations.values()].filter((d) => d.parentId === parentId && !d.settled).length;
+      if (running >= MAX_RUNNING_CODING_AGENTS) {
+        return { ok: false, error: `${running} coding agents you started are still running, the most at once; `
+          + 'wait for one with coding_agent_wait (or stop one with coding_agent_stop) first.' };
+      }
+      const started = await this.startCodingDelegateRun({
+        ...req,
+        projectDirectory: parent.params.projectDirectory,
+        scope: { projectId: parent.params.projectId ?? 'general', taskId: parent.params.taskId ?? `${parent.params.projectId ?? 'general'}:default` },
+        emit: (event) => parent.relaySubagent(event),
+        registerCancel: (cancel) => parent.onInterrupt(cancel),
+        parentSessionId: parentId,
+        codingDepth: depth + 1,
+      });
+      if (!('completion' in started)) return { ok: false, error: started.error ?? 'The coding agent could not be started.', ...(started.sessionId ? { sessionId: started.sessionId } : {}) };
+      const delegation: CodingDelegation = { parentId, provider: req.provider, access: req.access, startedAt: Date.now(), completion: started.completion, settled: false };
+      void started.completion.finally(() => { delegation.settled = true; });
+      this.codingDelegations.set(started.sessionId, delegation);
+      return { ok: true, sessionId: started.sessionId, ...(started.model ? { model: started.model } : {}), ...(started.effort ? { effort: started.effort } : {}) };
+    },
+
+    wait: async (parentId, childId, ms, signal) => {
+      const delegation = this.codingDelegations.get(childId);
+      if (delegation) {
+        if (delegation.parentId !== parentId) return { state: 'unknown' };
+        const result = await settledWithin(delegation.completion, ms, signal);
+        const session = this.sessions.get(childId);
+        const child = session instanceof CodingSession ? session : undefined;
+        if (!result) return { state: 'running', provider: delegation.provider, access: delegation.access, elapsedMs: Date.now() - delegation.startedAt, lastMessage: child?.lastAssistantText() };
+        this.codingDelegations.delete(childId);
+        return { state: 'finished', provider: delegation.provider, access: delegation.access, status: child?.status ?? (result.ok ? 'completed' : 'error'), result };
+      }
+      // Not started by this process (a restart), or already reported: the session says how it stands.
+      const session = await this.getOrResumeSession(childId).catch(() => null);
+      if (!(session instanceof CodingSession) || session.params.parentSessionId !== parentId) return { state: 'unknown' };
+      const deadline = Date.now() + ms;
+      while ((session.status === 'running' || session.status === 'waiting-input') && Date.now() < deadline && !signal?.aborted) {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(2_000, Math.max(0, deadline - Date.now()))));
+      }
+      const { provider, access } = session.params;
+      if (session.status === 'running' || session.status === 'waiting-input') {
+        return { state: 'running', provider, access, lastMessage: session.lastAssistantText() };
+      }
       const snapshot = session.getSnapshot();
       const report = session.lastAssistantMessage()?.content ?? '';
       const ok = snapshot.status !== 'error';
-      req.emit({ kind: 'finished', runId: id, personaId, ok, report, ...(ok ? {} : { error: snapshot.error }) });
-      return ok
-        ? { ok: true, report, sessionId: id, ...choice }
-        : { ok: false, error: snapshot.error ?? 'The coding agent did not finish successfully.', report, sessionId: id, ...choice };
-    } catch (err) {
-      const error = err instanceof Error ? err.message : String(err);
-      req.emit({ kind: 'finished', runId: id, personaId, ok: false, error });
-      return { ok: false, error, sessionId: id };
-    } finally {
-      // Stop forwarding; the delegated session stays registered/inspectable.
-      session.sseInstrumentation.setOnEventCallback(() => {});
-      unregister();
-      // What the delegate left in progress goes back to planned with a note,
-      // so the caller can settle it (the store lets no other agent do so).
-      if (todoCaller) await releaseDelegateWork(await session.todoRun(), `${req.provider === 'codex' ? 'Codex' : 'Claude Code'} ended with this still in progress.`);
-    }
+      return { state: 'finished', provider, access, status: snapshot.status, result: ok
+        ? { ok, report, sessionId: childId }
+        : { ok, report, sessionId: childId, error: snapshot.error ?? 'The coding agent did not finish successfully.' } };
+    },
+
+    stop: async (parentId, childId) => {
+      const session = this.sessions.get(childId) ?? await this.getOrResumeSession(childId).catch(() => null);
+      if (!(session instanceof CodingSession) || session.params.parentSessionId !== parentId) return { ok: false, error: 'No coding agent you started has that id.' };
+      const wasRunning = session.status === 'running' || session.status === 'waiting-input';
+      session.interrupt();
+      return { ok: true, status: wasRunning ? 'stopping' : session.status };
+    },
+
+    models: (provider) => getExecutorModels(provider),
   };
 
   private async resumeCodingSession(id: string): Promise<CodingSession | null> {
@@ -1805,6 +1910,46 @@ function settleInterruptedTurn(session: ChatSession, tail: BufferedEvent[], runE
  * delegate's kept its caller waiting an hour and a half.
  */
 export const DELEGATE_IDLE_END_MS = 20 * 60_000;
+
+/** How far down a chain of coding agents (each started by the one before) the last may start another. */
+export const MAX_CODING_DEPTH = 2;
+/** How many coding agents one coding session may have running at once. */
+export const MAX_RUNNING_CODING_AGENTS = 3;
+
+type CodingDelegateRequest = Parameters<ChatCodingDelegate>[0] & {
+  /** Shown in the delegate's box once it has started: what was added to its assignment. */
+  notes?: string[];
+  /** The caller, when it is not the session whose tool call is running. */
+  parentSessionId?: string;
+  codingDepth?: number;
+};
+type CodingDelegateResult = Awaited<ReturnType<ChatCodingDelegate>>;
+interface StartedCodingDelegate { sessionId: string; completion: Promise<CodingDelegateResult>; model?: string; effort?: string }
+interface CodingDelegation {
+  parentId: string;
+  provider: 'claude-code' | 'codex';
+  access: 'read-only' | 'workspace-write';
+  startedAt: number;
+  completion: Promise<CodingDelegateResult>;
+  settled: boolean;
+}
+
+/** `promise`'s value if it settles within `ms` (and `signal` is not aborted first), else undefined. */
+async function settledWithin<T>(promise: Promise<T>, ms: number, signal?: AbortSignal): Promise<T | undefined> {
+  let timer: NodeJS.Timeout | undefined;
+  let onAbort: (() => void) | undefined;
+  const cut = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), ms);
+    onAbort = () => resolve(undefined);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([promise, cut]);
+  } finally {
+    clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
+  }
+}
 
 /**
  * Where a delegated coding agent runs: the directory the tool call asked for

@@ -22,6 +22,7 @@ import { mountRoutes } from "../routes/index.js";
 import { stopAgentLogins } from "../services/agent/login.js";
 import { ArtifactLinker } from "../services/ArtifactLinks.js";
 import { ChatHistoryStore } from "../services/ChatHistoryStore.js";
+import { setCodingDelegator } from "../services/coding/delegation.js";
 import { DeliverableLinker } from "../services/DeliverableLinks.js";
 import { DiskWatch, sessionManagerDiskRuns } from "../services/DiskWatch.js";
 import { createKnowledgeConsolidation, type KnowledgeConsolidation } from "../services/KnowledgeConsolidation.js";
@@ -280,6 +281,8 @@ export const initializeServer = async (
   // Serves session_list / session_history to agents: native ones in-process,
   // Claude Code and Codex through the knowledge MCP bridge.
   setSessionHistoryProvider(new SessionHistoryService(sessionManager, chatHistoryStore));
+  // Claude Code and Codex sessions start each other through the knowledge bridge.
+  setCodingDelegator(sessionManager.codingDelegator);
   // The shared hardware-resource queue (gpu/cpu/disk): one round-robin
   // scheduler per server process, reached by the `hardware_queue` tool from
   // every session. SessionManager releases a session's grants when it is
