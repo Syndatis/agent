@@ -4,13 +4,16 @@ import Delete from '@mui/icons-material/Delete';
 import Edit from '@mui/icons-material/Edit';
 import Error from '@mui/icons-material/Error';
 import PlayArrow from '@mui/icons-material/PlayArrow';
+import PushPin from '@mui/icons-material/PushPin';
+import PushPinOutlined from '@mui/icons-material/PushPinOutlined';
 import RadioButtonUnchecked from '@mui/icons-material/RadioButtonUnchecked';
 import Star from '@mui/icons-material/Star';
 import StarBorder from '@mui/icons-material/StarBorder';
-import { ConnectionConfig, ConnectionStatus, isAgentProvider, isConnectionActive, isLLMProvider } from '@syndatis-agent/core/types/connection';
+import { ConnectionConfig, ConnectionStatus, isAgentProvider, isConnectionActive, isLLMProvider, isTextConnection } from '@syndatis-agent/core/types/connection';
 import React, { useState, useEffect } from 'react';
 
 import { agentName } from '../lib/agent-labels';
+import type { NativeDefault } from '../lib/api';
 
 import AgentConnectionStatus from './AgentConnectionStatus';
 import styles from './ConnectionList.module.css';
@@ -30,6 +33,34 @@ export interface ConnectionListProps {
   onSetDefault?: (id: string | null) => void | Promise<void>;
   /** Activate or deactivate a connection without deleting it. */
   onSetActive?: (id: string, active: boolean) => void | Promise<void>;
+  /** The default native connection: chosen, used, and why (null: unknown). */
+  nativeDefault?: NativeDefault | null;
+  /** Choose a text connection as the native default, or clear the choice. */
+  onSetNativeDefault?: (id: string | null) => void | Promise<void>;
+}
+
+/**
+ * One line saying what workflows, personas and one-shot requests run on. When
+ * nothing usable is chosen it names the fallback, which is how an
+ * out-of-credit connection came to answer every title (2026-11-16).
+ */
+export function nativeDefaultLine(nativeDefault: NativeDefault, connections: ConnectionConfig[]): string {
+  const name = (id: string | null) => (id ? connections.find((c) => c.id === id)?.name ?? id : '');
+  const used = name(nativeDefault.effectiveId);
+  const chosen = nativeDefault.id;
+  const prefix = 'Workflows, personas, titles and progress updates run on';
+  if (nativeDefault.source === 'native') return `${prefix} “${used}”, the default native connection.`;
+  const ignored = chosen ? `“${name(chosen)}” is chosen as the native default but cannot be used (deactivated or missing). ` : '';
+  switch (nativeDefault.source) {
+    case 'starred':
+      return `${ignored}${prefix} “${used}”, the starred connection. Pin one to choose another.`;
+    case 'environment':
+      return `${ignored}${prefix} “${used}”, from DEFAULT_CONNECTION_ID in the server's environment. Pin one to choose another.`;
+    case 'first-active':
+      return `${ignored}${prefix} “${used}” only because it is the first active text connection. Pin one to choose.`;
+    default:
+      return `${ignored}No active text connection: workflows, personas, titles and progress updates cannot run.`;
+  }
 }
 
 interface ConnectionWithStatus extends ConnectionConfig {
@@ -49,6 +80,8 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
   defaultConnectionId = null,
   onSetDefault,
   onSetActive,
+  nativeDefault = null,
+  onSetNativeDefault,
 }) => {
   const [connectionsWithStatus, setConnectionsWithStatus] = useState<ConnectionWithStatus[]>([]);
   const [testingConnections, setTestingConnections] = useState<Set<string>>(new Set());
@@ -196,6 +229,14 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
           + New Connection
         </button>
       </div>
+      {nativeDefault && (
+        <div
+          className={`${styles.nativeDefaultLine} ${nativeDefault.source === 'native' ? '' : styles.nativeDefaultFallback}`}
+          data-testid="native-default-line"
+        >
+          {nativeDefaultLine(nativeDefault, connections)}
+        </div>
+      )}
 
       {connectionsWithStatus.length === 0 ? (
         <div className={styles.emptyState}>
@@ -266,11 +307,11 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
                       title={
                         isAgentProvider(connection.provider)
                           ? defaultConnectionId === connection.id
-                            ? `Default for new chats: they run the ${agentName(connection.provider)} CLI. Titles and progress updates use a text connection. Click to unset.`
+                            ? `Default for new chats: they run the ${agentName(connection.provider)} CLI. Titles and progress updates use the default native connection (pin). Click to unset.`
                             : `Set as the default for new chats, which then run the ${agentName(connection.provider)} CLI`
                           : defaultConnectionId === connection.id
-                            ? 'Default server connection (used for titles & progress updates). Click to unset.'
-                            : 'Set as the default server connection'
+                            ? 'Default for new chats (also used for titles & progress updates when no native default is pinned). Click to unset.'
+                            : 'Set as the default for new chats'
                       }
                       aria-pressed={defaultConnectionId === connection.id}
                     >
@@ -278,6 +319,31 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
                         <Star fontSize="small" />
                       ) : (
                         <StarBorder fontSize="small" />
+                      )}
+                    </button>
+                  )}
+                  {/* nativeDefault is null until a server that knows it answers */}
+                  {onSetNativeDefault && nativeDefault && isTextConnection(connection) && (
+                    <button
+                      onClick={() =>
+                        onSetNativeDefault(nativeDefault?.id === connection.id ? null : connection.id)
+                      }
+                      className={`${styles.actionButton} ${
+                        nativeDefault?.id === connection.id ? styles.pinActive : ''
+                      }`}
+                      title={
+                        nativeDefault?.id === connection.id
+                          ? 'Default native connection: workflows, personas, titles and progress updates run on it. Click to unset.'
+                          : 'Set as the default native connection, for workflows, personas, titles and progress updates'
+                      }
+                      aria-label="Default native connection"
+                      aria-pressed={nativeDefault?.id === connection.id}
+                      data-testid="native-default-toggle"
+                    >
+                      {nativeDefault?.id === connection.id ? (
+                        <PushPin fontSize="small" />
+                      ) : (
+                        <PushPinOutlined fontSize="small" />
                       )}
                     </button>
                   )}

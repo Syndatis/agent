@@ -71,6 +71,34 @@ export function createConnectionsRouter(): Router {
     }
   });
 
+  // The default native connection: what workflows, personas and one-shot
+  // requests run on. Chosen apart from the star, which may be a CLI
+  // connection. `effectiveId` and `source` say what is used when nothing
+  // usable is chosen.
+  router.get('/default-native', async (_req, res, next) => {
+    try {
+      const { chosenId, effectiveId, source } = await ConnectionService.resolveDefaultNative();
+      res.status(200).json({ id: chosenId, effectiveId, source });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/default-native', async (req, res, next) => {
+    try {
+      const { id } = req.body ?? {};
+      if (id !== null && typeof id !== 'string') {
+        res.status(400).json({ error: 'Body must be { id: string | null }.' });
+        return;
+      }
+      await ConnectionService.setDefaultNativeConnectionId(id ?? null);
+      const { chosenId, effectiveId, source } = await ConnectionService.resolveDefaultNative();
+      res.status(200).json({ id: chosenId, effectiveId, source });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get('/', async (_req, res, next) => {
     try {
       const connections = await ConnectionService.listConnections();

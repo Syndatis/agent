@@ -1,3 +1,4 @@
+import { ConnectionService } from '@syndatis-agent/core/services';
 import express, { type RequestHandler } from 'express';
 import request from 'supertest';
 
@@ -82,6 +83,38 @@ describe('chatHistoryRoutes', () => {
       const res = await request(buildApp(store)).get('/api/chat-history/sessions/missing');
       expect(res.status).toBe(200);
       expect(res.body).toEqual({ messages: [], agentConfig: null });
+    });
+  });
+
+  describe('POST /sessions/:id/title', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    test('a provider refusal answers 502 with its reason and the connection, not 500', async () => {
+      // sess_1000000000000_00000000: a Claude Code chat's title went to the
+      // fallback text connection, which was out of credit.
+      const mistral = { id: 'mistral-630wqv', name: 'Mistral', provider: 'mistral' };
+      vi.spyOn(ConnectionService, 'getConnection').mockResolvedValue(mistral as never);
+      vi.spyOn(ConnectionService, 'createExecutor').mockResolvedValue({
+        setSystemPrompt: () => undefined,
+        execute: () => Promise.reject(Object.assign(
+          new Error('API error occurred: Status 402\nBody: {"object":"error","message":"Out of credits. Top up your balance to restore access.","type":"billing_wallet_depleted","code":"2308"}'),
+          { statusCode: 402 },
+        )),
+      } as never);
+      const store = fakeStore({
+        getHistory: vi.fn().mockResolvedValue({ messages: [{ role: 'user', content: 'Why does the title fail?' }], agentConfig: { connectionId: mistral.id } }),
+      });
+      const app = express();
+      app.use(express.json());
+      app.use(((req, _res, next) => { (req as any).session = { apiKey: 'k' }; next(); }) as RequestHandler);
+      app.use('/api/chat-history', createChatHistoryRouter(store, { listSessions: () => [], getSession: () => undefined } as never));
+
+      const res = await request(app).post('/api/chat-history/sessions/s1/title');
+      expect(res.status).toBe(502);
+      expect(res.body).toEqual({
+        error: 'Title generation on “Mistral” failed: Out of credits. Top up your balance to restore access. (HTTP 402)',
+        connectionId: mistral.id,
+      });
     });
   });
 });

@@ -8,8 +8,11 @@ import { ensurePrivateDirectory, writePrivateFileSync } from './secure-files.js'
  * Centralized reader for the syndatis-wide ~/.synagent/.env file.
  *
  * Canonical keys understood by the rest of the codebase:
- *  - DEFAULT_CONNECTION_ID  — runtime default executor (e.g. used when a
- *    state machine doesn't supply an explicit executor)
+ *  - DEFAULT_CONNECTION_ID  — the starred default: new chats start on it
+ *    (it may be a Claude Code or Codex connection)
+ *  - DEFAULT_NATIVE_CONNECTION_ID — the default native (text) connection:
+ *    workflows, personas and one-shot requests run on it
+ *    (`ConnectionService.resolveDefaultNative`)
  *  - TEST_CONNECTION_ID     — integration-test executor
  *  - TEST_TIMEOUT           — integration-test timeout in ms
  *  - PROJECT_ROOT           — default project directory pre-filled in the

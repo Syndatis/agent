@@ -613,6 +613,26 @@ export async function setDefaultConnectionId(id: string | null): Promise<string 
   });
   return r.id;
 }
+/**
+ * The default native connection: what workflows, personas and one-shot
+ * requests (titles, progress updates, status reports) run on. `id` is the one
+ * chosen (null if none); `effectiveId` is the one used, and `source` says why.
+ */
+export interface NativeDefault {
+  id: string | null;
+  effectiveId: string | null;
+  source: 'native' | 'starred' | 'environment' | 'first-active' | 'none';
+}
+export async function getDefaultNativeConnection(): Promise<NativeDefault> {
+  return request<NativeDefault>('/api/connections/default-native');
+}
+/** Choose a text connection as the native default, or pass null to clear it. */
+export async function setDefaultNativeConnectionId(id: string | null): Promise<NativeDefault> {
+  return request<NativeDefault>('/api/connections/default-native', {
+    method: 'PUT',
+    body: JSON.stringify({ id }),
+  });
+}
 export async function exportConnection(id: string): Promise<string> {
   const r = await request<{ json: string }>(`/api/connections/${encodeURIComponent(id)}/export`);
   return r.json;

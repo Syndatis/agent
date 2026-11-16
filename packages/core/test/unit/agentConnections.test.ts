@@ -22,6 +22,7 @@ test('agent providers are chat providers and refuse executor construction and te
 });
 
 test('executor defaults prefer active text, then environment, then first active text, or none', async () => {
+  vi.spyOn(ConnectionService, 'getDefaultNativeConnectionId').mockReturnValue(undefined);
   vi.spyOn(ConnectionService, 'getDefaultConnectionId').mockReturnValue(agent.id);
   vi.spyOn(ConnectionService, 'getConnection').mockImplementation(async (id) => id === agent.id ? agent : id === text.id ? text : null);
   const listing = vi.spyOn(ConnectionService, 'listConnections').mockResolvedValue([agent, { ...text, active: false }]);
@@ -33,6 +34,42 @@ test('executor defaults prefer active text, then environment, then first active 
   expect(await ConnectionService.getDefaultExecutorConnectionId()).toBe(text.id);
   vi.mocked(ConnectionService.getDefaultConnectionId).mockReturnValue(text.id);
   expect(await ConnectionService.getDefaultExecutorConnectionId()).toBe(text.id);
+});
+
+test('a chosen native default wins over a starred CLI default and the first text connection on disk', async () => {
+  // Session sess_1000000000000_00000000: the star was on Claude Code, so a
+  // title went to the first active text connection on disk, which was out of credit.
+  const outOfCredit: ConnectionConfig = { id: 'a-mistral', name: 'Mistral', provider: 'mistral' };
+  const chosen: ConnectionConfig = { id: 'z-chosen', name: 'Chosen', provider: 'openai-compatible' };
+  const all = [agent, outOfCredit, chosen];
+  vi.spyOn(ConnectionService, 'getDefaultConnectionId').mockReturnValue(agent.id);
+  vi.spyOn(ConnectionService, 'getConnection').mockImplementation(async (id) => all.find((c) => c.id === id) ?? null);
+  vi.spyOn(ConnectionService, 'listConnections').mockResolvedValue(all);
+  const native = vi.spyOn(ConnectionService, 'getDefaultNativeConnectionId').mockReturnValue(undefined);
+
+  expect(await ConnectionService.resolveDefaultNative()).toEqual({ chosenId: null, effectiveId: outOfCredit.id, source: 'first-active' });
+
+  native.mockReturnValue(chosen.id);
+  expect(await ConnectionService.resolveDefaultNative()).toEqual({ chosenId: chosen.id, effectiveId: chosen.id, source: 'native' });
+  expect(await ConnectionService.getDefaultExecutorConnectionId()).toBe(chosen.id);
+
+  // Deactivated, the chosen one is skipped but still reported as chosen.
+  chosen.active = false;
+  expect(await ConnectionService.resolveDefaultNative()).toEqual({ chosenId: chosen.id, effectiveId: outOfCredit.id, source: 'first-active' });
+  chosen.active = true;
+
+  // A text star is the fallback when nothing is chosen.
+  native.mockReturnValue(undefined);
+  vi.mocked(ConnectionService.getDefaultConnectionId).mockReturnValue(chosen.id);
+  expect(await ConnectionService.resolveDefaultNative()).toEqual({ chosenId: null, effectiveId: chosen.id, source: 'starred' });
+});
+
+test('the native default must be an existing text connection', async () => {
+  vi.spyOn(ConnectionService, 'getConnection').mockImplementation(async (id) =>
+    id === agent.id ? agent : id === 'tts' ? { id: 'tts', name: 'TTS', provider: 'openai-tts' } : null);
+  await expect(ConnectionService.setDefaultNativeConnectionId(agent.id)).rejects.toMatchObject({ status: 400, message: expect.stringContaining('Codex CLI') });
+  await expect(ConnectionService.setDefaultNativeConnectionId('tts')).rejects.toMatchObject({ status: 400 });
+  await expect(ConnectionService.setDefaultNativeConnectionId('missing')).rejects.toMatchObject({ status: 400 });
 });
 
 test('filters the tools both CLIs provide themselves but keeps shared knowledge and TODO', () => {

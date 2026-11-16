@@ -7,9 +7,12 @@ import {
   duplicateConnection,
   getConnections,
   getDefaultConnectionId,
+  getDefaultNativeConnection,
   saveConnection,
   setConnectionActive,
   setDefaultConnectionId,
+  setDefaultNativeConnectionId,
+  type NativeDefault,
   testConnection,
   updateConnection,
 } from '../lib/api';
@@ -49,12 +52,23 @@ const ConnectionEditor: React.FC<ConnectionEditorProps> = ({
     error: null,
   });
   const [defaultId, setDefaultId] = useState<string | null>(null);
+  const [nativeDefault, setNativeDefault] = useState<NativeDefault | null>(null);
+
+  const refreshNativeDefault = useCallback(async () => {
+    // A server without the route (older build) leaves the line out.
+    setNativeDefault(await getDefaultNativeConnection().catch(() => null));
+  }, []);
 
   const loadConnections = useCallback(async () => {
     setState((prev) => ({ ...prev, isLoading: true, error: null }));
     try {
-      const [connections, def] = await Promise.all([getConnections(), getDefaultConnectionId()]);
+      const [connections, def, native] = await Promise.all([
+        getConnections(),
+        getDefaultConnectionId(),
+        getDefaultNativeConnection().catch(() => null),
+      ]);
       setDefaultId(def);
+      setNativeDefault(native);
       setState((prev) => ({ ...prev, connections, isLoading: false }));
     } catch (err) {
       setState((prev) => ({
@@ -166,6 +180,8 @@ const ConnectionEditor: React.FC<ConnectionEditorProps> = ({
     try {
       const applied = await setDefaultConnectionId(id);
       setDefaultId(applied);
+      // The star is the native default's fallback when it is a text connection.
+      void refreshNativeDefault();
     } catch (err) {
       setDefaultId(prev);
       setState((s) => ({
@@ -173,7 +189,18 @@ const ConnectionEditor: React.FC<ConnectionEditorProps> = ({
         error: err instanceof Error ? err.message : 'Failed to set default connection',
       }));
     }
-  }, [defaultId]);
+  }, [defaultId, refreshNativeDefault]);
+
+  const handleSetNativeDefault = useCallback(async (id: string | null) => {
+    try {
+      setNativeDefault(await setDefaultNativeConnectionId(id));
+    } catch (err) {
+      setState((s) => ({
+        ...s,
+        error: err instanceof Error ? err.message : 'Failed to set the default native connection',
+      }));
+    }
+  }, []);
 
   const renderContent = () => {
     switch (state.mode) {
@@ -202,6 +229,8 @@ const ConnectionEditor: React.FC<ConnectionEditorProps> = ({
             error={state.error}
             defaultConnectionId={defaultId}
             onSetDefault={handleSetDefault}
+            nativeDefault={nativeDefault}
+            onSetNativeDefault={handleSetNativeDefault}
             onSetActive={handleSetActive}
           />
         );

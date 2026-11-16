@@ -1,7 +1,7 @@
 import { ConnectionService, getWorkspaceRegistry } from '@syndatis-agent/core/services';
 import { Router } from 'express';
 
-import { generateChatTitle } from '../services/chat-title.js';
+import { generateChatTitle, TitleGenerationError } from '../services/chat-title.js';
 import type { ChatHistoryStore, RecentChatSummary } from '../services/ChatHistoryStore.js';
 import { ChatSession } from '../sessions/ChatSession.js';
 import { CodingSession } from '../sessions/CodingSession.js';
@@ -211,11 +211,20 @@ export function createChatHistoryRouter(
           .json({ error: 'Session has no connectionId; cannot generate a title.' });
         return;
       }
-      const title = await generateChatTitle(
-        source.connectionId,
-        source.messages,
-        source.systemPrompt,
-      );
+      let title: string | null;
+      try {
+        title = await generateChatTitle(
+          source.connectionId,
+          source.messages,
+          source.systemPrompt,
+        );
+      } catch (err) {
+        // The model was asked and refused (out of credit, rate limited, down):
+        // the provider's reason, not "An internal server error occurred."
+        if (!(err instanceof TitleGenerationError)) throw err;
+        res.status(502).json({ error: err.message, connectionId: err.connectionId });
+        return;
+      }
       if (!title) {
         res.status(502).json({
           error:

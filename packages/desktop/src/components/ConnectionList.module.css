@@ -259,6 +259,21 @@
   background-color: #78350f;
 }
 
+/* Active "default native connection" pin. */
+.pinActive {
+  color: var(--primary);
+}
+
+/* What workflows, personas and one-shot requests run on. */
+.nativeDefaultLine {
+  margin: -4px 0 12px;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}
+.nativeDefaultFallback {
+  color: var(--warning);
+}
+
 /* URL on the left, id on the right: one line where both fit. */
 .connectionFooter {
   border-top: 1px solid var(--border-color);

@@ -62,11 +62,56 @@ export function sanitizeTitle(raw: string): string {
 }
 
 /**
+ * The title request reached the model and failed (out of credit, rate limited,
+ * down). It names the connection, since for a CLI chat that is the default
+ * native connection and not the chat's own.
+ */
+export class TitleGenerationError extends Error {
+  constructor(
+    readonly connectionId: string,
+    readonly connectionName: string,
+    readonly providerStatus: number | undefined,
+    reason: string,
+  ) {
+    super(`Title generation on “${connectionName}” failed: ${reason}`);
+    this.name = 'TitleGenerationError';
+  }
+}
+
+/**
+ * What a provider said, in one line: the `message` of a JSON error body (the
+ * Mistral SDK puts the body after "Status 402\nBody: "), else the first line
+ * of the error's message.
+ */
+export function providerErrorReason(err: unknown): { status?: number; reason: string } {
+  const e = (err ?? {}) as { status?: unknown; statusCode?: unknown; body?: unknown; message?: unknown; error?: unknown };
+  const status = Number(e.status ?? e.statusCode) || undefined;
+  const message = typeof e.message === 'string' ? e.message : String(err);
+  const bodyText = typeof e.body === 'string' ? e.body : /\bBody:\s*(\{[\s\S]*\})\s*$/.exec(message)?.[1];
+  const fromBody = (() => {
+    if (!bodyText) return undefined;
+    try {
+      const body = JSON.parse(bodyText) as { message?: unknown; detail?: unknown; error?: { message?: unknown } | string };
+      const text = body.message ?? (typeof body.error === 'object' ? body.error?.message : body.error) ?? body.detail;
+      return typeof text === 'string' && text.trim() ? text.trim() : undefined;
+    } catch {
+      return undefined;
+    }
+  })();
+  const nested = typeof e.error === 'object' && e.error && typeof (e.error as { message?: unknown }).message === 'string'
+    ? ((e.error as { message: string }).message)
+    : undefined;
+  const reason = fromBody ?? nested ?? message.split('\n')[0].trim();
+  return { status, reason: status && !reason.includes(String(status)) ? `${reason} (HTTP ${status})` : reason };
+}
+
+/**
  * Generate a 4–6 word title for a chat using its connection's model, or the
- * default text connection when the chat runs a CLI (Claude Code, Codex), which
- * cannot answer a one-shot request. Returns null when it can't (no/blank
+ * default native connection when the chat runs a CLI (Claude Code, Codex),
+ * which cannot answer a one-shot request. Returns null when it can't (no/blank
  * connection, connection missing, nothing to summarise, or the model returned
- * an empty title). Runs on a throwaway executor so it never touches the
+ * an empty title); throws `TitleGenerationError` when the model was asked and
+ * the request failed. Runs on a throwaway executor so it never touches the
  * session's own history.
  */
 export async function generateChatTitle(
@@ -91,8 +136,14 @@ export async function generateChatTitle(
     'You generate short, descriptive titles for chat conversations. ' +
       'Reply with ONLY the title — 4 to 6 words, no quotes, no trailing period, no preamble.',
   );
-  const response = await executor.execute(
-    `Summarize the following chat as a 4-6 word title:\n\n${sample}`,
-  );
+  let response: Awaited<ReturnType<typeof executor.execute>>;
+  try {
+    response = await executor.execute(
+      `Summarize the following chat as a 4-6 word title:\n\n${sample}`,
+    );
+  } catch (err) {
+    const { status, reason } = providerErrorReason(err);
+    throw new TitleGenerationError(connection.id, connection.name || connection.id, status, reason);
+  }
   return sanitizeTitle(response?.content ?? '') || null;
 }

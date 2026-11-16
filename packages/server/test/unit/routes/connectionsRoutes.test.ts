@@ -17,6 +17,8 @@ vi.mock('@syndatis-agent/core/services', () => ({
     exportConnection: vi.fn(),
     importConnection: vi.fn(),
     setConnectionActive: vi.fn(),
+    resolveDefaultNative: vi.fn(),
+    setDefaultNativeConnectionId: vi.fn(),
   },
 }));
 
@@ -48,6 +50,31 @@ describe('connectionsRoutes', () => {
       const res = await request(buildApp()).get('/api/connections');
       expect(res.status).toBe(200);
       expect(res.body).toEqual({ connections: [{ id: 'a' }] });
+    });
+  });
+
+  describe('/default-native', () => {
+    test('reports the chosen native default and what is used in its place', async () => {
+      Mocked.resolveDefaultNative.mockResolvedValue({ chosenId: null, effectiveId: 'mistral', source: 'first-active' });
+      const res = await request(buildApp()).get('/api/connections/default-native');
+      expect(res.status).toBe(200);
+      expect(res.body).toEqual({ id: null, effectiveId: 'mistral', source: 'first-active' });
+    });
+    test('sets it, and answers a refusal as 400 with its reason', async () => {
+      Mocked.resolveDefaultNative.mockResolvedValue({ chosenId: 'go', effectiveId: 'go', source: 'native' });
+      const res = await request(buildApp()).put('/api/connections/default-native').send({ id: 'go' });
+      expect(res.status).toBe(200);
+      expect(Mocked.setDefaultNativeConnectionId).toHaveBeenCalledWith('go');
+      expect(res.body).toEqual({ id: 'go', effectiveId: 'go', source: 'native' });
+
+      expect((await request(buildApp()).put('/api/connections/default-native').send({ id: 3 })).status).toBe(400);
+
+      Mocked.setDefaultNativeConnectionId.mockRejectedValue(Object.assign(new Error('pick a text connection'), { status: 400 }));
+      const app = buildApp();
+      app.use(((err, _req, r, _next) => { r.status(err.status ?? 500).json({ error: err.message }); }) as express.ErrorRequestHandler);
+      const refused = await request(app).put('/api/connections/default-native').send({ id: 'cli' });
+      expect(refused.status).toBe(400);
+      expect(refused.body.error).toBe('pick a text connection');
     });
   });
 

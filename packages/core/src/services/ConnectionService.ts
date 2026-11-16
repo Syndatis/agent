@@ -49,6 +49,30 @@ export class AgentConnectionError extends Error {
   }
 }
 
+/** A default that names no connection, or a native default that names a CLI or speech connection. Answered 400. */
+export class DefaultConnectionError extends Error {
+  readonly status = 400;
+  constructor(message: string) {
+    super(message);
+    this.name = 'DefaultConnectionError';
+  }
+}
+
+/**
+ * Where the native default comes from: chosen as such, the starred default
+ * (a text connection), DEFAULT_CONNECTION_ID in the server's environment, the
+ * first active text connection on disk, or nothing.
+ */
+export type NativeDefaultSource = 'native' | 'starred' | 'environment' | 'first-active' | 'none';
+
+export interface NativeDefaultResolution {
+  /** The connection chosen as the native default, whether or not it is usable. */
+  chosenId: string | null;
+  /** The connection one-shot requests, workflows and personas will run on. */
+  effectiveId: string | null;
+  source: NativeDefaultSource;
+}
+
 /** An update that would turn a CLI connection into a text one, or back. Answered 400. */
 export class ConnectionKindChangeError extends Error {
   readonly status = 400;
@@ -819,20 +843,70 @@ export class ConnectionService {
     if (id !== null) {
       const existing = await this.getConnection(id);
       if (!existing) {
-        throw new Error(`Cannot set default connection: no connection with id '${id}' exists.`);
+        throw new DefaultConnectionError(`Cannot set default connection: no connection with id '${id}' exists.`);
       }
     }
     EnvService.set('DEFAULT_CONNECTION_ID', id);
   }
 
+  /**
+   * The default native connection, DEFAULT_NATIVE_CONNECTION_ID in
+   * ~/.synagent/.env: what workflows, personas and one-shot requests (titles,
+   * progress updates, status reports) run on. It is chosen apart from the
+   * starred default because that one may be a Claude Code or Codex connection,
+   * which cannot answer them. Unset, they fall back to the starred default when
+   * it is a text connection, then to the first active text connection on disk.
+   */
+  static getDefaultNativeConnectionId(): string | undefined {
+    return EnvService.get('DEFAULT_NATIVE_CONNECTION_ID');
+  }
+
+  /** Set (or, with `id === null`, clear) the default native connection. It must be a text connection. */
+  static async setDefaultNativeConnectionId(id: string | null): Promise<void> {
+    if (id !== null) {
+      const existing = await this.getConnection(id);
+      if (!existing) {
+        throw new DefaultConnectionError(`Cannot set the default native connection: no connection with id '${id}' exists.`);
+      }
+      if (!isTextConnection(existing)) {
+        throw new DefaultConnectionError(
+          isAgentProvider(existing.provider)
+            ? `“${existing.name}” runs the ${existing.provider === 'codex' ? 'Codex' : 'Claude Code'} CLI, which cannot answer one-shot requests; pick a text connection as the native default.`
+            : `“${existing.name}” is not a text connection; pick a text connection as the native default.`,
+        );
+      }
+    }
+    EnvService.set('DEFAULT_NATIVE_CONNECTION_ID', id);
+  }
+
+  /** Which connection workflows, personas and one-shot requests run on, and why that one. */
+  static async resolveDefaultNative(): Promise<NativeDefaultResolution> {
+    const chosenId = this.getDefaultNativeConnectionId() ?? null;
+    const usable = async (id: string | undefined) => {
+      if (!id) return false;
+      const connection = await this.getConnection(id);
+      return !!connection && isConnectionActive(connection) && isTextConnection(connection);
+    };
+    const candidates: Array<[string | undefined, NativeDefaultSource]> = [
+      [chosenId ?? undefined, 'native'],
+      [this.getDefaultConnectionId(), 'starred'],
+      [process.env.DEFAULT_CONNECTION_ID, 'environment'],
+    ];
+    const tried = new Set<string>();
+    for (const [id, source] of candidates) {
+      if (!id || tried.has(id)) continue;
+      tried.add(id);
+      if (await usable(id)) return { chosenId, effectiveId: id, source };
+    }
+    const first = (await this.listConnections()).find((c) => isConnectionActive(c) && isTextConnection(c));
+    return first
+      ? { chosenId, effectiveId: first.id, source: 'first-active' }
+      : { chosenId, effectiveId: null, source: 'none' };
+  }
+
   /** Active text default for workflows, personas and one-shot requests. */
   static async getDefaultExecutorConnectionId(): Promise<string | undefined> {
-    for (const id of new Set([this.getDefaultConnectionId(), process.env.DEFAULT_CONNECTION_ID])) {
-      if (!id) continue;
-      const connection = await this.getConnection(id);
-      if (connection && isConnectionActive(connection) && isTextConnection(connection)) return id;
-    }
-    return (await this.listConnections()).find((c) => isConnectionActive(c) && isTextConnection(c))?.id;
+    return (await this.resolveDefaultNative()).effectiveId ?? undefined;
   }
 
   static async createDefaultExecutor(): Promise<LLMExecutor> {
