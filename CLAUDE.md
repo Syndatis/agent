@@ -324,6 +324,14 @@ Every server-backed command, `connections` and `personas` included (they no long
   (`sess_1000000000000_00000000`). Persona subagents still have no round cap
   (a reviewer may need hundreds of calls); the validator alone gets 40 rounds
   and 3 turns, after which the run proceeds on the static checks.
+- **Timings do not hide a repeat.** A tool names the top-level fields of its
+  JSON result that change between identical runs (`Tool.volatileResultFields`;
+  `shell_exec`: `elapsed_ms`), and the guard compares results without them.
+  The result, the transcript and what the model sees keep them. Nothing else
+  is stripped. A different `shell_exec` command counts as possible progress,
+  like an edit, so a check re-run after a shell edit starts its count over.
+  Before, fourteen identical `git log; cat README.md` calls in a row never
+  reached a nudge: each `elapsed_ms` differed (SACB baseline, 2026-11-21).
 - `fs_read` fills in a missing bound: `start_line` alone reads 400 lines,
   `end_line` alone reads from line 1, and a range that stops early names
   `next_start_line`. It refused `start_line` alone, which is what that
@@ -1767,6 +1775,30 @@ Invariants, each covered by `test/unit/CompactionPreservesThread.test.ts`:
   tokens but plans over the real history only; the caller appends it at
   dispatch, so including it here would show the model the same instruction
   twice.
+- **Every request's fixed text is counted.** `checkContextLimit` adds the
+  system prompt and the tool definitions (`requestOverheadTokens`) to the
+  history; the plan gives the history what they leave. A coding chat's 33
+  tool schemas were 8,474 tokens of a 65,536-token window that no estimate
+  included. Per-message counts are cached, so a check costs only the new
+  messages.
+- **A tool loop checks before each follow-up request**
+  (`compactBeforeFollowUp`, OpenAI-family executors): past 75% of the window
+  it compacts to half, the rule chats and workflow states apply before each
+  prompt. A single long turn had no check, so it grew until the provider
+  refused it: four SACB requests of 65,595–66,045 tokens against
+  65,536-token slots, each estimated above the window already. A compaction
+  that cannot get under 75% is not repeated in that turn.
+- **An empty reply after tool rounds continues the turn**
+  (`withEmptyResponseRetry`, `lib/turn-recovery.ts`). The retry keeps the
+  turn up to its last tool round with every call answered (or a compaction
+  summary written during it) and sends a `[recovery]` note: the reply was
+  discarded, the results above stand, these files were changed by
+  `fs_write` / `fs_edit`. Only a turn with no answered round starts over.
+  The three-attempt limit is unchanged; after the last one the finished
+  rounds stay in the history. The turn's start follows compaction. Before,
+  every retry went back to the turn's prompt: a reasoning-only reply that
+  filled the window after eighteen messages of work left two, and the model
+  read everything again with its edits on disk and no record of them.
 
 ###### Compaction has to survive a restart
 

@@ -198,6 +198,7 @@ async function missingParentDepth(resolved: string): Promise<number> {
 function createReadTool(): Tool {
   return {
     name: 'fs_read',
+    readOnly: true,
     description:
       `Read a file from disk. Three modes:\n` +
       `  • Full-file: omit start_line/end_line. The whole file is returned but only up to ${DEFAULT_MAX_READ_BYTES} bytes; files larger than that fail with the total line count so you can ask for a window.\n` +
@@ -668,6 +669,7 @@ export function quadraticConstruct(source: string): string | null {
 function createSearchTool(): Tool {
   return {
     name: 'fs_search',
+    readOnly: true,
     description:
       `Search for a regex INSIDE ONE file's contents and return each match with surrounding context lines (like grep on a single file). ` +
       `\`path\` MUST be a specific file — this does NOT list directories or find files by name (use fs_glob for that). ` +
@@ -799,6 +801,7 @@ function createSearchTool(): Tool {
 function createGlobTool(): Tool {
   return {
     name: 'fs_glob',
+    readOnly: true,
     description:
       'Find files and directories by name or path pattern — THE tool for exploring the project layout and locating files (think `ls` / `find`). ' +
       'Use it to list a directory (pattern `src/*`), find files by extension (`src/**/*.ts`), or locate a file whose exact path you do not know (`**/*BuildTool*`). ' +

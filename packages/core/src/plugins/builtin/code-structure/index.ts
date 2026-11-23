@@ -44,6 +44,6 @@ export function createCodeStructurePlugin(): NativePlugin {
       // for navigation-only access.
       [FILE_STRUCTURED_ABILITY]: readOnly,
     },
-    tools,
+    tools: tools.map((tool) => ({ ...tool, readOnly: tool.name !== 'replace_symbol' })),
   };
 }

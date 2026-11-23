@@ -828,6 +828,7 @@ export class ChatHistoryStore {
   ): Promise<{
     messages: Array<Record<string, unknown>>;
     agentConfig: Record<string, unknown> | null;
+    systemPrompt?: string;
     title?: string;
     eventLog?: string;
     /**
@@ -847,6 +848,7 @@ export class ChatHistoryStore {
     const db = this.assertReady();
     const row = await db.get<{
       message_history: string;
+      system_prompt: string | null;
       agent_config: string | null;
       title: string | null;
       event_log: string | null;
@@ -859,7 +861,7 @@ export class ChatHistoryStore {
       project_id: string | null;
       task_id: string | null;
     }>(
-      `SELECT message_history, agent_config, title, event_log, executor_history,
+      `SELECT message_history, system_prompt, agent_config, title, event_log, executor_history,
               project_id, task_id, activity_status, external_state, goal, created_at, updated_at FROM chat_history
          WHERE session_id = ?
          ORDER BY created_at DESC, id DESC
@@ -897,6 +899,7 @@ export class ChatHistoryStore {
     return {
       messages,
       agentConfig,
+      systemPrompt: row.system_prompt ?? undefined,
       title: row.title ?? undefined,
       eventLog: row.event_log ?? undefined,
       executorMessages,

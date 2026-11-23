@@ -1,5 +1,6 @@
 import BaseLLMExecutor from '../../src/classes/BaseLLMExecutor';
 import { Response, Tool } from '../../src/classes/LLMExecutor';
+import { createShellExecPlugin } from '../../src/plugins/builtin/shell-exec';
 
 /**
  * The loop guard lives in BaseLLMExecutor.executeTool: when the same tool call
@@ -328,5 +329,83 @@ describe('BaseLLMExecutor tool-repeat loop guard', () => {
     const other = String(await e.executeTool({ name: 'fs_write', arguments: { path: 'b.md', content: 'y' } }));
     expect(other).not.toContain('Refusing to run');
     expect(runs).toBe(runsAfterRefusal + 1);
+  });
+
+  it('compares results without the fields a tool declares volatile, and still delivers them', async () => {
+    let elapsed = 10;
+    const e = withTool({
+      name: 'run',
+      description: '',
+      parameters: [],
+      volatileResultFields: ['elapsed_ms'],
+      executor: async () => JSON.stringify({ ok: true, stdout: 'same', elapsed_ms: elapsed++ }, null, 2),
+    });
+    const call = { name: 'run', arguments: { command: 'git log' } };
+    const results: string[] = [];
+    for (let i = 0; i < 3; i++) results.push(String(await e.executeTool(call)));
+    expect(results[1]).not.toContain(NUDGE);
+    expect(results[2]).toContain(NUDGE);
+    expect(results.map((r) => JSON.parse(r.split('\n\n[loop guard]')[0]).elapsed_ms)).toEqual([10, 11, 12]);
+  });
+
+  it('still sees a change outside the volatile fields', async () => {
+    let n = 0;
+    const e = withTool({
+      name: 'run',
+      description: '',
+      parameters: [],
+      volatileResultFields: ['elapsed_ms'],
+      executor: async () => JSON.stringify({ ok: true, stdout: `line ${n}`, elapsed_ms: n++ }),
+    });
+    for (let i = 0; i < 4; i++) {
+      expect(String(await e.executeTool({ name: 'run', arguments: { command: 'tail log' } }))).not.toContain(NUDGE);
+    }
+  });
+
+  it('keeps comparing every field of a tool that declares none volatile', async () => {
+    let n = 0;
+    const e = withTool({
+      name: 'clock',
+      description: '',
+      parameters: [],
+      executor: async () => JSON.stringify({ ok: true, stdout: 'same', elapsed_ms: n++ }),
+    });
+    for (let i = 0; i < 4; i++) {
+      expect(String(await e.executeTool({ name: 'clock', arguments: {} }))).not.toContain(NUDGE);
+    }
+  });
+
+  it('catches the real shell_exec repeating one command whose only change is its timing', async () => {
+    const shell = createShellExecPlugin().tools[0];
+    const e = withTool(shell);
+    const call = { name: 'shell_exec', arguments: { command: 'printf same; sleep 0.01' } };
+    const results: string[] = [];
+    for (let i = 0; i < 3; i++) results.push(String(await e.executeTool(call)));
+    expect(results[2]).toContain(NUDGE);
+    for (const result of results) expect(result).toContain('"elapsed_ms"');
+  });
+
+  it('refuses the sixth identical shell command in a row but not one after a different command', async () => {
+    let runs = 0;
+    const e = withTool({
+      name: 'shell_exec',
+      description: '',
+      parameters: [],
+      volatileResultFields: ['elapsed_ms'],
+      executor: async (p) => {
+        runs++;
+        return JSON.stringify({ ok: true, command: p.command, stdout: 'unchanged', elapsed_ms: runs });
+      },
+    });
+    const check = { name: 'shell_exec', arguments: { command: 'npm test' } };
+    for (let round = 0; round < 8; round++) {
+      expect(String(await e.executeTool(check))).not.toContain('Refusing to run');
+      await e.executeTool({ name: 'shell_exec', arguments: { command: `sed -i 's/a/b${round}/' src.ts` } });
+    }
+    const loop = { name: 'shell_exec', arguments: { command: 'git log --oneline -20' } };
+    for (let i = 0; i < 6; i++) expect(String(await e.executeTool(loop))).not.toContain('Refusing to run');
+    const before = runs;
+    expect(String(await e.executeTool(loop))).toContain('Refusing to run');
+    expect(runs).toBe(before);
   });
 });

@@ -28,6 +28,7 @@ function createShellExecTool(): Tool {
     name: 'shell_exec',
     description:
       'Run a shell command via /bin/sh -c. Returns stdout, stderr and exitCode. Use this instead of Serena `execute_shell_command` whenever you just need to run something — no language server, no project activation, no extra latency.',
+    volatileResultFields: ['elapsed_ms'],
     parameters: [
       { name: 'command', type: 'string', description: 'Command to execute. Pipes, redirects and shell builtins are supported.', required: true },
       {

@@ -60,6 +60,8 @@ export type MessageAttachments = {
 export type ToolExecutionResult = {
     content: string;
     images?: MessageImage[];
+    /** Client-only result details; providers receive content and images. */
+    metadata?: Record<string, unknown>;
     /**
      * When true, the executor finishes the current turn as soon as the tool
      * batch this call belongs to has been answered, instead of asking the
@@ -74,6 +76,8 @@ export type ToolExecutionResult = {
 
 export type Tool = {
     name: string;
+    /** Safe to overlap with other reads; never set this on a mutating tool. */
+    readOnly?: boolean;
     description?: string;
     parameters: ToolParameter[];
     /** A call that can stop early reads its abort signal with `getToolAbortSignal()` (lib/tool-abort). */
@@ -85,6 +89,13 @@ export type Tool = {
      * explicitly wins over this default.
      */
     endsTurn?: boolean;
+    /**
+     * Top-level fields of this tool's JSON-object result that change between
+     * identical runs, such as a measured duration. The loop guard leaves them
+     * out when it compares two results; the result itself, the transcript and
+     * what the model sees keep them.
+     */
+    volatileResultFields?: readonly string[];
 }
 
 export type NormalMessage = {
@@ -179,6 +190,7 @@ export type Message = NormalMessage | ToolCallMessage | ToolMessage | AgentReque
 export type LLMParams = {
     model?: string,
     reasoning_effort?: string,
+    parallel_tool_calls?: boolean,
     temperature?: number,
     max_completion_tokens?: number,
     top_p?: number,

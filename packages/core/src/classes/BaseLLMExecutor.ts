@@ -15,6 +15,7 @@ import {
 } from "../lib/token-counting/TokenCalibrationStore.js";
 import type { TokenUsage, ContextLimitCheck, ContextCondensationResult, TokenTrackingStatus } from "../lib/token-counting/types.js";
 import { getToolAbortSignal, runWithToolAbortSignal } from '../lib/tool-abort.js';
+import { recoveryPrompt, resumePoint } from '../lib/turn-recovery.js';
 import { getEffectiveWorkingDirectory } from '../lib/working-directory.js';
 import { FileService } from '../services/FileService.js';
 import type { ConnectionModalities, RetryPolicy } from '../types/connection.js';
@@ -717,9 +718,34 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         return /(?:^|_)(?:poll|wait|status|ready)(?:$|_)/i.test(toolName);
     }
 
-    /** Successful calls that constitute progress between verify attempts. */
+    /**
+     * Successful calls that constitute progress between verify attempts. A
+     * shell command can edit files too, so a different one counts; the same
+     * command repeated does not.
+     */
     private static isMutationTool(toolName: string): boolean {
-        return /^(?:fs_(?:write|edit)|(?:create|update|delete|save|apply|patch)_|transition_to_)/i.test(toolName);
+        return /^(?:fs_(?:write|edit)|shell_exec$|(?:create|update|delete|save|apply|patch)_|transition_to_)/i.test(toolName);
+    }
+
+    /**
+     * The result text the guard compares: the raw text, or for a tool that
+     * declares {@link Tool.volatileResultFields}, its JSON object without
+     * them. Timings made fourteen identical `shell_exec` results look new
+     * (baseline scheduler-triage2-10), so their count never reached a nudge.
+     */
+    private static comparableResult(tool: Tool, rawText: string): string {
+        const fields = tool.volatileResultFields;
+        if (!fields || fields.length === 0) return rawText;
+        let parsed: unknown;
+        try {
+            parsed = JSON.parse(rawText);
+        } catch {
+            return rawText;
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return rawText;
+        const stable: Record<string, unknown> = { ...(parsed as Record<string, unknown>) };
+        for (const field of fields) delete stable[field];
+        return JSON.stringify(BaseLLMExecutor.canonicalJson(stable));
     }
 
     private static hashResult(s: string): string {
@@ -730,15 +756,16 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
     }
 
     /**
-     * Record a call's raw result and return how many times in a row this exact
+     * Record a call's result and return how many times in a row this exact
      * call has produced this exact result (1 = first time / not a repeat).
-     * Hashes the RAW result, before truncation, so a per-call log marker in the
-     * truncated text can't mask a genuine repeat.
+     * Hashes the result before truncation, so a per-call log marker in the
+     * truncated text can't mask a genuine repeat, and without the fields the
+     * tool declares volatile ({@link comparableResult}).
      */
-    private noteRepeat(toolCall: ToolCall, rawText: string): number {
+    private noteRepeat(toolCall: ToolCall, comparable: string): number {
         if (BaseLLMExecutor.isRepeatExempt(toolCall.name)) return 1;
         const key = this.repeatKey(toolCall);
-        const hash = BaseLLMExecutor.hashResult(rawText);
+        const hash = BaseLLMExecutor.hashResult(comparable);
         const now = this.repeatClock;
         const prev = this.repeatGuard.get(key);
         const consecutive =
@@ -856,7 +883,9 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
     async execute(prompt: string, attachments?: MessageAttachments): Promise<Response> {
         this.beginTurn();
         const gated = this.applyModalityGate(prompt, attachments);
-        return this.withEmptyResponseRetry(() => this.withProviderRetry(() => this.performExecute(gated.prompt, gated.attachments)));
+        return this.withEmptyResponseRetry((resume) => this.withProviderRetry(() =>
+            resume === undefined ? this.performExecute(gated.prompt, gated.attachments) : this.performExecute(resume),
+        ));
     }
 
     async executeStreaming(
@@ -866,9 +895,11 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
     ): Promise<Response> {
         this.beginTurn();
         const gated = this.applyModalityGate(prompt, attachments);
-        return this.withEmptyResponseRetry(() =>
-            this.withProviderRetry(() => this.performExecuteStreaming(gated.prompt, chunkHandler, gated.attachments)),
-        );
+        return this.withEmptyResponseRetry((resume) => this.withProviderRetry(() =>
+            resume === undefined
+                ? this.performExecuteStreaming(gated.prompt, chunkHandler, gated.attachments)
+                : this.performExecuteStreaming(resume, chunkHandler),
+        ));
     }
 
     private async withProviderRetry(attempt: () => Promise<Response>): Promise<Response> {
@@ -915,37 +946,84 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
      * Run a completion, retrying while the provider returns nothing.
      *
      * Each attempt appends its own assistant message, so a failed attempt is
-     * rolled back to the previous message record before retrying — otherwise the
-     * retry would be conditioned on the empty turn it is trying to replace, and
-     * the history would accumulate blank assistant turns.
+     * rolled back before retrying — otherwise the retry would be conditioned
+     * on the empty turn it is trying to replace, and the history would
+     * accumulate blank assistant turns.
+     *
+     * The rollback stops at the turn's last answered tool round, and the
+     * retry continues from there with a note saying so (lib/turn-recovery).
+     * Only a turn without one starts over from its prompt. The attempt count
+     * is the same either way.
      */
-    private async withEmptyResponseRetry(attempt: () => Promise<Response>): Promise<Response> {
-        const mark = this.messages.length;
-        for (let tries = 1; tries <= EMPTY_RESPONSE_ATTEMPTS; tries++) {
-            const response = await attempt();
-            if (!this.isEmptyResponse(response)) return response;
-            // Interruption looks like an empty turn; that is a stop, not a fault.
-            if (this.isInterrupted) return response;
+    private async withEmptyResponseRetry(attempt: (resume?: string) => Promise<Response>): Promise<Response> {
+        const depth = this.turnStarts.push(this.messages.length) - 1;
+        try {
+            let resume: string | undefined;
+            for (let tries = 1; tries <= EMPTY_RESPONSE_ATTEMPTS; tries++) {
+                const response = await attempt(resume);
+                if (!this.isEmptyResponse(response)) return response;
+                // Interruption looks like an empty turn; that is a stop, not a fault.
+                if (this.isInterrupted) return response;
 
-            this.messages.length = Math.min(this.messages.length, mark);
-            const notice =
-                `Provider returned an empty response (attempt ${tries}/${EMPTY_RESPONSE_ATTEMPTS})` +
-                (tries < EMPTY_RESPONSE_ATTEMPTS ? '; retrying from the previous message.' : '.');
-            console.warn(`[${this.getName()}] ${notice}`);
-            // The retry has to be visible where the user is looking. A console
-            // line is not: a dead provider once cost three attempts at ten
-            // minutes each with nothing in the transcript until the final
-            // error. The failure itself is reported by the throw below, so
-            // only the retries are announced here.
-            if (tries < EMPTY_RESPONSE_ATTEMPTS) {
-                this.instrumentation?.emit({
-                    type: InstrumentationEventType.PromptExecutionError,
-                    data: notice,
-                    emitter: this.getName(),
-                });
+                const start = this.turnStarts[depth];
+                const kept = resumePoint(this.messages, start);
+                this.messages.length = Math.min(this.messages.length, kept);
+                resume = kept > start ? recoveryPrompt(this.messages, start, kept) : undefined;
+                const notice =
+                    `Provider returned an empty response (attempt ${tries}/${EMPTY_RESPONSE_ATTEMPTS})` +
+                    (tries === EMPTY_RESPONSE_ATTEMPTS
+                        ? '.'
+                        : resume
+                            ? '; continuing from the last completed tool results.'
+                            : '; retrying from the previous message.');
+                console.warn(`[${this.getName()}] ${notice}`);
+                // The retry has to be visible where the user is looking. A console
+                // line is not: a dead provider once cost three attempts at ten
+                // minutes each with nothing in the transcript until the final
+                // error. The failure itself is reported by the throw below, so
+                // only the retries are announced here.
+                if (tries < EMPTY_RESPONSE_ATTEMPTS) {
+                    this.instrumentation?.emit({
+                        type: InstrumentationEventType.PromptExecutionError,
+                        data: notice,
+                        emitter: this.getName(),
+                    });
+                    if (resume) await this.compactBeforeFollowUp();
+                }
             }
+            throw new EmptyResponseError(EMPTY_RESPONSE_ATTEMPTS);
+        } finally {
+            this.turnStarts.length = depth;
         }
-        throw new EmptyResponseError(EMPTY_RESPONSE_ATTEMPTS);
+    }
+
+    /**
+     * Where each running turn's own messages begin in `messages`, innermost
+     * last: a workflow can run on this executor inside one of its tool calls.
+     * Compaction keeps the innermost one pointing at the same message.
+     */
+    private readonly turnStarts: number[] = [];
+
+    /**
+     * Point the innermost running turn's start into a rebuilt history: at its
+     * opening message if that was kept, else at the summary that took it in.
+     */
+    private keepTurnStart(previous: readonly Message[], next: readonly Message[]): void {
+        const top = this.turnStarts.length - 1;
+        if (top < 0) return;
+        const start = this.turnStarts[top];
+        if (start >= previous.length) {
+            this.turnStarts[top] = next.length;
+            return;
+        }
+        const kept = next.indexOf(previous[start]);
+        if (kept >= 0) {
+            this.turnStarts[top] = kept;
+            return;
+        }
+        const before = new Set(previous);
+        const summary = next.findIndex((message) => !before.has(message));
+        this.turnStarts[top] = summary >= 0 ? summary : next.length;
     }
 
     async executeTool(toolCall: ToolCall): Promise<string | ToolExecutionResult> {
@@ -1005,7 +1083,7 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
                 this.lastMutationKey = key;
             }
             const rawText = typeof raw === 'string' ? raw : (raw.content ?? '');
-            const repeats = this.noteRepeat(toolCall, rawText);
+            const repeats = this.noteRepeat(toolCall, BaseLLMExecutor.comparableResult(tool, rawText));
             const repeatNudge = this.loopNudge(toolCall, repeats);
             const streakNudge = this.noteStreak(toolCall, rawText);
             const nudges = repeatNudge + streakNudge;
@@ -1037,9 +1115,10 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             const out: ToolExecutionResult = raw.images && raw.images.length > 0
                 ? { content: text, images: raw.images }
                 : { content: text };
+            if (raw.metadata) out.metadata = raw.metadata;
             this.instrumentation?.emit({
                 type: InstrumentationEventType.ToolCallFinished,
-                data: { toolCall: eventToolCall, result: out.images ? `${text}\n[+${out.images.length} image(s)]` : text },
+                data: { toolCall: eventToolCall, result: out.images ? `${text}\n[+${out.images.length} image(s)]` : text, ...(raw.metadata ? { metadata: raw.metadata } : {}) },
                 emitter: this.getName(),
             });
             return out;
@@ -1075,6 +1154,7 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         this.turnEndRequestedBy = null;
         this.loopStoppedBy = null;
         this.streak = { name: '', count: 0 };
+        this.followUpCompactionStuck = false;
     }
 
     /** Whether this call's success ends the turn: the result's say wins over the tool's default. */
@@ -1529,10 +1609,35 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         return await this.estimateTokensForMessages(messages);
     }
 
+    /**
+     * Counts of messages already counted, so the context check before every
+     * follow-up request counts only the new ones: recounting a near-full
+     * 1M-token history blocked the event loop for 2–3 s a round. Keyed by the
+     * message object; the shape catches one edited in place.
+     */
+    private readonly messageTokens = new WeakMap<Message, { model: string; shape: string; tokens: number }>();
+
+    private static messageShape(message: Message): string {
+        const m = message as { role: string; content?: unknown; thinking?: unknown; tool_calls?: unknown };
+        return JSON.stringify([m.role, m.content, m.thinking, m.tool_calls]);
+    }
+
     async estimateTokensForMessages(messages: Message[]): Promise<number> {
         try {
             const model = this.getModel() || 'gpt-3.5-turbo';
-            return await this.tokenService.countTokensForMessages(messages, model);
+            let total = 0;
+            for (const message of messages) {
+                const shape = BaseLLMExecutor.messageShape(message);
+                const known = this.messageTokens.get(message);
+                if (known && known.model === model && known.shape === shape) {
+                    total += known.tokens;
+                    continue;
+                }
+                const tokens = await this.tokenService.countTokensForMessages([message], model);
+                this.messageTokens.set(message, { model, shape, tokens });
+                total += tokens;
+            }
+            return total;
         } catch (error) {
             console.warn('Token counting failed, using approximation:', error);
             // Fallback to character-based estimation
@@ -1564,6 +1669,67 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         return this.maxContextSize;
     }
 
+    /** The last {@link requestOverheadTokens} count, keyed by the text it counted. */
+    private overheadMemo: { model: string; system: string; tools: string; tokens: number } | null = null;
+
+    /**
+     * Tokens every request spends besides the history: the system prompt and
+     * the tool definitions (none when an alternate tool provider writes the
+     * tools into the system prompt instead). The context check counted the
+     * history alone, so a coding chat's 33 tool schemas, 8,474 tokens by our
+     * count of a 65,536-token window, were never part of any estimate.
+     */
+    protected async requestOverheadTokens(model: string): Promise<number> {
+        const system = this.getSystemPrompt() ?? '';
+        const definitions = this.alternateToolProvider ? [] : this.getTools();
+        let tools = '';
+        try {
+            if (definitions.length) tools = JSON.stringify(definitions.map((tool) => this.toolToOpenAIFormat(tool)));
+        } catch {
+            // A schema JSON cannot carry is left out of the count, not allowed to fail the check.
+        }
+        const memo = this.overheadMemo;
+        if (memo && memo.model === model && memo.system === system && memo.tools === tools) return memo.tokens;
+        const tokens = await this.tokenService.countTokens(system, model) + await this.tokenService.countTokens(tools, model);
+        this.overheadMemo = { model, system, tools, tokens };
+        return tokens;
+    }
+
+    /** Share of the window past which an automatic follow-up compacts first. */
+    private static readonly FOLLOW_UP_COMPACT_AT = 0.75;
+    /** Set when a follow-up compaction this turn could not get under the trigger. */
+    private followUpCompactionStuck = false;
+
+    /**
+     * Before an automatic follow-up request (the next completion after a tool
+     * round), compact when the request would fill three quarters of the
+     * window, aiming at half: the rule chats and workflow states already
+     * apply before each prompt (ChatSession / StateMachineAgent
+     * `maybeCompactBeforeSend`). A tool loop had no check at all, so one long
+     * turn grew until the provider refused it: four SACB requests of
+     * 65,595–66,045 tokens against 65,536-token slots, each already estimated
+     * above the window, and the rounds before them left the model little room
+     * to answer. A compaction that cannot get under the trigger is not tried
+     * again this turn; the reactive overflow path still stands behind it.
+     * Never throws.
+     */
+    protected async compactBeforeFollowUp(): Promise<void> {
+        const window = this.maxContextSize;
+        if (!window || window <= 0 || this.followUpCompactionStuck) return;
+        try {
+            const trigger = window * BaseLLMExecutor.FOLLOW_UP_COMPACT_AT;
+            const check = await this.checkContextLimit();
+            if (check.estimatedTokens < trigger) return;
+            const result = await this.condenseContextIfNeeded('', { targetTokenLimit: Math.max(1024, Math.floor(window * 0.5)) });
+            if (result.condensingApplied && result.condensedTokens >= trigger) this.followUpCompactionStuck = true;
+        } catch (error) {
+            console.warn(
+                `[${this.getName()}] compaction before a follow-up request failed:`,
+                error instanceof Error ? error.message : error,
+            );
+        }
+    }
+
     async checkContextLimit(prompt?: string): Promise<ContextLimitCheck> {
         if (!this.maxContextSize) {
             return {
@@ -1580,7 +1746,8 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             this.messages;
 
         const model = this.getModel() || 'gpt-3.5-turbo';
-        const rawEstimate = await this.estimateTokensForMessages(messages);
+        const fixed = await this.requestOverheadTokens(model);
+        const rawEstimate = fixed + await this.estimateTokensForMessages(messages);
 
         // Apply the per-model calibration ratio so the trigger is
         // measured against the provider's real prompt size rather
@@ -1601,13 +1768,13 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         // The budget is in the provider's tokens; the plan is cut in ours. A
         // plan against the uncalibrated budget kept a ~1.8×-too-large tail —
         // with the history at twice the target, everything "fit" and nothing
-        // was summarised.
+        // was summarised. The history gets what the per-request text leaves.
         const condensingPlan = willExceedLimit ?
             await this.tokenService.estimateWithCondensing(
                 this.messages,
                 prompt || '',
                 model,
-                Math.floor(this.maxContextSize / (calibrationRatio > 0 ? calibrationRatio : 1)),
+                Math.max(0, Math.floor(this.maxContextSize / (calibrationRatio > 0 ? calibrationRatio : 1)) - fixed),
             ) :
             undefined;
 
@@ -1742,6 +1909,7 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
                     `[BaseLLMExecutor] Scrubbed ${condensedMessages.length - scrubbed.length} stray system message(s) from condensed history.`,
                 );
             }
+            this.keepTurnStart(this.messages, scrubbed);
             this.messages = scrubbed;
 
             // Measure the result the SAME way `checkContextLimit` measured the
@@ -1750,10 +1918,9 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             // calibration ratio alone: a compaction that removed nothing at
             // all still looked like it had halved the context, which is
             // exactly how a no-op stayed invisible.
-            const condensedRaw = await this.estimateTokensForMessages(this.messages);
-            const condensedTokens = Math.ceil(
-                condensedRaw * this.calibrationStore.getRatio(this.getModel() || 'gpt-3.5-turbo'),
-            );
+            const model = this.getModel() || 'gpt-3.5-turbo';
+            const condensedRaw = await this.requestOverheadTokens(model) + await this.estimateTokensForMessages(this.messages);
+            const condensedTokens = Math.ceil(condensedRaw * this.calibrationStore.getRatio(model));
 
             // Emit instrumentation event
             this.instrumentation?.emit({
@@ -2494,7 +2661,8 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
     }
 
     /**
-     * Helper method to convert tool to OpenAI format for token counting
+     * Helper method to convert tool to OpenAI format for token counting: the
+     * whole parameter schema, as `OpenAILLMExecutor.toOpenAITool` sends it.
      */
     private toolToOpenAIFormat(tool: Tool): any {
         return {
@@ -2505,10 +2673,8 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
                 parameters: {
                     type: "object",
                     properties: tool.parameters.reduce((acc, param) => {
-                        acc[param.name] = {
-                            type: param.type,
-                            description: param.description,
-                        };
+                        const { name: _name, required: _required, longForm: _longForm, ...schema } = param;
+                        acc[param.name] = schema;
                         return acc;
                     }, {} as any),
                     required: tool.parameters.filter(p => p.required).map(p => p.name)

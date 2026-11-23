@@ -217,6 +217,7 @@ export class SessionManager {
       provider: connection.provider,
       mcpServers: params.mcpServers ?? [],
       nativePlugins: params.nativePlugins ?? [],
+      toolProfile: params.toolProfile,
       workflows: params.workflows ?? [],
       projectDirectory: workingDirectory,
       // Persisted so a resumed chat keeps narrating (or not) the way it
@@ -261,6 +262,7 @@ export class SessionManager {
       codingModels: (provider) => getExecutorModels(provider),
       descriptiveMode,
       systemPrompt: params.systemPrompt,
+      toolProfile: params.toolProfile,
       historyStore: this.chatHistoryStore,
       workingDirectory,
       agentConfig,
@@ -549,7 +551,7 @@ export class SessionManager {
     // `content`, the model came back knowing almost nothing. Rebuild the
     // wire shape instead.
     const systemPrompt = cfg.coordinator === true ? COORDINATOR_PROMPT
-      : typeof cfg.systemPrompt === 'string' ? cfg.systemPrompt : undefined;
+      : history.systemPrompt ?? (typeof cfg.systemPrompt === 'string' ? cfg.systemPrompt : undefined);
     if (cfg.coordinator === true) cfg.systemPrompt = systemPrompt;
     if (systemPrompt) executor.setSystemPrompt(systemPrompt);
     const exMsgs = executor.getMessages();
@@ -703,6 +705,7 @@ export class SessionManager {
         taskId: history.taskId,
       }),
       systemPrompt,
+      toolProfile: cfg.toolProfile === 'coding' || cfg.toolProfile === 'parallel' ? cfg.toolProfile : undefined,
       historyStore: this.chatHistoryStore,
       workingDirectory,
       agentConfig: cfg,

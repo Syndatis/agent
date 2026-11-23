@@ -1,3 +1,5 @@
+import { applyCodingToolProfile, CODING_GUIDANCE, PARALLEL_READ_GUIDANCE } from '../../../src/sessions/coding-profile.js';
+import OpenAILLMExecutor from '@syndatis-agent/core/classes/OpenAILLMExecutor';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -284,4 +286,49 @@ test('generating a title for a CLI chat uses the default text connection', async
   expect((await request(app).post(`/api/chat-history/sessions/${id}/title`).expect(200)).body.title).toBe('Codex chat about flaky tests');
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ id: 'text' }));
   expect(manager.getSession(id)!.getHead().title).toBe('Codex chat about flaky tests');
+});
+
+
+test.each(['coding', 'parallel'] as const)('%s profile and guidance survive a stored chat reload', async (profile) => {
+  const executors: OpenAILLMExecutor[] = [];
+  vi.spyOn(ConnectionService, 'createExecutor').mockImplementation(async () => {
+    const executor = new OpenAILLMExecutor('unused'); executors.push(executor); return executor;
+  });
+  const id = await manager.createChatSession({ connectionId: 'text', projectDirectory: dir,
+    toolProfile: profile, descriptiveMode: false, systemPrompt: 'Fix the project.' });
+  await manager.getSession(id)!.flush();
+  expect((await store.getHistory(id)).agentConfig).toMatchObject({ toolProfile: profile });
+  expect(!!executors.at(-1)?.getTool('tools_discover')).toBe(profile === 'coding');
+  expect(executors.at(-1)?.getSystemPrompt()).toContain('independent file reads');
+  await manager.shutdown();
+  manager = new SessionManager({ getExecution: async () => undefined, hydrateExecutionFromRow: async () => undefined } as never, store);
+  await manager.getOrResumeSession(id);
+  expect(!!executors.at(-1)?.getTool('tools_discover')).toBe(profile === 'coding');
+  const prompt = executors.at(-1)?.getSystemPrompt() ?? '';
+  expect(prompt).toContain('Fix the project.');
+  expect(prompt.match(/independent file reads/g)).toHaveLength(1);
+});
+
+
+test.each(['parallel', 'coding'] as const)('%s API preset matches the measured model payload', async (profile) => {
+  const executors: OpenAILLMExecutor[] = [];
+  vi.spyOn(ConnectionService, 'createExecutor').mockImplementation(async () => {
+    const executor = new OpenAILLMExecutor('unused');
+    executor.setParams({ model: 'local', temperature: 0 });
+    executors.push(executor); return executor;
+  });
+  const base = 'Fix the project.';
+  const options = { connectionId: 'text', projectDirectory: dir, descriptiveMode: false,
+    nativePlugins: ['file-system', 'shell-exec', 'code-structure'], systemPrompt: base };
+  await manager.createChatSession(options);
+  const measured = executors.at(-1)!;
+  if (profile === 'coding') applyCodingToolProfile(measured, dir);
+  measured.setSystemPrompt(base + (profile === 'parallel' ? ' ' + PARALLEL_READ_GUIDANCE : '\n\n' + CODING_GUIDANCE));
+  measured.setParams({ ...measured.getParams(), parallel_tool_calls: true });
+  await manager.createChatSession({ ...options, toolProfile: profile });
+  const native = executors.at(-1)!;
+  const wire = (executor: OpenAILLMExecutor) => (executor as unknown as {
+    chatParams(input: unknown): unknown;
+  }).chatParams([{ role: 'system', content: executor.getSystemPrompt() }, { role: 'user', content: 'Fix the task.' }]);
+  expect(wire(native)).toEqual(wire(measured));
 });

@@ -221,6 +221,7 @@ export type CreateSessionParams =
       taskId?: string;
       mcpServers?: string[];
       nativePlugins?: string[];
+      toolProfile?: 'default' | 'parallel' | 'coding';
       workflows?: ChatWorkflowToolSpec[];
       /**
        * Require a `wfDescription` on every tool call in the chat and its

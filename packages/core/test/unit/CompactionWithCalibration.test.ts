@@ -75,9 +75,10 @@ class CalibratedFakeExecutor extends BaseLLMExecutor {
     // then read the segment estimate.
     this.messages.push({ role: 'user', content: prompt });
 
-    // Re-estimate from current messages: this is the segment-derived
-    // estimate updateUsageFromHistory will see post-response.
-    const tikTokenEstimate = await this.estimateTokensForMessages(this.messages);
+    // Re-estimate what the provider receives: the system prompt and tool
+    // definitions as well as the history, as checkContextLimit counts it.
+    const tikTokenEstimate =
+      await this.requestOverheadTokens(this.getModel() || 'syndatis') + await this.estimateTokensForMessages(this.messages);
     const realPrompt = Math.ceil(tikTokenEstimate * PROVIDER_RATIO);
     this.reportedRealPromptTokens.push(realPrompt);
 

@@ -1,3 +1,4 @@
+import { applyCodingToolProfile, CODING_GUIDANCE, enableParallelToolCalls, PARALLEL_READ_GUIDANCE } from './coding-profile.js';
 import * as path from 'path';
 
 import { wrapToolForDescriptive } from '@syndatis-agent/core/agents/descriptive-tool';
@@ -77,6 +78,7 @@ export interface ChatSessionOptions {
   title?: string;
   workspaceContext?: () => Promise<string>;
   savedActivity?: { status?: string; createdAt?: string; updatedAt?: string };
+  toolProfile?: 'default' | 'parallel' | 'coding';
   systemPrompt?: string;
   /** See CreateChatSessionParams.descriptiveMode. Undefined means on. */
   descriptiveMode?: boolean;
@@ -346,6 +348,11 @@ export class ChatSession extends Session {
     this.codingModels = options.codingModels;
     this.descriptiveMode = options.descriptiveMode !== false;
     this.syncNotesTools();
+    if (options.toolProfile === 'coding' || options.toolProfile === 'parallel') enableParallelToolCalls(this.executor);
+    if (options.toolProfile === 'coding') {
+      applyCodingToolProfile(this.executor, options.workingDirectory, (tool) =>
+        this.descriptiveMode ? wrapToolForDescriptive(tool) : tool);
+    }
     this.historyMeta = {
       agentConfig: options.agentConfig,
       modelName: options.modelName,
@@ -355,6 +362,11 @@ export class ChatSession extends Session {
 
     if (options.systemPrompt) {
       this.executor.setSystemPrompt(options.systemPrompt);
+    }
+    if (options.toolProfile === 'coding') {
+      this.executor.setSystemPrompt(`${this.executor.getSystemPrompt() ?? ''}\n\n${CODING_GUIDANCE}`);
+    } else if (options.toolProfile === 'parallel') {
+      this.executor.setSystemPrompt(`${this.executor.getSystemPrompt() ?? ''} ${PARALLEL_READ_GUIDANCE}`);
     }
     // Snapshot the executor's BASE prompt (configured or built-in default)
     // so per-turn project-context injection can compose against it without
@@ -433,7 +445,7 @@ export class ChatSession extends Session {
       const id = this.toolEvents.result(rawId, String(name), event.emitter);
       const prev = this.turnToolCalls.get(id) ?? { id, name };
       this.turnToolCalls.set(id, { ...prev, id, name, result: d.result, error: d.error });
-      this.emit({ type: 'tool_result', data: { id, name, result: d.result, error: d.error } });
+      this.emit({ type: 'tool_result', data: { id, name, result: d.result, error: d.error, ...(d.metadata ? { metadata: d.metadata } : {}) } });
       // Every completed tool call is meaningful progress — checkpoint the
       // in-flight turn unconditionally (a council run's report survives
       // even if the turn later dies).

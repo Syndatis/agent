@@ -98,6 +98,8 @@ export interface CreateChatSessionParams {
    * Empty or undefined means no plugin tools.
    */
   nativePlugins?: string[];
+  /** Starts with coding tools and discovers other configured tools on demand. */
+  toolProfile?: 'default' | 'parallel' | 'coding';
   /**
    * Require a `wfDescription` on every tool call — the chat's own tools and
    * those of any subagent it delegates to — so transcript rows read as what

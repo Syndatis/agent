@@ -1,3 +1,4 @@
+import { mapToolCalls } from '../lib/tool-batch.js';
 import { Ajv } from "ajv";
 import type { AnySchema } from "ajv";
 import OpenAI, { RateLimitError } from "openai";
@@ -691,16 +692,12 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
         let filterInterrupted = false;
         let interruptionReason: string | null = null;
 
-        for (const toolCall of parsedResponse.tool_calls) {
+        const runCall = async (toolCall: ToolCall): Promise<string | ToolExecutionResult> => {
             try {
                 if (!toolCall.name || toolCall.name.trim().length === 0) {
                     // Malformed tool call — answer the slot with an
                     // error message so the constraint stays satisfied.
-                    recordToolMessage(
-                        toolCall.id,
-                        '[TOOL_ERROR] No tool name provided. Re-emit the tool call with a name field, or call a different tool.',
-                    );
-                    continue;
+                    return '[TOOL_ERROR] No tool name provided. Re-emit the tool call with a name field, or call a different tool.';
                 }
 
                 const allowToolUse = this.toolUseFilter(toolCall);
@@ -716,11 +713,10 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
                         // doesn't violate the tool_calls invariant.
                         filterInterrupted = true;
                         interruptionReason = this.interruptReason ?? interruptionReason;
-                        recordToolMessage(toolCall.id, `[INTERRUPTED] ${this.interruptReason ?? 'Execution interrupted by user'}`);
+                        return `[INTERRUPTED] ${this.interruptReason ?? 'Execution interrupted by user'}`;
                     } else {
-                        recordToolMessage(toolCall.id, `[FILTERED] ${allowToolUse.response}`);
+                        return `[FILTERED] ${allowToolUse.response}`;
                     }
-                    continue;
                 }
 
                 this.instrumentation?.emit({
@@ -736,7 +732,7 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
                     const errorMsg = error instanceof Error ? error.message : String(error);
                     toolResp = `[TOOL_ERROR] ${toolCall.name} failed: ${errorMsg}`;
                 }
-                recordToolMessage(toolCall.id, toolResp);
+                return toolResp;
             } catch (error) {
                 this.instrumentation?.emit({
                     type: InstrumentationEventType.PromptExecutionError,
@@ -746,9 +742,25 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
                 // Even on unexpected error, satisfy the slot so the
                 // history stays valid for the caller's recovery path.
                 const errorMsg = error instanceof Error ? error.message : String(error);
-                recordToolMessage(toolCall.id, `[TOOL_ERROR] ${toolCall.name}: ${errorMsg}`);
+                return `[TOOL_ERROR] ${toolCall.name}: ${errorMsg}`;
             }
-        }
+        };
+        const calls = parsedResponse.tool_calls;
+        const completed = new Map<ToolCall, string | ToolExecutionResult>();
+        let nextResult = 0;
+        await mapToolCalls(calls, (call) => {
+            const tool = this.getTool(call.name);
+            return tool?.readOnly === true && tool.endsTurn !== true;
+        }, async (call) => {
+            const result = await runCall(call);
+            completed.set(call, result);
+            while (nextResult < calls.length && completed.has(calls[nextResult])) {
+                const ready = calls[nextResult++];
+                recordToolMessage(ready.id, completed.get(ready)!);
+                completed.delete(ready);
+            }
+            return result;
+        });
 
         if (filterInterrupted) {
             return {
@@ -774,6 +786,7 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
             data: { followUp: true, streaming: !!chunkHandler, toolResults: parsedResponse.tool_calls.length },
             emitter: this.getName(),
         });
+        await this.compactBeforeFollowUp();
         const convertedMessages = this.buildInput(this.prepareMessageHistory());
         return chunkHandler
             ? await this.doExecPromptStreaming(convertedMessages, chunkHandler)
