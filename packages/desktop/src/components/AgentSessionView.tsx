@@ -33,12 +33,15 @@ import {
   type ToolCallEntry as SharedToolCallEntry,
   type SessionSnapshotLike,
   type ChatGoal,
+  type DeliveryMode,
   type ExecutorModelCatalog,
+  type QueuedMessage,
   type SessionAttachment,
   type ViewState as SharedViewState,
+  goalAgentOf,
   sessionKindLabel,
 } from '@syndatis-agent/session-view';
-import React, { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 
 
@@ -49,9 +52,11 @@ import { runsOnLabel } from '../lib/agent-labels';
 import {
   SessionEvent,
   SessionSnapshot,
+  cancelQueuedMessage,
   compactSession,
   deleteAgentSession,
   getAgentSession,
+  getEarlierEvents,
   getExecutorModels,
   getRunEvents,
   getSessionEvent,
@@ -63,6 +68,7 @@ import {
   setSessionWorkingDirectory,
   subscribeSession,
 } from '../lib/api';
+import { EarlierHistory, type EarlierPage } from '../lib/earlier-history';
 import { errorText } from '../lib/error-text';
 import { todoCallFinished } from '../lib/todo-events';
 import { todoCallList, todoTitlesByList } from '../lib/todo-tree';
@@ -80,6 +86,7 @@ import OutlineTree from './OutlineTree';
 import ProjectDashboardLink from './ProjectDashboardLink';
 import ProjectFolderView, { readDeliverablesOnly, writeDeliverablesOnly } from './ProjectFolderView';
 import RecentArtifacts from './RecentArtifacts';
+import { ReflectControl, ReflectIcon, ReflectionBanner, reflectionTargetOf } from './Reflection';
 import {
   SessionViewState,
   applySessionEvent,
@@ -99,6 +106,7 @@ export interface AgentSessionViewProps {
   onClosed?: (sessionId: string) => void;
   onOpenSession?: (sessionId: string) => void;
   onOpenProject?: (projectId: string) => void;
+  dashboardChat?: { restart: () => void; restarting: boolean };
 }
 
 // ---- reducer action types ----------------------------------------
@@ -176,7 +184,9 @@ type SharedAction =
        */
       attachments?: { images?: SessionAttachment[]; audio?: SessionAttachment[] };
     }
-  | { type: 'rollback-echo'; id: string };
+  | { type: 'rollback-echo'; id: string }
+  /** The projection rebuilt with an earlier page of history taken in (`EarlierHistory`). */
+  | { type: 'replace'; state: SharedViewState };
 
 interface SharedActionResult {
   state: SharedViewState;
@@ -210,6 +220,8 @@ function applySharedAction(state: SharedViewState, action: SharedAction): Shared
     case 'rollback-echo':
       removeOptimisticUser(state, action.id);
       return { state };
+    case 'replace':
+      return { state: action.state };
     default:
       return { state };
   }
@@ -278,9 +290,24 @@ function formatToolArgs(args: unknown): string {
  */
 const MAX_ATTACHMENTS = 10;
 
+/** A steering wheel: the composer's switch between queueing a message and steering the running turn. */
+export const SteerIcon: React.FC<{ size?: number }> = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2" />
+    <circle cx="12" cy="12" r="2" stroke="currentColor" strokeWidth="2" />
+    <path d="M12 14v7M10 12H3M14 12h7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+  </svg>
+);
+
 const ChatComposer: React.FC<{
   sending: boolean;
-  onSend: (text: string, attachments?: SessionAttachment[]) => void | Promise<void>;
+  /**
+   * A chat takes messages while it works: queued until it comes to rest, or
+   * steered into the running turn. A workflow's composer locks instead.
+   */
+  steerable?: boolean;
+  /** `delivery` is set when the session is busy: how the message is to reach it. */
+  onSend: (text: string, attachments?: SessionAttachment[], delivery?: DeliveryMode) => void | Promise<void>;
   onInterrupt: () => void;
   /**
    * Pre-fill for the draft: a trailing user message the server stripped
@@ -288,13 +315,21 @@ const ChatComposer: React.FC<{
    * draft is still empty — never clobbers what the user is typing.
    */
   initialText?: string;
-}> = React.memo(({ sending, onSend, onInterrupt, initialText }) => {
+}> = React.memo(({ sending, steerable = false, onSend, onInterrupt, initialText }) => {
   const [text, setText] = useState('');
   const [attachments, setAttachments] = useState<SessionAttachment[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
+  const [mode, setMode] = useState<DeliveryMode>('queue');
   useEffect(() => {
     if (initialText) setText((cur) => (cur ? cur : initialText));
   }, [initialText]);
+  // Busy, but taking messages. A steer is for the running turn only.
+  const busy = sending && steerable;
+  useEffect(() => {
+    if (!busy) setMode('queue');
+  }, [busy]);
+  // A message with files waits for the turn to end whatever the switch says.
+  const delivery: DeliveryMode = attachments.length > 0 ? 'queue' : mode;
 
   /**
    * Read picked / dropped / pasted files into base64 attachments. Only
@@ -342,16 +377,21 @@ const ChatComposer: React.FC<{
 
   const send = async () => {
     const t = text.trim();
-    if ((!t && attachments.length === 0) || sending) return;
+    if ((!t && attachments.length === 0) || (sending && !busy)) return;
+    const sentAs = busy ? delivery : undefined;
     setText('');
     try {
-      await onSend(t, attachments.length > 0 ? attachments : undefined);
+      await onSend(t, attachments.length > 0 ? attachments : undefined, sentAs);
       // Cleared only once the send succeeded — a failure keeps them so the
       // message can be retried without re-picking the files.
       setAttachments([]);
       setAttachError(null);
+      // Steering is for one message; the next is queued again.
+      if (sentAs === 'steer') setMode('queue');
     } catch {
-      // handleSend already reported the error and rolled the echo back.
+      // handleSend already reported the error and rolled the echo back; the
+      // text comes back for a retry unless the user started another.
+      setText((cur) => cur || t);
     }
   };
 
@@ -409,7 +449,13 @@ const ChatComposer: React.FC<{
       )}
       <textarea
         className={styles.textarea}
-        placeholder="Type a message… (Ctrl/Cmd+Enter to send)"
+        placeholder={
+          !busy
+            ? 'Type a message… (Ctrl/Cmd+Enter to send)'
+            : delivery === 'steer'
+              ? 'Steer the running turn… (Ctrl/Cmd+Enter)'
+              : 'Queue a message for when this turn ends… (Ctrl/Cmd+Enter)'
+        }
         value={text}
         onChange={(e) => setText(e.target.value)}
         onPaste={(e) => {
@@ -427,11 +473,13 @@ const ChatComposer: React.FC<{
             void send();
           }
         }}
-        disabled={sending}
+        disabled={sending && !busy}
         data-testid="chat-input"
       />
       <div className={styles.inputRow}>
-        <span className={styles.hint}>Ctrl/Cmd+Enter to send</span>
+        <span className={styles.hint}>
+          {busy ? `Ctrl/Cmd+Enter to ${delivery === 'steer' ? 'steer' : 'queue'}` : 'Ctrl/Cmd+Enter to send'}
+        </span>
         <div className={styles.composerButtons}>
           <label className={styles.attachButton} title="Attach images or audio">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -457,6 +505,37 @@ const ChatComposer: React.FC<{
               }}
             />
           </label>
+          {busy && (
+            <>
+              <button
+                type="button"
+                className={`${styles.steerToggle} ${delivery === 'steer' ? styles.steerToggleOn : ''}`}
+                onClick={() => setMode((m) => (m === 'steer' ? 'queue' : 'steer'))}
+                aria-pressed={delivery === 'steer'}
+                aria-label="Steer"
+                disabled={attachments.length > 0}
+                title={
+                  attachments.length > 0
+                    ? 'A message with files is queued: it cannot be steered into the running turn.'
+                    : delivery === 'steer'
+                      ? 'Steer: the message goes into the running turn, with the next tool result. Switches back to Queue after each steered message.'
+                      : 'Queue: the message waits until the session comes to rest, then starts a turn of its own. Click to steer the running turn instead.'
+                }
+                data-testid="steer-toggle"
+              >
+                <SteerIcon />
+              </button>
+              <button
+                type="button"
+                className={styles.sendButton}
+                onClick={() => void send()}
+                disabled={text.trim() === '' && attachments.length === 0}
+                data-testid="send-button"
+              >
+                {delivery === 'steer' ? 'Steer' : 'Queue'}
+              </button>
+            </>
+          )}
           {sending ? (
             <button
               className={`${styles.sendButton} ${styles.stopButton}`}
@@ -483,6 +562,57 @@ const ChatComposer: React.FC<{
   );
 });
 ChatComposer.displayName = 'ChatComposer';
+
+/**
+ * What a busy chat holds and has not delivered yet, above the composer: each
+ * message with how it goes, and a cross to take it back while that is still
+ * possible (Claude Code keeps what it was given).
+ */
+const QueuedStrip: React.FC<{ queued: QueuedMessage[]; onCancel: (id: string) => void }> = ({ queued, onCancel }) => (
+  <div className={styles.queuedStrip} data-testid="queued-strip" aria-label="Waiting to be delivered">
+    {queued.map((q) => (
+      <div key={q.id} className={styles.queuedItem} data-testid="queued-item">
+        <span className={`${styles.queuedMode} ${q.mode === 'steer' ? styles.queuedModeSteer : ''}`}>
+          {q.mode === 'steer' ? 'steer' : 'queued'}
+        </span>
+        {q.from === 'reflection' && <span className={styles.deliveryBadge}>from reflection</span>}
+        <span className={styles.queuedText} title={q.content}>{q.content}</span>
+        {q.attachments ? <span className={styles.queuedFiles}>+{q.attachments} file{q.attachments === 1 ? '' : 's'}</span> : null}
+        {q.cancellable !== false ? (
+          <button
+            type="button"
+            className={styles.chipRemove}
+            onClick={() => onCancel(q.id)}
+            title="Take this message back"
+            aria-label={`Take back: ${q.content.slice(0, 60)}`}
+          >
+            ×
+          </button>
+        ) : (
+          <span className={styles.queuedLocked} title="Claude Code already has this message: it can no longer be taken back.">sent</span>
+        )}
+      </div>
+    ))}
+  </div>
+);
+
+/** How a delivered message reached a busy session, and whether a reflection chat sent it. */
+const DeliveryMarks: React.FC<{ delivery?: DeliveryMode; from?: 'reflection' }> = ({ delivery, from }) => {
+  if (!delivery && !from) return null;
+  return (
+    <div className={styles.deliveryMarks} data-testid="msg-delivery">
+      {from === 'reflection' && <span className={styles.deliveryBadge}>from reflection</span>}
+      {delivery && (
+        <span
+          className={`${styles.deliveryBadge} ${delivery === 'steer' ? styles.deliveryBadgeSteer : ''}`}
+          title={delivery === 'steer' ? 'Sent while the agent worked, into its running turn' : 'Sent while the agent worked, delivered when it came to rest'}
+        >
+          {delivery === 'steer' ? 'steered in' : 'sent from queue'}
+        </span>
+      )}
+    </div>
+  );
+};
 
 /**
  * One entry of the SHARED transcript model.
@@ -646,6 +776,7 @@ const SharedEntryRow: React.FC<{
     const audio = entry.audio ?? [];
     return (
       <div data-testid="msg-user">
+        <DeliveryMarks delivery={entry.delivery} from={entry.from} />
         {images.length > 0 && (
           <div className={styles.attachmentThumbs}>
             {images.map((img, i) => (
@@ -940,12 +1071,21 @@ const HumanInputForm: React.FC<{
 /** How long the stream may go quiet before an unmarked replay is taken as done. */
 const REPLAY_QUIET_MS = 1500;
 
+/**
+ * A session opens at its last turns, at most this many events; "Load
+ * earlier" reads the turns before, a page at a time. A long chat replayed
+ * whole was tens of thousands of events.
+ */
+const REPLAY_WINDOW = { turns: 6, events: 2000 } as const;
+const EARLIER_TURNS = 10;
+
 const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   sessionId,
   session: initialSession,
   onClosed,
   onOpenSession,
   onOpenProject,
+  dashboardChat,
 }) => {
   const [session, setSession] = useState<SessionSnapshot | null>(initialSession ?? null);
   // The goal of a top-level chat: from the snapshot, then kept current by `goal_updated` events.
@@ -961,6 +1101,12 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   // The transcript is rendered from this one; `state` still drives the
   // inspector panes. Both are fed the same events, from the same places.
   const [shared, dispatchShared] = useSharedTranscript();
+  // What the stream delivered and the earlier pages loaded, for a rebuild with the next page.
+  const earlierHistory = useRef(new EarlierHistory());
+  const [earlier, setEarlier] = useState<{ loading: boolean; error: string | null; generation: number }>({ loading: false, error: null, generation: 0 });
+  const earlierLoading = useRef(false);
+  /** Distance from the transcript's bottom when a page was asked for: the reader stays put. */
+  const earlierAnchor = useRef<number | null>(null);
   const [sidePanelOpen, setSidePanelOpen] = useState(true);
   const [folderViewOpen, setFolderViewOpen] = useState(false);
   const [folderDeliverables, setFolderDeliverables] = useState(readDeliverablesOnly);
@@ -997,7 +1143,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   const [showReasoning, setShowReasoning] = useShowReasoning();
   // The TODO list this session works in, and whether its panel is open or hidden.
   const [todoPanel, setTodoPanel] = useTodoPanel();
-  const { state: todo, refreshSoon: refreshTodoSoon, select: selectTodoScope } = useTodoList(sessionId);
+  const { state: todo, refreshSoon: refreshTodoSoon, select: selectTodoScope } = useTodoList(sessionId, !dashboardChat);
   // Titles for tool-call labels: each loaded list on its own, the session's by default.
   const todoTitleOf = useMemo(() => todoTitlesByList([todo.snapshot, todo.wider], todo.snapshot?.list), [todo.snapshot, todo.wider]);
   // Ids of the TODO tool calls in the stream that have not answered yet.
@@ -1107,6 +1253,9 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
     let unsub: (() => void) | undefined;
     let cancelled = false;
     setReplaying(true);
+    earlierHistory.current.reset();
+    earlierLoading.current = false;
+    setEarlier({ loading: false, error: null, generation: 0 });
     // The server marks the end of its replay with a `replay_complete` event;
     // failing that (an older server, a dropped stream), a pause in the flow of
     // replayed events ends it too.
@@ -1123,6 +1272,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
       sessionId,
       (event) => {
         if (cancelled) return;
+        earlierHistory.current.hold(event as SessionEventLike);
         if ((event as { type?: string }).type === 'replay_complete') {
           if (quiet) clearTimeout(quiet);
           setReplaying(false);
@@ -1145,8 +1295,9 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         // onError fires on every reconnect attempt and would spam the UI.
         console.warn('[AgentSessionView] SSE error (will auto-reconnect):', err);
       },
-      // Finished subagent runs come closed (opened on demand), long results cut.
-      { outline: true },
+      // Finished subagent runs come closed (opened on demand), long results
+      // cut, and only the last turns: earlier ones load on request.
+      { outline: true, window: REPLAY_WINDOW.turns, windowEvents: REPLAY_WINDOW.events },
     )
       .then((u) => {
         if (cancelled) u();
@@ -1244,12 +1395,58 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
       ?.scrollIntoView({ block: 'start' });
   }, [selectedGroupKey, sessionId]);
 
+  // The page before the window the session opened at, taken in by rebuilding
+  // the projection; a live event that arrives meanwhile is held, so the
+  // rebuild has it too.
+  const loadEarlier = useCallback(async () => {
+    const before = shared.earlierBefore;
+    if (!before || earlierLoading.current) return;
+    earlierLoading.current = true;
+    setEarlier((e) => ({ ...e, loading: true, error: null }));
+    try {
+      const page = await getEarlierEvents(sessionId, before, EARLIER_TURNS);
+      const el = scrollRef.current;
+      earlierAnchor.current = el ? el.scrollHeight - el.scrollTop : null;
+      dispatchShared({ type: 'replace', state: earlierHistory.current.rebuild(session as SessionSnapshotLike | null, page as EarlierPage) });
+      // What came in is drawn, not held back behind the transcript's tail.
+      setShowFullTranscript(true);
+      setEarlier((e) => ({ loading: false, error: null, generation: e.generation + 1 }));
+    } catch (err) {
+      setEarlier((e) => ({ ...e, loading: false, error: errorText(err) }));
+    } finally {
+      earlierLoading.current = false;
+    }
+  }, [dispatchShared, session, sessionId, shared.earlierBefore]);
+
+  // Earlier messages appear above what the reader was reading, which stays put.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || earlierAnchor.current === null) return;
+    el.scrollTop = el.scrollHeight - earlierAnchor.current;
+    earlierAnchor.current = null;
+  }, [earlier.generation]);
+
   // --- actions ------------------------------------------------------
 
   // Draft text lives inside ChatComposer (local state) so keystrokes
   // don't re-render this whole component; we only receive the final text.
+  // A chat takes a message while it works; an idle one ignores how and starts a turn.
+  const takesWhileBusy = session?.type === 'chat';
   const handleSend = useCallback(
-    async (text: string, attachments?: SessionAttachment[]): Promise<void> => {
+    async (text: string, attachments?: SessionAttachment[], delivery?: DeliveryMode): Promise<void> => {
+      const files = attachments && attachments.length > 0 ? attachments : undefined;
+      if (delivery) {
+        // The session is busy: the message waits in the strip above the
+        // composer (`message_queued`) and enters the transcript when it is
+        // delivered, so there is no echo to show.
+        try {
+          await sendSessionMessage(sessionId, text, files, undefined, delivery);
+        } catch (err) {
+          dispatch({ type: 'setError', error: err instanceof Error ? err.message : 'Failed to send message' });
+          throw err;
+        }
+        return;
+      }
       dispatch({ type: 'setSending', sending: true });
       // The optimistic echo must carry the SAME images/audio the server's
       // `message_user` event will: the shared model settles the echo by
@@ -1264,11 +1461,9 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
           images.length > 0 || audio.length > 0 ? { images, audio } : undefined,
       });
       try {
-        await sendSessionMessage(
-          sessionId,
-          text,
-          attachments && attachments.length > 0 ? attachments : undefined,
-        );
+        // A chat that turned busy before this client heard of it queues the
+        // message rather than refusing it.
+        await sendSessionMessage(sessionId, text, files, undefined, takesWhileBusy ? 'queue' : undefined);
       } catch (err) {
         if (optimisticId) dispatchShared({ type: 'rollback-echo', id: optimisticId });
         dispatch({
@@ -1281,8 +1476,17 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         throw err;
       }
     },
-    [dispatchShared, sessionId],
+    [dispatchShared, sessionId, takesWhileBusy],
   );
+
+  const handleCancelQueued = useCallback(async (queueId: string) => {
+    try {
+      // The strip loses it when `message_unqueued` arrives.
+      await cancelQueuedMessage(sessionId, queueId);
+    } catch (err) {
+      dispatch({ type: 'setError', error: err instanceof Error ? err.message : 'Failed to take the message back' });
+    }
+  }, [sessionId]);
 
   const [compacting, setCompacting] = useState(false);
   const handleCompact = useCallback(async () => {
@@ -1403,7 +1607,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
 
   // What the chat's directory has published, for the header's Deliverables
   // button: looked up on opening and again whenever a turn ends.
-  const hasDirectory = session?.type === 'chat'
+  const hasDirectory = !dashboardChat && session?.type === 'chat'
     && typeof (session.metadata as { projectDirectory?: unknown } | undefined)?.projectDirectory === 'string';
   useEffect(() => {
     if (!hasDirectory || effectiveStatus === 'running') return;
@@ -1428,6 +1632,8 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
     return <div className={styles.loadingContainer}>Session not found.</div>;
   }
 
+  // A reflection chat: the session it reflects on, linked at the top.
+  const reflectionTarget = reflectionTargetOf(session.metadata);
   const workflowConfig = (session.metadata as any)?.workflowConfig ?? null;
   const isWorkflow = session.type === 'workflow';
   // Iterative workflows are driven from the chat composer (each message is
@@ -1461,19 +1667,28 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   return (
     <div className={styles.container}>
       <div className={styles.topBar}>
-        <ProjectDashboardLink session={session} onOpenProject={onOpenProject} />
-        <span className={`${styles.badge} ${typeBadgeClass}`}>{session.metadata?.externalProvider === 'claude-code' ? 'Claude Code' : session.metadata?.externalProvider === 'codex' ? 'Codex' : session.metadata?.coordinator ? 'Coordinator' : session.type}</span>
+        {!dashboardChat && <ProjectDashboardLink session={session} onOpenProject={onOpenProject} />}
+        {!dashboardChat && (reflectionTarget ? (
+          <span className={`${styles.badge} ${styles.badgeReflection}`} data-testid="reflection-badge"><ReflectIcon size={11} /> Reflection</span>
+        ) : (
+          <span className={`${styles.badge} ${typeBadgeClass}`}>{session.metadata?.externalProvider === 'claude-code' ? 'Claude Code' : session.metadata?.externalProvider === 'codex' ? 'Codex' : session.metadata?.coordinator ? 'Coordinator' : session.type}</span>
+        ))}
         <span className={styles.title}>
-          {session.title ??
+          {dashboardChat ? 'Coordinator' : session.title ??
             (session.type === 'chat' ? 'Chat session' : session.id.slice(0, 8))}
         </span>
         {(session.type !== 'chat' || !!session.metadata?.externalProvider) && (
           <span className={`${styles.statusBadge} ${statusBadgeClass}`}>{effectiveStatus}</span>
         )}
-        {session.type === 'chat' && !session.metadata?.externalProvider && !session.metadata?.parentSessionId && (
-          <GoalControl sessionId={session.id} goal={effectiveGoal} onChange={setGoal} />
+        {/* A top-level chat: native, or on Claude Code / Codex, whose goal is the CLI's own /goal. */}
+        {!dashboardChat && session.type === 'chat' && !session.metadata?.parentSessionId && (!session.metadata?.externalProvider || goalAgentOf(session.metadata)) && (
+          <GoalControl sessionId={session.id} goal={effectiveGoal} onChange={setGoal} agent={goalAgentOf(session.metadata)} />
         )}
-        {state.tokenUsage && (() => {
+        {/* Any session can be reflected on; a run cannot be nudged, but it can be read. */}
+        {!dashboardChat && !reflectionTarget && (
+          <ReflectControl sessionId={session.id} onOpenSession={onOpenSession} buttonClassName={styles.barButton} />
+        )}
+        {!dashboardChat && state.tokenUsage && (() => {
           const tu = state.tokenUsage;
           // Compact format: "12,345 / 120,000 tk (10%)" when we know
           // the ceiling, "12,345 tk" when we don't. The badge colour
@@ -1505,7 +1720,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
             </span>
           );
         })()}
-        {session.type === 'chat' && !session.metadata?.externalProvider && (
+        {!dashboardChat && session.type === 'chat' && !session.metadata?.externalProvider && (
           <button
             className={`${styles.compactButton} ${compacting ? styles.compactButtonBusy : ''}`}
             onClick={handleCompact}
@@ -1542,7 +1757,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
             {sidePanelOpen ? 'Hide Inspector' : 'Show Inspector'}
           </button>
         )}
-        {!showWorkflowView && hasDelegation && (
+        {!dashboardChat && !showWorkflowView && hasDelegation && (
           <button
             className={styles.barButton}
             onClick={() => setOutlineOpen((o) => !o)}
@@ -1551,7 +1766,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
             Outline
           </button>
         )}
-        <button
+        {!dashboardChat && <button
           className={styles.barButton}
           onClick={() => setTodoPanel(todoPanel === 'hidden' ? 'open' : 'hidden')}
           aria-pressed={todoPanel !== 'hidden'}
@@ -1562,8 +1777,8 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
           {todoPanel === 'hidden'
             ? `Show TODO${todo.snapshot?.counts.open ? ` (${todo.snapshot.counts.open})` : ''}`
             : 'Hide TODO'}
-        </button>
-        <button
+        </button>}
+        {!dashboardChat && <button
           className={styles.barButton}
           onClick={() => setShowReasoning(!showReasoning)}
           title={showReasoning
@@ -1571,8 +1786,8 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
             : 'Show model reasoning content'}
         >
           {showReasoning ? 'Hide Reasoning' : 'Show Reasoning'}
-        </button>
-        {projectDir && (
+        </button>}
+        {!dashboardChat && projectDir && (
           <button
             className={styles.barButton}
             onClick={() => toggleFolder(false)}
@@ -1581,7 +1796,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
             {folderViewOpen && !folderDeliverables ? 'Hide Files' : 'Show Files'}
           </button>
         )}
-        {projectDir && (
+        {!dashboardChat && projectDir && (
           <button
             className={styles.barButton}
             onClick={() => toggleFolder(true)}
@@ -1601,6 +1816,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
             <button
               className={styles.barButton}
               onClick={() => setSwitchingConnection((v) => !v)}
+              disabled={dashboardChat?.restarting}
               title={`Runs on ${connectionId ?? 'its connection'}${model ? ` · ${model}` : ''}. Move it to another connection, also while it runs.`}
             >
               {switchingConnection ? 'Cancel Connection' : 'Change Connection'}
@@ -1621,7 +1837,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
             </button>
           );
         })()}
-        {session.type === 'chat' && !session.metadata?.externalProvider && (
+        {!dashboardChat && session.type === 'chat' && !session.metadata?.externalProvider && (
           <button
             className={styles.barButton}
             onClick={() => { setDirDraft(projectDir ?? ''); setDirError(null); setEditingDir((v) => !v); }}
@@ -1667,14 +1883,19 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
             </button>
           );
         })()}
-        <button
+        {dashboardChat ? (
+          <button type="button" className={styles.barButton} onClick={dashboardChat.restart} disabled={dashboardChat.restarting || switchingConnection}>
+            {dashboardChat.restarting ? 'Restarting…' : 'Restart chat'}
+          </button>
+        ) : <button
           className={`${styles.barButton} ${styles.barButtonDanger}`}
           onClick={handleDelete}
           title="Delete"
         >
           Delete
-        </button>
+        </button>}
       </div>
+      {reflectionTarget && <ReflectionBanner target={reflectionTarget} onOpenSession={onOpenSession} />}
       {switchingConnection && session.type === 'chat' && !session.metadata?.externalProvider && (
         <ConnectionSwitcher
           sessionId={session.id}
@@ -1979,7 +2200,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         ) : (
           renderChatMain()
         )}
-        <TodoPanel state={todo} preference={todoPanel} onPreferenceChange={setTodoPanel} onSelectScope={selectTodoScope} />
+        {!dashboardChat && <TodoPanel state={todo} preference={todoPanel} onPreferenceChange={setTodoPanel} onSelectScope={selectTodoScope} />}
       </div>
       {/* Completion banner — shows once the workflow's terminal state
           has produced an output. Renders below the body, above
@@ -2047,7 +2268,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
     return (
         <div className={styles.main}>
           <div className={styles.chatWithOutline}>
-            {outlineOpen && hasDelegation && (
+            {!dashboardChat && outlineOpen && hasDelegation && (
               <aside className={styles.outline}>
                 <OutlineTree
                   state={shared}
@@ -2072,6 +2293,23 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
                   Load the {hiddenCount.toLocaleString()} earlier message
                   {hiddenCount === 1 ? '' : 's'} of this session
                 </button>
+              )}
+              {/* The session opened at its last turns; what came before is read on request. */}
+              {hiddenCount === 0 && shared.earlierBefore !== undefined && (
+                <div className={styles.earlier} data-testid="load-earlier">
+                  {earlier.loading ? (
+                    <span role="status">Loading earlier messages…</span>
+                  ) : earlier.error ? (
+                    <>
+                      <span role="alert">Could not load earlier messages: {earlier.error}</span>
+                      <button type="button" className={styles.loadEarlier} onClick={() => void loadEarlier()}>Retry</button>
+                    </>
+                  ) : (
+                    <button type="button" className={styles.loadEarlier} onClick={() => void loadEarlier()}>
+                      Earlier messages not loaded — Load earlier
+                    </button>
+                  )}
+                </div>
               )}
               {allEntries.length === 0 ? (
                 <div className={styles.emptyTranscript}>
@@ -2141,9 +2379,16 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
             <HumanInputForm request={state.humanInput} onSubmit={handleHumanInputSubmit} />
           )}
 
+          {takesWhileBusy && shared.queued.length > 0 && (
+            <QueuedStrip queued={shared.queued} onCancel={(id) => void handleCancelQueued(id)} />
+          )}
+
           {showInput && (
             <ChatComposer
-              sending={state.sending}
+              // A Claude Code turn announces each message it writes; the run's
+              // status says whether it is still going.
+              sending={state.sending || (takesWhileBusy && shared.status === 'running')}
+              steerable={takesWhileBusy}
               onSend={handleSend}
               onInterrupt={handleInterrupt}
               initialText={

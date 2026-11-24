@@ -3,6 +3,9 @@ import { Router } from 'express';
 
 import { executionSettings, validateCodingSettings } from '../services/execution-settings.js';
 import { ChatSession } from '../sessions/ChatSession.js';
+import { CodingSession } from '../sessions/CodingSession.js';
+import { isDeliveryMode } from '../sessions/delivery-queue.js';
+import { codingRequestProblem, SessionRequestError } from '../sessions/session-request-error.js';
 import { SessionConflictError } from '../sessions/Session.js';
 import type { SessionManager } from '../sessions/SessionManager.js';
 import { initSSE } from '../types/external-agent.js';
@@ -91,16 +94,15 @@ export function createSessionsRouter(manager: SessionManager): Router {
         case 'chat':
           sessionId = await manager.createChatSession(params);
           break;
-        case 'coding':
-          if (!['claude-code', 'codex'].includes(params.provider)
-            || typeof params.projectDirectory !== 'string' || !params.projectDirectory.trim()
-            || (params.access !== undefined && !['read-only', 'workspace-write'].includes(params.access))
-            || ['projectId', 'taskId', 'model', 'title'].some((key) => params[key] !== undefined && typeof params[key] !== 'string')) {
-            res.status(400).json({ error: 'A coding provider, absolute projectDirectory, and valid access are required; optional fields must be strings.' });
+        case 'coding': {
+          const problem = codingRequestProblem(params);
+          if (problem) {
+            res.status(400).json({ error: problem });
             return;
           }
           sessionId = await manager.createCodingSession(params);
           break;
+        }
         case 'workflow':
           sessionId = await manager.createWorkflowSession(params);
           break;
@@ -110,6 +112,12 @@ export function createSessionsRouter(manager: SessionManager): Router {
       }
       res.status(201).json({ sessionId });
     } catch (err) {
+      // A directory that is not there, an unknown project: the caller's to
+      // fix, so it is told what, not "An internal server error occurred."
+      if (err instanceof SessionRequestError) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
       next(err);
     }
   });
@@ -149,7 +157,13 @@ export function createSessionsRouter(manager: SessionManager): Router {
         res.status(404).json({ error: `Session '${req.params.id}' not found.` });
         return;
       }
-      const { content, options, attachments } = req.body ?? {};
+      const { content, options, attachments, delivery } = req.body ?? {};
+      // A message to a busy chat: `queue` (sent when it comes to rest) or
+      // `steer` (into the running turn). Ignored by an idle one, which starts a turn.
+      if (delivery !== undefined && !isDeliveryMode(delivery)) {
+        res.status(400).json({ error: 'delivery must be "queue" or "steer".' });
+        return;
+      }
       const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
       if (typeof content !== 'string' || (!content.trim() && !hasAttachments)) {
         res.status(400).json({ error: 'content must be a non-empty string (or attach a file).' });
@@ -160,14 +174,17 @@ export function createSessionsRouter(manager: SessionManager): Router {
         res.status(400).json({ error: attachmentCheck.error });
         return;
       }
-      const refusal = session.messageRefusal();
+      const refusal = session.messageRefusal(delivery);
       if (refusal) {
         res.status(409).json({ error: refusal });
         return;
       }
+      // Never taken from the request: only a reflection chat's own nudge says it came from one.
+      const { from: _from, ...requested } = (options && typeof options === 'object' ? options : {}) as Record<string, unknown>;
       // Run asynchronously — return 202 once we've accepted the message.
       // The actual response arrives via SSE (message_assistant / done).
-      void session.sendMessage(content, hasAttachments ? attachments : undefined, options).catch((err) => {
+      const sendOptions = { ...requested, ...(delivery ? { delivery } : {}) };
+      void session.sendMessage(content, hasAttachments ? attachments : undefined, Object.keys(sendOptions).length ? sendOptions : undefined).catch((err) => {
         console.warn(`[sessionsRoutes] sendMessage error for ${session.id}:`, err);
       });
       // Written to by the user: a task paused on the dashboard is running again.
@@ -179,7 +196,57 @@ export function createSessionsRouter(manager: SessionManager): Router {
     }
   });
 
+  // Open a reflection chat on a session (services/reflection.ts): a native
+  // chat that reads the session and its whole log and can nudge it.
+  router.post('/:id/reflect', async (req, res, next) => {
+    try {
+      const { connectionId, model, effort, title } = req.body ?? {};
+      if ([connectionId, model, effort, title].some((v) => v !== undefined && typeof v !== 'string')) {
+        res.status(400).json({ error: 'connectionId, model, effort and title, when given, must be strings.' });
+        return;
+      }
+      const sessionId = await manager.createChatSession({
+        reflectionOf: req.params.id,
+        ...(connectionId ? { connectionId } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(title ? { title } : {}),
+      });
+      res.status(201).json({ sessionId });
+    } catch (err) {
+      if (err instanceof SessionRequestError) { res.status(404).json({ error: err.message }); return; }
+      const status = (err as { status?: number }).status;
+      if (status && status >= 400 && status < 500) { res.status(status).json({ error: (err as Error).message }); return; }
+      next(err);
+    }
+  });
+
+  // The reflection chats opened on a session, newest first.
+  router.get('/:id/reflections', async (req, res, next) => {
+    try {
+      res.json({ reflections: await manager.listReflections(req.params.id) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Take back a message a busy chat is still holding (queued, or a steer not yet delivered).
+  router.delete('/:id/queue/:queueId', async (req, res, next) => {
+    try {
+      const session = manager.getSession(req.params.id);
+      if (!session) {
+        res.status(404).json({ error: `Session '${req.params.id}' is not running.` });
+        return;
+      }
+      if (!session.cancelQueued(req.params.queueId)) {
+        res.status(404).json({ error: 'That message is no longer waiting: it was delivered, or cannot be taken back.' });
+        return;
+      }
+      res.json({ ok: true, queued: session.queuedMessages() });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // A top-level chat's goal: set it, change its state, or clear it (state "off").
+  // On a Claude Code or Codex chat it is the CLI's own /goal (sessions/coding-goal.ts).
   router.put('/:id/goal', async (req, res, next) => {
     try {
       const session = manager.getSession(req.params.id) ?? await manager.getOrResumeSession(req.params.id);
@@ -187,7 +254,7 @@ export function createSessionsRouter(manager: SessionManager): Router {
         res.status(404).json({ error: `Session '${req.params.id}' not found.` });
         return;
       }
-      if (!(session instanceof ChatSession)) {
+      if (!(session instanceof ChatSession) && !(session instanceof CodingSession)) {
         res.status(400).json({ error: 'Only a chat can have a goal.' });
         return;
       }
@@ -199,7 +266,8 @@ export function createSessionsRouter(manager: SessionManager): Router {
       try {
         res.json({ goal: await session.setGoal({ state, text }, 'user') });
       } catch (err) {
-        res.status(400).json({ error: (err as Error).message });
+        // Claude Code takes /goal between turns only.
+        res.status(err instanceof SessionConflictError ? 409 : 400).json({ error: (err as Error).message });
       }
     } catch (err) {
       next(err);
@@ -349,6 +417,23 @@ export function createSessionsRouter(manager: SessionManager): Router {
   });
 
   /** One event whole: a tool result or argument an outline cut short. */
+  // What came before a windowed replay: the `turns` user turns before
+  // `before`, as an outline, oldest first, and whether there is more.
+  router.get('/:id/earlier', async (req, res, next) => {
+    try {
+      const before = Number(req.query.before);
+      const turns = req.query.turns === undefined ? 10 : Number(req.query.turns);
+      if (!Number.isInteger(before) || before < 1 || !Number.isInteger(turns) || turns < 1 || turns > 200) {
+        res.status(400).json({ error: 'before must be a positive integer, turns 1–200.' });
+        return;
+      }
+      const cap = typeof req.query.events === 'string' && /^\d+$/.test(req.query.events) ? Math.max(50, parseInt(req.query.events, 10)) : undefined;
+      res.json(await manager.readEarlier(req.params.id, before, turns, cap));
+    } catch (err) {
+      next(err);
+    }
+  });
+
   router.get('/:id/events/:seq', async (req, res, next) => {
     try {
       const seq = Number(req.params.seq);
@@ -405,6 +490,12 @@ export function createSessionsRouter(manager: SessionManager): Router {
     // `outline=1`: subagent runs collapsed to their start and end, the
     // running and latest ones whole, long tool results cut (replay-outline.ts).
     const outline = req.query.outline === '1' ? await manager.replayOutline(session.id) : undefined;
+    // `window=<n>`: a fresh open replays only the last n user turns (a long
+    // Codex chat was 19,000 events and 10 MB even in outline, which a phone
+    // took minutes to take in); `GET /:id/earlier` gives what came before.
+    const turns = typeof req.query.window === 'string' && /^\d+$/.test(req.query.window) ? parseInt(req.query.window, 10) : 0;
+    const cap = typeof req.query.windowEvents === 'string' && /^\d+$/.test(req.query.windowEvents) ? Math.max(50, parseInt(req.query.windowEvents, 10)) : undefined;
+    const windowFrom = turns > 0 && replaySince === 0 ? await manager.replayWindowStart(session.id, turns, cap) : undefined;
 
     // The replay reads older events from the store, so it is awaited: what
     // follows must arrive after it, not in the middle of the history.
@@ -412,8 +503,13 @@ export function createSessionsRouter(manager: SessionManager): Router {
       replaySince,
       replayFilter: () => true,
       replayStatus: () => session.status,
+      replayState: () => session.replayState(),
       outline,
+      ...(windowFrom ? { windowFrom } : {}),
     });
+
+    // Re-read what the server keeps a copy of (a CLI chat's goal); a change arrives as an event.
+    try { session.refreshOnOpen(); } catch { /* best effort */ }
 
     // Belt-and-suspenders: if this run is paused awaiting human input,
     // re-surface the pending request to this freshly-subscribed client.

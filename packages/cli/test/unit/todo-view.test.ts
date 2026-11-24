@@ -128,7 +128,8 @@ describe('formatTodo', () => {
   it('folds notes by default and says how many there are', () => {
     const text = formatTodo(list, { howToShow: (s) => `/todo ${s}` });
     expect(text).toContain("TODO · this session's list · 2 open of 3");
-    expect(text).toMatch(/Ship the CLI {2}\(details and 2 notes, latest \d\d:\d\d\)/);
+    // The latest note's time, with its date once that day has passed (the fixture's notes are dated).
+    expect(text).toMatch(/Ship the CLI {2}\(details and 2 notes, latest (\d{1,2} \w{3}, )?\d\d:\d\d\)/);
     expect(text).toContain('worked on by Claude Code');
     expect(text).not.toContain('halfway');
     expect(text).not.toContain('All of it');

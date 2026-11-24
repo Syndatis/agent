@@ -8,7 +8,7 @@ import { ConnectionInactiveError, ConnectionService } from '@syndatis-agent/core
 import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
 import { todoDigestFor, withTodoDigest, type TodoRun } from '@syndatis-agent/core/services/todo/index';
 import { isConnectionActive } from '@syndatis-agent/core/types/connection';
-import type { CodingSessionParams, HumanInputOption } from '@syndatis-agent/session-view';
+import type { ChatGoal, CodingSessionParams, HumanInputOption } from '@syndatis-agent/session-view';
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
@@ -16,10 +16,18 @@ import { generateChatTitle } from '../services/chat-title.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
 import { codexSkipGitCheckReason } from '../services/coding/git-check.js';
+import { nativeRepoSkillKinds } from '../services/coding/repo-skills.js';
 import { CLAUDE_READ_ONLY_TOOLS, CodingInput, runCodingAgent, type CodingRunner, type CodingSettingsChange } from '../services/coding/runner.js';
 import { codingTodoRun } from '../services/TodoService.js';
 
+import { afterTurn, changeGoal, type GoalChange } from './chat-goal.js';
+import {
+  CLAUDE_GOAL_CLEAR, claudeGoalFromStatus, claudeTranscriptPath, CODEX_GOAL_STATUS, codexGoalFromThread,
+  codexGoalRequest, goalCheckReason, goalCommand, isGoalCommand, parseGoalCommand, readClaudeGoalStatus, type CodexThreadGoal,
+} from './coding-goal.js';
+import { deliveredMessage, DeliveryQueue, deliveryRequestOf, type DeliveryRequest, type PendingDelivery, type QueuedMessage } from './delivery-queue.js';
 import { EventJournal, SESSION_MEMORY_BYTES, SESSION_MEMORY_EVENTS } from './event-journal.js';
+import { RepoSkillReviewer } from './repo-skill-review.js';
 import { Session, SessionConflictError } from './Session.js';
 import type { SessionEvent, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
 
@@ -44,7 +52,21 @@ interface CodingSeed {
   state?: CodingState;
   createdAt?: string;
   updatedAt?: string;
+  goal?: ChatGoal | null;
 }
+
+/** What a run is started with besides its message. */
+interface RunExtras {
+  /** The message comes from the queue: its transcript record says so. */
+  delivered?: Record<string, unknown>;
+  /** Codex: the run pursues the thread goal, with no message of its own. */
+  goal?: { status: 'active'; objective?: string };
+  /** A line put ahead of the message for the CLI only (where it came from). */
+  note?: string;
+}
+
+/** How a reflection chat's nudge is introduced to the CLI. */
+const REFLECTION_NOTE = '[A note from a reflection chat the user opened on this conversation]';
 
 /** What a CLI chat is called until it is given a title. */
 export function untitledCodingChat(provider: CodingSessionParams['provider']): string {
@@ -90,6 +112,7 @@ export type StoredCodingParams = CodingSessionParams & {
 export class CodingSession extends Session {
   private messages: SessionMessage[];
   private readonly skills = new SkillContext();
+  private readonly repoSkillReview = new RepoSkillReviewer();
   private providerSessionId?: string;
   private error?: string;
   private initialized: boolean;
@@ -117,6 +140,22 @@ export class CodingSession extends Session {
   private readonly journal: EventJournal;
   /** Set once an automatic title has been asked for: it is asked for once per load. */
   private autoTitleStarted = false;
+  /** Its goal: the CLI's own (coding-goal.ts). Only a top-level chat has one. */
+  private _goal: ChatGoal | null;
+  /** Called after each run: the GoalDriver decides whether Codex is sent its continuation. */
+  onGoalIdle?: (session: CodingSession) => void;
+  /** A `/goal` command went to the CLI: read the goal back after the run. */
+  private goalCommandSent = false;
+  /** Messages sent while a run was busy, not delivered yet (queued, or steered and not yet read). */
+  private readonly deliveries = new DeliveryQueue((event) => this.emit(event));
+  /** Claude Code's transcript of this session, as its Stop hook named it. */
+  private claudeTranscript?: string;
+  /** Counts the user's goal changes, so a reading of the CLI's record taken before one is not applied after it. */
+  private goalRevision = 0;
+  /** The next run is a goal continuation; then what the running one is, for the loop guards. */
+  private nextRunIsReminder = false;
+  private turnReminder = false;
+  private turnToolCalls = 0;
 
   constructor(
     id: string,
@@ -137,6 +176,7 @@ export class CodingSession extends Session {
     this.providerSessionId = seed?.state?.providerSessionId;
     this._status = seed?.state?.status ?? 'idle';
     this.error = seed?.state?.error;
+    this._goal = seed?.goal ?? null;
     if (seed?.createdAt) this.createdAt.setTime(parseDate(seed.createdAt));
     if (seed?.updatedAt) this._updatedAt = new Date(parseDate(seed.updatedAt));
     if (seed?.events?.length) this.sseInstrumentation.importLog(seed.events, { persisted: true });
@@ -172,6 +212,7 @@ export class CodingSession extends Session {
       metadata: {
         ...this.params, externalProvider: this.params.provider, providerSessionId: this.providerSessionId,
         hasEventLog: this.sseInstrumentation.bufferStats().events > 0, messageCount: this.messages.length,
+        ...(this._goal ? { goal: this._goal } : {}),
       },
     };
   }
@@ -249,13 +290,96 @@ export class CodingSession extends Session {
 
   addNotice(message: string): void { this.emit({ type: 'notice', data: { level: 'info', message } }); }
 
-  sendMessage(content: string): Promise<void> {
+  sendMessage(content: string, _attachments?: unknown, options?: Record<string, unknown>): Promise<void> {
+    // Codex's /goal is its thread goal's, set through the app-server; typed as text it would only reach the model.
+    if (this.params.provider === 'codex' && isGoalCommand(content) && !this.params.parentSessionId) {
+      return this.setGoal(parseGoalCommand(content)).then(() => {});
+    }
+    const request = deliveryRequestOf(options);
+    if (request && this.active && !this.live?.idle) return this.deliver(content, request);
+    if (request?.from === 'reflection') {
+      return this.startMessage(content, undefined, { delivered: { from: 'reflection' }, note: REFLECTION_NOTE });
+    }
     return this.startMessage(content);
   }
 
-  private startMessage(content: string, preparedPrompt?: string): Promise<void> {
+  override acceptsWhileBusy(): boolean { return true; }
+  override queuedMessages(): QueuedMessage[] { return this.deliveries.list(); }
+
+  override cancelQueued(id: string): boolean {
+    const item = this.deliveries.get(id);
+    // Claude Code already holds what it was given; Codex's runner holds a queued message until the turn ends.
+    if (!item || item.cancellable === false) return false;
+    this.live?.input.cancel(id);
+    return this.deliveries.remove(id, 'cancelled');
+  }
+
+  /** The goal as the CLI holds it now, when no run is live to report changes (another client may have changed it). */
+  override refreshOnOpen(): void {
+    if (!this._goal || this.active || this.params.parentSessionId) return;
+    const now = Date.now();
+    if (now - this.lastGoalRefresh < 30_000) return;
+    this.lastGoalRefresh = now;
+    void this.syncGoal().catch((err) => console.warn(`[CodingSession ${this.id}] could not read the goal back:`, err));
+  }
+  private lastGoalRefresh = 0;
+  /** User goal changes in flight through a live run: Codex's echo of them is theirs, not the agent's. */
+  private userGoalChanges = 0;
+
+  override replayState(): Record<string, unknown> {
+    return { status: this.status, queued: this.deliveries.list(), ...(this.params.parentSessionId ? {} : { goal: this._goal }) };
+  }
+
+  /**
+   * A message for a run that is busy: steered into the running turn or
+   * queued behind it, through the CLI's own mechanism (Claude Code's message
+   * priority; Codex's turn/steer, or the next turn the runner starts). A
+   * steer goes as written; a queued message starts a turn, so it is prepared
+   * as any message is (skills, the TODO digest).
+   */
+  private async deliver(content: string, request: DeliveryRequest): Promise<void> {
+    const claude = this.params.provider === 'claude-code';
+    const item = this.deliveries.add(content, request.mode, { from: request.from, cancellable: !claude });
+    const text = request.from === 'reflection' ? `${REFLECTION_NOTE}\n${content}` : content;
+    const prompt = request.mode === 'steer' ? text : (await this.prepareInput(text)).prompt;
+    if (!this.deliveries.get(item.id)) return;
+    const live = this.live;
+    // The turn ended while it was being prepared (a live run between turns):
+    // it starts the next turn now, as any message sent then does.
+    if (live?.idle && this.active) {
+      this.deliveries.take(item.id);
+      return this.startMessage(content, prompt, { delivered: deliveredMessage(item, 'queue') });
+    }
+    if (live && live.input.push(prompt, { priority: request.mode === 'steer' ? 'next' : 'later', id: item.id })) return;
+    // The run closed its input just now: the message starts the next run.
+    this.deliveries.setMode(item.id, 'queue');
+    if (!this.active) this.drainQueue();
+  }
+
+  /**
+   * After a run: the oldest message still waiting starts the next one. A
+   * Stop already handed back what was queued before it (interrupt); what was
+   * sent after it goes out.
+   */
+  private drainQueue(): void {
+    if (this.closed || this.active) return;
+    const item = this.deliveries.nextQueued() ?? this.deliveries.list()[0] as PendingDelivery | undefined;
+    if (!item) return;
+    this.deliveries.take(item.id);
+    try {
+      void this.startMessage(item.content, undefined, {
+        delivered: deliveredMessage(item, 'queue'),
+        ...(item.from === 'reflection' ? { note: REFLECTION_NOTE } : {}),
+      })
+        .catch((err) => console.warn(`[CodingSession ${this.id}] queued message failed:`, err));
+    } catch (err) {
+      console.warn(`[CodingSession ${this.id}] queued message failed:`, err);
+    }
+  }
+
+  private startMessage(content: string, preparedPrompt?: string, extras: RunExtras = {}): Promise<void> {
     if (this.closed) throw new SessionConflictError('This session is closed.');
-    if (!content.trim()) throw new Error('A task prompt is required.');
+    if (!content.trim() && !extras.goal) throw new Error('A task prompt is required.');
     if (this.live?.idle && this.active) {
       // Between turns of a run still doing background work: the message goes
       // to the same run. If the run closed its input just now, start afresh
@@ -264,16 +388,17 @@ export class CodingSession extends Session {
       const active = this.active;
       this.live.idle = false;
       return this.inactiveConnection().then((inactive) => {
-        if (!inactive) return this.prepareInput(content);
+        if (!inactive) return preparedPrompt !== undefined ? { prompt: preparedPrompt } : this.prepareInput(extras.note ? `${extras.note}\n${content}` : content);
         live.idle = true;
-        this.addMessage('user', content);
+        this.addMessage('user', content, extras.delivered);
         this.emit({ type: 'error', data: { message: inactive.message } });
         throw inactive;
       }).then(({ prompt }) => {
-        if (!live.input.push(prompt)) return active.then(() => this.startMessage(content, prompt));
+        if (!live.input.push(prompt)) return active.then(() => this.startMessage(content, prompt, extras));
         live.background = [];
         this.error = undefined;
-        this.addMessage('user', content);
+        this.noteTurnStart(content);
+        this.addMessage('user', content, extras.delivered);
         this.touch('running');
         this.emitStatus('running');
         void this.persist().catch(() => {});
@@ -300,12 +425,30 @@ export class CodingSession extends Session {
       this.emit({ type: 'notice', data: { level: 'info', message:
         `Also working in ${directory}: ${sharing.join(', ')}. Edits from both land in the same checkout.` } });
     }
-    this.active = this.runTurn(content, preparedPrompt).finally(() => {
+    this.noteTurnStart(content);
+    this.active = this.runTurn(content, preparedPrompt, extras).finally(() => {
       activeDirectories.delete(this.id);
       this.active = undefined;
       this.controller = undefined;
+      // Once the chat is free again, so a reply sent meanwhile is not refused.
+      // The queue moves on after the goal's bookkeeping: a write it makes from
+      // a short-lived app-server is refused while a new run holds the thread.
+      void this.goalAfterRun().finally(() => this.drainQueue());
     });
     return this.active;
+  }
+
+  /** A turn starts with `content`: what the goal's bookkeeping needs of it. */
+  private noteTurnStart(content: string): void {
+    if (isGoalCommand(content)) this.goalCommandSent = true;
+    this.turnReminder = this.nextRunIsReminder;
+    this.nextRunIsReminder = false;
+    this.turnToolCalls = 0;
+    // A new turn lifts the hold a stop put on the goal's continuations.
+    if (this._goal?.stoppedAt) {
+      const { stoppedAt: _lifted, ...goal } = this._goal;
+      void this.applyGoal(goal, 'system', { quiet: true });
+    }
   }
 
   /**
@@ -315,9 +458,17 @@ export class CodingSession extends Session {
    * a compaction reads the list as it is.
    */
   private async prepareInput(content: string): Promise<{ prompt: string; todo?: TodoRun }> {
+    // A /goal command goes as written: anything appended would become part of the goal.
+    if (isGoalCommand(content)) {
+      const todo = await this.todoRun();
+      return { prompt: content.trim(), ...(todo ? { todo } : {}) };
+    }
     await this.skills.prepare(content, {
       visibleTo: { projectId: this.params.projectId, taskId: this.params.taskId },
       workingDirectory: this.params.projectDirectory, sessionId: this.id,
+      // The repository's skills the CLI lists itself are held to the user's
+      // decisions in the runner (services/coding/repo-skills.ts).
+      repoSkills: { excludeKinds: nativeRepoSkillKinds(this.params.provider, this.params.access) },
       notice: (message) => this.emit({ type: 'executor_notice', data: { kind: 'skill_applied', message } }),
     });
     const todo = await this.todoRun();
@@ -336,12 +487,13 @@ export class CodingSession extends Session {
       this.params.parentSessionId, { projectId: this.params.projectId, taskId: this.params.taskId });
   }
 
-  private async runTurn(content: string, preparedPrompt?: string): Promise<void> {
+  private async runTurn(content: string, preparedPrompt?: string, extras: RunExtras = {}): Promise<void> {
     const signal = this.controller!.signal;
     const input = new CodingInput();
     this.live = { input, idle: false, background: [] };
     const firstRun = !this.messages.some((m) => m.role === 'user');
-    this.addMessage('user', content);
+    // A run started for a goal has no message of its own: Codex pursues the goal.
+    if (!extras.goal) this.addMessage('user', content, extras.delivered);
     this.emitStatus('running');
     this.emit({ type: 'progress', data: { message: `Starting ${this.params.provider}` } });
     if (firstRun && this.params.provider === 'claude-code' && this.params.access !== 'workspace-write') {
@@ -352,17 +504,27 @@ export class CodingSession extends Session {
       await this.persist();
       const inactive = await this.inactiveConnection();
       if (inactive) throw inactive;
+      // A session the user started puts the repository's unreviewed skills to
+      // them first. One started by an agent never asks: a delegate's questions
+      // are answered automatically, which would decide for the user.
+      if (!this.params.parentSessionId) {
+        await this.repoSkillReview.review(this.params.projectDirectory, (prompt, options) => this.askQuestion(prompt, options, signal),
+          (message, level = 'info') => this.emit({ type: 'notice', data: { level, message } }), `coding:${this.id}`);
+        if (signal.aborted) throw new Error('Stopped.');
+      }
       // A message handed over by a live run that had just closed comes prepared;
       // who the run is for the TODO is read again either way.
-      const prepared = preparedPrompt !== undefined ? { prompt: preparedPrompt, todo: await this.todoRun() } : await this.prepareInput(content);
+      const prepared = extras.goal ? { prompt: '', todo: await this.todoRun() }
+        : preparedPrompt !== undefined ? { prompt: preparedPrompt, todo: await this.todoRun() }
+          : await this.prepareInput(extras.note ? `${extras.note}\n${content}` : content);
       const prompt = prepared.prompt;
-      input.push(prompt);
+      if (!extras.goal) input.push(prompt);
       const skipReason = this.params.provider === 'codex'
         ? await codexSkipGitCheckReason(this.params.projectDirectory, this.params.skipGitRepoCheck) : undefined;
       if (skipReason) this.emit({ type: 'notice', data: { level: 'info', message:
         `Codex is using --skip-git-repo-check because ${skipReason}.` } });
       await this.runner({ ...this.params, ...(this.params.provider === 'codex' ? { skipGitRepoCheck: !!skipReason } : {}),
-        sessionId: this.id, prompt, providerSessionId: this.providerSessionId, input,
+        sessionId: this.id, prompt, providerSessionId: this.providerSessionId, input, ...(extras.goal ? { goal: extras.goal } : {}),
         ...(prepared.todo ? { todo: prepared.todo } : {}),
         ...(this.idleEndMs ? { idleEndMs: this.idleEndMs } : {}) },
         (event) => this.receive(event), (tool, input) => this.askPermission(tool, input, signal), signal,
@@ -417,10 +579,14 @@ export class CodingSession extends Session {
     }
   }
 
-  private addMessage(role: 'user' | 'assistant', content: string): void {
+  private addMessage(role: 'user' | 'assistant', content: string, delivered?: Record<string, unknown>): void {
     const message: SessionMessage = { role, content, timestamp: new Date().toISOString() };
     this.messages.push(message);
-    this.emit({ type: role === 'user' ? 'message_user' : 'message_assistant', data: message });
+    const marks = delivered ? {
+      ...(delivered.queueId ? { queueId: delivered.queueId, delivery: delivered.delivery } : {}),
+      ...(delivered.from ? { from: delivered.from } : {}),
+    } : {};
+    this.emit({ type: role === 'user' ? 'message_user' : 'message_assistant', data: { ...message, ...marks } });
   }
 
   private receive(event: SessionEvent): void {
@@ -434,6 +600,31 @@ export class CodingSession extends Session {
     } else if (event.type === 'coding_result') {
       if (typeof data.text === 'string' && data.text && this.messages.at(-1)?.content !== data.text) this.addMessage('assistant', data.text);
       if (typeof data.text === 'string' && data.text.trim()) void this.maybeAutoTitle();
+      if (typeof data.transcriptPath === 'string') this.claudeTranscript = data.transcriptPath;
+    } else if (event.type === 'coding_stop_feedback') {
+      // A stop check sent the agent back to work: for a goal, why it is not met yet.
+      if (typeof data.transcriptPath === 'string') this.claudeTranscript = data.transcriptPath;
+      const text = String(data.text ?? '').trim();
+      const reason = goalCheckReason(text, this._goal?.text);
+      this.emit({ type: 'notice', data: { level: 'info', message: reason ? `Goal not met yet: ${reason}` : `A stop hook sent Claude Code back to work: ${text}` } });
+      // A goal the user set by typing /goal, or replaced: take it up now rather than when the run ends.
+      if (!reason) void this.syncGoal().catch((err) => console.warn(`[CodingSession ${this.id}] could not read the goal back:`, err));
+    } else if (event.type === 'coding_delivered') {
+      // The CLI took messages sent while it was busy: into the running turn
+      // (steer) or as the turn it starts now (queue).
+      const mode = data.mode === 'steer' ? 'steer' : 'queue';
+      for (const id of Array.isArray(data.ids) ? data.ids.map(String) : []) {
+        const item = this.deliveries.take(id);
+        if (!item) continue;
+        if (mode === 'queue') this.noteTurnStart(item.content);
+        this.addMessage('user', item.content, deliveredMessage(item, mode));
+      }
+    } else if (event.type === 'coding_undelivered') {
+      // Still waiting when the run ended: sent as the next run's message, or handed back after a stop.
+      for (const id of Array.isArray(data.ids) ? data.ids.map(String) : []) this.deliveries.setMode(id, 'queue');
+    } else if (event.type === 'coding_goal') {
+      // Codex changed its thread goal (complete, blocked, a budget hit) or confirmed ours: shown as it is now.
+      void this.applyGoal(codexGoalFromThread(this._goal, data.goal as CodexThreadGoal | null), this.userGoalChanges > 0 ? 'user' : 'agent');
     } else if (event.type === 'coding_turn_end') {
       // The agent's turn is over but its background work is not: the run
       // stays open, and the session reads as finished so the user can reply.
@@ -444,6 +635,8 @@ export class CodingSession extends Session {
       this.touch('completed');
       this.emit({ type: 'human_input_received', data: {} });
       this.emit({ type: 'done', data: { status: 'completed' } });
+      // The run stays open for its background work; the goal's verdict is in already.
+      void this.syncGoal().catch((err) => console.warn(`[CodingSession ${this.id}] could not read the goal back:`, err));
     } else if (event.type === 'coding_turn_start') {
       // A finished background task woke the agent (a message the user sent
       // has already done this).
@@ -453,6 +646,7 @@ export class CodingSession extends Session {
         this.touch('running');
       }
     } else {
+      if (event.type === 'tool_call') this.turnToolCalls += 1;
       this.emit(event);
     }
     this.touch();
@@ -544,6 +738,13 @@ export class CodingSession extends Session {
   }
 
   interrupt(): void {
+    // What is still waiting goes back to the user: stopping is taking control.
+    for (const item of this.deliveries.list()) this.live?.input.cancel(item.id);
+    this.deliveries.clear('stopped');
+    // Stopped mid-turn: no continuation until its next turn starts.
+    if (this.active && this.params.provider === 'codex' && this._goal?.state === 'on' && !this._goal.stoppedAt) {
+      void this.applyGoal({ ...this._goal, stoppedAt: new Date().toISOString() }, 'system');
+    }
     this.live?.input.close();
     this.controller?.abort();
     for (const listener of [...this.interruptListeners]) {
@@ -567,8 +768,204 @@ export class CodingSession extends Session {
     this.emit({ type: `subagent_${event.kind}`, data: event as unknown as Record<string, unknown> });
   }
 
+  // ---- goal (coding-goal.ts) -------------------------------------------------
+
+  get goal(): ChatGoal | null {
+    return this._goal;
+  }
+
+  /**
+   * Set, change or clear (state `off`) the goal, through the CLI's own
+   * mechanism. Claude Code takes `/goal <text>` and `/goal clear` as
+   * messages, so a chat in the middle of a turn refuses them
+   * (SessionConflictError). Codex's goal is set on its thread, and a goal
+   * turned on in an idle chat starts work at once, as `/goal` does in
+   * Claude Code.
+   */
+  async setGoal(change: GoalChange, by: 'user' | 'system' = 'user'): Promise<ChatGoal | null> {
+    if (this.params.parentSessionId) throw new Error('Only a top-level chat can have a goal.');
+    this.goalRevision += 1;
+    return this.params.provider === 'claude-code' ? this.setClaudeGoal(change, by) : this.setCodexGoal(change, by);
+  }
+
+  private async setClaudeGoal(change: GoalChange, by: 'user' | 'system'): Promise<ChatGoal | null> {
+    if (change.state === 'off') {
+      if (!this._goal) return null;
+      this.startDetached(CLAUDE_GOAL_CLEAR);
+      await this.applyGoal(null, by);
+      return null;
+    }
+    if (change.state !== 'on') {
+      throw new Error("Claude Code's /goal is only set or cleared: the CLI ends it itself once a check of its condition passes.");
+    }
+    const next: ChatGoal = { ...changeGoal(this._goal, { state: 'on', text: change.text })!, agent: 'claude-code' };
+    this.startDetached(goalCommand(next.text));
+    await this.applyGoal(next, by);
+    return next;
+  }
+
+  /**
+   * Codex's goal is its thread goal. While a run is live the change goes
+   * through the app-server that owns the thread (another process is refused
+   * while one writes); with none live, a goal turned on starts a run that
+   * loads the thread and sets it, and the app-server starts the work itself;
+   * any other change is made on the unloaded thread by a short-lived
+   * app-server.
+   */
+  private async setCodexGoal(change: GoalChange, by: 'user' | 'system'): Promise<ChatGoal | null> {
+    const thread = this.providerSessionId;
+    const live = this.live?.input.codex;
+    if (change.state === 'off') {
+      if (this._goal) {
+        if (live) {
+          this.userGoalChanges += 1;
+          try { await live.goal('thread/goal/clear', { origin: 'user' }); } finally { this.userGoalChanges -= 1; }
+        }
+        else if (thread) await codexGoalRequest('thread/goal/clear', { threadId: thread, origin: 'user' });
+      }
+      await this.applyGoal(null, by);
+      return null;
+    }
+    const status = CODEX_GOAL_STATUS[change.state];
+    if (!status) throw new Error('A Codex goal has no aborted state: pause it or clear it.');
+    const next: ChatGoal = { ...changeGoal(this._goal, change)!, agent: 'codex' };
+    const objective = next.text !== this._goal?.text || !this._goal ? next.text : undefined;
+    if (live) {
+      this.userGoalChanges += 1;
+      let goal;
+      try {
+        ({ goal } = await live.goal('thread/goal/set', { origin: 'user', status, ...(objective ? { objective } : {}) }));
+      } finally {
+        this.userGoalChanges -= 1;
+      }
+      const applied = codexGoalFromThread(next, goal);
+      await this.applyGoal(applied, by);
+      return applied;
+    }
+    if (status === 'active') {
+      // Nothing is running: a run loads the thread (opens one, in a new chat)
+      // and sets the goal there, and Codex starts on it.
+      if (this.active || !this.startGoalRun({ status: 'active', ...(objective ? { objective } : {}) }, false)) {
+        throw new SessionConflictError('Codex is finishing a run: try again in a moment.');
+      }
+      await this.applyGoal(next, by);
+      return next;
+    }
+    if (!thread) throw new Error('This Codex chat has no thread yet: start a goal with its text.');
+    const { goal } = await codexGoalRequest('thread/goal/set', { threadId: thread, origin: 'user', status, ...(objective ? { objective } : {}) });
+    const applied = codexGoalFromThread(next, goal);
+    await this.applyGoal(applied, by);
+    return applied;
+  }
+
+  /**
+   * Read the goal back from the CLI's own record. A reading the user's own
+   * change overtook (`goalRevision`) is dropped: it predates that change.
+   */
+  private async syncGoal(): Promise<void> {
+    if (this.params.parentSessionId || (!this._goal && !this.goalCommandSent) || !this.providerSessionId) return;
+    this.goalCommandSent = false;
+    const revision = this.goalRevision;
+    if (this.params.provider === 'claude-code') {
+      const status = await readClaudeGoalStatus(this.claudeTranscript ?? claudeTranscriptPath(this.params.projectDirectory, this.providerSessionId));
+      if (status !== 'unknown' && revision === this.goalRevision) await this.applyGoal(claudeGoalFromStatus(this._goal, status), 'agent');
+      return;
+    }
+    const live = this.live?.input.codex;
+    const { goal } = live ? await live.goal('thread/goal/get', {}) : await codexGoalRequest('thread/goal/get', { threadId: this.providerSessionId });
+    if (revision === this.goalRevision) await this.applyGoal(codexGoalFromThread(this._goal, goal), 'agent');
+  }
+
+  /**
+   * After a run: read the goal back, and for Codex run the loop guards
+   * (chat-goal.ts afterTurn) and let the driver decide whether to start the
+   * goal again. A run with the goal active ends only when the app-server
+   * started no turn of its own after the last. Claude Code needs neither:
+   * its own check keeps it working.
+   */
+  private async goalAfterRun(): Promise<void> {
+    const turn = { reminder: this.turnReminder, failed: this.status === 'error', toolCalls: this.turnToolCalls, error: this.error };
+    const stopped = this.status === 'interrupted';
+    try {
+      await this.syncGoal();
+      const goal = this._goal;
+      if (this.params.provider === 'codex' && goal?.state === 'on' && !stopped) {
+        const next = afterTurn(goal, turn);
+        if (next !== goal) {
+          if (next.state === 'paused' && this.providerSessionId) {
+            await codexGoalRequest('thread/goal/set', { threadId: this.providerSessionId, origin: 'user', status: 'paused' });
+          }
+          await this.applyGoal(next, 'system', { quiet: next.state === goal.state });
+        }
+      }
+    } catch (err) {
+      console.warn(`[CodingSession ${this.id}] could not read the goal back:`, err);
+    }
+    if (this.params.provider === 'codex') this.onGoalIdle?.(this);
+  }
+
+  /**
+   * Have Codex carry on with its goal (the GoalDriver, after a run ended with
+   * the goal still active, or after a restart). False when it is not the moment.
+   */
+  async remindGoal(): Promise<boolean> {
+    if (this.params.provider !== 'codex' || this._goal?.state !== 'on' || this._goal.stoppedAt || this.active || !this.isQuiescent()) return false;
+    // Codex may have completed or blocked it since.
+    await this.syncGoal();
+    const goal = this._goal;
+    if (goal?.state !== 'on' || this.active || !this.isQuiescent()) return false;
+    if (!this.startGoalRun({ status: 'active' }, true)) return false;
+    await this.applyGoal({ ...goal, reminders: goal.reminders + 1 }, 'system', { quiet: true });
+    return true;
+  }
+
+  /** Start a Codex run whose work is the thread goal. */
+  private startGoalRun(goal: { status: 'active'; objective?: string }, reminder: boolean): boolean {
+    this.nextRunIsReminder = reminder;
+    try {
+      void this.startMessage('', undefined, { goal }).catch((err) => console.warn(`[CodingSession ${this.id}] goal run failed:`, err));
+      return true;
+    } catch (err) {
+      this.nextRunIsReminder = false;
+      console.warn(`[CodingSession ${this.id}] goal run not started:`, err);
+      return false;
+    }
+  }
+
+  /** Send a message without waiting for its turn; a busy chat refuses it at once (SessionConflictError). */
+  private startDetached(content: string): void {
+    try {
+      void this.startMessage(content).catch((err) => console.warn(`[CodingSession ${this.id}] "${content.slice(0, 40)}" failed:`, err));
+    } catch (err) {
+      if (err instanceof SessionConflictError && isGoalCommand(content) && !this.closed) {
+        throw new SessionConflictError(`${this.params.provider === 'codex' ? 'Codex' : 'Claude Code'} takes /goal between turns: wait for this turn to end, or stop the chat, then try again.`);
+      }
+      throw err;
+    }
+  }
+
+  private async applyGoal(goal: ChatGoal | null, by: 'user' | 'agent' | 'system', options: { quiet?: boolean } = {}): Promise<void> {
+    const previous = this._goal;
+    if (goal === previous) return;
+    this._goal = goal;
+    // A visible change (set, state, outcome, hold) goes into the transcript;
+    // a quiet one (a stop's hold lifted) reaches clients without a line in
+    // the flow; counters alone send nothing.
+    if (previous?.state !== goal?.state || previous?.text !== goal?.text || previous?.outcome !== goal?.outcome || !!previous?.stoppedAt !== !!goal?.stoppedAt) {
+      this.emit({ type: 'goal_updated', data: { goal, previousState: previous?.state ?? 'off', by, ...(options.quiet ? { silent: true } : {}) } });
+    }
+    try {
+      if (!this.initialized) await this.persist();
+      const write = this.writes.then(() => this.history.setGoal(this.id, goal));
+      this.writes = write.catch(() => {});
+      await write;
+    } catch (err) {
+      console.warn(`[CodingSession ${this.id}] could not save the goal:`, err);
+    }
+  }
+
   isQuiescent(): boolean {
-    return !this.live && !this.pending && !this.checkpoint && this._status !== 'running' && this._status !== 'waiting-input';
+    return !this.live && !this.pending && !this.checkpoint && this._status !== 'running' && this._status !== 'waiting-input' && this.deliveries.size === 0;
   }
 
   async flush(): Promise<void> {

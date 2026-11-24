@@ -42,7 +42,7 @@ export default function ConnectionSwitcher({ sessionId, connectionId, running, o
         // A chat with its own history cannot move onto a CLI connection: the server refuses it.
         const usable = all.filter((c) => isTextConnection(c) && isConnectionActive(c));
         setConnections(usable);
-        setTarget((t) => t || usable[0]?.id || '');
+        setTarget((t) => usable.some((c) => c.id === t) ? t : usable[0]?.id ?? '');
       })
       .catch((err: unknown) => alive && setError(errorText(err)));
     return () => {
@@ -102,7 +102,7 @@ export default function ConnectionSwitcher({ sessionId, connectionId, running, o
       {error && <p className={styles.error} role="alert">{error}</p>}
       <div className={styles.buttons}>
         {onCancel && <button type="button" onClick={onCancel} disabled={busy}>Cancel</button>}
-        <button type="submit" className={styles.primary} disabled={busy || !target || unchanged}>
+        <button type="submit" className={styles.primary} disabled={busy || !chosen || unchanged}>
           {busy ? (running ? 'Stopping and moving…' : 'Moving…') : 'Switch'}
         </button>
       </div>

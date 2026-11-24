@@ -102,6 +102,8 @@ export interface RecentChatSummary {
   taskId?: string;
   /** The session that spawned this one, when it was launched by another. */
   parentSessionId?: string;
+  /** A reflection chat: the session it reflects on, titled as it was when the reflection opened. */
+  reflectionOf?: { id: string; title: string };
 }
 
 /**

@@ -5,6 +5,7 @@ import { Instrumentation, InstrumentationEventType } from '../lib/instrumentatio
 import { runWithWorkingDirectory } from '../lib/working-directory.js';
 import { appendKnowledgeContext, type KnowledgeScopeContext } from '../plugins/builtin/knowledge-base/index.js';
 import { runWithSkillContext, SkillContext } from '../plugins/builtin/knowledge-base/skills-context.js';
+import { PROJECT_GUIDANCE_MARKER, renderProjectGuidance } from '../plugins/builtin/project-notes/index.js';
 import { ConnectionService } from '../services/ConnectionService.js';
 import { appendRules } from '../services/rules.js';
 import { WorkflowMemoryStore } from '../services/WorkflowMemoryStore.js';
@@ -294,6 +295,11 @@ export default class StateMachineAgent extends LLMAgent {
     // this. Defaults to process.cwd(); the factory overrides it from
     // CreateAgentOptions.workingDirectory.
     private workingDirectory: string = process.cwd();
+    /**
+     * Whether the run was given its working directory. The fallback is the
+     * server's own cwd, whose AGENTS.md / CLAUDE.md are not the run's project.
+     */
+    private workingDirectoryGiven = false;
     /**
      * The project and task this run belongs to. A workflow launched from a
      * chat inherits it through the async context; one started from the API
@@ -773,8 +779,9 @@ export default class StateMachineAgent extends LLMAgent {
      * `file:structured`) when resolving relative paths. The factory
      * sets this from `CreateAgentOptions.workingDirectory`.
      */
-    public setWorkingDirectory(cwd: string): void {
+    public setWorkingDirectory(cwd: string, given = true): void {
         this.workingDirectory = cwd;
+        this.workingDirectoryGiven = given;
     }
 
     /** See {@link workspaceScope}. The factory sets this from CreateAgentOptions. */
@@ -805,9 +812,24 @@ export default class StateMachineAgent extends LLMAgent {
             const scope = this.workspaceScope ?? getWorkspaceScope();
             const { prompt, hasRules } = appendRules(executor.getSystemPrompt() ?? '', scope?.projectId);
             if (hasRules) executor.setSystemPrompt(prompt);
+            this.ensureProjectGuidance(executor);
         } catch {
             // A prompt section is not worth failing a run over.
         }
+    }
+
+    /**
+     * The project's AGENTS.md and CLAUDE.md, as guidelines, after the rules.
+     * Chats and persona subagents carry them through their own prompts; a
+     * workflow had neither. An executor shared with the chat that started the
+     * run already has them.
+     */
+    private ensureProjectGuidance(executor: LLMExecutor): void {
+        if (!this.workingDirectoryGiven) return;
+        const current = executor.getSystemPrompt() ?? '';
+        if (current.includes(PROJECT_GUIDANCE_MARKER)) return;
+        const { text } = renderProjectGuidance(this.workingDirectory);
+        if (text) executor.setSystemPrompt(current ? `${current}\n\n${text}` : text);
     }
 
     private ensureKnowledgeContext(): void {
@@ -1724,6 +1746,8 @@ export default class StateMachineAgent extends LLMAgent {
           }
 
           await this.skills.prepare(prompt, { visibleTo: this.workspaceScope ?? getWorkspaceScope(), workingDirectory: this.workingDirectory,
+            // The fallback directory is the server's own checkout, not the run's.
+            ...(this.workingDirectoryGiven ? {} : { repoSkills: false as const }),
             notice: (message) => this.instrumentation?.emit({ type: InstrumentationEventType.ExecutorNotice,
               data: { kind: 'skill_applied', message }, emitter: this.name }),
           });

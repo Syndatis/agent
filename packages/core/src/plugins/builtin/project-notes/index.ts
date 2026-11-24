@@ -21,9 +21,11 @@
  * Constraints, Decisions, Findings, Progress, Known Issues.
  */
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 
 import type { Tool } from '../../../classes/LLMExecutor.js';
+import { homeDirectory, projectDirectories } from '../../../lib/project-directories.js';
 import type { NativePlugin } from '../../types.js';
 import { atomicWriteProjectFile, requireProjectCwd } from '../project-storage.js';
 
@@ -74,10 +76,170 @@ export function readAgentsMd(cwd: string): string {
   }
 }
 
+/**
+ * The project's instruction files, in the order they are read in each
+ * directory. AGENTS.md is the cross-tool convention (Codex reads it); CLAUDE.md
+ * and `.claude/CLAUDE.md` are Claude Code's. A repository often keeps both.
+ */
+export const GUIDANCE_FILENAMES = ['AGENTS.md', 'CLAUDE.md', path.join('.claude', 'CLAUDE.md')] as const;
+
+export interface GuidanceFile {
+  /** Path relative to the working directory: what fs_read takes. */
+  label: string;
+  /** Which kind of file it is (`AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`). */
+  name: string;
+  path: string;
+  raw: string;
+}
+
+/** Directories whose instruction files apply to `cwd`: see {@link projectDirectories}. */
+export const guidanceDirectories = projectDirectories;
+
+function realPath(file: string): string {
+  try { return fs.realpathSync(file); } catch { return path.resolve(file); }
+}
+
+/** Where an `@path` import line points, resolved against the importing file's folder. */
+function importTarget(line: string, dir: string): string | undefined {
+  const target = /^@(\S+)$/.exec(line.trim())?.[1];
+  if (!target) return undefined;
+  return realPath(target.startsWith('~/') ? path.join(os.homedir(), target.slice(2)) : path.resolve(dir, target));
+}
+
+/**
+ * A file that is nothing but `@path` imports of files already read (the
+ * usual `CLAUDE.md` holding `@AGENTS.md`) adds nothing.
+ */
+function onlyImportsOf(raw: string, dir: string, seen: Set<string>): boolean {
+  const lines = raw.split('\n').map((l) => l.trim()).filter((l) => l && !/^<!--.*-->$/.test(l));
+  if (!lines.length) return false;
+  return lines.every((line) => {
+    const target = importTarget(line, dir);
+    return target !== undefined && seen.has(target);
+  });
+}
+
+function readGuidanceFile(file: string): string | undefined {
+  try {
+    return fs.statSync(file).isFile() ? fs.readFileSync(file, 'utf8') : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export interface ReadGuidanceOptions {
+  /**
+   * File names (from {@link GUIDANCE_FILENAMES}) the agent's own CLI already
+   * loads: they are not returned, and neither is a file that copies, links
+   * or is imported by one of them. Claude Code loads CLAUDE.md, Codex AGENTS.md.
+   */
+  loadedNatively?: readonly string[];
+}
+
+/**
+ * AGENTS.md and CLAUDE.md files that apply to `cwd`, root first. A file is
+ * read once: a symlink to one already read, a copy of one (same text), or a
+ * file that only imports them is left out.
+ */
+export function readProjectGuidance(cwd: string, options: ReadGuidanceOptions = {}): GuidanceFile[] {
+  const out: GuidanceFile[] = [];
+  const seenPaths = new Set<string>();
+  const seenTexts = new Set<string>();
+  const native = new Set(options.loadedNatively ?? []);
+  const dirs = guidanceDirectories(cwd);
+  // What the CLI loads by itself counts as read, imports included.
+  for (const dir of dirs) {
+    for (const name of GUIDANCE_FILENAMES.filter((n) => native.has(n))) {
+      const file = path.join(dir, name);
+      const raw = readGuidanceFile(file);
+      if (raw === undefined) continue;
+      seenPaths.add(realPath(file));
+      if (raw.trim()) seenTexts.add(raw.trim());
+      for (const line of raw.split('\n')) {
+        const target = importTarget(line, path.dirname(file));
+        if (target) seenPaths.add(target);
+      }
+    }
+  }
+  const home = homeDirectory();
+  for (const dir of dirs) {
+    for (const name of GUIDANCE_FILENAMES.filter((n) => !native.has(n))) {
+      // `~/.claude/CLAUDE.md` is the user's own Claude Code memory, not a project's.
+      if (dir === home && name !== 'AGENTS.md' && name !== 'CLAUDE.md') continue;
+      const file = path.join(dir, name);
+      const raw = readGuidanceFile(file);
+      if (raw === undefined) continue;
+      const real = realPath(file);
+      const text = raw.trim();
+      if (!text || seenPaths.has(real) || seenTexts.has(text) || onlyImportsOf(raw, path.dirname(file), seenPaths)) {
+        seenPaths.add(real);
+        continue;
+      }
+      seenPaths.add(real);
+      seenTexts.add(text);
+      out.push({ label: path.relative(path.resolve(cwd), file) || name, name, path: file, raw });
+    }
+  }
+  return out;
+}
+
+/**
+ * Split `total` characters over files of these sizes, none above `perFile`:
+ * the smallest are given what they need, the rest share what is left.
+ */
+function allotGuidance(sizes: number[], perFile: number, total: number): number[] {
+  const allot = sizes.map(() => 0);
+  const order = sizes.map((size, i) => ({ size, i })).sort((a, b) => a.size - b.size);
+  let remaining = total;
+  order.forEach(({ size, i }, k) => {
+    allot[i] = Math.max(0, Math.min(size, perFile, Math.floor(remaining / (order.length - k))));
+    remaining -= allot[i];
+  });
+  return allot;
+}
+
+/** Room each guidance block's wrapper takes beyond the file's text. */
+const GUIDANCE_WRAPPER = 80;
+
+/**
+ * The project's instruction files as prompt blocks, fitted to the budget, with
+ * the line telling the model how to treat them. Empty when there are none.
+ */
+export function renderProjectGuidance(
+  cwd: string,
+  options: { perFileCap?: number; totalCap?: number; files?: GuidanceFile[] } & ReadGuidanceOptions = {},
+): { text: string; files: GuidanceFile[] } {
+  const files = options.files ?? readProjectGuidance(cwd, options);
+  if (!files.length) return { text: '', files };
+  const perFile = options.perFileCap ?? 24_000;
+  const total = Math.max(perFile, options.totalCap ?? 32_000);
+  const caps = allotGuidance(files.map((f) => f.raw.trim().length), perFile,
+    Math.max(0, total - GUIDANCE_WRAPPER * files.length));
+  const blocks = files.map((file, i) => {
+    const capped = fitGuidanceToCap(file.raw.trim(), Math.max(caps[i], 300), 1 + leadingLineCount(file.raw), file.label);
+    return `<project-guidance source="${file.label}">\n${capped}\n</project-guidance>`;
+  });
+  const names = [...new Set(files.map((f) => path.basename(f.name)))].join(' and ');
+  const claude = files.some((f) => path.basename(f.name) === 'CLAUDE.md')
+    ? ' CLAUDE.md is written for Claude Code and applies to you all the same; an `@path` line in it names another file to read when it is relevant.'
+    : '';
+  return {
+    files,
+    text: `${blocks.join('\n')}\n` +
+      `The project-guidance ${files.length > 1 ? 'blocks' : 'block'} above ${files.length > 1 ? 'are' : 'is'} this project's own ` +
+      `${names} from the project folder. Treat ${files.length > 1 ? 'them' : 'it'} as guidelines for every task here: ` +
+      `follow ${files.length > 1 ? 'their' : 'its'} conventions, commands and constraints unless the user's rules or the ` +
+      `user's own request say otherwise.${claude}`,
+  };
+}
+
 export interface ProjectContextPrompt {
   prompt: string;
   hasNotes: boolean;
+  /** Whether any project guidance file (AGENTS.md or CLAUDE.md) was added. */
   hasAgentsMd: boolean;
+  /** The guidance files added, relative to the working directory. */
+  guidanceFiles: string[];
 }
 
 interface Heading {
@@ -312,14 +474,11 @@ export function fitGuidanceToCap(text: string, cap: number, firstLine = 1, file 
 export function appendProjectContext(
   basePrompt: string,
   cwd: string,
-  options: { notesCap?: number; agentsMdCap?: number } = {},
+  options: { notesCap?: number; agentsMdCap?: number; guidanceCap?: number } = {},
 ): ProjectContextPrompt {
   const notesCap = options.notesCap ?? 24_000;
-  const agentsMdCap = options.agentsMdCap ?? 24_000;
   const rawNotes = readNotes(cwd);
-  const rawAgents = readAgentsMd(cwd);
   const notes = rawNotes.trim();
-  const agents = rawAgents.trim();
   let prompt = basePrompt;
 
   if (notes) {
@@ -331,16 +490,19 @@ export function appendProjectContext(
       `constraints, verified findings, decisions and progress with the notes tools as they happen.`;
   }
 
-  if (agents) {
-    const capped = fitGuidanceToCap(agents, agentsMdCap, 1 + leadingLineCount(rawAgents));
-    prompt +=
-      `\n\n<project-guidance source="AGENTS.md">\n${capped}\n</project-guidance>\n` +
-      `The AGENTS.md block above is this project's own guidance (conventions, commands, ` +
-      `architecture). Follow it for every task in this project.`;
-  }
+  const guidance = renderProjectGuidance(cwd, { perFileCap: options.agentsMdCap, totalCap: options.guidanceCap });
+  if (guidance.text) prompt += `\n\n${guidance.text}`;
 
-  return { prompt, hasNotes: Boolean(notes), hasAgentsMd: Boolean(agents) };
+  return {
+    prompt,
+    hasNotes: Boolean(notes),
+    hasAgentsMd: guidance.files.length > 0,
+    guidanceFiles: guidance.files.map((f) => f.label),
+  };
 }
+
+/** Marks a system prompt that already carries the project's guidance files. */
+export const PROJECT_GUIDANCE_MARKER = '<project-guidance source="';
 
 /**
  * Split a notes document into its `## Section` blocks. The preamble (file

@@ -1,4 +1,3 @@
-import { mapToolCalls } from '../lib/tool-batch.js';
 import { Ajv } from "ajv";
 import type { AnySchema } from "ajv";
 import OpenAI, { RateLimitError } from "openai";
@@ -10,6 +9,7 @@ import { InstrumentationEventType } from "../lib/instrumentation.js";
 import { isProviderServerError } from "../lib/provider-errors.js";
 import { reasoningToSend } from "../lib/reasoning-loops.js";
 import type { TokenUsage } from "../lib/token-counting/types.js";
+import { mapToolCalls } from '../lib/tool-batch.js';
 import type { RetryPolicy } from "../types/connection.js";
 import type { SegmentTokenHint } from "../types/tokenUsage.js";
 
@@ -1120,7 +1120,7 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
         };
     }
 
-    async requestOneShot(system: string, user: string, maxTokens = 2000): Promise<string | undefined> {
+    async requestOneShot(system: string, user: string, maxTokens = 2000, signal?: AbortSignal): Promise<string | undefined> {
         const response = await this.openai.chat.completions.create({
             model: this.params?.model ?? "gpt-5-mini",
             messages: [
@@ -1129,7 +1129,7 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
             ],
             stream: false,
             max_completion_tokens: maxTokens,
-        });
+        }, signal ? { signal } : undefined);
         const content = response.choices?.[0]?.message?.content;
         return typeof content === 'string' ? content : undefined;
     }

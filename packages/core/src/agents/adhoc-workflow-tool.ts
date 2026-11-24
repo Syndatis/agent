@@ -51,6 +51,7 @@ import {
 import { ConnectionService } from '../services/ConnectionService.js';
 import { WorkflowService } from '../services/WorkflowService.js';
 import type { ConnectionConfig } from '../types/connection.js';
+import type { StateGraphConfig } from '../types/state-machine.js';
 
 import { spawnWorkflowOnExecutor, type AnswerAsHuman } from './workflow-spawn.js';
 
@@ -118,6 +119,28 @@ async function workflowDocs(): Promise<string> {
     connections: connections.map((c) => ({ id: c.id, name: c.name, provider: c.provider, model: c.model })),
     workflows: workflows.map((w) => ({ id: w.id, description: w.config.description })),
   });
+}
+
+/**
+ * What the validator is asked to review, in words: the workflow and what
+ * each state is told to do. Guidelines are picked from this, not from the
+ * validator's instruction, which is mostly the same format reference every
+ * time and would match the same guidelines for every workflow.
+ */
+export function validatorSubject(config: StateGraphConfig): string {
+  const lines = [
+    `Review and repair an ad-hoc workflow definition before it runs: "${config.name}"` +
+      (config.description?.trim() ? ` (${config.description.trim()})` : '') + '.',
+  ];
+  for (const state of config.states) {
+    const parts = [state.description];
+    if ('prompt' in state) parts.push(state.prompt);
+    if (state.type === 'Decision' && state.decisionPrompt) parts.push(state.decisionPrompt);
+    if (state.type === 'ParallelSubagents') parts.push(...state.agents.map((agent) => agent.prompt));
+    const what = parts.join(' ').replace(/\s+/g, ' ').trim();
+    lines.push(`- ${state.name} (${state.type})${what ? `: ${what}` : ''}`);
+  }
+  return lines.join('\n');
 }
 
 function section(name: string, value: unknown): string {
@@ -263,15 +286,22 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
         let validatorNote: string | undefined;
         const { runPersonaSubagent } = await import('./persona-subagent.js');
         const { getSubagentHost } = await import('../lib/subagent-host.js');
+        const host = getSubagentHost();
+        const { guidelineNotice, withGuidelines } = await import('./delegation-guidelines.js');
+        const subject = validatorSubject(config);
+        const guided = await withGuidelines(subject, host);
         const sub = await runPersonaSubagent({
           personaId: ADHOC_WORKFLOW_PERSONA_ID,
           // The box this run shows in: titled with what the workflow does.
           description: config.description?.trim() || getCallDescription() || `Workflow "${config.name}"`,
-          instruction: buildValidatorInstruction(config, staticResult, workingDirectory, await workflowDocs()),
+          instruction: buildValidatorInstruction(
+            config, staticResult, workingDirectory, await workflowDocs(), guided.instruction.slice(subject.length),
+          ),
           workingDirectory,
-          host: getSubagentHost(),
+          host,
           maxToolRounds: VALIDATOR_TOOL_ROUNDS,
           maxTurns: VALIDATOR_TURNS,
+          ...(guided.note ? { guidelinesNote: guidelineNotice(guided) } : {}),
         });
         if (!sub.ok) {
           // The persona could not run (missing, depth limit, no connection) or

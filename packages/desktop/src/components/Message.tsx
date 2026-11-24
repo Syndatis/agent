@@ -1,16 +1,37 @@
 import type { Response } from '@syndatis-agent/core/classes/LLMExecutor'; // Import Response type
 import React, { useState } from 'react';
-import Markdown from 'react-markdown';
+import Markdown, { type Components } from 'react-markdown';
 import rehypePrism from 'rehype-prism-plus';
 import remarkBreaks from 'remark-breaks';
 import remarkGfm from 'remark-gfm';
+
+import { externalLinkClick } from '../lib/open-external';
+import { onThisServer } from '../lib/server-address';
 
 import styles from './Message.module.css';
 
 import 'prismjs/themes/prism.css'; // Add Prism syntax highlighting CSS
 
+/**
+ * A link in a message. A deliverable or artifact link names the server's own
+ * idea of its address (127.0.0.1 by default), so it is moved onto the server
+ * this client talks to, and its text with it when the text is the URL. Web
+ * links open outside the chat: a new tab, or the system browser in the
+ * Android app.
+ */
+export const MessageLink: Components['a'] = ({ node: _node, href, children, ...props }) => {
+  const url = href ? onThisServer(href) : href;
+  const label = url !== href && children === href ? url : children;
+  if (!url || !/^https?:/i.test(url)) return <a {...props} href={url}>{label}</a>;
+  return (
+    <a {...props} href={url} target="_blank" rel="noopener noreferrer" onClick={externalLinkClick}>
+      {label}
+    </a>
+  );
+};
+
 /** Never auto-fetch model-authored Markdown images; links remain user-initiated. */
-const SAFE_MARKDOWN_COMPONENTS = { img: () => null };
+const SAFE_MARKDOWN_COMPONENTS = { img: () => null, a: MessageLink };
 
 interface Action {
   label: string;

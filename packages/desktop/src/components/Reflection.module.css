@@ -1,0 +1,150 @@
+/* Reflection chats: one accent wherever one is shown (banner, list marker, header badge). */
+
+.icon {
+  flex-shrink: 0;
+  vertical-align: -2px;
+}
+
+.banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--info, #3b82f6);
+  background-color: var(--info-light, rgba(59, 130, 246, 0.1));
+  color: var(--text-primary);
+  font-size: var(--fs-sm, 13px);
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.bannerLink {
+  font-weight: 600;
+  color: var(--info, #2563eb);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  padding: 0 6px;
+  border-radius: 10px;
+  background-color: var(--info-light, rgba(59, 130, 246, 0.12));
+  color: var(--info, #2563eb);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+.control,
+.controlInline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.control {
+  position: relative;
+}
+
+.controlInline {
+  display: flex;
+  width: 100%;
+}
+
+/* A phone's Info tab: full-width buttons like their neighbours, the icon
+   beside the label (the preflight makes an svg a block, which put it above). */
+.controlInline > button {
+  flex: 1 1 40%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.list,
+.listInline {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 240px;
+  padding: 6px;
+  background-color: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md, 6px);
+}
+
+.list {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 30;
+  box-shadow: var(--shadow-md, 0 6px 20px rgba(0, 0, 0, 0.15));
+}
+
+.listInline {
+  flex-basis: 100%;
+}
+
+.listItem {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm, 4px);
+  color: var(--text-primary);
+  text-decoration: none;
+}
+
+.listItem:hover {
+  background-color: var(--bg-tertiary);
+}
+
+.listTitle {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.listStatus,
+.listMore {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.listMore {
+  padding: 2px 8px;
+}
+
+.listNew {
+  margin-top: 4px;
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px dashed var(--border-color);
+  border-radius: var(--radius-sm, 4px);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.listNew:hover:not(:disabled) {
+  background-color: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.error {
+  font-size: 11px;
+  color: var(--error-text);
+}

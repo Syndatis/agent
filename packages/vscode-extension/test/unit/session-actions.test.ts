@@ -1,5 +1,5 @@
 /**
- * What a session offers: goal only on a top-level chat this server runs,
+ * What a session offers: goal only on a top-level chat (on a CLI, its own /goal),
  * connection moves only off a CLI, model/effort only on one, resume only on a
  * workflow run that stopped short; and what a model change sends.
  */
@@ -9,6 +9,7 @@ import type { SessionSnapshot } from '../../src/api/types';
 import {
   agentSettingsChange,
   effortsFor,
+  goalAgent,
   goalMoves,
   goalStateLabel,
   sessionActionItems,
@@ -33,9 +34,10 @@ describe('sessionCapabilities', () => {
     expect(sessionCapabilities(sessionFacts(snap({}, { parentSessionId: 'p' }))).goal).toBe(false);
   });
 
-  it('a Claude Code or Codex chat changes model and effort, not its connection', () => {
+  it('a Claude Code or Codex chat changes model and effort, not its connection, and its goal is the CLI\'s /goal', () => {
     const caps = sessionCapabilities(sessionFacts(snap({}, { externalProvider: 'codex' })));
-    expect(caps).toMatchObject({ goal: false, changeConnection: false, changeModel: true, workingDirectory: false, compact: false });
+    expect(caps).toMatchObject({ goal: true, changeConnection: false, changeModel: true, workingDirectory: false, compact: false });
+    expect(sessionCapabilities(sessionFacts(snap({}, { externalProvider: 'claude-code', parentSessionId: 'p' }))).goal).toBe(false);
   });
 
   it('a workflow run is resumable unless it is going or completed', () => {
@@ -73,6 +75,12 @@ describe('goals', () => {
     expect(goalMoves({ state: 'on' })).toEqual(['edit', 'paused', 'realized', 'aborted', 'off']);
     expect(goalMoves({ state: 'paused' })).toEqual(['on', 'edit', 'aborted', 'off']);
     expect(goalMoves({ state: 'realized' })).toEqual(['on', 'off']);
+  });
+
+  it("offers a CLI chat only what its /goal can do", () => {
+    expect(goalMoves({ state: 'on' }, goalAgent({ external: 'claude-code' }))).toEqual(['edit', 'off']);
+    expect(goalMoves({ state: 'on' }, goalAgent({ external: 'codex' }))).toEqual(['edit', 'paused', 'realized', 'off']);
+    expect(goalAgent({ external: undefined })).toBeUndefined();
   });
 
   it('reads a goal whose chat was stopped as on hold', () => {

@@ -535,6 +535,7 @@ function fromHistory(chat: RecentChatSummary): SessionSnapshot {
       ...(chat.projectDirectory ? { projectDirectory: chat.projectDirectory } : {}),
       ...(chat.projectId ? { projectId: chat.projectId } : {}),
       ...(chat.taskId ? { taskId: chat.taskId } : {}),
+      ...(chat.reflectionOf ? { reflectionOf: chat.reflectionOf } : {}),
     },
   };
 }
@@ -573,8 +574,16 @@ function sessionLabel(s: SessionSnapshot): string {
   return `${kind} ${s.id.slice(0, 8)}`;
 }
 
+/** A reflection chat's target title ('' when it has none recorded), or undefined for any other session. */
+function reflectedTitle(s: SessionSnapshot): string | undefined {
+  const of = (s.metadata as { reflectionOf?: { id?: unknown; title?: unknown } } | undefined)?.reflectionOf;
+  return of && typeof of.id === 'string' ? (typeof of.title === 'string' ? of.title : '') : undefined;
+}
+
 function sessionDescription(s: SessionSnapshot, live: boolean, directory?: string): string {
   const bits: string[] = [];
+  const reflected = reflectedTitle(s);
+  if (reflected !== undefined) bits.push(reflected ? `reflection on ${reflected}` : 'reflection');
   if (s.currentState) bits.push(s.currentState);
   bits.push(live ? s.status : new Date(s.createdAt).toLocaleDateString());
   if (!live && s.type === 'workflow') bits.push(s.status);
@@ -599,6 +608,9 @@ function sessionIcon(s: SessionSnapshot, live = true): vscode.ThemeIcon {
   };
   const hit = byStatus[s.status];
   if (hit) return hit;
+
+  // A reflection chat keeps its mark, live or past.
+  if (reflectedTitle(s) !== undefined) return new vscode.ThemeIcon('mirror', new vscode.ThemeColor('charts.purple'));
 
   // Past chats read as history, not as something you can interrupt.
   if (!live) return new vscode.ThemeIcon('history');

@@ -201,6 +201,26 @@ describe('ChatHistoryStore', () => {
     await store.close();
   });
 
+  test('a reflection chat names the session it reflects on in listRecent and listSessionHeads', async () => {
+    const store = new ChatHistoryStore(tmpDbPath('reflection'));
+    await store.initialize();
+    await store.write({
+      sessionId: 'mirror',
+      agentConfig: { connectionId: 'c1', reflectionOf: { id: 'target', title: 'Parser refactor' } },
+      messages: [{ role: 'user', content: 'how is it going?' }],
+    });
+    await store.write({ sessionId: 'plain', agentConfig: { connectionId: 'c1' }, messages: [{ role: 'user', content: 'hi' }] });
+
+    const recent = await store.listRecent(10);
+    expect(recent.find((r) => r.sessionId === 'mirror')?.reflectionOf).toEqual({ id: 'target', title: 'Parser refactor' });
+    expect(recent.find((r) => r.sessionId === 'plain')).not.toHaveProperty('reflectionOf');
+    const heads = await store.listSessionHeads(['mirror', 'plain']);
+    expect(heads.find((h) => h.id === 'mirror')?.reflectionOf).toEqual({ id: 'target', title: 'Parser refactor' });
+    expect(heads.find((h) => h.id === 'plain')).not.toHaveProperty('reflectionOf');
+
+    await store.close();
+  });
+
   test('working directories: one per project and directory, signed by the session that used it last', async () => {
     const store = new ChatHistoryStore(tmpDbPath('directories'));
     await store.initialize();

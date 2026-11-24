@@ -70,6 +70,18 @@ describe('session routes', () => {
     expect(sent.map((s) => s.url)).toEqual(['/api/agent-sessions/s1/runs/run%201/events?from=10&to=20', '/api/agent-sessions/s1/events/9']);
   });
 
+  it('says how a busy chat takes a message, and takes a waiting one back', async () => {
+    const sent = installFakeServer();
+    await client().sendMessage('s1', 'into the turn', undefined, undefined, 'steer');
+    await client().sendMessage('s1', 'plain');
+    await client().cancelQueuedMessage('s1', 'q 1');
+    expect(sent).toEqual([
+      { url: '/api/agent-sessions/s1/messages', method: 'POST', body: { content: 'into the turn', delivery: 'steer' } },
+      { url: '/api/agent-sessions/s1/messages', method: 'POST', body: { content: 'plain' } },
+      { url: '/api/agent-sessions/s1/queue/q%201', method: 'DELETE', body: undefined },
+    ]);
+  });
+
   it('sets the working directory and resumes a workflow', async () => {
     const sent = installFakeServer(() => ({ directory: '/w', ok: true }));
     await client().setSessionWorkingDirectory('s1', '/w');

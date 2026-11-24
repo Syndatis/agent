@@ -359,6 +359,8 @@ export class TodoFixture {
     const outFile = join(this.dir, `codex-out-${n}.json`);
     writeFileSync(planFile, JSON.stringify(plan));
     vi.stubEnv('SYNDATIS_CODEX_BIN', binary);
+    // This fake speaks `codex exec --json`; the app-server runner has its own tests.
+    vi.stubEnv('SYNDATIS_CODEX_TRANSPORT', 'exec');
     vi.stubEnv('TODO_FAKE_CODEX_PLAN', planFile);
     vi.stubEnv('TODO_FAKE_CODEX_OUT', outFile);
     return () => JSON.parse(readFileSync(outFile, 'utf8')) as FakeCodexRecord;

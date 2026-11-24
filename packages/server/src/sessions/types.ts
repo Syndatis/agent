@@ -31,6 +31,8 @@ export interface ChatWorkflowToolSpec {
 export interface CreateChatSessionParams {
   selfImprovementWorker?: boolean;
   coordinator?: boolean;
+  /** Open a reflection chat on this session (services/reflection.ts). */
+  reflectionOf?: string;
   /**
    * Connection backing this chat. Optional: when omitted the server falls
    * back to the starred default (`DEFAULT_CONNECTION_ID`), which lets a

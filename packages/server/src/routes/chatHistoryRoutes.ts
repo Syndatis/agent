@@ -307,9 +307,18 @@ export function withOpenChats(saved: RecentChatSummary[], open: SessionSnapshot[
         ...(text('projectId') ? { projectId: text('projectId') } : {}),
         ...(text('taskId') ? { taskId: text('taskId') } : {}),
         ...(text('parentSessionId') ? { parentSessionId: text('parentSessionId') } : {}),
+        ...(reflectionTarget(meta.reflectionOf) ? { reflectionOf: reflectionTarget(meta.reflectionOf) } : {}),
       };
     });
   return [...unsaved, ...saved].sort((a, b) => instant(b.updatedAt ?? b.createdAt) - instant(a.updatedAt ?? a.createdAt));
+}
+
+/** A live reflection chat's target, as its snapshot metadata carries it. */
+function reflectionTarget(value: unknown): RecentChatSummary['reflectionOf'] {
+  const target = value as { id?: unknown; title?: unknown } | undefined;
+  return target && typeof target.id === 'string' && target.id
+    ? { id: target.id, title: typeof target.title === 'string' ? target.title : '' }
+    : undefined;
 }
 
 /** The store writes `2026-09-29 20:12:46.452` (UTC); a live session writes ISO. */

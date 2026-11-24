@@ -7,6 +7,7 @@
 import { mkdirSync, realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { ASSIGNMENT_CHECKLIST } from '@syndatis-agent/core/agents/delegation-guidelines';
 import { runWithSessionContext } from '@syndatis-agent/core/lib/session-context';
 import { ConnectionService, setWorkspaceRegistry, WorkspaceRegistry } from '@syndatis-agent/core/services';
 import { configureKnowledgeBase, resolveKnowledgeConfig, setKnowledgeStoreForTests } from '@syndatis-agent/core/services/knowledge/index';
@@ -67,7 +68,10 @@ afterEach(async () => {
 describe('the session manager', () => {
   test('starts a delegate under the caller, reports it running, then its report; the box is in the caller\'s transcript', async () => {
     const caller = await parent();
-    const started = await manager.codingDelegator.start(caller.id, { provider: 'codex', instruction: 'Review the parser.', access: 'read-only', notes: ['Added 1 guideline.'] });
+    const started = await manager.codingDelegator.start(caller.id, {
+      provider: 'codex', instruction: 'Review the parser.', access: 'read-only',
+      guidelinesNote: { message: 'Added 1 guideline by keyword matching.', level: 'warning' },
+    });
     if (!started.ok) throw new Error(started.error);
     const child = manager.getSession(started.sessionId) as CodingSession;
     expect(child.params).toMatchObject({ provider: 'codex', parentSessionId: caller.id, codingDepth: 1, access: 'read-only', projectDirectory: realpathSync(dir) });
@@ -82,7 +86,9 @@ describe('the session manager', () => {
 
     const box = caller.sseInstrumentation.exportLog().map((e) => e.event).filter((e) => (e.data as { runId?: string })?.runId === child.id);
     expect(box[0]).toMatchObject({ type: 'subagent_started', data: { personaId: 'codex', instruction: 'Review the parser.' } });
-    expect(box.find((e) => e.type === 'subagent_progress')?.data).toMatchObject({ phase: 'notice', message: 'Added 1 guideline.' });
+    expect(box.find((e) => e.type === 'subagent_progress')?.data).toMatchObject({
+      phase: 'notice', level: 'warning', message: 'Added 1 guideline by keyword matching.',
+    });
     expect(box.at(-1)).toMatchObject({ type: 'subagent_finished', data: { ok: true, report: 'REPORT from codex' } });
 
     // Asked again, the stored session answers; another session is told nothing.
@@ -148,6 +154,18 @@ describe('the bridge tools', () => {
     setKnowledgeStoreForTests(new InMemoryKnowledgeStore());
   });
   afterEach(() => setKnowledgeStoreForTests(null));
+
+  test('start says what an assignment must carry, within 600 characters more than before', () => {
+    const instruction = tools().coding_agent_start.parameters.find((p) => p.name === 'instruction')!;
+    const description = instruction.description!;
+    // A literal from the checklist itself: against a core build without it the import is undefined,
+    // `toContain` stringifies that, and the bare assertion below would match the word "undefined".
+    expect(description).toContain('Write it for a reader who has seen none of your conversation');
+    expect(description).toContain(ASSIGNMENT_CHECKLIST);
+    // It was "The whole assignment." (21 characters), and the checklist may add at most 600.
+    expect(description.length - 21).toBeGreaterThan(200);
+    expect(description.length - 21).toBeLessThanOrEqual(600);
+  });
 
   test('start returns at once, wait answers running and then the report', async () => {
     const caller = await parent();

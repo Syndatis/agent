@@ -28,7 +28,8 @@ import {
     DEFAULT_MERGE_CONFIG
 } from "../types/tokenUsage.js";
 
-import type { AlternateToolProvider, AutoToolRoundState, LLMExecutor, LLMParams, Message, MessageAttachments, MessageImage, Response, Tool, ToolCall, ToolExecutionResult, ToolFilterResponse, StreamingChunk } from "./LLMExecutor.js";
+import type { AlternateToolProvider, AutoToolRoundState, LLMExecutor, LLMParams, Message, MessageAttachments, MessageImage, Response, SteeredMessage, Tool, ToolCall, ToolExecutionResult, ToolFilterResponse, StreamingChunk } from "./LLMExecutor.js";
+import { steeredMessageText } from "./LLMExecutor.js";
 
 /**
  * Shared compaction prompts. Providers that override `summarizeMessages`
@@ -167,6 +168,39 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
     private autoToolCallIdCounter = 0;
     /** Instrumentation ids are ours, never provider-controlled. */
     private toolEventIdCounter = 0;
+
+    /** Messages sent into the running turn, waiting for the next tool result to carry them. */
+    private pendingSteers: SteeredMessage[] = [];
+    onSteerDelivered?: (ids: string[], toolName: string) => void;
+
+    steer(message: SteeredMessage): void {
+        this.pendingSteers.push(message);
+    }
+
+    takePendingSteers(): SteeredMessage[] {
+        const taken = this.pendingSteers;
+        this.pendingSteers = [];
+        return taken;
+    }
+
+    /**
+     * `text` with the steered messages waiting for a tool result appended.
+     * Not when the tool ends the turn: the model makes no further call in it,
+     * so the caller sends them as the next prompt instead.
+     */
+    private withSteers(text: string, toolName: string, endsTurn: boolean): string {
+        if (this.pendingSteers.length === 0 || endsTurn) return text;
+        // Only the outermost turn's results carry them: a workflow running on
+        // this executor inside a tool call (run_adhoc_workflow, delegate) is
+        // a nested turn on another task, and its history is put back after
+        // it. The tool call that ran it carries them when it returns.
+        if (this.turnStarts.length > 1) return text;
+        const taken = this.takePendingSteers();
+        try {
+            this.onSteerDelivered?.(taken.map((m) => m.id), toolName);
+        } catch { /* a listener's failure must not cost the tool its result */ }
+        return text + steeredMessageText(taken);
+    }
 
     /**
      * Return a usable, GLOBALLY-UNIQUE tool-call id. Some models / local
@@ -1060,14 +1094,15 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
                 return stop;
             }
             if (verdict === 'refuse') {
-                const refusal = this.repeatRefusal(toolCall);
+                const refusal = this.withSteers(this.repeatRefusal(toolCall), toolCall.name, false);
                 this.notice('loop_guard', `Refused to run \`${toolCall.name}\` again: it had been called with the same arguments ${BaseLLMExecutor.REPEAT_REFUSE_AT} times, with the same result each time.`);
                 this.instrumentation?.emit({ type: InstrumentationEventType.ToolCallFinished, data: { toolCall: eventToolCall, result: refusal }, emitter: this.getName() });
                 return refusal;
             }
             this.repeatRefusals.delete(this.repeatKey(toolCall));
             const raw = await this.runAbortable(() => tool.executor(toolCall.arguments));
-            if (BaseLLMExecutor.endsTurn(tool, raw)) this.turnEndRequestedBy = toolCall.name;
+            const endsTurn = BaseLLMExecutor.endsTurn(tool, raw);
+            if (endsTurn) this.turnEndRequestedBy = toolCall.name;
             const key = this.repeatKey(toolCall);
             if (BaseLLMExecutor.isMutationTool(toolCall.name)) {
                 // A DIFFERENT successful edit/transition between two verify
@@ -1107,11 +1142,11 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             // content, not part of the character budget, and the
             // provider sizes them itself.
             if (typeof raw === 'string') {
-                const result = await this.persistOrTruncateToolResponse(raw, toolCall.name) + nudges;
+                const result = this.withSteers(await this.persistOrTruncateToolResponse(raw, toolCall.name) + nudges, toolCall.name, endsTurn);
                 this.instrumentation?.emit({ type: InstrumentationEventType.ToolCallFinished, data: { toolCall: eventToolCall, result }, emitter: this.getName() });
                 return result;
             }
-            const text = await this.persistOrTruncateToolResponse(raw.content ?? '', toolCall.name) + nudges;
+            const text = this.withSteers(await this.persistOrTruncateToolResponse(raw.content ?? '', toolCall.name) + nudges, toolCall.name, endsTurn);
             const out: ToolExecutionResult = raw.images && raw.images.length > 0
                 ? { content: text, images: raw.images }
                 : { content: text };

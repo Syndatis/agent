@@ -19,7 +19,7 @@ export interface SessionMeta {
 export type GoalView = NonNullable<ViewState['goal']>;
 
 export interface HeaderFacts {
-  /** A top-level chat on a model connection: it can carry a goal. */
+  /** A top-level chat: it can carry a goal (on Claude Code or Codex, the CLI's own /goal). */
   showGoal: boolean;
   /** The goal as the stream last reported it, else as the snapshot had it. */
   goal: GoalView | null;
@@ -37,7 +37,7 @@ export function headerFacts(state: Pick<ViewState, 'sessionType' | 'status' | 'g
   const chat = state.sessionType === 'chat';
   const snapshotGoal = meta.goal && typeof meta.goal === 'object' ? (meta.goal as GoalView) : null;
   return {
-    showGoal: chat && !external && topLevel,
+    showGoal: chat && topLevel && (!external || meta.externalProvider === 'claude-code' || meta.externalProvider === 'codex'),
     goal: state.goal !== undefined ? state.goal : snapshotGoal,
     showResume: state.sessionType === 'workflow' && !LIVE.has(state.status) && state.status !== 'completed',
     showCompact: chat && !external,

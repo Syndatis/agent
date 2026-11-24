@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { groupRows, toRows, when } from '../../src/mobile/MobileSessions';
+import { groupRows, timeValue, toRows, when } from '../../src/mobile/MobileSessions';
 
 describe('toRows', () => {
   it('merges chats and workflows newest first, with a fallback title and the directory', () => {
@@ -47,5 +47,25 @@ describe('when', () => {
     expect(when('2026-09-21T07:00:00Z', now)).toBe('5 h ago');
     expect(when('2026-09-18T12:00:00Z', now)).toBe('3 d ago');
     expect(when('not a date', now)).toBe('');
+  });
+
+  it("reads SQLite's zone-less timestamps as UTC, as the server writes them", () => {
+    expect(timeValue('2026-09-21 11:35:00.123')).toBe(Date.parse('2026-09-21T11:35:00.123Z'));
+    expect(when('2026-09-21 11:35:00', now)).toBe('25 min ago');
+    expect(timeValue(undefined)).toBe(0);
+    expect(timeValue('nonsense')).toBe(0);
+  });
+});
+
+describe('toRows ordering', () => {
+  it('orders mixed timestamp formats by time, not by text', () => {
+    const rows = toRows(
+      [
+        { sessionId: 'sqlite', createdAt: '2026-09-21 09:30:00' },
+        { sessionId: 'iso', createdAt: '2026-09-21T09:00:00Z' },
+      ],
+      [],
+    );
+    expect(rows.map((r) => r.id)).toEqual(['sqlite', 'iso']);
   });
 });

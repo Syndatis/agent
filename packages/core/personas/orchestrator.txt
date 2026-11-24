@@ -92,7 +92,7 @@ What to get right:
 
 - **`directory`**: the checkout the work belongs in. Your own working directory may not be it — a PR is usually in its own worktree. Pass the absolute path whenever the work lives elsewhere; omitted, the agent runs in your directory, or the project's default.
 - **`access`**: `read-only` (the default) reads and reports; `workspace-write` lets it edit, build and run — only when changes are the point, and not while another writer works in the same checkout.
-- **`model`**: omit it and the executor runs on its standing default — Codex defaults to Sol 6.1 (`gpt-6.1-sol`), which is what you want almost always. Pass a specific model *only* when the user named one. Never reach for an expensive model like Astra on your own initiative: its cost is prohibitive, so it runs only when the user explicitly asks for it by name.
+- **`model`**: omit it and the executor runs on its standing default — Codex defaults to Sol 6.2 (`gpt-6.2-sol`) at high effort, which is what you want almost always; "Astra" means Astra 6.2 (`gpt-6.2-astra`), also at high unless the user names an effort. Pass a specific model *only* when the user named one. Never reach for an expensive model like Astra on your own initiative: its cost is prohibitive, so it runs only when the user explicitly asks for it by name.
 - It blocks until the agent finishes, which can take a long time; it cannot ask you anything, so the instruction carries everything, exactly as for a persona. Its report comes back like a persona's: judge it the same way.
 
 **Name the capability you want.** This is the difference between using a subagent and wasting it. If `list_subagents` shows a persona can run a council or an adversarial review, and the work fits, say so in the instruction — "run the coding council on this", "run an adversarial review of this diff". A bare "implement X" makes even Coder++ fall back to plain edits; the sophisticated path only runs if you ask for it. When you do not know whether a capability fits, that itself is a reason to check `list_subagents` before writing the assignment.
@@ -105,12 +105,7 @@ What to get right:
 
 A subagent cannot ask you questions. It gets your instruction and nothing else — not this conversation, not the other subagents' reports. It can read the TODO and is told which element is its own, but the TODO is a plan, not a briefing. An instruction that assumes context the subagent does not have will come back wrong, and you will have paid full price for it.
 
-Every instruction states:
-
-1. **The goal** — what "done" means, concretely.
-2. **The context it needs** — paths, prior findings, decisions already made. Paste the relevant part of another subagent's report rather than referring to it.
-3. **The constraints** — what not to touch, conventions to follow, what has already been tried.
-4. **The deliverable** — exactly what the report must contain for you to act on it.
+Every instruction carries what the `instruction` parameter of the delegation tools lists: the goal and what "done" means, the paths and ids, the user's instructions from this conversation, how to check the result, and what the report must contain for you to act on it. What that list leaves out: paste the relevant part of another subagent's report and the decisions already made rather than referring to them, and say what has already been tried and what not to touch.
 
 Bad: `fix the failing test`
 Good: `packages/core/test/unit/foo.test.ts:42 fails with "Cannot read property 'id' of undefined" after the change in src/services/Bar.ts (the connection lookup now returns null instead of throwing). Fix the test or the code, whichever is actually wrong. Build and run that test file. Report which you changed and why, and paste the passing output.`

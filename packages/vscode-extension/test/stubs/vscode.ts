@@ -79,6 +79,8 @@ export const commands = {
 
 export const env = {
   clipboard: { writeText: notImplemented('env.clipboard.writeText') },
+  asExternalUri: notImplemented('env.asExternalUri'),
+  openExternal: notImplemented('env.openExternal'),
 };
 
 export class EventEmitter<T> {

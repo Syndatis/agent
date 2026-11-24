@@ -2,6 +2,9 @@ import { readdirSync, readFileSync } from 'node:fs';
 
 import { describe, expect, test, vi } from 'vitest';
 
+import { runWithSubagentHost, type SubagentHost } from '../../src/lib/subagent-host.js';
+import { addGuideline } from '../../src/plugins/builtin/knowledge-base/guidelines.js';
+import { resetKnowledgeIndexCache } from '../../src/plugins/builtin/knowledge-base/index.js';
 import {
   ADHOC_WORKFLOW_EXAMPLE,
   ADHOC_WORKFLOW_PERSONA_ID,
@@ -13,8 +16,17 @@ import {
   validateTermination,
 } from '../../src/services/AdhocWorkflowService.js';
 import { ConnectionService } from '../../src/services/ConnectionService.js';
+import {
+  closeKnowledgeBase,
+  configureKnowledgeBase,
+  openKnowledgeBase,
+  resolveKnowledgeConfig,
+  setKnowledgeStoreForTests,
+} from '../../src/services/knowledge/index.js';
 import { WorkflowService } from '../../src/services/WorkflowService.js';
 import type { StateGraphConfig } from '../../src/types/state-machine.js';
+
+import { InMemoryKnowledgeStore } from './knowledgeStoreFake.js';
 
 // Mock the spawn helper and the persona runner (both hoisted above imports)
 // so the tool's pipeline can be asserted without a model or a workflow run.
@@ -28,7 +40,7 @@ vi.mock('../../src/agents/persona-subagent.js', () => ({
 
 const { spawnWorkflowOnExecutor } = await import('../../src/agents/workflow-spawn.js');
 const { runPersonaSubagent } = await import('../../src/agents/persona-subagent.js');
-const { createAdhocWorkflowTool, runReport } = await import('../../src/agents/adhoc-workflow-tool.js');
+const { createAdhocWorkflowTool, runReport, validatorSubject } = await import('../../src/agents/adhoc-workflow-tool.js');
 
 const spawnMock = spawnWorkflowOnExecutor as unknown as ReturnType<typeof vi.fn>;
 const personaMock = runPersonaSubagent as unknown as ReturnType<typeof vi.fn>;
@@ -392,6 +404,78 @@ describe('createAdhocWorkflowTool', () => {
     expect(out.ok).toBe(false);
     expect(out.stage).toBe('run');
     expect(out.error).toBe('state blew up');
+  });
+});
+
+describe('the validator is briefed like any persona run', () => {
+  function benchmarkWorkflow(): StateGraphConfig {
+    const config = valid();
+    config.name = 'bench';
+    (config.states[0] as { prompt: string }).prompt = 'Run llama-bench on the model and write the benchmark table.';
+    return config;
+  }
+  const verified = { ok: true, persona: ADHOC_WORKFLOW_PERSONA_ID, report: 'Verified.', turns: 1 };
+
+  test('names what each state is told to do, not the format reference', () => {
+    const subject = validatorSubject(benchmarkWorkflow());
+    expect(subject).toBe(
+      'Review and repair an ad-hoc workflow definition before it runs: "bench".\n' +
+        '- work (SimpleTask): do the thing Run llama-bench on the model and write the benchmark table.\n' +
+        '- end (End): finished',
+    );
+  });
+
+  test('gets the guidelines that fit the workflow, ahead of its output contract', async () => {
+    // From the test environment, never `{}`: an empty one falls back to the real engine and database.
+    configureKnowledgeBase(resolveKnowledgeConfig({}, process.env));
+    setKnowledgeStoreForTests(new InMemoryKnowledgeStore());
+    resetKnowledgeIndexCache();
+    try {
+      const { kb } = await openKnowledgeBase();
+      await addGuideline(kb!, {
+        title: 'Standard benchmark matrix',
+        guideline: 'Run llama-bench with the standard matrix and report every deviation.',
+        appliesTo: ['llama-bench', 'benchmark', 'workflow'],
+        scope: 'global',
+      });
+      personaMock.mockReset();
+      personaMock.mockResolvedValue(verified);
+      const host: SubagentHost = {
+        emit: () => {},
+        askModel: vi.fn(async (system: string) => (system.includes('search keywords') ? 'llama-bench, benchmark, workflow' : '1')),
+      };
+      const tool = createAdhocWorkflowTool({ executor: {} as never });
+      await runWithSubagentHost(host, () => tool.executor({ definition: benchmarkWorkflow() }));
+      const options = personaMock.mock.calls.at(-1)![0];
+      expect(options.instruction).toContain('## Guidelines for this assignment');
+      expect(options.instruction).toContain('Standard benchmark matrix');
+      expect(options.instruction.indexOf('Standard benchmark matrix')).toBeLessThan(options.instruction.indexOf('OUTPUT CONTRACT'));
+      expect(options.instruction.trimEnd().endsWith('No headings, no lists of checks.')).toBe(true);
+      expect(options.guidelinesNote).toMatchObject({ message: expect.stringMatching(/^Added 1 guideline from the knowledge base/) });
+      // Chosen from the workflow's own words: the model was shown the subject, not the reference.
+      const asked = (host.askModel as ReturnType<typeof vi.fn>).mock.calls[0][1] as string;
+      expect(asked).toBe(validatorSubject(benchmarkWorkflow()));
+    } finally {
+      await closeKnowledgeBase();
+      setKnowledgeStoreForTests(null);
+    }
+  });
+
+  test('a base that cannot be opened leaves the instruction as it was', async () => {
+    configureKnowledgeBase(resolveKnowledgeConfig({}, { ...process.env, SYNDATIS_KB_DISABLED: '1' }));
+    try {
+      personaMock.mockReset();
+      personaMock.mockResolvedValue(verified);
+      const tool = createAdhocWorkflowTool({ executor: {} as never });
+      await tool.executor({ definition: benchmarkWorkflow() });
+      const options = personaMock.mock.calls.at(-1)![0];
+      expect(options.instruction).not.toContain('## Guidelines for this assignment');
+      expect(options.instruction).not.toContain('## Relevant knowledge');
+      expect(options).not.toHaveProperty('guidelinesNote');
+      expect(options.instruction.trimEnd().endsWith('No headings, no lists of checks.')).toBe(true);
+    } finally {
+      configureKnowledgeBase(resolveKnowledgeConfig({}, process.env));
+    }
   });
 });
 

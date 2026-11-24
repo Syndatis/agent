@@ -35,9 +35,10 @@ import type { PersonaConfig } from '@syndatis-agent/core/services/PersonaService
 import type { TodoDerived, TodoElement } from '@syndatis-agent/core/services/todo/types';
 import type { ConnectionConfig, ConnectionModalities } from '@syndatis-agent/core/types/connection';
 import type { StateGraphConfig } from '@syndatis-agent/core/types/state-machine';
-import type { AgentLogin, AgentStatusReport, ChatGoal, CodingSessionParams, DashboardData, GoalState, TaskPauseRecord, TaskStatusReport, WorkspaceActivity, WorkStatusFields, SessionAttachment, SessionEvent, SessionSnapshot  } from '@syndatis-agent/session-view';
+import type { AgentLogin, AgentStatusReport, ChatGoal, CodingSessionParams, DashboardData, DeliveryMode, GoalState, TaskPauseRecord, TaskStatusReport, WorkspaceActivity, WorkStatusFields, SessionAttachment, SessionEvent, SessionSnapshot  } from '@syndatis-agent/session-view';
 
 import { resolveFetch, usesNativeFetch } from './native-fetch';
+import { rememberServerUrl } from './server-address';
 import { subscribeOverFetch } from './sse-fetch';
 
 export type { ConnectionConfig, PersonaConfig, StateGraphConfig };
@@ -78,6 +79,12 @@ export type {
 
 let cachedServerUrl: string | null = null;
 
+function cacheServerUrl(url: string): string {
+  cachedServerUrl = url;
+  rememberServerUrl(url);
+  return url;
+}
+
 async function resolveServerUrl(): Promise<string> {
   if (cachedServerUrl) return cachedServerUrl;
 
@@ -91,10 +98,7 @@ async function resolveServerUrl(): Promise<string> {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       const url = await invoke<string>('get_server_url');
-      if (url) {
-        cachedServerUrl = url;
-        return url;
-      }
+      if (url) return cacheServerUrl(url);
       // Empty string = mobile; fall through to webapp resolution below.
     } catch (err) {
       console.warn('[api] Tauri invoke(get_server_url) failed, falling back:', err);
@@ -105,13 +109,11 @@ async function resolveServerUrl(): Promise<string> {
   const stored =
     (typeof localStorage !== 'undefined' && localStorage.getItem('syndatis.serverUrl')) || '';
   const fromEnv = (import.meta as any).env?.VITE_SERVER_URL ?? '';
-  const url = stored || fromEnv || `${window.location.protocol}//${window.location.host}`;
-  cachedServerUrl = url;
-  return url;
+  return cacheServerUrl(stored || fromEnv || `${window.location.protocol}//${window.location.host}`);
 }
 
 export function setServerUrl(url: string): void {
-  cachedServerUrl = url;
+  cacheServerUrl(url);
   if (typeof localStorage !== 'undefined') {
     localStorage.setItem('syndatis.serverUrl', url);
   }
@@ -1027,22 +1029,66 @@ export async function getAgentSession(id: string): Promise<SessionSnapshot> {
   return r.session;
 }
 
+/**
+ * `delivery` says how a busy chat takes the message: `queue` (a turn of its
+ * own once it comes to rest) or `steer` (into the running turn). An idle
+ * session ignores it and starts a turn.
+ */
 export async function sendSessionMessage(
   id: string,
   content: string,
   attachments?: SessionAttachment[],
   options?: Record<string, unknown>,
+  delivery?: DeliveryMode,
 ): Promise<void> {
   await request(`/api/agent-sessions/${encodeURIComponent(id)}/messages`, {
     method: 'POST',
     // `attachments` rides the body only when there are any: the server
     // validates the array (10 files, 8MB each, 20MB total) and rejects a
     // violation with a 400, so an empty array would be pure noise.
-    body: JSON.stringify(
-      attachments && attachments.length > 0
-        ? { content, attachments, options }
-        : { content, options },
-    ),
+    body: JSON.stringify({
+      content,
+      ...(attachments && attachments.length > 0 ? { attachments } : {}),
+      options,
+      ...(delivery ? { delivery } : {}),
+    }),
+  });
+}
+
+/** A reflection chat opened on a session, as `GET /:id/reflections` lists it. */
+export interface ReflectionSummary {
+  id: string;
+  title: string;
+  status: string;
+  updatedAt: string;
+  createdAt: string;
+}
+
+/**
+ * Open a reflection chat on a session: a chat that reads its status and whole
+ * history and can nudge it while it runs. Returns the new chat's id.
+ */
+export async function reflectOnSession(
+  id: string,
+  params: { connectionId?: string; model?: string; effort?: string; title?: string } = {},
+): Promise<string> {
+  const r = await request<{ sessionId: string }>(`/api/agent-sessions/${encodeURIComponent(id)}/reflect`, {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+  return r.sessionId;
+}
+
+/** The reflection chats opened on a session, newest first. */
+export async function listReflections(id: string): Promise<ReflectionSummary[]> {
+  const r = await request<{ reflections: ReflectionSummary[] }>(`/api/agent-sessions/${encodeURIComponent(id)}/reflections`);
+  return r.reflections;
+}
+
+/** Take back a message a busy chat still holds; 404 once it was delivered or cannot be taken back. */
+export async function cancelQueuedMessage(id: string, queueId: string): Promise<void> {
+  await request(`/api/agent-sessions/${encodeURIComponent(id)}/queue/${encodeURIComponent(queueId)}`, {
+    method: 'DELETE',
   });
 }
 
@@ -1113,13 +1159,23 @@ export async function subscribeSession(
   id: string,
   onEvent: (event: SessionEvent) => void,
   onError?: (err: Event) => void,
-  options: { outline?: boolean } = {},
+  /**
+   * `window`: a fresh open replays only the last `window` user turns, at most
+   * `windowEvents` events, after a `replay_window` event naming where it
+   * starts; `getEarlierEvents` reads what came before. A reconnect is never
+   * windowed.
+   */
+  options: { outline?: boolean; window?: number; windowEvents?: number } = {},
 ): Promise<() => void> {
   return subscribeEventStream(
     `/api/agent-sessions/${encodeURIComponent(id)}/stream`,
     onEvent,
     onError,
-    options.outline ? { outline: '1' } : {},
+    {
+      ...(options.outline ? { outline: '1' } : {}),
+      ...(options.window ? { window: String(options.window) } : {}),
+      ...(options.window && options.windowEvents ? { windowEvents: String(options.windowEvents) } : {}),
+    },
   );
 }
 
@@ -1135,6 +1191,23 @@ export async function getRunEvents(
 ): Promise<{ events: Array<{ seq: number; event: SessionEvent }>; omitted: number }> {
   const params = new URLSearchParams({ from: String(fromSeq), to: String(toSeq) });
   return request(`/api/agent-sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/events?${params.toString()}`);
+}
+
+/**
+ * What came before a windowed replay (`subscribeSession(..., { window })`):
+ * the `turns` user turns before `before`, as an outline, oldest first, at
+ * most `events` of them; `more` says whether anything is stored before
+ * `fromSeq`.
+ */
+export async function getEarlierEvents(
+  sessionId: string,
+  before: number,
+  turns: number,
+  events?: number,
+): Promise<{ events: Array<{ seq: number; event: SessionEvent }>; fromSeq: number; more: boolean }> {
+  const params = new URLSearchParams({ before: String(before), turns: String(turns) });
+  if (events !== undefined) params.set('events', String(events));
+  return request(`/api/agent-sessions/${encodeURIComponent(sessionId)}/earlier?${params.toString()}`);
 }
 
 /** One event whole: a tool result or argument the outline cut short. */
@@ -1706,6 +1779,13 @@ export function getWorkspaceOverview(): Promise<WorkspaceOverviewData> {
   return request('/api/agent-sessions/overview');
 }
 
+/** The overview cut to one project (and task): the phone's project page, a tenth of the whole one's size. */
+export function getProjectOverview(projectId: string, taskId?: string): Promise<WorkspaceOverviewData> {
+  const query = new URLSearchParams({ projectId });
+  if (taskId) query.set('taskId', taskId);
+  return request(`/api/agent-sessions/overview?${query.toString()}`);
+}
+
 export async function updateWorkStatus(kind: 'projects' | 'tasks', id: string, fields: WorkStatusFields): Promise<void> {
   await request(`/api/${kind}/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(fields) });
 }
@@ -1720,6 +1800,13 @@ export function getDashboard(hours = 24): Promise<DashboardData> {
 /** The dashboard's own coordinator chat, created on first use. */
 export async function getDashboardChat(): Promise<string> {
   const { sessionId } = await request<{ sessionId: string }>('/api/dashboard/chat', { method: 'POST', body: '{}' });
+  return sessionId;
+}
+
+export async function restartDashboardChat(currentSessionId: string): Promise<string> {
+  const { sessionId } = await request<{ sessionId: string }>('/api/dashboard/chat/restart', {
+    method: 'POST', body: JSON.stringify({ sessionId: currentSessionId }),
+  });
   return sessionId;
 }
 

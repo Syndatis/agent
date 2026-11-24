@@ -1,20 +1,21 @@
-import { applyCodingToolProfile, CODING_GUIDANCE, PARALLEL_READ_GUIDANCE } from '../../../src/sessions/coding-profile.js';
-import OpenAILLMExecutor from '@syndatis-agent/core/classes/OpenAILLMExecutor';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { ConnectionService, getWorkspaceRegistry, PersonaService, setWorkspaceRegistry, WorkspaceRegistry } from '@syndatis-agent/core/services';
+import OpenAILLMExecutor from '@syndatis-agent/core/classes/OpenAILLMExecutor';
+import { ConnectionService, FileService, getWorkspaceRegistry, PersonaService, setWorkspaceRegistry, WorkspaceRegistry } from '@syndatis-agent/core/services';
 import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import express from 'express';
 import request from 'supertest';
 
 import { createChatHistoryRouter } from '../../../src/routes/chatHistoryRoutes.js';
+import { createDashboardRouter } from '../../../src/routes/dashboardRoutes.js';
 import { createSessionsRouter } from '../../../src/routes/sessionsRoutes.js';
 import { errorHandler } from '../../../src/server/errorHandler.js';
 import { ChatHistoryStore } from '../../../src/services/ChatHistoryStore.js';
 import { getExecutorModels } from '../../../src/services/ExecutorModels.js';
 import { ChatSession } from '../../../src/sessions/ChatSession.js';
+import { applyCodingToolProfile, CODING_GUIDANCE, PARALLEL_READ_GUIDANCE } from '../../../src/sessions/coding-profile.js';
 import { CodingSession } from '../../../src/sessions/CodingSession.js';
 import { SessionManager } from '../../../src/sessions/SessionManager.js';
 
@@ -23,12 +24,13 @@ let dir: string;
 let store: ChatHistoryStore;
 let manager: SessionManager;
 let connections: Record<string, ConnectionConfig>;
+const workflowManager = { getExecution: async () => undefined, hydrateExecutionFromRow: async () => undefined } as never;
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'agent-chat-'));
   const registry = new WorkspaceRegistry(join(dir, 'workspace.json'));
   registry.ensureDefaults(); setWorkspaceRegistry(registry);
   store = new ChatHistoryStore(join(dir, 'chats.db')); await store.initialize();
-  manager = new SessionManager({ getExecution: async () => undefined } as never, store);
+  manager = new SessionManager(workflowManager, store);
   vi.spyOn(ConnectionService, 'getDefaultConnectionId').mockReturnValue('cli');
   connections = {
     cli: { id: 'cli', name: 'Codex', provider: 'codex', model: 'first', reasoningEffort: 'high', metadata: { directory: dir } },
@@ -67,6 +69,65 @@ function fakeExecutor() {
   } as any;
 }
 
+test('dashboard restart keeps the old chat, uses the new default, and survives a server restart before the first turn', async () => {
+  vi.spyOn(FileService, 'getSynagentDir').mockReturnValue(dir);
+  const create = vi.spyOn(ConnectionService, 'createExecutor').mockImplementation(async () => {
+    const executor = fakeExecutor();
+    executor.executeStreaming.mockResolvedValue({ content: 'Here is the status.' });
+    return executor;
+  });
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { Object.assign(req, { session: { apiKey: 'test' } }); next(); });
+  app.use('/api/dashboard', createDashboardRouter(manager.dashboard));
+  app.use(errorHandler);
+
+  const open = () => request(app).post('/api/dashboard/chat').send({});
+  const restart = (sessionId: string) => request(app).post('/api/dashboard/chat/restart').send({ sessionId });
+  const first = (await open().expect(200)).body.sessionId as string;
+  const old = manager.getSession(first)!;
+  expect(old.getHead().metadata).toMatchObject({ coordinator: true, connectionId: 'text' });
+  await old.sendMessage('How are the tasks doing?');
+  expect(await manager.switchChatConnection(first, 'text', 'custom')).toMatchObject({ ok: true, model: 'custom' });
+  expect((await open().expect(200)).body.sessionId).toBe(first);
+  const previous = manager.getSession(first)!;
+  const stopPrevious = vi.spyOn(previous, 'interrupt');
+
+  create.mockRejectedValueOnce(Object.assign(new Error('Cannot open the connection.'), { status: 409 }));
+  await restart(first).expect(409);
+  expect(stopPrevious).not.toHaveBeenCalled();
+  expect((await open().expect(200)).body.sessionId).toBe(first);
+
+  connections.next = { ...connections.text, id: 'next', model: 'm2' };
+  vi.mocked(ConnectionService.getDefaultConnectionId).mockReturnValue('next');
+  const [a, b] = await Promise.all([restart(first).expect(200), restart(first).expect(200)]);
+  const second = a.body.sessionId as string;
+  expect(second).not.toBe(first);
+  expect(b.body.sessionId).toBe(second);
+  expect(stopPrevious).toHaveBeenCalledOnce();
+  const previousHistory = await store.getHistory(first);
+  expect(previousHistory.agentConfig).toMatchObject({ connectionId: 'text', model: 'custom' });
+  expect(previousHistory.messages.filter((message) => message.role !== 'system')).toMatchObject([
+    { role: 'user', content: 'How are the tasks doing?' }, { role: 'assistant', content: 'Here is the status.' },
+  ]);
+  const freshHistory = await store.getHistory(second);
+  expect(freshHistory.agentConfig).toMatchObject({ coordinator: true, connectionId: 'next' });
+  expect(freshHistory.messages.filter((message) => message.role !== 'system')).toEqual([]);
+
+  await manager.shutdown();
+  manager = new SessionManager(workflowManager, store);
+  expect(await manager.dashboard.chat()).toBe(second);
+  expect(manager.getSession(second)?.getHead().metadata).toMatchObject({ coordinator: true, connectionId: 'next' });
+});
+
+test.each([undefined, 'inactive'])('a coordinator can start on the active text default when the starred connection is %s', async (starred) => {
+  connections.inactive = { ...connections.text, id: 'inactive', active: false };
+  vi.mocked(ConnectionService.getDefaultConnectionId).mockReturnValue(starred);
+  vi.spyOn(ConnectionService, 'createExecutor').mockImplementation(async () => fakeExecutor());
+  const id = await manager.createChatSession({ coordinator: true });
+  expect(manager.getSession(id)?.getHead().metadata).toMatchObject({ coordinator: true, connectionId: 'text' });
+});
+
 test.each([
   [{ coordinator: true }, 'a coordinator chat'],
   [{ personaId: 'coder' }, 'a persona'],
@@ -102,16 +163,40 @@ test('a plain chat on a starred CLI connection still runs the CLI, and is called
   expect((await store.getHistory(id)).title).toBe('Codex chat');
 });
 
+test.each(['open', 'restored'])('PUT /:id/goal starts a Codex goal (%s session)', async (sessionState) => {
+  const prompts: string[] = [];
+  // A goal on a Codex chat starts a run whose work is the thread goal (no /goal text).
+  const runner: SessionManager['codingRunner'] = async ({ prompt, goal }) => { prompts.push(goal ? `goal: ${goal.objective}` : prompt); };
+  manager.codingRunner = runner;
+  const id = await manager.createChatSession({});
+  if (sessionState === 'restored') {
+    await manager.shutdown();
+    manager = new SessionManager({ getExecution: async () => undefined } as never, store);
+    manager.codingRunner = runner;
+  }
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => { Object.assign(req, { session: { apiKey: 'test' } }); next(); });
+  app.use('/api/agent-sessions', createSessionsRouter(manager));
+
+  const response = await request(app).put(`/api/agent-sessions/${id}/goal`)
+    .send({ state: 'on', text: 'Ship the parser' }).expect(200);
+  const goal = { agent: 'codex', state: 'on', text: 'Ship the parser' };
+  expect(response.body.goal).toMatchObject(goal);
+  expect((await store.getHistory(id)).goal).toMatchObject(goal);
+  await vi.waitFor(() => expect(prompts).toEqual(['goal: Ship the parser']));
+});
+
 test('an unknown project or task and a directory that has gone answer 400, not a server error', async () => {
   const app = express(); app.use(express.json());
   app.use((req, _res, next) => { (req as any).session = { apiKey: true }; next(); });
   app.use('/api/agent-sessions', createSessionsRouter(manager));
   app.use(errorHandler);
   const post = (params: Record<string, unknown>) => request(app).post('/api/agent-sessions').send({ type: 'chat', ...params });
-  expect((await post({ projectId: 'no-such-project' }).expect(400)).body.error).toBe('Project not found.');
-  expect((await post({ taskId: 'general:no-such-task' }).expect(400)).body.error).toBe('Task does not belong to the selected project.');
+  expect((await post({ projectId: 'no-such-project' }).expect(400)).body.error).toBe("No project 'no-such-project'.");
+  expect((await post({ taskId: 'general:no-such-task' }).expect(400)).body.error).toBe("No task 'general:no-such-task' in project 'general'.");
   const gone = join(dir, 'gone');
-  expect((await post({ projectDirectory: gone }).expect(400)).body.error).toBe(`The chat directory ${gone} does not exist or cannot be opened.`);
+  expect((await post({ projectDirectory: gone }).expect(400)).body.error).toBe(`No directory ${gone} on the server.`);
 });
 
 test('a model id the catalogue does not list goes to the CLI as a custom id, with a notice', async () => {
@@ -143,7 +228,7 @@ test('null puts the model and the effort back to their defaults; a model change 
   expect(session.params).not.toHaveProperty('effort');
   expect((await store.getHistory(id)).agentConfig).not.toHaveProperty('effort');
   await manager.switchChatConnection(id, undefined, undefined, undefined, 'low');
-  expect(await manager.switchChatConnection(id, undefined, null, undefined, null)).toMatchObject({ ok: true, model: 'gpt-6.1-sol', effort: undefined });
+  expect(await manager.switchChatConnection(id, undefined, null, undefined, null)).toMatchObject({ ok: true, model: 'gpt-6.2-sol', effort: undefined });
   const stored = (await store.getHistory(id)).agentConfig as Record<string, unknown>;
   expect(stored).not.toHaveProperty('model'); expect(stored).not.toHaveProperty('effort');
   expect(stored).toMatchObject({ connectionId: 'cli', provider: 'codex' });
@@ -151,7 +236,7 @@ test('null puts the model and the effort back to their defaults; a model change 
   await manager.shutdown();
   manager = new SessionManager({ getExecution: async () => undefined } as never, store);
   const metadata = (await manager.getOrResumeSession(id))?.getSnapshot().metadata as Record<string, unknown>;
-  expect(metadata.model).toBe('gpt-6.1-sol'); expect(metadata.effort).toBeUndefined();
+  expect(metadata.model).toBe('gpt-6.2-sol'); expect(metadata.effort).toBeUndefined();
 });
 
 test('a deactivated CLI connection refuses the chat\'s turns without starting the CLI', async () => {
@@ -223,7 +308,7 @@ test('PATCH without a connection and with the same connection changes a coding c
   await request(app).patch(`/api/agent-sessions/${id}/connection`).send({ effort: 3 }).expect(400);
   await request(app).patch(`/api/agent-sessions/${id}/connection`).send({ model: 7 }).expect(400);
   const cleared = (await request(app).patch(`/api/agent-sessions/${id}/connection`).send({ model: null, effort: null }).expect(200)).body;
-  expect(cleared).toMatchObject({ connectionId: 'cli', model: 'gpt-6.1-sol', continued: false }); expect(cleared).not.toHaveProperty('effort');
+  expect(cleared).toMatchObject({ connectionId: 'cli', model: 'gpt-6.2-sol', continued: false }); expect(cleared).not.toHaveProperty('effort');
   expect((await store.getHistory(id)).agentConfig).not.toHaveProperty('effort');
   await request(app).patch(`/api/agent-sessions/${id}/connection`).send({ connectionId: 'other' }).expect(400);
 });

@@ -278,6 +278,24 @@ export interface AlternateToolProvider {
     extractToolCalls(message: string, tools: Tool[]): Promise<[string, ToolCall[]]>;
 }
 
+/** A message sent into a running turn (steer): it rides the next tool result. */
+export type SteeredMessage = {
+    id: string;
+    text: string;
+    /** Who sent it: the user, or a reflection chat acting for them. */
+    from?: 'user' | 'reflection';
+};
+
+/** How a steered message reaches the model, appended to a tool's result. */
+export function steeredMessageText(messages: readonly SteeredMessage[]): string {
+    return messages.map((m) => {
+        const who = m.from === 'reflection'
+            ? 'A reflection chat the user opened on this conversation sent this note'
+            : 'The user sent this message';
+        return `\n\n<urgent-user-message>\n${who} while you were working. It is urgent: read it now and take it into account before your next step.\n\n${m.text}\n</urgent-user-message>`;
+    }).join('');
+}
+
 export interface LLMExecutor {
     getName(): string;
     setName(name: string): void; 
@@ -344,6 +362,15 @@ export interface LLMExecutor {
      */
     clearInterrupt(): void;
     /**
+     * A message for the running turn: it goes out appended to the next tool
+     * result, so the model reads it before its next step.
+     */
+    steer?(message: SteeredMessage): void;
+    /** Steered messages no tool result has carried yet, taken back (the turn ended first). */
+    takePendingSteers?(): SteeredMessage[];
+    /** Told which steered messages went out, and with which tool's result. */
+    onSteerDelivered?: (ids: string[], toolName: string) => void;
+    /**
      * Check if execution has been interrupted
      */
     isExecutionInterrupted(): boolean;
@@ -372,7 +399,7 @@ export interface LLMExecutor {
     // Context management methods
     setMaxContextSize(size: number | null): void;
     /** One isolated request to this executor's model (system + one user message), outside the conversation. */
-    requestOneShot?(system: string, user: string, maxTokens?: number): Promise<string | undefined>;
+    requestOneShot?(system: string, user: string, maxTokens?: number, signal?: AbortSignal): Promise<string | undefined>;
     /** The file compactions record the messages they move out of context in (null: the executor's own default). */
     setHistoryArchivePath?(file: string | null): void;
     getMaxContextSize(): number | null;

@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
@@ -18,6 +22,7 @@ import {
   setKnowledgeStoreForTests,
 } from '../../src/services/knowledge/index.js';
 import { CONFLICTS_WITH_RELATION, SUPERSEDES_RELATION } from '../../src/services/knowledge/KnowledgeBase.js';
+import { setWorkspaceRegistry, WorkspaceRegistry } from '../../src/services/workspace/index.js';
 import { runWithWorkspaceScope } from '../../src/services/workspace/scope-context.js';
 
 import { InMemoryKnowledgeStore } from './knowledgeStoreFake.js';
@@ -588,5 +593,68 @@ describe('kb_get provenance option', () => {
     const answer = await run('kb_get', { id: huge.id, history: true });
     expect(answer).toMatchObject({ truncated: true, note: 'provenance, not valid-time history', hint: expect.stringContaining('one node') });
     expect(JSON.stringify(answer).length).toBeLessThan(40_000);
+  });
+});
+
+/**
+ * Re-filing is a curation act: it moves an entry this session can already read
+ * into the project it belongs to. `scope` alone always means the session's own
+ * project, so the project has to be named.
+ */
+describe('re-filing a claim into another project', () => {
+  let dir: string;
+  const session = { projectId: 'syndatis-agent', taskId: 'syndatis-agent:default' };
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'kb-projects-'));
+    const registry = new WorkspaceRegistry(join(dir, 'workspace.json'));
+    registry.ensureDefaults();
+    registry.createProject({ name: 'Anthology' });
+    registry.createProject({ name: 'Syndatis Agent' });
+    setWorkspaceRegistry(registry);
+  });
+  afterEach(() => {
+    setWorkspaceRegistry(null);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('takes the project a project scope means, by id or by name', async () => {
+    const { kb } = await openKnowledgeBase();
+    const input = { type: 'convention', subtype: 'review', topic: 'anthology', title: 'A rule', content: 'Check the verifier first.' };
+    const byId = await kb!.add(input);
+    const byName = await kb!.add({ ...input, title: 'Another rule' });
+
+    const moved = await runWithWorkspaceScope(session, () => run('kb_update', {
+      id: byId.id, scope: 'project', project: 'anthology', reason: 'holds only in Anthology',
+    }));
+    expect(moved).toMatchObject({ ok: true, scope: 'project:anthology', supersedes: byId.id });
+
+    // Without `scope` it means the same thing, and the name is accepted for the id.
+    const movedByName = await runWithWorkspaceScope(session, () => run('kb_update', {
+      id: byName.id, project: 'Anthology', reason: 'holds only in Anthology',
+    }));
+    expect(movedByName).toMatchObject({ ok: true, scope: 'project:anthology' });
+    // The new version is now another project's, so this session can no longer read it.
+    expect(await runWithWorkspaceScope(session, () => run('kb_get', { id: moved.id }))).toMatchObject({ ok: false });
+  });
+
+  it('refuses an unknown project, a task scope beside it, and leaves the entry alone', async () => {
+    const { kb } = await openKnowledgeBase();
+    const entry = await kb!.add({ type: 'convention', subtype: 'review', topic: 'anthology', title: 'A rule', content: 'Check the verifier first.' });
+
+    const unknown = await runWithWorkspaceScope(session, () => run('kb_update', { id: entry.id, project: 'nope', reason: 'x' }));
+    expect(unknown).toMatchObject({ ok: false, error: expect.stringContaining("No project 'nope'") });
+    expect(unknown.error).toContain('anthology (Anthology)');
+
+    const clash = await runWithWorkspaceScope(session, () => run('kb_update', { id: entry.id, scope: 'task', project: 'anthology', reason: 'x' }));
+    expect(clash).toMatchObject({ ok: false, error: expect.stringContaining("scope 'project'") });
+
+    const after = await kb!.get(entry.id);
+    expect([after!.scope, after!.version]).toEqual(['global', 1]);
+    // kb_add still files where the session is, not where it names.
+    const added = await runWithWorkspaceScope(session, () => run('kb_add', {
+      type: 'convention', subtype: 'review', topic: 'anthology', title: 'New rule', content: 'Filed here.', scope: 'project',
+    }));
+    expect(added.scope).toBe('project:syndatis-agent');
   });
 });

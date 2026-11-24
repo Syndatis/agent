@@ -6,13 +6,14 @@
  * what the desktop's session bar offers: goal, connection, model, working
  * directory, title, files, deliverables, artifacts, compaction, deletion.
  */
-import type { ChatGoal, HumanInputOption, HumanInputRequest, SessionAttachment } from '@syndatis-agent/session-view';
+import { goalAgentOf, type ChatGoal, type DeliveryMode, type HumanInputOption, type HumanInputRequest, type QueuedMessage, type SessionAttachment } from '@syndatis-agent/session-view';
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import ConnectionSwitcher, { type SwitchedConnection } from '../components/ConnectionSwitcher';
 import GoalControl from '../components/GoalControl';
 import ProjectDashboardLink from '../components/ProjectDashboardLink';
 import RecentArtifacts from '../components/RecentArtifacts';
+import { ReflectControl, ReflectionBanner, ReflectionMark, reflectionTargetOf } from '../components/Reflection';
 import TodoPanel from '../components/TodoPanel';
 import { useTodoList } from '../hooks/useTodoList';
 import type { SpeechBackend } from '../lib/speech';
@@ -45,6 +46,9 @@ export interface MobileSessionViewProps {
   titleOverride?: string;
   /** The session was deleted from its Info tab. Without it, the tab offers no Delete. */
   onDeleted?: () => void;
+  /** Open another session (a reflection, or the session a reflection is on); without it, a `?session=` link does. */
+  onOpenSession?: (id: string) => void;
+  dashboardChat?: { restart: () => void; restarting: boolean; error: string };
 }
 
 export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
@@ -57,9 +61,11 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
   onOpenProject,
   titleOverride,
   onDeleted,
+  onOpenSession,
+  dashboardChat,
 }) => {
   // The TODO list this session works in; a finished TODO call is the earliest sign it moved.
-  const todo = useTodoList(sessionId);
+  const todo = useTodoList(sessionId, !dashboardChat);
   const pendingTodoCalls = useRef(new Set<string>());
   const refreshTodoSoon = todo.refreshSoon;
   const onEvent = useCallback((event: { type?: string; data?: unknown }) => {
@@ -73,6 +79,8 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
   const [filesOpen, setFilesOpen] = useState(false);
   const closeFiles = useBackClose(filesOpen, () => setFilesOpen(false));
   const [tab, setTab] = useState<SessionTab>('chat');
+  const [switchingConnection, setSwitchingConnection] = useState(false);
+  const [movedTo, setMovedTo] = useState<SwitchedConnection | null>(null);
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const options = useMemo<TranscriptOptions>(() => ({ showReasoning, sessionId }), [showReasoning, sessionId]);
 
@@ -82,6 +90,8 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
     setRenamed(undefined);
     setMovedDir(undefined);
     setFilesOpen(false);
+    setSwitchingConnection(false);
+    setMovedTo(null);
     pendingTodoCalls.current = new Set();
   }, [sessionId]);
 
@@ -113,10 +123,16 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
   });
 
   const running = state.status === 'running';
+  // A chat takes messages while it works: queued, or steered into the running turn.
+  const takesWhileBusy = stream.snapshot?.type === 'chat';
   const title = titleOverride || renamed || stream.snapshot?.title?.trim() || (stream.snapshot?.type === 'workflow' ? 'Workflow' : 'Chat');
   const meta = (stream.snapshot?.metadata ?? {}) as Record<string, unknown>;
+  // A reflection chat: the session it reflects on, linked at the top of the chat.
+  const reflectionTarget = reflectionTargetOf(meta);
   const directory = movedDir ?? (typeof meta.projectDirectory === 'string' && meta.projectDirectory ? meta.projectDirectory : undefined);
   const todoOpen = todo.state.snapshot?.counts.open ?? 0;
+  const switchable = stream.snapshot?.type === 'chat' && !meta.externalProvider;
+  const connectionId = movedTo?.connectionId ?? (typeof meta.connectionId === 'string' ? meta.connectionId : undefined);
 
   if (filesOpen && directory) {
     return (
@@ -145,34 +161,57 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
   return (
     <div className={styles.screen} data-testid="mobile-session">
       <header className={styles.topBar}>
-        {onBack && (
-          <button type="button" className={styles.iconButton} onClick={onBack} aria-label="Back">
+        {(onBack || (dashboardChat && tab === 'steps')) && (
+          <button type="button" className={styles.iconButton} onClick={onBack ?? (() => setTab('chat'))} aria-label="Back">
             <BackIcon />
           </button>
         )}
         <div className={styles.topTitle}>
           {title}
           <span className={styles.topSub}>
+            {reflectionTarget && <><ReflectionMark target={reflectionTarget} />{' '}</>}
             {state.status}
             {state.currentState ? ` · ${state.currentState}` : ''}
             {state.usage?.totalTokens != null ? ` · ${fmtTokens(state.usage.totalTokens)} tok` : ''}
-            {goal ? ` · goal ${goal.state === 'on' && goal.stoppedAt ? 'on hold' : goal.state}` : ''}
+            {!dashboardChat && goal ? ` · goal ${goal.state === 'on' && goal.stoppedAt ? 'on hold' : goal.state}` : ''}
           </span>
           {stream.snapshot && onOpenProject && <ProjectDashboardLink session={stream.snapshot} onOpenProject={onOpenProject} />}
         </div>
-        {running && (
+        {dashboardChat && tab === 'chat' && switchable && (
+          <button type="button" className={styles.secondary} onClick={() => setSwitchingConnection((v) => !v)} aria-expanded={switchingConnection} disabled={dashboardChat.restarting}>
+            Change connection
+          </button>
+        )}
+        {dashboardChat && tab === 'chat' && (
+          <button type="button" className={styles.secondary} onClick={dashboardChat.restart} disabled={dashboardChat.restarting || switchingConnection}>
+            {dashboardChat.restarting ? 'Restarting…' : 'Restart chat'}
+          </button>
+        )}
+        {running && (!dashboardChat || tab === 'steps') && (
           <button type="button" className={styles.iconButton} onClick={() => void stream.interrupt()} aria-label="Stop the run">
             ■
           </button>
         )}
       </header>
 
-      <div className={styles.tabs} role="tablist">
-        <TabButton id="chat" current={tab} onSelect={setTab} label="Chat" />
-        <TabButton id="steps" current={tab} onSelect={setTab} label="Steps" count={steps} />
-        <TabButton id="todo" current={tab} onSelect={setTab} label="TODO" count={todoOpen} />
-        <TabButton id="info" current={tab} onSelect={setTab} label="Info" />
-      </div>
+      {!dashboardChat && (
+        <div className={styles.tabs} role="tablist">
+          <TabButton id="chat" current={tab} onSelect={setTab} label="Chat" />
+          <TabButton id="steps" current={tab} onSelect={setTab} label="Steps" count={steps} />
+          <TabButton id="todo" current={tab} onSelect={setTab} label="TODO" count={todoOpen} />
+          <TabButton id="info" current={tab} onSelect={setTab} label="Info" />
+        </div>
+      )}
+      {dashboardChat && tab === 'chat' && switchingConnection && switchable && (
+        <ConnectionSwitcher
+          sessionId={sessionId}
+          connectionId={connectionId}
+          running={running || state.status === 'waiting-input'}
+          onSwitched={(to) => { setMovedTo(to); setSwitchingConnection(false); }}
+          onCancel={() => setSwitchingConnection(false)}
+        />
+      )}
+      {dashboardChat?.error && <div className={styles.banner} role="alert">{dashboardChat.error}</div>}
 
       {stream.error && (
         <div className={styles.banner} role="alert">
@@ -183,13 +222,22 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
         </div>
       )}
 
+      {tab === 'chat' && reflectionTarget && <ReflectionBanner target={reflectionTarget} onOpenSession={onOpenSession} />}
       {tab === 'chat' && (
         <div className={styles.relative} style={{ flex: 1, minHeight: 0, display: 'flex' }}>
-          <div className={styles.scroll} ref={scrollRef} onScroll={onScroll} role="tabpanel" style={{ flex: 1 }}>
+          <div className={styles.scroll} ref={scrollRef} onScroll={onScroll} role={dashboardChat ? undefined : 'tabpanel'} style={{ flex: 1 }}>
             {stream.loading ? (
               <div className={styles.empty}>Loading…</div>
             ) : (
-              <ChatList key={sessionId} state={state} options={options} onOpenDelegation={openDelegation} />
+              <ChatList
+                key={sessionId}
+                state={state}
+                options={options}
+                onOpenDelegation={openDelegation}
+                // Not while the window replays: the half-drawn chat leaves the top
+                // in view, which loaded the page before the window on every open.
+                earlier={{ available: state.earlierBefore !== undefined && !stream.replaying, ...stream.earlier, load: () => void stream.loadEarlier() }}
+              />
             )}
           </div>
           {stream.replaying && !stream.loading && (
@@ -201,7 +249,7 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
         </div>
       )}
       {tab === 'steps' && (
-        <div className={styles.scroll} role="tabpanel">
+        <div className={styles.scroll} role={dashboardChat ? undefined : 'tabpanel'}>
           <StepsTree state={state} options={options} open={open} onToggle={toggle} />
         </div>
       )}
@@ -222,16 +270,21 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
             onDirectoryChanged={setMovedDir}
             onBrowseFiles={() => setFilesOpen(true)}
             onDeleted={onDeleted}
+            onOpenSession={onOpenSession}
           />
         </div>
       )}
 
       {state.awaitingInput && <Question request={state.awaitingInput} onAnswer={stream.answer} />}
 
+      {tab === 'chat' && takesWhileBusy && state.queued.length > 0 && (
+        <QueuedStrip queued={state.queued} onCancel={stream.cancelQueued} />
+      )}
       {tab === 'chat' && !state.awaitingInput && (
         <Composer
           disabled={stream.loading || stream.replaying}
           running={running}
+          steerable={takesWhileBusy}
           speech={speech}
           speechLanguage={speechLanguage}
           onSend={stream.send}
@@ -261,15 +314,27 @@ function fmtTokens(n: number): string {
 
 // ---- composer ------------------------------------------------------
 
+/** A steering wheel: the switch between queueing a message and steering the running turn. */
+const SteerIcon: React.FC = () => (
+  <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2" />
+    <circle cx="12" cy="12" r="2" stroke="currentColor" strokeWidth="2" />
+    <path d="M12 14v7M10 12H3M14 12h7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+  </svg>
+);
+
 const Composer: React.FC<{
   disabled: boolean;
   running: boolean;
+  /** A chat takes messages while it works; a workflow's composer waits instead. */
+  steerable?: boolean;
   speech: SpeechBackend | null;
   speechLanguage?: string;
-  onSend: (text: string, attachments?: SessionAttachment[]) => Promise<boolean>;
+  onSend: (text: string, attachments?: SessionAttachment[], delivery?: DeliveryMode) => Promise<boolean>;
   onStop: () => Promise<void>;
-}> = ({ disabled, running, speech, speechLanguage, onSend, onStop }) => {
+}> = ({ disabled, running, steerable = false, speech, speechLanguage, onSend, onStop }) => {
   const [draft, setDraft] = useState('');
+  const [mode, setMode] = useState<DeliveryMode>('queue');
   const [interim, setInterim] = useState('');
   const [micError, setMicError] = useState<string | null>(null);
   const [attachments, setAttachments] = useState<SessionAttachment[]>([]);
@@ -278,6 +343,13 @@ const Composer: React.FC<{
   const [attachMenu, setAttachMenu] = useState(false);
   const shown = interim ? `${draft}${draft && !draft.endsWith(' ') ? ' ' : ''}${interim}` : draft;
   const canSend = !!draft.trim() || attachments.length > 0;
+  // Busy, but taking messages. A steer is for the running turn only, and a
+  // message with files waits for the turn to end whatever the switch says.
+  const busy = running && steerable;
+  useEffect(() => {
+    if (!busy) setMode('queue');
+  }, [busy]);
+  const delivery: DeliveryMode = attachments.length > 0 ? 'queue' : mode;
 
   const addFiles = useCallback(async (files: File[]) => {
     setAttachMenu(false);
@@ -315,22 +387,26 @@ const Composer: React.FC<{
 
   const submit = useCallback(async () => {
     const text = draft.trim();
-    if ((!text && attachments.length === 0) || running || reading > 0) return;
+    if ((!text && attachments.length === 0) || (running && !busy) || reading > 0) return;
     const whole = attachmentsProblem(attachments);
     if (whole) {
       setAttachError(whole);
       return;
     }
     const sent = attachments;
+    const sentAs = busy ? delivery : undefined;
     setDraft('');
     setAttachments([]);
     setAttachError(null);
     // A failed send gives the files back for a retry; the text is in the banner's message.
-    if (!(await onSend(text, sent.length > 0 ? sent : undefined))) {
+    if (!(await onSend(text, sent.length > 0 ? sent : undefined, sentAs))) {
       setAttachments(sent);
       setDraft((d) => d || text);
+    } else if (sentAs === 'steer') {
+      // Steering is for one message; the next is queued again.
+      setMode('queue');
     }
-  }, [attachments, draft, onSend, reading, running]);
+  }, [attachments, busy, delivery, draft, onSend, reading, running]);
 
   const onResult = useCallback((text: string) => {
     setInterim('');
@@ -405,7 +481,7 @@ const Composer: React.FC<{
             setInterim('');
             setDraft(e.target.value);
           }}
-          placeholder={running ? 'The agent is working…' : 'Message'}
+          placeholder={!running ? 'Message' : !busy ? 'The agent is working…' : delivery === 'steer' ? 'Steer the running turn…' : 'Queue a message…'}
           rows={1}
           disabled={disabled}
           aria-label="Message"
@@ -421,7 +497,38 @@ const Composer: React.FC<{
             disabled={disabled}
           />
         )}
-        {running ? (
+        {busy && (
+          <button
+            type="button"
+            className={`${styles.mic} ${styles.steer}`}
+            data-on={delivery === 'steer' ? 'true' : undefined}
+            onClick={() => setMode((m) => (m === 'steer' ? 'queue' : 'steer'))}
+            aria-pressed={delivery === 'steer'}
+            aria-label="Steer"
+            title={
+              attachments.length > 0
+                ? 'A message with files is queued: it cannot be steered into the running turn.'
+                : 'Steer: send into the running turn, with the next tool result. Back to Queue after each steered message.'
+            }
+            disabled={disabled || attachments.length > 0}
+            data-testid="m-steer-toggle"
+          >
+            <SteerIcon />
+          </button>
+        )}
+        {busy && (canSend || reading > 0) ? (
+          // While it works, a message to send takes Stop's place; an empty composer shows Stop again.
+          <button
+            type="button"
+            className={styles.send}
+            onClick={() => void submit()}
+            disabled={disabled || reading > 0}
+            aria-label={delivery === 'steer' ? 'Steer' : 'Queue'}
+            data-testid="mobile-send"
+          >
+            {delivery === 'steer' ? 'Steer' : 'Queue'}
+          </button>
+        ) : running ? (
           <button type="button" className={`${styles.send} ${styles.stop}`} onClick={() => void onStop()} aria-label="Stop">
             Stop
           </button>
@@ -441,6 +548,31 @@ const Composer: React.FC<{
     </>
   );
 };
+
+/**
+ * What a busy chat holds and has not delivered yet, above the composer, each
+ * with a cross to take it back while that is still possible (Claude Code
+ * keeps what it was given).
+ */
+const QueuedStrip: React.FC<{ queued: QueuedMessage[]; onCancel: (id: string) => Promise<void> }> = ({ queued, onCancel }) => (
+  <div className={styles.queuedStrip} data-testid="m-queued" aria-label="Waiting to be delivered">
+    {queued.map((q) => (
+      <div key={q.id} className={styles.queuedItem} data-testid="m-queued-item">
+        <span className={styles.queuedMode} data-mode={q.mode}>{q.mode === 'steer' ? 'steer' : 'queued'}</span>
+        {q.from === 'reflection' && <span className={styles.userMark}>from reflection</span>}
+        <span className={styles.queuedText}>{q.content}</span>
+        {q.attachments ? <span className={styles.queuedNote}>+{q.attachments}</span> : null}
+        {q.cancellable !== false ? (
+          <button type="button" className={styles.chipRemove} onClick={() => void onCancel(q.id)} aria-label={`Take back: ${q.content.slice(0, 60)}`}>
+            ×
+          </button>
+        ) : (
+          <span className={styles.queuedNote}>sent</span>
+        )}
+      </div>
+    ))}
+  </div>
+);
 
 // ---- a question from the run ---------------------------------------
 
@@ -464,7 +596,7 @@ const Question: React.FC<{
 
   return (
     <div className={styles.question} data-testid="mobile-question">
-      <div>{request.prompt}</div>
+      <div className={styles.questionPrompt}>{request.prompt}</div>
       {chosen ? (
         <>
           <div className={styles.label}>{chosen.label}</div>
@@ -521,12 +653,15 @@ const InfoPanel: React.FC<{
   onDirectoryChanged: (directory: string) => void;
   onBrowseFiles: () => void;
   onDeleted?: () => void;
-}> = ({ stream, showReasoning, onToggleReasoning, title, onRenamed, directory, onDirectoryChanged, onBrowseFiles, onDeleted }) => {
+  onOpenSession?: (id: string) => void;
+}> = ({ stream, showReasoning, onToggleReasoning, title, onRenamed, directory, onDirectoryChanged, onBrowseFiles, onDeleted, onOpenSession }) => {
   const { state, snapshot } = stream;
   const meta = (snapshot?.metadata ?? {}) as Record<string, unknown>;
+  const reflectionTarget = reflectionTargetOf(meta);
   const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
-  // A goal belongs to a top-level native chat.
-  const goalable = snapshot?.type === 'chat' && !meta.externalProvider && !meta.parentSessionId;
+  // A goal belongs to a top-level chat: native, or on Claude Code / Codex (the CLI's own /goal).
+  const agent = goalAgentOf(meta);
+  const goalable = snapshot?.type === 'chat' && (!meta.externalProvider || !!agent) && !meta.parentSessionId;
   // What the user just set, until the stream reports the change itself.
   const [setGoal, setSetGoal] = useState<ChatGoal | null | undefined>(undefined);
   useEffect(() => setSetGoal(undefined), [state.goal]);
@@ -547,7 +682,7 @@ const InfoPanel: React.FC<{
     <>
       {goalable && snapshot && (
         <div className={styles.goalRow}>
-          <GoalControl sessionId={snapshot.id} goal={goal} onChange={setSetGoal} />
+          <GoalControl sessionId={snapshot.id} goal={goal} onChange={setSetGoal} agent={agent} />
           {goal && <span className={styles.goalText}>{goal.text}</span>}
         </div>
       )}
@@ -621,6 +756,13 @@ const InfoPanel: React.FC<{
           </button>
         )}
       </div>
+      {/* Any session can be reflected on; a run cannot be nudged, but it can be read. */}
+      {snapshot && !reflectionTarget && (
+        <div className={styles.actions}>
+          <ReflectControl sessionId={snapshot.id} onOpenSession={onOpenSession} inline buttonClassName={styles.secondary} />
+        </div>
+      )}
+      {reflectionTarget && <ReflectionBanner target={reflectionTarget} onOpenSession={onOpenSession} />}
       {switching && snapshot && (
         <ConnectionSwitcher
           sessionId={snapshot.id}

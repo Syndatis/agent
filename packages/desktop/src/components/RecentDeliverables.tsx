@@ -1,9 +1,12 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
+import { useDeliverableSort } from '../hooks/useDeliverableSort';
 import { deliverableUrl, listRecentDeliverables, type RecentDeliverable, type RecentDeliverables as RecentList } from '../lib/api';
 import { relativeTime } from '../lib/dashboard-format';
+import { arrangeDeliverables, DEFAULT_DELIVERABLE_SORT, noMatchesText } from '../lib/deliverable-sort';
 import { externalLinkClick } from '../lib/open-external';
 
+import DeliverableListControls from './DeliverableListControls';
 import styles from './RecentDeliverables.module.css';
 
 interface Props {
@@ -16,6 +19,13 @@ interface Props {
 }
 
 const REFRESH_MS = 30_000;
+
+/**
+ * What the server lists at most (`RECENT_LIMIT` in deliverablesRoutes.ts).
+ * Asked for once the list is sorted another way than newest first, filtered
+ * or shown whole, so those cover more than the newest `limit`.
+ */
+const RECENT_MAX = 1000;
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -39,22 +49,32 @@ function size(bytes: number): string {
 const basename = (dir: string) => dir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || dir;
 
 /**
- * The files runs published for the user (`deliverable_publish`), newest
- * first, across the deliverables folders of every directory the project's
- * chats ran in. A link opens without signing in.
+ * The files runs published for the user (`deliverable_publish`), across the
+ * deliverables folders of every directory the project's chats ran in: newest
+ * first unless sorted otherwise, filtered by name, project or directory. A
+ * link opens without signing in.
  */
 export default function RecentDeliverables({ projectId, limit = 20, title = 'Deliverables', projectName }: Props) {
   const [list, setList] = useState<RecentList | null>(null);
   const [urls, setUrls] = useState<Record<string, string>>({});
   const [error, setError] = useState('');
   const [copied, setCopied] = useState<string | null>(null);
+  const [sort, setSort] = useDeliverableSort('recent');
+  const [query, setQuery] = useState('');
+  const [expanded, setExpanded] = useState(false);
   const seq = useRef(0);
   const alive = useRef(true);
+
+  const filtering = query.trim() !== '';
+  // The newest `limit` are all the default view needs; any other view is
+  // taken from as many as the server lists.
+  const wide = sort !== DEFAULT_DELIVERABLE_SORT || filtering || expanded;
+  const fetchLimit = wide ? Math.max(limit, RECENT_MAX) : limit;
 
   const load = useCallback(async () => {
     const mine = ++seq.current;
     try {
-      const next = await listRecentDeliverables({ projectId, limit });
+      const next = await listRecentDeliverables({ projectId, limit: fetchLimit });
       const resolved = await Promise.all(next.entries.map(async (e) => [e.href, await deliverableUrl(e.href)] as const));
       if (!alive.current || mine !== seq.current) return;
       setList(next);
@@ -63,11 +83,16 @@ export default function RecentDeliverables({ projectId, limit = 20, title = 'Del
     } catch (err) {
       if (alive.current && mine === seq.current) setError(message(err));
     }
-  }, [projectId, limit]);
+  }, [projectId, fetchLimit]);
+
+  // Another project's list starts over; a wider fetch keeps the rows on screen until it lands.
+  useEffect(() => {
+    setList(null);
+    setExpanded(false);
+  }, [projectId]);
 
   useEffect(() => {
     alive.current = true;
-    setList(null);
     void load();
     const timer = setInterval(() => { if (!document.hidden) void load(); }, REFRESH_MS);
     return () => { alive.current = false; clearInterval(timer); };
@@ -84,6 +109,20 @@ export default function RecentDeliverables({ projectId, limit = 20, title = 'Del
   };
 
   const manyFolders = (list?.folders.length ?? 0) > 1;
+  const whereOf = useCallback((entry: RecentDeliverable) => [
+    projectName ? projectName(entry.projectId) : '',
+    manyFolders || projectName ? basename(entry.directory) : '',
+  ].filter(Boolean).join(' · '), [projectName, manyFolders]);
+
+  const entries = list?.entries;
+  const arranged = useMemo(
+    () => arrangeDeliverables(entries ?? [], { sort, query, text: (e) => `${e.path} ${whereOf(e)}` }),
+    [entries, sort, query, whereOf],
+  );
+  const visible = expanded ? arranged : arranged.slice(0, limit);
+  // What "Show all" would list: every deliverable there is in the default
+  // view, otherwise what the wider fetch brought and the filter let through.
+  const available = wide ? arranged.length : Math.max(list?.total ?? 0, entries?.length ?? 0);
 
   return (
     <section className={styles.panel} aria-label={title}>
@@ -96,14 +135,22 @@ export default function RecentDeliverables({ projectId, limit = 20, title = 'Del
       {list && list.entries.length === 0 && (
         <p className={styles.empty}>No deliverables yet. When an agent publishes a file for you (a report, a page, a PDF), it is listed here.</p>
       )}
-      {list && list.entries.length > 0 && (
+      {list && (Math.max(list.total ?? 0, list.entries.length) > 1 || filtering) && (
+        <DeliverableListControls
+          sort={sort}
+          onSortChange={setSort}
+          query={query}
+          onQueryChange={setQuery}
+          shown={arranged.length}
+          total={list.entries.length}
+        />
+      )}
+      {list && list.entries.length > 0 && arranged.length === 0 && <p className={styles.empty}>{noMatchesText(query)}</p>}
+      {visible.length > 0 && (
         <ul className={styles.list}>
-          {list.entries.map((entry) => {
+          {visible.map((entry) => {
             const url = urls[entry.href] ?? entry.url;
-            const where = [
-              projectName ? projectName(entry.projectId) : '',
-              manyFolders || projectName ? basename(entry.directory) : '',
-            ].filter(Boolean).join(' · ');
+            const where = whereOf(entry);
             return (
               <li key={`${entry.sessionId}/${entry.path}`} className={styles.row}>
                 <span className={styles.icon} aria-hidden="true">{icon(entry)}</span>
@@ -125,7 +172,21 @@ export default function RecentDeliverables({ projectId, limit = 20, title = 'Del
           })}
         </ul>
       )}
-      {list?.truncated && <p className={styles.caption}>The newest {list.entries.length} of {list.total}.</p>}
+      {!expanded && available > visible.length && visible.length > 0 && (
+        <p className={`${styles.caption} ${styles.more}`}>
+          <span>{sort === DEFAULT_DELIVERABLE_SORT ? 'The newest' : 'The first'} {visible.length} of {available}.</span>
+          <button type="button" onClick={() => setExpanded(true)}>Show all</button>
+        </p>
+      )}
+      {expanded && arranged.length > limit && (
+        <p className={`${styles.caption} ${styles.more}`}>
+          <span>{arranged.length} shown.</span>
+          <button type="button" onClick={() => setExpanded(false)}>Show fewer</button>
+        </p>
+      )}
+      {wide && list?.truncated && (
+        <p className={styles.caption}>Sorted and filtered among the newest {list.entries.length} of {list.total}.</p>
+      )}
     </section>
   );
 }

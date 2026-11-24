@@ -1,0 +1,255 @@
+/* The Projects tab, a project's page, and the launcher's directory suggestions.
+ * The palette (--m-*) comes from now.module.css's .app, which wraps the first two. */
+
+/* ---- the Projects tab ---- */
+.projectList {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.projectCard {
+  background: var(--m-card, #fff);
+  border-radius: 14px;
+  box-shadow: var(--m-shadow);
+  overflow: hidden;
+}
+.projectMain {
+  appearance: none;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  width: 100%;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 12px 14px;
+  min-height: 56px;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.projectMain:active { background: var(--m-bg); }
+.projectMain:focus-visible { outline: 2px solid var(--m-brand); outline-offset: -2px; border-radius: 14px; }
+.projectTop {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.projectName {
+  flex: 1;
+  min-width: 0;
+  font: 700 15px Montserrat, Lato, sans-serif;
+  color: var(--m-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.projectDesc {
+  font-size: 13px;
+  color: var(--m-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.projectDir {
+  font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--m-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* What runs in a project or task now. */
+.live {
+  flex: none;
+  border-radius: 999px;
+  padding: 0 8px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 20px;
+  white-space: nowrap;
+  background: var(--m-run-soft);
+  color: var(--m-run);
+}
+.live[data-kind='needs'] { background: var(--m-need-soft); color: var(--m-need); }
+.live[data-kind='paused'] { background: var(--m-pause-soft); color: var(--m-pause); }
+
+.taskChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 0 12px 12px;
+}
+.taskChip {
+  appearance: none;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--m-line);
+  border-radius: 999px;
+  background: var(--m-bg);
+  color: var(--m-ink);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+/* 32px to the eye, 40 to the thumb. */
+.taskChip::before { content: ''; position: absolute; inset: -4px 0; }
+.taskChip:active { background: #e6eaef; }
+.taskChip:focus-visible { outline: 2px solid var(--m-brand); outline-offset: 2px; }
+.taskChip[aria-pressed='true'] {
+  background: #fff0e3;
+  border-color: #ffd0ad;
+  color: var(--m-brand-ink);
+}
+.chipLabel {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chipCount {
+  flex: none;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--m-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- a project's page ---- */
+.info {
+  background: var(--m-card, #fff);
+  border-radius: 14px;
+  box-shadow: var(--m-shadow);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+.info p { margin: 0; }
+.infoDesc { color: var(--m-muted); }
+.infoRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.infoLabel {
+  flex: none;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--m-muted);
+}
+.path {
+  flex: 1;
+  min-width: 0;
+  font: 12.5px ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--m-ink);
+  overflow-wrap: anywhere;
+}
+.muted { color: var(--m-faint); }
+.rowLink { margin-left: auto; flex: none; }
+
+/* The task filter: one row that scrolls sideways. A scroll container in the
+ * page's flex column would otherwise shrink to nothing. */
+.filterRow {
+  flex: none;
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 4px 0;
+  margin: -4px 0;
+}
+.filterRow::-webkit-scrollbar { display: none; }
+.filterRow .taskChip { flex: none; max-width: 70vw; }
+
+.pill {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
+  background: var(--m-pause-soft);
+  color: var(--m-pause);
+}
+.pill[data-status='running'] { background: var(--m-run-soft); color: var(--m-run); }
+.pill[data-status='waiting-input'] { background: var(--m-need-soft); color: var(--m-need); }
+.pill[data-status='completed'] { background: var(--m-ok-soft); color: var(--m-ok); }
+.pill[data-status='error'] { background: #fdecea; color: var(--m-err); }
+.pill[data-status='interrupted'] { background: #fdf3e7; color: #9a5b00; }
+
+.sectionActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.more {
+  align-self: center;
+}
+.inlineForm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.inlineActions {
+  display: flex;
+  gap: 8px;
+}
+.inlineActions > * { flex: 1; }
+.formError {
+  margin: 0;
+  font-size: 13px;
+  color: var(--m-err);
+}
+
+/* ---- the launcher's directory suggestions ---- */
+.suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.suggestion {
+  appearance: none;
+  position: relative;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.suggestion::before { content: ''; position: absolute; inset: -4px 0; }
+.suggestion:active { background: var(--bg-hover); }
+.suggestion:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.suggestion[aria-pressed='true'] {
+  border-color: var(--primary);
+  color: var(--primary-dark);
+  background: var(--primary-light);
+}
+.hint {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-secondary);
+}

@@ -1,5 +1,5 @@
-import OpenAILLMExecutor from '@syndatis-agent/core/classes/OpenAILLMExecutor';
 import type { Tool } from '@syndatis-agent/core/classes/LLMExecutor';
+import OpenAILLMExecutor from '@syndatis-agent/core/classes/OpenAILLMExecutor';
 import { InstrumentationEventType } from '@syndatis-agent/core/lib/instrumentation';
 
 import { applyCodingToolProfile, CODING_GUIDANCE, compactFileRead, enableParallelToolCalls, PARALLEL_READ_GUIDANCE } from '../../../src/sessions/coding-profile.js';

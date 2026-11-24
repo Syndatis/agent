@@ -55,6 +55,66 @@
   word-break: break-word;
 }
 
+/* The global Tailwind preflight strips every element's own look: paragraphs
+   ran together, numbered lists lost their numbers, headings and links read as
+   body text. Give markdown back what carries meaning. */
+.messageText p,
+.messageText ul,
+.messageText ol,
+.messageText blockquote,
+.messageText h1,
+.messageText h2,
+.messageText h3,
+.messageText h4 {
+  margin: 0.5em 0;
+}
+
+.messageText ul {
+  list-style: disc;
+  padding-left: 1.4em;
+}
+
+.messageText ol {
+  list-style: decimal;
+  padding-left: 1.6em;
+}
+
+.messageText li > ul,
+.messageText li > ol {
+  margin: 0.2em 0;
+}
+
+.messageText h1,
+.messageText h2,
+.messageText h3,
+.messageText h4 {
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.messageText h1 {
+  font-size: 1.25em;
+}
+
+.messageText h2 {
+  font-size: 1.15em;
+}
+
+.messageText h3 {
+  font-size: 1.05em;
+}
+
+.messageText blockquote {
+  border-left: 3px solid var(--border-color);
+  padding-left: 0.8em;
+  color: var(--text-secondary);
+}
+
+.messageText a {
+  color: var(--primary);
+  text-decoration: underline;
+}
+
 .messageText > :first-child {
   margin-top: 0;
 }

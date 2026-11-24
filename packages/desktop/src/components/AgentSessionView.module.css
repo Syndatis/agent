@@ -120,6 +120,15 @@
   color: #ffffff;
 }
 
+/* A reflection chat: the accent its banner and list marker share. */
+.badgeReflection {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background-color: var(--info, #2563eb);
+  color: #ffffff;
+}
+
 .statusBadge {
   padding: 2px 8px;
   border-radius: 12px;
@@ -331,6 +340,21 @@
 .loadEarlier:hover {
   background-color: var(--bg-tertiary);
   color: var(--primary);
+}
+
+/* The top of a session opened at its last turns: the earlier ones on request. */
+.earlier {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.earlier .loadEarlier {
+  margin-bottom: 0;
 }
 
 /* Floating scroll-to-bottom chip, bottom-right above the composer. */
@@ -685,6 +709,116 @@
   }
 }
 
+/* ---- messages sent while the chat works: queue / steer ------------- */
+
+/* The switch beside Queue: pressed, the message steers the running turn. */
+.steerToggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  background-color: transparent;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.steerToggle:hover:not(:disabled) {
+  background-color: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.steerToggle:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.steerToggleOn,
+.steerToggleOn:hover:not(:disabled) {
+  background-color: var(--primary-light);
+  border-color: var(--primary);
+  color: var(--primary-dark);
+}
+
+/* What the chat holds and has not delivered yet, above the composer. */
+.queuedStrip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px max(16px, calc((100% - 1000px) / 2));
+  border-top: 1px solid var(--border-color);
+  background-color: var(--bg-secondary);
+  flex-shrink: 0;
+  max-height: 30%;
+  overflow-y: auto;
+}
+
+.queuedItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: var(--fs-sm);
+  color: var(--text-secondary);
+}
+
+.queuedMode {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 10px;
+  background-color: var(--badge-bg-default);
+  color: var(--badge-text-default);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.queuedModeSteer {
+  background-color: var(--primary-light);
+  color: var(--primary-dark);
+}
+
+.queuedText {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.queuedFiles,
+.queuedLocked {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* How a delivered message reached the session, over its bubble. */
+.deliveryMarks {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin: 6px 0 -2px;
+}
+
+.deliveryBadge {
+  flex-shrink: 0;
+  padding: 1px 7px;
+  border-radius: 10px;
+  background-color: var(--badge-bg-info);
+  color: var(--badge-text-info);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.deliveryBadgeSteer {
+  background-color: var(--primary-light);
+  color: var(--primary-dark);
+}
+
 /* ---- attachments (composer + transcript) --------------------------- */
 
 .composerButtons {
@@ -817,8 +951,16 @@
 }
 
 .humanInputPrompt {
-  font-weight: 600;
   margin-bottom: 8px;
+  /* A question can be a report (a repository-skill review): keep its lines. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 50vh;
+  overflow-y: auto;
+}
+
+.humanInputPrompt::first-line {
+  font-weight: 600;
 }
 
 .humanInputOptions {

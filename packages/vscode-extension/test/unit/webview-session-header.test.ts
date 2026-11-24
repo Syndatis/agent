@@ -17,8 +17,9 @@ describe('headerFacts', () => {
     expect(headerFacts({ sessionType: 'chat', status: 'idle', goal: null }, meta).goal).toBeNull();
   });
 
-  it('hides the goal and compact on a CLI chat, and the goal on a child chat', () => {
-    expect(headerFacts({ sessionType: 'chat', status: 'idle' }, { externalProvider: 'claude-code' })).toMatchObject({ showGoal: false, showCompact: false });
+  it('shows a CLI chat\'s goal (its own /goal) but not compact, and hides the goal on a child chat', () => {
+    expect(headerFacts({ sessionType: 'chat', status: 'idle' }, { externalProvider: 'claude-code' })).toMatchObject({ showGoal: true, showCompact: false });
+    expect(headerFacts({ sessionType: 'chat', status: 'idle' }, { externalProvider: 'codex', parentSessionId: 'p' }).showGoal).toBe(false);
     expect(headerFacts({ sessionType: 'chat', status: 'idle' }, { parentSessionId: 'p' }).showGoal).toBe(false);
   });
 

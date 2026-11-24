@@ -32,6 +32,8 @@ export interface SessionHead {
   projectDirectory?: string;
   parentSessionId?: string;
   goal?: ChatGoal;
+  /** A reflection chat: the session it reflects on. */
+  reflectionOf?: ReflectionTarget;
 }
 
 export interface WorkingDirectory {
@@ -103,6 +105,14 @@ export interface RecentChatSummary {
   taskId?: string;
   /** The session that spawned this one, when it was launched by another. */
   parentSessionId?: string;
+  /** A reflection chat: the session it reflects on, titled as it was when the reflection opened. */
+  reflectionOf?: ReflectionTarget;
+}
+
+/** The session a reflection chat reflects on (agent_config.reflectionOf). */
+export interface ReflectionTarget {
+  id: string;
+  title: string;
 }
 
 /**
@@ -325,7 +335,7 @@ export class ChatHistoryStore {
     const unique = [...new Set(ids)];
     for (let i = 0; i < unique.length; i += EVENT_INSERT_CHUNK) {
       const chunk = unique.slice(i, i + EVENT_INSERT_CHUNK);
-      const rows = await db.all<Array<Omit<SessionHead, 'goal'> & { projectDirectory: string | null; parentSessionId: string | null; goal: string | null }>>(
+      const rows = await db.all<Array<Omit<SessionHead, 'goal' | 'reflectionOf'> & { projectDirectory: string | null; parentSessionId: string | null; goal: string | null; reflectionOf: string | null }>>(
         `SELECT session_id AS id,
            COALESCE(json_extract(agent_config, '$.externalProvider'),
              CASE WHEN json_extract(agent_config, '$.coordinator') = 1 THEN 'coordinator' ELSE 'chat' END) AS kind,
@@ -334,20 +344,68 @@ export class ChatHistoryStore {
            COALESCE(task_id, COALESCE(project_id, 'general') || ':default') AS taskId,
            COALESCE(activity_status, 'idle') AS status, updated_at AS updatedAt, created_at AS createdAt,
            json_extract(agent_config, '$.projectDirectory') AS projectDirectory,
-           json_extract(agent_config, '$.parentSessionId') AS parentSessionId, goal
+           json_extract(agent_config, '$.parentSessionId') AS parentSessionId, goal,
+           json_extract(agent_config, '$.reflectionOf') AS reflectionOf
          FROM chat_history WHERE session_id IN (${chunk.map(() => '?').join(', ')}) ORDER BY id ASC`,
         chunk,
       );
       for (const row of rows) {
+        const { reflectionOf: rawReflection, ...rest } = row;
+        const reflectionOf = parseReflectionTarget(rawReflection);
         heads.set(row.id, {
-          ...row,
+          ...rest,
           projectDirectory: row.projectDirectory ?? undefined,
           parentSessionId: row.parentSessionId ?? undefined,
           goal: parseGoal(row.goal),
+          ...(reflectionOf ? { reflectionOf } : {}),
         });
       }
     }
     return [...heads.values()];
+  }
+
+  /**
+   * Where the `turns`-th last user turn before `beforeSeq` starts: the seq of
+   * that `message_user` event, or undefined when there are no more turns than
+   * that (everything before is the window).
+   */
+  async turnStartSeq(sessionId: string, turns: number, beforeSeq = Number.MAX_SAFE_INTEGER): Promise<number | undefined> {
+    await this.migrateEventLog(sessionId);
+    const rows = await this.assertReady().all<Array<{ seq: number }>>(
+      `SELECT seq FROM session_events WHERE session_id = ? AND type = 'message_user' AND seq < ?
+       ORDER BY seq DESC LIMIT 1 OFFSET ?`,
+      [sessionId, beforeSeq, Math.max(0, turns - 1)],
+    );
+    return rows[0]?.seq;
+  }
+
+  /** The first user turn starting at or after `fromSeq` and before `beforeSeq`. */
+  async firstTurnFrom(sessionId: string, fromSeq: number, beforeSeq = Number.MAX_SAFE_INTEGER): Promise<number | undefined> {
+    const rows = await this.assertReady().all<Array<{ seq: number }>>(
+      `SELECT seq FROM session_events WHERE session_id = ? AND type = 'message_user' AND seq >= ? AND seq < ?
+       ORDER BY seq ASC LIMIT 1`,
+      [sessionId, fromSeq, beforeSeq],
+    );
+    return rows[0]?.seq;
+  }
+
+  /** Whether the session has stored events before `seq`. */
+  async hasEventsBefore(sessionId: string, seq: number): Promise<boolean> {
+    const rows = await this.assertReady().all<Array<{ seq: number }>>(
+      'SELECT seq FROM session_events WHERE session_id = ? AND seq < ? LIMIT 1', [sessionId, seq],
+    );
+    return rows.length > 0;
+  }
+
+  /** The reflection chats opened on a session (agent_config.reflectionOf), newest first. */
+  async listReflections(targetId: string): Promise<Array<{ id: string; title: string; status: string; updatedAt: string; createdAt: string }>> {
+    return this.assertReady().all(
+      `SELECT session_id AS id, COALESCE(title, 'Reflection') AS title, COALESCE(activity_status, 'idle') AS status,
+         MAX(updated_at) AS updatedAt, MIN(created_at) AS createdAt
+       FROM chat_history WHERE json_extract(agent_config, '$.reflectionOf.id') = ?
+       GROUP BY session_id ORDER BY updatedAt DESC LIMIT 50`,
+      [targetId],
+    );
   }
 
   /**
@@ -931,6 +989,7 @@ export class ChatHistoryStore {
       project_id: string | null;
       task_id: string | null;
       parent_session_id: string | null;
+      reflection_of: string | null;
     }>>(
       `WITH ranked AS (
          SELECT id, session_id, model_name, system_prompt, title, created_at,
@@ -943,25 +1002,30 @@ export class ChatHistoryStore {
        )
        SELECT session_id, model_name, system_prompt, title, created_at,
               updated_at, agent_config, project_id, task_id,
-              json_extract(agent_config, '$.parentSessionId') AS parent_session_id
+              json_extract(agent_config, '$.parentSessionId') AS parent_session_id,
+              json_extract(agent_config, '$.reflectionOf') AS reflection_of
          FROM ranked
          WHERE session_rank = 1
          ORDER BY updated_at DESC, id DESC
          LIMIT ?`,
       capped,
     );
-    return rows.map((r) => ({
-      sessionId: r.session_id,
-      modelName: r.model_name ?? undefined,
-      systemPrompt: r.system_prompt ?? undefined,
-      title: r.title ?? undefined,
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-      projectDirectory: projectDirectoryOf(r.agent_config),
-      projectId: r.project_id ?? undefined,
-      taskId: r.task_id ?? undefined,
-      parentSessionId: r.parent_session_id ?? undefined,
-    }));
+    return rows.map((r) => {
+      const reflectionOf = parseReflectionTarget(r.reflection_of);
+      return {
+        sessionId: r.session_id,
+        modelName: r.model_name ?? undefined,
+        systemPrompt: r.system_prompt ?? undefined,
+        title: r.title ?? undefined,
+        createdAt: r.created_at,
+        updatedAt: r.updated_at,
+        projectDirectory: projectDirectoryOf(r.agent_config),
+        projectId: r.project_id ?? undefined,
+        taskId: r.task_id ?? undefined,
+        parentSessionId: r.parent_session_id ?? undefined,
+        ...(reflectionOf ? { reflectionOf } : {}),
+      };
+    });
   }
 
   async listActivity(limit = 2000): Promise<WorkspaceActivity[]> {
@@ -1003,6 +1067,19 @@ function parseGoal(raw: string | null | undefined): ChatGoal | undefined {
   try {
     const goal = JSON.parse(raw) as ChatGoal;
     return goal && typeof goal.text === 'string' && typeof goal.state === 'string' ? goal : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A reflection chat's target, from `json_extract(agent_config, '$.reflectionOf')`. */
+function parseReflectionTarget(raw: string | null | undefined): ReflectionTarget | undefined {
+  if (!raw) return undefined;
+  try {
+    const target = JSON.parse(raw) as { id?: unknown; title?: unknown };
+    return typeof target?.id === 'string' && target.id
+      ? { id: target.id, title: typeof target.title === 'string' ? target.title : '' }
+      : undefined;
   } catch {
     return undefined;
   }

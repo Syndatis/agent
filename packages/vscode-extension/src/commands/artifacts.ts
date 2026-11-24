@@ -12,6 +12,7 @@ import * as vscode from 'vscode';
 import type { ArtifactScope, ArtifactSummary, RecentDeliverable } from '../api/workspace-types';
 import type { ServerLink } from '../server-link';
 
+import { pickSort, rememberedSort, rememberSort, sortDeliverables, sortRow } from './deliverable-sort';
 import { formatSize, openLink } from './session-actions';
 
 export interface ArtifactFilter {
@@ -118,8 +119,12 @@ export async function showArtifacts(link: ServerLink, filter: ArtifactFilter): P
   }
 }
 
-/** What the deliverables folders of a project's working directories hold, newest first. */
-export async function showRecentDeliverables(link: ServerLink, project?: { id: string; name: string }): Promise<void> {
+/**
+ * What the deliverables folders of a project's working directories hold,
+ * newest first unless the user sorted them otherwise (the sort row at the
+ * top; `memory` keeps the choice). Typing filters.
+ */
+export async function showRecentDeliverables(link: ServerLink, project?: { id: string; name: string }, memory?: vscode.Memento): Promise<void> {
   const client = await link.requireClient();
   if (!client) return;
   try {
@@ -128,13 +133,25 @@ export async function showRecentDeliverables(link: ServerLink, project?: { id: s
       vscode.window.showInformationMessage(`Nothing published for ${project ? project.name : 'any project'} yet.`);
       return;
     }
-    const picked = await vscode.window.showQuickPick(deliverableItems(recent.entries), {
-      title: `Deliverables · ${project ? project.name : 'all projects'}${recent.truncated ? ` (newest ${recent.entries.length} of ${recent.total ?? 'more'})` : ''}`,
-      placeHolder: 'Open one in the browser',
-      matchOnDescription: true,
-      matchOnDetail: true,
-    });
-    if (picked) await openLink(client.linkUrl(picked.entry.href));
+    let sort = rememberedSort(memory, 'recent');
+    for (;;) {
+      const picked = await vscode.window.showQuickPick([sortRow(sort), ...deliverableItems(sortDeliverables(recent.entries, sort))], {
+        title: `Deliverables · ${project ? project.name : 'all projects'}${recent.truncated ? ` (newest ${recent.entries.length} of ${recent.total ?? 'more'})` : ''}`,
+        placeHolder: 'Open one in the browser, or type to filter',
+        matchOnDescription: true,
+        matchOnDetail: true,
+      });
+      if (!picked) return;
+      if ('entry' in picked) {
+        await openLink(client.linkUrl(picked.entry.href));
+        return;
+      }
+      const next = await pickSort(sort);
+      if (next) {
+        sort = next;
+        await rememberSort(memory, 'recent', sort);
+      }
+    }
   } catch (err) {
     showError('list the deliverables', err);
   }

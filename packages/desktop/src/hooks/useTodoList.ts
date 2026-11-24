@@ -37,13 +37,14 @@ export interface TodoListHandle {
  * (`select`); which one is on display is held in memory and starts at the
  * session's own.
  */
-export function useTodoList(sessionId: string): TodoListHandle {
+export function useTodoList(sessionId: string, enabled = true): TodoListHandle {
   const [state, setState] = useState<TodoSyncState>(INITIAL_TODO_STATE);
   const syncRef = useRef<TodoSync | null>(null);
   const soonRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     setState(INITIAL_TODO_STATE);
+    if (!enabled) return;
     const sync = new TodoSync(sessionId, transport, setState);
     syncRef.current = sync;
     sync.start();
@@ -61,16 +62,16 @@ export function useTodoList(sessionId: string): TodoListHandle {
       sync.stop();
       if (syncRef.current === sync) syncRef.current = null;
     };
-  }, [sessionId]);
+  }, [enabled, sessionId]);
 
   const inProgress = [state.snapshot, state.wider].some((list) => list?.elements.some((element) => element.status === 'in_progress'));
   useEffect(() => {
-    if (!inProgress) return;
+    if (!enabled || !inProgress) return;
     const timer = setInterval(() => {
       if (document.visibilityState !== 'hidden') syncRef.current?.refresh();
     }, STALE_CHECK_MS);
     return () => clearInterval(timer);
-  }, [inProgress, sessionId]);
+  }, [enabled, inProgress, sessionId]);
 
   const refresh = useCallback(() => syncRef.current?.refresh(), []);
   const refreshSoon = useCallback(() => {

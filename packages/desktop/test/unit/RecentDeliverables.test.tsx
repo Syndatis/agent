@@ -3,7 +3,8 @@
  *
  * The deliverables list of the project window and the dashboard: newest first
  * across working directories, each a link that opens in a new tab, with its
- * project and directory named where that tells the rows apart.
+ * project and directory named where that tells the rows apart; sorted and
+ * filtered on request, the sort remembered.
  */
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
@@ -40,7 +41,10 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  localStorage.clear();
 });
+
+const linkNames = () => screen.getAllByRole('link').map((a) => a.textContent);
 
 describe('RecentDeliverables', () => {
   test('lists entries as links on this server, naming project and directory', async () => {
@@ -75,5 +79,61 @@ describe('RecentDeliverables', () => {
     api.listRecentDeliverables.mockRejectedValue(new Error('engine down'));
     render(<RecentDeliverables />);
     expect((await screen.findByRole('alert')).textContent).toBe('engine down');
+  });
+
+  test('sorts by name across as many as the server lists, and remembers the sort', async () => {
+    render(<RecentDeliverables projectId="p1" limit={2} />);
+    await screen.findByRole('link', { name: 'report/' });
+    expect(linkNames()).toEqual(['report/', 'plan.pdf']);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Sort deliverables' }), { target: { value: 'name' } });
+    expect(linkNames()).toEqual(['plan.pdf', 'report/']);
+    // The newest `limit` are not what a name order is about: it asks for all the server lists.
+    await waitFor(() => expect(api.listRecentDeliverables).toHaveBeenLastCalledWith({ projectId: 'p1', limit: 1000 }));
+    expect(screen.getByText('Sorted and filtered among the newest 2 of 7.')).toBeTruthy();
+    expect(localStorage.getItem('syndatis.deliverables.recent.sort')).toBe('name');
+
+    cleanup();
+    api.listRecentDeliverables.mockClear();
+    render(<RecentDeliverables projectId="p1" limit={2} />);
+    await screen.findByRole('link', { name: 'report/' });
+    expect(api.listRecentDeliverables).toHaveBeenCalledWith({ projectId: 'p1', limit: 1000 });
+    expect((screen.getByRole('combobox', { name: 'Sort deliverables' }) as HTMLSelectElement).value).toBe('name');
+    expect(linkNames()).toEqual(['plan.pdf', 'report/']);
+  });
+
+  test('filters by name, project or directory, says how many match, and keeps no filter text', async () => {
+    render(<RecentDeliverables projectName={(id) => (id === 'p2' ? 'Other' : 'Repo')} />);
+    await screen.findByRole('link', { name: 'report/' });
+    const filter = screen.getByRole('searchbox', { name: 'Filter deliverables' });
+    fireEvent.change(filter, { target: { value: 'OTHER' } });
+    expect(screen.getByText('1 of 2')).toBeTruthy();
+    expect(linkNames()).toEqual(['plan.pdf']);
+    fireEvent.change(filter, { target: { value: 'pdf report' } });
+    expect(screen.getByText('No deliverables match “pdf report”.')).toBeTruthy();
+    expect(screen.queryAllByRole('link')).toHaveLength(0);
+    fireEvent.keyDown(filter, { key: 'Escape' });
+    expect(linkNames()).toEqual(['report/', 'plan.pdf']);
+    expect(screen.queryByText(/ of 2$/)).toBeNull();
+    expect(Object.keys(localStorage).filter((k) => k.startsWith('syndatis.deliverables.'))).toEqual([]);
+  });
+
+  test('shows the newest few, and all of them on request', async () => {
+    render(<RecentDeliverables limit={1} />);
+    await screen.findByRole('link', { name: 'report/' });
+    expect(linkNames()).toEqual(['report/']);
+    expect(screen.getByText('The newest 1 of 7.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Show all' }));
+    expect(linkNames()).toEqual(['report/', 'plan.pdf']);
+    await waitFor(() => expect(api.listRecentDeliverables).toHaveBeenLastCalledWith({ projectId: undefined, limit: 1000 }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show fewer' }));
+    expect(linkNames()).toEqual(['report/']);
+  });
+
+  test('a single deliverable gets no sort or filter', async () => {
+    api.listRecentDeliverables.mockResolvedValue({ folders: [], entries: [entry('only.md', '/work/repo')] });
+    render(<RecentDeliverables />);
+    await screen.findByRole('link', { name: 'only.md' });
+    expect(screen.queryByRole('searchbox')).toBeNull();
+    expect(screen.queryByRole('combobox')).toBeNull();
   });
 });

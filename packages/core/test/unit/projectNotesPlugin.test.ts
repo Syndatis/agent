@@ -11,6 +11,7 @@ import {
   fitGuidanceToCap,
   fitNotesToCap,
   readNotes,
+  readProjectGuidance,
   NOTES_RELATIVE_PATH,
 } from '../../src/plugins/builtin/project-notes/index.js';
 
@@ -226,5 +227,79 @@ describe('project context over the cap', () => {
     expect(guidance.length).toBeLessThanOrEqual(10_000);
     // `## S39` is the 79th line of the text, after three blank lines.
     expect(guidance).toContain('L82 ## S39]');
+  });
+
+  test('CLAUDE.md is read beside AGENTS.md and both are guidelines under the user', () => {
+    const dir = tracked(tmpProject());
+    fs.writeFileSync(path.join(dir, 'AGENTS.md'), '- use pnpm\n');
+    fs.writeFileSync(path.join(dir, 'CLAUDE.md'), '- never write to /tmp\n');
+    const context = appendProjectContext('BASE', dir);
+    expect(context.guidanceFiles).toEqual(['AGENTS.md', 'CLAUDE.md']);
+    expect(context.hasAgentsMd).toBe(true);
+    expect(context.prompt).toContain('<project-guidance source="AGENTS.md">\n- use pnpm\n</project-guidance>');
+    expect(context.prompt).toContain('<project-guidance source="CLAUDE.md">\n- never write to /tmp\n</project-guidance>');
+    expect(context.prompt).toContain('Treat them as guidelines for every task here');
+    expect(context.prompt).toContain("unless the user's rules or the user's own request say otherwise");
+  });
+
+  test('CLAUDE.md alone is read, and .claude/CLAUDE.md with it', () => {
+    const dir = tracked(tmpProject());
+    fs.mkdirSync(path.join(dir, '.claude'));
+    fs.writeFileSync(path.join(dir, 'CLAUDE.md'), '- root rule\n');
+    fs.writeFileSync(path.join(dir, '.claude', 'CLAUDE.md'), '- nested rule\n');
+    expect(readProjectGuidance(dir).map((f) => f.label)).toEqual(['CLAUDE.md', path.join('.claude', 'CLAUDE.md')]);
+    expect(appendProjectContext('BASE', dir).prompt).toContain('Treat them as guidelines');
+  });
+
+  test('a CLAUDE.md that is a symlink, a copy or an import of AGENTS.md is read once', () => {
+    for (const write of [
+      (dir: string) => fs.symlinkSync('AGENTS.md', path.join(dir, 'CLAUDE.md')),
+      (dir: string) => fs.writeFileSync(path.join(dir, 'CLAUDE.md'), '\n- use pnpm\n\n'),
+      (dir: string) => fs.writeFileSync(path.join(dir, 'CLAUDE.md'), '@AGENTS.md\n'),
+      (dir: string) => fs.writeFileSync(path.join(dir, 'CLAUDE.md'), '<!-- see AGENTS -->\n@./AGENTS.md\n'),
+    ]) {
+      const dir = tracked(tmpProject());
+      fs.writeFileSync(path.join(dir, 'AGENTS.md'), '- use pnpm\n');
+      write(dir);
+      const context = appendProjectContext('BASE', dir);
+      expect(context.guidanceFiles).toEqual(['AGENTS.md']);
+      expect(context.prompt).toContain('Treat it as guidelines');
+    }
+    // An import of something else is the file's own content.
+    const dir = tracked(tmpProject());
+    fs.writeFileSync(path.join(dir, 'AGENTS.md'), '- use pnpm\n');
+    fs.writeFileSync(path.join(dir, 'CLAUDE.md'), '@docs/style.md\n');
+    expect(readProjectGuidance(dir).map((f) => f.label)).toEqual(['AGENTS.md', 'CLAUDE.md']);
+  });
+
+  test('a checkout\'s files apply in its subfolders, root first, labelled for fs_read', () => {
+    const root = tracked(tmpProject());
+    fs.mkdirSync(path.join(root, '.git'));
+    fs.writeFileSync(path.join(root, 'AGENTS.md'), '- root\n');
+    const pkg = path.join(root, 'packages', 'core');
+    fs.mkdirSync(pkg, { recursive: true });
+    fs.writeFileSync(path.join(pkg, 'CLAUDE.md'), '- package\n');
+    expect(readProjectGuidance(pkg).map((f) => f.label)).toEqual([path.join('..', '..', 'AGENTS.md'), 'CLAUDE.md']);
+    // Outside a checkout only the folder itself counts.
+    const loose = tracked(tmpProject());
+    fs.writeFileSync(path.join(loose, 'AGENTS.md'), '- loose\n');
+    const sub = path.join(loose, 'sub');
+    fs.mkdirSync(sub);
+    expect(readProjectGuidance(sub)).toEqual([]);
+  });
+
+  test('two large files share the budget and each stays within its share', () => {
+    const dir = tracked(tmpProject());
+    const big = (tag: string) => Array.from({ length: 300 }, (_, i) => `## ${tag} ${i}\n${'q'.repeat(150)}`).join('\n');
+    fs.writeFileSync(path.join(dir, 'AGENTS.md'), big('A'));
+    fs.writeFileSync(path.join(dir, 'CLAUDE.md'), big('C'));
+    const prompt = appendProjectContext('BASE', dir, { agentsMdCap: 24_000, guidanceCap: 32_000 }).prompt;
+    const agents = block(prompt, 'project-guidance');
+    const claude = block(prompt.slice(prompt.indexOf('source="CLAUDE.md"') - 20), 'project-guidance');
+    expect(agents.length).toBeLessThanOrEqual(16_000);
+    expect(claude.length).toBeLessThanOrEqual(16_000);
+    expect(agents).toContain('…[AGENTS.md truncated in prompt');
+    expect(claude).toContain('…[CLAUDE.md truncated in prompt');
+    expect(prompt.length).toBeLessThan(33_500);
   });
 });

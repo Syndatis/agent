@@ -1,19 +1,25 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
 import { query, type HookCallback, type Options, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { reapChild, withParentDeathSignal } from '@syndatis-agent/core/lib/child-reaper';
+import type { SubagentNotice } from '@syndatis-agent/core/lib/subagent-host';
+import { renderProjectGuidance } from '@syndatis-agent/core/plugins/builtin/project-notes/index';
 import { renderRules } from '@syndatis-agent/core/services/rules';
 import { todoProtocolSection, type TodoRun } from '@syndatis-agent/core/services/todo/index';
 import type { CodingSessionParams, HumanInputOption, SessionEvent } from '@syndatis-agent/session-view';
 
+import { STOP_FEEDBACK_PREFIX } from '../../sessions/coding-goal.js';
 import { knowledgeMcpBridge, KNOWLEDGE_MCP_NAME, KNOWLEDGE_MCP_TOKEN_ENV, type KnowledgeMcpLease } from '../KnowledgeMcpBridge.js';
 import { todoWiderListsLine } from '../TodoService.js';
 
+import { runCodexAppServer, type CodexGoalStart, type CodexRunControl } from './codex-app-server-run.js';
 import { nextCronFire } from './cron.js';
 import { DEFAULT_CODING_MODELS } from './defaults.js';
 import { CODING_AGENT_CALL_TIMEOUT_MS } from './delegation.js';
 import { withClaudeKnowledge } from './knowledge.js';
+import { codexSkillOverrides, withClaudeRepoSkillGate } from './repo-skills.js';
 import { defaultConnectionModel, SUBAGENT_TODO_LINE, SubagentBriefing, withClaudeSubagents } from './subagents.js';
 import { CODEX_PLAN_OFF, CODEX_TODO_LINE, CodexPlanWatch, withClaudeTodo } from './todo.js';
 
@@ -41,7 +47,18 @@ export interface CodingRun extends CodingSessionParams {
    * plan tools taken away.
    */
   todo?: TodoRun;
+  /** Codex: the run is started to pursue this goal (set on the loaded thread), with no message of its own. */
+  goal?: CodexGoalStart;
 }
+
+/**
+ * One message of a live run. `priority` is how a message sent while a turn
+ * runs is taken: `next` goes into that turn (steer), `later` waits for it to
+ * end (queue). Claude Code takes both natively (its SDK's message priority);
+ * the Codex app-server runner steers with `turn/steer` and holds a queued
+ * message until the turn ends. `id` names a message the session tracks.
+ */
+export interface CodingInputItem { text: string; query: boolean; priority?: 'next' | 'later'; id?: string }
 
 /** A change to a run's model or effort: a key left out is unchanged, `null` goes back to the default. */
 export interface CodingSettingsChange { model?: string | null; effort?: string | null }
@@ -54,7 +71,11 @@ export interface CodingSettingsChange { model?: string | null; effort?: string |
  * by starting a turn of its own, which needs the input open to happen at all.
  */
 export class CodingInput implements AsyncIterable<string> {
-  private queue: Array<{ text: string; query: boolean }> = [];
+  private queue: CodingInputItem[] = [];
+  /** Set by a live Codex run: goal requests go through the process that owns the thread. */
+  codex?: CodexRunControl;
+  /** Messages sent with a priority (steered or queued) that the run has not reported delivered yet, in order. */
+  private outstanding: Array<{ id: string; priority: 'next' | 'later' }> = [];
   private wake?: () => void;
   private closed = false;
   private settings?: CodingSettingsChange;
@@ -81,12 +102,41 @@ export class CodingInput implements AsyncIterable<string> {
   onPush?: () => void;
 
   /** Queue a message; false once the run has closed its input. */
-  push(text: string): boolean {
+  push(text: string, options: { priority?: 'next' | 'later'; id?: string } = {}): boolean {
     if (this.closed) return false;
-    this.queue.push({ text, query: true });
+    this.queue.push({ text, query: true, ...(options.priority ? { priority: options.priority } : {}), ...(options.id ? { id: options.id } : {}) });
+    if (options.priority && options.id) this.outstanding.push({ id: options.id, priority: options.priority });
     this.onPush?.();
     this.wake?.();
     return true;
+  }
+
+  private readonly cancelled = new Set<string>();
+
+  /** Take back a message the run has not handed to the CLI yet. */
+  cancel(id: string): void {
+    this.cancelled.add(id);
+    this.outstanding = this.outstanding.filter((entry) => entry.id !== id);
+  }
+
+  isCancelled(id: string | undefined): boolean {
+    return id !== undefined && this.cancelled.has(id);
+  }
+
+  /** Messages sent with a priority and not yet reported delivered. */
+  get outstandingCount(): number {
+    return this.outstanding.length;
+  }
+
+  /** Take the outstanding messages `which` selects (all of them by default), oldest first. */
+  takeOutstanding(which: (entry: { id: string; priority: 'next' | 'later' }) => boolean = () => true, limit = Infinity): string[] {
+    const taken: string[] = [];
+    this.outstanding = this.outstanding.filter((entry) => {
+      if (taken.length >= limit || !which(entry)) return true;
+      taken.push(entry.id);
+      return false;
+    });
+    return taken;
   }
 
   /**
@@ -111,11 +161,11 @@ export class CodingInput implements AsyncIterable<string> {
   }
 
   /** Every queued message, ticks included, until the input closes. */
-  async *items(): AsyncGenerator<{ text: string; query: boolean }> {
+  async *items(): AsyncGenerator<CodingInputItem> {
     for (;;) {
       const next = this.queue.shift();
       if (next !== undefined) {
-        yield next;
+        if (!this.isCancelled(next.id)) yield next;
         continue;
       }
       if (this.closed) return;
@@ -176,6 +226,8 @@ export function codexArgs(run: CodingRun, knowledge?: CodingLease): string[] {
   // It replaces a `developer_instructions` set in the user's own Codex
   // config for this run; `-c` has no way to add to one.
   if (knowledge?.developerInstructions) args.push('-c', `developer_instructions=${JSON.stringify(knowledge.developerInstructions)}`);
+  // Repository skills Codex would list by itself but the user has not approved.
+  args.push(...codexSkillOverrides(run));
   if (knowledge) args.push('-c', `mcp_servers.${KNOWLEDGE_MCP_NAME}={url=${JSON.stringify(knowledge.url)},bearer_token_env_var="${KNOWLEDGE_MCP_TOKEN_ENV}",enabled=true,required=true,startup_timeout_sec=30,tool_timeout_sec=${CODING_AGENT_CALL_TIMEOUT_MS / 1000},default_tools_approval_mode="approve"}`);
   if (run.providerSessionId) args.push('resume', run.providerSessionId);
   args.push('--json');
@@ -200,8 +252,27 @@ Desktop-managed remote connections are not automatically attached to this CLI. U
 const CODEX_GPU_INSTRUCTIONS = `GPU work:
 The sandbox has no GPU devices: /dev/kfd and /dev/dri do not exist inside it, so a ROCm/HIP or Vulkan program, rocminfo, rocprofv3 or a benchmark fails there ("No such file", "no devices found", "hipErrorNoDevice"). That is the sandbox, not the machine. Run each command that needs the GPU with sandbox_permissions="require_escalated" and a justification naming the measurement or run; building does not need it. Take the GPU with the hardware_queue tool before such a command and release it afterwards. In a read-only run, escalate only commands that run or measure, never ones that change files.`;
 
+/** What Codex is told ahead of the first message of each run. */
+function codexPreface(knowledge: CodingLease): string {
+  return `${knowledge.instructions}\n\n${CODEX_REMOTE_INSTRUCTIONS}\n\n${CODEX_GPU_INSTRUCTIONS}`;
+}
+
 /** All a read-only Claude Code run gets: no shell, so no command of any kind. */
 export const CLAUDE_READ_ONLY_TOOLS: readonly string[] = ['Read', 'Glob', 'Grep'];
+
+/**
+ * The project's AGENTS.md / CLAUDE.md that the CLI would not read by itself,
+ * as guidelines. Claude Code reads CLAUDE.md, and only with the project's
+ * settings (`settingSources`, workspace-write runs); it did not read AGENTS.md
+ * even with no CLAUDE.md beside it (SDK 0.3.322, `getContextUsage`). Codex
+ * reads AGENTS.md and never CLAUDE.md.
+ */
+export function codingGuidance(run: Pick<CodingRun, 'provider' | 'projectDirectory' | 'access'>): string {
+  if (!run.projectDirectory) return '';
+  const loadedNatively = run.provider === 'codex' ? ['AGENTS.md']
+    : run.access === 'workspace-write' ? ['CLAUDE.md', path.join('.claude', 'CLAUDE.md')] : [];
+  return renderProjectGuidance(run.projectDirectory, { loadedNatively }).text;
+}
 
 /** One provider's run, given the lease it reaches the knowledge bridge with. */
 export type CodingProviderRunner = (
@@ -232,6 +303,9 @@ export function createCodingRunner(providers: Partial<Record<CodingRun['provider
     // two places the knowledge instructions already reach.
     let rules = '';
     try { rules = renderRules(run.projectId); } catch { /* an unreadable rules file costs no run */ }
+    // Then the project's own instruction files the CLI does not load itself.
+    let guidance = '';
+    try { guidance = codingGuidance(run); } catch { /* an unreadable file costs no run */ }
     // The TODO protocol is fixed text, so it does not disturb the prompt
     // cache; a delegate gets the short one, and what its list holds comes
     // with each input. Claude Code reads it in its system prompt, after the
@@ -240,13 +314,22 @@ export function createCodingRunner(providers: Partial<Record<CodingRun['provider
     // rather than as part of the user's input.
     const todo = run.todo ? [todoProtocolSection(run.todo.scope.requireBinding === true), todoWiderListsLine(run.todo)].filter(Boolean).join('\n') : '';
     const developerInstructions = todo && run.provider === 'codex' ? `${todo}\n${CODEX_TODO_LINE}` : undefined;
-    const instructions = [rules, knowledge.instructions, ...(todo && !developerInstructions ? [todo] : [])].filter(Boolean).join('\n\n');
-    const subagentInstructions = [rules, knowledge.instructions, ...(run.todo ? [SUBAGENT_TODO_LINE] : [])].filter(Boolean).join('\n\n');
+    const instructions = [rules, guidance, knowledge.instructions, ...(todo && !developerInstructions ? [todo] : [])].filter(Boolean).join('\n\n');
+    const subagentInstructions = [rules, guidance, knowledge.instructions, ...(run.todo ? [SUBAGENT_TODO_LINE] : [])].filter(Boolean).join('\n\n');
     const lease: CodingLease = { ...knowledge, instructions, subagentInstructions, ...(developerInstructions ? { developerInstructions } : {}) };
     try {
       const provider = providers[run.provider];
       if (provider) return await provider(run, emit, permission, signal, lease, askQuestion);
-      if (run.provider === 'codex') return await runCodex(run, emit, signal, lease);
+      if (run.provider === 'codex') {
+        // The app-server unless told otherwise: it is what lets a goal be
+        // changed mid-run and a message steer the running turn
+        // (codex-app-server-run.ts). `exec` stays for a Codex build whose
+        // app-server misbehaves, and for tests that fake exec's output.
+        if (process.env.SYNDATIS_CODEX_TRANSPORT === 'exec') return await runCodex(run, emit, signal, lease);
+        const input = run.input ?? new CodingInput();
+        if (!run.input && run.prompt) input.push(run.prompt);
+        return await runCodexAppServer({ ...run, input }, emit, permission, signal, lease, codexPreface(lease));
+      }
       return await runClaude(run, emit, permission, signal, lease, askQuestion);
     } finally { await knowledge.close(); }
   };
@@ -294,8 +377,11 @@ async function answerQuestions(
  * answers and the question never reaches the user.
  */
 async function* userMessages(input: CodingInput): AsyncGenerator<SDKUserMessage> {
-  for await (const { text, query } of input.items()) {
-    yield { type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null, ...(query ? {} : { shouldQuery: false }) };
+  for await (const { text, query, priority } of input.items()) {
+    yield {
+      type: 'user', message: { role: 'user', content: text }, parent_tool_use_id: null,
+      ...(query ? {} : { shouldQuery: false }), ...(priority ? { priority } : {}),
+    };
   }
 }
 
@@ -305,6 +391,13 @@ const WAKEUP_TICK = '[A scheduled wakeup is due.]';
 const WAKEUP_RETRY_MS = 15_000;
 /** Ticks before giving up on Claude Code firing it and submitting the prompt ourselves. */
 const WAKEUP_TICKS = 3;
+
+/** How long a run waits for the CLI to start the turn of a message it queued before taking it as merged into the last. */
+const QUEUED_TURN_WAIT_MS = 20_000;
+
+function hasToolResult(content: unknown): boolean {
+  return Array.isArray(content) && content.some((block) => isRecord(block) && block.type === 'tool_result');
+}
 
 /** Claude Code's subagent tool; `Task` is its former name. */
 const AGENT_TOOLS = new Set(['Agent', 'Task']);
@@ -333,7 +426,7 @@ interface SubagentRun {
 class ClaudeRelay {
   readonly runs = new Map<string, SubagentRun>();
   /** Notices for a subagent whose start this stream has not shown yet. */
-  private early = new Map<string, string[]>();
+  private early = new Map<string, SubagentNotice[]>();
   /** Task ids of background work the last finished turn left in flight. */
   pending = new Set<string>();
   private settled = new Set<string>();
@@ -404,13 +497,13 @@ class ClaudeRelay {
    * The hook that sends it runs before or after the stream shows the call;
    * held until then, it follows the box's start rather than opening one.
    */
-  notice(toolUseId: string, message: string): void {
+  notice(toolUseId: string, notice: SubagentNotice): void {
     const run = this.runs.get(toolUseId);
     if (!run) {
-      this.early.set(toolUseId, [...(this.early.get(toolUseId) ?? []), message]);
+      this.early.set(toolUseId, [...(this.early.get(toolUseId) ?? []), notice]);
       return;
     }
-    this.emit({ type: 'subagent_progress', data: { ...this.ids(toolUseId, run), phase: 'notice', message } });
+    this.emit({ type: 'subagent_progress', data: { ...this.ids(toolUseId, run), phase: 'notice', ...notice } });
   }
 
   /** End every run still open, as failed with `error` when one is given. */
@@ -455,7 +548,7 @@ class ClaudeRelay {
     this.emit({ type: 'subagent_started', data: { ...this.ids(id, run), personaName: run.personaName, instruction: seed.instruction ?? run.personaName } });
     const early = this.early.get(id);
     this.early.delete(id);
-    for (const message of early ?? []) this.notice(id, message);
+    for (const notice of early ?? []) this.notice(id, notice);
     return run;
   }
 
@@ -484,6 +577,21 @@ const askUserQuestionHook: HookCallback = async (hookInput) => {
   }
   return { continue: true };
 };
+
+/**
+ * What a blocking Stop hook told the agent, from the user message Claude Code
+ * sends back with it ("Stop hook feedback:\n[<hook>]: <reason>"; for a /goal
+ * the hook is its condition). Without the prefix; undefined for any other message.
+ */
+export function stopFeedback(content: unknown): string | undefined {
+  const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? content as Array<Record<string, unknown>> : [];
+  for (const block of blocks) {
+    if (block.type === 'text' && typeof block.text === 'string' && block.text.startsWith(STOP_FEEDBACK_PREFIX)) {
+      return block.text.slice(STOP_FEEDBACK_PREFIX.length).trim() || undefined;
+    }
+  }
+  return undefined;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -562,10 +670,14 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
   // scheduled (ScheduleWakeup, CronCreate), which only the host can fire.
   let stopBackground: BackgroundTask[] | undefined;
   let stopCrons: SessionCron[] | undefined;
+  // Where the CLI keeps the session's transcript: a /goal's verdicts are read
+  // from it (sessions/coding-goal.ts).
+  let transcriptPath: string | undefined;
   const stopHook: HookCallback = async (hookInput) => {
-    const reported = hookInput as { background_tasks?: BackgroundTask[]; session_crons?: SessionCron[] };
+    const reported = hookInput as { background_tasks?: BackgroundTask[]; session_crons?: SessionCron[]; transcript_path?: string };
     stopBackground = Array.isArray(reported.background_tasks) ? reported.background_tasks : [];
     stopCrons = Array.isArray(reported.session_crons) ? reported.session_crons : [];
+    if (typeof reported.transcript_path === 'string' && reported.transcript_path) transcriptPath = reported.transcript_path;
     return { continue: true };
   };
   const relay = new ClaudeRelay(emit);
@@ -577,9 +689,9 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
     workingDirectory: run.projectDirectory,
     signal,
     model: defaultConnectionModel,
-    notice: (toolUseId, message) => relay.notice(toolUseId, message),
+    notice: (toolUseId, notice) => relay.notice(toolUseId, notice),
   });
-  const options: Options = withClaudeSubagents(withClaudeKnowledge(withClaudeTodo({
+  const options: Options = withClaudeRepoSkillGate(withClaudeSubagents(withClaudeKnowledge(withClaudeTodo({
     spawnClaudeCodeProcess: (options) => {
       const command = withParentDeathSignal(options.command, options.args);
       const process = spawn(command.command, command.args, {
@@ -623,7 +735,7 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
       ...(askQuestion ? { PreToolUse: [{ hooks: [askUserQuestionHook] }] } : {}),
     },
     abortController: new AbortController(),
-  }, !!run.todo), knowledge), subagents, run.access === 'workspace-write');
+  }, !!run.todo), knowledge), subagents, run.access === 'workspace-write'), run);
   const abort = () => options.abortController!.abort();
   signal.addEventListener('abort', abort, { once: true });
   if (signal.aborted) abort();
@@ -687,6 +799,8 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
   };
   let idleTimer: NodeJS.Timeout | undefined;
   const clearIdle = () => { if (idleTimer) clearTimeout(idleTimer); idleTimer = undefined; };
+  let queuedWatch: NodeJS.Timeout | undefined;
+  const clearQueuedWatch = () => { if (queuedWatch) clearTimeout(queuedWatch); queuedWatch = undefined; };
 
   const stream = query({ prompt: userMessages(input), options });
   // Only watchers left, nothing scheduled to wake the agent: an unattended
@@ -707,6 +821,26 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
     idleTimer.unref?.();
   };
   const startTurnAndWake = () => { clearIdle(); clearWakeRetry(); startTurn(); };
+  /**
+   * A turn has ended: the run ends with nothing left in the background, and
+   * otherwise waits for that work, reading as finished meanwhile. `reported`
+   * is the Stop hook's list; without it, the subagents seen start and not end.
+   */
+  const settleTurn = (reported: BackgroundTask[] | undefined) => {
+    const waitingOn = [
+      ...(reported
+        ? reported.map((t) => t.description || t.id)
+        : relay.openBackgroundRuns().map((id) => relay.runs.get(id)!.personaName)),
+      ...wakeups.describe(),
+    ];
+    if (waitingOn.length === 0) {
+      input.close();
+    } else {
+      emit({ type: 'coding_turn_end', data: { background: waitingOn } });
+      checkSettled();
+      armIdleEnd(reported ?? []);
+    }
+  };
   input.onPush = startTurnAndWake;
   let failure: string | undefined;
   let pendingSettings: CodingSettingsChange | undefined;
@@ -729,23 +863,42 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
       else await applySettings(settings);
     });
     for await (const message of stream) {
+      // Signs that the queued turn the watch waits for has begun (or a result is in).
+      if (queuedWatch && (message.type === 'assistant' || message.type === 'user' || message.type === 'result'
+        || (message.type === 'system' && (message as { subtype?: string }).subtype === 'thinking_tokens'))) clearQueuedWatch();
       if ('session_id' in message) emit({ type: 'provider_session', data: { id: message.session_id } });
       const parent = 'parent_tool_use_id' in message ? (message.parent_tool_use_id ?? null) : null;
       if (message.type === 'assistant') {
         // The main agent speaking after an idle stretch: a finished background
         // task woke it.
-        if (!parent) startTurnAndWake();
+        if (!parent) { clearQueuedWatch(); startTurnAndWake(); }
         noteToolUses(message.message.content);
         relay.assistant(parent, message.message.content as unknown as Array<Record<string, unknown>>);
       }
       if (message.type === 'user') {
         noteMonitorStarts(message.message.content);
+        // A message steered into the turn (priority `next`) goes to the model
+        // with the next request, which follows this tool result: it is
+        // delivered now, though the CLI never echoes it.
+        if (!parent && hasToolResult(message.message.content)) {
+          const steered = input.takeOutstanding((entry) => entry.priority === 'next');
+          if (steered.length) emit({ type: 'coding_delivered', data: { ids: steered, mode: 'steer' } });
+        }
+        // A stop check (a /goal's, or a hook of the user's) sending the agent back to work.
+        const feedback = parent ? undefined : stopFeedback(message.message.content);
+        if (feedback) emit({ type: 'coding_stop_feedback', data: { text: feedback, ...(transcriptPath ? { transcriptPath } : {}) } });
         relay.user(parent, message.message.content);
       }
       if (message.type === 'system') {
         const sys = message as unknown as Record<string, unknown>;
         if (sys.subtype === 'task_started' && toolNames.get(String(sys.tool_use_id)) === 'Monitor' && typeof sys.task_id === 'string') {
           monitorTasks.add(sys.task_id);
+        }
+        if (sys.subtype === 'notification' && sys.key === 'stop-hook-block-cap') {
+          const times = /(\d+) consecutive/.exec(String(sys.text ?? ''))?.[1] ?? 'several';
+          emit({ type: 'notice', data: { level: 'warning', message:
+            `Claude Code ended the turn: a stop check (a /goal's, when one is set) sent it back ${times} times in a row. ` +
+            'A goal stays set: reply to carry on, or clear it.' } });
         }
         relay.system(message as unknown as Record<string, unknown>);
         checkSettled();
@@ -761,7 +914,9 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
         }
         turnOpen = false;
         if (pendingSettings) { await applySettings(pendingSettings); pendingSettings = undefined; }
-        emit({ type: 'coding_result', data: { text: message.result, costUsd: message.total_cost_usd, turns: message.num_turns } });
+        emit({ type: 'coding_result', data: {
+          text: message.result, costUsd: message.total_cost_usd, turns: message.num_turns, ...(transcriptPath ? { transcriptPath } : {}),
+        } });
         // The Stop hook's list when it ran; otherwise the background subagents
         // this stream saw start and not finish.
         const reported = stopBackground;
@@ -769,19 +924,25 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
         wakeups.set(stopCrons ?? []);
         stopCrons = undefined;
         relay.pending = new Set(reported?.map((t) => t.id) ?? []);
-        const waitingOn = [
-          ...(reported
-            ? reported.map((t) => t.description || t.id)
-            : relay.openBackgroundRuns().map((id) => relay.runs.get(id)!.personaName)),
-          ...wakeups.describe(),
-        ];
-        if (waitingOn.length === 0) {
-          input.close();
-        } else {
-          emit({ type: 'coding_turn_end', data: { background: waitingOn } });
-          checkSettled();
-          armIdleEnd(reported ?? []);
+        // A message queued while the turn ran (priority `later`, or a steer
+        // the turn ended before reading) starts the CLI's next turn: the run
+        // stays open for it. Should no turn follow (the CLI took two in one),
+        // the watch gives up waiting and the turn ends as any turn does.
+        const queuedNext = input.takeOutstanding(() => true, 1);
+        if (queuedNext.length) {
+          emit({ type: 'coding_delivered', data: { ids: queuedNext, mode: 'queue' } });
+          turnOpen = true;
+          queuedWatch = setTimeout(() => {
+            queuedWatch = undefined;
+            const merged = input.takeOutstanding();
+            if (merged.length) emit({ type: 'coding_delivered', data: { ids: merged, mode: 'queue' } });
+            turnOpen = false;
+            settleTurn(reported);
+          }, QUEUED_TURN_WAIT_MS);
+          queuedWatch.unref?.();
+          continue;
         }
+        settleTurn(reported);
       }
     }
     if (turnOpen && !signal.aborted) throw new Error('Claude Code exited without a result.');
@@ -793,6 +954,7 @@ async function runClaude(run: CodingRun, emit: CodingEmitter, permission: Permis
     relay.finishAll(signal.aborted ? 'Stopped with the session.' : failure);
     clearSettle();
     clearIdle();
+    clearQueuedWatch();
     clearWakeRetry();
     wakeups.clear();
     input.onPush = undefined;
@@ -893,6 +1055,6 @@ async function runCodex(run: CodingRun, emit: CodingEmitter, signal: AbortSignal
     // MCP server but shows its `instructions` to the model nowhere (checked on
     // codex-cli 0.163.0-alpha.11.1 with a captured request). The TODO
     // protocol is not here: it goes as developer instructions (codexArgs).
-    child.stdin.end(`${knowledge.instructions}\n\n${CODEX_REMOTE_INSTRUCTIONS}\n\n${CODEX_GPU_INSTRUCTIONS}\n\n---\n\nUser assignment:\n${run.prompt}`);
+    child.stdin.end(`${codexPreface(knowledge)}\n\n---\n\nUser assignment:\n${run.prompt}`);
   });
 }

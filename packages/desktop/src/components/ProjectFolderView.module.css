@@ -251,3 +251,26 @@
   background: var(--secondary-light);
   color: var(--text-inverse);
 }
+
+/* Deliverables mode: the filter and sort stay above the rows as they scroll. */
+.deliverableControls {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 2px 8px 6px;
+  background: var(--bg-secondary);
+}
+
+/* A deliverable's age, at the row's far end. */
+.when {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding-left: 8px;
+  color: var(--text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.selected .when {
+  color: inherit;
+}

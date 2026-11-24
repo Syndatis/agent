@@ -1,7 +1,9 @@
 import type { Tool } from '../../../classes/LLMExecutor.js';
+import { getExplicitWorkingDirectory } from '../../../lib/working-directory.js';
 import { getKnowledgeConfig, openKnowledgeBase } from '../../../services/knowledge/index.js';
 import { SKILL_LIMITS } from '../../../services/knowledge/skill-format.js';
 import type { KnowledgeScope } from '../../../services/knowledge/types.js';
+import { approvedRepoSkills, type RepoSkill } from '../../../services/repo-skills/index.js';
 import { getWorkspaceScope } from '../../../services/workspace/index.js';
 
 import { listSkills, readSkill, readSkillFiles, writeSkill, type SkillFile } from './skills-store.js';
@@ -25,6 +27,21 @@ function files(value: unknown): SkillFile[] {
     throw new Error('files must be a JSON array of {path, text} objects.');
   }
   return parsed;
+}
+
+/** Approved repository skills around this call's working directory. */
+function repoSkills(): RepoSkill[] {
+  try { return approvedRepoSkills(getExplicitWorkingDirectory()); } catch { return []; }
+}
+function findRepoSkill(id: string): RepoSkill | undefined {
+  const wanted = id.trim().toLowerCase();
+  return wanted ? repoSkills().find((s) => s.id === id.trim() || s.name.toLowerCase() === wanted) : undefined;
+}
+function repoSkillRow(skill: RepoSkill) {
+  return { id: skill.id, name: skill.name, summary: skill.description, path: `${skill.label}/SKILL.md`, source: 'repository' };
+}
+function fail(error: unknown): string {
+  return JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) });
 }
 
 export function makeSkillTools(origin?: string): Tool[] {
@@ -81,25 +98,41 @@ export function makeSkillTools(origin?: string): Tool[] {
       { name: 'query', type: 'string', description: 'Case-insensitive words to find in name, summary, applicability or keywords.', required: false },
       { name: 'page', type: 'integer', description: 'Page from 1; 20 skills per page.', required: false },
     ],
-    executor: wrap(async (kb, args) => {
+    executor: async (args: Record<string, unknown>): Promise<string> => {
       const query = (text(args.query) ?? '').toLowerCase().split(/\s+/).filter(Boolean);
-      const all = (await listSkills(kb, getWorkspaceScope())).filter((s) => query.every((q) => `${s.name} ${s.summary} ${s.when} ${s.keywords.join(' ')}`.toLowerCase().includes(q)));
-      const page = Math.max(1, Math.floor(Number(args.page) || 1));
-      return { count: all.length, page, pages: Math.ceil(all.length / SKILL_LIMITS.listPage), skills: all.slice((page - 1) * SKILL_LIMITS.listPage, page * SKILL_LIMITS.listPage)
-        .map(({ id, name, summary, when, scope, scopeId }) => ({ id, name, summary, when, scope, scopeId })) };
-    }),
+      // The repository's approved skills are files and need no knowledge base.
+      const repo = repoSkills().filter((s) => query.every((q) => `${s.name} ${s.description}`.toLowerCase().includes(q))).map(repoSkillRow);
+      const listed = JSON.parse(await wrap(async (kb) => {
+        const all = (await listSkills(kb, getWorkspaceScope())).filter((s) => query.every((q) => `${s.name} ${s.summary} ${s.when} ${s.keywords.join(' ')}`.toLowerCase().includes(q)));
+        const page = Math.max(1, Math.floor(Number(args.page) || 1));
+        return { count: all.length, page, pages: Math.ceil(all.length / SKILL_LIMITS.listPage), skills: all.slice((page - 1) * SKILL_LIMITS.listPage, page * SKILL_LIMITS.listPage)
+          .map(({ id, name, summary, when, scope, scopeId }) => ({ id, name, summary, when, scope, scopeId })) };
+      })(args)) as Record<string, unknown>;
+      if (!repo.length) return JSON.stringify(listed);
+      return JSON.stringify(listed.ok ? { ...listed, repositorySkills: repo } : { ok: true, repositorySkills: repo, knowledgeBase: listed.error });
+    },
   }, {
     name: 'skill_read',
     description: 'Read one current visible skill in full, including applicability, evidence and its file manifest. Files are not executed or materialized by reading. Use skill_use when the automatic selector missed a procedure you need.',
-    parameters: [{ name: 'id', type: 'string', description: 'Current skill id from skill_list or kb_query(type: skill).', required: true }],
-    executor: wrap(async (kb, args) => ({ skill: await readSkill(kb, text(args.id) ?? '', getWorkspaceScope()) })),
+    parameters: [{ name: 'id', type: 'string', description: 'Current skill id from skill_list or kb_query(type: skill), or a repository skill\'s id or name.', required: true }],
+    executor: async (args: Record<string, unknown>): Promise<string> => {
+      const repo = findRepoSkill(text(args.id) ?? '');
+      if (repo) return JSON.stringify({ ok: true, skill: { ...repoSkillRow(repo), directory: repo.directory, files: repo.files, body: repo.body } });
+      return wrap(async (kb) => ({ skill: await readSkill(kb, text(args.id) ?? '', getWorkspaceScope()) }))(args);
+    },
   }, {
     name: 'skill_use',
     description: 'Apply one current visible skill explicitly, even if automatic matching missed it. Returns its full instructions and materializes its text files in a run directory, with a visible notice. Never executes a file or grants tool permissions. Retired and superseded versions are refused.',
-    parameters: [{ name: 'id', type: 'string', description: 'Current skill id.', required: true }],
-    executor: wrap(async (kb, args) => {
-      const { useSkillExplicitly } = await import('./skills-context.js');
-      return useSkillExplicitly(kb, text(args.id) ?? '');
-    }),
+    parameters: [{ name: 'id', type: 'string', description: 'Current skill id, or a repository skill\'s id or name.', required: true }],
+    executor: async (args: Record<string, unknown>): Promise<string> => {
+      const { useRepoSkillExplicitly, useSkillExplicitly } = await import('./skills-context.js');
+      try {
+        const repo = useRepoSkillExplicitly(text(args.id) ?? '');
+        if (repo) return JSON.stringify({ ok: true, ...repo });
+      } catch (error) {
+        return fail(error);
+      }
+      return wrap(async (kb) => useSkillExplicitly(kb, text(args.id) ?? ''))(args);
+    },
   }];
 }

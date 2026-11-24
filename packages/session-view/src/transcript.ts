@@ -50,7 +50,13 @@ export type Segment = MessageSegment;
 export type GroupPath = string[];
 
 export type Entry =
-  | { kind: 'user'; id: string; ts: string; content: string; pending?: boolean; images?: SessionAttachment[]; audio?: SessionAttachment[] }
+  | {
+      kind: 'user'; id: string; ts: string; content: string; pending?: boolean; images?: SessionAttachment[]; audio?: SessionAttachment[];
+      /** Sent while the session was busy: delivered when it came to rest (queue) or into the running turn (steer). */
+      delivery?: DeliveryMode;
+      /** Sent by a reflection chat for the user (a nudge), not typed here. */
+      from?: 'reflection';
+    }
   | {
       kind: 'assistant';
       id: string;
@@ -87,7 +93,7 @@ export type Entry =
       kind: 'notice';
       id: string;
       ts: string;
-      level: 'info' | 'error';
+      level: 'info' | 'warning' | 'error';
       content: string;
       path?: GroupPath;
       /**
@@ -133,6 +139,27 @@ export interface TokenUsage {
   usagePercent?: number | null;
 }
 
+/**
+ * How a message sent to a busy session is delivered: `queue` waits until the
+ * session comes to rest and starts a turn of its own; `steer` goes into the
+ * running turn, with the next tool result.
+ */
+export type DeliveryMode = 'queue' | 'steer';
+
+/** A message the session accepted while busy and has not delivered yet. */
+export interface QueuedMessage {
+  id: string;
+  content: string;
+  mode: DeliveryMode;
+  at: string;
+  /** A reflection chat's nudge rather than the user's own message. */
+  from?: 'user' | 'reflection';
+  /** Files attached to it (a queued message only). */
+  attachments?: number;
+  /** False where the CLI already holds it (Claude Code): it can no longer be taken back. */
+  cancellable?: boolean;
+}
+
 export type LiveStatus =
   | 'idle'
   | 'running'
@@ -151,8 +178,16 @@ export interface ViewState {
   awaitingInput?: HumanInputRequest;
   /** Composer is locked between a send and the run's next resting point. */
   sending: boolean;
+  /** Messages sent while the session was busy and not delivered yet, oldest first. */
+  queued: QueuedMessage[];
+  /**
+   * The replay began at this seq (a windowed open, `/stream?window=n`): the
+   * stored history before it was not sent, and `GET /:id/earlier?before=`
+   * returns it. Undefined when the whole history is in.
+   */
+  earlierBefore?: number;
   /** The chat's goal as its latest `goal_updated` left it (null: cleared); undefined until one arrives. */
-  goal?: { text: string; state: 'on' | 'paused' | 'aborted' | 'realized'; outcome?: string; stoppedAt?: string } | null;
+  goal?: { text: string; state: 'on' | 'paused' | 'aborted' | 'realized'; outcome?: string; stoppedAt?: string; agent?: 'claude-code' | 'codex' } | null;
   error?: string;
   currentState?: string;
   /** Emitter name of the root agent; anything else is a delegated child. */
@@ -260,6 +295,7 @@ export function initialState(): ViewState {
     title: '',
     status: 'idle',
     entries: [],
+    queued: [],
     sending: false,
     seen: new Set(),
     appliedSeqs: new Set(),
@@ -285,6 +321,25 @@ export function clearStaleNotices(state: ViewState): void {
   for (const entry of state.entries) {
     if (entry.kind === 'notice' && entry.transient) state.dismissed.add(entry.id);
   }
+}
+
+/** A queued message as the server describes it, or undefined when it is not one. */
+function queuedMessageOf(value: unknown): QueuedMessage | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const d = value as Record<string, unknown>;
+  if (typeof d.id !== 'string' || typeof d.content !== 'string') return undefined;
+  return {
+    id: d.id, content: d.content, mode: d.mode === 'steer' ? 'steer' : 'queue',
+    at: typeof d.at === 'string' ? d.at : new Date().toISOString(),
+    ...(d.from === 'reflection' || d.from === 'user' ? { from: d.from } : {}),
+    ...(typeof d.attachments === 'number' && d.attachments > 0 ? { attachments: d.attachments } : {}),
+    ...(d.cancellable === false ? { cancellable: false } : {}),
+  };
+}
+
+function clip(text: string, max: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
 
 /** Remove a dismissed notice from the transcript for good. */
@@ -442,6 +497,11 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       const images = attachmentList(data.images);
       const audio = attachmentList(data.audio);
       const key = transcriptKey('user', content, stamp, images.length + audio.length);
+      // A message sent while the session was busy leaves the queue as it is delivered.
+      const queueId = optStr(data.queueId);
+      if (queueId) state.queued = state.queued.filter((q) => q.id !== queueId);
+      const delivery: DeliveryMode | undefined = data.delivery === 'queue' || data.delivery === 'steer' ? data.delivery : undefined;
+      const marks = { ...(delivery ? { delivery } : {}), ...(data.from === 'reflection' ? { from: 'reflection' as const } : {}) };
       // Settle the optimistic echo we appended when the user hit send. The
       // match includes the attachment counts: two identical captions must
       // not settle each other's echo.
@@ -460,11 +520,17 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         entry.ts = stamp;
         if (images.length > 0) entry.images = images;
         if (audio.length > 0) entry.audio = audio;
+        Object.assign(entry, marks);
         state.seen.add(key);
         return state;
       }
       if (state.seen.has(key)) return state;
       state.seen.add(key);
+      // A steer lands mid-turn: the bubble streaming above it is closed, and
+      // what the agent says next opens a new one below the message.
+      if (delivery === 'steer') {
+        for (const entry of state.entries) if (entry.kind === 'assistant' && entry.streaming && !entry.path?.length) entry.streaming = false;
+      }
       state.entries.push({
         kind: 'user',
         id: nextId(),
@@ -472,7 +538,43 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         content,
         ...(images.length > 0 ? { images } : {}),
         ...(audio.length > 0 ? { audio } : {}),
+        ...marks,
       });
+      return state;
+    }
+
+    case 'replay_window': {
+      const from = typeof data.fromSeq === 'number' && data.fromSeq > 1 ? data.fromSeq : undefined;
+      state.earlierBefore = from;
+      return state;
+    }
+
+    case 'message_queued': {
+      const queued = queuedMessageOf(data);
+      if (!queued) return state;
+      // Announced again when its delivery changes (a steer the turn ended before carrying is queued).
+      const at = state.queued.findIndex((q) => q.id === queued.id);
+      if (at === -1) state.queued.push(queued);
+      else state.queued[at] = queued;
+      return state;
+    }
+
+    case 'message_unqueued': {
+      const id = optStr(data.id);
+      const removed = state.queued.find((q) => q.id === id);
+      state.queued = state.queued.filter((q) => q.id !== id);
+      // Stopping a session hands its queue back: say what was not sent, so it can be sent again.
+      if (data.reason === 'stopped' || data.reason === 'failed') {
+        const content = optStr(data.content) ?? removed?.content;
+        if (content) {
+          state.entries.push({
+            kind: 'notice', id: nextId(), ts, level: 'warning', path: currentPath(state),
+            content: data.reason === 'stopped'
+              ? `Not sent, because the session was stopped: “${clip(content, 200)}”`
+              : `Could not be delivered${optStr(data.error) ? ` (${optStr(data.error)})` : ''}: “${clip(content, 200)}”`,
+          });
+        }
+      }
       return state;
     }
 
@@ -672,7 +774,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         kind: 'notice',
         id: nextId(),
         ts,
-        level: data.level === 'error' ? 'error' : 'info',
+        level: data.level === 'error' || data.level === 'warning' ? data.level : 'info',
         content: message,
         path: currentPath(state),
       });
@@ -680,7 +782,8 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
     }
 
     case 'goal_updated': {
-      const content = goalNotice(data as { goal?: { text?: string; state?: string; outcome?: string; stoppedAt?: string } | null; previousState?: string; by?: string });
+      // A change of bookkeeping (a stop's hold lifted, a counter) updates the goal without a line in the flow.
+      const content = data.silent === true ? '' : goalNotice(data as { goal?: { text?: string; state?: string; outcome?: string; stoppedAt?: string } | null; previousState?: string; by?: string });
       if (content) state.entries.push({ kind: 'notice', id: nextId(), ts, level: 'info', content, path: currentPath(state) });
       state.goal = (data as { goal?: ViewState['goal'] }).goal ?? null;
       return state;
@@ -727,9 +830,17 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
     // The end of the server's replay carries the session's actual status: a
     // replayed log alone cannot (a failed turn's error is not stored).
     case 'replay_complete': {
+      // What the replayed log cannot say for certain, as the session holds it
+      // now: the goal (changed quietly, or by the CLI) and the messages
+      // still waiting to be delivered.
+      if ('goal' in data) state.goal = (data.goal as ViewState['goal']) ?? null;
+      if (Array.isArray(data.queued)) state.queued = data.queued.map(queuedMessageOf).filter((q): q is QueuedMessage => q !== undefined);
       if (!str(data.status)) return state;
       state.status = normaliseStatus(str(data.status));
       state.sending = state.status === 'running';
+      // A question the log left open (a restart cut it off) is not waiting any
+      // more; one still open is sent again right after the replay.
+      if (state.status !== 'waiting-input') state.awaitingInput = undefined;
       return state;
     }
 
@@ -1021,7 +1132,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         kind: 'notice',
         id: nextId(),
         ts,
-        level: phase === 'limit' || phase === 'error' ? 'error' : 'info',
+        level: phase === 'limit' || phase === 'error' ? 'error' : data.level === 'warning' ? 'warning' : 'info',
         content: `Subagent ${str(data.personaId)}: ${message}`,
         path,
       });

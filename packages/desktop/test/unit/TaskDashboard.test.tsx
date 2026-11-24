@@ -46,6 +46,7 @@ function dashboard(): DashboardData {
 const api = vi.hoisted(() => ({
   getDashboard: vi.fn(),
   getDashboardChat: vi.fn(),
+  restartDashboardChat: vi.fn(),
   getTaskStatusReport: vi.fn(),
   pauseTask: vi.fn(),
   resumeTask: vi.fn(),
@@ -59,7 +60,12 @@ vi.mock('../../src/lib/api', async (importOriginal) => ({
 }));
 
 vi.mock('../../src/components/AgentSessionView', () => ({
-  default: ({ sessionId }: { sessionId: string }) => <div data-testid="chat">chat {sessionId}</div>,
+  default: ({ sessionId, dashboardChat }: { sessionId: string; dashboardChat?: { restart: () => void } }) => (
+    <div data-testid="chat">
+      {`chat ${sessionId}`}
+      {dashboardChat && <button type="button" onClick={dashboardChat.restart} aria-label="Restart chat" />}
+    </div>
+  ),
 }));
 
 // Imported after vi.mock above so the components pick up the mocks.
@@ -113,6 +119,25 @@ describe('TaskDashboard', () => {
 
     fireEvent.click(within(running).getByRole('button', { name: 'Pause' }));
     await waitFor(() => expect(api.pauseTask).toHaveBeenCalledWith('run-1'));
+  });
+
+  test('a failed restart keeps the current chat and a successful retry opens the new chat', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true);
+    api.restartDashboardChat.mockRejectedValueOnce(new Error('Connection unavailable')).mockResolvedValueOnce('sess_new');
+    try {
+      render(<TaskDashboard onOpenSession={vi.fn()} />);
+      const restart = await screen.findByRole('button', { name: 'Restart chat' });
+      fireEvent.click(restart);
+      expect(api.restartDashboardChat).not.toHaveBeenCalled();
+      fireEvent.click(restart);
+      expect(await screen.findByText('Could not restart the chat. Connection unavailable')).toBeTruthy();
+      expect(screen.getByTestId('chat').textContent).toBe('chat sess_dash');
+      fireEvent.click(restart);
+      await waitFor(() => expect(screen.getByTestId('chat').textContent).toBe('chat sess_new'));
+      expect(api.restartDashboardChat.mock.calls).toEqual([['sess_dash'], ['sess_dash']]);
+    } finally {
+      confirm.mockRestore();
+    }
   });
 
   test('a closed status pane stays closed, after a reopen too, until status is asked for again', async () => {

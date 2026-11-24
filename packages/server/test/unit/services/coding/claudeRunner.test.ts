@@ -147,8 +147,9 @@ test('without an askQuestion callback the AskUserQuestion routing is left unwire
   vi.mocked(query).mockReturnValue(done() as never);
   await runCodingAgent({ provider: 'claude-code', projectDirectory: '/tmp', prompt: 'Ask', access: 'workspace-write' }, () => {}, async () => false, new AbortController().signal);
   const options = vi.mocked(query).mock.calls[0][0].options! as { hooks?: { PreToolUse?: Array<{ matcher?: string }> } };
-  // Only the subagent briefing, which answers Agent calls alone.
-  expect((options.hooks?.PreToolUse ?? []).map((m) => m.matcher)).toEqual(['Agent|Task']);
+  // Only the subagent briefing, which answers Agent calls alone, and the
+  // repository-skill gate, which answers Skill calls alone.
+  expect((options.hooks?.PreToolUse ?? []).map((m) => m.matcher)).toEqual(['Agent|Task', 'Skill']);
 });
 
 /**

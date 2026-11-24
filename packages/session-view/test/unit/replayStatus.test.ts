@@ -10,6 +10,14 @@ import { applyEvent, initialState } from '../../src/transcript.js';
 
 const ev = (type: string, data: Record<string, unknown> = {}) => ({ type, data, emitter: 'chat' }) as never;
 
+it('keeps guideline fallback as a warning without changing the run status', () => {
+  const state = applyEvent(initialState(), ev('subagent_progress', {
+    phase: 'notice', level: 'warning', personaId: 'reviewer', runId: 'review', message: 'The guideline choice timed out.',
+  }));
+  expect(state.entries).toContainEqual(expect.objectContaining({ kind: 'notice', level: 'warning' }));
+  expect(state.status).toBe('idle');
+});
+
 describe('goal_updated', () => {
   it('reads as a line in the transcript', () => {
     const lines = (events: Array<Record<string, unknown>>) => events
@@ -48,6 +56,13 @@ describe('replay_complete', () => {
     state = applyEvent(state, ev('replay_complete', { replayed: 1, since: 0, status: 'error' }));
     expect(state.status).toBe('error');
     expect(state.sending).toBe(false);
+  });
+
+  it('drops a question the log left open unless the session still waits on it', () => {
+    // applyEvent folds into the state it is given, so each case starts afresh.
+    const asked = () => applyEvent(initialState(), ev('human_input_required', { prompt: 'Load the skills?', options: [{ name: 'a', label: 'A' }] }));
+    expect(applyEvent(asked(), ev('replay_complete', { replayed: 1, since: 0, status: 'idle' })).awaitingInput).toBeUndefined();
+    expect(applyEvent(asked(), ev('replay_complete', { replayed: 1, since: 0, status: 'waiting-input' })).awaitingInput?.prompt).toBe('Load the skills?');
   });
 
   it('without a status (an older server) changes nothing', () => {

@@ -84,8 +84,9 @@ export const deliverablePublishTool: Tool = {
     `the user should look at, rather than naming a path on disk. Files go to \`${DELIVERABLES_DIR}/\` in the ` +
     'working directory. Either write `content` under `name`, or copy an existing file or folder from `source` ' +
     '(a folder keeps an HTML page together with its images and styles; its index.html is linked). ' +
-    'Relative links between files in the folder work. HTML is shown with scripts off; a page that needs them ' +
-    'opens with `?scripts=1` added to its link. Give the user the returned `url`.',
+    'Relative links between files in the folder work. HTML pages run their scripts, sandboxed apart from the ' +
+    'app; fetch/XHR are blocked, so inline data or load it with `<script src>`. `?scripts=0` on a link turns ' +
+    'them off. Give the user the returned `url`.',
   parameters: [
     {
       name: 'name',

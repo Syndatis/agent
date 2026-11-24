@@ -1,7 +1,7 @@
-import OpenAILLMExecutor from '@syndatis-agent/core/classes/OpenAILLMExecutor';
 import path from 'node:path';
 
 import type { LLMExecutor, Tool, ToolExecutionResult } from '@syndatis-agent/core/classes/LLMExecutor';
+import OpenAILLMExecutor from '@syndatis-agent/core/classes/OpenAILLMExecutor';
 
 const CODING_TOOLS = new Set([
   'fs_read', 'fs_write', 'fs_edit', 'fs_search', 'fs_glob', 'shell_exec',

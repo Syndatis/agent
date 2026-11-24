@@ -20,3 +20,5 @@
 .caption { margin: 0; color: var(--text-secondary); font-size: 12px; }
 .empty { margin: 0; padding: 14px; text-align: center; color: var(--text-secondary); font-size: 12px; border: 1px dashed var(--border-hover); border-radius: 8px; background: var(--bg-primary); }
 .error { margin: 0; padding: 8px 12px; color: var(--error-text); background: var(--error-bg); font-size: 12px; border-radius: 6px; }
+/* "The newest 8 of 40." with its Show all / Show fewer button. */
+.more { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }

@@ -374,6 +374,10 @@ describe('the dashboard chat', () => {
   it('is a coordinator in a directory of its own, kept while it can be resumed', async () => {
     vi.spyOn(FileService, 'getSynagentDir').mockReturnValue(dir);
     const m = manager([]);
+    m.createChatSession.mockImplementation(async () => {
+      await store.write({ sessionId: 'sess_dashboard', agentConfig: { coordinator: true }, messages: [] });
+      return 'sess_dashboard';
+    });
     const dashboard = new TaskDashboard(m as never, store);
     const [a, b] = await Promise.all([dashboard.chat(), dashboard.chat()]);
     expect(a).toBe('sess_dashboard');
@@ -382,7 +386,7 @@ describe('the dashboard chat', () => {
     expect(m.createChatSession).toHaveBeenCalledWith({
       coordinator: true, title: 'Dashboard', projectId: 'general', taskId: 'general:default', projectDirectory: join(dir, 'dashboard'),
     });
-    // Gone (never written to, then a restart): a new one.
+    // A saved session that cannot be restored can be replaced.
     await dashboard.chat();
     expect(m.createChatSession).toHaveBeenCalledTimes(2);
     m.sessions.set('sess_dashboard', m.sessions.get('x') ?? ({} as never));

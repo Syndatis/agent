@@ -24,6 +24,11 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { getExplicitWorkingDirectory } from './working-directory.js';
 
+export interface SubagentNotice {
+  message: string;
+  level?: 'warning';
+}
+
 /**
  * A progress signal from a running subagent, for the parent's UI.
  *
@@ -89,6 +94,7 @@ export type SubagentEvent =
       /** `notice`: the executor stepped in (a result saved to a file, compaction, a loop guard). */
       phase: 'streaming' | 'retry' | 'limit' | 'error' | 'notice';
       message: string;
+      level?: 'warning';
       elapsedMs?: number;
       source?: string;
     }
@@ -155,6 +161,7 @@ export interface SubagentHost {
     effort?: string;
     /** The existing TODO element (id or exact title) the agent is to carry out; one is added for it when absent. */
     todo?: string;
+    guidelinesNote?: SubagentNotice;
   }): Promise<{ ok: boolean; report?: string; sessionId?: string; error?: string; model?: string; effort?: string }>;
 
   /**
@@ -169,7 +176,7 @@ export interface SubagentHost {
    * fit a delegation (agents/delegation-guidelines). Not inherited by
    * {@link childHost}: a child that delegates asks its own model.
    */
-  askModel?(system: string, user: string, maxTokens?: number): Promise<string | undefined>;
+  askModel?(system: string, user: string, maxTokens?: number, signal?: AbortSignal): Promise<string | undefined>;
 }
 
 export interface CodingModelCatalog {

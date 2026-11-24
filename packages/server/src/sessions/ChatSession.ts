@@ -1,4 +1,3 @@
-import { applyCodingToolProfile, CODING_GUIDANCE, enableParallelToolCalls, PARALLEL_READ_GUIDANCE } from './coding-profile.js';
 import * as path from 'path';
 
 import { wrapToolForDescriptive } from '@syndatis-agent/core/agents/descriptive-tool';
@@ -15,6 +14,7 @@ import {
   runWithSubagentHost,
   type SubagentEvent,
   type SubagentHost,
+  type SubagentNotice,
 } from '@syndatis-agent/core/lib/subagent-host';
 import { ToolCallEventCorrelator } from '@syndatis-agent/core/lib/ToolCallEventCorrelator';
 import { runWithWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
@@ -31,6 +31,7 @@ import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-q
 import { appendRules } from '@syndatis-agent/core/services/rules';
 import { appendTodoProtocol, getTodoHost, runWithTodoRun, todoDigestFor, withTodoDigest, type TodoRun } from '@syndatis-agent/core/services/todo/index';
 import { isConnectionActive } from '@syndatis-agent/core/types/connection';
+import type { HumanInputOption } from '@syndatis-agent/session-view';
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
 import type { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
@@ -40,8 +41,11 @@ import { applyExecutionSettings } from '../services/execution-settings.js';
 import { sessionTodoRun, todoWiderListsLine } from '../services/TodoService.js';
 
 import { afterTurn, changeGoal, GOAL_TOOL_NAMES, goalPromptBlock, goalReminder, goalTools, type GoalChange } from './chat-goal.js';
+import { applyCodingToolProfile, CODING_GUIDANCE, enableParallelToolCalls, PARALLEL_READ_GUIDANCE } from './coding-profile.js';
+import { deliveredMessage, DeliveryQueue, deliveryRequestOf, type DeliveryRequest, type QueuedMessage } from './delivery-queue.js';
 import { EventJournal } from './event-journal.js';
 import type { McpConnection } from './mcp-attach.js';
+import { RepoSkillReviewer } from './repo-skill-review.js';
 import { Session } from './Session.js';
 import type { ChatGoal, MessageSegment, SessionAttachment, SessionEvent, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
 
@@ -69,6 +73,7 @@ export type ChatCodingDelegate = (req: {
   effort?: string;
   /** The existing TODO element (id or exact title) the agent is to carry out. */
   todo?: string;
+  guidelinesNote?: SubagentNotice;
   scope?: WorkspaceScope;
   emit: (event: SubagentEvent) => void;
   registerCancel: (cancel: () => void) => () => void;
@@ -322,6 +327,7 @@ export class ChatSession extends Session {
     this.workspaceContext = options.workspaceContext;
     this.toolEvents = new ToolCallEventCorrelator(`chat:${id}`);
     this.executor = executor;
+    executor.onSteerDelivered = (ids) => this.steersDelivered(ids);
     this.title = options.title;
     this.currentTitle = options.title;
     this.historyStore = options.historyStore;
@@ -740,7 +746,7 @@ export class ChatSession extends Session {
       registerCancel,
       // This chat's own model, asked on the side which guidelines fit a delegation.
       ...(this.executor.requestOneShot
-        ? { askModel: (system: string, user: string, maxTokens?: number) => this.executor.requestOneShot!(system, user, maxTokens) }
+        ? { askModel: this.executor.requestOneShot.bind(this.executor) }
         : {}),
       // Delegate to an external coding agent (Claude Code / Codex). Absent when
       // the session has no delegate. childHost passes it down, so subagents at
@@ -757,6 +763,7 @@ export class ChatSession extends Session {
               model: req.model,
               effort: req.effort,
               todo: req.todo,
+              guidelinesNote: req.guidelinesNote,
               scope: this._scope,
               emit,
               registerCancel,
@@ -832,14 +839,90 @@ export class ChatSession extends Session {
    */
   private activeTurn: Promise<void> | null = null;
 
-  async sendMessage(content: string, attachments?: SessionAttachment[]): Promise<void> {
-    if (this._status === 'running') {
-      throw new Error('Chat session is already processing a message.');
-    }
+  async sendMessage(content: string, attachments?: SessionAttachment[], options?: Record<string, unknown>): Promise<void> {
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
     if ((!content || typeof content !== 'string' || !content.trim()) && !hasAttachments) {
       throw new Error('Message content must be a non-empty string, or carry an attachment.');
     }
+    const request = deliveryRequestOf(options);
+    const busy = this._status === 'running' || this._status === 'waiting-input';
+    // A busy chat takes a message to queue or steer; an idle one with messages
+    // still waiting queues it behind them, so they go in the order sent.
+    if (busy || this.deliveries.nextQueued()) {
+      if (busy && !request) throw new Error('Chat session is already processing a message.');
+      this.acceptWhileBusy(content, hasAttachments ? attachments : undefined, request ?? { mode: 'queue' });
+      return;
+    }
+    return this.startTurn(content, attachments, request?.from === 'reflection' ? { from: 'reflection' } : undefined);
+  }
+
+  /** Messages sent while a turn ran, not delivered yet. */
+  private readonly deliveries = new DeliveryQueue((event) => this.emit(event));
+  private draining = false;
+
+  override acceptsWhileBusy(): boolean { return true; }
+  override queuedMessages(): QueuedMessage[] { return this.deliveries.list(); }
+
+  override cancelQueued(id: string): boolean {
+    // A steer still waiting for a tool result is taken back from the executor too.
+    const steers = this.executor.takePendingSteers?.() ?? [];
+    for (const steer of steers) if (steer.id !== id) this.executor.steer?.(steer);
+    return this.deliveries.remove(id, 'cancelled');
+  }
+
+  override replayState(): Record<string, unknown> {
+    return {
+      status: this.status, queued: this.deliveries.list(),
+      ...(this.parentSessionId ? {} : { goal: this._goal }),
+    };
+  }
+
+  /**
+   * Hold a message sent while the chat is busy. A steer goes to the executor,
+   * which appends it to the next tool result; files cannot ride a tool
+   * result, so a message carrying them is queued instead.
+   */
+  private acceptWhileBusy(content: string, attachments: SessionAttachment[] | undefined, request: DeliveryRequest): void {
+    const mode = request.mode === 'steer' && !attachments && this.executor.steer ? 'steer' : 'queue';
+    const item = this.deliveries.add(content, mode, { from: request.from, files: attachments });
+    if (mode === 'steer') this.executor.steer!({ id: item.id, text: content, ...(request.from ? { from: request.from } : {}) });
+    this.scheduleDrain();
+  }
+
+  /** Steered messages a tool result carried: they enter the transcript where the agent read them. */
+  private steersDelivered(ids: string[]): void {
+    for (const id of ids) {
+      const item = this.deliveries.take(id);
+      if (!item) continue;
+      const message = deliveredMessage(item, 'steer');
+      this.messages.push({ role: 'user', content: item.content, timestamp: String(message.timestamp) });
+      this.emit({ type: 'message_user', data: message });
+    }
+  }
+
+  /** Once the chat is at rest, the oldest queued message starts the next turn. */
+  private scheduleDrain(): void {
+    if (this.draining) return;
+    this.draining = true;
+    setImmediate(() => {
+      this.draining = false;
+      if (this._status === 'running' || this._status === 'waiting-input' || this.activeTurn) return;
+      const item = this.deliveries.nextQueued();
+      if (!item) return;
+      this.deliveries.take(item.id);
+      void this.startTurn(item.content, item.files, deliveredMessage(item)).catch((err) => {
+        console.warn(`[ChatSession ${this.id}] queued message failed:`, err);
+      });
+    });
+  }
+
+  /** After a turn: steers it ended before carrying wait for the next turn, and the queue moves on. */
+  private afterTurnSettled(): void {
+    for (const steer of this.executor.takePendingSteers?.() ?? []) this.deliveries.setMode(steer.id, 'queue');
+    this.scheduleDrain();
+  }
+
+  private async startTurn(content: string, attachments?: SessionAttachment[], delivered?: Record<string, unknown>): Promise<void> {
     // An interrupt (Stop) leaves the executor's interrupt flag SET so the
     // aborted turn's tool loop drains with [INTERRUPTED] sentinels — but it
     // must not outlive that turn: checkInterruptionAtStart() would then
@@ -854,16 +937,17 @@ export class ChatSession extends Session {
       // Some executors may not implement clearInterrupt cleanly; swallow.
     }
 
-    const turn = this.runTurn(content, attachments);
+    const turn = this.runTurn(content, attachments, delivered);
     this.activeTurn = turn;
     try {
       await turn;
     } finally {
       if (this.activeTurn === turn) this.activeTurn = null;
+      this.afterTurnSettled();
     }
   }
 
-  private async runTurn(content: string, attachments?: SessionAttachment[]): Promise<void> {
+  private async runTurn(content: string, attachments?: SessionAttachment[], delivered?: Record<string, unknown>): Promise<void> {
     const reminder = this.nextTurnIsReminder;
     this.nextTurnIsReminder = false;
     // A new turn lifts the hold a stop put on the goal's reminders.
@@ -884,7 +968,12 @@ export class ChatSession extends Session {
     };
     this.messages.push(userMsg);
     this.countSegment();
-    this.emit({ type: 'message_user', data: userMsg });
+    // A message from the queue says so, and which it was, so clients take it off their list.
+    const marks = delivered ? {
+      ...(delivered.queueId ? { queueId: delivered.queueId, delivery: delivered.delivery } : {}),
+      ...(delivered.from ? { from: delivered.from } : {}),
+    } : {};
+    this.emit({ type: 'message_user', data: { ...userMsg, ...marks } });
     this.touch('running');
     // Persist as soon as the user speaks so the chat shows up in Recent
     // Chats immediately — before the (possibly long) assistant turn, and so
@@ -905,6 +994,12 @@ export class ChatSession extends Session {
     if (this.workspaceContext) {
       try { this.workspaceContextText = await this.workspaceContext(); }
       catch { this.workspaceContextText = 'Workspace status is unavailable; use workspace_overview to retry.'; }
+    }
+    // Skills the repository carries that the user has not decided on are put
+    // to them first; a goal reminder has nobody to ask.
+    if (!reminder) {
+      await this.repoSkillReview.review(this.workingDirectory, (prompt, options) => this.askUser(prompt, options),
+        (message, level = 'info') => this.emit({ type: 'notice', data: { level, message } }), `chat:${this.id}`);
     }
     await this.skills.prepare(content, { visibleTo: this._scope, workingDirectory: this.workingDirectory, sessionId: this.id,
       notice: (message) => this.emit({ type: 'executor_notice', data: { kind: 'skill_applied', message } }),
@@ -928,7 +1023,9 @@ export class ChatSession extends Session {
     // user's own words. It is never part of the system prompt, which stays
     // the same from turn to turn.
     const todoRun = this.todoRun();
-    const input = withTodoDigest(content, await todoDigestFor(todoRun));
+    // A reflection chat's nudge says where it came from; the transcript keeps the text as sent.
+    const said = delivered?.from === 'reflection' ? `[A note from a reflection chat the user opened on this conversation]\n${content}` : content;
+    const input = withTodoDigest(said, await todoDigestFor(todoRun));
 
     try {
       if (inactive) throw inactive;
@@ -1020,6 +1117,37 @@ export class ChatSession extends Session {
   /** Whether the current executor prompt carries the knowledge-base section. */
   private knowledgeInjected = false;
   private readonly skills = new SkillContext();
+  private readonly repoSkillReview = new RepoSkillReviewer();
+  /** A question put to the user mid-turn (the repository-skill review), until answered. */
+  private pendingInput?: { event: SessionEvent; settle: (option: string | null) => void; valid: Set<string> };
+
+  getPendingInput(): SessionEvent | undefined { return this.pendingInput?.event; }
+
+  provideInput(option: string, _params?: Record<string, unknown>): boolean {
+    const pending = this.pendingInput;
+    if (!pending || !pending.valid.has(option)) return false;
+    pending.settle(option);
+    return true;
+  }
+
+  /** Ask the user and wait; null when the turn is stopped first. */
+  private askUser(prompt: string, options: HumanInputOption[]): Promise<string | null> {
+    return new Promise((resolve) => {
+      let done = false;
+      const settle = (option: string | null) => {
+        if (done) return;
+        done = true;
+        this.pendingInput = undefined;
+        this.touch('running');
+        this.emit({ type: 'human_input_received', data: {} });
+        resolve(option);
+      };
+      const event: SessionEvent = { type: 'human_input_required', data: { executionId: this.id, prompt, options } };
+      this.pendingInput = { event, settle, valid: new Set(options.map((o) => o.name)) };
+      this.touch('waiting-input');
+      this.emit(event);
+    });
+  }
   /** Whether the current executor prompt carries an injected AGENTS.md block. */
   private agentsMdInjected = false;
   /** Whether the current executor prompt carries the user's rules. */
@@ -1045,7 +1173,7 @@ export class ChatSession extends Session {
   /**
    * Compose the executor's system prompt as base + the user's global and
    * project rules + the project's persistent notes (.synagent/notes.md) +
-   * AGENTS.md (when present in the project directory). The rules come first:
+   * its AGENTS.md and CLAUDE.md (`renderProjectGuidance`). The rules come first:
    * they are the user's own, and take precedence over the repository's. Both ride the SYSTEM prompt, so they survive
    * condensation by construction — the audiogen postmortem's core amnesia
    * failure (user constraints and verified findings wiped by 98–99.6%-loss
@@ -1323,6 +1451,11 @@ export class ChatSession extends Session {
   }
 
   interrupt(reason?: string): void {
+    // A question still open is withdrawn; the turn then stops at the executor.
+    this.pendingInput?.settle(null);
+    // Messages still waiting go back to the user: stopping is taking control.
+    this.executor.takePendingSteers?.();
+    this.deliveries.clear('stopped');
     // Stopped: no goal reminders until its next turn starts.
     if (this._goal?.state === 'on' && !this._goal.stoppedAt) {
       void this.applyGoal({ ...this._goal, stoppedAt: new Date().toISOString() }, 'system');
@@ -1358,7 +1491,7 @@ export class ChatSession extends Session {
   }
 
     isQuiescent(): boolean {
-    return this._status !== 'running' && this._status !== 'waiting-input' && this.subagentCancels.size === 0;
+    return this._status !== 'running' && this._status !== 'waiting-input' && this.subagentCancels.size === 0 && this.deliveries.size === 0;
   }
 
   async flush(): Promise<void> {
@@ -1431,6 +1564,7 @@ export class ChatSession extends Session {
         ...(this.getConnectionId() ? { connectionId: this.getConnectionId() } : {}),
         executor: 'syndatis',
         coordinator: this.historyMeta.agentConfig?.coordinator === true,
+        ...(this.historyMeta.agentConfig?.reflectionOf ? { reflectionOf: this.historyMeta.agentConfig.reflectionOf } : {}),
         hasEventLog: this.sseInstrumentation.bufferStats().events > 0,
         messageCount: this.messages.length,
         ...(this.workingDirectory ? { projectDirectory: this.workingDirectory } : {}),
@@ -1481,9 +1615,11 @@ export class ChatSession extends Session {
     const previous = this._goal;
     this._goal = goal;
     this.syncGoalTools();
-    // A visible change (set, state, outcome) goes into the transcript; bookkeeping does not.
-    if (!options.quiet && (previous?.state !== goal?.state || previous?.text !== goal?.text || previous?.outcome !== goal?.outcome || !!previous?.stoppedAt !== !!goal?.stoppedAt)) {
-      this.emit({ type: 'goal_updated', data: { goal, previousState: previous?.state ?? 'off', by } });
+    // A visible change (set, state, outcome, hold) goes into the transcript;
+    // a quiet one (a stop's hold lifted) reaches clients without a line in
+    // the flow; counters alone send nothing.
+    if (previous?.state !== goal?.state || previous?.text !== goal?.text || previous?.outcome !== goal?.outcome || !!previous?.stoppedAt !== !!goal?.stoppedAt) {
+      this.emit({ type: 'goal_updated', data: { goal, previousState: previous?.state ?? 'off', by, ...(options.quiet ? { silent: true } : {}) } });
     }
     if (this.historyStore) {
       try {

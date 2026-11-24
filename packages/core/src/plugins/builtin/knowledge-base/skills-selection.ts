@@ -7,6 +7,9 @@ import type { ScopeVisibility } from '../../../services/knowledge/types.js';
 import { listSkills, type Skill } from './skills-store.js';
 
 // CPU mxbai replay: 31 prompts, 12 TP / 0 FP / 1 FN at .72; see kb-skills/evidence/calibration.json.
+// Automatic selection requires a keyword match. A keyword-free path was tried and reverted (2026-11-19):
+// on the same replay it added no true positive at 0.74 through 0.8, and the worst non-gold, non-keyword
+// score was 0.73 — two hundredths under a 0.75 floor, on a five-skill prototype catalogue.
 export const SKILL_MIN_RELEVANCE = 0.72;
 // Memory budgets, not relevance estimates: bounded identical-prompt decisions and one search's results.
 export const SKILL_DECISION_CACHE_SIZE = 128;

@@ -36,6 +36,7 @@ import {
   MAX_SUBAGENT_DEPTH,
   runWithSubagentHost,
   type SubagentHost,
+  type SubagentNotice,
 } from '../lib/subagent-host.js';
 import { ToolCallEventCorrelator } from '../lib/ToolCallEventCorrelator.js';
 import { runWithWorkingDirectory } from '../lib/working-directory.js';
@@ -111,7 +112,7 @@ export interface RunPersonaSubagentOptions {
    * What the delegating side added to the instruction from the knowledge
    * base's guidelines, shown in the run's box right after it opens.
    */
-  guidelinesNote?: string;
+  guidelinesNote?: SubagentNotice;
   /**
    * The existing TODO element (id or exact title) this assignment carries
    * out. It becomes the run's assignment element; without it one is added
@@ -451,7 +452,7 @@ export async function runPersonaSubagent(
         ...(description ? { description } : {}),
       });
       if (options.guidelinesNote) {
-        host.emit({ kind: 'progress', runId, personaId, phase: 'notice', message: options.guidelinesNote });
+        host.emit({ kind: 'progress', runId, personaId, phase: 'notice', ...options.guidelinesNote });
       }
       if (todoNotice) host.emit({ kind: 'progress', runId, personaId, phase: 'notice', message: todoNotice });
       if (resolved.replaced) {

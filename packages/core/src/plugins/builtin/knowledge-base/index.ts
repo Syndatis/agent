@@ -44,7 +44,7 @@ import {
   type KnowledgeTopic,
   type ScopeVisibility,
 } from '../../../services/knowledge/index.js';
-import { GENERAL_PROJECT_ID, getWorkspaceScope, type WorkspaceScope } from '../../../services/workspace/index.js';
+import { GENERAL_PROJECT_ID, getWorkspaceRegistry, getWorkspaceScope, type WorkspaceScope } from '../../../services/workspace/index.js';
 import type { NativePlugin } from '../../types.js';
 
 import { ACTIVITY_READ_TOOLS, ACTIVITY_WRITE_TOOLS, makeActivityTools } from './activity.js';
@@ -357,13 +357,40 @@ async function refuseSkillCuration(kb: KnowledgeBase, ids: string[]): Promise<vo
 }
 
 /**
+ * The project an agent named, by id or name from the registry. Only a
+ * curation call (kb_update) may name one: re-filing an entry that belongs to
+ * another project is the case that needs it, and it is still limited to
+ * entries this session can read.
+ */
+function namedProject(value: unknown): string {
+  const asked = str(value)?.trim();
+  if (!asked) throw new Error('`project` is empty; name a project by its id or name.');
+  const projects = getWorkspaceRegistry().listProjects({ includeArchived: true });
+  const hit = projects.find((p) => p.id === asked)
+    ?? projects.find((p) => p.name.toLowerCase() === asked.toLowerCase());
+  if (!hit) {
+    const known = projects.filter((p) => p.id !== GENERAL_PROJECT_ID).map((p) => `${p.id} (${p.name})`);
+    throw new Error(`No project '${asked}'. Known projects: ${known.slice(0, 25).join(', ') || 'none'}.`);
+  }
+  return hit.id;
+}
+
+/**
  * Turn the scope an agent asked for into a scope and the id it applies to.
  * The agent says how broadly the claim holds; which project or task that is
  * comes from the session, so a model can neither guess an id nor write into
- * another project.
+ * another project — except through `project`, which kb_update takes so an
+ * entry can be re-filed where it belongs.
  */
-function writeScope(value: unknown, type?: string): { scope?: KnowledgeScope; scopeId?: string } {
+function writeScope(value: unknown, type?: string, project?: unknown): { scope?: KnowledgeScope; scopeId?: string } {
   const asked = str(value)?.toLowerCase();
+  const target = str(project)?.trim() ? namedProject(project) : undefined;
+  if (target) {
+    if (asked && asked !== 'project') {
+      throw new Error("`project` names where a project-scoped entry goes: use it with scope 'project', or without `scope`.");
+    }
+    return { scope: 'project', scopeId: target };
+  }
   if (!asked) {
     const own = sessionScope();
     // A record is one moment of this task's work: its task, unless told otherwise.
@@ -953,12 +980,21 @@ function makeTools(originOverride?: string): Tool[] {
           'or broader than it was recorded as.',
         required: false,
       },
+      {
+        name: 'project',
+        type: 'string',
+        description:
+          "Which project a 'project' scope means, by id or name, when it is not this session's own; with `scope` " +
+          'omitted it means the same thing. This is how an entry recorded under the wrong project is moved, and how ' +
+          'a global entry that turns out to hold only in one project is filed there.',
+        required: false,
+      },
     ],
     executor: withBase(async (kb, args) => {
       const id = str(args.id);
       if (!id) return fail('`id` is required.');
       await requireVisibleEntries(kb, [id]);
-      const refile = str(args.scope) ? writeScope(args.scope) : {};
+      const refile = str(args.scope) || str(args.project) ? writeScope(args.scope, undefined, args.project) : {};
       const current = (await kb.get(id))!;
       if (current.type === 'skill' || current.type === 'skill-file') return fail('Use skill_update to version a skill and its files together.');
       checkGlobalFields(refile.scope ?? current.scope,

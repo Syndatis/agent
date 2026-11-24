@@ -4,6 +4,7 @@ import { ConnectionService, getKnowledgeConfig, getWorkspaceRegistry, openKnowle
 import type { CodingSessionParams } from '@syndatis-agent/session-view';
 
 import { ChatSession } from '../sessions/ChatSession.js';
+import { CodingSession } from '../sessions/CodingSession.js';
 import type { SessionManager } from '../sessions/SessionManager.js';
 
 import { getExecutorModels } from './ExecutorModels.js';
@@ -19,7 +20,7 @@ The defaultModel reported by workspace_models is the configured standing model p
 Discover personas, workflows and connections with workspace_catalog, and available model/effort choices with workspace_models. For Syndatis, resolve the connection and persona or workflow needed for the task. If the selected model has no adjustable effort, explain that instead of asking for an unsupported setting. Omit model or effort only when the user chose its default. Once these choices are settled, launch bounded work with workspace_launch. Its result is displayed as a session-started card with a link in the general chat.
 Use workspace_send for a follow-up after the session is at rest and workspace_stop when the user requests a stop.
 A task is a top-level session with everything it spawned; the sessions you launch are tasks of their own. workspace_tasks lists the running and paused tasks. Pause one with workspace_pause (it stops the task and what runs under it, and records where each stood) and resume it with workspace_resume (it is sent that record) only when the user asks.
-A top-level chat can carry a goal (workspace_goal): while it is on, the chat is reminded of it whenever it stops, until it reports the goal met or unreachable. Set, change or clear one only when the user asks.
+A top-level chat can carry a goal (workspace_goal): while it is on, the chat is reminded of it whenever it stops, until it reports the goal met or unreachable. On a Claude Code or Codex chat it is the CLI's own /goal, which the CLI ends itself. Set, change or clear one only when the user asks.
 Never poll repeatedly in one turn. Background tasks continue independently; query again when the user asks.
 Only launch, stop, or change status when requested or necessary for the user's stated task. Do not publish, push, or authorize provider tool approvals on the user's behalf.
 Set project/task status with workspace_update only when supported by evidence or the user's instruction; include a short status note and next step.
@@ -160,10 +161,10 @@ export function createCoordinatorTools(manager: SessionManager): Tool[] {
       await manager.dashboard.resume(required(input, 'sessionId'), optional(input, 'note'));
       return { resumed: required(input, 'sessionId') };
     }, true),
-    tool('workspace_goal', 'Set, change or clear (state "off") the goal of a top-level chat, when the user asks. While a goal is on, the chat is reminded of it whenever it stops, until it reports it met or unreachable.',
+    tool('workspace_goal', 'Set, change or clear (state "off") the goal of a top-level chat, when the user asks. While a goal is on, the chat is reminded of it whenever it stops, until it reports it met or unreachable. On a Claude Code chat it is the CLI\'s /goal (set or cleared only, refused mid-turn); on a Codex chat its thread goal (no aborted state).',
       [string('sessionId', true), { ...string('state', true), enum: ['on', 'paused', 'aborted', 'realized', 'off'] }, string('text', false, 'The goal, required when the chat has none yet.')], async (input) => {
         const session = await manager.getOrResumeSession(required(input, 'sessionId'));
-        if (!(session instanceof ChatSession)) throw new Error('Only a chat can have a goal.');
+        if (!(session instanceof ChatSession) && !(session instanceof CodingSession)) throw new Error('Only a chat can have a goal.');
         return { goal: await session.setGoal({ state: required(input, 'state') as 'on', text: optional(input, 'text') }, 'user') };
       }),
     tool('workspace_stop', 'Stop a running session when requested by the user.', [string('sessionId', true)], async (input) => {

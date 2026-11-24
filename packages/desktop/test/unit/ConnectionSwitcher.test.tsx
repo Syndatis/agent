@@ -63,4 +63,13 @@ describe('ConnectionSwitcher', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Switch' }));
     expect((await screen.findByRole('alert')).textContent).toContain('did not stop within 60 s');
   });
+
+  it('selects the only available text connection when the current one was deactivated', async () => {
+    api.getConnections.mockResolvedValue(connections.filter((c) => c.id !== 'free'));
+    api.switchSessionConnection.mockResolvedValue({ ok: true, connectionId: 'go', continued: false });
+    render(<ConnectionSwitcher sessionId="s1" connectionId="step" running={false} onSwitched={vi.fn()} />);
+    await screen.findByRole('option', { name: /Go plan/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Switch' }));
+    await waitFor(() => expect(api.switchSessionConnection).toHaveBeenCalledWith('s1', 'go', { model: undefined, note: undefined }));
+  });
 });

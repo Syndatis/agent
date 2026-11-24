@@ -15,10 +15,11 @@
  * is torn down and rebuilt — a hidden view, a window reload, a panel moved
  * between surfaces — re-seeds without replaying from the server.
  */
+import { serverLinkPath } from '@syndatis-agent/api-client';
 import { sessionKindLabel, type SessionAttachment } from '@syndatis-agent/session-view';
 import * as vscode from 'vscode';
 
-import type { SyndatisClient } from '../api/client';
+import type { ReflectionSummary, SyndatisClient } from '../api/client';
 import type { SseSubscription } from '../api/sse';
 import type { TodoScopeKind } from '../api/todo-types';
 import type { SessionEvent, SessionSnapshot } from '../api/types';
@@ -42,8 +43,12 @@ export const WEBVIEW_SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'syndatis.session.setWorkingDirectory',
   'syndatis.session.browseFiles',
   'syndatis.session.resume',
+  'syndatis.session.reflect',
   'syndatis.openDeliverable',
 ]);
+
+/** A session id the webview may ask to open (a reflection's target): nothing else is passed on. */
+const SESSION_ID = /^[A-Za-z0-9_-]{1,200}$/;
 
 /** How often an in-progress TODO element is re-read: `stale` moves with time and nothing announces it. */
 const TODO_STALE_REFRESH_MS = 5 * 60_000;
@@ -86,6 +91,11 @@ export class SessionRuntime {
     await Promise.all([...SessionRuntime.live].filter((r) => r.sessionId === sessionId).map((r) => r.reloadSnapshot()));
   }
 
+  /** Re-read the reflections of `sessionId` on every surface showing it (one was just opened). */
+  static async refreshReflections(sessionId: string): Promise<void> {
+    await Promise.all([...SessionRuntime.live].filter((r) => r.sessionId === sessionId).map((r) => r.loadReflections()));
+  }
+
   /** The snapshot a surface holds for `sessionId`, if one is open. */
   static snapshotOf(sessionId: string): SessionSnapshot | undefined {
     for (const runtime of SessionRuntime.live) if (runtime.sessionId === sessionId && runtime.snapshot) return runtime.snapshot;
@@ -97,6 +107,8 @@ export class SessionRuntime {
   /** The head of `events` has been dropped; the copy no longer seeds a full transcript. */
   private truncated = false;
   private snapshot: SessionSnapshot | undefined;
+  /** The reflection chats opened on this session, for the header's "Reflections (N)". */
+  private reflections: ReflectionSummary[] | undefined;
 
   /** The session's TODO lists, kept current while the surface lives. */
   private todo: TodoSync | undefined;
@@ -192,6 +204,20 @@ export class SessionRuntime {
 
     this.subscribe(client);
     this.startTodo(client);
+    void this.loadReflections();
+  }
+
+  /** Read the reflections opened on this session and hand them to the webview. */
+  private async loadReflections(): Promise<void> {
+    const client = this.link.client;
+    if (!client) return;
+    try {
+      this.reflections = await client.listReflections(this.sessionId);
+      this.post({ type: 'reflections', reflections: this.reflections });
+    } catch (err) {
+      // A server without reflections: the header offers Reflect alone.
+      logInfo(`Session ${this.sessionId}: reflections not listed: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   /**
@@ -283,16 +309,16 @@ export class SessionRuntime {
     if (!this.webviewReady || !this.snapshot) return;
     if (!this.truncated) {
       logInfo(`Session ${this.sessionId}: seeding webview from the host copy (${this.events.length} events).`);
-      this.post({ type: 'seed', snapshot: this.snapshot, events: this.events, todo: this.todoState });
+      this.post({ type: 'seed', snapshot: this.snapshot, events: this.events, todo: this.todoState, reflections: this.reflections });
       return;
     }
     const client = this.link.client;
     if (!client) {
-      this.post({ type: 'seed', snapshot: this.snapshot, events: this.events, todo: this.todoState });
+      this.post({ type: 'seed', snapshot: this.snapshot, events: this.events, todo: this.todoState, reflections: this.reflections });
       return;
     }
     logInfo(`Session ${this.sessionId}: host copy truncated; seeding the snapshot and replaying from the server.`);
-    this.post({ type: 'seed', snapshot: this.snapshot, events: [], todo: this.todoState });
+    this.post({ type: 'seed', snapshot: this.snapshot, events: [], todo: this.todoState, reflections: this.reflections });
     this.subscription?.close();
     this.subscription = undefined;
     this.events = [];
@@ -322,6 +348,8 @@ export class SessionRuntime {
             )
           : [];
         if (!content.trim() && attachments.length === 0) return;
+        // How a busy chat takes it: queued until it comes to rest, or steered into the running turn.
+        const delivery = message.delivery === 'queue' || message.delivery === 'steer' ? message.delivery : undefined;
         // Never drop a send silently: the webview has already echoed the
         // message and locked its composer, so a silent return leaves it
         // "Sending…" for ever with nothing on the server. A link without a
@@ -334,14 +362,38 @@ export class SessionRuntime {
         logInfo(
           `Session ${this.sessionId}: sending ${content.length} chars` +
             (attachments.length ? ` with ${attachments.length} attachment(s)` : '') +
+            (delivery ? ` (${delivery})` : '') +
             '.',
         );
         try {
-          await client.sendMessage(this.sessionId, content, attachments);
+          if (delivery) await client.sendMessage(this.sessionId, content, attachments, undefined, delivery);
+          else await client.sendMessage(this.sessionId, content, attachments);
           logInfo(`Session ${this.sessionId}: send accepted.`);
         } catch (err) {
           logInfo(`Session ${this.sessionId}: send failed: ${err instanceof Error ? err.message : String(err)}`);
           this.reportActionError('send message', err);
+        }
+        return;
+      }
+
+      case 'open-session': {
+        // The session a reflection chat reflects on, from its banner.
+        const id = String(message.id ?? '');
+        if (!SESSION_ID.test(id)) return;
+        await vscode.commands.executeCommand('syndatis.openSessionInEditor', id);
+        return;
+      }
+
+      case 'cancel-queued': {
+        // Take back a message the busy chat has not delivered yet; the stream
+        // reports it gone (`message_unqueued`).
+        const queueId = String(message.id ?? '');
+        if (!client || !queueId) return;
+        try {
+          await client.cancelQueuedMessage(this.sessionId, queueId);
+        } catch (err) {
+          // Usually delivered a moment ago: say so, without touching the composer.
+          vscode.window.showWarningMessage(`Syndatis: could not take the message back — ${err instanceof Error ? err.message : String(err)}`);
         }
         return;
       }
@@ -385,6 +437,18 @@ export class SessionRuntime {
         await vscode.env.clipboard.writeText(String(message.text ?? ''));
         vscode.window.setStatusBarMessage('Copied to clipboard', 2000);
         return;
+
+      case 'open-server-link': {
+        // A deliverable or artifact link from a message names the server's
+        // own address (127.0.0.1 by default). It is opened on the address
+        // this editor reaches the server by, and asExternalUri maps a
+        // loopback server through a remote editor's port proxy.
+        const path = serverLinkPath(String(message.url ?? ''));
+        if (!client || path === null) return;
+        const external = await vscode.env.asExternalUri(vscode.Uri.parse(client.linkUrl(path)));
+        await vscode.env.openExternal(external);
+        return;
+      }
 
       case 'open-file': {
         const raw = String(message.path ?? '');

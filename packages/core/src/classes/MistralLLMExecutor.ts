@@ -139,7 +139,7 @@ export default class MistralLLMExecutor extends BaseLLMExecutor {
         };
     }
 
-    async requestOneShot(system: string, user: string, maxTokens = 2000): Promise<string | undefined> {
+    async requestOneShot(system: string, user: string, maxTokens = 2000, signal?: AbortSignal): Promise<string | undefined> {
         const response = await this.mistralClient.chat.complete({
             model: this.modelName(),
             messages: [
@@ -147,7 +147,7 @@ export default class MistralLLMExecutor extends BaseLLMExecutor {
                 { role: 'user', content: user },
             ],
             maxTokens,
-        });
+        }, signal ? { signal } : undefined);
         return (await this.toResponse(response)).content;
     }
 

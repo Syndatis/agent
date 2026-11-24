@@ -29,6 +29,7 @@ import type {
   AgentStatusReport,
   ChatGoal,
   DashboardData,
+  DeliveryMode,
   ExecutorModelCatalog,
   GoalState,
   SessionAttachment,
@@ -81,6 +82,15 @@ import type {
   ServerHealth,
   ServerRestart,
 } from './workspace-types';
+
+/** A reflection chat opened on a session, as `GET /:id/reflections` lists it. */
+export interface ReflectionSummary {
+  id: string;
+  title: string;
+  status: string;
+  updatedAt: string;
+  createdAt: string;
+}
 
 export interface ClientConfig {
   baseUrl: string;
@@ -879,20 +889,57 @@ export class SyndatisClient {
     return r.session;
   }
 
+  /**
+   * `delivery` says how a busy chat takes the message: `queue` (a turn of
+   * its own once it comes to rest) or `steer` (into the running turn). An
+   * idle session ignores it and starts a turn.
+   */
   async sendMessage(
     id: string,
     content: string,
     attachments?: SessionAttachment[],
     options?: Record<string, unknown>,
+    delivery?: DeliveryMode,
   ): Promise<void> {
     await this.request(`/api/agent-sessions/${encodeURIComponent(id)}/messages`, {
       method: 'POST',
       // `attachments` rides along only when there are some: an attachment-only
       // message is legal (empty content, files attached), and a text-only one
       // should not carry the key at all.
-      body: JSON.stringify(
-        attachments?.length ? { content, attachments, options } : { content, options },
-      ),
+      body: JSON.stringify({
+        content,
+        ...(attachments?.length ? { attachments } : {}),
+        options,
+        ...(delivery ? { delivery } : {}),
+      }),
+    });
+  }
+
+  /**
+   * Open a reflection chat on a session: a chat that reads its status and
+   * whole history and can nudge it while it runs. Returns the new chat's id.
+   */
+  async reflectOnSession(
+    id: string,
+    params: { connectionId?: string; model?: string; effort?: string; title?: string } = {},
+  ): Promise<string> {
+    const r = await this.request<{ sessionId: string }>(`/api/agent-sessions/${encodeURIComponent(id)}/reflect`, {
+      method: 'POST',
+      body: JSON.stringify(params),
+    });
+    return r.sessionId;
+  }
+
+  /** The reflection chats opened on a session, newest first. */
+  async listReflections(id: string): Promise<ReflectionSummary[]> {
+    const r = await this.request<{ reflections: ReflectionSummary[] }>(`/api/agent-sessions/${encodeURIComponent(id)}/reflections`);
+    return r.reflections;
+  }
+
+  /** Take back a message a busy chat still holds; 404 once it was delivered or cannot be taken back. */
+  async cancelQueuedMessage(id: string, queueId: string): Promise<void> {
+    await this.request(`/api/agent-sessions/${encodeURIComponent(id)}/queue/${encodeURIComponent(queueId)}`, {
+      method: 'DELETE',
     });
   }
 

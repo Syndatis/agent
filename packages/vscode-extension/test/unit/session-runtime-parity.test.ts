@@ -20,6 +20,8 @@ function harness() {
     getTodoSnapshot: vi.fn().mockResolvedValue(snapshot([element('a')])),
     getTodoList: vi.fn(),
     subscribeTodoLists: vi.fn(() => ({ close: vi.fn() })),
+    sendMessage: vi.fn().mockResolvedValue(undefined),
+    cancelQueuedMessage: vi.fn().mockRejectedValueOnce(new Error('That message is no longer waiting')).mockResolvedValue(undefined),
   };
   const link = { client, current: { status: 'connected' } } as any;
   const posted: any[] = [];
@@ -75,6 +77,36 @@ describe('SessionRuntime parity', () => {
     h.runtime.dispose();
   });
 
+  it('sends a message to a busy chat the way the webview asked, and nothing it did not', async () => {
+    const h = harness();
+    await h.settle();
+    await h.send({ type: 'send', content: 'steer this', attachments: [], delivery: 'steer' });
+    await h.send({ type: 'send', content: 'queue this', attachments: [], delivery: 'queue' });
+    await h.send({ type: 'send', content: 'plain', attachments: [], delivery: 'shout' });
+    expect(h.client.sendMessage.mock.calls).toEqual([
+      ['s1', 'steer this', [], undefined, 'steer'],
+      ['s1', 'queue this', [], undefined, 'queue'],
+      ['s1', 'plain', []],
+    ]);
+    h.runtime.dispose();
+  });
+
+  it('takes a waiting message back, warning when it was already delivered', async () => {
+    const warn = vi.spyOn(vscode.window, 'showWarningMessage').mockImplementation(async () => undefined);
+    const h = harness();
+    await h.settle();
+    h.posted.length = 0;
+    await h.send({ type: 'cancel-queued', id: 'q1' });
+    await h.send({ type: 'cancel-queued', id: 'q2' });
+    expect(h.client.cancelQueuedMessage.mock.calls).toEqual([['s1', 'q1'], ['s1', 'q2']]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain('no longer waiting');
+    // The composer is not touched: nothing was sent.
+    expect(h.posted).not.toContainEqual(expect.objectContaining({ type: 'action-failed' }));
+    warn.mockRestore();
+    h.runtime.dispose();
+  });
+
   it('runs the session commands it knows, with the webview’s goal, and no others', async () => {
     const execute = vi.fn().mockResolvedValue(undefined);
     (vscode.commands as any).executeCommand = execute;
@@ -84,6 +116,24 @@ describe('SessionRuntime parity', () => {
     await h.send({ type: 'command', command: 'workbench.action.terminal.new' });
     expect(execute).toHaveBeenCalledTimes(1);
     expect(execute).toHaveBeenCalledWith('syndatis.session.goal', 's1', { goal: null });
+    h.runtime.dispose();
+  });
+  it('opens a deliverable link from a message on the address the editor reaches the server by', async () => {
+    const h = harness();
+    (h.client as any).linkUrl = (href: string) => `http://127.0.0.1:4040${href}`;
+    const asExternalUri = vi.spyOn(vscode.env, 'asExternalUri').mockImplementation(async (uri: any) => ({ external: uri.toString() }) as any);
+    const openExternal = vi.spyOn(vscode.env, 'openExternal').mockImplementation(async () => true);
+    const path = '/api/deliverables/s1/Tok3nForTestsOnly0123456789abcde/clip.mp4';
+    await h.send({ type: 'open-server-link', url: `http://lan-host:4040${path}` });
+    expect(asExternalUri).toHaveBeenCalledTimes(1);
+    expect(openExternal).toHaveBeenCalledWith({ external: `http://127.0.0.1:4040${path}` });
+
+    // Anything else the webview might send this way is ignored.
+    openExternal.mockClear();
+    await h.send({ type: 'open-server-link', url: 'https://example.com/elsewhere' });
+    expect(openExternal).not.toHaveBeenCalled();
+    asExternalUri.mockRestore();
+    openExternal.mockRestore();
     h.runtime.dispose();
   });
 });

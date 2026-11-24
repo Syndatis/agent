@@ -158,6 +158,7 @@ export class StateBasedAgentFactory {
   private historyManager: HistoryManager | null = null;
   private humanInputHandler: HumanInputHandler | null = null;
   private workingDirectory: string = process.cwd();
+  private workingDirectoryGiven = false;
   private workspaceScope: WorkspaceScope | undefined;
   /** Captured parent options so Subagent states can hand them to the child factory. */
   private parentOptions: CreateAgentOptions | null = null;
@@ -179,6 +180,7 @@ export class StateBasedAgentFactory {
   ): StateMachineAgent {
     this.config = config;
     this.workingDirectory = options.workingDirectory ?? process.cwd();
+    this.workingDirectoryGiven = options.workingDirectory !== undefined;
     this.workspaceScope = options.workspaceScope;
     this.humanInputHandler = options.humanInputHandler ?? null;
     this.parentOptions = options;
@@ -212,7 +214,7 @@ export class StateBasedAgentFactory {
     }
 
     // Path-resolution cwd for built-in tools (file:structured et al.).
-    agent.setWorkingDirectory(this.workingDirectory);
+    agent.setWorkingDirectory(this.workingDirectory, this.workingDirectoryGiven);
     agent.setWorkspaceScope(this.workspaceScope);
 
     // Initialize history manager. Pass a provider (not the base executor)

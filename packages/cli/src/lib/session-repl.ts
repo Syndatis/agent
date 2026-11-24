@@ -189,7 +189,8 @@ export const REPL_HELP = `Commands:
                                the TODO list (the session's own by default); notes folded unless --notes
   /goal [text]                 show the goal, or set it (/goal set <text> for a goal that is one word)
   /goal pause|resume|off|done|abort
-  /compact                     compact the chat's context now
+                               (Claude Code: its own /goal, set and off only; Codex: its thread goal, no abort)
+  /compact                    compact the chat's context now
   /connection [id|name [note]] list connections, or move the chat to one
   /model [id|default [effort]] the model (Claude Code / Codex: the catalog)
   /effort [effort|default]     the reasoning effort

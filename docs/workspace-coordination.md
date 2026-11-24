@@ -119,7 +119,7 @@ array with no shell. Follow-ups use `codex exec resume <provider-session-id>`.
 `approval_policy="on-request"` and `approvals_reviewer="auto_review"` select
 automatic approval review on both initial and resumed runs. An explicit
 `sandbox_mode` preserves the selected read-only or workspace-write access.
-Model selection defaults to Sol (`gpt-6.1-sol`); an explicit session model overrides it.
+Model selection defaults to Sol (`gpt-6.2-sol`); an explicit session model overrides it.
 
 - Read-only or workspace-write sandbox; no full-access or approval-bypass switch.
 - Eligible requests for additional permission go to Codex's automatic reviewer.
@@ -154,7 +154,7 @@ References: [Codex non-interactive mode](https://developers.openai.com/codex/non
 A shared selector appears in the workspace task dialog, regular session launcher,
 and mobile launcher. Choose **Syndatis**, **Claude Code (CC)**, or **Codex** before
 starting. Syndatis also selects a saved connection. Model and effort are optional
-session overrides. New Codex tasks default to Sol (`gpt-6.1-sol`), and Claude Code
+session overrides. New Codex tasks default to Sol (`gpt-6.2-sol`), and Claude Code
 tasks default to the catalog's Opus alias (`opus`, Opus 5.5). The server resolves and
 persists the model when creating the session, and returns `defaultModel` in the
 catalog so the selector and coordinator use the same choice. Explicit selections

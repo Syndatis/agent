@@ -5,6 +5,7 @@
  * one DOM node whose HTML is recomputed only when that entry changes. A full
  * re-render per token delta would be both janky and, on a long run, slow.
  */
+import { serverLinkPath } from '@syndatis-agent/api-client';
 import {
   applyEvent,
   concurrentSubagentRuns,
@@ -25,6 +26,7 @@ import {
   type ToolCallEntry,
   type ViewState,
   sessionKindLabel,
+  type DeliveryMode,
 } from '@syndatis-agent/session-view';
 
 import type { TodoSyncState } from '../../todo/todo-sync';
@@ -32,9 +34,11 @@ import { todoCallList, todoTitlesByList } from '../../todo/todo-tree';
 import { escapeHtml, renderMarkdown } from '../markdown';
 import { getVsCodeApi } from '../vscode-api';
 
+import { composerFacts, deliveryBadgesHtml, queuedStripHtml, steerToggleTitle } from './composer';
 import { openDisclosures, restoreDisclosures, toggleDisclosure } from './disclosures';
 import { revealGroup, setAllCollapsed, setGroupCollapsed, setSubtreeCollapsed } from './groups';
 import { OUTLINE_ROOT_KEY, buildOutlineTree, outlineHtml, outlineKeys, type OutlineNode } from './outline';
+import { reflectionBannerHtml, reflectionTargetOf, reflectionsLabel } from './reflection';
 import { runBodyHtml } from './run-view';
 import {
   goalPillLabel,
@@ -92,6 +96,9 @@ let lastOutline: OutlineNode[] = [];
 
 /** The snapshot's metadata: connection, external CLI, parent, directory, goal. */
 let meta: SessionMeta = {};
+/** How many reflection chats were opened on this session. */
+let reflectionCount = 0;
+let lastReflectionHtml = '';
 /** Reasoning blocks are drawn (folded) unless the user hid them all. */
 let showReasoning = persisted().showReasoning ?? true;
 
@@ -126,6 +133,7 @@ const root = document.getElementById('root')!;
 root.innerHTML = `
   <header class="session-header">
     <div class="header-main">
+      <span class="reflection-chip" id="reflectionChip" title="A reflection chat: it reads another session and can nudge it" hidden>Reflection</span>
       <span class="session-title" id="title">Session</span>
       <span class="status-pill" id="status">idle</span>
       <span class="state-chip" id="state" hidden></span>
@@ -134,6 +142,8 @@ root.innerHTML = `
     <div class="header-side">
       <span class="usage" id="usage" hidden></span>
       <button class="icon-button" id="resume" title="Resume the workflow from where it stopped" hidden>Resume</button>
+      <button class="icon-button" id="reflect" title="Open a chat that reflects on this session: it reads its status and whole history, and can nudge it while it runs" hidden>Reflect</button>
+      <button class="icon-button" id="reflections" title="Open a reflection chat on this session, or start a new one" hidden></button>
       <button class="icon-button" id="todoToggle" title="Show or hide the TODO list this session works from">TODO</button>
       <button class="icon-button" id="reasoningToggle" title="Show or hide the models' reasoning">Reasoning</button>
       <button class="icon-button" id="collapseAll" title="Collapse every subagent and workflow box">Collapse all</button>
@@ -146,6 +156,7 @@ root.innerHTML = `
       <button class="icon-button" id="actions" title="Goal, connection, model, working directory, files, deliverables and more">Actions…</button>
     </div>
   </header>
+  <div class="reflection-banner" id="reflectionBanner" role="note" hidden></div>
   <div class="banner" id="banner" hidden></div>
   <div class="workspace">
     <aside class="outline" id="outline" hidden>
@@ -163,10 +174,14 @@ root.innerHTML = `
   <section class="workflow-output" id="output" hidden></section>
   <section class="human-input" id="humanInput" hidden></section>
   <footer class="composer" id="composer" hidden>
+    <div class="queued-strip" id="queued" aria-label="Waiting to be delivered" hidden></div>
     <div class="attachment-chips" id="attachmentChips" hidden></div>
     <textarea id="input" rows="1" placeholder="Send a message…"></textarea>
     <div class="composer-buttons">
       <button id="attach" class="attach-button" title="Attach images or audio — or paste / drop them here">📎</button>
+      <button id="steer" class="steer-toggle" aria-label="Steer" aria-pressed="false" hidden>
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2" stroke="currentColor" stroke-width="2"/><path d="M12 14v7M10 12H3M14 12h7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      </button>
       <button id="send" class="send-button">Send</button>
     </div>
     <input type="file" id="fileInput" accept="image/*,audio/*" multiple hidden>
@@ -183,6 +198,10 @@ const els = {
   interrupt: document.getElementById('interrupt') as HTMLButtonElement,
   goal: document.getElementById('goal') as HTMLButtonElement,
   resume: document.getElementById('resume') as HTMLButtonElement,
+  reflect: document.getElementById('reflect') as HTMLButtonElement,
+  reflections: document.getElementById('reflections') as HTMLButtonElement,
+  reflectionChip: document.getElementById('reflectionChip')!,
+  reflectionBanner: document.getElementById('reflectionBanner')!,
   todoToggle: document.getElementById('todoToggle') as HTMLButtonElement,
   reasoningToggle: document.getElementById('reasoningToggle') as HTMLButtonElement,
   actions: document.getElementById('actions') as HTMLButtonElement,
@@ -202,6 +221,8 @@ const els = {
   composer: document.getElementById('composer')!,
   input: document.getElementById('input') as HTMLTextAreaElement,
   send: document.getElementById('send') as HTMLButtonElement,
+  steer: document.getElementById('steer') as HTMLButtonElement,
+  queued: document.getElementById('queued')!,
   attach: document.getElementById('attach') as HTMLButtonElement,
   fileInput: document.getElementById('fileInput') as HTMLInputElement,
   attachmentChips: document.getElementById('attachmentChips')!,
@@ -227,6 +248,7 @@ window.addEventListener('message', (event: MessageEvent) => {
         state = applyEvent(state, e);
       }
       if (msg.todo) todoState = msg.todo as TodoSyncState;
+      reflectionCount = Array.isArray(msg.reflections) ? msg.reflections.length : 0;
       persist({ sessionId: state.sessionId });
       rendered.clear();
       groupBoxes.clear();
@@ -247,6 +269,11 @@ window.addEventListener('message', (event: MessageEvent) => {
     }
     case 'todo': {
       todoState = msg.state as TodoSyncState;
+      scheduleRender();
+      return;
+    }
+    case 'reflections': {
+      reflectionCount = Array.isArray(msg.reflections) ? msg.reflections.length : 0;
       scheduleRender();
       return;
     }
@@ -307,6 +334,15 @@ els.input.addEventListener('keydown', (e: KeyboardEvent) => {
   }
 });
 els.send.addEventListener('click', submitMessage);
+els.steer.addEventListener('click', () => {
+  deliveryMode = deliveryMode === 'steer' ? 'queue' : 'steer';
+  renderComposer();
+});
+els.queued.addEventListener('click', (e: MouseEvent) => {
+  const cancel = (e.target as HTMLElement).closest('[data-queued-cancel]') as HTMLElement | null;
+  // The strip loses the message when `message_unqueued` arrives.
+  if (cancel) vscode.postMessage({ type: 'cancel-queued', id: cancel.dataset.queuedCancel });
+});
 els.attach.addEventListener('click', () => els.fileInput.click());
 els.fileInput.addEventListener('change', () => {
   addFiles(els.fileInput.files);
@@ -341,6 +377,14 @@ function runCommand(command: string): void {
 }
 els.goal.addEventListener('click', () => runCommand('syndatis.session.goal'));
 els.resume.addEventListener('click', () => runCommand('syndatis.session.resume'));
+els.reflect.addEventListener('click', () => runCommand('syndatis.session.reflect'));
+els.reflections.addEventListener('click', () => runCommand('syndatis.session.reflect'));
+els.reflectionBanner.addEventListener('click', (e: MouseEvent) => {
+  const link = (e.target as HTMLElement).closest('[data-open-session]') as HTMLElement | null;
+  if (!link) return;
+  e.preventDefault();
+  vscode.postMessage({ type: 'open-session', id: link.dataset.openSession });
+});
 els.actions.addEventListener('click', () => runCommand('syndatis.session.actions'));
 els.reasoningToggle.addEventListener('click', () => {
   showReasoning = !showReasoning;
@@ -464,6 +508,17 @@ els.banner.addEventListener('click', (e) => {
 els.transcript.addEventListener('click', (e: MouseEvent) => {
   const target = e.target as HTMLElement;
 
+  // A deliverable or artifact link names the server's own address, which
+  // the browser running this webview may not reach (code-server on another
+  // machine); the extension opens it on the address it uses.
+  const anchor = target.closest('a[href]') as HTMLAnchorElement | null;
+  const href = anchor?.getAttribute('href') ?? '';
+  if (anchor && serverLinkPath(href) !== null) {
+    e.preventDefault();
+    vscode.postMessage({ type: 'open-server-link', url: href });
+    return;
+  }
+
   const copy = target.closest('.copy-code') as HTMLElement | null;
   if (copy) {
     vscode.postMessage({ type: 'copy', text: decodeURIComponent(copy.dataset.code ?? '') });
@@ -575,6 +630,9 @@ const MAX_ATTACHMENTS = 10;
 
 /** Files staged for the next message, in the wire's {data, mimeType, name?} shape. */
 let pendingAttachments: SessionAttachment[] = [];
+/** How a message to a busy chat goes: queued by default, steered for one message when switched. */
+let deliveryMode: DeliveryMode = 'queue';
+let lastQueuedHtml = '';
 /** A transient note about the last rejected batch (cap exceeded, unreadable file). */
 let attachNote: string | undefined;
 let attachNoteTimer: number | undefined;
@@ -633,6 +691,8 @@ function renderAttachmentChips(): void {
   const note = attachNote ? `<span class="attachment-note">${escapeHtml(attachNote)}</span>` : '';
   els.attachmentChips.innerHTML = pendingAttachments.map(attachmentChipHtml).join('') + note;
   toggle(els.attachmentChips, pendingAttachments.length > 0 || attachNote !== undefined);
+  // Files change how a message to a busy chat can go.
+  renderComposer();
 }
 
 els.attachmentChips.addEventListener('click', (e: MouseEvent) => {
@@ -647,18 +707,26 @@ els.attachmentChips.addEventListener('click', (e: MouseEvent) => {
 
 function submitMessage(): void {
   const content = els.input.value.trim();
+  const facts = composerFacts(state, deliveryMode, pendingAttachments.length > 0);
   // An attachment-only message is legal: empty text with files attached.
-  if ((!content && pendingAttachments.length === 0) || state.sending) return;
+  if ((!content && pendingAttachments.length === 0) || facts.locked) return;
   els.input.value = '';
   autoGrow();
   const attachments = pendingAttachments;
   pendingAttachments = [];
   attachNote = undefined;
   renderAttachmentChips();
-  const images = attachments.filter((a) => a.mimeType.startsWith('image/'));
-  const audio = attachments.filter((a) => a.mimeType.startsWith('audio/'));
-  pushOptimisticUser(state, content, { images, audio });
-  vscode.postMessage({ type: 'send', content, attachments });
+  if (facts.steerable) {
+    // A busy chat holds the message (the strip above shows it) until it is
+    // delivered: no echo. Steering is for one message; the next is queued.
+    if (facts.delivery === 'steer') deliveryMode = 'queue';
+  } else {
+    const images = attachments.filter((a) => a.mimeType.startsWith('image/'));
+    const audio = attachments.filter((a) => a.mimeType.startsWith('audio/'));
+    pushOptimisticUser(state, content, { images, audio });
+  }
+  // A chat that turned busy before this pane heard of it queues the message rather than refusing it.
+  vscode.postMessage({ type: 'send', content, attachments, ...(facts.delivery ? { delivery: facts.delivery } : {}) });
   scheduleRender();
 }
 
@@ -746,6 +814,20 @@ function renderHeader(): void {
   } else {
     els.usage.setAttribute('hidden', '');
   }
+
+  // A reflection chat names what it reflects on; any other session can be reflected on.
+  const reflection = reflectionTargetOf(meta);
+  toggle(els.reflectionChip, !!reflection);
+  toggle(els.reflectionBanner, !!reflection);
+  const bannerHtml = reflection ? reflectionBannerHtml(reflection) : '';
+  if (bannerHtml !== lastReflectionHtml) {
+    lastReflectionHtml = bannerHtml;
+    els.reflectionBanner.innerHTML = bannerHtml;
+  }
+  toggle(els.reflect, !reflection);
+  const reflections = reflection ? undefined : reflectionsLabel(reflectionCount);
+  toggle(els.reflections, !!reflections);
+  if (reflections && els.reflections.textContent !== reflections) els.reflections.textContent = reflections;
 
   const facts = headerFacts(state, meta);
   toggle(els.interrupt, state.status === 'running');
@@ -1000,7 +1082,7 @@ function entryHtml(entry: Entry): string {
     case 'user':
       return `
         <div class="bubble user${entry.pending ? ' pending' : ''}">
-          <div class="role">you</div>
+          <div class="role">you${deliveryBadgesHtml(entry)}</div>
           ${attachmentsHtml(entry.images, entry.audio)}
           <div class="body">${renderMarkdown(entry.content)}</div>
         </div>`;
@@ -1262,24 +1344,35 @@ function renderHumanInput(): void {
 }
 
 function renderComposer(): void {
-  // Chats always take input. Iterative workflows only accept it while parked
-  // at their HumanInTheLoop state — that pause *is* the iteration boundary.
-  const enabled =
-    state.sessionType === 'chat' || (state.iterative && state.awaitingInput !== undefined);
-  toggle(els.composer, enabled);
-  if (!enabled) return;
+  // Chats always take input, also while a turn runs (queued, or steered into
+  // it). Iterative workflows only accept it while parked at their
+  // HumanInTheLoop state — that pause *is* the iteration boundary — and lock
+  // while the iteration runs.
+  const files = pendingAttachments.length > 0;
+  const facts = composerFacts(state, deliveryMode, files);
+  toggle(els.composer, facts.shown);
+  if (!facts.shown) return;
+  // A steer is for the running turn only.
+  if (!facts.steerable) deliveryMode = 'queue';
 
-  // Lock on the optimistic send flag OR a genuinely running turn, so a
-  // restored in-flight run reads as busy — and, conversely, a finished run
-  // always unlocks even if the local `sending` flag was somehow left set.
-  const locked = state.sending || state.status === 'running';
-  els.input.disabled = locked;
-  els.send.disabled = locked;
-  els.attach.disabled = locked;
-  els.send.textContent = locked ? 'Sending…' : 'Send';
-  els.input.placeholder = state.iterative
-    ? 'Describe the next iteration…'
-    : 'Send a message…';
+  els.input.disabled = facts.locked;
+  els.send.disabled = facts.locked;
+  els.attach.disabled = facts.locked;
+  els.send.textContent = facts.sendLabel;
+  els.input.placeholder = facts.placeholder;
+  toggle(els.steer, facts.steerable);
+  els.steer.setAttribute('aria-pressed', String(facts.delivery === 'steer'));
+  els.steer.classList.toggle('active', facts.delivery === 'steer');
+  els.steer.disabled = files;
+  els.steer.title = steerToggleTitle(facts.delivery, files);
+
+  const queued = state.sessionType === 'chat' ? state.queued : [];
+  toggle(els.queued, queued.length > 0);
+  const html = queuedStripHtml(queued);
+  if (html !== lastQueuedHtml) {
+    lastQueuedHtml = html;
+    els.queued.innerHTML = html;
+  }
 }
 
 // ---- helpers ----

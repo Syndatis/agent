@@ -27,6 +27,7 @@ import {
   changeModel,
   compactNow,
   editGoal,
+  reflectOn,
   resumeWorkflow,
   setWorkingDirectory,
   showDeliverables,
@@ -198,7 +199,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   register('syndatis.project.delete', (item: ProjectItem) => removeScope(workspace, item));
   register('syndatis.project.setDirectory', (item: ProjectItem) => setProjectDirectory(workspace, item));
   register('syndatis.project.deliverables', (item?: ProjectItem) =>
-    showRecentDeliverables(link, item ? { id: item.projectId, name: item.node.project.name } : undefined),
+    showRecentDeliverables(link, item ? { id: item.projectId, name: item.node.project.name } : undefined, context.globalState),
   );
   register('syndatis.scope.artifacts', (item?: ProjectItem | TaskItem) =>
     showArtifacts(
@@ -235,6 +236,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   register('syndatis.session.browseFiles', (arg: SessionArg) => browseFiles(sessionActions, arg));
   register('syndatis.session.resume', (arg: SessionArg) => resumeWorkflow(sessionActions, arg));
   register('syndatis.session.compact', (arg: SessionArg) => compactNow(sessionActions, arg));
+  register('syndatis.session.reflect', (arg: SessionArg) => reflectOn(sessionActions, arg));
 
   // ---- dashboard ----
 
@@ -379,7 +381,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // browser: HTML rendered, PDF in its viewer, markdown as a page. The link
   // carries its own token; asExternalUri maps a loopback server onto an
   // address the browser can reach (code-server's port proxy).
-  register('syndatis.openDeliverable', (arg: SessionArg) => showDeliverables(sessionActions, arg));
+  register('syndatis.openDeliverable', (arg: SessionArg) => showDeliverables(sessionActions, arg, context.globalState));
 
   register('syndatis.generateSessionTitle', async (item: SessionItem) => {
     const client = link.client;

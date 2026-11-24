@@ -33,6 +33,10 @@ if (typeof globalThis.ResizeObserver === 'undefined') {
 const sendSpy = vi.fn(async (..._args: unknown[]) => undefined);
 const provideSpy = vi.fn(async (..._args: unknown[]) => undefined);
 const interruptSpy = vi.fn(async (..._args: unknown[]) => undefined);
+const cancelQueuedSpy = vi.fn(async (..._args: unknown[]) => undefined);
+const listReflectionsSpy = vi.fn(async (_id: string): Promise<Array<{ id: string; title: string; status: string; updatedAt: string; createdAt: string }>> => []);
+const reflectSpy = vi.fn(async (_id: string) => 'refl-1');
+const earlierSpy = vi.fn(async (..._args: unknown[]): Promise<{ events: Array<{ seq: number; event: { type: string; data: unknown } }>; fromSeq: number; more: boolean }> => ({ events: [], fromSeq: 1, more: false }));
 const deleteSpy = vi.fn(async (..._args: unknown[]) => undefined);
 const switchConnectionSpy = vi.fn(async (..._args: unknown[]): Promise<{ ok: true; connectionId: string; model?: string; effort?: string; continued: boolean }> => ({ ok: true, connectionId: 'cc', model: 'haiku', effort: 'low', continued: false }));
 const getSpy = vi.fn((..._args: unknown[]) => undefined);
@@ -63,10 +67,17 @@ vi.mock('../../src/lib/api', () => ({
     content: string,
     attachments?: SessionAttachment[],
     options?: Record<string, unknown>,
+    delivery?: string,
   ) =>
-    attachments === undefined && options === undefined
-      ? sendSpy(id, content)
-      : sendSpy(id, content, attachments, options),
+    delivery !== undefined
+      ? sendSpy(id, content, attachments, options, delivery)
+      : attachments === undefined && options === undefined
+        ? sendSpy(id, content)
+        : sendSpy(id, content, attachments, options),
+  cancelQueuedMessage: (id: string, queueId: string) => cancelQueuedSpy(id, queueId),
+  getEarlierEvents: (...args: unknown[]) => earlierSpy(...args),
+  listReflections: (id: string) => listReflectionsSpy(id),
+  reflectOnSession: (id: string) => reflectSpy(id),
   provideSessionInput: (id: string, option: string, params?: Record<string, unknown>) =>
     provideSpy(id, option, params),
   interruptSession: (id: string, reason?: string) => interruptSpy(id, reason),
@@ -105,9 +116,10 @@ vi.mock('../../src/lib/api', () => ({
 }));
 
 /* eslint-disable import-x/order -- these imports are deliberately deferred until after vi.mock('../../src/lib/api') above so the component picks up the mocked api. */
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import AgentSessionView from '../../src/components/AgentSessionView';
+import { TODO_PANEL_STORAGE_KEY } from '../../src/hooks/useTodoPanel';
 /* eslint-enable import-x/order */
 
 beforeEach(() => {
@@ -120,6 +132,8 @@ afterEach(() => {
   // silently reads the wrong render.
   cleanup();
   sendSpy.mockClear();
+  cancelQueuedSpy.mockClear();
+  earlierSpy.mockClear();
   provideSpy.mockClear();
   deliverablesSpy.mockClear();
   artifactUrlSpy.mockClear();
@@ -138,6 +152,22 @@ describe('AgentSessionView', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Deliverables (2)' }));
     return screen.findByRole('tab', { name: 'Deliverables' });
   };
+
+  it('keeps the dashboard coordinator header compact after a delegation appears', async () => {
+    localStorage.setItem(TODO_PANEL_STORAGE_KEY, 'open');
+    const restart = vi.fn();
+    render(<AgentSessionView sessionId="files-chat" session={folderSession({ coordinator: true })} dashboardChat={{ restart, restarting: false }} />);
+    const restartButton = await screen.findByRole('button', { name: 'Restart chat' });
+    await act(async () => {
+      pushEvent!({ type: 'subagent_started', data: { runId: 'run-1', personaId: 'coder', personaName: 'Coder' } });
+    });
+    expect(screen.getByRole('button', { name: 'Change Connection' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /outline|todo|deliverables|goal|delete/i })).toBeNull();
+    expect(screen.queryByRole('complementary', { name: /todo list/i })).toBeNull();
+    expect(deliverablesSpy).not.toHaveBeenCalled();
+    fireEvent.click(restartButton);
+    expect(restart).toHaveBeenCalledOnce();
+  });
 
   it('opens the panel on Deliverables with both linked tabs and preserves the published files and count', async () => {
     render(<AgentSessionView sessionId="files-chat" session={folderSession()} />);
@@ -379,7 +409,8 @@ describe('AgentSessionView', () => {
       fireEvent.click(sendBtn);
     });
 
-    expect(sendSpy).toHaveBeenCalledWith('sess-1', 'ping');
+    // An idle chat ignores how; a chat that turned busy unseen queues it rather than refusing it.
+    expect(sendSpy).toHaveBeenCalledWith('sess-1', 'ping', undefined, undefined, 'queue');
   });
 
   it("asks for an outline, opens a closed run on demand, and reads a cut result whole", async () => {
@@ -388,7 +419,7 @@ describe('AgentSessionView', () => {
       id: 'sess-1', type: 'chat', status: 'idle', createdAt: '2026-10-25T00:00:00.000Z', updatedAt: '2026-10-25T00:00:00.000Z', title: 'Outline', messages: [],
     }} />);
     await act(async () => { await Promise.resolve(); });
-    expect((subscribeSession as unknown as { mock: { calls: unknown[][] } }).mock.calls.at(-1)?.[3]).toEqual({ outline: true });
+    expect((subscribeSession as unknown as { mock: { calls: unknown[][] } }).mock.calls.at(-1)?.[3]).toEqual({ outline: true, window: 6, windowEvents: 2000 });
     const run = { runId: 'r1', personaId: 'coder' };
     runEventsSpy.mockResolvedValueOnce({
       events: [
@@ -539,8 +570,10 @@ describe('AgentSessionView', () => {
       fireEvent.click(screen.getByTestId('send-button'));
     });
 
-    expect(screen.queryByText(/message that never reached the server/)).toBeNull();
+    expect(screen.queryByTestId('msg-user')).toBeNull();
     expect(screen.getByRole('alert').textContent).toContain('network unavailable');
+    // The draft comes back for a retry.
+    expect((screen.getByTestId('chat-input') as HTMLTextAreaElement).value).toBe('message that never reached the server');
   });
 
   it('attaches a picked image and sends it with the message', async () => {
@@ -941,5 +974,203 @@ describe('AgentSessionView', () => {
     expect(screen.getAllByText('Approve the plan?')).toHaveLength(2);
     expect(screen.getByText('Approve')).toBeTruthy();
     expect(screen.getByText('Reject')).toBeTruthy();
+  });
+});
+
+describe('AgentSessionView: messages to a busy chat', () => {
+  const runningChat = {
+    id: 'sess-q', type: 'chat' as const, status: 'running' as const,
+    createdAt: '2026-11-24T00:00:00.000Z', updatedAt: '2026-11-24T00:00:00.000Z', title: 'Busy chat', messages: [],
+  };
+  const type = (value: string) => fireEvent.change(screen.getByTestId('chat-input'), { target: { value } });
+
+  it('queues by default, steers one message when switched, and shows what waits', async () => {
+    render(<AgentSessionView sessionId="sess-q" session={runningChat} />);
+    await act(async () => { await Promise.resolve(); });
+
+    // The composer stays open beside Stop.
+    expect((screen.getByTestId('chat-input') as HTMLTextAreaElement).disabled).toBe(false);
+    expect(screen.getByTestId('stop-button')).toBeTruthy();
+    const toggle = screen.getByTestId('steer-toggle');
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByTestId('send-button').textContent).toBe('Queue');
+    expect(screen.getByText('Ctrl/Cmd+Enter to queue')).toBeTruthy();
+
+    type('also check the tests');
+    await act(async () => { fireEvent.click(screen.getByTestId('send-button')); });
+    expect(sendSpy).toHaveBeenLastCalledWith('sess-q', 'also check the tests', undefined, undefined, 'queue');
+    // No echo: the strip shows it until it is delivered.
+    expect(screen.queryByTestId('msg-user')).toBeNull();
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('send-button').textContent).toBe('Steer');
+    expect(screen.getByText('Ctrl/Cmd+Enter to steer')).toBeTruthy();
+    type('use the new API');
+    await act(async () => {
+      fireEvent.keyDown(screen.getByTestId('chat-input'), { key: 'Enter', ctrlKey: true });
+    });
+    expect(sendSpy).toHaveBeenLastCalledWith('sess-q', 'use the new API', undefined, undefined, 'steer');
+    // One steered message, then back to the queue.
+    expect(screen.getByTestId('steer-toggle').getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByTestId('send-button').textContent).toBe('Queue');
+
+    await act(async () => {
+      pushEvent!({ type: 'message_queued', data: { id: 'q1', content: 'also check the tests', mode: 'queue', at: '2026-11-24T00:00:01Z' }, seq: 1 });
+      pushEvent!({ type: 'message_queued', data: { id: 'q2', content: 'use the new API', mode: 'steer', at: '2026-11-24T00:00:02Z', from: 'reflection', cancellable: false }, seq: 2 });
+    });
+    const items = screen.getAllByTestId('queued-item');
+    expect(items.map((i) => i.textContent)).toEqual([
+      expect.stringContaining('queuedalso check the tests'),
+      expect.stringContaining('steerfrom reflectionuse the new API'),
+    ]);
+    // Claude Code holds a message it was given: nothing to take back.
+    expect(items[1].querySelector('button')).toBeNull();
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Take back: also check the tests' })); });
+    expect(cancelQueuedSpy).toHaveBeenCalledWith('sess-q', 'q1');
+
+    await act(async () => {
+      pushEvent!({ type: 'message_unqueued', data: { id: 'q1', reason: 'cancelled', content: 'also check the tests' }, seq: 3 });
+      pushEvent!({ type: 'message_user', data: { content: 'use the new API', queueId: 'q2', delivery: 'steer', from: 'reflection' }, timestamp: '2026-11-24T00:00:03Z', seq: 4 });
+    });
+    expect(screen.queryByTestId('queued-strip')).toBeNull();
+    const delivered = screen.getByTestId('msg-user');
+    expect(delivered.textContent).toContain('use the new API');
+    expect(within(delivered).getByTestId('msg-delivery').textContent).toBe('from reflectionsteered in');
+  });
+
+  it('marks a message delivered from the queue', async () => {
+    render(<AgentSessionView sessionId="sess-q" session={runningChat} />);
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => {
+      pushEvent!({ type: 'message_user', data: { content: 'next please', queueId: 'q9', delivery: 'queue' }, timestamp: '2026-11-24T00:00:05Z', seq: 1 });
+      pushEvent!({ type: 'message_user', data: { content: 'typed when idle' }, timestamp: '2026-11-24T00:00:06Z', seq: 2 });
+    });
+    const [queued, plain] = screen.getAllByTestId('msg-user');
+    expect(within(queued).getByTestId('msg-delivery').textContent).toBe('sent from queue');
+    expect(within(plain).queryByTestId('msg-delivery')).toBeNull();
+  });
+
+  it('keeps the draft and reports why when the server refuses a queued message', async () => {
+    sendSpy.mockRejectedValueOnce(new Error('Session is busy or awaiting input.'));
+    render(<AgentSessionView sessionId="sess-q" session={runningChat} />);
+    await act(async () => { await Promise.resolve(); });
+    type('later');
+    await act(async () => { fireEvent.click(screen.getByTestId('send-button')); });
+    expect(screen.getByRole('alert').textContent).toContain('Session is busy');
+    expect((screen.getByTestId('chat-input') as HTMLTextAreaElement).value).toBe('later');
+  });
+
+  it('locks an iterative workflow’s composer while it runs, with no way to steer', async () => {
+    render(<AgentSessionView sessionId="sess-it" session={{
+      id: 'sess-it', type: 'workflow', status: 'waiting-input', awaitingInput: true,
+      createdAt: '2026-11-24T00:00:00.000Z', updatedAt: '2026-11-24T00:00:00.000Z', title: 'Iterate', messages: [],
+      metadata: { iterative: true },
+    }} />);
+    await act(async () => { await Promise.resolve(); });
+    type('next iteration');
+    await act(async () => { fireEvent.click(screen.getByTestId('send-button')); });
+    expect(sendSpy).toHaveBeenLastCalledWith('sess-it', 'next iteration');
+    expect((screen.getByTestId('chat-input') as HTMLTextAreaElement).disabled).toBe(true);
+    expect(screen.queryByTestId('steer-toggle')).toBeNull();
+    expect(screen.getByTestId('stop-button')).toBeTruthy();
+  });
+});
+
+describe('AgentSessionView: opened at a window', () => {
+  const chat = {
+    id: 'sess-w', type: 'chat' as const, status: 'idle' as const, createdAt: '2026-11-24T00:00:00.000Z', updatedAt: '2026-11-24T00:00:00.000Z',
+    title: 'Long chat', messages: [],
+  };
+  const user = (seq: number, content: string) => ({ type: 'message_user', data: { content }, timestamp: `2026-11-24T10:${String(seq).padStart(2, '0')}:00.000Z`, seq });
+  const texts = () => screen.getAllByTestId(/^msg-(user|assistant)$/).map((n) => n.textContent?.trim());
+
+  it('loads the turns before the window on request, keeping order and a live event that came meanwhile', async () => {
+    let resolvePage: (page: Awaited<ReturnType<typeof earlierSpy>>) => void = () => {};
+    earlierSpy.mockImplementationOnce(() => new Promise((resolve) => { resolvePage = resolve; }));
+    render(<AgentSessionView sessionId="sess-w" session={chat} />);
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => {
+      pushEvent!({ type: 'replay_window', data: { fromSeq: 40 } });
+      pushEvent!(user(40, 'latest question'));
+      pushEvent!({ type: 'message_assistant', data: { content: 'latest answer' }, seq: 41 });
+    });
+    expect(texts()).toEqual(['latest question', 'latest answer']);
+
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Earlier messages not loaded — Load earlier' })); });
+    expect(earlierSpy).toHaveBeenCalledWith('sess-w', 40, 10);
+    expect(screen.getByRole('status').textContent).toBe('Loading earlier messages…');
+    // The agent goes on while the page loads.
+    await act(async () => { pushEvent!(user(42, 'live follow-up')); });
+
+    await act(async () => {
+      resolvePage({ events: [{ seq: 12, event: user(12, 'older question') }, { seq: 13, event: { type: 'message_assistant', data: { content: 'older answer' } } }], fromSeq: 12, more: true });
+    });
+    expect(texts()).toEqual(['older question', 'older answer', 'latest question', 'latest answer', 'live follow-up']);
+    // More is stored before it.
+    expect(screen.getByRole('button', { name: 'Earlier messages not loaded — Load earlier' })).toBeTruthy();
+
+    earlierSpy.mockResolvedValueOnce({ events: [{ seq: 1, event: user(1, 'first question') }], fromSeq: 1, more: false });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Earlier messages not loaded — Load earlier' })); });
+    expect(earlierSpy).toHaveBeenLastCalledWith('sess-w', 12, 10);
+    expect(texts()[0]).toBe('first question');
+    expect(screen.queryByTestId('load-earlier')).toBeNull();
+  });
+
+  it('says why the earlier turns could not be loaded, and retries', async () => {
+    earlierSpy.mockRejectedValueOnce(new Error('HTTP 502'));
+    render(<AgentSessionView sessionId="sess-w" session={chat} />);
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { pushEvent!({ type: 'replay_window', data: { fromSeq: 40 } }); pushEvent!(user(40, 'latest question')); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Earlier messages not loaded — Load earlier' })); });
+    expect(within(screen.getByTestId('load-earlier')).getByRole('alert').textContent).toBe('Could not load earlier messages: HTTP 502');
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })); });
+    expect(earlierSpy).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId('load-earlier')).toBeNull();
+  });
+});
+
+describe('AgentSessionView: reflection', () => {
+  const chat = (id: string, metadata: Record<string, unknown> = {}, type: 'chat' | 'workflow' = 'chat') => ({
+    id, type, status: 'idle' as const, createdAt: '2026-11-24T00:00:00.000Z', updatedAt: '2026-11-24T00:00:00.000Z',
+    title: id, messages: [], metadata,
+  });
+  afterEach(() => {
+    listReflectionsSpy.mockReset().mockResolvedValue([]);
+    reflectSpy.mockClear();
+  });
+
+  it('opens a reflection on a chat and shows how many it has', async () => {
+    const open = vi.fn();
+    render(<AgentSessionView sessionId="target" session={chat('target')} onOpenSession={open} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(listReflectionsSpy).toHaveBeenCalledWith('target');
+    await act(async () => { fireEvent.click(screen.getByTestId('reflect-button')); });
+    expect(reflectSpy).toHaveBeenCalledWith('target');
+    expect(open).toHaveBeenCalledWith('refl-1');
+    cleanup();
+
+    listReflectionsSpy.mockResolvedValue([{ id: 'r1', title: 'Reflection: target', status: 'idle', updatedAt: '', createdAt: '' }]);
+    render(<AgentSessionView sessionId="target" session={chat('target')} onOpenSession={open} />);
+    expect(await screen.findByRole('button', { name: 'Reflections (1)' })).toBeTruthy();
+  });
+
+  it('offers Reflect on a workflow run too', async () => {
+    render(<AgentSessionView sessionId="wf" session={chat('wf', {}, 'workflow')} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByTestId('reflect-button')).toBeTruthy();
+  });
+
+  it('marks a reflection chat and links the session it reflects on', async () => {
+    const open = vi.fn();
+    render(<AgentSessionView sessionId="mirror" session={chat('mirror', { reflectionOf: { id: 'target', title: 'Parser refactor' } })} onOpenSession={open} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByTestId('reflection-badge').textContent).toContain('Reflection');
+    expect(screen.getByTestId('reflection-banner').textContent).toBe('Reflection onParser refactor');
+    // No reflection on a reflection.
+    expect(screen.queryByTestId('reflect-button')).toBeNull();
+    fireEvent.click(screen.getByRole('link', { name: 'Parser refactor' }));
+    expect(open).toHaveBeenCalledWith('target');
   });
 });

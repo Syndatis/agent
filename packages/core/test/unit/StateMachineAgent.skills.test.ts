@@ -66,3 +66,21 @@ it('covers a state with no tools and isolates another project', async () => {
     expect(executor.seen[0].includes('Applied skill:')).toBe(visible.projectId === scope.projectId);
   }
 });
+
+it('gives a workflow the project folder\'s AGENTS.md and CLAUDE.md once, and none without a folder', async () => {
+  await fs.writeFile(path.join(dir, 'AGENTS.md'), '- run pnpm lint before finishing\n');
+  await fs.writeFile(path.join(dir, 'CLAUDE.md'), '- never write scripts to /tmp\n');
+  const config = { name: 'guided', version: '1', initialState: 'work', maxIterations: 3, states: [
+    { type: 'SimpleTask', name: 'work', description: 'w', prompt: 'do it', abilities: [], transitions: [{ name: 'done', target: 'end', description: 'Done' }] },
+    { type: 'End', name: 'end' }] } as StateGraphConfig;
+  const executor = new Executor();
+  await new StateBasedAgentFactory().createAgent(config, { executor, workingDirectory: dir, workspaceScope: scope }).execute();
+  const prompt = executor.seen[0];
+  expect(prompt).toContain('<project-guidance source="AGENTS.md">\n- run pnpm lint before finishing\n</project-guidance>');
+  expect(prompt).toContain('<project-guidance source="CLAUDE.md">\n- never write scripts to /tmp\n</project-guidance>');
+  expect(prompt.split('<project-guidance source="AGENTS.md">')).toHaveLength(2);
+
+  const bare = new Executor();
+  await new StateBasedAgentFactory().createAgent(config, { executor: bare, workspaceScope: scope }).execute();
+  expect(bare.seen[0]).not.toContain('<project-guidance');
+});

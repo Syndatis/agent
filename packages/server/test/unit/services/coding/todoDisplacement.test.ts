@@ -104,6 +104,8 @@ describe('Codex', () => {
     const file = join(dir, 'codex-test');
     writeFileSync(file, `#!/usr/bin/env node\n${script}`, { mode: 0o700 });
     vi.stubEnv('SYNDATIS_CODEX_BIN', file);
+    // This fake speaks `codex exec --json`; the app-server runner has its own tests.
+    vi.stubEnv('SYNDATIS_CODEX_TRANSPORT', 'exec');
   }
   const echo = `let prompt=''; process.stdin.on('data', b=>prompt+=b); process.stdin.on('end', ()=>{
     const out = (e) => process.stdout.write(JSON.stringify(e)+'\\n');

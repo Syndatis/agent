@@ -439,6 +439,12 @@
         "icon": "$(fold)"
       },
       {
+        "command": "syndatis.session.reflect",
+        "title": "Reflect on Session…",
+        "category": "Syndatis",
+        "icon": "$(mirror)"
+      },
+      {
         "command": "syndatis.project.setDirectory",
         "title": "Set Default Directory…",
         "category": "Syndatis",

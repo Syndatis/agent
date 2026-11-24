@@ -1,11 +1,11 @@
 import type { DashboardTask } from '@syndatis-agent/session-view';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
-import { getDashboardChat } from '../lib/api';
 import { KIND_LABELS, plainSummary, relativeTime, STATE_LABELS } from '../lib/dashboard-format';
 import { useDashboard } from '../lib/useDashboard';
+import { useDashboardChat } from '../lib/useDashboardChat';
 
 import AgentSessionView from './AgentSessionView';
 import DashboardTimeline from './DashboardTimeline';
@@ -19,7 +19,6 @@ interface Props {
   onOpenProject?: (projectId: string) => void;
 }
 
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const absolute = (value: string) => new Date(value).toLocaleString();
 
 /** Tasks whose status pane the user closed; it stays closed until they ask for status again. */
@@ -42,20 +41,7 @@ export default function TaskDashboard({ onOpenSession, onOpenProject, onSelfImpr
   const [closedReports, setClosedReports] = useState<string[]>(readClosedReports);
   const [noteFor, setNoteFor] = useState<string | null>(null);
   const [note, setNote] = useState('');
-  const [chatId, setChatId] = useState<string>();
-  const [chatError, setChatError] = useState('');
-
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => { alive.current = false; };
-  }, []);
-
-  const loadChat = useCallback(() => {
-    setChatError('');
-    getDashboardChat().then((id) => { if (alive.current) setChatId(id); }).catch((err) => { if (alive.current) setChatError(message(err)); });
-  }, []);
-  useEffect(loadChat, [loadChat]);
+  const { chatId, error: chatError, restarting, restart, retry } = useDashboardChat();
 
   useEffect(() => {
     try { localStorage.setItem(CLOSED_REPORTS_KEY, JSON.stringify(closedReports)); } catch { /* a convenience only */ }
@@ -214,16 +200,16 @@ export default function TaskDashboard({ onOpenSession, onOpenProject, onSelfImpr
           </p>
         </main>
         <aside className={styles.chat} aria-label="Dashboard chat">
+          {chatId && chatError && <div role="alert" className={styles.error}>{chatError}</div>}
           {chatId ? (
             <AgentSessionView
               key={chatId}
               sessionId={chatId}
               onOpenSession={onOpenSession}
-              onOpenProject={onOpenProject}
-              onClosed={() => { setChatId(undefined); loadChat(); }}
+              dashboardChat={{ restart, restarting }}
             />
           ) : chatError ? (
-            <div role="alert" className={styles.error}>The chat could not start: {chatError} <button type="button" onClick={loadChat}>Retry</button></div>
+            <div role="alert" className={styles.error}>Could not open the chat. {chatError} <button type="button" onClick={retry}>Retry</button></div>
           ) : (
             <p className={styles.caption}>Starting the chat…</p>
           )}

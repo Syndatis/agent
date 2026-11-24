@@ -82,7 +82,7 @@ describe('the Agent call', () => {
     expect(changed.updatedInput.prompt).toMatch(new RegExp(`^${ASSIGNMENT}`));
     expect(changed.updatedInput.prompt).toContain('## Guidelines for this assignment');
     expect(changed.updatedInput.prompt).toContain(FILTER_OPS.guideline);
-    expect(notice).toHaveBeenCalledWith('toolu_1', expect.stringContaining(FILTER_OPS.title));
+    expect(notice).toHaveBeenCalledWith('toolu_1', { level: 'warning', message: expect.stringContaining(FILTER_OPS.title) });
     await subagents.dispose();
   });
 
@@ -100,7 +100,7 @@ describe('the Agent call', () => {
     const notice = vi.fn();
     const subagents = briefing(notice, { open: () => new Promise(() => {}), budgetMs: 20 });
     expect(await call(subagents.onAgentCall, agentCall(ASSIGNMENT))).toEqual({ continue: true });
-    expect(notice).toHaveBeenCalledWith('toolu_1', expect.stringMatching(/^Started without its guidelines/));
+    expect(notice).toHaveBeenCalledWith('toolu_1', { level: 'warning', message: expect.stringMatching(/^Started without its guidelines/) });
   });
 
   test('gets a skill it names in its prompt, and its start the catalogue', async () => {
@@ -170,6 +170,7 @@ describe('a Claude Code run', () => {
     const types = emit.mock.calls.map(([event]) => event).filter((e) => e.data?.runId === 'toolu_1').map((e) => e.type);
     expect(types.slice(0, 2)).toEqual(['subagent_started', 'subagent_progress']);
     const progress = emit.mock.calls.map(([event]) => event).find((e) => e.type === 'subagent_progress')!;
-    expect(progress.data).toMatchObject({ runId: 'toolu_1', personaId: 'general-purpose', phase: 'notice', message: expect.stringContaining(FILTER_OPS.title) });
+    expect(progress.data).toMatchObject({ runId: 'toolu_1', personaId: 'general-purpose', phase: 'notice', level: 'warning',
+      message: expect.stringContaining(FILTER_OPS.title) });
   });
 });

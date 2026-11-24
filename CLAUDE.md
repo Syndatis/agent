@@ -465,9 +465,11 @@ leaves it (StepFun, 2026-10-12; OpenCode Go, 2026-10-25).
 `services/goal-driver.ts` (reminders), `PUT /api/agent-sessions/:id/goal`,
 `components/GoalControl.tsx` (the pill in a chat's header).
 
-- A **top-level** native chat can carry a goal: `on`, `paused`, `aborted`,
+- A **top-level** chat can carry a goal: `on`, `paused`, `aborted`,
   `realized`, or none (`off` clears it). Stored in `chat_history.goal`, shown
   in the snapshot metadata, changes go into the transcript as `goal_updated`.
+  On a native chat the rest of this list applies; on Claude Code or Codex see
+  the last item.
 - **While it is on** the chat has `goal_met` / `goal_unreachable` (removed
   otherwise, `executor.removeTool`), and its system prompt states the goal.
   `goal_unreachable` is for a hard blocker only, and needs the blocker and
@@ -483,6 +485,81 @@ leaves it (StepFun, 2026-10-12; OpenCode Go, 2026-10-25).
   reminders off (1, 3, 9 … 30 min).
 - The dashboard shows each task's goal; the coordinator can set one
   (`workspace_goal`).
+- **A Claude Code or Codex chat's goal is the CLI's own** (`sessions/coding-goal.ts`,
+  `CodingSession.setGoal`; `ChatGoal.agent` says which). Every client offers it, the
+  moves cut down to what that CLI does (`goalMoves(goal, agent)` in session-view).
+  - **Claude Code** (2.1.322): the goal goes as the message `/goal <text>`, which sets a
+    stop check and starts a turn; `/goal clear` ends it. Both are messages, so a chat
+    mid-turn refuses them (409). After each turn a small model checks the condition: a
+    "not met" verdict sends the agent back to work (shown as "Goal not met yet: …"),
+    and after 9 in a row the CLI ends the turn anyway, goal still set (a warning
+    notice). A met or impossible verdict never reaches the SDK stream (`active_goal`
+    goes to stdout only under `CLAUDE_CODE_REMOTE`), so the server reads it from the
+    session transcript after each run: the last `goal_status` attachment, the record
+    the CLI itself restores a goal from. No pause, no reminders.
+  - **Codex** (0.171–0.172): the goal is the thread goal, and runs go through
+    `codex app-server` (below), which owns the thread while a run lives. A change made
+    from any other process is refused then ("thread … already has an active writer"),
+    which is why pausing mid-turn used to fail with "request failed"; it now goes through
+    the run's own process (`CodingInput.codex`). With no run live, pause/complete/clear
+    go to a short-lived app-server, and turning the goal on starts a run that loads the
+    thread and sets it (`startGoalRun`; a chat with no thread yet gets one). While the goal
+    is active the app-server starts each next turn itself, so no continuation prompt is
+    sent; the GoalDriver only starts a goal run when none is live (a run ended with the
+    goal still on, a restart). Codex's own changes (complete, blocked, a budget) arrive
+    live (`coding_goal`). Codex marks it complete or blocked itself (blocked reads as
+    paused). No abort. A `/goal` typed into a Codex chat is read by the server
+    (`parseGoalCommand`: text, `clear`, `pause`, `resume`): the app-server does not parse it.
+  - A `/goal` command goes to Claude Code as written: no TODO digest or skills appended,
+    which would become part of the condition.
+  - **Every goal change reaches clients.** A quiet change (a stop's hold lifted) goes out
+    as `goal_updated` with `silent: true` (no line in the flow), and the end of a replay
+    (`replay_complete`) carries the goal as the session holds it; opening a CLI chat
+    re-reads it from the CLI (`refreshOnOpen`). Before, a lifted hold sent nothing and
+    clients kept showing the replayed state.
+
+#### Queue and steer: messages to a busy chat
+
+`sessions/delivery-queue.ts`; the message route's `delivery`; projection
+`state.queued`. A busy chat (native, Claude Code, Codex) takes a message instead
+of answering 409: `queue` (the default in the clients) delivers it when the chat
+comes to rest, as a turn of its own; `steer` puts it into the running turn.
+Workflow runs still refuse.
+
+- **Native**: `LLMExecutor.steer` holds it, and the next tool result carries it in
+  an `<urgent-user-message>` block saying the user sent it while the agent worked
+  (`steeredMessageText`); a tool that ends the turn does not carry it, nor does a
+  nested turn (a workflow run on the chat's executor by `run_adhoc_workflow` or
+  `delegate`: its history is put back afterwards, so the chat would never read it);
+  the tool call that ran it carries it. A steer the turn ended before carrying, or
+  one with files, is queued.
+- **Claude Code**: the SDK's message priority, pushed on the live run's input:
+  `next` is read after the next tool result in the same turn, `later` runs as its
+  own turn after this one (checked live on the bundled CLI 2.1.322). The CLI echoes
+  neither, so the runner reports them delivered (`coding_delivered`) at the next tool
+  result / at the result. What the CLI holds cannot be taken back (`cancellable: false`).
+- **Codex**: `turn/steer {expectedTurnId}`; the protocol has no queue request, so a
+  queued message waits in the runner and starts the next turn, as the TUI does.
+- Events: `message_queued` (again with the same id when its mode changes),
+  `message_unqueued` (`cancelled`, `stopped`, `failed`), and the delivered message as
+  `message_user` with `queueId`, `delivery` and `from`. `DELETE /:id/queue/:queueId`
+  takes one back. **Stopping the chat hands the queue back unsent** (a notice quotes
+  each), as Claude Code's TUI puts queued text back on Esc; a message sent after the
+  Stop, while the run winds down, goes out once it has.
+- A Codex run in a working directory that is gone fails the run (`Could not start
+  Codex (ENOENT)`): the spawn error had no listener and took the whole server down.
+
+#### Reflection chats
+
+`services/reflection.ts`, `POST /api/agent-sessions/:id/reflect`, `GET /:id/reflections`.
+A native chat opened ON another session (`agent_config.reflectionOf: {id, title}`,
+filed and working where that session is, on the default text connection) to talk
+about it at a meta level. Its tools: `reflect_status` (the session now: status, goal,
+queue, a question it waits on, what runs under it), `reflect_history` (its whole stored
+log, paged with `before_seq`/`after_seq`, filtered by `types`/`search`, one event whole
+by `seq`; lines start `#seq`), `reflect_nudge` (queue or steer a message into it, or
+start a turn when idle, marked `from: 'reflection'`; the prompt says only when the user
+asks). Each turn it is given the session's current state. Resume re-attaches all of it.
 
 #### Server memory: what a session keeps loaded
 
@@ -530,6 +607,13 @@ each save, and nothing ever left memory. Now:
   `GET /:id/events/:seq`. The largest chat (248k events, 437 MB, 99% inside
   runs) opens as 970 events. Desktop and mobile ask for it; the VS Code view
   and the CLI still replay whole.
+- **And at a window** (`&window=<turns>&windowEvents=<max>`, default cap 1,500):
+  a fresh open (no Last-Event-ID) replays the last few user turns, no more than
+  the cap (starting at a turn where it can), after a `replay_window {fromSeq}`
+  event; the projection keeps `earlierBefore`, and `GET /:id/earlier?before=&turns=`
+  returns the turns before, as an outline, with `more`. Outline alone did not help a
+  Codex chat: 19,359 events (10.7 MB) with no subagent runs to collapse, minutes on a
+  phone; its last 3 turns are 803.
 - **The snapshot carries no `messages` when the session has an event log**
   (`metadata.hasEventLog`; `metadata.messageCount` says how many were left
   out), and the session list (`GET /api/agent-sessions`,
@@ -562,6 +646,16 @@ each save, and nothing ever left memory. Now:
 A chat whose provider is `claude-code` or `codex` drives that CLI rather than
 an executor. Claude Code runs through the Agent SDK's `query()` over a
 streaming input (`CodingInput`).
+
+- **Codex runs through `codex app-server`** (`services/coding/codex-app-server-run.ts`),
+  one process per run, JSON-RPC over stdio: `thread/start` or `thread/resume`, then
+  `turn/start` per message; steps map to the names `codex exec` used
+  (`command_execution`, …); approval requests go to the user's permission handler.
+  The run ends 3 s after a turn when nothing waits and the app-server starts no turn
+  of its own. Nothing may start a turn before `thread/resume` has answered: a turn
+  asked for earlier gets "thread not found". `SYNDATIS_CODEX_TRANSPORT=exec` brings
+  back `codex exec --json` (tests that fake exec's output set it). This machine's
+  server reads `SYNDATIS_CODEX_BIN` from `packages/server/.env` (gitignored).
 
 - **A run can outlive a turn.** When Claude Code starts background work (an
   `Agent` with `run_in_background`, a background shell, a Monitor), the run
@@ -640,11 +734,15 @@ streaming input (`CodingInput`).
   list, knowledge base, rule or TODO ever saw.
 - **What a run is on.** `run_coding_agent` takes `model` and `effort`;
   `resolveCodingModel` (`services/coding/models.ts`) maps what was asked for
-  (`astra`, `xHigh`) onto the CLI's own catalog (`gpt-6-astra`, `xhigh`) and
+  (`astra`, `xHigh`) onto the CLI's own catalog (`gpt-6.2-astra`, `xhigh`) and
   refuses an effort the model lacks, naming the choices. `list_coding_models`
   lists them, and `list_subagents` names the coding agents and their models:
   asked for "an Astra xHigh session", a chat searched personas, the base and
-  the repo for "Astra" and never found that it is a Codex model.
+  the repo for "Astra" and never found that it is a Codex model. A
+  delegation that names no model runs Codex on `gpt-6.2-sol`
+  (`DEFAULT_CODING_MODELS`); one that names no effort runs Codex at `high`,
+  "astra" included (`DEFAULT_DELEGATE_EFFORTS`, `resolveDelegateModel`; a
+  model without `high` runs at its own default).
 - **Claude Code runs the CLI the Agent SDK bundles, not the installed one**
   (`claudeCodeVersion` in the SDK's package.json), and its aliases
   (`opus`, `fable`) resolve to whatever models that build knew. On SDK
@@ -872,6 +970,20 @@ knowledge-base plugin config or `SYNDATIS_KB_SKILLS_ENABLED=0` to disable
 skills. Claims, one-sentence delegation guidelines and dated run records
 remain separate.
 
+**Repository skills** (`core/src/services/repo-skills/`, docs/skills.md):
+`SKILL.md` folders in `.claude/skills`, `.agents/skills` and `.codex/skills`
+from the checkout root down to the working directory. Each is scanned for
+risky patterns (high/medium/low, file and line) and offered to agents only
+once the user approved it at its current contents (`~/.synagent/repo-skills.json`,
+keyed by real path, bound to a content hash). A chat or coding session the
+user started asks before its turn (`sessions/repo-skill-review.ts`, a
+`human_input_required` whose first option loads nothing); a delegate,
+persona or workflow never asks and sees approved ones only. Approved skills
+join the catalogue and apply on `/skill <name>`, `/<name>` or `skill_use`.
+Claude Code's own `.claude/skills` loading is gated by a `PreToolUse` hook
+on `Skill`, Codex's `.agents/skills` by `-c skills.config` (merged with the
+user's own entries). `SYNDATIS_REPO_SKILLS_DISABLED=1` turns it off.
+
 #### Rules (global and project)
 
 - `packages/core/src/services/rules.ts` (store and prompt block), tools in
@@ -899,6 +1011,27 @@ remain separate.
   its knowledge. A `rules.json` that does not parse reads as no rules and
   refuses every write, so a write never replaces a file the user broke by
   hand.
+
+#### Project guidance: AGENTS.md and CLAUDE.md
+
+- `readProjectGuidance` / `renderProjectGuidance` in
+  `core/src/plugins/builtin/project-notes/index.ts`. Every agent working in a
+  project folder gets its `AGENTS.md`, `CLAUDE.md` and `.claude/CLAUDE.md`,
+  from the checkout root down to the working directory (never the home
+  directory), each in a `<project-guidance source="…">` block, worded as
+  guidelines that the user's rules and requests override. A file is read
+  once: a symlink, a copy, or a `CLAUDE.md` holding only `@AGENTS.md` adds
+  nothing. 24k characters per file, 32k for all of them, cut with a map of
+  the headings left out.
+- Chats (each turn, after the rules and notes), persona subagents, workflow
+  executors (only when the run was given a working directory: the fallback is
+  the server's own checkout) and Claude Code / Codex runs, which get only what
+  their CLI does not load itself (`codingGuidance` in `services/coding/runner.ts`):
+  Claude Code reads CLAUDE.md, and only with the project's settings
+  (workspace-write), and did not read AGENTS.md even without a CLAUDE.md
+  (SDK 0.3.322, checked with `getContextUsage`); Codex reads AGENTS.md and never
+  CLAUDE.md. Before 2026-11-17 only AGENTS.md reached chats and personas, and
+  workflows got neither.
 
 #### Projects and tasks (the workspace registry)
 
@@ -1233,20 +1366,32 @@ server `services/DeliverableLinks.ts`, `routes/deliverablesRoutes.ts`,
   session do. Anyone with a link can browse that folder without signing in;
   share it only with intended readers. A workflow run links through its parent chat. Links are
   built on `SYNDATIS_PUBLIC_URL`, else `http://127.0.0.1:$PORT`; clients
-  rebuild them from `href` on their own server address. `GET
+  rebuild them from `href` on their own server address. **A link an agent
+  writes into a message is moved the same way when shown**: the server's
+  address is only right on its own machine, and a phone or remote browser
+  got a 127.0.0.1 link it could not open. `rebaseServerLink`
+  (`api-client/src/links.ts`) recognises a deliverable or artifact link on
+  any origin by its path and token; the desktop and phone chat
+  (`MessageLink` in `Message.tsx`) put it on the client's server and open it
+  outside the app; the VS Code webview hands it to the extension, which opens
+  it through `asExternalUri` (code-server's port proxy). Links already stored
+  in old chats are fixed too. The CLI still prints them as written. `GET
   /api/deliverables?sessionId=` and `/link` (both authenticated) list and
   look them up.
 - **Agent HTML is untrusted and served from the API's origin**, so every
   rendered type except PDF goes out under `Content-Security-Policy:
   sandbox`: an opaque origin, no cookies or storage of the app, no API (CORS
-  admits no `null` origin), scripts off. `?scripts=1` turns them on, still
-  sandboxed. PDF is not sandboxed (Chromium refuses its viewer in a
-  sandbox); `nosniff` on everything. Markdown opens rendered (micromark,
+  admits no `null` origin), no fetch or XHR (`connect-src` falls back to
+  `'none'`). A deliverable link runs the page's scripts in that sandbox
+  unless it carries `?scripts=0`; the default, not a query flag, so a page's
+  relative links to its other pages keep them. The raw project-file route
+  (below) never turns them on. PDF is not sandboxed (Chromium refuses its
+  viewer in a sandbox); `nosniff` on everything. Markdown opens rendered (micromark,
   raw HTML escaped; `?raw=1` for the source).
 - **Any project file** has `GET /api/project-files/raw?sessionId=&path=`
   (authenticated, same confinement as `/read`, streamed with ranges, same
-  headers; 50 MB per file, including rendered markdown). The folder view frames HTML (sandboxed; ⚡ runs scripts) and PDF
-  from it as an object URL, renders markdown, and in its 📦 mode lists the
+  headers; 50 MB per file, including rendered markdown). The folder view frames HTML (sandboxed; ⚡ toggles scripts, on
+  by default for a deliverable) and PDF from it as an object URL, renders markdown, and in its 📦 mode lists the
   deliverables, framed by their links, with copy-link and open-in-new-tab.
   HTML object URLs opened in a new tab stay inside a sandboxed wrapper;
   the client checks response MIME types before creating previews. The Tauri

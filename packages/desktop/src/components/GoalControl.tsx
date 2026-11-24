@@ -1,4 +1,4 @@
-import type { ChatGoal, GoalState } from '@syndatis-agent/session-view';
+import { goalDescription, goalMoves, type ChatGoal, type CodingProvider, type GoalMove, type GoalState } from '@syndatis-agent/session-view';
 import React, { useEffect, useState } from 'react';
 
 import { setSessionGoal } from '../lib/api';
@@ -10,12 +10,20 @@ interface Props {
   goal: ChatGoal | null;
   /** The goal as the server now has it (the stream also reports it). */
   onChange: (goal: ChatGoal | null) => void;
+  /** A Claude Code or Codex chat: the goal is the CLI's own `/goal`. */
+  agent?: CodingProvider;
 }
 
 const LABELS: Record<GoalState, string> = { on: 'on', paused: 'paused', aborted: 'aborted', realized: 'realized' };
 
+const PLACEHOLDERS: Record<CodingProvider | 'native', string> = {
+  native: 'What this chat should achieve, and how you will know it has…',
+  'claude-code': 'A condition a check can confirm from the transcript, such as "pnpm test passes"…',
+  codex: 'What Codex should achieve, and how it will know it has…',
+};
+
 /** The goal pill in a top-level chat's header, and the panel that sets it. */
-export default function GoalControl({ sessionId, goal, onChange }: Props) {
+export default function GoalControl({ sessionId, goal, onChange, agent }: Props) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState(goal?.text ?? '');
   const [saving, setSaving] = useState(false);
@@ -39,6 +47,8 @@ export default function GoalControl({ sessionId, goal, onChange }: Props) {
   const held = goal?.state === 'on' && !!goal.stoppedAt;
   const label = !goal ? 'Set goal' : held ? 'Goal · on hold' : `Goal · ${LABELS[goal.state]}`;
   const edited = text.trim() !== (goal?.text ?? '');
+  const moves = goalMoves(goal, agent);
+  const can = (move: GoalMove) => moves.includes(move);
 
   return (
     <>
@@ -70,32 +80,31 @@ export default function GoalControl({ sessionId, goal, onChange }: Props) {
             maxLength={4000}
             value={text}
             onChange={(e) => setText(e.target.value)}
-            placeholder="What this chat should achieve, and how you will know it has…"
+            placeholder={PLACEHOLDERS[agent ?? 'native']}
           />
           {goal?.outcome && <p className={styles.outcome}>{goal.outcome}</p>}
-          {held && <p className={styles.outcome}>The chat was stopped; reminders resume after its next turn.</p>}
+          {held && (
+            <p className={styles.outcome}>
+              {agent === 'codex' ? 'The chat was stopped; Codex takes the goal up again after its next turn.' : 'The chat was stopped; reminders resume after its next turn.'}
+            </p>
+          )}
           <div className={styles.actions}>
-            {!goal && <button type="button" className={styles.primary} disabled={saving || !text.trim()} onClick={() => void change('on', text)}>Start</button>}
-            {goal?.state === 'on' && (
-              <>
-                {edited && <button type="button" className={styles.primary} disabled={saving || !text.trim()} onClick={() => void change('on', text)}>Save</button>}
-                <button type="button" disabled={saving} onClick={() => void change('paused')}>Pause</button>
-                <button type="button" disabled={saving} onClick={() => void change('realized')}>Mark realized</button>
-                <button type="button" disabled={saving} onClick={() => void change('aborted')}>Abort</button>
-              </>
+            {can('start') && <button type="button" className={styles.primary} disabled={saving || !text.trim()} onClick={() => void change('on', text)}>Start</button>}
+            {goal?.state === 'on' && edited && can('edit') && (
+              <button type="button" className={styles.primary} disabled={saving || !text.trim()} onClick={() => void change('on', text)}>Save</button>
             )}
-            {goal && goal.state !== 'on' && (
+            {can('paused') && <button type="button" disabled={saving} onClick={() => void change('paused')}>Pause</button>}
+            {can('realized') && <button type="button" disabled={saving} onClick={() => void change('realized')}>Mark realized</button>}
+            {can('on') && (
               <button type="button" className={styles.primary} disabled={saving || !text.trim()} onClick={() => void change('on', edited ? text : undefined)}>
-                {goal.state === 'paused' ? 'Resume' : 'Turn back on'}
+                {goal?.state === 'paused' ? 'Resume' : 'Turn back on'}
               </button>
             )}
-            {goal?.state === 'paused' && <button type="button" disabled={saving} onClick={() => void change('aborted')}>Abort</button>}
-            {goal && <button type="button" disabled={saving} onClick={() => void change('off')}>Clear</button>}
+            {can('aborted') && <button type="button" disabled={saving} onClick={() => void change('aborted')}>Abort</button>}
+            {can('off') && <button type="button" disabled={saving} onClick={() => void change('off')}>Clear</button>}
           </div>
           {error && <p role="alert" className={styles.error}>{error}</p>}
-          <p className={styles.hint}>
-            While the goal is on, the chat is reminded of it whenever it stops, and makes its own decisions rather than asking you. It ends the goal with goal_met, or goal_unreachable for a hard blocker.
-          </p>
+          <p className={styles.hint}>{goalDescription(agent)}</p>
         </section>
       )}
     </>

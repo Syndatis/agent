@@ -124,23 +124,31 @@ export async function visibleGuidelines(kb: KnowledgeBase, visibleTo?: ScopeVisi
     .map(toGuideline);
 }
 
+/** A task's guideline before its project's, a project's before a global one. */
+const SCOPE_RANK: Record<KnowledgeScope, number> = { task: 0, project: 1, global: 2 };
+
 /**
  * The guidelines this session can see that best match `keywords`: semantic
  * search on the keywords, merged with a keyword ranking of the visible set.
  * Without keywords, the most recent ones. `guidelines` saves fetching the
- * visible set again when the caller has it.
+ * visible set again when the caller has it; `relevance`, when given, is
+ * filled with the semantic relevance of each guideline the search found.
+ *
+ * Equal keyword scores go to the narrower scope first: 83% of the guidelines
+ * attached up to 2026-11-19 were global, and a tie with a project's own
+ * guideline was settled by search order alone.
  */
 export async function findGuidelines(
   kb: KnowledgeBase,
   keywords: string[],
-  options: { visibleTo?: ScopeVisibility; limit?: number; guidelines?: Guideline[] } = {},
+  options: { visibleTo?: ScopeVisibility; limit?: number; guidelines?: Guideline[]; relevance?: Map<string, number> } = {},
 ): Promise<Guideline[]> {
   const limit = options.limit ?? GUIDELINE_SEARCH_LIMIT;
   const visibleTo = options.visibleTo ?? guidelineVisibility();
   const all = options.guidelines ?? (await visibleGuidelines(kb, visibleTo));
   const allowed = new Set(all.map((g) => g.id));
   if (keywords.length === 0) return all.slice(0, limit);
-  const relevance = new Map<string, number>();
+  const relevance = options.relevance ?? new Map<string, number>();
   const semantic: Guideline[] = [];
   try {
     // Floored here, not with `minRelevance`: a gated search widens to as many
@@ -156,17 +164,31 @@ export async function findGuidelines(
   } catch {
     // Keyword ranking alone still answers.
   }
+  const scores = new Map(all.map((g) => [g.id, keywordScore(g, keywords)]));
   const ranked = all
-    .map((g) => ({ g, score: keywordScore(g, keywords) }))
+    .map((g) => ({ g, score: scores.get(g.id)! }))
     .filter(({ score }) => score > 0)
-    .sort((a, b) => b.score - a.score || (relevance.get(b.g.id) ?? 0) - (relevance.get(a.g.id) ?? 0))
+    .sort((a, b) =>
+      b.score - a.score ||
+      SCOPE_RANK[a.g.scope] - SCOPE_RANK[b.g.scope] ||
+      (relevance.get(b.g.id) ?? 0) - (relevance.get(a.g.id) ?? 0))
     .map(({ g }) => g);
   const merged = new Map<string, Guideline>();
   // Interleave, so neither ranking crowds the other out of a short list.
-  for (let i = 0; merged.size < limit && (i < ranked.length || i < semantic.length); i++) {
-    for (const g of [ranked[i], semantic[i]]) if (g && merged.size < limit) merged.set(g.id, g);
+  for (let i = 0; i < ranked.length || i < semantic.length; i++) {
+    for (const g of [ranked[i], semantic[i]]) if (g) merged.set(g.id, g);
   }
-  return [...merged.values()];
+  const byScore = new Map<number, Guideline[]>();
+  const order = [...merged.values()];
+  for (const g of order) {
+    const score = scores.get(g.id)!;
+    const ties = byScore.get(score) ?? [];
+    ties.push(g);
+    byScore.set(score, ties);
+  }
+  // Keep the interleaving of scores, but resolve ties before the result is capped.
+  for (const ties of byScore.values()) ties.sort((a, b) => SCOPE_RANK[a.scope] - SCOPE_RANK[b.scope]).reverse();
+  return order.slice(0, limit).map((g) => byScore.get(scores.get(g.id)!)!.pop()!);
 }
 
 export interface NewGuideline {
@@ -245,8 +267,10 @@ export function makeGuidelineTools(originOverride?: string): Tool[] {
       'Record a guideline: a standing instruction for one kind of delegated work, appended automatically to every ' +
       'later delegation it fits (e.g. "in an optimization run, test only the kernels the change touches"). Rare: ' +
       'only for a rule whose absence has cost real time at least twice. One imperative sentence. Run ' +
-      'guideline_search first; if a guideline already says it, refine that one with kb_update instead. Not for ' +
-      'facts (kb_add) or for what happened (activity_log).',
+      'guideline_search first; if a guideline already says it, refine that one with kb_update instead. A rule ' +
+      'that holds only inside one project (its checkout, fork or task package) belongs in that project\'s scope; ' +
+      'global is for rules that hold wherever the work is done. Not for facts (kb_add) or for what happened ' +
+      '(activity_log).',
     parameters: [
       { name: 'guideline', type: 'string', description: 'The instruction itself: one imperative sentence, with its condition (when it does not apply).', required: true },
       { name: 'applies_to', type: 'string', description: "Comma-separated keywords for the work it applies to: 'profiling, optimization, benchmark, kernel'.", required: true },

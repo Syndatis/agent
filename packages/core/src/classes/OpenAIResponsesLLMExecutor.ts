@@ -369,14 +369,14 @@ export default class OpenAIResponsesLLMExecutor extends OpenAILLMExecutor {
         };
     }
 
-    async requestOneShot(system: string, user: string, maxTokens = 2000): Promise<string | undefined> {
+    async requestOneShot(system: string, user: string, maxTokens = 2000, signal?: AbortSignal): Promise<string | undefined> {
         const reply = await this.openai.responses.create({
             model: this.params?.model ?? "gpt-5-mini",
             instructions: system,
             input: user,
             max_output_tokens: maxTokens,
             store: false,
-        });
+        }, signal ? { signal } : undefined);
         const text = reply.output.map((item) => (item.type === 'message' ? messageText(item) : '')).join('');
         return text || undefined;
     }

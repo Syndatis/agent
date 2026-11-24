@@ -23,7 +23,7 @@ let store: InMemoryKnowledgeStore;
 let dir: string;
 const contexts: SkillContext[] = [];
 beforeEach(async () => {
-  configureKnowledgeBase(resolveKnowledgeConfig({}, {})); store = new InMemoryKnowledgeStore(); setKnowledgeStoreForTests(store);
+  configureKnowledgeBase(resolveKnowledgeConfig({}, process.env)); store = new InMemoryKnowledgeStore(); setKnowledgeStoreForTests(store);
   dir = await fs.mkdtemp(path.join(tmpdir(), 'skills-'));
 });
 afterEach(async () => { await Promise.all(contexts.splice(0).map((c) => c.dispose())); await closeKnowledgeBase(); setKnowledgeStoreForTests(null); await fs.rm(dir, { recursive: true, force: true }); });
@@ -136,13 +136,13 @@ describe('skill selection and prompt context', () => {
     expect(await c.prepare('GPU profiling', { visibleTo: a })).toBe('');
     expect(store.calls.findObjects).toBe(reads);
     expect(store.calls.findSimilar ?? 0).toBe(0);
-    configureKnowledgeBase(resolveKnowledgeConfig({ skillsEnabled: false }, {}));
+    configureKnowledgeBase(resolveKnowledgeConfig({ skillsEnabled: false }, process.env));
     expect(getReadyKnowledgeBase()).toBeNull();
   });
   it('is empty and free of store calls when disabled; unavailable storage silently contributes nothing', async () => {
     const c = context(); const open = vi.fn().mockResolvedValue({ error: 'unavailable' });
     expect(await c.prepare('hello', {}, open)).toBe(''); expect(open).toHaveBeenCalledTimes(1);
-    configureKnowledgeBase(resolveKnowledgeConfig({ skillsEnabled: false }, {}));
+    configureKnowledgeBase(resolveKnowledgeConfig({ skillsEnabled: false }, process.env));
     expect(await c.prepare('GPU profiling', {}, open)).toBe(''); expect(open).toHaveBeenCalledTimes(1);
     expect(appendKnowledgeContext('base', a, { protocol: false, skills: 'unwanted' }).prompt).toBe('base');
     expect(appendKnowledgeContext('base\n\n<knowledge-skills>stale</knowledge-skills>', a, { protocol: false, skills: '' }).prompt).toBe('base');

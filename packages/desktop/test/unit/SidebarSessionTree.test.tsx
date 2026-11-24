@@ -20,7 +20,7 @@ const general: ProjectWithTasks = {
   tasks: [],
 };
 
-type Row = { sessionId: string; title: string; createdAt: string; parentSessionId?: string };
+type Row = { sessionId: string; title: string; createdAt: string; parentSessionId?: string; reflectionOf?: { id: string; title: string } };
 let rows: Row[] = [
   { sessionId: 'parent', title: 'Parent chat', createdAt: '2026-01-02T03:04:05.000Z' },
   {
@@ -94,5 +94,18 @@ describe('Sidebar — session tree', () => {
     fireEvent.click(screen.getByLabelText('Collapse chat list'));
     expect(screen.getByText('Chat 5')).toBeTruthy();
     expect(screen.queryByText('Chat 6')).toBeNull();
+  });
+
+  test('a reflection chat is marked, naming what it reflects on', async () => {
+    rows = [
+      { sessionId: 'target', title: 'Parser refactor', createdAt: '2026-01-02T03:04:05.000Z' },
+      { sessionId: 'mirror', title: 'Reflection: Parser refactor', createdAt: '2026-01-02T03:05:05.000Z', reflectionOf: { id: 'target', title: 'Parser refactor' } },
+    ];
+    render(<Sidebar />);
+    expect(await screen.findByText('Parser refactor')).toBeTruthy();
+    const marks = screen.getAllByTestId('reflection-mark');
+    expect(marks).toHaveLength(1);
+    expect(marks[0].getAttribute('title')).toBe('Reflection on Parser refactor');
+    expect(marks[0].parentElement?.textContent).toBe('Reflection Reflection: Parser refactor');
   });
 });

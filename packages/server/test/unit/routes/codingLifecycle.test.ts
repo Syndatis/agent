@@ -34,6 +34,8 @@ process.stdin.on('end', () => {
 });
 `, { mode: 0o700 });
   vi.stubEnv('SYNDATIS_CODEX_BIN', executable);
+  // This fake speaks `codex exec --json`; the app-server runner has its own tests.
+  vi.stubEnv('SYNDATIS_CODEX_TRANSPORT', 'exec');
 });
 afterEach(async () => {
   await Promise.all(managers.splice(0).map(manager => manager.shutdown()));
@@ -75,7 +77,7 @@ test('HTTP coding lifecycle persists, restores once, and resumes the same provid
   expect((await store.getHistory(id)).messages).toEqual([]);
 });
 
-test.each([['codex', 'gpt-6.1-sol'], ['claude-code', 'opus']])('persists the %s model default and restores it without starting the provider', async (provider, model) => {
+test.each([['codex', 'gpt-6.2-sol'], ['claude-code', 'opus']])('persists the %s model default and restores it without starting the provider', async (provider, model) => {
   const first = setup();
   const creation = await request(first.app).post('/api/agent-sessions').send({
     type: 'coding', provider, projectDirectory: dir,

@@ -30,7 +30,8 @@ export class CodexAppServer {
       if (pending) {
         clearTimeout(pending.timer);
         this.pending.delete(message.id);
-        if (message.error) pending.reject(new Error('Codex app-server request failed.'));
+        // Codex's own reason, which says what went wrong (a thread another process is writing, say).
+        if (message.error) pending.reject(new Error(`Codex app-server: ${String(message.error.message ?? 'request failed')}`));
         else pending.resolve(message.result);
       } else if (typeof message.method === 'string') {
         for (const listener of this.listeners) listener(message.method, message.params);

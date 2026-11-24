@@ -165,9 +165,10 @@ export interface DashboardData {
 }
 
 /**
- * A goal set on a top-level chat. While it is `on`, the chat has the
+ * A goal set on a top-level chat. While it is `on`, a native chat has the
  * `goal_met` / `goal_unreachable` tools and is reminded of it whenever it
- * stops. Clearing a goal (the "off" state) removes it.
+ * stops; a Claude Code or Codex chat's goal is the CLI's own (`agent`).
+ * Clearing a goal (the "off" state) removes it.
  */
 export type GoalState = 'on' | 'paused' | 'aborted' | 'realized';
 
@@ -186,4 +187,48 @@ export interface ChatGoal {
   idleReminders: number;
   /** Turns in a row that failed while the goal was on. */
   failedTurns: number;
+  /** The CLI whose own `/goal` carries it, on a Claude Code or Codex chat. Absent on a native chat. */
+  agent?: CodingProvider;
+}
+
+/** A change to a goal: `start` and `edit` ask for its text, `off` clears it. */
+export type GoalMove = 'start' | 'edit' | GoalState | 'off';
+
+/**
+ * The moves open from a goal's state. A native chat: none yet → start; on →
+ * edit, pause, realized, abort; paused → resume (on), edit, abort; ended →
+ * back on. Claude Code's `/goal` is only set and cleared: the CLI ends it
+ * itself once a check of the condition passes. Codex's thread goal can be
+ * paused, resumed and marked complete, but has no abort. Every goal can be
+ * cleared.
+ */
+export function goalMoves(goal: Pick<ChatGoal, 'state'> | null, agent?: CodingProvider): GoalMove[] {
+  if (!goal) return ['start'];
+  if (agent === 'claude-code') return goal.state === 'on' ? ['edit', 'off'] : ['on', 'off'];
+  const abort: GoalMove[] = agent === 'codex' ? [] : ['aborted'];
+  switch (goal.state) {
+    case 'on':
+      return ['edit', 'paused', 'realized', ...abort, 'off'];
+    case 'paused':
+      return ['on', 'edit', ...abort, 'off'];
+    default:
+      return ['on', 'off'];
+  }
+}
+
+/** What a goal does on this kind of chat, in one sentence for a goal panel. */
+export function goalDescription(agent?: CodingProvider): string {
+  if (agent === 'claude-code') {
+    return 'Sent to Claude Code as /goal: after each turn a check of the condition decides whether it may stop, and the goal ends itself once the check passes. Clear sends /goal clear.';
+  }
+  if (agent === 'codex') {
+    return "Set as Codex's own thread goal: while it is on, Codex starts its next turn by itself whenever one ends, and marks the goal complete or blocked itself. Pause, resume and clear take effect at once, even mid-turn.";
+  }
+  return 'While the goal is on, the chat is reminded of it whenever it stops, and makes its own decisions rather than asking you. It ends the goal with goal_met, or goal_unreachable for a hard blocker.';
+}
+
+/** The CLI whose `/goal` a chat's goal goes through, from its snapshot metadata; undefined for a native chat. */
+export function goalAgentOf(metadata: Record<string, unknown> | undefined): CodingProvider | undefined {
+  const provider = metadata?.externalProvider;
+  return provider === 'claude-code' || provider === 'codex' ? provider : undefined;
 }

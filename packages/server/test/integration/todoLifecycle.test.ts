@@ -89,6 +89,8 @@ describe('a native chat delegating to a persona', () => {
     // digest with its assignment, never in the system prompt.
     const persona = fx.model.of('builder');
     expect(persona[0].system).toContain(`## TODO\n${TODO_DELEGATE_PROTOCOL}`);
+    // A real protocol first: `not.toContain(undefined)` would match the word "undefined" and pass.
+    expect(TODO_PROTOCOL).toContain("This session's work plan is the TODO tree");
     expect(persona[0].system).not.toContain(TODO_PROTOCOL);
     expect(persona[0].system).not.toContain('Your element:');
     expect(persona[0].lastUser).toContain('Build the panel in the desktop app and report.');

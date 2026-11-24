@@ -697,7 +697,7 @@ export default class AnthropicLLMExecutor extends BaseLLMExecutor {
         }
     }
 
-    async requestOneShot(system: string, user: string, maxTokens = 2000): Promise<string | undefined> {
+    async requestOneShot(system: string, user: string, maxTokens = 2000, signal?: AbortSignal): Promise<string | undefined> {
         const response = await this.anthropicClient.messages.create({
             model: this.params?.model ?? 'claude-3-5-sonnet-20241022',
             max_tokens: maxTokens,
@@ -705,7 +705,7 @@ export default class AnthropicLLMExecutor extends BaseLLMExecutor {
             messages: [
                 { role: 'user', content: user },
             ],
-        });
+        }, signal ? { signal } : undefined);
         return response.content
             .filter((block: any) => block.type === 'text' && typeof block.text === 'string')
             .map((block: any) => block.text as string)

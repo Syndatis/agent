@@ -1,5 +1,4 @@
 import crypto from 'crypto';
-import { realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
@@ -28,12 +27,13 @@ import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrument
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
 import type { CodingDelegator } from '../services/coding/delegation.js';
-import { resolveCodingModel } from '../services/coding/models.js';
+import { resolveCodingModel, resolveDelegateModel } from '../services/coding/models.js';
 import { runCodingAgent, type CodingRunner, type CodingSettingsChange } from '../services/coding/runner.js';
 import { createCoordinatorTools, COORDINATOR_PROMPT } from '../services/coordinator-tools.js';
 import { applyExecutionSettings, executionSettings, validateCodingSettings } from '../services/execution-settings.js';
 import { getExecutorModels } from '../services/ExecutorModels.js';
 import { GoalDriver } from '../services/goal-driver.js';
+import { createReflectionTools, reflectedState, reflectionPrompt, type ReflectionTarget } from '../services/reflection.js';
 import { improvementFollowUp, improvementScope, validateSelfImprovement, type SelfImprovementRequest } from '../services/self-improvement.js';
 import type { SessionStore } from '../services/SessionStore.js';
 import { TaskDashboard } from '../services/TaskDashboard.js';
@@ -49,6 +49,7 @@ import { createMcpAttachTools, MCP_ATTACH_TOOL_NAME, type McpConnection } from '
 import { synthesizeEventLog } from './message-events.js';
 import { cutEvent, outlineFor, RUN_EVENTS_MAX, type ReplayOutline } from './replay-outline.js';
 import { SelfImprovementSession, type ImprovementProgress } from './SelfImprovementSession.js';
+import { SessionRequestError, sessionDirectory } from './session-request-error.js';
 import type { Session } from './Session.js';
 import type { SessionEvent,
   ChatWorkflowToolSpec,
@@ -113,21 +114,50 @@ export class SessionManager {
 
   async createChatSession(params: CreateChatSessionParams): Promise<string> {
     if (params.coordinator === true) params = { ...params, systemPrompt: COORDINATOR_PROMPT, nativePlugins: ['knowledge-base'] };
+    // A reflection chat on another session (services/reflection.ts): filed
+    // and working where that session is, on a text connection.
+    let reflection: ReflectionTarget | undefined;
+    if (params.reflectionOf) {
+      const reflected = this.getSession(params.reflectionOf) ?? await this.getOrResumeSession(params.reflectionOf);
+      if (!reflected) throw new SessionRequestError(`No session '${params.reflectionOf}' to reflect on.`);
+      const head = reflected.getHead();
+      const meta = (head.metadata ?? {}) as Record<string, unknown>;
+      reflection = { id: reflected.id, title: head.title?.trim() || (head.type === 'workflow' ? 'Workflow run' : 'Chat') };
+      params = {
+        ...params, systemPrompt: reflectionPrompt(reflection), nativePlugins: ['knowledge-base'],
+        title: params.title ?? `Reflection: ${reflection.title}`.slice(0, 200),
+        projectId: params.projectId ?? (typeof meta.projectId === 'string' ? meta.projectId : undefined),
+        taskId: params.taskId ?? (typeof meta.taskId === 'string' ? meta.taskId : undefined),
+        projectDirectory: params.projectDirectory ?? (typeof meta.projectDirectory === 'string' ? meta.projectDirectory : undefined),
+        connectionId: params.connectionId?.trim() || (await ConnectionService.getDefaultExecutorConnectionId()) || undefined,
+      };
+    }
     // Fall back to the starred default when the caller names no connection.
     // Lets a persona omit connectionId and simply track whatever the server
     // default is, instead of pinning a copy of it that silently goes stale.
     // Empty string counts as absent: the checked-in persona definitions in
     // packages/core/personas use `""` to mean "unset", so `??` alone would
     // sail past the fallback and then fail on a lookup for ''.
-    let connectionId =
-      params.connectionId?.trim() || ConnectionService.getDefaultConnectionId();
+    const requestedConnectionId = params.connectionId?.trim();
+    let connectionId = requestedConnectionId || ConnectionService.getDefaultConnectionId();
+    let savedConnection = connectionId ? await ConnectionService.getConnection(connectionId) : null;
+    // A coordinator opens without a launcher, which would let the user pick
+    // an active connection if the starred one were unavailable.
+    if (params.coordinator && !requestedConnectionId && (!savedConnection || !isConnectionActive(savedConnection))) {
+      const textId = await ConnectionService.getDefaultExecutorConnectionId();
+      const text = textId ? await ConnectionService.getConnection(textId) : null;
+      if (!text) {
+        throw Object.assign(new Error('No active text connection is configured. Add one in the Connection Editor.'), { status: 409 });
+      }
+      connectionId = text.id;
+      savedConnection = text;
+    }
     if (!connectionId) {
       throw new Error(
         'connectionId is required (no default connection is configured — star one, or set DEFAULT_CONNECTION_ID in ~/.synagent/.env).',
       );
     }
 
-    let savedConnection = await ConnectionService.getConnection(connectionId);
     if (!savedConnection) {
       throw new Error(`Connection '${connectionId}' not found.`);
     }
@@ -196,6 +226,8 @@ export class SessionManager {
     const workingDirectory = params.projectDirectory
       ? resolveProjectWorkingDirectory({ projectDirectory: params.projectDirectory })
       : undefined;
+    // A directory that is not there is the caller's to fix (400), as for a CLI chat.
+    if (workingDirectory) await sessionDirectory(workingDirectory);
 
     // Runner that executes attached workflow tools as standalone executions
     // and mirrors their progress into this chat. The chat's connection is the
@@ -212,6 +244,7 @@ export class SessionManager {
       ...selected,
       selfImprovementWorker: params.selfImprovementWorker === true,
       coordinator: params.coordinator === true,
+      ...(reflection ? { reflectionOf: reflection } : {}),
       connectionId: connection.id,
       personaId: params.personaId,
       provider: connection.provider,
@@ -241,6 +274,7 @@ export class SessionManager {
 
     if (params.selfImprovementWorker) restrictImprovementWorker(executor);
     if (params.coordinator === true) this.attachCoordinator(executor);
+    if (reflection) this.attachReflection(executor, reflection.id);
     const sse = new SSEStreamInstrumentation(SESSION_MEMORY_EVENTS, SESSION_MEMORY_BYTES);
     // The user's own grouping, and the knowledge scope of every tool call in
     // this chat. Unknown or absent ids resolve to General / Default rather
@@ -270,7 +304,8 @@ export class SessionManager {
       endpoint: connection.baseUrl,
       mcpClient,
       mcpConnections,
-      workspaceContext: params.coordinator === true ? () => this.coordinatorContext() : undefined,
+      workspaceContext: params.coordinator === true ? () => this.coordinatorContext()
+        : reflection ? () => this.reflectionContext(reflection.id) : undefined,
       onInterrupt: (reason) => workflowRunner.cancelActive(reason),
     });
     workflowRunner.setEmitter((event) => session.pushEvent(event));
@@ -523,6 +558,8 @@ export class SessionManager {
     );
 
     if (cfg.coordinator === true) this.attachCoordinator(executor);
+    const reflection = reflectionOf(cfg);
+    if (reflection) this.attachReflection(executor, reflection.id);
 
     // A transcript that ENDS with a user message means the assistant
     // turn never happened (the session died between the user-persist and
@@ -551,6 +588,7 @@ export class SessionManager {
     // `content`, the model came back knowing almost nothing. Rebuild the
     // wire shape instead.
     const systemPrompt = cfg.coordinator === true ? COORDINATOR_PROMPT
+      : reflection ? reflectionPrompt(reflection)
       : history.systemPrompt ?? (typeof cfg.systemPrompt === 'string' ? cfg.systemPrompt : undefined);
     if (cfg.coordinator === true) cfg.systemPrompt = systemPrompt;
     if (systemPrompt) executor.setSystemPrompt(systemPrompt);
@@ -723,7 +761,8 @@ export class SessionManager {
       delegateCoding: this.runCodingDelegate,
       codingModels: (provider) => getExecutorModels(provider),
       descriptiveMode,
-      workspaceContext: cfg.coordinator === true ? () => this.coordinatorContext() : undefined,
+      workspaceContext: cfg.coordinator === true ? () => this.coordinatorContext()
+        : reflection ? () => this.reflectionContext(reflection.id) : undefined,
       onInterrupt: (reason) => workflowRunner.cancelActive(reason),
     });
     workflowRunner.setEmitter((event) => session.pushEvent(event));
@@ -1006,7 +1045,7 @@ export class SessionManager {
    */
   getPendingHumanInputEvent(sessionId: string): { type: string; data: Record<string, unknown> } | null {
     const session = this.sessions.get(sessionId);
-    if (session instanceof CodingSession) return session.getPendingInput() as { type: string; data: Record<string, unknown> } ?? null;
+    if (session instanceof CodingSession || session instanceof ChatSession) return session.getPendingInput() as { type: string; data: Record<string, unknown> } ?? null;
     const executionId =
       session instanceof WorkflowSession ? session.executionId : sessionId;
     return this.workflowManager.getPendingHumanInputEvent(executionId);
@@ -1152,6 +1191,59 @@ export class SessionManager {
     const stored = this.chatHistoryStore ? await this.chatHistoryStore.readEventsOfTypes(id, types).catch(() => []) : [];
     const seen = new Set(stored.map((b) => b.seq));
     return outlineFor([...stored, ...this.unsaved(id, (b) => types.includes(b.event.type) && !seen.has(b.seq))]);
+  }
+
+  /**
+   * Where an outline replay limited to the last `turns` user turns starts, or
+   * undefined when the session has no more turns than that (or no store).
+   */
+  async replayWindowStart(id: string, turns: number, maxEvents = REPLAY_WINDOW_EVENTS): Promise<number | undefined> {
+    if (!this.chatHistoryStore || turns < 1) return undefined;
+    try {
+      const last = (await this.chatHistoryStore.readEventTail(id, 1))[0]?.seq ?? 0;
+      const from = await this.windowStart(id, turns, maxEvents, last + 1);
+      return from > 1 ? from : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Where `turns` user turns before `before` start, but no more than
+   * `maxEvents` back: one turn of a long Codex run can hold thousands of
+   * events. Capped, it starts at the first turn inside the cap, or mid-turn
+   * when the last turn alone is longer.
+   */
+  private async windowStart(id: string, turns: number, maxEvents: number, before: number): Promise<number> {
+    const store = this.chatHistoryStore!;
+    const byTurns = (await store.turnStartSeq(id, turns, before)) ?? 1;
+    const cap = before - maxEvents;
+    if (byTurns >= cap) return byTurns;
+    return (await store.firstTurnFrom(id, cap, before)) ?? Math.max(1, cap);
+  }
+
+  /**
+   * The `turns` user turns before `beforeSeq`, as an outline (finished
+   * subagent runs collapsed, long results cut), for a client that opened the
+   * session at a window and asks for what came earlier. `fromSeq` is where
+   * they start; `more` says whether anything is stored before that.
+   */
+  async readEarlier(id: string, beforeSeq: number, turns: number, maxEvents = REPLAY_WINDOW_EVENTS): Promise<{ events: BufferedEvent[]; fromSeq: number; more: boolean }> {
+    if (!this.chatHistoryStore) return { events: [], fromSeq: 1, more: false };
+    const fromSeq = await this.windowStart(id, turns, maxEvents, beforeSeq);
+    const outline = await this.replayOutline(id);
+    const events: BufferedEvent[] = [];
+    let after = fromSeq - 1;
+    for (;;) {
+      const page = await this.chatHistoryStore.readEvents(id, { afterSeq: after, beforeSeq, limit: 2_000, outline: outline.filter });
+      for (const b of page) {
+        const out = outline.transform(b);
+        if (out) events.push({ seq: b.seq, event: out });
+      }
+      if (page.length < 2_000) break;
+      after = page[page.length - 1].seq;
+    }
+    return { events, fromSeq, more: fromSeq > 1 && await this.chatHistoryStore.hasEventsBefore(id, fromSeq) };
   }
 
   /** One subagent run's events between its start and end, results cut as in an outline; the newest RUN_EVENTS_MAX. */
@@ -1376,19 +1468,58 @@ export class SessionManager {
     executor.setAutoPerformTool(true);
   }
 
+  private attachReflection(executor: LLMExecutor, targetId: string): void {
+    for (const tool of createReflectionTools(this, targetId)) executor.addTool(tool);
+    executor.setAutoPerformTool(true);
+  }
+
+  /** What a reflection chat is told before each turn: the session it reflects on, as it is now. */
+  private async reflectionContext(targetId: string): Promise<string> {
+    try {
+      return JSON.stringify({ reflectedSession: await reflectedState(this, targetId, 'brief') });
+    } catch (error) {
+      return JSON.stringify({ reflectedSession: { id: targetId, unavailable: error instanceof Error ? error.message : String(error) } });
+    }
+  }
+
+  /** The reflection chats opened on a session, newest first. */
+  async listReflections(targetId: string): Promise<Array<{ id: string; title: string; status: string; updatedAt: string; createdAt: string }>> {
+    const stored = this.chatHistoryStore ? await this.chatHistoryStore.listReflections(targetId) : [];
+    const live = new Map(stored.map((r) => [r.id, r]));
+    for (const session of this.sessions.values()) {
+      const head = session.getHead();
+      const of = (head.metadata as { reflectionOf?: { id?: string } } | undefined)?.reflectionOf;
+      if (of?.id === targetId) live.set(session.id, { id: session.id, title: head.title ?? 'Reflection', status: head.status, updatedAt: head.updatedAt, createdAt: head.createdAt });
+    }
+    return [...live.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  // ---- what reflection chats read (ReflectionHost) ----
+  async readStoredEvents(id: string, options: { afterSeq?: number; beforeSeq?: number; limit?: number }): Promise<BufferedEvent[]> {
+    return this.chatHistoryStore ? this.chatHistoryStore.readEvents(id, options) : [];
+  }
+  async readStoredTail(id: string, limit: number): Promise<BufferedEvent[]> {
+    return this.chatHistoryStore ? this.chatHistoryStore.readEventTail(id, limit) : [];
+  }
+  async readStoredEvent(id: string, seq: number): Promise<BufferedEvent | null> {
+    return this.chatHistoryStore ? this.chatHistoryStore.readEvent(id, seq) : null;
+  }
+
   async createCodingSession(params: StoredCodingParams): Promise<string> {
     if (!this.chatHistoryStore) throw new Error('Coding sessions require a history store.');
-    if (!['codex', 'claude-code'].includes(params.provider)) throw new Error('Unknown coding provider.');
-    if (!params.projectDirectory || !path.isAbsolute(params.projectDirectory)) throw new Error('An absolute project directory is required.');
-    if (params.access !== undefined && !['read-only', 'workspace-write'].includes(params.access)) throw new Error('Invalid coding task access.');
-    if (params.skipGitRepoCheck !== undefined && typeof params.skipGitRepoCheck !== 'boolean') throw new Error('Invalid Codex repository check override.');
-    const directory = await realpath(params.projectDirectory);
-    if (!(await stat(directory)).isDirectory()) throw new Error('The project directory must be a directory.');
+    // What the caller sent wrong is a SessionRequestError (400, the message
+    // names the problem); a failure of ours stays a plain Error (500).
+    if (!['codex', 'claude-code'].includes(params.provider)) throw new SessionRequestError(`Unknown coding provider '${String(params.provider)}': use claude-code or codex.`);
+    if (!params.projectDirectory?.trim()) throw new SessionRequestError('A working directory on the server is required.');
+    if (!path.isAbsolute(params.projectDirectory)) throw new SessionRequestError(`The working directory must be an absolute path on the server, not ${params.projectDirectory}.`);
+    if (params.access !== undefined && !['read-only', 'workspace-write'].includes(params.access)) throw new SessionRequestError(`Invalid access '${String(params.access)}': use read-only or workspace-write.`);
+    if (params.skipGitRepoCheck !== undefined && typeof params.skipGitRepoCheck !== 'boolean') throw new SessionRequestError('Invalid Codex repository check override: skipGitRepoCheck must be true or false.');
+    const directory = await sessionDirectory(params.projectDirectory);
     const registry = getWorkspaceRegistry();
     registry.ensureDefaults();
-    if (params.projectId && !registry.getProject(params.projectId)) throw new Error('Project not found.');
+    if (params.projectId && !registry.getProject(params.projectId)) throw new SessionRequestError(`No project '${params.projectId}'.`);
     const scope = registry.resolveScope(params);
-    if (params.taskId && scope.taskId !== params.taskId) throw new Error('Task does not belong to the selected project.');
+    if (params.taskId && scope.taskId !== params.taskId) throw new SessionRequestError(`No task '${params.taskId}' in project '${scope.projectId}'.`);
     const id = this.generateId();
     const session = new CodingSession(id, {
       provider: params.provider, projectDirectory: directory, ...scope,
@@ -1400,6 +1531,7 @@ export class SessionManager {
       ...(Number.isInteger(params.codingDepth) && params.codingDepth! > 0 ? { codingDepth: params.codingDepth } : {}),
       ...validateCodingSettings(params.provider, params),
     }, this.chatHistoryStore, undefined, this.codingRunner, this.codingTitler);
+    session.onGoalIdle = (s) => this.goals.schedule(s.id, s.goal);
     await session.persist();
     this.sessions.set(id, session);
     return id;
@@ -1469,8 +1601,9 @@ export class SessionManager {
       return { ok: false, error: `This chat has no working directory, and project '${req.scope?.projectId ?? 'general'}' `
         + 'has no default directory. Pass `directory`: the absolute path of the checkout the work belongs in.' };
     }
-    // The name comes from a model's own wording: one that matches nothing is refused with the choices.
-    const chosen = await resolveCodingModel(req.provider, req.model, req.effort, undefined, { unknownModel: 'refuse' });
+    // The name comes from a model's own wording: one that matches nothing is
+    // refused with the choices. No effort named means the delegate default.
+    const chosen = await resolveDelegateModel(req.provider, req.model, req.effort);
     if (!chosen.ok) return { ok: false, error: `${chosen.error} (list_coding_models shows the choices)` };
     const todoCaller = getTodoHost() ? getTodoRun() : undefined;
     let id: string;
@@ -1553,6 +1686,7 @@ export class SessionManager {
     const description = req.title?.trim() || getCallDescription();
     req.emit({ kind: 'started', runId: id, personaId, personaName, instruction: req.instruction, ...(description ? { description } : {}) });
     if (todoNotice) req.emit({ kind: 'progress', runId: id, personaId, phase: 'notice', message: todoNotice });
+    if (req.guidelinesNote) req.emit({ kind: 'progress', runId: id, personaId, phase: 'notice', ...req.guidelinesNote });
     for (const message of req.notes ?? []) req.emit({ kind: 'progress', runId: id, personaId, phase: 'notice', message });
     const completion = (async (): Promise<CodingDelegateResult> => {
       try {
@@ -1681,7 +1815,9 @@ export class SessionManager {
       messages: history.messages as unknown as SessionMessage[],
       events: await this.chatHistoryStore.readEventTail(id, SESSION_MEMORY_EVENTS),
       state: history.externalState, createdAt: history.createdAt, updatedAt: history.updatedAt,
+      goal: history.goal ?? null,
     }, this.codingRunner, this.codingTitler);
+    session.onGoalIdle = (s) => this.goals.schedule(s.id, s.goal);
     this.sessions.set(id, session);
     return session;
   }
@@ -1793,28 +1929,39 @@ export class SessionManager {
 const BUSY_STATUSES = new Set(['running', 'waiting-input']);
 
 /** Whether a chat request needs an executor of ours, which a CLI connection cannot give. */
+/** The most events a windowed replay (or one page of earlier history) sends by default. */
+export const REPLAY_WINDOW_EVENTS = 1_500;
+
+/** The session a stored chat reflects on, from its agent_config. */
+function reflectionOf(cfg: Record<string, unknown>): ReflectionTarget | undefined {
+  const of = cfg.reflectionOf as { id?: unknown; title?: unknown } | undefined;
+  return of && typeof of.id === 'string' ? { id: of.id, title: typeof of.title === 'string' ? of.title : 'Chat' } : undefined;
+}
+
 function needsExecutorChat(params: CreateChatSessionParams): boolean {
-  return params.coordinator === true || !!params.personaId || params.selfImprovementWorker === true || (params.workflows?.length ?? 0) > 0;
+  return params.coordinator === true || !!params.reflectionOf || !!params.personaId || params.selfImprovementWorker === true || (params.workflows?.length ?? 0) > 0;
 }
 
 /** What such a request asks for, for the notice and the refusal. */
 function executorChatNeed(params: CreateChatSessionParams): string {
   if (params.coordinator === true) return 'a coordinator chat';
+  if (params.reflectionOf) return 'a reflection chat';
   if (params.personaId) return 'a persona';
   if (params.selfImprovementWorker === true) return 'a self-improvement worker';
   return 'workflow tools';
 }
 
-/** The caller's mistakes in a CLI chat request, answered 400: an unknown project or task, a directory that is not there. */
+/**
+ * The caller's mistakes in a CLI chat request, answered 400: an unknown
+ * project or task, a directory that is not there. `createCodingSession`
+ * raises those as `SessionRequestError` itself; this catches a filesystem
+ * error that reaches here some other way.
+ */
 function badCodingRequest(err: unknown, directory: string): unknown {
   if (!(err instanceof Error) || (err as { status?: number }).status) return err;
   const code = (err as NodeJS.ErrnoException).code;
-  if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EACCES') {
-    return Object.assign(new Error(`The chat directory ${directory} does not exist or cannot be opened.`), { status: 400 });
-  }
-  if (/^(Project not found\.|Task does not belong to the selected project\.|The project directory must be a directory\.|An absolute project directory is required\.|Invalid )/.test(err.message)) {
-    return Object.assign(err, { status: 400 });
-  }
+  if (code === 'ENOENT' || code === 'ENOTDIR') return new SessionRequestError(`No directory ${directory} on the server.`);
+  if (code === 'EACCES' || code === 'EPERM') return new SessionRequestError(`The server may not open ${directory} (permission denied).`);
   return err;
 }
 

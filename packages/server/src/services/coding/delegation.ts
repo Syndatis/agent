@@ -1,9 +1,9 @@
 import path from 'node:path';
 
-import { withGuidelines } from '@syndatis-agent/core/agents/delegation-guidelines';
+import { ASSIGNMENT_CHECKLIST, guidelineNotice, withGuidelines } from '@syndatis-agent/core/agents/delegation-guidelines';
 import type { Tool } from '@syndatis-agent/core/classes/LLMExecutor';
 import { getSessionContext } from '@syndatis-agent/core/lib/session-context';
-import type { SubagentHost } from '@syndatis-agent/core/lib/subagent-host';
+import type { SubagentHost, SubagentNotice } from '@syndatis-agent/core/lib/subagent-host';
 import { getToolAbortSignal } from '@syndatis-agent/core/lib/tool-abort';
 import { CLAUDE_READ_ONLY_NOTE, codingReport, guidelinesAdded } from '@syndatis-agent/core/plugins/builtin/subagents/index';
 import { toolFailure, toolSuccess } from '@syndatis-agent/core/plugins/builtin/tool-response';
@@ -23,6 +23,7 @@ export interface CodingAgentStart {
   model?: string;
   effort?: string;
   todo?: string;
+  guidelinesNote?: SubagentNotice;
   /** Shown in the agent's box once it has started. */
   notes?: string[];
 }
@@ -112,7 +113,7 @@ export function createCodingAgentTools(options: { readOnly?: boolean } = {}): To
       + 'and knowledge-base entries that fit the assignment, and an element in your TODO.',
     parameters: [
       { name: 'provider', type: 'string', enum: [...PROVIDERS], description: "'codex' or 'claude-code'.", required: true },
-      { name: 'instruction', type: 'string', description: 'The whole assignment.', required: true },
+      { name: 'instruction', type: 'string', description: `The whole assignment. ${ASSIGNMENT_CHECKLIST}`, required: true },
       {
         name: 'access', type: 'string', enum: ['read-only', 'workspace-write'], required: false,
         description: "'read-only' (default) or 'workspace-write'. Read-only Claude Code has no shell (Read, Glob and "
@@ -126,7 +127,7 @@ export function createCodingAgentTools(options: { readOnly?: boolean } = {}): To
         description: "A model id or short name from list_coding_models; the CLI's default when omitted. Pass an "
           + "expensive model such as 'astra' only when the user asked for it by name.",
       },
-      { name: 'effort', type: 'string', description: "Reasoning effort from list_coding_models; the model's default when omitted.", required: false },
+      { name: 'effort', type: 'string', description: "Reasoning effort from list_coding_models. Omitted: high on Codex, the model's own default on Claude Code.", required: false },
       { name: 'todo', type: 'string', description: 'The TODO element it carries out, by exact title or id; one is added when omitted.', required: false },
     ],
     executor: async (args) => {
@@ -154,7 +155,7 @@ export function createCodingAgentTools(options: { readOnly?: boolean } = {}): To
           ...(text(args.model) ? { model: text(args.model) } : {}),
           ...(text(args.effort) ? { effort: text(args.effort) } : {}),
           ...(text(args.todo) ? { todo: text(args.todo) } : {}),
-          notes: guided.note ? [guided.note] : [],
+          guidelinesNote: guidelineNotice(guided),
         });
         if (!started.ok) return toolFailure(started.error, started.sessionId ? { sessionId: started.sessionId } : {});
         return toolSuccess({

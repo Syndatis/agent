@@ -2,6 +2,8 @@ import type { CodingProvider, ExecutorModelCatalog } from '@syndatis-agent/sessi
 
 import { getExecutorModels } from '../ExecutorModels.js';
 
+import { DEFAULT_DELEGATE_EFFORTS } from './defaults.js';
+
 export type ResolvedCodingModel =
   | { ok: true; model?: string; effort?: string; note?: string }
   | { ok: false; error: string };
@@ -13,7 +15,7 @@ function effortKey(value: string): string {
 
 /**
  * Turn what a model (or the user it quotes) called a coding model — an id,
- * a display name, or a short name like `astra` for `gpt-6-astra` — into the
+ * a display name, or a short name like `astra` for `gpt-6.2-astra` — into the
  * CLI's own id, and check the effort against what that model supports.
  * Several matches take the first in the CLI's own order (its newest), and say
  * so. A name that matches nothing, or any name without a catalog (discovery
@@ -67,4 +69,22 @@ export async function resolveCodingModel(
     }
   }
   return { ok: true, ...(id ? { model: id } : {}), ...(level ? { effort: level } : {}), ...(note ? { note } : {}) };
+}
+
+/**
+ * A delegation's model and effort: the name comes from a model's own wording,
+ * so one that matches nothing is refused with the choices, and a call that
+ * names no effort gets the provider's delegate default. That default never
+ * refuses a run: on a model that lacks it, the model's own default runs.
+ */
+export async function resolveDelegateModel(
+  provider: CodingProvider,
+  model: string | undefined,
+  effort: string | undefined,
+  catalogOf: (provider: CodingProvider) => Promise<ExecutorModelCatalog> = getExecutorModels,
+): Promise<ResolvedCodingModel> {
+  const fallback = effort ? undefined : DEFAULT_DELEGATE_EFFORTS[provider];
+  const chosen = await resolveCodingModel(provider, model, effort ?? fallback, catalogOf, { unknownModel: 'refuse' });
+  if (chosen.ok || !fallback) return chosen;
+  return resolveCodingModel(provider, model, undefined, catalogOf, { unknownModel: 'refuse' });
 }

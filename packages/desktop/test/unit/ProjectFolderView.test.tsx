@@ -2,8 +2,9 @@
  * @vitest-environment jsdom
  *
  * The project folder panel's previews: markdown rendered, HTML in a sandboxed
- * frame with scripts off until asked, PDF in the browser's viewer, and the
- * Deliverables mode with links that open in a new tab or are copied.
+ * frame (a project file's scripts off until asked, a deliverable's on), PDF in
+ * the browser's viewer, and the Deliverables mode with links that open in a
+ * new tab or are copied.
  */
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
@@ -180,18 +181,25 @@ describe('ProjectFolderView deliverables', () => {
     await open('bench/report.html');
     await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull());
     expect(localStorage.getItem('syndatis.projectFolder.deliverablesOnly')).toBe('1');
-    // A deliverable is framed by its link (relative assets resolve), not a blob.
-    expect(container.querySelector('iframe')!.getAttribute('src')).toBe(`http://srv${TOKEN_PATH}/bench/report.html`);
+    // A deliverable is framed by its link (relative assets resolve), not a
+    // blob, and runs its scripts, as the link does in any browser.
+    const frame = () => container.querySelector('iframe')!;
+    expect(frame().getAttribute('src')).toBe(`http://srv${TOKEN_PATH}/bench/report.html`);
+    expect(frame().getAttribute('sandbox')).toBe('allow-scripts allow-downloads');
+    expect(screen.getByRole('button', { name: '⚡' }).getAttribute('aria-pressed')).toBe('true');
     expect(api.projectFileObjectUrl).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByTitle(/Copy link/));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(`http://srv${TOKEN_PATH}/bench/report.html`));
-
-    // Scripts on: the frame and the new tab ask the server for them.
-    fireEvent.click(screen.getByRole('button', { name: '⚡' }));
-    expect(container.querySelector('iframe')!.getAttribute('src')).toBe(`http://srv${TOKEN_PATH}/bench/report.html?scripts=1`);
     fireEvent.click(screen.getByTitle('Open in a new tab'));
-    expect(opened).toHaveBeenCalledWith(`http://srv${TOKEN_PATH}/bench/report.html?scripts=1`, '_blank', 'noopener,noreferrer');
+    expect(opened).toHaveBeenLastCalledWith(`http://srv${TOKEN_PATH}/bench/report.html`, '_blank', 'noopener,noreferrer');
+
+    // Scripts off: the frame and the new tab tell the server so.
+    fireEvent.click(screen.getByRole('button', { name: '⚡' }));
+    expect(frame().getAttribute('src')).toBe(`http://srv${TOKEN_PATH}/bench/report.html?scripts=0`);
+    expect(frame().getAttribute('sandbox')).toBe('allow-downloads');
+    fireEvent.click(screen.getByTitle('Open in a new tab'));
+    expect(opened).toHaveBeenLastCalledWith(`http://srv${TOKEN_PATH}/bench/report.html?scripts=0`, '_blank', 'noopener,noreferrer');
     opened.mockRestore();
   });
 
@@ -230,5 +238,42 @@ describe('ProjectFolderView deliverables', () => {
     // Its images resolve against the link.
     expect(container.querySelector('img')!.getAttribute('src')).toBe(`http://srv${TOKEN_PATH}/chart.png`);
     expect(screen.getByTitle(/Copy link/)).toBeTruthy();
+  });
+
+  test('the Deliverables mode sorts and filters, shows each file\'s age, and remembers the sort', async () => {
+    const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
+    api.listDeliverables.mockResolvedValue({
+      folder: FOLDER,
+      folderHref: `${TOKEN_PATH}/`,
+      folderUrl: '',
+      entries: [
+        { path: 'summary.md', size: 5, modified: at(5), href: `${TOKEN_PATH}/summary.md`, url: '' },
+        { path: 'bench/report.html', size: 900, modified: at(90), href: `${TOKEN_PATH}/bench/report.html`, url: '' },
+        { path: 'Appendix.pdf', size: 40, modified: at(3000), href: `${TOKEN_PATH}/Appendix.pdf`, url: '' },
+      ],
+    });
+    localStorage.setItem('syndatis.projectFolder.deliverablesOnly', '1');
+    const { container } = render(<ProjectFolderView root={ROOT} sessionId="s1" />);
+    await screen.findByRole('button', { name: /summary\.md$/ });
+    const rows = () => [...container.querySelectorAll('button[style]')].map((b) => b.querySelector('span[title]')?.textContent);
+    expect(rows()).toEqual(['summary.md', 'bench/report.html', 'Appendix.pdf']);
+    expect(screen.getByText('5 min ago')).toBeTruthy();
+    expect(screen.getByText('2 days ago')).toBeTruthy();
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Sort deliverables' }), { target: { value: 'name' } });
+    expect(rows()).toEqual(['Appendix.pdf', 'bench/report.html', 'summary.md']);
+    expect(localStorage.getItem('syndatis.deliverables.folder.sort')).toBe('name');
+    fireEvent.change(screen.getByRole('combobox', { name: 'Sort deliverables' }), { target: { value: 'oldest' } });
+    expect(rows()).toEqual(['Appendix.pdf', 'bench/report.html', 'summary.md']);
+    fireEvent.change(screen.getByRole('combobox', { name: 'Sort deliverables' }), { target: { value: 'largest' } });
+    expect(rows()).toEqual(['bench/report.html', 'Appendix.pdf', 'summary.md']);
+
+    const filter = screen.getByRole('searchbox', { name: 'Filter deliverables' });
+    fireEvent.change(filter, { target: { value: 'BENCH' } });
+    expect(rows()).toEqual(['bench/report.html']);
+    expect(screen.getByText('1 of 3')).toBeTruthy();
+    fireEvent.change(filter, { target: { value: 'nope' } });
+    expect(rows()).toEqual([]);
+    expect(screen.getByText('No deliverables match “nope”.')).toBeTruthy();
   });
 });

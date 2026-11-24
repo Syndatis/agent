@@ -58,4 +58,28 @@ describe('GoalControl', () => {
     render(<GoalControl sessionId="s1" goal={goal({ stoppedAt: 'now' })} onChange={vi.fn()} />);
     expect(screen.getByRole('button', { name: /Goal · on hold/ })).toBeTruthy();
   });
+
+  test("a Claude Code chat's /goal is only set, changed or cleared; one met can be set again", async () => {
+    api.setSessionGoal.mockResolvedValue(goal({ agent: 'claude-code' }));
+    const { rerender } = render(<GoalControl sessionId="s1" goal={goal({ agent: 'claude-code' })} onChange={vi.fn()} agent="claude-code" />);
+    fireEvent.click(screen.getByRole('button', { name: /Goal · on/ }));
+    expect(screen.getByRole('button', { name: 'Clear' })).toBeTruthy();
+    for (const name of ['Pause', 'Mark realized', 'Abort']) expect(screen.queryByRole('button', { name })).toBeNull();
+    expect(screen.getByText(/Sent to Claude Code as \/goal/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Goal text'), { target: { value: 'pnpm test passes' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(api.setSessionGoal).toHaveBeenCalledWith('s1', { state: 'on', text: 'pnpm test passes' }));
+
+    rerender(<GoalControl sessionId="s1" goal={goal({ agent: 'claude-code', state: 'realized', outcome: 'The tests pass.' })} onChange={vi.fn()} agent="claude-code" />);
+    expect(screen.getByText('The tests pass.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Turn back on' })).toBeTruthy();
+  });
+
+  test("a Codex chat's thread goal can be paused and marked complete, but not aborted", () => {
+    render(<GoalControl sessionId="s1" goal={goal({ agent: 'codex' })} onChange={vi.fn()} agent="codex" />);
+    fireEvent.click(screen.getByRole('button', { name: /Goal · on/ }));
+    for (const name of ['Pause', 'Mark realized', 'Clear']) expect(screen.getByRole('button', { name })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Abort' })).toBeNull();
+    expect(screen.getByText(/Codex's own thread goal/)).toBeTruthy();
+  });
 });

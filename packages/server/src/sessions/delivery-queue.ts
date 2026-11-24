@@ -1,0 +1,121 @@
+/**
+ * Messages a busy session accepted: queued until it comes to rest, or
+ * steered into the running turn. Native chats deliver them themselves
+ * (ChatSession: a steer rides the next tool result); Claude Code and Codex
+ * get them through their own mechanisms (CodingSession). Either way the
+ * session keeps the list here, so clients see what is waiting
+ * (`message_queued` / `message_unqueued`), the replay can name it, and a
+ * delivered message enters the transcript once, where it was delivered.
+ */
+import { randomUUID } from 'node:crypto';
+
+import type { DeliveryMode, QueuedMessage, SessionAttachment } from '@syndatis-agent/session-view';
+
+import type { SessionEvent } from './types.js';
+
+export type { DeliveryMode, QueuedMessage } from '@syndatis-agent/session-view';
+
+export function isDeliveryMode(value: unknown): value is DeliveryMode {
+  return value === 'queue' || value === 'steer';
+}
+
+/** What a message sent to a busy session asks for, read from the route's `options`. */
+export interface DeliveryRequest {
+  mode: DeliveryMode;
+  from?: 'user' | 'reflection';
+}
+
+export function deliveryRequestOf(options: Record<string, unknown> | undefined): DeliveryRequest | undefined {
+  if (!options || !isDeliveryMode(options.delivery)) return undefined;
+  return { mode: options.delivery, ...(options.from === 'reflection' ? { from: 'reflection' as const } : {}) };
+}
+
+export interface PendingDelivery extends QueuedMessage {
+  files?: SessionAttachment[];
+}
+
+/** Why a message left the queue without being delivered. */
+export type UnqueueReason = 'cancelled' | 'stopped' | 'failed';
+
+export class DeliveryQueue {
+  private items: PendingDelivery[] = [];
+
+  constructor(private readonly emit: (event: SessionEvent) => void) {}
+
+  get size(): number {
+    return this.items.length;
+  }
+
+  /** What clients are shown: everything waiting, oldest first, without the files. */
+  list(): QueuedMessage[] {
+    return this.items.map(({ files: _files, ...item }) => item);
+  }
+
+  add(content: string, mode: DeliveryMode, options: { from?: 'user' | 'reflection'; files?: SessionAttachment[]; cancellable?: boolean } = {}): PendingDelivery {
+    const item: PendingDelivery = {
+      id: `q_${randomUUID().slice(0, 12)}`,
+      content, mode, at: new Date().toISOString(),
+      ...(options.from === 'reflection' ? { from: 'reflection' as const } : {}),
+      ...(options.files?.length ? { files: options.files, attachments: options.files.length } : {}),
+      ...(options.cancellable === false ? { cancellable: false } : {}),
+    };
+    this.items.push(item);
+    this.announce(item);
+    return item;
+  }
+
+  get(id: string): PendingDelivery | undefined {
+    return this.items.find((item) => item.id === id);
+  }
+
+  /** Change how a waiting message goes: a steer the turn ended before carrying becomes a queued one. */
+  setMode(id: string, mode: DeliveryMode): void {
+    const item = this.get(id);
+    if (!item || item.mode === mode) return;
+    item.mode = mode;
+    this.announce(item);
+  }
+
+  /** The oldest message waiting to start a turn of its own. */
+  nextQueued(): PendingDelivery | undefined {
+    return this.items.find((item) => item.mode === 'queue');
+  }
+
+  /**
+   * Take a message out as it is delivered, and the `message_user` data that
+   * records it in the transcript.
+   */
+  take(id: string): PendingDelivery | undefined {
+    const index = this.items.findIndex((item) => item.id === id);
+    if (index === -1) return undefined;
+    return this.items.splice(index, 1)[0];
+  }
+
+  /** Take a message out without delivering it. */
+  remove(id: string, reason: UnqueueReason, error?: string): boolean {
+    const item = this.take(id);
+    if (!item) return false;
+    this.emit({ type: 'message_unqueued', data: { id, reason, content: item.content, ...(error ? { error } : {}) } });
+    return true;
+  }
+
+  /** Hand everything back (the session was stopped, or closed). */
+  clear(reason: UnqueueReason): PendingDelivery[] {
+    const all = [...this.items];
+    for (const item of all) this.remove(item.id, reason);
+    return all;
+  }
+
+  private announce(item: PendingDelivery): void {
+    const { files: _files, ...shown } = item;
+    this.emit({ type: 'message_queued', data: shown as unknown as Record<string, unknown> });
+  }
+}
+
+/** The transcript record of a message delivered from the queue. */
+export function deliveredMessage(item: PendingDelivery, mode: DeliveryMode = item.mode): Record<string, unknown> {
+  return {
+    content: item.content, timestamp: new Date().toISOString(), queueId: item.id, delivery: mode,
+    ...(item.from === 'reflection' ? { from: 'reflection' } : {}),
+  };
+}

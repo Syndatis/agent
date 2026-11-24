@@ -82,16 +82,28 @@ describe('deliverables links and routes', () => {
     expect(await linker.link('chat-1', path.join(root, 'missing.html'))).toBeNull();
   });
 
-  test('the link opens without any credential, sandboxed, scripts off unless asked', async () => {
+  test('the link opens without any credential, sandboxed, scripts on unless turned off', async () => {
     const href = linker.href('chat-1', 'report.html');
     const res = await request(buildApp(linker, false)).get(href);
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toBe('text/html; charset=utf-8');
-    expect(res.headers['content-security-policy']).toContain("script-src 'none'");
-    expect(res.headers['content-security-policy']).toMatch(/^sandbox allow-downloads;/);
-    const interactive = await request(buildApp(linker, false)).get(`${href}?scripts=1`);
-    expect(interactive.headers['content-security-policy']).toMatch(/^sandbox allow-scripts allow-downloads;/);
-    expect(interactive.headers['content-security-policy']).not.toContain('allow-same-origin');
+    expect(res.headers['content-security-policy']).toMatch(/^sandbox allow-scripts allow-downloads;/);
+    expect(res.headers['content-security-policy']).not.toContain('allow-same-origin');
+    expect(res.headers['content-security-policy']).not.toContain('connect-src');
+    const asked = await request(buildApp(linker, false)).get(`${href}?scripts=1`);
+    expect(asked.headers['content-security-policy']).toMatch(/^sandbox allow-scripts allow-downloads;/);
+    const off = await request(buildApp(linker, false)).get(`${href}?scripts=0`);
+    expect(off.headers['content-security-policy']).toContain("script-src 'none'");
+    expect(off.headers['content-security-policy']).toMatch(/^sandbox allow-downloads;/);
+  });
+
+  test('a folder listing and rendered markdown never run scripts', async () => {
+    const listing = await request(buildApp(linker, false)).get(linker.href('chat-1', '', true));
+    expect(listing.status).toBe(200);
+    expect(listing.text).toContain('report.html');
+    expect(listing.headers['content-security-policy']).toContain("script-src 'none'");
+    const markdown = await request(buildApp(linker, false)).get(linker.href('chat-1', 'notes.md'));
+    expect(markdown.headers['content-security-policy']).toContain("script-src 'none'");
   });
 
   test('markdown opens rendered; raw=1 gives the source', async () => {
@@ -252,6 +264,24 @@ describe('deliverables links and routes', () => {
 
     expect((await request(buildApp(linker)).get('/api/deliverables/recent')).status).toBe(501);
     expect((await request(buildApp(linker, false)).get('/api/deliverables/recent')).status).toBe(401);
+  });
+
+  test('recent lists up to 1,000 entries when asked, so a client can sort and filter all of them', async () => {
+    await Promise.all(Array.from({ length: 250 }, (_, i) => fs.writeFile(path.join(folder, `run-${i}.md`), 'x')));
+    const directories = async () => [{ directory: root, projectId: 'p1', sessionId: 'chat-1', updatedAt: '2026-03-01' }];
+    const app = express();
+    app.use((req, _res, next) => { (req as any).session = { apiKey: 'k' }; next(); });
+    app.use('/api/deliverables', createDeliverablesRouter(linker, directories));
+
+    // 250 files, report.html, notes.md and the site folder.
+    const wide = await request(app).get('/api/deliverables/recent').query({ limit: 1000 });
+    expect(wide.body.entries).toHaveLength(253);
+    expect(wide.body.truncated).toBeUndefined();
+    const capped = await request(app).get('/api/deliverables/recent').query({ limit: 5000 });
+    expect(capped.body.entries).toHaveLength(253);
+    const narrow = await request(app).get('/api/deliverables/recent').query({ limit: 20 });
+    expect(narrow.body).toMatchObject({ truncated: true, total: 253 });
+    expect(narrow.body.entries).toHaveLength(20);
   });
 
   test('the public base URL honours SYNDATIS_PUBLIC_URL', () => {

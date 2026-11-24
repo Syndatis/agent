@@ -11,16 +11,17 @@
  * The decisions (what a session offers, which goal moves are open, what a
  * model change sends) are pure functions below the commands, for testing.
  */
-import type { ChatGoal, ExecutorModelCatalog, GoalState } from '@syndatis-agent/session-view';
+import { goalDescription, goalMoves, type ChatGoal, type CodingProvider, type ExecutorModelCatalog, type GoalMove, type GoalState } from '@syndatis-agent/session-view';
 import * as vscode from 'vscode';
 
-import type { SyndatisClient } from '../api/client';
+import type { ReflectionSummary, SyndatisClient } from '../api/client';
 import type { SessionSnapshot } from '../api/types';
 import { logInfo } from '../log';
 import { SessionRuntime } from '../panels/session-runtime';
 import type { ServerLink } from '../server-link';
 import { isTextProvider } from '../views/config-trees';
 
+import { pickSort, rememberedSort, rememberSort, sortDeliverables, sortRow } from './deliverable-sort';
 import { browseSessionFiles, pickDirectory } from './server-files';
 
 // ---- what a session offers -------------------------------------------------
@@ -39,6 +40,8 @@ export interface SessionFacts {
   effort?: string;
   projectDirectory?: string;
   goal: ChatGoal | null;
+  /** A reflection chat: the session it reflects on. */
+  reflectionOf?: { id: string; title: string };
 }
 
 function str(value: unknown): string | undefined {
@@ -48,6 +51,8 @@ function str(value: unknown): string | undefined {
 export function sessionFacts(snapshot: SessionSnapshot): SessionFacts {
   const meta = (snapshot.metadata ?? {}) as Record<string, unknown>;
   const goal = meta.goal && typeof meta.goal === 'object' ? (meta.goal as ChatGoal) : null;
+  const reflection = meta.reflectionOf as { id?: unknown; title?: unknown } | undefined;
+  const reflectionOf = reflection && str(reflection.id) ? { id: str(reflection.id)!, title: str(reflection.title) ?? '' } : undefined;
   return {
     id: snapshot.id,
     type: snapshot.type,
@@ -60,6 +65,7 @@ export function sessionFacts(snapshot: SessionSnapshot): SessionFacts {
     effort: str(meta.effort),
     projectDirectory: str(meta.projectDirectory),
     goal,
+    ...(reflectionOf ? { reflectionOf } : {}),
   };
 }
 
@@ -72,6 +78,8 @@ export interface SessionCapabilities {
   deliverables: boolean;
   resume: boolean;
   compact: boolean;
+  /** Open a reflection chat on it: any session but a reflection itself (a run can be read, not nudged). */
+  reflect: boolean;
 }
 
 const LIVE = new Set(['running', 'waiting-input']);
@@ -80,7 +88,8 @@ export function sessionCapabilities(facts: SessionFacts): SessionCapabilities {
   const chat = facts.type === 'chat';
   const native = chat && !facts.external;
   return {
-    goal: native && facts.topLevel,
+    // On a Claude Code or Codex chat the goal is the CLI's own /goal.
+    goal: chat && facts.topLevel && (native || !!goalAgent(facts)),
     // A chat with history of its own cannot move onto a CLI, nor off one.
     changeConnection: native,
     changeModel: chat && (facts.external === 'claude-code' || facts.external === 'codex'),
@@ -90,6 +99,7 @@ export function sessionCapabilities(facts: SessionFacts): SessionCapabilities {
     // The server refuses a completed or a running run; the button says so rather than failing.
     resume: facts.type === 'workflow' && !LIVE.has(facts.status) && facts.status !== 'completed',
     compact: native,
+    reflect: !facts.reflectionOf,
   };
 }
 
@@ -116,6 +126,7 @@ export function sessionActionItems(facts: SessionFacts, caps: SessionCapabilitie
   if (caps.browseFiles) items.push({ command: 'syndatis.session.browseFiles', label: '$(files) Browse Files…', description: facts.projectDirectory });
   if (caps.deliverables) items.push({ command: 'syndatis.openDeliverable', label: '$(file-media) Deliverables…', description: 'files its runs published for you' });
   if (caps.compact) items.push({ command: 'syndatis.session.compact', label: '$(fold) Compact Context Now' });
+  if (caps.reflect) items.push({ command: 'syndatis.session.reflect', label: '$(mirror) Reflect…', description: 'a chat that reads this session and can nudge it' });
   items.push(
     { command: 'syndatis.renameSession', label: '$(edit) Rename…' },
     { command: 'syndatis.generateSessionTitle', label: '$(sparkle) Generate Title from Transcript' },
@@ -138,28 +149,17 @@ export function effortLabel(effort: string): string {
 
 // ---- goals -----------------------------------------------------------------
 
-export type GoalMove = 'start' | 'edit' | GoalState | 'off';
+// The moves open from a goal's state are session-view's `goalMoves`, as the desktop's goal panel offers them.
+export { goalMoves, type GoalMove };
 
 /** "on hold" for a goal whose chat was stopped, else its state. */
 export function goalStateLabel(goal: Pick<ChatGoal, 'state' | 'stoppedAt'>): string {
   return goal.state === 'on' && goal.stoppedAt ? 'on hold' : goal.state;
 }
 
-/**
- * The moves open from a goal's state, as the desktop's goal panel offers
- * them: none yet → start; on → edit, pause, realized, abort; paused → resume
- * (on), abort; aborted or realized → back on. Every goal can be cleared.
- */
-export function goalMoves(goal: Pick<ChatGoal, 'state'> | null): GoalMove[] {
-  if (!goal) return ['start'];
-  switch (goal.state) {
-    case 'on':
-      return ['edit', 'paused', 'realized', 'aborted', 'off'];
-    case 'paused':
-      return ['on', 'edit', 'aborted', 'off'];
-    default:
-      return ['on', 'off'];
-  }
+/** The CLI whose own /goal a chat's goal is: Claude Code or Codex; undefined for a native chat. */
+export function goalAgent(facts: Pick<SessionFacts, 'external'>): CodingProvider | undefined {
+  return facts.external === 'claude-code' || facts.external === 'codex' ? facts.external : undefined;
 }
 
 const GOAL_MOVE_LABELS: Record<GoalMove, string> = {
@@ -263,15 +263,16 @@ export async function editGoal(deps: SessionActionDeps, arg: SessionArg, extra?:
   const s = await resolve(deps, arg);
   if (!s) return;
   if (!s.caps.goal) {
-    vscode.window.showInformationMessage('Only a top-level chat on a model connection can carry a goal.');
+    vscode.window.showInformationMessage('Only a top-level chat can carry a goal.');
     return;
   }
   const goal = extra && extra.goal !== undefined ? ((extra.goal as ChatGoal | null) ?? null) : s.facts.goal;
+  const agent = goalAgent(s.facts);
   const move = await vscode.window.showQuickPick(
-    goalMoves(goal).map((m) => ({ label: GOAL_MOVE_LABELS[m], move: m })),
+    goalMoves(goal, agent).map((m) => ({ label: GOAL_MOVE_LABELS[m], move: m })),
     {
       title: goal ? `Goal · ${goalStateLabel(goal)}` : 'Goal',
-      placeHolder: goal ? goal.text : 'While a goal is on, the chat is reminded of it whenever it stops, and decides for itself rather than asking.',
+      placeHolder: goal ? goal.text : goalDescription(agent),
     },
   );
   if (!move) return;
@@ -490,28 +491,95 @@ export async function compactNow(deps: SessionActionDeps, arg: SessionArg): Prom
   }
 }
 
+/** A pick in the Reflect menu: an existing reflection to open, or a new one (no id). */
+export interface ReflectionPick {
+  label: string;
+  description?: string;
+  id?: string;
+}
+
+/** What Reflect offers on a session that has reflections: a new one first, then the latest few. */
+export function reflectionPicks(reflections: ReflectionSummary[]): ReflectionPick[] {
+  return [
+    { label: '$(add) New Reflection', description: 'open another chat on this session' },
+    ...reflections.slice(0, 5).map((r) => ({ label: `$(mirror) Open ${r.title}`, description: r.status, id: r.id })),
+  ];
+}
+
+/**
+ * Open a reflection chat on a session: one that reads its status and whole
+ * history and can nudge it while it runs (a workflow run can be read, not
+ * nudged). A session with reflections offers the latest ones first.
+ */
+export async function reflectOn(deps: SessionActionDeps, arg: SessionArg): Promise<void> {
+  const s = await resolve(deps, arg);
+  if (!s) return;
+  if (!s.caps.reflect) {
+    vscode.window.showInformationMessage('This is a reflection chat already: reflect on the session it reflects on instead.');
+    return;
+  }
+  // A server without reflections lists none; creating one says why it failed.
+  const existing = await s.client.listReflections(s.facts.id).catch(() => [] as ReflectionSummary[]);
+  let id: string | undefined;
+  if (existing.length > 0) {
+    const pick = await vscode.window.showQuickPick(reflectionPicks(existing), {
+      title: `Reflections on “${s.facts.title}”`,
+      placeHolder: 'Open a reflection, or start a new one',
+    });
+    if (!pick) return;
+    id = pick.id;
+  }
+  try {
+    if (!id) {
+      id = await s.client.reflectOnSession(s.facts.id);
+      deps.refreshSessions();
+      await SessionRuntime.refreshReflections(s.facts.id);
+    }
+    await vscode.commands.executeCommand('syndatis.openSessionInEditor', id);
+  } catch (err) {
+    showError('open a reflection', err);
+  }
+}
+
 /** A file a session's runs published, opened in the browser; the link carries its own credential. */
-export async function showDeliverables(deps: SessionActionDeps, arg: SessionArg): Promise<void> {
+/**
+ * A session's deliverables, newest first unless the user sorted them
+ * otherwise (the sort row; `memory` keeps the choice). Typing filters.
+ */
+export async function showDeliverables(deps: SessionActionDeps, arg: SessionArg, memory?: vscode.Memento): Promise<void> {
   const id = sessionIdOf(arg) ?? deps.currentSessionId();
   const client = await deps.link.requireClient();
   if (!client || !id) return;
   try {
     const list = await client.listDeliverables(id);
-    type Pick = vscode.QuickPickItem & { href: string };
-    const picks: Pick[] = [
-      { label: '$(folder-opened) All deliverables', description: list.folder, href: list.folderHref },
-      ...list.entries.map((e) => ({
-        label: e.path,
-        description: `${formatSize(e.size)} · ${new Date(e.modified).toLocaleString()}`,
-        href: e.href,
-      })),
-    ];
-    const choice = await vscode.window.showQuickPick(picks, {
-      title: list.entries.length ? 'Open a deliverable in the browser' : 'Nothing published yet: open the (empty) folder?',
-      matchOnDescription: true,
-    });
-    if (!choice) return;
-    await openLink(client.linkUrl(choice.href));
+    type Pick = vscode.QuickPickItem & { href?: string };
+    let sort = rememberedSort(memory, 'session');
+    for (;;) {
+      const picks: Pick[] = [
+        { label: '$(folder-opened) All deliverables', description: list.folder, href: list.folderHref },
+        ...(list.entries.length > 1 ? [sortRow(sort)] : []),
+        ...sortDeliverables(list.entries, sort).map((e) => ({
+          label: e.path,
+          description: `${formatSize(e.size)} · ${new Date(e.modified).toLocaleString()}`,
+          href: e.href,
+        })),
+      ];
+      const choice = await vscode.window.showQuickPick(picks, {
+        title: list.entries.length ? 'Open a deliverable in the browser' : 'Nothing published yet: open the (empty) folder?',
+        placeHolder: list.entries.length ? 'Type to filter' : undefined,
+        matchOnDescription: true,
+      });
+      if (!choice) return;
+      if (choice.href !== undefined) {
+        await openLink(client.linkUrl(choice.href));
+        return;
+      }
+      const next = await pickSort(sort);
+      if (next) {
+        sort = next;
+        await rememberSort(memory, 'session', sort);
+      }
+    }
   } catch (err) {
     showError('list the deliverables', err);
   }

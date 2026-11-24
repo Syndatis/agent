@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Markdown from 'react-markdown';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 import rehypePrism from 'rehype-prism-plus';
 import remarkGfm from 'remark-gfm';
 
+import { useDeliverableSort } from '../hooks/useDeliverableSort';
 import {
   DELIVERABLES_DIR,
   deliverableUrl,
@@ -16,7 +17,10 @@ import {
   type ProjectFileEntry,
   type ProjectReadResult,
 } from '../lib/api';
+import { relativeTime } from '../lib/dashboard-format';
+import { arrangeDeliverables, noMatchesText } from '../lib/deliverable-sort';
 
+import DeliverableListControls from './DeliverableListControls';
 import styles from './ProjectFolderView.module.css';
 
 import 'prismjs/themes/prism.css';
@@ -131,8 +135,12 @@ export function isDeliverablePath(p: string): boolean {
   return `/${p.replace(/\\/g, '/')}`.includes(`/${DELIVERABLES_DIR}/`);
 }
 
-function withScripts(url: string): string {
-  return `${url}${url.includes('?') ? '&' : '?'}scripts=1`;
+/**
+ * A deliverable link as framed or opened: the server runs a page's scripts
+ * unless the link carries `?scripts=0`.
+ */
+function linkWithScripts(url: string, on: boolean): string {
+  return on ? url : `${url}${url.includes('?') ? '&' : '?'}scripts=0`;
 }
 
 /** A rendered HTML page or PDF: its source (a deliverable link, or an object URL of the raw bytes). */
@@ -172,8 +180,8 @@ export function writeDeliverablesOnly(on: boolean): void {
 }
 
 /**
- * Render a loaded file: HTML in a sandboxed frame (scripts off unless the
- * user turns them on), PDF in the browser's viewer, markdown rendered, other
+ * Render a loaded file: HTML in a sandboxed frame (a deliverable's scripts
+ * on, a plain project file's off, until the user flips them), PDF in the browser's viewer, markdown rendered, other
  * text with Prism, images inline.
  */
 function FileContent({
@@ -201,7 +209,7 @@ function FileContent({
     }
     // No allow-same-origin: the page gets an opaque origin, so even with its
     // scripts on it cannot reach this app's storage or the API.
-    const src = allowScripts && !frame.objectUrl ? withScripts(frame.src) : frame.src;
+    const src = frame.objectUrl ? frame.src : linkWithScripts(frame.src, allowScripts);
     return (
       <iframe
         key={`${src}|${allowScripts ? 1 : 0}`}
@@ -301,6 +309,8 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId, 
   const deliverablesOnly = controlled ?? ownDeliverablesOnly;
   const [deliverables, setDeliverables] = useState<DeliverablesList | null>(null);
   const [folderLink, setFolderLink] = useState<string | null>(null);
+  const [deliverableSort, setDeliverableSort] = useDeliverableSort('folder');
+  const [deliverableQuery, setDeliverableQuery] = useState('');
   // The latest openFile call; an older one finishing late must not win.
   const openSeq = useRef(0);
   const rootSeq = useRef(0);
@@ -348,6 +358,7 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId, 
     setEntries([]);
     setDeliverables(null);
     setFolderLink(null);
+    setDeliverableQuery('');
     setPoppedOut(false);
   }, [root, sessionId]);
 
@@ -390,6 +401,9 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId, 
         }
         if (!current()) return;
         setLink(url);
+        // A deliverable runs its scripts, as its link does in any browser; a
+        // plain project file's bytes stay inert until the user asks.
+        setAllowScripts(url !== null);
         const kind = previewKind(entry.name);
         if (kind === 'html' || kind === 'pdf') {
           const src = url ?? await projectFileObjectUrl(entry.path, sessionId, kind);
@@ -426,7 +440,7 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId, 
       window.open(wrapper, '_blank', 'noopener,noreferrer');
       return;
     }
-    const target = link ? (allowScripts && frame && !frame.pdf ? withScripts(link) : link) : frame?.src;
+    const target = link ? (frame && !frame.pdf ? linkWithScripts(link, allowScripts) : link) : frame?.src;
     if (target) window.open(target, '_blank', 'noopener,noreferrer');
   }, [link, frame, allowScripts]);
 
@@ -441,7 +455,8 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId, 
     }
   }, [link]);
 
-  const fileRow = (e: ProjectFileEntry, depth: number, label = e.name, href?: string) => (
+  // `modified` (a deliverable's) shows beside the name; the name alone is the row's accessible name.
+  const fileRow = (e: ProjectFileEntry, depth: number, label = e.name, href?: string, modified?: string) => (
     <button
       key={e.path}
       type="button"
@@ -452,7 +467,18 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId, 
       <span className={styles.caret} />
       <span className={styles.icon}>📄</span>
       <span className={styles.name} title={label}>{label}</span>
+      {modified && (
+        <time className={styles.when} dateTime={modified} title={new Date(modified).toLocaleString()} aria-hidden="true">
+          {relativeTime(modified)}
+        </time>
+      )}
     </button>
+  );
+
+  const deliverableEntries = deliverables?.entries;
+  const arrangedDeliverables = useMemo(
+    () => arrangeDeliverables(deliverableEntries ?? [], { sort: deliverableSort, query: deliverableQuery }),
+    [deliverableEntries, deliverableSort, deliverableQuery],
   );
 
   const tree = deliverablesOnly ? (
@@ -464,7 +490,21 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId, 
           No deliverables yet. Files shared by your agents will appear here.
         </div>
       )}
-      {deliverables?.entries.map((d) =>
+      {deliverables && (deliverables.entries.length > 1 || deliverableQuery.trim() !== '') && (
+        <DeliverableListControls
+          className={styles.deliverableControls}
+          sort={deliverableSort}
+          onSortChange={setDeliverableSort}
+          query={deliverableQuery}
+          onQueryChange={setDeliverableQuery}
+          shown={arrangedDeliverables.length}
+          total={deliverables.entries.length}
+        />
+      )}
+      {deliverables && deliverables.entries.length > 0 && arrangedDeliverables.length === 0 && (
+        <div className={styles.hint}>{noMatchesText(deliverableQuery)}</div>
+      )}
+      {deliverables && arrangedDeliverables.map((d) =>
         fileRow(
           {
             name: d.path.split('/').pop() ?? d.path,
@@ -475,6 +515,7 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId, 
           0,
           d.path,
           d.href,
+          d.modified,
         ),
       )}
       {deliverables?.truncated && <div className={styles.hint}>Showing the first 500 files. Open the folder to browse all deliverables.</div>}

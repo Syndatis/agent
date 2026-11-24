@@ -1,5 +1,5 @@
-import OpenAILLMExecutor from '../../src/classes/OpenAILLMExecutor';
 import type { Response, Tool, ToolCall } from '../../src/classes/LLMExecutor';
+import OpenAILLMExecutor from '../../src/classes/OpenAILLMExecutor';
 import { getToolAbortSignal } from '../../src/lib/tool-abort';
 import { mapToolCalls } from '../../src/lib/tool-batch';
 

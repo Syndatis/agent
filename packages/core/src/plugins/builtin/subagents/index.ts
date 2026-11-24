@@ -15,7 +15,7 @@
  */
 import path from 'node:path';
 
-import { withGuidelines, type GuidedInstruction } from '../../../agents/delegation-guidelines.js';
+import { ASSIGNMENT_CHECKLIST, guidelineNotice, withGuidelines, type GuidedInstruction } from '../../../agents/delegation-guidelines.js';
 import {
   listSpawnablePersonas,
   personaConnection,
@@ -117,9 +117,12 @@ function describeCatalogueEntry(e: SubagentCatalogueEntry): string {
 
 /** What a delegation's result says about the guidelines and knowledge-base entries it was given. */
 export function guidelinesAdded(guided: GuidedInstruction): Record<string, unknown> {
-  const knowledge = guided.knowledge?.length ? { knowledgeAdded: guided.knowledge } : {};
-  if (guided.applied.length > 0) return { guidelinesAdded: guided.applied.map((g) => g.title), guidelines: guided.note, ...knowledge };
-  return { ...(guided.note ? { guidelines: guided.note } : {}), ...knowledge };
+  return {
+    ...(guided.applied.length ? { guidelinesAdded: guided.applied.map((g) => g.title) } : {}),
+    ...(guided.note ? { guidelines: guided.note } : {}),
+    ...(guided.fallback ? { guidelinesLevel: 'warning' } : {}),
+    ...(guided.knowledge?.length ? { knowledgeAdded: guided.knowledge } : {}),
+  };
 }
 
 /** A `todo` argument as an element reference, or undefined when none was given. */
@@ -149,9 +152,8 @@ export function createSubagentsPlugin(): NativePlugin {
         name: 'instruction',
         type: 'string',
         description:
-          'The assignment, stated so it can be carried out with no follow-up questions: the ' +
-          'goal, the relevant paths or context, any constraints, and exactly what the report ' +
-          'should contain. Be specific — vague assignments come back vague.',
+          'The assignment, stated so it can be carried out with no follow-up questions. ' +
+          ASSIGNMENT_CHECKLIST,
         required: true,
       },
       {
@@ -199,7 +201,7 @@ export function createSubagentsPlugin(): NativePlugin {
           instruction: guided.instruction,
           workingDirectory,
           host,
-          ...(guided.note ? { guidelinesNote: guided.note } : {}),
+          guidelinesNote: guidelineNotice(guided),
           ...(todoRef(args.todo) ? { todo: todoRef(args.todo) } : {}),
         });
 
@@ -240,7 +242,7 @@ export function createSubagentsPlugin(): NativePlugin {
           type: 'object',
           properties: {
             persona: { type: 'string', description: 'Id of the persona to run.' },
-            instruction: { type: 'string', description: 'The complete, self-contained assignment.' },
+            instruction: { type: 'string', description: `The complete, self-contained assignment. ${ASSIGNMENT_CHECKLIST}` },
             description: {
               type: 'string',
               description: 'One short line naming this assignment; it titles its box in the transcript.',
@@ -306,7 +308,7 @@ export function createSubagentsPlugin(): NativePlugin {
               workingDirectory,
               host,
               readOnly: true,
-              ...(guided.note ? { guidelinesNote: guided.note } : {}),
+              guidelinesNote: guidelineNotice(guided),
               ...(todo ? { todo } : {}),
             });
             if (result.ok) {
@@ -379,9 +381,8 @@ export function createSubagentsPlugin(): NativePlugin {
         name: 'instruction',
         type: 'string',
         description:
-          'The assignment, stated so it can be carried out with no follow-up questions: the ' +
-          'goal, the relevant paths and context, any constraints, and exactly what the report ' +
-          'should contain. For remote work, name the authorized host and commands or operations, ' +
+          'The assignment, stated so it can be carried out with no follow-up questions. ' +
+          ASSIGNMENT_CHECKLIST + ' For remote work, name the authorized host and commands or operations, ' +
           'whether remote writes are allowed, and whether SSH or a native remote protocol is required. ' +
           'Preserve explicit user restrictions; do not infer a network prohibition from the sandbox.',
         required: true,
@@ -432,7 +433,8 @@ export function createSubagentsPlugin(): NativePlugin {
         description:
           'The model to run on: an id or short name from list_coding_models (a name the user ' +
           "used, like 'astra' or 'opus', is resolved against that list). Omit for the " +
-          "executor's default (Codex defaults to Sol 6.1 / gpt-6.1-sol). Do NOT reach for an " +
+          "executor's default (Codex defaults to Sol 6.2 / gpt-6.2-sol; 'astra' resolves to " +
+          "gpt-6.2-astra). Do NOT reach for an " +
           "expensive model such as 'astra' on your own initiative — pass it only when the user " +
           'explicitly asked for that model by name; its cost is prohibitive.',
         required: false,
@@ -442,7 +444,7 @@ export function createSubagentsPlugin(): NativePlugin {
         type: 'string',
         description:
           "Reasoning effort, from the model's list in list_coding_models (e.g. low, medium, " +
-          "high, xhigh, max). Omit for the model's default.",
+          "high, xhigh, max). Omit for the default: high on Codex, the model's own on Claude Code.",
         required: false,
       },
     ],
@@ -487,6 +489,7 @@ export function createSubagentsPlugin(): NativePlugin {
           provider: providerRaw,
           instruction: guided.instruction,
           access: accessRaw,
+          guidelinesNote: guidelineNotice(guided),
           title,
           directory,
           model,

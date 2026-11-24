@@ -226,6 +226,64 @@ not know to exclude the new type values from claim browsing. Rollback needs
 to account for that behavior; do not describe downgrade as full semantic
 compatibility. There is no separate directory store to migrate or back up.
 
+## Repository skills
+
+A repository can carry skills of its own, in the folders Claude Code and Codex
+read them from: `.claude/skills/<name>/SKILL.md`, `.agents/skills/<name>/SKILL.md`
+and `.codex/skills/<name>/SKILL.md`, in the checkout's root and every folder
+down to the session's working directory (the home directory is never one of
+them). Code: `packages/core/src/services/repo-skills/`.
+
+**Nothing from a repository is offered until the user approves it.** Each
+skill folder is scanned first (`scan.ts`): every text file, line by line, for
+a download piped into a shell, decoded text that is run, recursive deletes of
+a root, home or parent directory, disk wipes, remote shells, credential and
+key files, data sent out (`env | curl`, uploads of `.env` or keys, webhook
+and paste services), instructions to drop the model's other instructions or
+to keep something from the user, invisible or text-reversing Unicode, login
+or sudo changes (high); `sudo`, shell-startup and cron changes, destructive
+git, bare IP addresses, HTML comments in Markdown, long encoded blobs, binary
+files and links (medium); network use, package installs and run-time code
+(low, counted only). It is pattern matching and says so: a clean scan is not
+a proof of safety.
+
+**A chat the user started asks before its turn** when the repository has a
+skill with no decision at its current contents: the question lists each
+skill, its `SKILL.md`, its description and the medium and high findings with
+file and line, and offers *Don't load* (first, so anything that answers a
+question automatically loads nothing), *Load the N without warnings*,
+*Load all* and *Not now* (nothing recorded; asked again in the next chat).
+A goal reminder does not ask. Stop withdraws the question and records
+nothing. A Claude Code or Codex session the user started asks the same way;
+one an agent started never asks.
+
+Decisions are stored in `~/.synagent/repo-skills.json`
+(`SYNDATIS_REPO_SKILLS_FILE` overrides it), keyed by the skill folder's real
+path and bound to a SHA-256 of every path and byte in the folder: a skill
+whose files change is asked about again and is not offered meanwhile. To
+change your mind about a skill, delete its entry from that file.
+
+**What an approved skill does.** It is listed in the skill catalogue under
+"Repository skills" with its `SKILL.md` path, for chats, personas, workflow
+states and coding sessions alike. It is applied (its body in the prompt, as
+a knowledge-base skill is) on `/skill <name>`, `/<name>`, or `skill_use`
+with its name or id; naming it in passing does not apply it, since repository
+skill names are often plain words. `skill_list` and `skill_read` include
+approved repository skills. None of this needs the knowledge base: the
+skills are files. Files are not copied anywhere; paths in a skill are
+relative to its own folder, and the platform never runs them. A workflow
+with no working directory of its own sees none.
+
+**The CLIs' own loading is held to the same decisions.** Claude Code lists
+`.claude/skills` by itself on runs that load the project's settings
+(workspace-write): a `PreToolUse` hook on `Skill` refuses an unapproved one,
+telling the model why. Codex lists `.agents/skills` by itself: each
+unapproved one is switched off with `-c skills.config=[{path=…,enabled=false}]`,
+which keeps the user's own `[[skills.config]]` entries from
+`~/.codex/config.toml` (checked on codex-cli 0.169 with `skills/list`). The
+shared catalogue leaves out the folder each CLI lists itself.
+`SYNDATIS_REPO_SKILLS_DISABLED=1` switches repository skills off.
+
 ## Configuration and verification
 
 In `~/.synagent/plugins/knowledge-base.json`:

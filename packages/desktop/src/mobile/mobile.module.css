@@ -608,6 +608,93 @@
 .stop:active {
   background: var(--error-text);
 }
+/* The steer switch, pressed: the next message goes into the running turn. */
+.steer[data-on='true'] {
+  background: var(--primary-light);
+  border-color: var(--primary);
+  color: var(--primary-dark);
+}
+.steer:disabled {
+  opacity: 0.5;
+}
+
+/* ---- what a busy chat holds, above the composer ---- */
+.queuedStrip {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 30vh;
+  overflow-y: auto;
+  padding: 4px 8px;
+  border-top: 1px solid #e5e9ee;
+  background: var(--bg-secondary);
+}
+.queuedItem {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 36px;
+  min-width: 0;
+  font-size: 13px;
+}
+.queuedMode {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: var(--badge-bg-default);
+  color: var(--badge-text-default);
+  font-size: 11px;
+  font-weight: 600;
+}
+.queuedMode[data-mode='steer'] {
+  background: var(--primary-light);
+  color: var(--primary-dark);
+}
+.queuedText {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.queuedNote {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* the top of a chat opened at its last turns: what came before, on request */
+.earlier {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 40px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* how a message sent while the agent worked reached it */
+.userMarks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 4px;
+  white-space: normal;
+}
+.userMark {
+  flex: none;
+  padding: 0 7px;
+  border-radius: 10px;
+  background: var(--badge-bg-info);
+  color: var(--badge-text-info);
+  font-size: 11px;
+  font-weight: 600;
+}
+.userMark[data-mode='steer'] {
+  background: var(--bg-primary);
+  color: var(--primary-dark);
+}
 .mic {
   appearance: none;
   flex: none;
@@ -674,6 +761,12 @@
 }
 
 /* ---- human input ---- */
+.questionPrompt {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 45vh;
+  overflow-y: auto;
+}
 .question {
   background: var(--warning-light);
   border-top: 1px solid var(--border-color);

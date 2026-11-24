@@ -4,7 +4,9 @@
  * The phone's shell: it opens on Now, switches tabs, badges the tasks that
  * need the user, and asks for the browser's speech engine only when the user
  * opted in. A low disk is said on Now and opens the disk screen; Settings
- * opens the desktop's editors as screens; Sessions opens every project.
+ * opens the desktop's editors as screens; Projects lists the projects and
+ * opens a project's page, whose back button and Android's back gesture both
+ * return to what was open before.
  */
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
@@ -28,6 +30,17 @@ vi.mock('../../src/lib/api', async (importOriginal) => ({
   listArtifacts: vi.fn(async () => ({ artifacts: [] })),
   getConnections: vi.fn(async () => []),
   getWorkspaceOverview: vi.fn(async () => ({ generatedAt: '2026-11-16T12:00:00.000Z', projects: [], sessions: [], historyLimits: { chats: 100, workflows: 100 }, historyMayBeTruncated: false })),
+  getProjectOverview: vi.fn(async () => ({
+    generatedAt: '2026-11-16T12:00:00.000Z', projects: [], historyLimits: { chats: 100, workflows: 100 }, historyMayBeTruncated: false,
+    sessions: [
+      { id: 's_combat', kind: 'codex', title: 'Fix the parry window', projectId: 'rpg', taskId: 'rpg:combat', status: 'error', updatedAt: '2026-11-16 11:00:00', summary: '' },
+      { id: 's_default', kind: 'chat', title: 'Plan the release', projectId: 'rpg', taskId: 'rpg:default', status: 'idle', updatedAt: '2026-11-16 10:00:00', summary: '' },
+    ],
+  })),
+  getPersonas: vi.fn(async () => []),
+  getDefaultConnectionId: vi.fn(async () => null),
+  listWorkflows: vi.fn(async () => []),
+  getExecutorModels: vi.fn(async () => ({ models: [], efforts: [] })),
   getDiskStatus: vi.fn(async () => ({
     enabled: true,
     config: { enabled: true, thresholdPercent: 5, checkMinutes: 5, paths: [], workingDirectories: true, kinds: [], minAgeMinutes: 60, cooldownMinutes: 60 },
@@ -37,7 +50,7 @@ vi.mock('../../src/lib/api', async (importOriginal) => ({
 }));
 
 // Imported after vi.mock above so the shell picks up the mocks.
-import { getDashboard } from '../../src/lib/api';
+import { getDashboard, listProjects, type ProjectWithTasks } from '../../src/lib/api';
 import { noSpeech } from '../../src/lib/speech';
 import { notificationStorageKey } from '../../src/lib/useCompletionNotifications';
 import { MobileApp } from '../../src/mobile/MobileApp';
@@ -110,9 +123,50 @@ describe('MobileApp', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Connections/ }));
     expect(await screen.findByTestId('m-manage-connections')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(await screen.findByTestId('mobile-settings')).toBeTruthy();
+  });
 
-    fireEvent.click(await screen.findByRole('button', { name: /^Sessions/ }));
-    fireEvent.click(await screen.findByTestId('m-projects'));
-    expect(await screen.findByText('Projects')).toBeTruthy();
+  it("lists the projects with their tasks, opens a project's page, and Back returns from each screen in turn", async () => {
+    const task = (slug: string, name: string) => ({ id: `rpg:${slug}`, projectId: 'rpg', name, archived: false, builtin: slug === 'default', createdAt: '', updatedAt: '' });
+    const general = { id: 'general', name: 'General', archived: false, builtin: true, createdAt: '', updatedAt: '', tasks: [{ ...task('default', 'Default'), id: 'general:default', projectId: 'general' }] };
+    const rpg = { id: 'rpg', name: 'RPG engine', archived: false, builtin: false, createdAt: '', updatedAt: '', defaultDirectory: '/home/me/rpg', tasks: [task('default', 'Default'), task('combat', 'Combat')] };
+    const archived = { ...rpg, id: 'old', name: 'Old thing', archived: true };
+    vi.mocked(listProjects).mockResolvedValue([general, rpg, archived] as ProjectWithTasks[]);
+    try {
+      render(<MobileApp detectSpeech={async () => noSpeech} />);
+      fireEvent.click(screen.getByRole('button', { name: /^Projects/ }));
+      await screen.findByTestId('mobile-projects');
+      const cards = await screen.findAllByTestId('m-project');
+      // Archived projects are left out; the dashboard's task that needs the user is counted on General.
+      expect(cards.map((c) => c.querySelector('button')?.textContent)).toEqual(['General1 needs you', 'RPG engine/home/me/rpg']);
+      expect(screen.getByRole('button', { name: 'Combat' })).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: /^RPG engine/ }));
+      await screen.findByTestId('mobile-project');
+      const sections = await screen.findAllByTestId('m-task-section');
+      expect(sections.map((s) => s.querySelector('h2')?.textContent)).toEqual(['Combat', 'Default']);
+      expect(sections[0].textContent).toContain('Fix the parry window');
+      expect(sections[0].textContent).toContain('Failed');
+
+      // A new session from the Combat task is filed under it; its Back returns to the page.
+      fireEvent.click(screen.getByRole('button', { name: 'New session in Combat' }));
+      await screen.findByTestId('mobile-launcher');
+      await waitFor(() => expect((screen.getByLabelText('Task') as HTMLSelectElement).value).toBe('rpg:combat'));
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+      await screen.findByTestId('mobile-project');
+
+      // The page's Back returns to the Projects tab.
+      fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+      expect(await screen.findByTestId('mobile-projects')).toBeTruthy();
+
+      // Android's back gesture closes the page too.
+      fireEvent.click(screen.getByRole('button', { name: 'Combat' }));
+      await screen.findByTestId('mobile-project');
+      expect(await screen.findAllByTestId('m-task-section')).toHaveLength(1);
+      window.history.back();
+      expect(await screen.findByTestId('mobile-projects')).toBeTruthy();
+    } finally {
+      vi.mocked(listProjects).mockResolvedValue([]);
+    }
   });
 });

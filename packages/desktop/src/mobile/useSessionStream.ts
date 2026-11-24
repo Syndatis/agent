@@ -13,6 +13,7 @@ import {
   pushOptimisticUser,
   removeOptimisticUser,
   seedFromSnapshot,
+  type DeliveryMode,
   type SessionAttachment,
   type SessionEventLike,
   type SessionSnapshotLike,
@@ -21,8 +22,10 @@ import {
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 
 import {
+  cancelQueuedMessage,
   compactSession,
   getAgentSession,
+  getEarlierEvents,
   interruptSession,
   provideSessionInput,
   resumeSession,
@@ -30,6 +33,7 @@ import {
   subscribeSession,
   type SessionSnapshot,
 } from '../lib/api';
+import { EarlierHistory, type EarlierPage } from '../lib/earlier-history';
 
 import { splitAttachments } from './attachments';
 
@@ -43,6 +47,22 @@ export const REPLAY_QUIET_MS = 1500;
  */
 export const REPLAY_RENDER_MS = 200;
 
+/**
+ * A session opens at its last few turns, at most this many events: a Codex
+ * chat replayed whole was 19,000 events and 10 MB even in outline, and the
+ * phone took minutes to take it in. Earlier turns load a page at a time.
+ */
+export const REPLAY_WINDOW = { turns: 3, events: 800 } as const;
+export const EARLIER_PAGE = { turns: 10, events: 800 } as const;
+
+/** The history before the window: being loaded, or why it could not be. */
+export interface EarlierState {
+  loading: boolean;
+  error: string | null;
+  /** Counts the pages taken in, so a view can keep its scroll position across one. */
+  generation: number;
+}
+
 export interface SessionStream {
   state: ViewState;
   snapshot: SessionSnapshot | null;
@@ -55,8 +75,18 @@ export interface SessionStream {
    * flight, so the screen says so instead of looking like a running chat.
    */
   replaying: boolean;
-  /** Resolves true once the server took the message; false after a failure the stream reported. */
-  send(text: string, attachments?: SessionAttachment[]): Promise<boolean>;
+  /** Loading what came before the window (`state.earlierBefore` says there is some). */
+  earlier: EarlierState;
+  loadEarlier(): Promise<void>;
+  /**
+   * Resolves true once the server took the message; false after a failure
+   * the stream reported. `delivery` is for a busy chat: the message waits
+   * (queue) or goes into the running turn (steer), and is shown in
+   * `state.queued` rather than echoed until it is delivered.
+   */
+  send(text: string, attachments?: SessionAttachment[], delivery?: DeliveryMode): Promise<boolean>;
+  /** Take back a message the busy chat has not delivered yet. */
+  cancelQueued(queueId: string): Promise<void>;
   answer(option: string, params?: Record<string, unknown>): Promise<void>;
   interrupt(): Promise<void>;
   compact(): Promise<void>;
@@ -80,6 +110,10 @@ export function useSessionStream(sessionId: string, options: SessionStreamOption
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [replaying, setReplaying] = useState(true);
+  // What the stream delivered and the earlier pages loaded, for a rebuild with the next page.
+  const history = useRef(new EarlierHistory());
+  const [earlier, setEarlier] = useState<EarlierState>({ loading: false, error: null, generation: 0 });
+  const earlierLoading = useRef(false);
 
   useEffect(() => {
     stateRef.current = initialState();
@@ -112,6 +146,9 @@ export function useSessionStream(sessionId: string, options: SessionStreamOption
     let cancelled = false;
     let unsub: (() => void) | undefined;
     setReplaying(true);
+    history.current.reset();
+    earlierLoading.current = false;
+    setEarlier({ loading: false, error: null, generation: 0 });
     // The server marks the end of its replay; failing that (an older server,
     // a dropped stream), a pause in the flow of replayed events ends it too.
     let quiet: ReturnType<typeof setTimeout> | undefined;
@@ -143,6 +180,7 @@ export function useSessionStream(sessionId: string, options: SessionStreamOption
       sessionId,
       (event) => {
         if (cancelled) return;
+        history.current.hold(event as SessionEventLike);
         if (event.type === 'replay_complete') {
           if (quiet) clearTimeout(quiet);
           // It carries the session's status as the replay ends.
@@ -158,8 +196,9 @@ export function useSessionStream(sessionId: string, options: SessionStreamOption
       () => {
         // EventSource reconnects by itself; a banner per attempt would only flicker.
       },
-      // Finished subagent runs come closed, long results cut: a phone took minutes on a full replay.
-      { outline: true },
+      // Finished subagent runs come closed, long results cut, and only the
+      // last few turns: a phone took minutes on a full replay.
+      { outline: true, window: REPLAY_WINDOW.turns, windowEvents: REPLAY_WINDOW.events },
     )
       .then((u) => {
         if (cancelled) u();
@@ -176,22 +215,49 @@ export function useSessionStream(sessionId: string, options: SessionStreamOption
     };
   }, [sessionId]);
 
-  const send = useCallback(
-    async (text: string, attachments?: SessionAttachment[]) => {
-      const files = attachments && attachments.length > 0 ? attachments : undefined;
-      const id = pushOptimisticUser(stateRef.current!, text, files ? splitAttachments(files) : undefined);
+  // The page before the window, taken in by rebuilding the projection; a live
+  // event that arrives meanwhile is held, so the rebuild has it too.
+  const loadEarlier = useCallback(async () => {
+    const before = stateRef.current!.earlierBefore;
+    if (!before || earlierLoading.current) return;
+    earlierLoading.current = true;
+    setEarlier((e) => ({ ...e, loading: true, error: null }));
+    try {
+      const page = await getEarlierEvents(sessionId, before, EARLIER_PAGE.turns, EARLIER_PAGE.events);
+      // Another session opened meanwhile, or the stream started over.
+      if (stateRef.current!.earlierBefore !== before) return;
+      stateRef.current = history.current.rebuild(snapshot as SessionSnapshotLike | null, page as EarlierPage);
+      setEarlier((e) => ({ loading: false, error: null, generation: e.generation + 1 }));
       bump();
+    } catch (err) {
+      setEarlier((e) => ({ ...e, loading: false, error: err instanceof Error ? err.message : 'Failed to load earlier messages' }));
+    } finally {
+      earlierLoading.current = false;
+    }
+  }, [sessionId, snapshot]);
+
+  // A chat takes a message while it works; an idle one ignores how and starts a turn.
+  const takesWhileBusy = snapshot?.type === 'chat';
+  const send = useCallback(
+    async (text: string, attachments?: SessionAttachment[], delivery?: DeliveryMode) => {
+      const files = attachments && attachments.length > 0 ? attachments : undefined;
+      // A busy chat holds the message (state.queued) until it is delivered: no echo.
+      const id = delivery ? undefined : pushOptimisticUser(stateRef.current!, text, files ? splitAttachments(files) : undefined);
+      if (id) bump();
       try {
-        await sendSessionMessage(sessionId, text, files);
+        // A chat that turned busy before this client heard of it queues the message rather than refusing it.
+        await sendSessionMessage(sessionId, text, files, undefined, delivery ?? (takesWhileBusy ? 'queue' : undefined));
         return true;
       } catch (err) {
-        removeOptimisticUser(stateRef.current!, id);
-        bump();
+        if (id) {
+          removeOptimisticUser(stateRef.current!, id);
+          bump();
+        }
         setError(err instanceof Error ? err.message : 'Failed to send');
         return false;
       }
     },
-    [sessionId],
+    [sessionId, takesWhileBusy],
   );
 
   const wrap = useCallback(
@@ -215,9 +281,13 @@ export function useSessionStream(sessionId: string, options: SessionStreamOption
     () => wrap('Failed to stop', () => interruptSession(sessionId, 'User interrupt'))(),
     [sessionId, wrap],
   );
+  const cancelQueued = useCallback(
+    (queueId: string) => wrap('Failed to take the message back', () => cancelQueuedMessage(sessionId, queueId))(),
+    [sessionId, wrap],
+  );
   const compact = useCallback(() => wrap('Failed to compact', () => compactSession(sessionId))(), [sessionId, wrap]);
   const resume = useCallback(() => wrap('Failed to resume', () => resumeSession(sessionId))(), [sessionId, wrap]);
   const clearError = useCallback(() => setError(null), []);
 
-  return { state: stateRef.current, snapshot, loading, error, replaying, send, answer, interrupt, compact, resume, clearError };
+  return { state: stateRef.current, snapshot, loading, error, replaying, earlier, loadEarlier, send, cancelQueued, answer, interrupt, compact, resume, clearError };
 }

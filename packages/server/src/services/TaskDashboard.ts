@@ -232,6 +232,7 @@ export class TaskDashboard {
   private readonly reports = new Map<string, TaskStatusReport>();
   private readonly reporting = new Map<string, Promise<TaskStatusReport>>();
   private chatPending?: Promise<string>;
+  private chatId?: string;
 
   constructor(
     private readonly sessions: DashboardSessions,
@@ -254,7 +255,8 @@ export class TaskDashboard {
         title: snapshot.title ?? snapshot.id,
         ...registry.resolveScope({ projectId: str(meta.projectId), taskId: str(meta.taskId) }),
         status: snapshot.status,
-        parentId: str(meta.parentSessionId),
+        // A reflection chat belongs to the task of the session it reflects on.
+        parentId: str(meta.parentSessionId) ?? str((meta.reflectionOf as { id?: unknown } | undefined)?.id),
         projectDirectory: str(meta.projectDirectory),
         createdAt: ms(snapshot.createdAt),
         updatedAt: Math.max(ms(snapshot.updatedAt), ms(lastEvent)),
@@ -276,7 +278,7 @@ export class TaskDashboard {
       ...registry.resolveScope({ projectId: head.projectId, taskId: head.taskId }),
       // Stored as running but not loaded: a restart cut it off.
       status: BUSY.has(head.status) ? 'interrupted' : head.status,
-      parentId: head.parentSessionId,
+      parentId: head.parentSessionId ?? head.reflectionOf?.id,
       projectDirectory: head.projectDirectory,
       createdAt: ms(head.createdAt),
       updatedAt: ms(head.updatedAt),
@@ -733,16 +735,22 @@ export class TaskDashboard {
    * The dashboard's own chat: a coordinator filed under General, working in a
    * directory of its own rather than any project's, kept across reloads.
    */
-  chat(): Promise<string> {
-    this.chatPending ??= this.findOrCreateChat().finally(() => {
-      this.chatPending = undefined;
-    });
-    return this.chatPending;
+  chat(restartFrom?: string): Promise<string> {
+    if (!restartFrom && this.chatPending) return this.chatPending;
+    const pending = Promise.resolve(this.chatPending).catch(() => undefined)
+      .then(() => this.findOrCreateChat(restartFrom))
+      .finally(() => {
+        if (this.chatPending === pending) this.chatPending = undefined;
+      });
+    this.chatPending = pending;
+    return pending;
   }
 
-  private async findOrCreateChat(): Promise<string> {
-    const existing = await this.store?.getState(CHAT_STATE_KEY);
-    if (existing && (await this.sessions.getOrResumeSession(existing).catch(() => null))) return existing;
+  private async findOrCreateChat(restartFrom?: string): Promise<string> {
+    const existing = this.store ? await this.store.getState(CHAT_STATE_KEY) : this.chatId;
+    // A retry or another tab may still name the chat that was just replaced.
+    const restarting = existing !== undefined && existing === restartFrom;
+    if (existing && !restarting && await this.sessions.getOrResumeSession(existing)) return existing;
     const directory = path.join(FileService.getSynagentDir(), 'dashboard');
     await mkdir(directory, { recursive: true });
     const id = await this.sessions.createChatSession({
@@ -752,7 +760,15 @@ export class TaskDashboard {
       taskId: 'general:default',
       projectDirectory: directory,
     });
-    await this.store?.setState(CHAT_STATE_KEY, id);
+    if (this.store) {
+      await this.sessions.getSession(id)?.flush();
+      if ((await this.store.listSessionHeads([id])).length === 0) {
+        throw new DashboardError('Could not save the dashboard chat.', 503);
+      }
+      await this.store.setState(CHAT_STATE_KEY, id);
+    }
+    this.chatId = id;
+    if (restarting) this.sessions.getSession(existing)?.interrupt('The user restarted the dashboard chat.');
     return id;
   }
 }

@@ -25,6 +25,13 @@ test('an open chat not saved yet is listed, newest first, with its scope', () =>
   });
 });
 
+test('an open reflection chat names the session it reflects on', () => {
+  const [mirror] = withOpenChats([], [open('sess_mirror', 'chat', '2026-09-29T21:00:00.000Z', {
+    metadata: { reflectionOf: { id: 'sess_saved', title: 'Saved chat' } },
+  })]);
+  expect(mirror.reflectionOf).toEqual({ id: 'sess_saved', title: 'Saved chat' });
+});
+
 test('a saved chat is not listed twice, and workflows are not chats', () => {
   const merged = withOpenChats(saved, [
     open('sess_saved', 'chat', '2026-09-29T20:05:00.000Z', { title: 'Saved chat' }),

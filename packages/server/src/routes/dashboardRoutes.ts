@@ -35,6 +35,16 @@ export function createDashboardRouter(dashboard: TaskDashboard): Router {
     }
   });
 
+  router.post('/chat/restart', async (req, res, next) => {
+    try {
+      const sessionId = req.body?.sessionId;
+      if (typeof sessionId !== 'string' || !sessionId.trim()) throw new DashboardError('A dashboard chat session ID is required.', 400);
+      res.json({ sessionId: await dashboard.chat(sessionId.trim()) });
+    } catch (err) {
+      fail(res, err, next);
+    }
+  });
+
   router.post('/tasks/:id/pause', async (req, res, next) => {
     try {
       res.json({ pause: await dashboard.pause(req.params.id) });

@@ -2,6 +2,7 @@ import type { Instrumentation } from '@syndatis-agent/core/lib/instrumentation';
 
 import type { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 
+import type { DeliveryMode, QueuedMessage } from './delivery-queue.js';
 import type { SessionAttachment, SessionEvent, SessionMessage, SessionSnapshot, SessionStatus, SessionType } from './types.js';
 
 /**
@@ -60,9 +61,45 @@ export abstract class Session {
    * in flight or a pending question refuses it. Asked by the message route and
    * the coordinator's `workspace_send`.
    */
-  messageRefusal(): string | null {
-    return this.status === 'running' || this.status === 'waiting-input' ? 'Session is busy or awaiting input.' : null;
+  messageRefusal(delivery?: DeliveryMode): string | null {
+    if (this.status !== 'running' && this.status !== 'waiting-input') return null;
+    if (delivery && this.acceptsWhileBusy()) return null;
+    return 'Session is busy or awaiting input.';
   }
+
+  /**
+   * Whether a busy session takes a message to queue (delivered when it comes
+   * to rest) or steer (into the running turn). Chats do; workflow runs do not.
+   */
+  acceptsWhileBusy(): boolean {
+    return false;
+  }
+
+  /** Messages accepted while busy and not delivered yet, oldest first. */
+  queuedMessages(): QueuedMessage[] {
+    return [];
+  }
+
+  /** Take back a message still waiting; false when it is gone or can no longer be taken back. */
+  cancelQueued(_id: string): boolean {
+    return false;
+  }
+
+  /**
+   * What the end of a replay tells a client about the session as it is now,
+   * which a replayed log cannot say for certain: its status, and for a chat
+   * its goal and the messages waiting to be delivered.
+   */
+  replayState(): Record<string, unknown> {
+    return { status: this.status };
+  }
+
+  /**
+   * A client is opening the session: a chance to re-read state the server
+   * keeps a copy of (a CLI chat's goal), so what it is shown is current.
+   * Changes go out as ordinary events, after the replay.
+   */
+  refreshOnOpen(): void {}
 
   /** When it last did anything. */
   get lastActivityAt(): Date {

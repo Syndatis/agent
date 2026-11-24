@@ -577,7 +577,51 @@ visible guideline plus semantic hits at relevance 0.66 or more (guidelines the
 models chose scored 0.58–0.86 with the engine's embedder, unrelated keyword
 lists at most 0.65). A run reuses its decision for an identical assignment.
 `guideline_add` is for a rule whose absence cost real time twice: one
-sentence, after `guideline_search` found nothing like it.
+sentence, after `guideline_search` found nothing like it. A rule that holds
+only inside one project belongs in that project's scope, and on equal
+keyword scores a task's guideline ranks before its project's, a project's
+before a global one.
+
+What changed after measuring 1,915 decisions (2026-11-19):
+
+- **Keywords that tell nothing apart are dropped before ranking**
+  (`pruneKeywords`): one matching more than 40% of the visible guidelines,
+  once there are 6 to count (`PRUNE_MIN_GUIDELINES`), never leaving fewer than
+  3. If that would leave no keyword matching any visible guideline, the rarest
+  matching ones go back (up to 3), so a catalogue about one subject still has
+  something to rank by. The note names the dropped ones ("too common to rank
+  by"); the knowledge briefing still searches with all of them.
+- **The choice is not asked when nothing is close**: no candidate scores 2
+  against the model's keywords and none came from the semantic search at
+  0.74 or more. Replayed, this skips about 3% of the choices that answered
+  "none"; every note now carries the best keyword score and nearest relevance.
+- **A choice the model did not give** is asked once more when it came back
+  empty or failed, but not after a timeout. Without one, keyword matching
+  takes at most 2 guidelines, each naming 2 of the keywords among its own
+  `applies:` keywords; it took every candidate sharing two words, up to six
+  (63 delegations got six on 2026-11-17/18). Replayed against the model's own
+  1,532 decisions, the old rule picked 8,627 guidelines (11% of them the
+  model's choice), the new one 426 (40%). The note says whether the choice
+  timed out, came back empty or failed, and the result carries `fallback`.
+  With no model keywords either — the keyword question failed too, and there
+  is a model host to have asked — nothing is attached at all (`canFallback`):
+  keyword matching only stands in for a choice when a model was never there to
+  give one.
+- The default-connection model that picks guidelines for Claude Code and
+  Codex delegations answers within 30 s per question
+  (`GUIDELINE_ASK_TIMEOUT_MS`; it was 12 s, and half its choices fell back):
+  the keyword question, then the choice and its one retry, which share a second
+  30 s deadline — up to 60 s inside a Claude Code subagent's 75 s briefing
+  budget (`BRIEFING_BUDGET_MS`, inside the hook's 90 s).
+- The appended sections say that the user's rules outrank both the
+  guidelines and the assignment.
+- The ad-hoc workflow validator is briefed too, with guidelines picked from
+  what the workflow's states are told to do (`validatorSubject`), placed
+  before its reply contract.
+- Every delegation tool's `instruction` parameter carries the same short
+  checklist (`ASSIGNMENT_CHECKLIST`): goal, paths, the user's instructions
+  from the conversation (which the delegate cannot see), how to check the
+  result, what to report; standing rules reach the delegate already.
 
 A subagent that Claude Code starts with its own `Agent` tool is no delegation
 of ours, yet it gets the same briefing (`server/services/coding/subagents.ts`).

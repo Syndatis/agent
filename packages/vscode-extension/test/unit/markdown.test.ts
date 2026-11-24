@@ -157,3 +157,26 @@ describe('renderMarkdown ordered lists', () => {
     expect(html).toContain('<ol>');
   });
 });
+
+describe('renderMarkdown links', () => {
+  const url = 'http://127.0.0.1:4040/api/deliverables/sess_1000000000000_00000000/Tok3nForTestsOnly0123456789abcde/ltx_chain/a.mp4';
+
+  it('links a bare URL, leaving sentence punctuation and its underscores alone', () => {
+    expect(renderMarkdown(`Saved to ${url}.`)).toBe(`<p>Saved to <a href="${url}" title="${url}">${url}</a>.</p>`);
+  });
+
+  it('links a markdown link once, even when its label is the URL', () => {
+    expect(renderMarkdown(`[${url}](${url})`)).toBe(`<p><a href="${url}" title="${url}">${url}</a></p>`);
+    expect(renderMarkdown(`[the *clip*](${url})`)).toBe(`<p><a href="${url}" title="${url}">the <em>clip</em></a></p>`);
+  });
+
+  it('keeps an escaped ampersand in the link and stops at an escaped bracket', () => {
+    expect(renderMarkdown('<https://example.com/a?b=1&c=2>')).toBe(
+      '<p>&lt;<a href="https://example.com/a?b=1&amp;c=2" title="https://example.com/a?b=1&amp;c=2">https://example.com/a?b=1&amp;c=2</a>&gt;</p>',
+    );
+  });
+
+  it('does not link a URL inside inline code', () => {
+    expect(renderMarkdown('run `curl https://example.com/x`')).toBe('<p>run <code>curl https://example.com/x</code></p>');
+  });
+});

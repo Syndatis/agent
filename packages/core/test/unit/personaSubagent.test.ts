@@ -666,11 +666,11 @@ describe('runPersonaSubagent', () => {
       personaId: 'p',
       instruction: 'go\n\n## Guidelines for this assignment\n1. **One sample** — one sample.',
       host: { emit: (event) => seen.push(event) },
-      guidelinesNote: 'Added 1 guideline from the knowledge base to this assignment: One sample (global).',
+      guidelinesNote: { message: 'Added 1 guideline from the knowledge base to this assignment: One sample (global).', level: 'warning' },
     });
     expect(seen.slice(0, 2)).toEqual([
       expect.objectContaining({ kind: 'started', instruction: expect.stringContaining('## Guidelines for this assignment') }),
-      expect.objectContaining({ kind: 'progress', phase: 'notice', message: expect.stringMatching(/^Added 1 guideline/) }),
+      expect.objectContaining({ kind: 'progress', phase: 'notice', level: 'warning', message: expect.stringMatching(/^Added 1 guideline/) }),
     ]);
   });
 

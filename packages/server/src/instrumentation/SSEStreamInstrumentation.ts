@@ -38,6 +38,14 @@ export interface RegisterClientOptions {
    * running chat as idle (composer open, no stop button).
    */
   replayStatus?: () => string | undefined;
+  /**
+   * Replay from this seq instead of the start (a fresh open only, not a
+   * reconnect): the client is told with a `replay_window` event first, and
+   * loads what comes before on demand.
+   */
+  windowFrom?: number;
+  /** More of the session's present state for `replay_complete` (goal, queued messages); its `status` wins over replayStatus. */
+  replayState?: () => Record<string, unknown> | undefined;
 }
 
 /**
@@ -222,10 +230,15 @@ export class SSEStreamInstrumentation implements Instrumentation {
     set.add(client);
     if (!opts?.replayFilter) return;
     const filter = opts.replayFilter;
-    const since = opts.replaySince ?? 0;
+    const windowed = (opts.replaySince ?? 0) === 0 && opts.windowFrom !== undefined && opts.windowFrom > 1;
+    const since = windowed ? opts.windowFrom! - 1 : opts.replaySince ?? 0;
     client.replaying = true;
     client.queue = [];
     let last = since;
+    if (windowed) {
+      // No `id:` line: not part of the log.
+      try { res.write(`data: ${JSON.stringify({ type: 'replay_window', data: { fromSeq: opts.windowFrom } })}\n\n`); } catch { set.delete(client); return; }
+    }
     let replayed = 0;
     const outline = opts.outline;
     const write = (buffered: BufferedEvent): boolean => {
@@ -274,7 +287,8 @@ export class SSEStreamInstrumentation implements Instrumentation {
     // run in progress. No `id:` line: it is not part of the log.
     try {
       const status = opts.replayStatus?.();
-      res.write(`data: ${JSON.stringify({ type: 'replay_complete', data: { replayed, since, ...(status ? { status } : {}) } })}\n\n`);
+      const present = opts.replayState?.() ?? {};
+      res.write(`data: ${JSON.stringify({ type: 'replay_complete', data: { replayed, since, ...(status ? { status } : {}), ...present } })}\n\n`);
     } catch {
       set.delete(client);
     }

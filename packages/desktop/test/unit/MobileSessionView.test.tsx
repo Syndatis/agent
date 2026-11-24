@@ -17,6 +17,17 @@ const interruptSpy = vi.fn(async (..._args: unknown[]) => undefined);
 let pushEvent: ((e: { type: string; data: unknown; seq?: number }) => void) | null = null;
 const runEventsSpy = vi.fn(async (..._args: unknown[]) => ({ events: [] as unknown[], omitted: 0 }));
 const attachSpy = vi.fn((_attachments: unknown) => undefined);
+const deliverySpy = vi.fn((_delivery: unknown) => undefined);
+const cancelQueuedSpy = vi.fn(async (..._args: unknown[]) => undefined);
+const reflectSpy = vi.fn(async (_id: string) => 'refl-1');
+const earlierSpy = vi.fn(async (..._args: unknown[]) => ({
+  events: [
+    { seq: 10, event: { type: 'message_user', data: { content: 'Older question.' }, timestamp: '2026-11-24T09:00:00.000Z' } },
+    { seq: 11, event: { type: 'message_assistant', data: { content: 'Older answer.' } } },
+  ],
+  fromSeq: 10,
+  more: false,
+}));
 let sendFails = false;
 /** What the server answers for the session's TODO list. */
 let todoList: unknown = null;
@@ -43,8 +54,9 @@ vi.mock('../../src/lib/api', () => ({
       pushEvent = null;
     };
   }),
-  sendSessionMessage: async (id: string, content: string, attachments?: unknown) => {
+  sendSessionMessage: async (id: string, content: string, attachments?: unknown, _options?: unknown, delivery?: unknown) => {
     attachSpy(attachments);
+    deliverySpy(delivery);
     if (sendFails) throw new Error('Attachment too large');
     return sendSpy(id, content);
   },
@@ -74,6 +86,10 @@ vi.mock('../../src/lib/api', () => ({
     ],
   })),
   deliverableUrl: vi.fn(async (href: string) => `http://srv${href}`),
+  cancelQueuedMessage: (id: string, queueId: string) => cancelQueuedSpy(id, queueId),
+  listReflections: vi.fn(async () => []),
+  getEarlierEvents: (...args: unknown[]) => earlierSpy(...args),
+  reflectOnSession: (id: string) => reflectSpy(id),
 }));
 
 /* eslint-disable import-x/order -- deferred until after vi.mock() above */
@@ -139,6 +155,8 @@ afterEach(() => {
   answerSpy.mockClear();
   interruptSpy.mockClear();
   attachSpy.mockClear();
+  deliverySpy.mockClear();
+  cancelQueuedSpy.mockClear();
   todoSpy.mockClear();
   titleSpy.mockClear();
   generateSpy.mockClear();
@@ -156,6 +174,16 @@ function file(name: string, type: string, text = 'bytes'): File {
 }
 
 describe('MobileSessionView', () => {
+  it('opens the dashboard chat without the session tabs', async () => {
+    const restart = vi.fn();
+    render(<MobileSessionView sessionId="sess-1" speech={null} showReasoning={false} onToggleReasoning={() => {}} dashboardChat={{ restart, restarting: false, error: '' }} />);
+    expect(await screen.findByRole('button', { name: 'Change connection' })).toBeTruthy();
+    expect(screen.queryByRole('tablist')).toBeNull();
+    expect(todoSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Restart chat' }));
+    expect(restart).toHaveBeenCalledOnce();
+  });
+
   it('opens the project dashboard from the session header', async () => {
     const open = vi.fn();
     render(<MobileSessionView sessionId="sess-1" speech={null} showReasoning={false} onToggleReasoning={() => {}} onBack={() => {}} onOpenProject={open} />);
@@ -235,6 +263,8 @@ describe('MobileSessionView', () => {
       fireEvent.click(screen.getByTestId('mobile-send'));
     });
     expect(sendSpy).toHaveBeenCalledWith('sess-1', 'Now add tests.');
+    // An idle chat ignores how; one that turned busy unseen queues it rather than refusing it.
+    expect(deliverySpy).toHaveBeenLastCalledWith('queue');
     // The echo is on screen before the server confirms it.
     expect(screen.getAllByTestId('m-user').map((n) => n.textContent)).toContain('Now add tests.');
   });
@@ -268,7 +298,7 @@ describe('MobileSessionView', () => {
   it("asks for an outline, and loads a closed run's steps when it is opened", async () => {
     const { subscribeSession } = await import('../../src/lib/api');
     await mount();
-    expect((subscribeSession as unknown as { mock: { calls: unknown[][] } }).mock.calls.at(-1)?.[3]).toEqual({ outline: true });
+    expect((subscribeSession as unknown as { mock: { calls: unknown[][] } }).mock.calls.at(-1)?.[3]).toEqual({ outline: true, window: 3, windowEvents: 800 });
     const run = { runId: 'r9', personaId: 'coder' };
     runEventsSpy.mockResolvedValueOnce({
       events: [
@@ -318,6 +348,127 @@ describe('MobileSessionView', () => {
   it('hides the microphone when there is no recogniser', async () => {
     await mount(null);
     expect(screen.queryByTestId('mic-button')).toBeNull();
+  });
+
+  it('queues or steers a message while the chat works, lists what waits, and marks what was delivered', async () => {
+    await mount();
+    await act(async () => {
+      push('session_status', { status: 'running' });
+    });
+    const composer = screen.getByTestId('mobile-composer') as HTMLTextAreaElement;
+    expect(composer.disabled).toBe(false);
+    const toggle = screen.getByTestId('m-steer-toggle');
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    // Nothing typed: the composer offers Stop.
+    expect(within(screen.getByTestId('mobile-session')).getByRole('button', { name: 'Stop' })).toBeTruthy();
+
+    fireEvent.change(composer, { target: { value: 'Also run the linter.' } });
+    expect(screen.getByTestId('mobile-send').textContent).toBe('Queue');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('mobile-send'));
+    });
+    expect(sendSpy).toHaveBeenLastCalledWith('sess-1', 'Also run the linter.');
+    expect(deliverySpy).toHaveBeenLastCalledWith('queue');
+    // No echo: it waits in the strip until it is delivered.
+    expect(screen.queryAllByTestId('m-user')).toHaveLength(0);
+
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.change(composer, { target: { value: 'Keep the old API.' } });
+    expect(screen.getByTestId('mobile-send').getAttribute('aria-label')).toBe('Steer');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('mobile-send'));
+    });
+    expect(deliverySpy).toHaveBeenLastCalledWith('steer');
+    // One steered message, then back to the queue.
+    expect(screen.getByTestId('m-steer-toggle').getAttribute('aria-pressed')).toBe('false');
+
+    await act(async () => {
+      push('message_queued', { id: 'q1', content: 'Also run the linter.', mode: 'queue', at: '2026-11-24T10:00:00Z' });
+      push('message_queued', { id: 'q2', content: 'Keep the old API.', mode: 'steer', at: '2026-11-24T10:00:01Z', from: 'reflection', cancellable: false });
+    });
+    const items = screen.getAllByTestId('m-queued-item');
+    expect(items.map((i) => i.textContent)).toEqual(['queuedAlso run the linter.×', 'steerfrom reflectionKeep the old API.sent']);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Take back: Also run the linter.' }));
+    });
+    expect(cancelQueuedSpy).toHaveBeenCalledWith('sess-1', 'q1');
+
+    await act(async () => {
+      push('message_unqueued', { id: 'q1', reason: 'cancelled', content: 'Also run the linter.' });
+      push('message_user', { content: 'Keep the old API.', queueId: 'q2', delivery: 'steer', from: 'reflection' });
+    });
+    expect(screen.queryByTestId('m-queued')).toBeNull();
+    expect(screen.getByTestId('m-user-delivery').textContent).toBe('from reflectionsteered in');
+  });
+
+  it('opens at the last turns and loads the earlier ones above them on request', async () => {
+    const api = await import('../../src/lib/api');
+    render(<MobileSessionView sessionId="sess-1" speech={null} showReasoning={false} onToggleReasoning={() => {}} onBack={() => {}} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(vi.mocked(api.subscribeSession).mock.calls.at(-1)?.[3]).toEqual({ outline: true, window: 3, windowEvents: 800 });
+    await act(async () => {
+      push('replay_window', { fromSeq: 40 });
+      push('message_user', { content: 'Latest question.' });
+      push('message_assistant', { content: 'Latest answer.' });
+    });
+    // Nothing is offered, or fetched, while the window replays: the
+    // half-drawn chat left the top in view and loaded the page at once.
+    expect(screen.queryByTestId('m-load-earlier')).toBeNull();
+    expect(earlierSpy).not.toHaveBeenCalled();
+    await act(async () => {
+      push('replay_complete', { replayed: 3, since: 0 });
+    });
+    const load = within(screen.getByTestId('m-load-earlier')).getByRole('button', { name: 'Earlier messages not loaded — Load earlier' });
+    await act(async () => {
+      fireEvent.click(load);
+    });
+    expect(earlierSpy).toHaveBeenCalledWith('sess-1', 40, 10, 800);
+    const rows = screen.getAllByTestId(/^m-(user|assistant)$/).map((n) => n.textContent);
+    expect(rows[0]).toContain('Older question.');
+    expect(rows[1]).toContain('Older answer.');
+    expect(rows[2]).toContain('Latest question.');
+    // Nothing is stored before the page: no more to load.
+    expect(screen.queryByTestId('m-load-earlier')).toBeNull();
+  });
+
+  it('opens a reflection from the Info tab, through the shell', async () => {
+    const open = vi.fn();
+    render(<MobileSessionView sessionId="sess-1" speech={null} showReasoning={false} onToggleReasoning={() => {}} onBack={() => {}} onOpenSession={open} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    fireEvent.click(screen.getByRole('tab', { name: 'Info' }));
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('reflect-button'));
+    });
+    expect(reflectSpy).toHaveBeenCalledWith('sess-1');
+    expect(open).toHaveBeenCalledWith('refl-1');
+  });
+
+  it('marks a reflection chat and links the session it reflects on', async () => {
+    const api = await import('../../src/lib/api');
+    vi.mocked(api.getAgentSession).mockResolvedValueOnce({
+      id: 'sess-1', type: 'chat', status: 'idle', createdAt: '2026-11-24T00:00:00.000Z', updatedAt: '2026-11-24T00:00:00.000Z',
+      title: 'Reflection: Parser refactor', messages: [], metadata: { reflectionOf: { id: 'target', title: 'Parser refactor' } },
+    } as Awaited<ReturnType<typeof api.getAgentSession>>);
+    const open = vi.fn();
+    render(<MobileSessionView sessionId="sess-1" speech={null} showReasoning={false} onToggleReasoning={() => {}} onBack={() => {}} onOpenSession={open} />);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId('reflection-mark')).toBeTruthy();
+    expect(screen.getByTestId('reflection-banner').textContent).toBe('Reflection onParser refactor');
+    fireEvent.click(screen.getByRole('link', { name: 'Parser refactor' }));
+    expect(open).toHaveBeenCalledWith('target');
+    // No reflection on a reflection.
+    fireEvent.click(screen.getByRole('tab', { name: 'Info' }));
+    expect(screen.queryByTestId('reflect-button')).toBeNull();
   });
 
   it('answers a question from the run with a tap, and offers Stop while it runs', async () => {

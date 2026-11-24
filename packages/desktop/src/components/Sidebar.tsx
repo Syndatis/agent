@@ -41,6 +41,7 @@ import {
 import CompletionBell from './CompletionBell';
 import DiskSpaceAlert from './DiskSpaceAlert';
 import DiskSpacePanel from './DiskSpacePanel';
+import { ReflectionMark } from './Reflection';
 import ServerRestartButton from './ServerRestartButton';
 import styles from './Sidebar.module.css';
 
@@ -304,7 +305,10 @@ const Sidebar: React.FC<SidebarProps> = ({
             onClick={() => onLoadChat?.(chat.sessionId)}
             title={`${chat.title ? `${chat.title} — ` : ''}${dateLabel} — ${scope}`}
           >
-            <span className={styles.historyTitle}>{chat.title || dateLabel}</span>
+            <span className={styles.historyTitle}>
+              {chat.reflectionOf && <><ReflectionMark target={chat.reflectionOf} />{' '}</>}
+              {chat.title || dateLabel}
+            </span>
             <span className={styles.historyMeta}>
               {chat.title && <span className={styles.historySubtitle}>{dateLabel}</span>}
               <span className={styles.historyScope}>{scope}</span>

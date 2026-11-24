@@ -207,7 +207,9 @@ test('a coding tool publishes a file, another run lists it, and the returned lin
   expect(published.path).toBe(join(directory, '.synagent/deliverables/report.html'));
   const response = await fetch(published.url);
   expect(response.status).toBe(200);
-  expect(response.headers.get('content-security-policy')).toContain("script-src 'none'");
+  // Sandboxed (an opaque origin), with the page's scripts on by default.
+  expect(response.headers.get('content-security-policy')).toMatch(/^sandbox allow-scripts allow-downloads;/);
+  expect(response.headers.get('content-security-policy')).not.toContain('allow-same-origin');
   expect(await response.text()).toBe('<h1>MCP report</h1>');
   const lease = bridge.issue({ projectId: 'general', taskId: 'general:default', sessionId: 'another-run', provider: 'claude-code', projectDirectory: directory, readOnly: true });
   grants.push(lease);
@@ -350,6 +352,8 @@ process.stdin.on('end', async () => {
 });
 `, { mode: 0o700 });
   vi.stubEnv('SYNDATIS_CODEX_BIN', executable);
+  // This fake speaks `codex exec --json`; the app-server runner has its own tests.
+  vi.stubEnv('SYNDATIS_CODEX_TRANSPORT', 'exec');
   for (const providerSessionId of [undefined, 'resumable']) {
     const events = vi.fn();
     await runCodingAgent({ provider: 'codex', sessionId: 'syndatis-session', projectDirectory: directory, prompt: 'Inspect', providerSessionId }, events, async () => false, new AbortController().signal);

@@ -462,6 +462,8 @@ export function buildValidatorInstruction(
   validation: AdhocWorkflowValidation,
   workingDirectory?: string,
   formatDocs?: string,
+  /** The guidelines and knowledge that fit this definition (`withGuidelines`), placed before the contract. */
+  briefing?: string,
 ): string {
   // The reference comes FIRST and the output contract LAST. With ~25K chars
   // of reference after the contract, the persona wrote a long review and no
@@ -512,6 +514,10 @@ export function buildValidatorInstruction(
   if (validation.warnings.length > 0) {
     parts.push('');
     parts.push(`Static-check warnings: ${validation.warnings.join(' ')}`);
+  }
+  if (briefing?.trim()) {
+    parts.push('');
+    parts.push(briefing.trim());
   }
   parts.push('');
   parts.push('OUTPUT CONTRACT — your entire reply:');

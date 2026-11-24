@@ -1,11 +1,11 @@
 /**
  * The sessions list: recent chats and workflow runs, grouped by the project
  * and task they are filed under, newest first inside each group. A group's
- * heading opens its project's overview; the folder button opens every
- * project's, where projects and tasks are created.
+ * heading opens its project's page; every project is on the Projects tab.
  */
 import React, { useEffect, useMemo, useState } from 'react';
 
+import { ReflectionMark, type ReflectionTarget } from '../components/Reflection';
 import {
   getRecentChats,
   getRecentWorkflows,
@@ -16,7 +16,8 @@ import {
 } from '../lib/api';
 import { GENERAL_PROJECT_ID, defaultTaskId, scopeLabel } from '../lib/workspace-scope';
 
-import { FolderIcon, PlusIcon, RefreshIcon } from './icons';
+
+import { PlusIcon, RefreshIcon } from './icons';
 import styles from './mobile.module.css';
 import now from './now.module.css';
 
@@ -29,6 +30,8 @@ export interface SessionRow {
   directory?: string;
   status?: string;
   updatedAt: string;
+  /** A reflection chat: the session it reflects on. */
+  reflectionOf?: ReflectionTarget;
 }
 
 export function toRows(chats: RecentChatSummary[], workflows: RecentWorkflowSummary[]): SessionRow[] {
@@ -41,6 +44,7 @@ export function toRows(chats: RecentChatSummary[], workflows: RecentWorkflowSumm
       taskId: c.taskId ?? defaultTaskId(c.projectId ?? GENERAL_PROJECT_ID),
       directory: c.projectDirectory,
       updatedAt: c.updatedAt ?? c.createdAt,
+      ...(c.reflectionOf ? { reflectionOf: c.reflectionOf } : {}),
     })),
     ...workflows.map((w) => ({
       id: w.executionId,
@@ -52,7 +56,7 @@ export function toRows(chats: RecentChatSummary[], workflows: RecentWorkflowSumm
       updatedAt: w.updatedAt ?? w.startTime,
     })),
   ];
-  return rows.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0));
+  return rows.sort((a, b) => timeValue(b.updatedAt) - timeValue(a.updatedAt));
 }
 
 export interface SessionGroup {
@@ -80,7 +84,7 @@ export const MobileSessions: React.FC<{
   onOpen: (id: string) => void;
   onNew: () => void;
   refreshToken?: number;
-  /** Open a project's overview, or every project's with ''. */
+  /** Open a project's page. */
   onOpenProject?: (projectId: string) => void;
 }> = ({ onOpen, onNew, refreshToken, onOpenProject }) => {
   const [rows, setRows] = useState<SessionRow[] | null>(null);
@@ -120,9 +124,6 @@ export const MobileSessions: React.FC<{
     <div className={now.app} data-testid="mobile-sessions">
       <header className={now.bar}>
         <h1>Sessions</h1>
-        {onOpenProject && (
-          <button type="button" className={now.barButton} onClick={() => onOpenProject('')} aria-label="Projects" data-testid="m-projects"><FolderIcon /></button>
-        )}
         <button type="button" className={now.barButton} onClick={() => setTick((t) => t + 1)} aria-label="Refresh"><RefreshIcon /></button>
         <button type="button" className={now.barButton} onClick={onNew} aria-label="New session"><PlusIcon /></button>
       </header>
@@ -146,7 +147,7 @@ export const MobileSessions: React.FC<{
               <div className={now.sectionHead}>
                 {onOpenProject ? (
                   <h2>
-                    <button type="button" className={now.linkBtn} onClick={() => onOpenProject(g.projectId)} title="Open the project's overview">
+                    <button type="button" className={now.linkBtn} onClick={() => onOpenProject(g.projectId)} title="Open the project">
                       {scopeLabel(projects, g)}
                     </button>
                   </h2>
@@ -160,7 +161,7 @@ export const MobileSessions: React.FC<{
                   <button key={row.id} type="button" className={styles.row} onClick={() => onOpen(row.id)} data-testid="mobile-session-row">
                     <span className={styles.rowIcon} data-kind={row.kind} aria-hidden="true">{row.kind === 'chat' ? '💬' : '⚙'}</span>
                     <span className={styles.rowBody}>
-                      <span className={styles.rowTitle}>{row.title}</span>
+                      <span className={styles.rowTitle}>{row.reflectionOf && <ReflectionMark target={row.reflectionOf} />}{row.title}</span>
                       <span className={styles.rowMeta}>
                         {when(row.updatedAt)}
                         {row.directory ? ` · ${row.directory.split('/').filter(Boolean).pop() ?? row.directory}` : ''}
@@ -178,10 +179,21 @@ export const MobileSessions: React.FC<{
   );
 };
 
+/**
+ * Milliseconds since the epoch, 0 when unreadable (so it sorts last).
+ * SQLite's own timestamps ("2026-11-24 20:17:47.667") are UTC but carry no
+ * zone, which `Date.parse` reads as local time: an hour off in Warsaw.
+ */
+export function timeValue(iso: string | undefined): number {
+  if (!iso) return 0;
+  const sqlite = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(iso);
+  return Date.parse(sqlite ? `${iso.replace(' ', 'T')}Z` : iso) || 0;
+}
+
 /** "5 min ago", "3 h ago", a date past a week. */
 export function when(iso: string, now = Date.now()): string {
-  const t = Date.parse(iso);
-  if (Number.isNaN(t)) return '';
+  const t = timeValue(iso);
+  if (!t) return '';
   const m = Math.round((now - t) / 60_000);
   if (m < 1) return 'just now';
   if (m < 60) return `${m} min ago`;

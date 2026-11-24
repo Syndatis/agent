@@ -30,7 +30,7 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
         return this.disallowEmptyContent;
     }
 
-    async requestOneShot(system: string, user: string, maxTokens = 2000): Promise<string | undefined> {
+    async requestOneShot(system: string, user: string, maxTokens = 2000, signal?: AbortSignal): Promise<string | undefined> {
         const response = await this.geminiClient.models.generateContent({
             model: this.params?.model ?? GeminiLLMExecutor.DEFAULT_MODEL,
             contents: [{
@@ -40,6 +40,7 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
             config: {
                 systemInstruction: { text: system },
                 maxOutputTokens: maxTokens,
+                ...(signal ? { abortSignal: signal } : {}),
                 thinkingConfig: this.thinkingConfig(),
             },
         });

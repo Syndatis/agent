@@ -6,11 +6,18 @@
  * - its task is paused on the dashboard,
  * - something it started is still running (it is waiting on that).
  * A sweep picks up goals the server was not watching, after a restart.
+ *
+ * A Codex chat's goal is Codex's own thread goal, and while a run is live the
+ * app-server starts each next turn itself; a "reminder" starts a run on the
+ * goal when none is live (after a run ended with the goal still on, or after
+ * a restart; CodingSession.remindGoal). A Claude Code chat's goal is never
+ * reminded: its own stop check keeps it working.
  */
 import type { ChatGoal } from '@syndatis-agent/session-view';
 
 import { reminderDelay } from '../sessions/chat-goal.js';
 import { ChatSession } from '../sessions/ChatSession.js';
+import { CodingSession } from '../sessions/CodingSession.js';
 import type { Session } from '../sessions/Session.js';
 import type { SessionSnapshot } from '../sessions/types.js';
 
@@ -43,7 +50,7 @@ export class GoalDriver {
     const existing = this.timers.get(id);
     if (existing) clearTimeout(existing);
     this.timers.delete(id);
-    if (this.stopped || goal?.state !== 'on' || goal.stoppedAt) return;
+    if (this.stopped || goal?.state !== 'on' || goal.stoppedAt || goal.agent === 'claude-code') return;
     const timer = setTimeout(() => {
       this.timers.delete(id);
       void this.fire(id).catch((err) => console.warn(`[GoalDriver] ${id}:`, err));
@@ -56,7 +63,7 @@ export class GoalDriver {
   async fire(id: string): Promise<boolean> {
     if (this.stopped) return false;
     const session = await this.sessions.getOrResumeSession(id);
-    if (!(session instanceof ChatSession)) return false;
+    if (!(session instanceof ChatSession) && !(session instanceof CodingSession)) return false;
     const goal = session.goal;
     if (goal?.state !== 'on' || goal.stoppedAt || !session.isQuiescent()) return false;
     if (await this.sessions.isTaskPaused(id)) return false;

@@ -22,10 +22,20 @@ import { directoryPage, sendGeneratedPage, sendRawFile } from './rawFile.js';
  *                                (auth)
  *   GET /:session/:token/<path>  the file itself, or a folder's index.html or
  *                                listing (the token is the credential; see
- *                                DeliverableLinks.ts). `?scripts=1` lets an
- *                                HTML page run scripts, `?raw=1` shows
- *                                markdown as source, `?download=1` saves.
+ *                                DeliverableLinks.ts). An HTML page runs
+ *                                its scripts (sandboxed) unless `?scripts=0`,
+ *                                `?raw=1` shows markdown as source,
+ *                                `?download=1` saves.
  */
+
+/**
+ * Deliverable pages run their scripts unless the link says `?scripts=0`. The
+ * CSP sandbox keeps them in an opaque origin either way, and a default (not a
+ * query flag) survives the page's own relative links.
+ */
+function scriptsWanted(req: Request): boolean {
+  return req.query.scripts !== '0';
+}
 
 /** Entries the listing reports at most. */
 const LIST_LIMIT = 500;
@@ -51,8 +61,13 @@ async function walk(dir: string, base: string, out: ListedFile[]): Promise<void>
   }
 }
 
-/** Entries /recent returns at most. */
-const RECENT_LIMIT = 200;
+/**
+ * Entries /recent returns at most. The clients sort and filter what they get
+ * (by name, date, size), so a sort or filter has to cover every deliverable
+ * there is, not just the newest few hundred. Every folder is walked whatever
+ * the limit; only the answer grows.
+ */
+const RECENT_LIMIT = 1000;
 
 interface FolderItem { path: string; isDir: boolean; size: number; modified: string }
 
@@ -239,7 +254,7 @@ export function createDeliverablesRouter(linker: DeliverableLinker, directories?
           return;
         }
         if (index && await fs.stat(index).then((s) => s.isFile(), () => false)) {
-          await sendRawFile(req, res, index, { scripts: req.query.scripts === '1' });
+          await sendRawFile(req, res, index, { scripts: scriptsWanted(req) });
           return;
         }
         const dirents = await fs.readdir(target, { withFileTypes: true });
@@ -260,7 +275,7 @@ export function createDeliverablesRouter(linker: DeliverableLinker, directories?
         return;
       }
       await sendRawFile(req, res, target, {
-        scripts: req.query.scripts === '1',
+        scripts: scriptsWanted(req),
         download: req.query.download === '1',
         renderMarkdown: req.query.raw !== '1',
       });
