@@ -245,7 +245,10 @@ and read `/api/agent-sessions/:id/stream` (SSE).
 - A client opening a session gets the stored events replayed, then live ones.
   Clients ask for an **outline** (finished subagent runs collapsed, long tool
   results cut and loaded on demand) and a **window** (the last few turns, with
-  `/earlier` for more). `replay_complete` carries the session's status.
+  `/earlier` for more). `replay_complete` carries the session's status. The
+  markers `replay_window` and `replay_complete` go out without an `id:` line,
+  so a client must not take the id EventSource reports for them as their seq
+  (session-view's `STREAM_MARKERS` skip the seq check).
 - `error` events and events marked `ephemeral` are sent live and never stored.
 - A busy chat takes a new message as `queue` (delivered when it rests) or
   `steer` (folded into the running turn).

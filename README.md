@@ -94,9 +94,11 @@ Open `http://127.0.0.1:4040`. The first screen asks for the server URL and an
 API key: enter `http://127.0.0.1:4040` and the token.
 
 Connect a model: open the **Connection Editor** in the sidebar, choose
-**+ New Connection**, fill in the provider, the base URL (for a local or
-OpenAI-compatible endpoint), the API key and the model, press **Test
-Connection**, save it, and star it as the default. Then start a chat with
+**+ New Connection**, and fill in the provider, the API key and the model. For
+LM Studio, Ollama, OpenRouter, Chutes or a server of your own (llama.cpp's
+`llama-server`, vLLM, a gateway), choose **OpenAI Compatible**: its **Server**
+list fills in the usual address of the first four, and a local server needs no
+key. Press **Test Connection**, save it, and star it as the default. Then start a chat with
 **New Chat**. The CLI can do the same:
 
 ```bash
@@ -149,7 +151,7 @@ Everything per user lives in `~/.synagent/`:
 
 | Path | What it holds |
 | --- | --- |
-| `connections/<id>.json` | Model connections: provider, base URL, key, model, limits. Managed from the apps or `syndatis-cli connections` |
+| `connections/<id>.json` | Model connections: provider, base URL, key, model, limits. Managed from the apps or `syndatis-cli connections`. A file from an older version that names `lmstudio`, `ollama`, `openrouter` or `chutes` as its provider is read as OpenAI-compatible |
 | `.env` | Default connection ids and provider keys |
 | `mcp.json` | MCP servers and the abilities they provide |
 | `personas/`, `prompts/`, `workflows/` | Installed personas, their prompts, and workflows |

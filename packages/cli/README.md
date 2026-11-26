@@ -137,7 +137,9 @@ between attempts.
 ### Editing connections and personas
 
 `connections add` and `personas add` send no id: the server makes one from the
-name. `connections edit` and `personas edit` show the current values as
+name. For LM Studio, Ollama, OpenRouter, Chutes or a server of your own,
+`connections add` takes the provider `openai-compatible` and then asks which
+server: a preset fills in its address, or you type the base URL. `connections edit` and `personas edit` show the current values as
 defaults; clear one with Backspace to remove the field on the server (a base
 URL or model; a description or connection). The saved API key is never shown:
 an empty answer keeps it.

@@ -130,6 +130,9 @@ a different thing.
 **Configuration** — tree views for Connections, Personas and MCP Servers with
 create / edit / duplicate / delete, a form editor for each, live model
 listing for providers that support it, and connection / MCP test buttons.
+An `openai-compatible` connection's base URL field suggests LM Studio, Ollama,
+OpenRouter and Chutes, or takes the address of any server that speaks the
+OpenAI API.
 A Claude Code or Codex connection's menu has **Sign-in and Usage…**: whether
 the CLI is found and signed in, its plan usage, and signing it in.
 The server never sends saved secrets back: a connection's key field stays empty
