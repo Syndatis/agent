@@ -61,6 +61,7 @@
     }
   },
   "license": "MIT",
+  "author": "Piotr Wilkin",
   "publishConfig": {
     "access": "public"
   },

@@ -255,4 +255,4 @@ pnpm check:boundaries
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT, copyright 2026 Syndatis Ltd. Written by Piotr Wilkin. See [LICENSE](LICENSE).

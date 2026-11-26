@@ -65,6 +65,7 @@
     "vitest": "^4.1.9"
   },
   "license": "MIT",
+  "author": "Piotr Wilkin",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/syndatis/agent.git",

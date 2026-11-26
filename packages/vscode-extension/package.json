@@ -5,6 +5,7 @@
   "version": "0.0.1",
   "publisher": "syndatis",
   "license": "MIT",
+  "author": "Piotr Wilkin",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/syndatis/agent.git",

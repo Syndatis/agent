@@ -23,6 +23,7 @@
     "typescript": "^6.0.3"
   },
   "license": "MIT",
+  "author": "Piotr Wilkin",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/syndatis/agent.git",

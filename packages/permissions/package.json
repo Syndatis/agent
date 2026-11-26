@@ -22,6 +22,7 @@
     "lint": "eslint -c ../../eslint.config.cjs src test"
   },
   "license": "MIT",
+  "author": "Piotr Wilkin",
   "publishConfig": {
     "access": "public"
   },

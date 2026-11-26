@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Tray app that runs and watches the shared Syndatis Agent server, and manages its API keys.",
   "license": "MIT",
+  "author": "Piotr Wilkin",
   "private": true,
   "type": "module",
   "repository": {
