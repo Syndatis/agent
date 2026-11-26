@@ -3,7 +3,7 @@ import BaseLLMExecutor from '../classes/BaseLLMExecutor.js';
 import GeminiLLMExecutor from '../classes/GeminiLLMExecutor.js';
 import type { LLMExecutor } from '../classes/LLMExecutor.js';
 import MistralLLMExecutor from '../classes/MistralLLMExecutor.js';
-import OpenAILLMExecutor from '../classes/OpenAILLMExecutor.js';
+import OpenAILLMExecutor, { PLACEHOLDER_API_KEY } from '../classes/OpenAILLMExecutor.js';
 import OpenAIResponsesLLMExecutor from '../classes/OpenAIResponsesLLMExecutor.js';
 import { applyReasoningEffort } from '../lib/reasoning-effort.js';
 import type {
@@ -11,7 +11,7 @@ import type {
   ConnectionModalities,
   RetryPolicy
 } from '../types/connection.js';
-import { isAgentProvider, isConnectionActive, isLLMProvider, isTextConnection, PROVIDER_DEFAULT_BASE_URLS } from '../types/connection.js';
+import { isAgentProvider, isConnectionActive, isLLMProvider, isTextConnection, withCurrentProvider } from '../types/connection.js';
 
 import { conflictError, invalidInput, notFoundError, withErrorContext } from './client-error.js';
 import {
@@ -129,6 +129,7 @@ export class ConnectionService {
    * @throws Error if validation fails or configuration already exists
    */
   static async createConnection(config: ConnectionConfig): Promise<ConnectionConfig> {
+    config = withCurrentProvider(config);
     // A client that sends a name but no id gets one made from the name.
     if (!config.id?.trim() && config.name?.trim()) config = { ...config, id: this.generateConnectionId(config.name) };
     try {
@@ -226,7 +227,7 @@ export class ConnectionService {
       // A field left out is kept and a field sent as null is removed (a
       // cleared model or effort means "CLI default", "Model default"). The id
       // is the one the file is saved under, whatever the body says.
-      const mergedConfig = { ...applyRecordUpdates(existingConfig, updates), id: connectionId };
+      const mergedConfig = withCurrentProvider({ ...applyRecordUpdates(existingConfig, updates), id: connectionId });
       const sent = updates as Record<string, unknown>;
       // An effort belongs to the model it was chosen for: a CLI connection
       // whose model changes without naming an effort drops the old one, which
@@ -398,6 +399,7 @@ export class ConnectionService {
     config: ConnectionConfig,
     options?: { probeModalities?: boolean },
   ): Promise<{ success: boolean; error?: string; response?: string; modalities?: ConnectionModalities }> {
+    config = withCurrentProvider(config);
     if (isAgentProvider(config.provider)) throw new AgentConnectionError(config);
     // Basic shape validation first — a malformed config can't be tested.
     const validation = await this.validateConnection(config);
@@ -494,6 +496,7 @@ export class ConnectionService {
    * text-only. Unknown answers stay `undefined`.
    */
   static async probeModalities(config: ConnectionConfig): Promise<ConnectionModalities> {
+    config = withCurrentProvider(config);
     if (isAgentProvider(config.provider)) return { image: false, audio: false, source: 'manual', detail: 'The CLI is sent text only; attachments are not passed to it.' };
     const provider = config.provider.toLowerCase();
     const probedAt = new Date().toISOString();
@@ -637,6 +640,7 @@ export class ConnectionService {
       allowInactive?: boolean;
     },
   ): Promise<LLMExecutor> {
+    connectionConfig = withCurrentProvider(connectionConfig);
     if (isAgentProvider(connectionConfig.provider)) throw new AgentConnectionError(connectionConfig);
     if (!options?.allowInactive && !isConnectionActive(connectionConfig)) throw new ConnectionInactiveError(connectionConfig);
     try {
@@ -655,7 +659,6 @@ export class ConnectionService {
 
       switch (provider) {
         case 'openai':
-        case 'openai-compatible':
           executor = new OpenAIExecutor(
             connectionConfig.baseUrl || undefined,
             connectionConfig.apiKey,
@@ -663,26 +666,18 @@ export class ConnectionService {
           );
           break;
 
+        case 'openai-compatible':
+          // A server that takes no key (LM Studio, Ollama, llama.cpp) gets a
+          // placeholder, never OPENAI_API_KEY from the environment: that is OpenAI's key.
+          executor = new OpenAIExecutor(
+            connectionConfig.baseUrl || undefined,
+            connectionConfig.apiKey || PLACEHOLDER_API_KEY,
+            clientOptions
+          );
+          break;
+
         case 'mistral':
           executor = new MistralLLMExecutor(connectionConfig.apiKey);
-          break;
-
-        case 'ollama':
-          // Ollama speaks OpenAI-compatible on /v1.
-          executor = new OpenAIExecutor(
-            connectionConfig.baseUrl || PROVIDER_DEFAULT_BASE_URLS.ollama,
-            connectionConfig.apiKey || 'ollama',
-            clientOptions,
-          );
-          break;
-
-        case 'lmstudio':
-          // LMStudio speaks OpenAI-compatible.
-          executor = new OpenAIExecutor(
-            connectionConfig.baseUrl || PROVIDER_DEFAULT_BASE_URLS.lmstudio,
-            connectionConfig.apiKey || 'lm-studio',
-            clientOptions,
-          );
           break;
 
         case 'gemini':
@@ -698,14 +693,6 @@ export class ConnectionService {
             connectionConfig.baseUrl || undefined,
             clientOptions,
           );
-          break;
-
-        case 'openrouter':
-          executor = new OpenAIExecutor(PROVIDER_DEFAULT_BASE_URLS.openrouter, connectionConfig.apiKey, clientOptions);
-          break;
-
-        case 'chutes':
-          executor = new OpenAIExecutor(PROVIDER_DEFAULT_BASE_URLS.chutes, connectionConfig.apiKey, clientOptions);
           break;
 
         default:
@@ -931,6 +918,8 @@ export class ConnectionService {
         throw invalidInput(`Invalid JSON format in connection data: ${parseError instanceof Error ? parseError.message : String(parseError)}`);
       }
 
+      if (parsedConfig && typeof parsedConfig === 'object') parsedConfig = withCurrentProvider(parsedConfig as ConnectionConfig);
+
       // Validate the parsed configuration
       const validation = await this.validateConnection(parsedConfig);
       if (!validation.isValid) {
@@ -1104,9 +1093,7 @@ export class ConnectionService {
           break;
 
         case 'openai-compatible':
-          if (!config.apiKey) {
-            errors.push('OpenAI Compatible connections require an API key');
-          }
+          // No key required: a local server (LM Studio, Ollama, llama.cpp) takes none.
           if (!config.baseUrl) {
             errors.push('OpenAI Compatible connections require a base URL');
           }
@@ -1121,16 +1108,6 @@ export class ConnectionService {
           }
           if (!config.model) {
             config.model = 'mistral-large-latest'; // Default model
-          }
-          break;
-
-        case 'ollama':
-        case 'lmstudio':
-          if (!config.baseUrl) {
-            errors.push(`${config.provider} connections require a base URL`);
-          }
-          if (!config.model) {
-            errors.push(`${config.provider} connections require a model name`);
           }
           break;
 
@@ -1149,24 +1126,6 @@ export class ConnectionService {
           }
           if (!config.model) {
             config.model = 'claude-3-5-sonnet-20241022'; // Default model
-          }
-          break;
-
-        case 'openrouter':
-          if (!config.apiKey) {
-            errors.push('OpenRouter connections require an API key');
-          }
-          if (!config.model) {
-            config.model = 'openai/gpt-4'; // Default model
-          }
-          break;
-
-        case 'chutes':
-          if (!config.apiKey) {
-            errors.push('Chutes connections require an API key');
-          }
-          if (!config.model) {
-            config.model = 'llama3.1-8b'; // Default model
           }
           break;
 

@@ -171,16 +171,6 @@
   color: var(--text-inverse);
 }
 
-.providerLMStudio {
-  background-color: var(--secondary-light);
-  color: var(--primary);
-}
-
-.providerOllama {
-  background-color: #7c2d12;
-  color: var(--warning);
-}
-
 .providerDefault {
   background-color: var(--bg-primary);
   color: var(--text-secondary);

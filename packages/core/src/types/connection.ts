@@ -48,7 +48,7 @@ export type ConnectionStrategy =
   | 'load-balance';
 
 export type AgentProvider = 'claude-code' | 'codex';
-export type LLMProvider = AgentProvider | 'openai' | 'lmstudio' | 'ollama' | 'mistral' | 'gemini' | 'anthropic' | 'openrouter' | 'openai-compatible' | 'chutes';
+export type LLMProvider = AgentProvider | 'openai' | 'mistral' | 'gemini' | 'anthropic' | 'openai-compatible';
 export type SpeechProvider = 'openai-stt' | 'openai-tts' | 'google-stt' | 'google-tts' | 'gemini-stt' | 'gemini-tts' | 'faster-whisper';
 export type Provider = LLMProvider | SpeechProvider;
 
@@ -56,7 +56,7 @@ export type Provider = LLMProvider | SpeechProvider;
 export type WireApi = 'chat' | 'responses';
 
 export function isLLMProvider(provider: Provider) {
-  return new Set(['claude-code', 'codex', 'openai', 'lmstudio', 'ollama',  'mistral', 'gemini', 'anthropic', 'openrouter', 'openai-compatible', 'chutes']).has(provider);
+  return new Set(['claude-code', 'codex', 'openai', 'mistral', 'gemini', 'anthropic', 'openai-compatible']).has(provider);
 }
 
 /**
@@ -87,7 +87,7 @@ export interface ConnectionConfig {
   id: string;
   /** Human-readable name for the connection */
   name: string;
-  /** Provider name (e.g., 'openai', 'lmstudio', 'ollama', 'openai-stt', 'google-tts', etc.) */
+  /** Provider name (e.g., 'openai', 'openai-compatible', 'anthropic', 'openai-stt', 'google-tts', etc.) */
   provider: LLMProvider | SpeechProvider;
   /** Base URL for the API endpoint (optional, provider may have defaults) */
   baseUrl?: string;
@@ -109,8 +109,8 @@ export interface ConnectionConfig {
   /**
    * Effective context window for this connection, in tokens. Without it
    * the executor knows a window only when its provider reports one, and
-   * nothing compacts ahead of an overflow. Set it for local providers
-   * (llama.cpp, lmstudio, ollama), whose window depends on how the server
+   * nothing compacts ahead of an overflow. Set it for local servers
+   * (llama.cpp, LM Studio, Ollama), whose window depends on how the server
    * was launched (`-c <n>`).
    */
   contextWindow?: number;
@@ -205,15 +205,66 @@ export function usableTextConnections<T extends Pick<ConnectionConfig, 'provider
   return connections.filter((c) => isTextConnection(c) && isConnectionActive(c));
 }
 
+/** A well-known server an `openai-compatible` connection can point at. */
+export interface OpenAICompatiblePreset {
+  id: string;
+  label: string;
+  /** Ends in `/v1`: the OpenAI SDK appends `/chat/completions` to what it is given. */
+  baseUrl: string;
+  /** The server refuses a request without a key. */
+  requiresApiKey: boolean;
+}
+
+/** The base URLs the connection forms offer for an `openai-compatible` connection, by server name. */
+export const OPENAI_COMPATIBLE_PRESETS: readonly OpenAICompatiblePreset[] = [
+  { id: 'lmstudio', label: 'LM Studio', baseUrl: 'http://127.0.0.1:1234/v1', requiresApiKey: false },
+  { id: 'ollama', label: 'Ollama', baseUrl: 'http://127.0.0.1:11434/v1', requiresApiKey: false },
+  { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', requiresApiKey: true },
+  { id: 'chutes', label: 'Chutes', baseUrl: 'https://llm.chutes.ai/v1', requiresApiKey: true },
+];
+
+const withoutTrailingSlash = (url: string) => url.trim().replace(/\/+$/, '');
+
+/** The preset at this base URL (trailing slashes aside), if any. */
+export function openAICompatiblePreset(baseUrl: string | undefined): OpenAICompatiblePreset | undefined {
+  if (!baseUrl?.trim()) return undefined;
+  const url = withoutTrailingSlash(baseUrl);
+  return OPENAI_COMPATIBLE_PRESETS.find((preset) => withoutTrailingSlash(preset.baseUrl) === url);
+}
+
 /**
- * Where an OpenAI-compatible provider listens when a connection names no
- * base URL. Each ends in `/v1`: the OpenAI SDK appends `/chat/completions`
- * to what it is given.
+ * Provider types that became `openai-compatible` connections, each read at
+ * the preset of the same id. `fixed`: its executor always used that address,
+ * whatever base URL the connection held.
  */
-export const PROVIDER_DEFAULT_BASE_URLS = {
-  lmstudio: 'http://127.0.0.1:1234/v1',
-  ollama: 'http://127.0.0.1:11434/v1',
-  openrouter: 'https://openrouter.ai/api/v1',
-  chutes: 'https://llm.chutes.ai/v1',
-  openai: 'https://api.openai.com/v1',
-} as const satisfies Partial<Record<Provider, string>>;
+const RETIRED_PROVIDERS: Readonly<Record<string, { fixed: boolean }>> = {
+  lmstudio: { fixed: false },
+  ollama: { fixed: false },
+  openrouter: { fixed: true },
+  chutes: { fixed: true },
+};
+
+/** The retired provider type this names (in any case), if it names one. */
+function retiredProvider(provider: unknown): string | undefined {
+  const name = typeof provider === 'string' ? provider.toLowerCase() : undefined;
+  return name && Object.hasOwn(RETIRED_PROVIDERS, name) ? name : undefined;
+}
+
+/** The provider as it is named now: a retired provider type reads as `openai-compatible`. */
+export function currentProviderName(provider: string): string {
+  return retiredProvider(provider) ? 'openai-compatible' : provider;
+}
+
+/**
+ * A connection, persona or agent config that names a retired provider type
+ * (`lmstudio`, `ollama`, `openrouter`, `chutes`), as the `openai-compatible`
+ * connection it ran as: the old provider's address goes in when it names
+ * none, and always for OpenRouter and Chutes. Anything else comes back as it is.
+ */
+export function withCurrentProvider<T extends { provider?: string; baseUrl?: string }>(config: T): T {
+  const provider = retiredProvider(config.provider);
+  if (!provider) return config;
+  const preset = OPENAI_COMPATIBLE_PRESETS.find((p) => p.id === provider)!;
+  const keep = !RETIRED_PROVIDERS[provider].fixed && typeof config.baseUrl === 'string' && config.baseUrl.trim() !== '';
+  return { ...config, provider: 'openai-compatible', baseUrl: keep ? config.baseUrl : preset.baseUrl };
+}

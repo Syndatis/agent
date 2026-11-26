@@ -1,4 +1,5 @@
 import { ConnectionService } from '@syndatis-agent/core/services';
+import { OPENAI_COMPATIBLE_PRESETS } from '@syndatis-agent/core/types';
 import type { Request, Response } from 'express';
 import { Router } from 'express';
 
@@ -76,16 +77,6 @@ export function createModelRouter(): Router {
   const router = Router();
   router.use(requireAuth);
 
-  router.get('/lmstudio', async (req, res) => {
-    const { baseUrl } = await discovery(req);
-    await answer(res, 'LMStudio', () => ModelService.listLMStudioModels(baseUrl));
-  });
-
-  router.get('/ollama', async (req, res) => {
-    const { baseUrl } = await discovery(req);
-    await answer(res, 'Ollama', () => ModelService.listOllamaModels(baseUrl));
-  });
-
   router.get('/openai', async (req, res) => {
     const apiKey = requireKey((await discovery(req)).apiKey);
     await answer(res, 'OpenAI', () => ModelService.listOpenAIModels(apiKey));
@@ -108,11 +99,21 @@ export function createModelRouter(): Router {
     await answer(res, 'Gemini', () => ModelService.listGeminiModels(apiKey));
   });
 
+  // LM Studio, Ollama, OpenRouter, Chutes and any other OpenAI-compatible server, at its base URL.
   router.get('/openai-compatible', async (req, res) => {
     const { apiKey, baseUrl } = await discovery(req);
     if (!baseUrl) throw badRequest('Missing baseUrl query parameter.');
     await answer(res, 'OpenAI-compatible', () => ModelService.listOpenAICompatibleModels(baseUrl, apiKey));
   });
+
+  // The retired LM Studio and Ollama provider names, for clients built before
+  // they were folded into openai-compatible (the Android app up to 0.0.15).
+  for (const preset of OPENAI_COMPATIBLE_PRESETS.filter((p) => p.id === 'lmstudio' || p.id === 'ollama')) {
+    router.get(`/${preset.id}`, async (req, res) => {
+      const { apiKey, baseUrl } = await discovery(req);
+      await answer(res, preset.label, () => ModelService.listOpenAICompatibleModels(baseUrl || preset.baseUrl, apiKey));
+    });
+  }
 
   return router;
 }

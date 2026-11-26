@@ -256,8 +256,6 @@ export type ModelProvider =
   | 'anthropic'
   | 'mistral'
   | 'gemini'
-  | 'lmstudio'
-  | 'ollama'
   | 'openai-compatible';
 
 export type CreateSessionParams =
@@ -319,13 +317,29 @@ export type CreateSessionParams =
     };
 
 export const MODEL_LISTING_PROVIDERS: ModelProvider[] = [
-  'openai', 'anthropic', 'mistral', 'gemini', 'lmstudio', 'ollama', 'openai-compatible',
+  'openai', 'anthropic', 'mistral', 'gemini', 'openai-compatible',
 ];
 
+/** The text providers. LM Studio, Ollama, OpenRouter and Chutes are `openai-compatible` at a preset base URL. */
 export const ALL_PROVIDERS = [
-  'openai', 'anthropic', 'mistral', 'gemini', 'lmstudio', 'ollama',
-  'openrouter', 'openai-compatible', 'chutes',
+  'openai', 'anthropic', 'mistral', 'gemini', 'openai-compatible',
 ] as const;
+
+/** A well-known server an `openai-compatible` connection can point at. Mirrors core's `OPENAI_COMPATIBLE_PRESETS`. */
+export interface OpenAICompatiblePreset {
+  id: string;
+  label: string;
+  baseUrl: string;
+  requiresApiKey: boolean;
+}
+
+/** The base URLs the connection forms offer for an `openai-compatible` connection, by server name. */
+export const OPENAI_COMPATIBLE_PRESETS: readonly OpenAICompatiblePreset[] = [
+  { id: 'lmstudio', label: 'LM Studio', baseUrl: 'http://127.0.0.1:1234/v1', requiresApiKey: false },
+  { id: 'ollama', label: 'Ollama', baseUrl: 'http://127.0.0.1:11434/v1', requiresApiKey: false },
+  { id: 'openrouter', label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', requiresApiKey: true },
+  { id: 'chutes', label: 'Chutes', baseUrl: 'https://llm.chutes.ai/v1', requiresApiKey: true },
+];
 
 export interface RequestOptions {
   providerApiKey?: string;

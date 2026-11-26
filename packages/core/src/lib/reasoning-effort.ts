@@ -1,11 +1,14 @@
 import type { LLMExecutor } from '../classes/LLMExecutor.js';
+import { currentProviderName } from '../types/connection.js';
 
-export function reasoningEfforts(provider: string): string[] {
+export function reasoningEfforts(name: string): string[] {
+  // A chat saved before a provider type was retired still names it in its config.
+  const provider = currentProviderName(name);
   if (provider === 'anthropic') return ['low', 'medium', 'high', 'xhigh', 'max'];
   if (provider === 'gemini') return ['minimal', 'low', 'medium', 'high'];
   // The SDK's values; each model takes some (Large 4: low, medium, high) and the API names them when refusing one.
   if (provider === 'mistral') return ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
-  if (['openai', 'openai-compatible', 'openrouter', 'chutes', 'ollama', 'lmstudio'].includes(provider)) {
+  if (provider === 'openai' || provider === 'openai-compatible') {
     return ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
   }
   return [];

@@ -7,7 +7,7 @@ import GeminiLLMExecutor from '../classes/GeminiLLMExecutor.js';
 import { LLMExecutor } from '../classes/LLMExecutor.js';
 import { MCPClientWrapper } from '../classes/MCPClientWrapper.js';
 import MistralLLMExecutor from '../classes/MistralLLMExecutor.js';
-import OpenAILLMExecutor from '../classes/OpenAILLMExecutor.js';
+import OpenAILLMExecutor, { PLACEHOLDER_API_KEY } from '../classes/OpenAILLMExecutor.js';
 import { createToolHandler } from '../lib/createToolHandler.js';
 import {
   applyConnectionAdapters,
@@ -17,7 +17,7 @@ import {
 import { AgentConnectionError, ConnectionService } from '../services/ConnectionService.js';
 import { PersonaService } from '../services/PersonaService.js';
 import { AgentConfig } from '../types/agent.js'
-import { isAgentProvider, type ConnectionConfig, type LLMProvider, type SpeechProvider } from '../types/connection.js';
+import { isAgentProvider, withCurrentProvider, type ConnectionConfig, type LLMProvider, type SpeechProvider } from '../types/connection.js';
 
 export type PersonaConfig = {
   systemPrompt?: string,
@@ -73,7 +73,8 @@ export class PersonaExecutorFactory {
       return executor;
     }
 
-    const config = personaConfig;
+    // An agent config (llm_config.json, agent-handlers.json) may name a retired provider type.
+    const config = withCurrentProvider(personaConfig);
     let executor: BaseLLMExecutor;
     const provider = config.provider || 'openai';
 
@@ -94,23 +95,6 @@ export class PersonaExecutorFactory {
 
      try {
        switch (provider) {
-         case 'lmstudio':
-           // LMStudio exposes an OpenAI-compatible endpoint. apiKey is
-           // ignored by the server but the SDK requires a non-empty value.
-           executor = new OpenAILLMExecutor(
-             config.baseUrl || 'http://127.0.0.1:1234/v1',
-             config.apiKey || 'lm-studio',
-             clientOptions,
-           );
-           break;
-         case 'ollama':
-           // Ollama exposes an OpenAI-compatible endpoint at /v1.
-           executor = new OpenAILLMExecutor(
-             config.baseUrl || 'http://127.0.0.1:11434/v1',
-             config.apiKey || 'ollama',
-             clientOptions,
-           );
-           break;
          case 'mistral':
            executor = new MistralLLMExecutor(config.apiKey);
            break;
@@ -122,12 +106,14 @@ export class PersonaExecutorFactory {
          case 'gemini':
            executor = new GeminiLLMExecutor(config.apiKey);
            break;
-         case 'openai':
          case 'openai-compatible':
-         case 'openrouter':
-         case 'chutes':
+           // A server that takes no key (LM Studio, Ollama, llama.cpp) gets a
+           // placeholder, never OPENAI_API_KEY from the environment.
+           executor = new OpenAILLMExecutor(config.baseUrl, config.apiKey || PLACEHOLDER_API_KEY, clientOptions);
+           break;
+         case 'openai':
          default:
-           // OpenAI and all OpenAI-compatible providers share the OpenAI
+           // OpenAI and anything else OpenAI-shaped share the OpenAI
            // executor; config.baseUrl selects the endpoint.
            executor = new OpenAILLMExecutor(config.baseUrl, config.apiKey, clientOptions);
        }
@@ -296,7 +282,7 @@ export class PersonaExecutorFactory {
 
       const connectionService = ConnectionService;
 
-      const connectionConfig: ConnectionConfig = {
+      const connectionConfig: ConnectionConfig = withCurrentProvider({
         id: connectionService.generateConnectionId(`legacy-${legacyConfig.provider}`),
         name: `Legacy ${legacyConfig.provider} Connection`,
         provider: legacyConfig.provider as (LLMProvider | SpeechProvider),
@@ -308,7 +294,7 @@ export class PersonaExecutorFactory {
           migrationDate: new Date().toISOString(),
           originalConfig: legacyConfig
         }
-      };
+      });
 
       // Validate the migrated configuration
       const validation = await connectionService.validateConnection(connectionConfig);

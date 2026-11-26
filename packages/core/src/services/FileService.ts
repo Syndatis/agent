@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { ConnectionConfig } from '../types/connection.js';
+import { ConnectionConfig, withCurrentProvider } from '../types/connection.js';
 
 import { JsonRegistry } from './json-registry.js';
 import { ensurePrivateDirectory, resolveContainedFilename } from './secure-files.js';
@@ -74,14 +74,19 @@ export class FileService {
     return this.connections.ids();
   }
 
-  /** Save a connection or speech configuration, privately and atomically. */
+  /** Save a connection or speech configuration, privately and atomically. A retired provider type is saved as what it is now. */
   static async saveConnectionConfig(connectionId: string, config: ConnectionConfig): Promise<void> {
-    await this.connections.save(connectionId, config);
+    await this.connections.save(connectionId, withCurrentProvider(config));
   }
 
-  /** Load a connection or speech configuration, or null when it has no file. */
+  /**
+   * Load a connection or speech configuration, or null when it has no file.
+   * A file naming a retired provider type (`lmstudio`, `ollama`, …) reads as
+   * the `openai-compatible` connection it ran as.
+   */
   static async loadConnectionConfig(connectionId: string): Promise<ConnectionConfig | null> {
-    return this.connections.load(connectionId);
+    const config = await this.connections.load(connectionId);
+    return config && withCurrentProvider(config);
   }
 
   /** Delete a connection or speech configuration file: true if deleted, false if not found. */

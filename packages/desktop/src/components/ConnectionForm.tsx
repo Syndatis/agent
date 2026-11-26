@@ -1,5 +1,5 @@
 import { reasoningEfforts } from '@syndatis-agent/core/lib/reasoning-effort';
-import { ConnectionConfig, isAgentProvider, type ConnectionModalities } from '@syndatis-agent/core/types/connection';
+import { ConnectionConfig, isAgentProvider, withCurrentProvider, type ConnectionModalities } from '@syndatis-agent/core/types/connection';
 import React, { useState, useEffect, useRef } from 'react';
 
 import { useReportDirty } from '../hooks/useDiscardGuard';
@@ -8,7 +8,7 @@ import { agentName, effortLabel, isAbsolutePath } from '../lib/agent-labels';
 import { fetchModels, type ModelId } from '../lib/api';
 import { sameValue } from '../lib/same-value';
 
-import { PROVIDERS, baseUrlAfterProviderChange, providerInfo } from './connection-providers';
+import { PROVIDERS, baseUrlAfterProviderChange, presetAt, providerInfo, requiresApiKey } from './connection-providers';
 import styles from './ConnectionForm.module.css';
 import DirectoryPicker from './DirectoryPicker';
 import Select from './Select';
@@ -53,10 +53,10 @@ function blankConnection(): Partial<ConnectionConfig> {
   };
 }
 
-/** A saved connection as the form edits it: its key stays apart, in `savedKey`. */
+/** A saved connection as the form edits it: its key stays apart, in `savedKey`, and a retired provider type reads as openai-compatible. */
 function editable(connection: ConnectionConfig): Partial<ConnectionConfig> {
   const { apiKey: _savedKey, ...rest } = connection;
-  return rest;
+  return withCurrentProvider(rest);
 }
 
 /** Render a probed modality: yes / no / not probed. */
@@ -146,18 +146,19 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
       return;
     }
     const typedKey = newKey.trim();
-    if (info.requiresApiKey && !typedKey && !savedKey) {
+    const baseUrl = formData.baseUrl || undefined;
+    // A server is asked once there is an address to ask, and a key if it needs one.
+    if ((requiresApiKey(formData.provider, baseUrl) && !typedKey && !savedKey) || (info.baseUrl === 'required' && !baseUrl?.trim())) {
       setAvailableModels([]);
       return;
     }
     const providerChanged = lastModelProvider.current !== formData.provider;
     lastModelProvider.current = formData.provider;
     let alive = true;
-    const { source, baseUrl: fixedBaseUrl } = info.models;
-    const baseUrl = fixedBaseUrl ?? (formData.baseUrl || undefined);
+    const { source } = info.models;
     const keyFor = (): Parameters<typeof fetchModels>[1] => {
-      if (!info.requiresApiKey) return { baseUrl };
       if (typedKey) return { providerApiKey: typedKey, baseUrl };
+      if (!savedKey) return { baseUrl };
       if (savedId && sameUrl(baseUrl, savedBaseUrl)) return { connectionId: savedId, baseUrl };
       return { providerApiKey: savedKey, baseUrl };
     };
@@ -224,8 +225,8 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
 
     const selectedProvider = providerInfo(formData.provider);
     if (selectedProvider) {
-      if (selectedProvider.requiresApiKey && !newKey.trim() && !savedKey) {
-        newErrors.apiKey = `${selectedProvider.label} requires an API key`;
+      if (requiresApiKey(formData.provider, formData.baseUrl) && !newKey.trim() && !savedKey) {
+        newErrors.apiKey = `${presetAt(formData.provider, formData.baseUrl)?.label ?? selectedProvider.label} requires an API key`;
       }
       if (selectedProvider.baseUrl === 'required' && !formData.baseUrl?.trim()) {
         newErrors.baseUrl = `${selectedProvider.label} requires a base URL`;
@@ -370,8 +371,10 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
     setFormData((prev) => ({ ...prev, metadata: { ...(prev.metadata ?? {}), [field]: value } }));
     if (errors[field]) setErrors((prev) => ({ ...prev, [field]: '' }));
   };
+  const preset = presetAt(formData.provider, formData.baseUrl);
+  const keyRequired = requiresApiKey(formData.provider, formData.baseUrl);
   /** The model list waits for a key: the field says so until one is entered. */
-  const needsKeyForModels = !!selectedProvider?.models && !!selectedProvider.requiresApiKey;
+  const needsKeyForModels = !!selectedProvider?.models && keyRequired;
 
   return (
     <div className={styles.formContainer}>
@@ -407,7 +410,11 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
               // OpenAI's own endpoint serves its newest models on the Responses API.
               if (!connection && v === 'openai' && !formData.wireApi) handleInputChange('wireApi', 'responses');
             }}
-            options={selectableProviders.map((p) => ({ value: p.value, label: p.label }))}
+            options={selectableProviders.map((p) => ({
+              value: p.value,
+              // The servers it covers are named, so a user looking for Ollama finds it here.
+              label: p.presets ? `${p.label} (${p.presets.map((x) => x.label).join(', ')}, …)` : p.label,
+            }))}
             placeholder="Select a provider"
             disabled={isLoading || selectableProviders.length < 2}
           />
@@ -536,10 +543,10 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
 
         {!isAgent && (
         <>
-        {selectedProvider?.requiresApiKey && (
+        {selectedProvider?.apiKey && (
           <div className={styles.formGroup}>
             <label htmlFor="apiKey" className={styles.label}>
-              API Key *
+              API Key {keyRequired ? '*' : '(optional)'}
             </label>
             <input
               type="password"
@@ -551,7 +558,13 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
                 if (errors.apiKey) setErrors((prev) => ({ ...prev, apiKey: '' }));
               }}
               className={`${styles.input} ${errors.apiKey ? styles.inputError : ''}`}
-              placeholder={savedKey ? 'Key stored: type to replace it' : `Enter ${selectedProvider.label} API key`}
+              placeholder={
+                savedKey
+                  ? 'Key stored: type to replace it'
+                  : keyRequired
+                    ? `Enter ${preset?.label ?? selectedProvider.label} API key`
+                    : 'Leave empty if the server takes no key'
+              }
               aria-describedby={savedKey ? 'apiKeyStored' : undefined}
               disabled={isLoading}
             />
@@ -561,6 +574,32 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
               </div>
             )}
             {errors.apiKey && <span className={styles.error}>{errors.apiKey}</span>}
+          </div>
+        )}
+
+        {selectedProvider?.presets && (
+          <div className={styles.formGroup}>
+            <label htmlFor="baseUrlPreset" className={styles.label}>
+              Server
+            </label>
+            <Select
+              id="baseUrlPreset"
+              value={preset?.id ?? ''}
+              onChange={(v) => {
+                const next = selectedProvider.presets?.find((p) => p.id === v);
+                // "Other" empties a preset's address for the user's own; a typed one stays.
+                if (next || preset) handleInputChange('baseUrl', next?.baseUrl ?? '');
+              }}
+              options={[
+                { value: '', label: 'Other: type its base URL' },
+                ...selectedProvider.presets.map((p) => ({ value: p.id, label: `${p.label} · ${p.baseUrl}` })),
+              ]}
+              disabled={isLoading}
+            />
+            <div className={styles.helpText}>
+              Fills in the usual address of a known server. For one on another machine or port, or
+              any other server that speaks the OpenAI API (llama.cpp, vLLM, a gateway), type its base URL.
+            </div>
           </div>
         )}
 
@@ -708,8 +747,8 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
             disabled={isLoading}
           />
           <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 4 }}>
-            Override the model-name lookup. Required for local providers (llama.cpp,
-            lmstudio, ollama) so proactive context compaction can trigger before the
+            Override the model-name lookup. Required for local servers (llama.cpp,
+            LM Studio, Ollama) so proactive context compaction can trigger before the
             server rejects an oversized payload.
           </div>
         </div>

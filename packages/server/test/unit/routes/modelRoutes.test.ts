@@ -8,8 +8,6 @@ import { ModelService } from '../../../src/services/ModelService.js';
 
 vi.mock('../../../src/services/ModelService.js', () => ({
   ModelService: {
-    listLMStudioModels: vi.fn(),
-    listOllamaModels: vi.fn(),
     listOpenAIModels: vi.fn(),
     listAnthropicModels: vi.fn(),
     listMistralModels: vi.fn(),
@@ -119,17 +117,19 @@ describe('modelRoutes', () => {
     expect(MockedModelService.listOpenAICompatibleModels).not.toHaveBeenCalled();
   });
 
-  test('GET /api/models/lmstudio uses default baseUrl when not provided', async () => {
-    MockedModelService.listLMStudioModels.mockResolvedValue([{ id: 'llama' }]);
-    const res = await request(buildApp(true)).get('/api/models/lmstudio');
+  test('LM Studio and Ollama are listed through /openai-compatible', async () => {
+    MockedModelService.listOpenAICompatibleModels.mockResolvedValue([{ id: 'qwen' }]);
+    const res = await request(buildApp(true)).get('/api/models/openai-compatible?baseUrl=http%3A%2F%2Fother%3A11434%2Fv1');
     expect(res.status).toBe(200);
-    expect(MockedModelService.listLMStudioModels).toHaveBeenCalledWith(undefined);
+    expect(MockedModelService.listOpenAICompatibleModels).toHaveBeenCalledWith('http://other:11434/v1', undefined);
   });
 
-  test('GET /api/models/ollama forwards baseUrl override', async () => {
-    MockedModelService.listOllamaModels.mockResolvedValue([]);
-    await request(buildApp(true)).get('/api/models/ollama?baseUrl=http%3A%2F%2Fother%3A11434%2Fv1');
-    expect(MockedModelService.listOllamaModels).toHaveBeenCalledWith('http://other:11434/v1');
+  test('the retired /lmstudio and /ollama routes still answer older clients, at their default address', async () => {
+    MockedModelService.listOpenAICompatibleModels.mockResolvedValue([{ id: 'qwen' }]);
+    expect((await request(buildApp(true)).get('/api/models/lmstudio')).status).toBe(200);
+    expect(MockedModelService.listOpenAICompatibleModels).toHaveBeenLastCalledWith('http://127.0.0.1:1234/v1', undefined);
+    expect((await request(buildApp(true)).get('/api/models/ollama?baseUrl=http%3A%2F%2Fbox%3A11434%2Fv1')).status).toBe(200);
+    expect(MockedModelService.listOpenAICompatibleModels).toHaveBeenLastCalledWith('http://box:11434/v1', undefined);
   });
 
   test('GET /api/models/gemini forwards api key', async () => {

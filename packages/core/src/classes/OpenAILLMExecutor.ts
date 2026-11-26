@@ -35,6 +35,9 @@ export interface StreamedTurn {
  */
 const noStreamUsage = new Set<string>();
 
+/** Sent as the key when there is none: the SDK refuses to build a client without one. */
+export const PLACEHOLDER_API_KEY = "no-key-provided";
+
 export default class OpenAILLMExecutor extends BaseLLMExecutor {
     protected baseUrl: string;
     protected openai: OpenAI;
@@ -53,7 +56,7 @@ export default class OpenAILLMExecutor extends BaseLLMExecutor {
         const headers = options?.headers;
         this.openai = new OpenAI({
             baseURL: this.baseUrl,
-            apiKey: apiKey ?? process.env.OPENAI_API_KEY ?? "no-key-provided",
+            apiKey: apiKey ?? process.env.OPENAI_API_KEY ?? PLACEHOLDER_API_KEY,
             // Retries happen in this executor (sendWithRetry), per request,
             // on the connection's policy and with instrumentation.
             maxRetries: 0,

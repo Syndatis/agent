@@ -5,7 +5,7 @@
  * so the three forms share validation, dirty-tracking and the save/cancel
  * footer. The host does all the I/O; this file only ever posts messages.
  */
-import { isStoredKeyPlaceholder } from '@syndatis-agent/api-client';
+import { isStoredKeyPlaceholder, OPENAI_COMPATIBLE_PRESETS } from '@syndatis-agent/api-client';
 
 import { escapeHtml } from '../markdown';
 import { getVsCodeApi } from '../vscode-api';
@@ -109,7 +109,7 @@ window.addEventListener('message', (event: MessageEvent) => {
 // ---- field specs ----
 
 /** Providers that speak OpenAI's APIs, and so can use either Chat Completions or Responses. */
-const OPENAI_FAMILY = ['openai', 'openai-compatible', 'openrouter', 'chutes', 'lmstudio', 'ollama'];
+const OPENAI_FAMILY = ['openai', 'openai-compatible'];
 const WIRE_API_LABELS: Record<string, string> = { chat: 'Chat Completions', responses: 'Responses' };
 
 
@@ -138,7 +138,12 @@ function fieldsFor(k: FormKind): Field[] {
           label: 'Base URL',
           type: 'text',
           placeholder: 'http://127.0.0.1:8080/v1',
-          hint: 'Leave empty to use the provider default.',
+          ...(value.provider === 'openai-compatible'
+            ? {
+                suggestions: OPENAI_COMPATIBLE_PRESETS.map((p) => ({ value: p.baseUrl, label: p.label })),
+                hint: 'Pick LM Studio, Ollama, OpenRouter or Chutes from the list, or type the base URL of any server that speaks the OpenAI API.',
+              }
+            : { hint: 'Leave empty to use the provider default.' }),
         },
         { key: 'apiKey', label: 'API key', type: 'password' },
         { key: 'model', label: 'Model', type: 'model' },
@@ -394,7 +399,13 @@ function fieldHtml(field: Field): string {
         raw != null ? escapeHtml(String(raw)) : ''
       }"${locked ? ' readonly' : ''}${
         field.placeholder ? ` placeholder="${escapeHtml(field.placeholder)}"` : ''
-      } />`;
+      }${field.suggestions ? ` list="${id}-suggestions"` : ''} />${
+        field.suggestions
+          ? `<datalist id="${id}-suggestions">${field.suggestions
+              .map((s) => `<option value="${escapeHtml(s.value)}" label="${escapeHtml(s.label)}"></option>`)
+              .join('')}</datalist>`
+          : ''
+      }`;
   }
 
   return `
@@ -408,6 +419,8 @@ function fieldHtml(field: Field): string {
 
 function describeOption(key: string, option: string): string {
   if (key === 'wireApi') return WIRE_API_LABELS[option] ?? option;
+  // The servers it covers are named, so a user looking for Ollama finds it.
+  if (key === 'provider' && option === 'openai-compatible') return `${option} (${OPENAI_COMPATIBLE_PRESETS.map((p) => p.label).join(', ')}, …)`;
   if (key !== 'connectionId') return option;
   const conn = context.connections.find((c) => c.id === option);
   if (!conn) return option;

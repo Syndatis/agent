@@ -23,7 +23,7 @@ vi.mock('../../src/lib/api', async (importOriginal) => ({
     ? { models: [], efforts: [] }
     : { defaultModel: 'fable', efforts: ['low', 'high'], models: [{ id: 'fable', name: 'Fable', efforts: ['low', 'high'] }, { id: 'haiku', name: 'Haiku', efforts: ['low'] }] },
   getConnections: async () => [
-    { id: 'conn-1', name: 'Local', provider: 'ollama', model: 'llama' },
+    { id: 'conn-1', name: 'Local', provider: 'openai-compatible', model: 'llama' },
     { id: 'cc', name: 'My Claude', provider: 'claude-code', model: 'haiku', reasoningEffort: 'low', metadata: { directory: '/srv/cc', access: 'read-only' } },
     { id: 'cx', name: 'My Codex', provider: 'codex' },
   ],

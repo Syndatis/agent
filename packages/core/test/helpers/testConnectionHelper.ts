@@ -124,8 +124,7 @@ export function hasOpenRouterKey(): boolean { return !liveTestsDisabled() && Env
 
 /**
  * Generic provider key check, usable when a test receives a provider
- * name dynamically. Returns true for local-only providers (lmstudio,
- * ollama) since they don't use an API key.
+ * name dynamically.
  */
 export function hasProviderKey(provider: string): boolean {
   if (liveTestsDisabled()) return false;
@@ -137,9 +136,6 @@ export function hasProviderKey(provider: string): boolean {
     case 'mistral':     return hasMistralKey();
     case 'gemini':
     case 'google':      return hasGeminiKey();
-    case 'openrouter':  return hasOpenRouterKey();
-    case 'lmstudio':
-    case 'ollama':      return true;
     default:            return false;
   }
 }

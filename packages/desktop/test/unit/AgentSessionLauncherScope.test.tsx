@@ -64,7 +64,7 @@ const createTaskSpy = vi.fn(async (projectId: string, name: string) => ({
   updatedAt: '',
 }));
 let projectListing: ProjectWithTasks[] = [general];
-const localConnection = { id: 'conn-1', name: 'Local', provider: 'ollama', model: 'llama' };
+const localConnection = { id: 'conn-1', name: 'Local', provider: 'openai-compatible', model: 'llama' };
 let connectionListing: Array<Record<string, unknown>> = [localConnection];
 let workflowListing: Array<{ id: string; config: Record<string, unknown> }> = [];
 
@@ -272,9 +272,9 @@ describe('AgentSessionLauncher — staying mounted', () => {
     const view = render(<AgentSessionLauncher onCreated={() => {}} connectionsVersion={0} />);
     await screen.findByText('General');
     await choose('project-picker', 'My RPG Engine');
-    connectionListing = [{ ...localConnection, active: false }, { id: 'conn-2', name: 'Other', provider: 'ollama', model: 'qwen' }];
+    connectionListing = [{ ...localConnection, active: false }, { id: 'conn-2', name: 'Other', provider: 'openai-compatible', model: 'qwen' }];
     view.rerender(<AgentSessionLauncher onCreated={() => {}} connectionsVersion={1} />);
-    // The option reads "Local · ollama", so wait for the choice itself: the reload is asynchronous.
+    // The option reads "Local · openai-compatible", so wait for the choice itself: the reload is asynchronous.
     await waitFor(() => expect((screen.getByLabelText('Connection') as HTMLSelectElement).value).toBe('conn-2'));
     expect(screen.queryByRole('option', { name: /^Local/ })).toBeNull();
     expect(screen.getByText('My RPG Engine')).toBeTruthy();

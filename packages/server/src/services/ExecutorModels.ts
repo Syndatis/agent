@@ -34,10 +34,6 @@ async function discoverModels(executor: TaskExecutor, connectionId?: string): Pr
         case 'openai': return connection.baseUrl ? ModelService.listOpenAICompatibleModels(connection.baseUrl, connection.apiKey) : ModelService.listOpenAIModels(connection.apiKey ?? '');
         case 'gemini': return ModelService.listGeminiModels(connection.apiKey ?? '');
         case 'mistral': return ModelService.listMistralModels(connection.apiKey ?? '');
-        case 'ollama': return ModelService.listOllamaModels(connection.baseUrl);
-        case 'lmstudio': return ModelService.listLMStudioModels(connection.baseUrl);
-        case 'openrouter': return ModelService.listOpenAICompatibleModels(connection.baseUrl ?? 'https://openrouter.ai/api/v1', connection.apiKey);
-        case 'chutes': return ModelService.listOpenAICompatibleModels(connection.baseUrl ?? 'https://llm.chutes.ai/v1', connection.apiKey);
         case 'openai-compatible': return ModelService.listOpenAICompatibleModels(connection.baseUrl ?? '', connection.apiKey);
         default: return [];
       }

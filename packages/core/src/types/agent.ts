@@ -3,7 +3,7 @@ import type { ConnectionConfig, ConnectionStrategy } from './connection.js';
 
 export interface AgentConfig {
   // Legacy single-connection fields - maintained for backward compatibility
-  provider?: string; // The provider name (e.g., 'openai', 'lmstudio', etc.)
+  provider?: string; // The provider name (e.g., 'openai', 'openai-compatible', 'anthropic')
   baseUrl?: string;
   apiKey?: string; // Optional API key for authentication
   model?: string;

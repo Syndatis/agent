@@ -55,22 +55,20 @@
 <thead><tr><th>Provider</th><th>What it needs</th><th>Notes</th></tr></thead>
 <tbody>
 <tr><td>OpenAI</td><td>API key</td><td>Chat Completions or the Responses API.</td></tr>
-<tr><td>OpenAI Compatible</td><td>API key, base URL, model</td><td>Any server that speaks the OpenAI API: llama.cpp's <code>llama-server</code>, vLLM, gateways.</td></tr>
+<tr><td>OpenAI Compatible</td><td>Base URL, model; an API key if the server needs one</td><td>Any server that speaks the OpenAI API: LM Studio, Ollama, OpenRouter, Chutes, llama.cpp's <code>llama-server</code>, vLLM, gateways. The form offers LM Studio, Ollama, OpenRouter and Chutes by name and fills in their addresses.</td></tr>
 <tr><td>Anthropic</td><td>API key (base URL optional)</td><td>Images, no audio.</td></tr>
 <tr><td>Gemini</td><td>API key</td><td></td></tr>
 <tr><td>Mistral</td><td>API key</td><td>Uses the official SDK; reads the context window and whether the model reasons from Mistral's models endpoint.</td></tr>
-<tr><td>OpenRouter, Chutes</td><td>API key</td><td>OpenAI-compatible with a fixed address.</td></tr>
-<tr><td>LM Studio, Ollama</td><td>Base URL, model</td><td>Default addresses <code>http://127.0.0.1:1234/v1</code> and <code>http://127.0.0.1:11434/v1</code>.</td></tr>
 <tr><td>Claude Code</td><td>A signed-in Claude Code (subscription)</td><td>See <a href="#coding">below</a>.</td></tr>
 <tr><td>Codex</td><td>A signed-in <code>codex</code> CLI (subscription)</td><td>See <a href="#coding">below</a>.</td></tr>
 </tbody>
 </table></div>
-<p>LM Studio, Ollama, OpenRouter and Chutes use the same executor as OpenAI-compatible endpoints; there is no separate SDK for them. The form lists the provider's models when the provider can answer that question, and takes a typed model id otherwise.</p>
+<p>LM Studio, Ollama, OpenRouter and Chutes are OpenAI Compatible connections; there is no separate provider or SDK for them. Their addresses are <code>http://127.0.0.1:1234/v1</code> (LM Studio), <code>http://127.0.0.1:11434/v1</code> (Ollama), <code>https://openrouter.ai/api/v1</code> and <code>https://llm.chutes.ai/v1</code>; OpenRouter and Chutes need a key. A connection file from an older version that names <code>lmstudio</code>, <code>ollama</code>, <code>openrouter</code> or <code>chutes</code> as its provider still works: it is read as OpenAI Compatible at that address and saved that way. The form lists the provider's models when the provider can answer that question, and takes a typed model id otherwise.</p>
 
 <figure><a href="assets/img/connection-form.webp"><img src="assets/img/connection-form.webp" alt="The connection form for an OpenAI-compatible connection: name, provider, stored API key, base URL, model, API (Chat Completions), effort, timeout, context window, max output tokens, max parallelism, retry policy, and the probed input modalities." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Editing a connection. Fields the provider does not use are hidden.</figcaption></figure>
 
 <h2 id="local">Local and OpenAI-compatible endpoints</h2>
-<p>For a model you serve yourself, choose <strong>OpenAI Compatible</strong> (or LM Studio or Ollama) and give the base URL including <code>/v1</code>, for example <code>http://127.0.0.1:8080/v1</code> for <code>llama-server</code>. Give a key even if the server ignores it.</p>
+<p>For a model you serve yourself, choose <strong>OpenAI Compatible</strong> and give the base URL including <code>/v1</code>, for example <code>http://127.0.0.1:8080/v1</code> for <code>llama-server</code>, or pick LM Studio or Ollama to fill in their usual address. Leave the key empty if the server takes none.</p>
 <p>The server treats an endpoint on your machine or LAN differently from a hosted one in one place: how long it waits for the first token. A local model may spend minutes reading a long prompt, so it gets up to ten minutes; a hosted gateway that sends nothing for two minutes is treated as stalled, and the request is retried.</p>
 <p>Fields worth setting for a local model:</p>
 <dl>
@@ -81,7 +79,7 @@
 </dl>
 
 <h2 id="responses">Chat Completions or the Responses API</h2>
-<p>An OpenAI-family connection (OpenAI, OpenAI Compatible, OpenRouter, Chutes, LM Studio, Ollama) speaks Chat Completions unless its <strong>API</strong> setting (<code>wireApi</code> in the file) is <strong>Responses</strong>. A new OpenAI connection starts on Responses.</p>
+<p>An OpenAI-family connection (OpenAI, or OpenAI Compatible, which covers LM Studio, Ollama, OpenRouter and Chutes) speaks Chat Completions unless its <strong>API</strong> setting (<code>wireApi</code> in the file) is <strong>Responses</strong>. A new OpenAI connection starts on Responses.</p>
 <ul>
 <li>Requests are stateless (<code>store: false</code>): the server keeps the history, so compaction and resuming work the same way on both.</li>
 <li>A reasoning model's sealed reasoning is sent back for the rest of that turn.</li>

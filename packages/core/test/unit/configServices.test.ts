@@ -27,7 +27,7 @@ describe('configuration file services', () => {
     const config = {
       id: 'local-one',
       name: 'Local One',
-      provider: 'lmstudio' as const,
+      provider: 'openai-compatible' as const,
       baseUrl: 'http://127.0.0.1:1234/v1',
       model: 'model-a',
     };
@@ -49,7 +49,7 @@ describe('configuration file services', () => {
     await expect(FileService.saveConnectionConfig('../escape', {
       id: '../escape',
       name: 'Escape',
-      provider: 'lmstudio',
+      provider: 'openai-compatible',
     })).rejects.toThrow(/invalid|outside|identifier/i);
     expect(fs.existsSync(path.join(home.path, 'escape.json'))).toBe(false);
   });
@@ -58,7 +58,7 @@ describe('configuration file services', () => {
     const created = await PersonaService.createPersonaWithPromptFile({
       id: 'writer',
       name: 'Writer',
-      provider: 'lmstudio',
+      provider: 'openai-compatible',
       baseUrl: 'http://127.0.0.1:1234/v1',
       model: 'model-a',
       systemPrompt: 'Write precise release notes.',

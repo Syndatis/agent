@@ -1,5 +1,7 @@
 import * as fs from 'fs';
 
+import { withCurrentProvider } from '../types/connection.js';
+
 import { conflictError, invalidInput, notFoundError, withErrorContext } from './client-error.js';
 import { ConnectionService } from './ConnectionService.js';
 import { FileService } from './FileService.js';
@@ -159,7 +161,7 @@ export class PersonaService {
    * @returns Promise resolving to an array of all persona configurations
    */
   static async listPersonas(): Promise<PersonaConfig[]> {
-    return this.personas.list();
+    return (await this.personas.list()).map(withCurrentProvider);
   }
 
   /**
@@ -197,7 +199,7 @@ export class PersonaService {
     if (!personaId || personaId.trim() === '') {
       throw invalidInput('Persona ID cannot be empty');
     }
-    const updated: PersonaConfig = { ...applyRecordUpdates(existing, updates), id: personaId };
+    const updated: PersonaConfig = withCurrentProvider({ ...applyRecordUpdates(existing, updates), id: personaId });
     const validation = await this.validatePersona(updated);
     if (!validation.isValid) {
       throw invalidInput(`Persona validation failed: ${validation.errors.join(', ')}`);
@@ -350,6 +352,7 @@ export class PersonaService {
       } catch (parseError) {
         throw invalidInput(`Invalid JSON format in persona data: ${parseError instanceof Error ? parseError.message : String(parseError)}`);
       }
+      if (parsedConfig && typeof parsedConfig === 'object') parsedConfig = withCurrentProvider(parsedConfig as PersonaConfig);
 
       // Validate the parsed configuration
       const validation = await this.validatePersona(parsedConfig);
@@ -695,16 +698,6 @@ export class PersonaService {
         }
         break;
 
-      case 'lmstudio':
-      case 'ollama':
-        if (!config.baseUrl) {
-          errors.push(`${config.provider} requires a base URL`);
-        }
-        if (!config.model) {
-          errors.push(`${config.provider} requires a model name`);
-        }
-        break;
-
       default:
         // For unknown providers, just ensure basic requirements are met
         console.warn(`Unknown provider '${config.provider}' - skipping provider-specific validation`);
@@ -800,11 +793,13 @@ export class PersonaService {
   }
 
   private static async savePersonaConfig(personaId: string, config: PersonaConfig): Promise<void> {
-    await this.personas.save(personaId, config);
+    await this.personas.save(personaId, withCurrentProvider(config));
   }
 
+  /** A persona whose inline connection names a retired provider type (`lmstudio`, …) reads as `openai-compatible`. */
   private static async loadPersonaConfig(personaId: string): Promise<PersonaConfig | null> {
-    return this.personas.load(personaId);
+    const config = await this.personas.load(personaId);
+    return config && withCurrentProvider(config);
   }
 
   private static async deletePersonaConfig(personaId: string): Promise<boolean> {
@@ -812,7 +807,11 @@ export class PersonaService {
   }
 }
 
-/** `config` with an id made from its name when the client sent a name but no id. */
+/**
+ * `config` with an id made from its name when the client sent a name but no
+ * id, and a retired provider type in its inline connection read as `openai-compatible`.
+ */
 function withPersonaId(config: PersonaConfig): PersonaConfig {
+  config = withCurrentProvider(config);
   return !config.id?.trim() && config.name?.trim() ? { ...config, id: PersonaService.generatePersonaId(config.name) } : config;
 }

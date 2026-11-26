@@ -10,7 +10,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 
 import type { RecordUpdates } from '@syndatis-agent/api-client';
-import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
+import { OPENAI_COMPATIBLE_PRESETS, withCurrentProvider, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import chalk from 'chalk';
 import { Command } from 'commander';
 import inquirer from 'inquirer';
@@ -88,15 +88,18 @@ function createConnectionsListCommand(): Command {
 // ADD COMMAND
 // ===============================================================================================
 
+/** The preset the add prompt's "Server" answer names, if any. */
+const presetOf = (id: unknown) => OPENAI_COMPATIBLE_PRESETS.find((preset) => preset.id === id);
+
 function createConnectionsAddCommand(): Command {
   return withServerOptions(
     new Command('add')
     .description('Add a new connection')
     .option('--non-interactive', 'Do not prompt for missing fields (fail fast)', false)
-    .option('--provider <provider>', 'Provider name (openai, anthropic, etc.)')
+    .option('--provider <provider>', 'Provider name (openai, anthropic, gemini, mistral, openai-compatible)')
     .option('--name <name>', 'Connection name')
     .option('--api-key <key>', 'API key')
-    .option('--base-url <url>', 'Base URL (for OpenAI-compatible)')
+    .option('--base-url <url>', 'Base URL (for OpenAI-compatible: LM Studio, Ollama, OpenRouter, Chutes, llama.cpp, …)')
     .option('--model <model>', 'Model name')
   , 'server-api-key').action(async (options) => {
     await runAction(async () => {
@@ -118,11 +121,17 @@ function createConnectionsAddCommand(): Command {
             { name: 'Anthropic (Claude)', value: 'anthropic' },
             { name: 'Google Gemini', value: 'gemini' },
             { name: 'Mistral AI', value: 'mistral' },
-            { name: 'Ollama (local)', value: 'ollama' },
-            { name: 'LM Studio (local)', value: 'lmstudio' },
-            { name: 'OpenAI-compatible', value: 'openai-compatible' },
-            { name: 'OpenRouter', value: 'openrouter' },
-            { name: 'Chutes', value: 'chutes' }
+            { name: 'OpenAI-compatible (LM Studio, Ollama, OpenRouter, Chutes, llama.cpp, …)', value: 'openai-compatible' }
+          ]
+        },
+        {
+          type: 'select',
+          name: 'preset',
+          message: 'Server:',
+          when: (answers: any) => answers.provider === 'openai-compatible',
+          choices: [
+            ...OPENAI_COMPATIBLE_PRESETS.map((p) => ({ name: `${p.label} (${p.baseUrl})`, value: p.id })),
+            { name: 'Another server (type its base URL)', value: '' }
           ]
         },
         {
@@ -135,21 +144,16 @@ function createConnectionsAddCommand(): Command {
           // A password prompt: what is typed is not echoed.
           type: 'password',
           name: 'apiKey',
-          message: 'API Key (leave empty for local providers):',
-          when: (answers: any) => !['ollama', 'lmstudio'].includes(answers.provider),
+          message: (answers: any) => answers.provider === 'openai-compatible' ? 'API Key (leave empty if the server takes none):' : 'API Key:',
+          when: (answers: any) => presetOf(answers.preset)?.requiresApiKey !== false,
           mask: '*'
         },
         {
           type: 'input',
           name: 'baseUrl',
-          message: 'Base URL (for OpenAI-compatible, Ollama, LM Studio):',
-          when: (answers: any) => ['openai-compatible', 'ollama', 'lmstudio'].includes(answers.provider),
-          default: (answers: any) => {
-            if (answers.provider === 'ollama') return 'http://localhost:11434';
-            if (answers.provider === 'lmstudio') return 'http://localhost:1234/v1';
-            if (answers.provider === 'openai-compatible') return '';
-            return '';
-          }
+          message: 'Base URL (ending in /v1):',
+          when: (answers: any) => answers.provider === 'openai-compatible',
+          default: (answers: any) => presetOf(answers.preset)?.baseUrl ?? ''
         },
         {
           type: 'input',
@@ -161,11 +165,6 @@ function createConnectionsAddCommand(): Command {
               case 'anthropic': return 'claude-3-5-sonnet-20241022';
               case 'gemini': return 'gemini-2.0-flash-001';
               case 'mistral': return 'mistral-large-latest';
-              case 'ollama': return 'llama2';
-              case 'lmstudio': return 'local-model';
-              case 'openai-compatible': return '';
-              case 'openrouter': return 'openai/gpt-4';
-              case 'chutes': return 'llama3.1-8b';
               default: return '';
             }
           }
@@ -188,9 +187,11 @@ function createConnectionsAddCommand(): Command {
         throw new Error('Provider is required');
       }
 
-      const provider = options.provider.toLowerCase();
-      const isLocalProvider = ['ollama', 'lmstudio'].includes(provider);
-      const needsApiKey = !isLocalProvider && provider !== 'openai-compatible';
+      // A retired provider name (`--provider ollama`) is the openai-compatible connection at its address.
+      const named = withCurrentProvider({ provider: options.provider.toLowerCase(), baseUrl: options.baseUrl || undefined });
+      const provider = named.provider;
+      options.baseUrl = named.baseUrl;
+      const needsApiKey = provider !== 'openai-compatible';
 
       if (needsApiKey && !options.apiKey) {
         throw new Error(`API key is required for ${options.provider}`);

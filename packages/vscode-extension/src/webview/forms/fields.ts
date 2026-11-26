@@ -16,6 +16,8 @@ export interface Field {
     | 'info';
   hint?: string;
   placeholder?: string;
+  /** Values a text field offers as you type (a datalist), each with the name it is shown under. */
+  suggestions?: Array<{ value: string; label: string }>;
   options?: string[];
   /** Rendered read-only (identifiers are immutable once created). */
   lockedInEdit?: boolean;

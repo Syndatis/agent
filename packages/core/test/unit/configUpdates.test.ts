@@ -205,8 +205,8 @@ describe('persona updates', () => {
   });
 
   it('switches from an inline connection to a connection id when the old fields are sent as null', async () => {
-    await FileService.saveConnectionConfig('local', { id: 'local', name: 'Local', provider: 'lmstudio', baseUrl: 'http://127.0.0.1:1234/v1', model: 'm' });
-    await PersonaService.createPersona({ id: 'inline', name: 'Inline', provider: 'lmstudio', baseUrl: 'http://127.0.0.1:1234/v1', model: 'm' });
+    await FileService.saveConnectionConfig('local', { id: 'local', name: 'Local', provider: 'openai-compatible', baseUrl: 'http://127.0.0.1:1234/v1', model: 'm' });
+    await PersonaService.createPersona({ id: 'inline', name: 'Inline', provider: 'openai-compatible', baseUrl: 'http://127.0.0.1:1234/v1', model: 'm' });
     await expect(PersonaService.updatePersona('inline', { connectionId: 'local' })).rejects.toThrow(/Cannot use both connectionId and legacy/);
     const moved = await PersonaService.updatePersona('inline', { connectionId: 'local', provider: null, baseUrl: null, model: null });
     expect(moved).toMatchObject({ id: 'inline', connectionId: 'local' });
@@ -225,7 +225,7 @@ describe('persona updates', () => {
 describe('ids made on create', () => {
   it('a connection or persona sent with a name and no id gets an id from its name', async () => {
     const connection = await ConnectionService.createConnection(
-      { name: 'Local Model', provider: 'lmstudio', baseUrl: 'http://127.0.0.1:1234/v1', model: 'm' } as ConnectionConfig);
+      { name: 'Local Model', provider: 'openai-compatible', baseUrl: 'http://127.0.0.1:1234/v1', model: 'm' } as ConnectionConfig);
     expect(connection.id).toMatch(/^local-model-[0-9a-f]{6}$/);
     expect(await ConnectionService.getConnection(connection.id)).toMatchObject({ name: 'Local Model' });
     const persona = await PersonaService.createPersonaWithPromptFile({ name: 'Code Writer', systemPrompt: 'Write.' } as PersonaConfig);

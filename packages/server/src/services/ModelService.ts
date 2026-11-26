@@ -1,13 +1,11 @@
 import { normalizeAnthropicBaseUrl } from '@syndatis-agent/core/classes/AnthropicLLMExecutor';
-import { PROVIDER_DEFAULT_BASE_URLS } from '@syndatis-agent/core/types/connection';
 import OpenAI from 'openai';
 
 /**
  * Model discovery per provider. Used by GET /api/models/:provider routes.
  *
- * LMStudio and Ollama both expose OpenAI-compatible /v1/models endpoints,
- * so we reuse the OpenAI client against their baseURLs rather than pulling
- * in @lmstudio/sdk / ollama as hard dependencies.
+ * Every OpenAI-compatible server (LM Studio, Ollama, OpenRouter, Chutes,
+ * llama.cpp, …) is asked at its own base URL's /models with the OpenAI client.
  */
 export class ModelService {
   static async listOpenAICompatibleModels(
@@ -17,14 +15,6 @@ export class ModelService {
     const openai = new OpenAI({ baseURL, apiKey, timeout: 5000 });
     const modelsList = await openai.models.list();
     return modelsList.data.map((m) => ({ id: m.id }));
-  }
-
-  static async listLMStudioModels(baseURL?: string): Promise<Array<{ id: string }>> {
-    return this.listOpenAICompatibleModels(baseURL ?? PROVIDER_DEFAULT_BASE_URLS.lmstudio, 'lm-studio');
-  }
-
-  static async listOllamaModels(baseURL?: string): Promise<Array<{ id: string }>> {
-    return this.listOpenAICompatibleModels(baseURL ?? PROVIDER_DEFAULT_BASE_URLS.ollama, 'ollama');
   }
 
   static async listOpenAIModels(apiKey: string): Promise<Array<{ id: string }>> {

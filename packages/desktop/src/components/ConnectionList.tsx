@@ -122,10 +122,6 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
         return styles.providerOpenAI;
       case 'anthropic':
         return styles.providerAnthropic;
-      case 'lmstudio':
-        return styles.providerLMStudio;
-      case 'ollama':
-        return styles.providerOllama;
       default:
         return styles.providerDefault;
     }

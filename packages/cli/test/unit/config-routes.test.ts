@@ -35,7 +35,7 @@ describe('connections through the server', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('creates, updates, activates, duplicates and deletes over /api/connections', async () => {
-    const connection: ConnectionConfig = { id: 'local-abc123', name: 'Local', provider: 'ollama', model: 'llama' };
+    const connection: ConnectionConfig = { id: 'local-abc123', name: 'Local', provider: 'openai-compatible', baseUrl: 'http://127.0.0.1:11434/v1', model: 'llama' };
     const sent = serve({
       'GET /api/connections': () => jsonResponse({ connections: [connection] }),
       'POST /api/connections': () => jsonResponse({ connection }, 201),

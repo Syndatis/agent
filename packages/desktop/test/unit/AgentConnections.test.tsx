@@ -211,8 +211,8 @@ describe('ConnectionForm for a CLI connection', () => {
     render(<ConnectionForm onSave={onSave} onCancel={vi.fn()} />);
     fireEvent.change(screen.getByLabelText('Connection Name *'), { target: { value: 'My Claude' } });
     // A text provider first: its address and key must not survive the switch.
-    await choose('provider', 'OpenAI Compatible');
-    fireEvent.change(screen.getByLabelText('API Key *'), { target: { value: 'sk-stale' } });
+    await choose('provider', 'OpenAI Compatible (LM Studio, Ollama, OpenRouter, Chutes, …)');
+    fireEvent.change(screen.getByLabelText('API Key (optional)'), { target: { value: 'sk-stale' } });
     await choose('provider', 'Claude Code (subscription)');
     await screen.findByText(/signs in with its own subscription/);
     await waitFor(() => expect(api.getExecutorModels).toHaveBeenCalledWith('claude-code'));
@@ -316,7 +316,7 @@ describe('ConnectionForm: defaults and the provider kind on an edit', () => {
     cli.unmount();
     render(<ConnectionForm connection={{ id: 't', name: 'Text', provider: 'openai', apiKey: 'k', model: 'm', metadata: {} }} onSave={vi.fn()} onCancel={vi.fn()} />);
     const text = await providerOptions();
-    expect(text).toContain('OpenAI Compatible');
+    expect(text).toContain('OpenAI Compatible (LM Studio, Ollama, OpenRouter, Chutes, …)');
     expect(text).not.toContain('Claude Code (subscription)'); expect(text).not.toContain('Codex (subscription)');
     expect(screen.getByText(/A text connection cannot become a CLI connection/)).toBeTruthy();
   });

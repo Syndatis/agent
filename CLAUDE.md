@@ -165,10 +165,14 @@ prompts, streaming, tools, history, interrupts, token counting.
   last few turns. The summarized part is archived to
   `<working dir>/.synagent/history/` so the agent can read it back.
 
-Providers: `OpenAILLMExecutor` (Chat Completions; also `openai-compatible`,
-`openrouter`, `chutes`, `lmstudio`, `ollama`), `OpenAIResponsesLLMExecutor`
-(`wireApi: "responses"`), `AnthropicLLMExecutor`, `GeminiLLMExecutor`,
-`MistralLLMExecutor`. `ConnectionService.createExecutor` builds one from a
+Providers: `OpenAILLMExecutor` (Chat Completions; `openai` and
+`openai-compatible`), `OpenAIResponsesLLMExecutor` (`wireApi: "responses"`),
+`AnthropicLLMExecutor`, `GeminiLLMExecutor`, `MistralLLMExecutor`. LM Studio,
+Ollama, OpenRouter and Chutes are `openai-compatible` connections at a base
+URL (the forms offer their addresses as presets); a file that still names
+`lmstudio`, `ollama`, `openrouter` or `chutes` is read as one
+(`withCurrentProvider` in `types/connection.ts`) and saved that way.
+`ConnectionService.createExecutor` builds one from a
 connection. Provider quirks such as extra headers go into
 `services/ConnectionAdapters.ts`, not into executor subclasses. Connections
 record which input modalities (image, audio) their model accepts, found by

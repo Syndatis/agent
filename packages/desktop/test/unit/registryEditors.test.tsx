@@ -62,6 +62,14 @@ async function choose(triggerId: string, optionLabel: string): Promise<void> {
 const type = (id: string, value: string) => fireEvent.change(document.getElementById(id)!, { target: { value } });
 const field = (id: string) => document.getElementById(id) as HTMLInputElement;
 
+const OPENAI_COMPATIBLE = 'OpenAI Compatible (LM Studio, Ollama, OpenRouter, Chutes, …)';
+
+/** An OpenAI-compatible connection at one of the form's presets. */
+async function choosePreset(label: string, url: string): Promise<void> {
+  await choose('provider', OPENAI_COMPATIBLE);
+  await choose('baseUrlPreset', `${label} · ${url}`);
+}
+
 async function click(name: string | RegExp): Promise<void> {
   await act(async () => {
     fireEvent.click(screen.getByRole('button', { name }));
@@ -74,7 +82,7 @@ describe('a refused save is shown in the form', () => {
     render(<ConnectionEditor />);
     await click('+ New Connection');
     type('name', 'Local');
-    await choose('provider', 'LMStudio');
+    await choosePreset('LM Studio', 'http://127.0.0.1:1234/v1');
     type('model', 'qwen');
     await click('Save Connection');
     expect(await screen.findByText('Server said no')).toBeTruthy();
@@ -126,7 +134,7 @@ describe('a cleared field is sent as null on an edit', () => {
   it('connection: window, parallelism and output cap', async () => {
     const onSave = vi.fn(async (_c: unknown) => {});
     const stored = {
-      id: 'local', name: 'Local', provider: 'lmstudio' as const, baseUrl: 'http://localhost:1234/v1', model: 'qwen',
+      id: 'local', name: 'Local', provider: 'openai-compatible' as const, baseUrl: 'http://localhost:1234/v1', model: 'qwen',
       contextWindow: 131072, maxParallel: 4, maxCompletionTokens: 8192,
     };
     render(<ConnectionForm connection={stored} onSave={onSave} onCancel={vi.fn()} />);
@@ -143,7 +151,7 @@ describe('a cleared field is sent as null on an edit', () => {
     const onSave = vi.fn(async (_c: unknown) => {});
     render(<ConnectionForm onSave={onSave} onCancel={vi.fn()} />);
     type('name', 'Local');
-    await choose('provider', 'LMStudio');
+    await choosePreset('LM Studio', 'http://127.0.0.1:1234/v1');
     type('model', 'qwen');
     await click('Save Connection');
     await waitFor(() => expect(onSave).toHaveBeenCalled());
@@ -171,12 +179,14 @@ describe('a cleared field is sent as null on an edit', () => {
 });
 
 describe('the connection form', () => {
-  it('seeds a local provider with its /v1 address and clears it when the provider has no address field', async () => {
+  it('fills a preset server\'s /v1 address and clears it when the provider has no address field', async () => {
     const onSave = vi.fn(async (_c: unknown) => {});
     render(<ConnectionForm onSave={onSave} onCancel={vi.fn()} />);
     type('name', 'X');
-    await choose('provider', 'LMStudio');
+    await choosePreset('LM Studio', 'http://127.0.0.1:1234/v1');
     expect(field('baseUrl').value).toBe('http://127.0.0.1:1234/v1');
+    await choose('baseUrlPreset', 'Ollama · http://127.0.0.1:11434/v1');
+    expect(field('baseUrl').value).toBe('http://127.0.0.1:11434/v1');
     await choose('provider', 'OpenAI');
     expect(document.getElementById('baseUrl')).toBeNull();
     type('apiKey', 'sk-test');
@@ -186,15 +196,45 @@ describe('the connection form', () => {
     expect(onSave.mock.calls[0][0]).not.toHaveProperty('baseUrl');
   });
 
-  it('keeps a typed address across providers that show the field', () => {
-    expect(baseUrlAfterProviderChange('http://127.0.0.1:1234/v1', 'lmstudio', 'ollama')).toBe('http://127.0.0.1:11434/v1');
-    expect(baseUrlAfterProviderChange('http://gpu-box:1234/v1', 'lmstudio', 'ollama')).toBe('http://gpu-box:1234/v1');
-    expect(baseUrlAfterProviderChange('http://gpu-box:1234/v1', 'lmstudio', 'mistral')).toBe('');
+  it('keeps a typed address across providers that show the field, and drops a preset one', () => {
+    expect(baseUrlAfterProviderChange('http://gpu-box:1234/v1', 'openai-compatible', 'anthropic')).toBe('http://gpu-box:1234/v1');
+    expect(baseUrlAfterProviderChange('http://127.0.0.1:1234/v1', 'openai-compatible', 'anthropic')).toBe('');
+    expect(baseUrlAfterProviderChange('http://gpu-box:1234/v1', 'openai-compatible', 'mistral')).toBe('');
   });
 
-  it('asks LM Studio for its models at the typed address', async () => {
-    render(<ConnectionForm connection={{ id: 'l', name: 'L', provider: 'lmstudio', baseUrl: 'http://gpu-box:1234/v1', model: 'm' }} onSave={vi.fn()} onCancel={vi.fn()} />);
-    await waitFor(() => expect(api.fetchModels).toHaveBeenCalledWith('lmstudio', expect.objectContaining({ baseUrl: 'http://gpu-box:1234/v1' })));
+  it('asks an LM Studio server for its models at the typed address', async () => {
+    render(<ConnectionForm connection={{ id: 'l', name: 'L', provider: 'openai-compatible', baseUrl: 'http://gpu-box:1234/v1', model: 'm' }} onSave={vi.fn()} onCancel={vi.fn()} />);
+    await waitFor(() => expect(api.fetchModels).toHaveBeenCalledWith('openai-compatible', expect.objectContaining({ baseUrl: 'http://gpu-box:1234/v1' })));
+  });
+
+  it('shows a connection saved as lmstudio as OpenAI Compatible at the LM Studio preset, and saves it that way', async () => {
+    const onSave = vi.fn(async (_c: unknown) => {});
+    const old = { id: 'l', name: 'L', provider: 'lmstudio', model: 'qwen' } as unknown as React.ComponentProps<typeof ConnectionForm>['connection'];
+    render(<ConnectionForm connection={old} onSave={onSave} onCancel={vi.fn()} />);
+    expect(document.getElementById('provider')!.textContent).toContain('OpenAI Compatible');
+    expect(document.getElementById('baseUrlPreset')!.textContent).toContain('LM Studio');
+    expect(field('baseUrl').value).toBe('http://127.0.0.1:1234/v1');
+    await click('Save Connection');
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0]).toMatchObject({ provider: 'openai-compatible', baseUrl: 'http://127.0.0.1:1234/v1' });
+  });
+
+  it('asks for a key only for a server that needs one', async () => {
+    const onSave = vi.fn(async (_c: unknown) => {});
+    render(<ConnectionForm onSave={onSave} onCancel={vi.fn()} />);
+    type('name', 'Router');
+    await choosePreset('OpenRouter', 'https://openrouter.ai/api/v1');
+    type('model', 'x/y');
+    await click('Save Connection');
+    expect(await screen.findByText('OpenRouter requires an API key')).toBeTruthy();
+    expect(onSave).not.toHaveBeenCalled();
+    await choose('baseUrlPreset', 'Other: type its base URL');
+    expect(field('baseUrl').value).toBe('');
+    type('baseUrl', 'http://gpu-box:8080/v1');
+    await click('Save Connection');
+    await waitFor(() => expect(onSave).toHaveBeenCalled());
+    expect(onSave.mock.calls[0][0]).toMatchObject({ provider: 'openai-compatible', baseUrl: 'http://gpu-box:8080/v1' });
+    expect(onSave.mock.calls[0][0]).not.toHaveProperty('apiKey');
   });
 
   it('drops a model list that answers after a newer request started', async () => {
@@ -340,7 +380,7 @@ describe('new ids', () => {
     render(<ConnectionEditor />);
     await click('+ New Connection');
     type('name', 'Модель');
-    await choose('provider', 'LMStudio');
+    await choosePreset('LM Studio', 'http://127.0.0.1:1234/v1');
     type('model', 'qwen');
     await click('Save Connection');
     await waitFor(() => expect(api.saveConnection).toHaveBeenCalled());
