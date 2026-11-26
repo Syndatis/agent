@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 
 export interface SlugOptions {
   /** Longest slug kept; the cut never leaves a dash at the end. */
@@ -26,6 +26,7 @@ export function slugOf(value: string, options: SlugOptions = {}): string {
  */
 export function configId(name: string, kind: string, now: number = Date.now()): string {
   if (!name || name.trim() === '') throw new Error(`A ${kind} name is required to make an id.`);
-  const hash = createHash('md5').update(name + now.toString()).digest('hex').substring(0, 6);
+  // Random bytes as well: two ids made from one name in the same millisecond must differ.
+  const hash = createHash('md5').update(name + now.toString()).update(randomBytes(8)).digest('hex').substring(0, 6);
   return `${slugOf(name, { fallback: kind })}-${hash}`;
 }

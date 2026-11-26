@@ -82,6 +82,11 @@ describe('ids', () => {
     expect(() => configId('  ', 'workflow')).toThrow(/workflow name is required/);
   });
 
+  test('two ids made from one name in the same millisecond differ', () => {
+    const ids = new Set(Array.from({ length: 20 }, () => configId('Reviewer prompt', 'prompt', 1)));
+    expect(ids.size).toBe(20);
+  });
+
   test('slugOf cuts without leaving a trailing dash', () => {
     expect(slugOf('alpha beta gamma', { maxLength: 6 })).toBe('alpha');
     expect(slugOf('🙂', { fallback: 'rule' })).toBe('rule');
