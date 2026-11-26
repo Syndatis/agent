@@ -1,21 +1,33 @@
 # Security policy
 
-Report suspected vulnerabilities privately to the maintainers. Do not include
-credentials, customer data, or exploitable details in a public issue.
+## Reporting a vulnerability
+
+Report a suspected vulnerability privately through GitHub's private
+vulnerability reporting: open the repository's **Security** tab and choose
+**Report a vulnerability**. Do not open a public issue for it, and do not
+include credentials, personal data or a working exploit in any public place.
+
+Say which package and version (or commit) you tested, how to reproduce the
+problem, and what an attacker gains. The maintainers will answer in the
+advisory thread.
+
+## What the project assumes
+
+The server is meant to run on the user's own machine and binds to `127.0.0.1`
+unless `HOST` says otherwise. API routes require an API key or the launch
+token, except `GET /api/health`, the sign-in route, the knowledge MCP bridge
+(which takes a per-run bearer lease) and deliverable and artifact links (which
+carry a signed token in the URL). Tool permission packs check tool calls, not
+their effects on the system; they are not a sandbox. The README's "Security"
+section lists the rest.
 
 ## Dependency-audit exception
 
-`GHSA-rgw5-rvv9-x895` is temporarily ignored by the production dependency
-audit. The only installed path is Google Cloud Speech/Text-to-Speech →
-`google-gax@5.0.7` → `rimraf` → `glob` → `minimatch` →
-`brace-expansion@5.0.8`.
+`GHSA-vfj7-8cjw-p6xm`, an advisory against `braces`, is ignored by the
+production dependency audit (`auditConfig.ignoreGhsas` in
+`pnpm-workspace.yaml`). GitHub has withdrawn the advisory and no `braces`
+release carries a fix, but the registry's audit data still reports it. The
+installed path is `fast-glob` → `micromatch` → `braces@3.0.3`, reached through
+`@syndatis-agent/harness` and through `shelljs` in `@syndatis-agent/core`.
 
-`google-gax@5.0.7` declares `rimraf` as a runtime dependency but does not import
-it from its distributed JavaScript, so no application or user-controlled glob
-is passed to the vulnerable expansion function. The advisory names
-`brace-expansion@5.0.9` as fixed, but that version is not yet available from the
-npm install endpoint. The newer Google clients currently depend on another
-unpublished package (`google-auth-library@^11`) and cannot be installed either.
-
-Remove the exception in `pnpm-workspace.yaml` as soon as either fixed chain is
-fully available, then regenerate the lockfile and run `pnpm audit:prod`.
+Remove the entry once `pnpm audit:prod` stops listing the advisory.

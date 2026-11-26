@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Upkeep · Syndatis Agent</title>
+<meta name="description" content="Keeping a Syndatis Agent server healthy: the hardware queue for the GPU, the disk-space watch and agent-driven cleanup, restarts that resume running tasks, and self-improvement runs.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <a class="brand" href="index.html"><img src="assets/logo.svg" alt="" width="28" height="28">Syndatis Agent</a>
+  <span class="spacer"></span>
+  <a class="toplink wide" href="install.html">Install</a>
+  <a class="toplink wide" href="reference.html">Reference</a>
+</header>
+<div class="layout">
+  <nav class="sidenav" aria-label="Site">
+    <details open>
+      <summary>Contents</summary>
+      <ul>
+        <li><a href="index.html">Overview</a></li>
+        <li><a href="install.html"><span class="num">1</span>Install and first run</a></li>
+        <li><a href="connections.html"><span class="num">2</span>Connections</a></li>
+        <li><a href="chats.html"><span class="num">3</span>Chats</a></li>
+        <li><a href="workflows.html"><span class="num">4</span>Workflows</a></li>
+        <li><a href="agents.html"><span class="num">5</span>Personas and subagents</a></li>
+        <li><a href="projects.html"><span class="num">6</span>Projects, dashboard, TODO</a></li>
+        <li><a href="knowledge.html"><span class="num">7</span>Knowledge, skills, rules</a></li>
+        <li><a href="outputs.html"><span class="num">8</span>Deliverables and artifacts</a></li>
+        <li><a href="permissions.html"><span class="num">9</span>Permissions</a></li>
+        <li><a href="mcp.html"><span class="num">10</span>MCP servers</a></li>
+        <li><a href="upkeep.html" aria-current="page"><span class="num">11</span>Upkeep</a>
+          <ul class="sub"><li><a href="#hardware-queue">The hardware queue</a></li><li><a href="#disk">Disk space</a></li><li><a href="#restart">Restarts</a></li><li><a href="#self-improvement">Self-improvement</a></li></ul></li>
+        <li><a href="clients.html"><span class="num">12</span>Clients</a></li>
+        <li><a href="reference.html"><span class="num">13</span>Reference</a></li>
+      </ul>
+    </details>
+  </nav>
+  <main id="main">
+    <article>
+<h1>Upkeep</h1>
+<p class="lead">A server that runs agents all day needs a few things looked after: two sessions must not benchmark on one GPU at once, disks fill up, and the server itself gets restarted. These features handle that.</p>
+
+<h2 id="hardware-queue">The hardware queue</h2>
+<p>When two agents run a benchmark on the same GPU at the same time, each measures the other. The hardware queue prevents that. Every native chat, personas that may run commands, and Claude Code and Codex (through the knowledge bridge) have the <code>hardware_queue</code> tool, whose description tells the agent to take the GPU before a benchmark, a test suite or a model run, and to release it right after.</p>
+<ul>
+<li><code>acquire</code> waits for a slot of a named resource (<code>gpu</code>, say). <code>release</code> gives it back; <code>status</code> shows holders and waiters.</li>
+<li>Grants go round-robin across sessions: if session A queues tasks 1, 2, 3 and session B queues 4 and 5, they are granted 1, 4, 2, 5, 3. No session can hog the resource.</li>
+<li>A resource has one slot unless configured otherwise; a waiter that needs more slots than are free is skipped, not partly served.</li>
+<li>One <code>acquire</code> waits up to 15 minutes and then answers "still queued at position N", so the agent can call again. Over the knowledge bridge one call waits at most 50 seconds, because Codex abandons a tool call after 60. Stopping the session ends a wait at once and takes it out of the queue.</li>
+<li>Whatever a turn, a workflow run or a coding run holds is released when it ends, even if the agent forgot.</li>
+</ul>
+<p>See who holds what with <code>syndatis-cli server queue</code> or <code>GET /api/hardware-queue</code>.</p>
+
+<h2 id="disk">Disk space</h2>
+<p>The server watches the disks it stores data on: <code>~/.synagent</code>, any paths you add, and the directories sessions work in. A disk with less than 5% free (you can change this) is low. While a disk is low or a cleanup runs, a red disk icon appears beside the bell in the sidebar, and the phone's Now screen and the VS Code status bar say so too.</p>
+<p><strong>Disk space</strong> in the sidebar's toolbar opens the panel: the disks and how full they are, past cleanups, the settings, and <strong>Clean up now</strong>.</p>
+<figure><a href="assets/img/disk-space.webp"><img src="assets/img/disk-space.webp" alt="The Disk space panel: settings for the low-space threshold, check interval, minimum age, pause between cleanups, extra paths to watch, which kinds a cleanup may remove, and the cleanup model, with Check now, Clean up now and Save settings buttons." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The Disk space panel. The demo instance does not measure its disks, so no disks are listed above the settings.</figcaption></figure>
+
+<h3 id="cleanup">What a cleanup does</h3>
+<p>A cleanup is the <code>disk-cleanup</code> workflow. Its agent surveys the disk, looks inside candidate folders, and removes things only through <code>disk_reclaim</code>, until the disk has twice the threshold free. Then it reports. One cleanup runs at a time, and a disk's next automatic cleanup waits an hour after its last.</p>
+<p><code>disk_reclaim</code> accepts only things that can be made again:</p>
+<ul>
+<li>build trees (<code>build*</code>, <code>dist</code>, <code>target</code>, <code>cmake-build-*</code> folders that git ignores and tracks nothing in), never in the server's own checkout;</li>
+<li>a working directory's <code>.synagent/scratch</code> and <code>.synagent/logs</code>, and <code>~/.synagent/logs</code>;</li>
+<li>a working directory's <code>.synagent/artifacts</code>.</li>
+</ul>
+<p>It never removes deliverables, notes, histories, reports, the shared artifacts store, the rest of <code>~/.synagent</code>, download caches, symlinks, or anything changed in the last hour. Each kind can be switched off in the panel. Every removal is written to <code>~/.synagent/disk-cleanup.log</code> with its reason. The panel also picks the connection the cleanup agent runs on (<strong>Cleanup model</strong>).</p>
+<p>Settings live in <code>~/.synagent/disk.json</code>. A server whose disk is completely full answers requests with <code>507 STORAGE_FULL</code> and a message saying so.</p>
+
+<h2 id="restart">Restarts</h2>
+<p>The restart button at the end of the sidebar's toolbar, <code>syndatis-cli server restart</code>, the tray menu and the VS Code extension's <strong>Restart Server…</strong> all restart the server. Before restarting, the server type-checks core and server and refuses (with the output) if that fails, so a broken edit does not take it down. <strong>Reload</strong> (<code>POST /api/system/reload</code>) builds core as well.</p>
+<ul>
+<li>Under the tray manager, the server shuts down and exits with code 75, and the manager starts it again with the same token. Under systemd, the server restarts through a short-lived systemd timer. Otherwise it starts its replacement, which waits for the port, and the old process exits once the new one listens; <code>/api/health</code> on the replacement names the old boot as <code>previousBootId</code>, so the CLI follows it.</li>
+<li>Before shutting down, the server records the tasks that were running, as a pause would. After the restart they resume on their own, a few seconds apart, if the shutdown was less than ten minutes ago. <code>SYNDATIS_AUTO_RESUME=0</code> turns this off, leaving them under Paused on the dashboard.</li>
+<li><code>SYNDATIS_HOT_RELOAD=1</code> watches core's build output (and the server source when running under <code>tsx</code>) and restarts on changes, with the same checks.</li>
+</ul>
+
+<h2 id="self-improvement">Self-improvement</h2>
+<p><strong>Self-improvement</strong> in the sidebar (or on the dashboard) starts a run that works on Syndatis Agent's own source code. In <strong>general</strong> mode it reviews recent sessions for problems worth fixing; in <strong>targeted</strong> mode you give it goals. You choose a native connection, the project and task to file it under, and whether Claude Code and Codex take part.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Coding agents chosen</th><th>Stages, in order</th></tr></thead>
+<tbody>
+<tr><td>None</td><td>Native plan, native implementation, native report</td></tr>
+<tr><td>Claude Code</td><td>Native plan, Claude Code implementation, native report</td></tr>
+<tr><td>Codex</td><td>Native plan, Codex implementation, native report</td></tr>
+<tr><td>Both</td><td>Native plan, Claude Code implementation, Codex review and fixes, native report</td></tr>
+</tbody>
+</table></div>
+<p>Each stage is a real child session in the server's source checkout, and the reports stay in the parent's transcript. The workers are told not to commit, push, publish, restart the live server or start more coding agents; that is an instruction to the agents, not a sandbox. The run appears on the dashboard and can be paused and resumed. Once it has finished, sending it a message turns it into an ordinary chat that knows the goals and the stage reports.</p>
+<figure><a href="assets/img/self-improvement.webp"><img src="assets/img/self-improvement.webp" alt="The Self-improvement form: mode, improvement goals, native connection, project and task, and check boxes for Claude and Codex." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Starting a self-improvement run.</figcaption></figure>
+    </article>
+    <nav class="pager" aria-label="Previous and next page">
+      <a class="prev" href="mcp.html" rel="prev"><small>Previous</small>MCP servers</a>
+      <a class="next" href="clients.html" rel="next"><small>Next</small>Clients</a>
+    </nav>
+    <footer class="site">Syndatis Agent is released under the MIT license. Screenshots come from a demo instance with made-up projects.</footer>
+  </main>
+</div>
+<script src="assets/nav.js"></script>
+</body>
+</html>

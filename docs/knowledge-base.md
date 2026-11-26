@@ -48,7 +48,7 @@ Every entry carries one, and it decides who can read it.
 **Knowledge ABOUT a public project is global.** How llama.cpp's allocator
 works is true for anyone who reads that code, so it belongs to everyone;
 `project` scope is for what is only true *inside* the user's own project — its
-conventions, its private decisions, and anything tied to this machine or
+conventions, its private decisions, and anything tied to one machine or
 checkout (paths, branches and forks, runs and their numbers, CI state).
 
 **The default is the session's project** (global in the General project), and
@@ -57,7 +57,11 @@ working notes went global: in October 2026 at least 270 of 1,416 global
 entries named local paths, forks, sessions or particular runs, and every new
 project read them. A global entry (added, or re-filed with `kb_update`) that
 names a local path (`/devel/…`, `/home/…`, `/media/…`, `/mnt/…`, `/tmp/…`,
-`~/…`), a session id or a LAN address is refused, with the reason.
+`/root/…`, `~/…`), a session id, a LAN address (`192.168/16`,
+`172.16/12`, or a `10/8` address in a URL, after `@` or before a port)
+or a `.local` / `.lan` host is refused, with the reason. Install paths (`/opt`,
+`/usr`) and loopback (`localhost:8080` as a tool's default) are allowed: they
+hold on any machine.
 
 ### Reading only what is relevant
 
@@ -418,6 +422,7 @@ the one that decides whether it happens.
    project and task: library/ggml (4), tool/cmake (2)`), rendered from the
    metadata in memory.
    The first prompt after a start goes without the index while that is read.
+   A prompt that already carries the protocol is not given it twice.
    See `appendKnowledgeContext`. A Claude Code or Codex delegate reads the
    protocol once: Claude Code in its system prompt, Codex at the head of its
    input. The bridge declares no MCP `instructions` (Claude Code 2.1.294 shows
@@ -469,7 +474,8 @@ relevant*).
 (`done` / `partial` / `failed` / `in-progress`), the time, the session id
 and kind, and the directory. `details` over 2,000 characters is refused:
 long text goes in a file whose path the entry cites. `activity_query` returns
-one line per entry (id, time, summary, outcome, session, project and task);
+one line per entry (id, time, summary, outcome, session, project and task),
+newest first, or most relevant first when given a `question`;
 `activity_get` reads one entry's details. The session comes from `getSessionContext()`
 (`packages/core/src/lib/session-context.ts`), which the server sets around a
 chat turn, a workflow run, and every tool call Claude Code or Codex makes
@@ -482,8 +488,10 @@ the server drives — from wherever the freshest copy is: a loaded session's
 buffer, the chat store's event log, or a workflow's
 `logs/<id>/transcript.jsonl`. `session_history` returns a timeline (who said
 what; with `detail: steps`, tool calls with their outcome, workflow state
-changes and subagents), the most recent items of a time window, with a
-cursor to page back. Core defines the contract
+changes and subagents; the default), the most recent items of a time window,
+with a cursor to page back. A `steps` timeline reads at most a session's
+newest 20,000 stored events and says where it cut; `detail: messages` reads
+the whole conversation. Core defines the contract
 (`services/session-history.ts`); the server registers the implementation
 (`SessionHistoryService`). Without it — the CLI, tests — the tools say so.
 
@@ -531,7 +539,9 @@ run per place they belong to, filed there — global clusters under General, a
 project's under that project, a task's under that task, since a run's tools
 see only its own scope — titled "Knowledge consolidation: …" on the dashboard,
 one after another. Stopping one stops the pass. It runs on
-`consolidation.connectionId`, else the default connection.
+`consolidation.connectionId`, else the default native connection. A missing
+or deactivated connection, or one that runs a CLI (Claude Code, Codex), is
+refused before any run starts, and the pass is skipped with the reason.
 
 The workflow takes the clusters as its `clusters` input. For each it reads the
 entries, decides whether they are duplicates, a series of snapshots of one

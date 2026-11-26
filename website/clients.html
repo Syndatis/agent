@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clients · Syndatis Agent</title>
+<meta name="description" content="The clients of Syndatis Agent: the web and desktop app, the Android app, the VS Code extension, the terminal CLI and the tray manager, all working against one server.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <a class="brand" href="index.html"><img src="assets/logo.svg" alt="" width="28" height="28">Syndatis Agent</a>
+  <span class="spacer"></span>
+  <a class="toplink wide" href="install.html">Install</a>
+  <a class="toplink wide" href="reference.html">Reference</a>
+</header>
+<div class="layout">
+  <nav class="sidenav" aria-label="Site">
+    <details open>
+      <summary>Contents</summary>
+      <ul>
+        <li><a href="index.html">Overview</a></li>
+        <li><a href="install.html"><span class="num">1</span>Install and first run</a></li>
+        <li><a href="connections.html"><span class="num">2</span>Connections</a></li>
+        <li><a href="chats.html"><span class="num">3</span>Chats</a></li>
+        <li><a href="workflows.html"><span class="num">4</span>Workflows</a></li>
+        <li><a href="agents.html"><span class="num">5</span>Personas and subagents</a></li>
+        <li><a href="projects.html"><span class="num">6</span>Projects, dashboard, TODO</a></li>
+        <li><a href="knowledge.html"><span class="num">7</span>Knowledge, skills, rules</a></li>
+        <li><a href="outputs.html"><span class="num">8</span>Deliverables and artifacts</a></li>
+        <li><a href="permissions.html"><span class="num">9</span>Permissions</a></li>
+        <li><a href="mcp.html"><span class="num">10</span>MCP servers</a></li>
+        <li><a href="upkeep.html"><span class="num">11</span>Upkeep</a></li>
+        <li><a href="clients.html" aria-current="page"><span class="num">12</span>Clients</a>
+          <ul class="sub"><li><a href="#web">The web and desktop app</a></li><li><a href="#android">The Android app</a></li><li><a href="#vscode">The VS Code extension</a></li><li><a href="#cli">The CLI</a></li><li><a href="#tray">The tray manager</a></li></ul></li>
+        <li><a href="reference.html"><span class="num">13</span>Reference</a></li>
+      </ul>
+    </details>
+  </nav>
+  <main id="main">
+    <article>
+<h1>Clients</h1>
+<p class="lead">All clients speak the same REST and SSE API and build their views from the same projection code, so a session looks and behaves the same in each. Start it in one, answer it from another.</p>
+
+<div class="table-wrap"><table>
+<thead><tr><th>Client</th><th>Package</th><th>How to run it</th></tr></thead>
+<tbody>
+<tr><td>Web app</td><td><code>packages/desktop</code></td><td>Served by the server after <code>pnpm desktop:web:build</code>; or <code>pnpm dev:web</code> for development</td></tr>
+<tr><td>Desktop shell</td><td><code>packages/desktop</code></td><td><code>pnpm desktop:dev</code></td></tr>
+<tr><td>Android app</td><td><code>packages/desktop</code></td><td><code>pnpm desktop:android:init</code>, then <code>pnpm desktop:android:build</code></td></tr>
+<tr><td>VS Code extension</td><td><code>packages/vscode-extension</code></td><td><code>pnpm vscode:package</code> builds a <code>.vsix</code></td></tr>
+<tr><td>CLI</td><td><code>packages/cli</code></td><td><code>pnpm cli:build</code>, then <code>node packages/cli/dist/index.js</code></td></tr>
+<tr><td>Tray manager</td><td><code>packages/server-manager</code></td><td><code>pnpm manager:build</code></td></tr>
+</tbody>
+</table></div>
+
+<h2 id="web">The web and desktop app</h2>
+<p>The web app is the main client. The sidebar holds <strong>New Chat</strong> and the notification bell; <strong>Dashboard</strong>, <strong>General chat</strong>, <strong>Run Workflow</strong> and <strong>Self-improvement</strong>; your projects; and recent chats, where sessions a chat started fold under it. The row of icons at the bottom opens, from left to right:</p>
+<ol>
+<li>the Workflow Editor,</li>
+<li>the Connection Editor,</li>
+<li>the Persona Editor,</li>
+<li>the MCP Server Editor,</li>
+<li>Permission settings,</li>
+<li>the API Key Manager,</li>
+<li>Disk space,</li>
+<li>and the server restart button.</li>
+</ol>
+<p>A session's address is <code>?session=&lt;id&gt;</code>, a project's <code>?project=&lt;id&gt;</code> and the dashboard's <code>?view=dashboard</code>, so you can bookmark them or open them in another tab.</p>
+<p>The <strong>desktop shell</strong> is the same app in a Tauri window. At start it looks for a server to join: the tray manager's (through <code>~/.synagent/server.runtime.json</code> and a health check), one the CLI started, or one already answering on <code>127.0.0.1:4040</code>; if there is none, it starts a private server on a free port and stops it on exit. It never stops a server it did not start. <code>SYNDATIS_SERVER_URL</code> (with <code>SYNDATIS_SERVER_TOKEN</code>) points it at a server of your choice. The shell does not build installers yet.</p>
+
+<h2 id="android">The Android app</h2>
+<p>The same codebase builds an Android app. It has no server of its own: on first start it asks for a server address and an API key, so the server must be reachable from the phone (set <code>HOST</code>, and use HTTPS on a network you do not control). The phone shell also opens in a desktop browser with <code>?surface=mobile</code> in the address, which is how the screenshots below were taken.</p>
+<div class="phones">
+<figure class="phone"><a href="assets/img/m-now.webp"><img src="assets/img/m-now.webp" alt="The phone's Now tab: counters for running, needing input and paused tasks, finished sessions, a running task with Status and Pause, a paused task with Status, Note and Resume, and recent deliverables." width="390" height="844" loading="lazy" decoding="async"></a><figcaption>Now: the dashboard for a phone.</figcaption></figure>
+<figure class="phone"><a href="assets/img/m-sessions.webp"><img src="assets/img/m-sessions.webp" alt="The phone's Sessions tab: sessions grouped by project and task, with a search field." width="390" height="844" loading="lazy" decoding="async"></a><figcaption>Sessions, grouped by project and task.</figcaption></figure>
+<figure class="phone"><a href="assets/img/m-chat.webp"><img src="assets/img/m-chat.webp" alt="A delegating chat on the phone: tool calls folded into one line, the delegation as a single card, the chat's summary of three findings, and the composer with an attach button." width="390" height="844" loading="lazy" decoding="async"></a><figcaption>A session's Chat tab.</figcaption></figure>
+<figure class="phone"><a href="assets/img/m-todo.webp"><img src="assets/img/m-todo.webp" alt="A session's TODO tab on the phone, listing the finished plan items with their outcomes." width="390" height="844" loading="lazy" decoding="async"></a><figcaption>The same TODO list as on the desktop.</figcaption></figure>
+<figure class="phone"><a href="assets/img/m-info.webp"><img src="assets/img/m-info.webp" alt="A session's Info tab on the phone: the goal, status, context use and connection, buttons for reasoning, compaction, changing the connection and Reflect, then the title and working directory." width="390" height="844" loading="lazy" decoding="async"></a><figcaption>Info: the session bar's controls.</figcaption></figure>
+<figure class="phone"><a href="assets/img/m-settings.webp"><img src="assets/img/m-settings.webp" alt="The phone's Settings tab scrolled to the Manage list (personas, MCP servers, workflow editor, disk space, self-improvement), followed by the Dictation and Layout settings." width="390" height="844" loading="lazy" decoding="async"></a><figcaption>Settings, with the desktop's editors under Manage.</figcaption></figure>
+</div>
+<ul>
+<li><strong>Five tabs:</strong> Now (running, waiting and paused tasks with Status, Pause and Resume, then the timeline), Projects, Sessions (grouped, with search), Ask (the dashboard's coordinator chat) and Settings.</li>
+<li><strong>A session</strong> has Chat, Steps (the whole step tree, folded), TODO and Info tabs. Info carries the goal, the connection, a Claude Code or Codex chat's model and effort, title, working directory, files, deliverables, artifacts and delete.</li>
+<li><strong>Attachments:</strong> a photo from the camera, or images and audio from the phone. Large or HEIC photos are converted to JPEG of at most 2048 pixels.</li>
+<li><strong>Dictation never leaves the phone.</strong> The app uses Android's on-device speech recogniser, and asks for the language model if it is missing while recording offline meanwhile. Browser dictation is used only if you switch it on in Settings, and only in on-device mode.</li>
+<li><strong>Manage</strong> in Settings opens the desktop's Connection, Persona, MCP server and Workflow editors, permissions, disk space and self-improvement, laid out for a narrow screen.</li>
+<li>Inside the app, requests go through Rust rather than the web view, because some phones block a web view from reaching LAN addresses.</li>
+</ul>
+<p>Building it needs JDK 17, the Android SDK with an NDK, and rustup with the Android targets, all of which install under your home directory:</p>
+<pre><code>export ANDROID_HOME=$HOME/Android/Sdk
+export NDK_HOME=$ANDROID_HOME/ndk/&lt;version&gt;
+export JAVA_HOME=&lt;path to JDK 17&gt;
+export PATH=$HOME/.cargo/bin:$JAVA_HOME/bin:$PATH
+rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
+pnpm desktop:android:init
+pnpm desktop:android:build</code></pre>
+<p>For a single phone, <code>pnpm --filter @syndatis-agent/desktop android:build:debug --target aarch64</code> builds one architecture, which is much faster. The repository's <code>docs/mobile-release.md</code> describes a release.</p>
+
+<h2 id="vscode">The VS Code extension</h2>
+<p>The extension (<code>packages/vscode-extension</code>, also for Theia and code-server) adds a <strong>Syndatis Agent</strong> tab to the activity bar.</p>
+<ul>
+<li><strong>Sessions</strong>: a project, task and session tree over every session on the server. Drag a session, chat or workflow run, to another task to re-file it; every session can be renamed, and chats can also take a title written from their transcript. Create, rename, archive and delete projects and tasks from a row's menu.</li>
+<li><strong>New Chat</strong>, <strong>Run Workflow</strong> (parameters collected step by step) and <strong>Run Iterated Workflow</strong>.</li>
+<li><strong>The transcript</strong>: streaming text, reasoning, tool calls and results, subagent runs, workflow states, questions, and the header's goal pill, TODO pane, Resume and an <strong>Actions…</strong> menu (change connection, model and effort, working directory, files, deliverables, compact, rename, move, delete). <strong>Detach</strong> moves a session into an editor tab, so several can sit side by side.</li>
+<li><strong>Dashboard</strong>, <strong>Knowledge</strong> (the whole knowledge base, with search, conflicts, retire, re-file and delete), and <strong>Connections</strong>, <strong>Personas</strong> and <strong>MCP Servers</strong> views with form editors. A Claude Code or Codex connection's menu has <strong>Sign-in and Usage…</strong>.</li>
+<li>A status-bar warning while a disk is low, notifications when a chat or run finishes, and <strong>Restart Server…</strong>.</li>
+</ul>
+<p>Set it up with <strong>Syndatis: Configure Server Connection</strong>: the server URL (default <code>http://127.0.0.1:4040</code>) and an API key. The key is kept in the editor's secret storage. Where that storage loses secrets on restart (a headless editor without a keyring), set <code>SYNDATIS_API_KEY</code> in the editor's environment or point <code>syndatis.apiKeyFile</code> at a file holding the key.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>syndatis.serverUrl</code></td><td><code>http://127.0.0.1:4040</code></td><td>The server.</td></tr>
+<tr><td><code>syndatis.projectDirectory</code></td><td>empty</td><td>Directory for new sessions; empty means the first workspace folder.</td></tr>
+<tr><td><code>syndatis.apiKeyFile</code></td><td>empty</td><td>A file holding the API key, the last fallback.</td></tr>
+<tr><td><code>syndatis.logToFile</code></td><td><code>true</code></td><td>Write run transcripts to <code>~/.synagent/logs/&lt;executionId&gt;/transcript.jsonl</code>.</td></tr>
+<tr><td><code>syndatis.descriptiveMode</code></td><td><code>true</code></td><td>Agents describe each tool call in one line, so the transcript reads "Build the project" rather than <code>shell_exec</code>.</td></tr>
+<tr><td><code>syndatis.openSessionsIn</code></td><td><code>sidebar</code></td><td>Open sessions in the side panel or in editor tabs.</td></tr>
+<tr><td><code>syndatis.notifyOnCompletion</code></td><td><code>true</code></td><td>Notify when a top-level chat or run finishes or fails.</td></tr>
+</tbody>
+</table></div>
+<p>Install the <code>.vsix</code> from <code>packages/vscode-extension/dist/</code> with <strong>Install from VSIX…</strong>. A networked Theia needs <code>THEIA_WEBVIEW_EXTERNAL_ENDPOINT={{hostname}}</code> in its backend's environment for the extension's webviews to load.</p>
+
+<h2 id="cli">The CLI</h2>
+<pre><code>pnpm cli:build
+alias syndatis-cli='node /path/to/syndatis-agent/packages/cli/dist/index.js'
+syndatis-cli --help</code></pre>
+<div class="table-wrap"><table>
+<thead><tr><th>Command</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>session</code></td><td>Start a chat (<code>--persona</code>, <code>--message</code>, <code>--attach</code>, <code>--project</code>, <code>--task</code>) or a workflow (<code>--workflow</code>, <code>--param</code>) on the server and follow it.</td></tr>
+<tr><td><code>session attach &lt;id&gt;</code></td><td>Open an existing session. Subcommands (<code>show</code>, <code>status</code>, <code>list</code>, <code>goal</code>, <code>compact</code>, <code>connection</code>, <code>interrupt</code>, <code>resume</code>…) act on one session from a script.</td></tr>
+<tr><td><code>dashboard</code></td><td>Running, paused and waiting tasks; <code>pause</code>, <code>resume [-n note]</code>, <code>status</code>, <code>chat</code>.</td></tr>
+<tr><td><code>todo &lt;session&gt;</code></td><td>A session's TODO list, or its task's or project's (<code>--scope</code>); <code>--watch</code> follows it.</td></tr>
+<tr><td><code>run</code>, <code>iterate</code>, <code>list</code></td><td>Run a workflow in the CLI's own process; drive an iterative one; list workflows.</td></tr>
+<tr><td><code>connections</code>, <code>personas</code>, <code>mcp</code>, <code>projects</code></td><td>Manage them through the server.</td></tr>
+<tr><td><code>deliverables</code>, <code>artifacts</code>, <code>disk</code>, <code>server</code></td><td>Published files, artifacts, disk space, and the server (<code>status</code>, <code>restart</code>, <code>queue</code>).</td></tr>
+<tr><td><code>chat</code>, <code>edit</code></td><td>Chat with Claude Code, OpenCode or a core agent in the CLI's own process; edit a workflow through a chat.</td></tr>
+</tbody>
+</table></div>
+<p>Inside a session, type to send and <code>/help</code> lists the commands: <code>/status</code>, <code>/todo</code>, <code>/goal</code>, <code>/compact</code>, <code>/connection</code>, <code>/model</code>, <code>/effort</code>, <code>/attach</code>, <code>/cwd</code>, <code>/interrupt</code>, <code>/expand</code> (a folded subagent run), <code>/full</code> (a cut tool result), <code>/reasoning</code> and more. <kbd>Ctrl</kbd>+<kbd>C</kbd> interrupts a turn; leaving never stops the session.</p>
+<p>A TODO list and the dashboard in the terminal:</p>
+<pre class="terminal"><code>$ syndatis-cli todo &lt;session-id&gt;
+TODO · this session&#x27;s list · 0 open of 4
+  ✓ finished  Run the test suite with npm test  (details and 3 notes, latest 18:16)
+      outcome: Ran `npm test` (node --test with --experimental-strip-types on test/cart.test.ts + test/checkout.test.ts). 8 tests, 7 pass, 1 fail: &quot;shipping is free from $50.00&quot; at test/cart.test.ts:33 — expected 0, actual 495 (ERR_ASSERTION, strictEqual).
+  ✓ finished  Read the files involved in any failure  (details and 3 notes, latest 18:16)
+      outcome: Read test/cart.test.ts, src/cart.ts, src/products.ts, package.json. Cause: Cart.shippingCents uses `goods &gt; FREE_SHIPPING_FROM_CENTS`; with poster 2500 x2 the subtotal is exactly 5000, so the strict `&gt;` falls through to SHIPPING_CENTS 495. The test expects the threshold to be inclusive (free from $50.00). Single off-by-one boundary in src/cart.ts:43; test expectation and product data are consistent.
+  ✓ finished  Explain the cause of each failure  (details and 2 notes, latest 18:16)
+      outcome: Reported the cause in prose to the user. No files edited, as instructed.
+  ✓ finished  Fix the free-shipping boundary and re-run the tests  (details and 3 notes, latest 18:16)
+      outcome: Changed the free-shipping comparison in src/cart.ts shippingCents() from `goods &gt; FREE_SHIPPING_FROM_CENTS` to `goods &gt;= FREE_SHIPPING_FROM_CENTS` — a single character, no other edits. Re-ran `npm test`: 8 tests, 8 pass, 0 fail, exit code 0. The original three plan items were already closed after the diagnosis, so no further status changes were needed on them.
+Also: the list of the task Checkout flow (nothing on it): --scope task; the list of the project Acme Shop (nothing on it): --scope project
+
+$ syndatis-cli dashboard
+Paused (1)
+  ‖ Add a test for WINTER25  chat · idle · 35 min ago
+      Acme Shop / Checkout flow · &lt;session-id&gt;
+      paused 35 min ago by you</code></pre>
+<p><strong>Which server.</strong> The CLI uses <code>--server</code> or <code>$SYNDATIS_SERVER_URL</code> if given; otherwise the tray manager's runtime file, once the server it names answers; otherwise <code>http://127.0.0.1:4040</code>. If nothing answers, it starts a server itself (the tray manager, if built and set to start its server, or the built server directly, logging to <code>~/.synagent/logs/cli-server.log</code>) and says so. <code>--no-start</code> or <code>SYNDATIS_CLI_NO_START=1</code> turns that off. The CLI never stops a server.</p>
+
+<h2 id="tray">The tray manager</h2>
+<p>The tray manager runs the shared server and its API keys; see <a href="install.html#tray">Install</a>. Its menu:</p>
+<pre class="terminal"><code>● Server running — 127.0.0.1:4040
+  pid 12345 · up 2h14m
+  ─────────────────────────────
+  Start server        (disabled while one is up)
+  Restart server
+  Stop server
+  ─────────────────────────────
+  Manage API keys…
+  Settings…
+  Open server log
+  ─────────────────────────────
+  Quit</code></pre>
+<p>A manager that was killed without stopping its server reclaims that server on its next start instead of treating it as someone else's, but only after checking that the process is the one it started. Only one manager runs at a time.</p>
+    </article>
+    <nav class="pager" aria-label="Previous and next page">
+      <a class="prev" href="upkeep.html" rel="prev"><small>Previous</small>Upkeep</a>
+      <a class="next" href="reference.html" rel="next"><small>Next</small>Reference</a>
+    </nav>
+    <footer class="site">Syndatis Agent is released under the MIT license. Screenshots come from a demo instance with made-up projects.</footer>
+  </main>
+</div>
+<script src="assets/nav.js"></script>
+</body>
+</html>

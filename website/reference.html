@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reference · Syndatis Agent</title>
+<meta name="description" content="Syndatis Agent reference: the ~/.synagent directory, the environment variables that matter, the HTTP API at a glance, security notes and troubleshooting.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <a class="brand" href="index.html"><img src="assets/logo.svg" alt="" width="28" height="28">Syndatis Agent</a>
+  <span class="spacer"></span>
+  <a class="toplink wide" href="install.html">Install</a>
+  <a class="toplink wide" href="reference.html">Reference</a>
+</header>
+<div class="layout">
+  <nav class="sidenav" aria-label="Site">
+    <details open>
+      <summary>Contents</summary>
+      <ul>
+        <li><a href="index.html">Overview</a></li>
+        <li><a href="install.html"><span class="num">1</span>Install and first run</a></li>
+        <li><a href="connections.html"><span class="num">2</span>Connections</a></li>
+        <li><a href="chats.html"><span class="num">3</span>Chats</a></li>
+        <li><a href="workflows.html"><span class="num">4</span>Workflows</a></li>
+        <li><a href="agents.html"><span class="num">5</span>Personas and subagents</a></li>
+        <li><a href="projects.html"><span class="num">6</span>Projects, dashboard, TODO</a></li>
+        <li><a href="knowledge.html"><span class="num">7</span>Knowledge, skills, rules</a></li>
+        <li><a href="outputs.html"><span class="num">8</span>Deliverables and artifacts</a></li>
+        <li><a href="permissions.html"><span class="num">9</span>Permissions</a></li>
+        <li><a href="mcp.html"><span class="num">10</span>MCP servers</a></li>
+        <li><a href="upkeep.html"><span class="num">11</span>Upkeep</a></li>
+        <li><a href="clients.html"><span class="num">12</span>Clients</a></li>
+        <li><a href="reference.html" aria-current="page"><span class="num">13</span>Reference</a>
+          <ul class="sub"><li><a href="#synagent">The ~/.synagent directory</a></li><li><a href="#env">Environment variables</a></li><li><a href="#api">The HTTP API at a glance</a></li><li><a href="#security">Security notes</a></li><li><a href="#troubleshooting">Troubleshooting</a></li></ul></li>
+      </ul>
+    </details>
+  </nav>
+  <main id="main">
+    <article>
+<h1>Reference</h1>
+<p class="lead">Where things are stored, the settings you can change from the environment, how the server protects itself, and what to do when something does not work.</p>
+
+<h2 id="synagent">The <code>~/.synagent</code> directory</h2>
+<p>Everything per user lives here. Back up this directory and you have backed up the system.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Path</th><th>What it holds</th></tr></thead>
+<tbody>
+<tr><td><code>connections/&lt;id&gt;.json</code></td><td>Model connections, keys included.</td></tr>
+<tr><td><code>.env</code></td><td>The default connection ids (<code>DEFAULT_CONNECTION_ID</code>, <code>DEFAULT_NATIVE_CONNECTION_ID</code>) and other settings.</td></tr>
+<tr><td><code>personas/</code>, <code>prompts/</code>, <code>workflows/</code></td><td>Installed personas, their prompts, and workflows.</td></tr>
+<tr><td><code>mcp.json</code></td><td>MCP servers and the abilities they provide.</td></tr>
+<tr><td><code>permissions.json</code></td><td>Tool permission settings (mode 0600).</td></tr>
+<tr><td><code>rules.json</code></td><td>Your global and per-project rules.</td></tr>
+<tr><td><code>workspace.json</code></td><td>Projects and tasks.</td></tr>
+<tr><td><code>chat_history.db</code></td><td>Sessions and every event they produced; workflow runs.</td></tr>
+<tr><td><code>todos.sqlite</code></td><td>TODO lists.</td></tr>
+<tr><td><code>api_keys.sqlite</code></td><td>API keys the server accepts.</td></tr>
+<tr><td><code>http_sessions.sqlite</code></td><td>Browser sign-in sessions (mode 0600).</td></tr>
+<tr><td><code>knowledge/</code></td><td>The knowledge base's data and the consolidation state.</td></tr>
+<tr><td><code>plugins/knowledge-base.json</code></td><td>Knowledge base settings.</td></tr>
+<tr><td><code>artifacts/</code></td><td>Artifacts, by scope.</td></tr>
+<tr><td><code>logs/</code></td><td>Run transcripts written on request, the CLI-started server's log.</td></tr>
+<tr><td><code>dashboard/</code></td><td>The dashboard chat's working directory.</td></tr>
+<tr><td><code>server.runtime.json</code></td><td>Written by the tray manager: where its server runs and that launch's token (mode 0600).</td></tr>
+<tr><td><code>server-manager.json</code></td><td>The tray manager's settings.</td></tr>
+<tr><td><code>cli-server.json</code></td><td>The token of a server the CLI started (mode 0600).</td></tr>
+<tr><td><code>repo-skills.json</code></td><td>Your decisions about repository skills.</td></tr>
+<tr><td><code>disk.json</code>, <code>disk-cleanup.log</code></td><td>Disk watch settings; every removal a cleanup made.</td></tr>
+</tbody>
+</table></div>
+<p>Inside a working directory, the server keeps its working data under <code>.synagent/</code>: <code>history/</code> (compacted conversation history), <code>deliverables/</code>, <code>reports/</code> (long coding-agent reports), <code>notes.md</code>, <code>skills/</code> (materialised skill files), <code>scratch/</code> and <code>logs/</code>. Add <code>.synagent/</code> to the project's <code>.gitignore</code>.</p>
+
+<h2 id="env">Environment variables</h2>
+<p>The server reads its environment and <code>packages/server/.env</code>.</p>
+<h3 id="env-server">Server</h3>
+<div class="table-wrap"><table>
+<thead><tr><th>Variable</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>SESSION_SECRET</code></td><td>Required, at least 32 characters. Signs session cookies and deliverable and artifact links; changing it invalidates existing links.</td></tr>
+<tr><td><code>SIDECAR_AUTH_TOKEN</code></td><td>A launch token accepted as an API key.</td></tr>
+<tr><td><code>PORT</code>, <code>HOST</code></td><td>Where to listen. Defaults: <code>4040</code>, <code>127.0.0.1</code>.</td></tr>
+<tr><td><code>SYNDATIS_TLS_CERT_FILE</code>, <code>SYNDATIS_TLS_KEY_FILE</code></td><td>Serve HTTPS directly. Both are required.</td></tr>
+<tr><td><code>TRUST_PROXY</code></td><td>Which fronting proxies to trust: a hop count, <code>loopback</code>, <code>linklocal</code>, <code>uniquelocal</code> or an IP/CIDR list. Production trusts one hop by default; <code>true</code> is refused.</td></tr>
+<tr><td><code>CORS_ALLOWED_ORIGINS</code></td><td>Extra trusted origins, comma-separated.</td></tr>
+<tr><td><code>SYNDATIS_PUBLIC_URL</code></td><td>The address deliverable and artifact links are built on.</td></tr>
+<tr><td><code>SYNDATIS_KB_MCP_URL</code></td><td>The knowledge bridge's address as Claude Code and Codex reach it. Must be HTTPS unless it is on loopback.</td></tr>
+<tr><td><code>WEB_BUNDLE_DIR</code></td><td>Serve the web app from another folder than <code>packages/server/public</code>.</td></tr>
+</tbody>
+</table></div>
+<h3 id="env-features">Features and stores</h3>
+<div class="table-wrap"><table>
+<thead><tr><th>Variable</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>SYNDATIS_CODEX_BIN</code>, <code>SYNDATIS_CLAUDE_BIN</code></td><td>Absolute paths to the <code>codex</code> and <code>claude</code> executables, when the server's <code>PATH</code> lacks them.</td></tr>
+<tr><td><code>SYNDATIS_CODEX_TRANSPORT=exec</code></td><td>Run Codex through <code>codex exec --json</code> instead of <code>codex app-server</code>.</td></tr>
+<tr><td><code>SYNDATIS_KB_DISABLED=1</code></td><td>Turn the knowledge base off.</td></tr>
+<tr><td><code>SYNDATIS_KB_COMMAND</code>, <code>SYNDATIS_KB_DB_PATH</code></td><td>The knowledge engine's executable and data folder.</td></tr>
+<tr><td><code>SYNDATIS_KB_CONSOLIDATION_DISABLED=1</code></td><td>No nightly sweep or weekly consolidation.</td></tr>
+<tr><td><code>SYNDATIS_KB_SKILLS_ENABLED=0</code></td><td>Turn shared skills off (<code>=1</code> overrides the plugin setting).</td></tr>
+<tr><td><code>SYNDATIS_REPO_SKILLS_DISABLED=1</code></td><td>Turn repository skills off.</td></tr>
+<tr><td><code>SYNDATIS_TODO_DISABLED=1</code></td><td>Run without the TODO store.</td></tr>
+<tr><td><code>SYNDATIS_DISK_WATCH_DISABLED=1</code></td><td>No disk-space watch.</td></tr>
+<tr><td><code>SYNDATIS_SKIP_CAPABILITY_PROBE=1</code></td><td>Do not probe connections for image and audio input.</td></tr>
+<tr><td><code>SYNDATIS_MCP_TIMEOUT_MS</code></td><td>Per-call timeout for MCP tools (default five minutes).</td></tr>
+<tr><td><code>SYNDATIS_AUTO_RESUME=0</code></td><td>Do not resume running tasks after a restart.</td></tr>
+<tr><td><code>SYNDATIS_HOT_RELOAD=1</code></td><td>Restart when core's build output changes.</td></tr>
+<tr><td><code>SYNDATIS_RESTART_SUPERVISED=1</code></td><td>Set by the tray manager: a restart exits with code 75, and the manager starts the server again.</td></tr>
+<tr><td><code>SYNDATIS_RESTART_METHOD=reexec</code></td><td>Always restart by starting a replacement process, never through systemd.</td></tr>
+<tr><td><code>OPENAI_API_KEY</code>, <code>SYSTEM_ONE_API_KEY</code></td><td>Keys for the permission decision model, when none is saved in the settings.</td></tr>
+</tbody>
+</table></div>
+<p>These move a store to another file: <code>SYNDATIS_RULES_FILE</code>, <code>SYNDATIS_TODO_DB</code>, <code>SYNDATIS_ARTIFACTS_DIR</code>, <code>SYNDATIS_HISTORY_DIR</code>, <code>SYNDATIS_PERMISSIONS_FILE</code>, <code>SYNDATIS_DISK_CONFIG_FILE</code>, <code>SYNDATIS_REPO_SKILLS_FILE</code>.</p>
+<h3 id="env-clients">Clients</h3>
+<div class="table-wrap"><table>
+<thead><tr><th>Variable</th><th>Read by</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td><code>SYNDATIS_SERVER_URL</code></td><td>CLI, desktop shell</td><td>Use this server; skip discovery.</td></tr>
+<tr><td><code>SYNDATIS_SERVER_TOKEN</code></td><td>desktop shell</td><td>The key for that server.</td></tr>
+<tr><td><code>SYNDATIS_API_KEY</code></td><td>CLI, VS Code extension</td><td>The API key, when none is given otherwise.</td></tr>
+<tr><td><code>SYNDATIS_CLI_NO_START=1</code></td><td>CLI</td><td>Never start a server.</td></tr>
+<tr><td><code>SYNDATIS_WORKSPACE_ROOT</code></td><td>tray manager</td><td>The checkout to run the server from.</td></tr>
+</tbody>
+</table></div>
+
+<h2 id="api">The HTTP API at a glance</h2>
+<p>Every client uses the same API; anything the apps do, a script can do. All routes need a key except where noted.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Route</th><th>What it serves</th></tr></thead>
+<tbody>
+<tr><td><code>GET /api/health</code></td><td>Status, process id, uptime, version, address, boot id. No key needed, nothing secret.</td></tr>
+<tr><td><code>POST /api/sessions</code></td><td>Exchange an <code>x-api-key</code> for a session cookie.</td></tr>
+<tr><td><code>/api/agent-sessions</code></td><td>Create, list, open, message, interrupt and delete chats, workflow runs and coding sessions; <code>/:id/stream</code> is the SSE event stream; also goals, queue, connection changes and reflections.</td></tr>
+<tr><td><code>/api/connections</code>, <code>/api/personas</code>, <code>/api/mcp-servers</code>, <code>/api/workflows</code></td><td>The registries, with test, duplicate, export and import.</td></tr>
+<tr><td><code>/api/projects</code>, <code>/api/tasks</code>, <code>/api/dashboard</code></td><td>Projects and tasks; the dashboard, pause, resume and status.</td></tr>
+<tr><td><code>/api/todos</code>, <code>/api/knowledge</code>, <code>/api/permissions</code></td><td>TODO lists (with an SSE stream), the knowledge base (your unscoped view), permission settings and approvals.</td></tr>
+<tr><td><code>/api/deliverables</code>, <code>/api/artifacts</code></td><td>Lists (with a key) and the signed links (without one).</td></tr>
+<tr><td><code>/api/disk</code>, <code>/api/hardware-queue</code>, <code>/api/system</code></td><td>Disk watch, queue holders, restart and reload.</td></tr>
+<tr><td><code>/api/mcp/knowledge</code></td><td>The knowledge bridge for Claude Code and Codex; a per-run bearer token only.</td></tr>
+</tbody>
+</table></div>
+<pre><code>curl -s -H "x-api-key: $SIDECAR_AUTH_TOKEN" http://127.0.0.1:4040/api/dashboard</code></pre>
+
+<h2 id="security">Security notes</h2>
+<ul>
+<li><strong>Local by default.</strong> The server binds to <code>127.0.0.1</code>. Set <code>HOST</code> to expose it (for the phone, say), and put it behind HTTPS, directly or through a proxy, when the network is not yours alone. Everything the agents do runs as the server's user account, whichever client asked.</li>
+<li><strong>Every API route needs a key</strong>: the launch token or a key from <code>api_keys.sqlite</code>, as <code>x-api-key</code> or exchanged for a session cookie. Browsers' event streams use short-lived, path-scoped stream tickets instead.</li>
+<li><strong>Cross-site requests are refused.</strong> A state-changing request authenticated only by the cookie gets 403 when it comes from another site or another port of the same host, unless its origin is trusted (the Tauri shells, <code>CORS_ALLOWED_ORIGINS</code>). Such clients send the key in the header instead.</li>
+<li><strong>Saved keys stay on the server.</strong> Connection reads return <code>********stored-key:&lt;id&gt;</code> in place of the key; only an explicit export includes it. MCP server reads return <code>********stored-value:</code> placeholders for <code>env</code> and <code>headers</code> values. Permission settings never return the decision key.</li>
+<li><strong>Agent-written pages are sandboxed.</strong> Deliverables and artifacts are served with <code>Content-Security-Policy: sandbox</code>, so their scripts cannot reach the API. Their links carry a signed token: <strong>anyone holding a link can open it.</strong></li>
+<li><strong>Tool permissions are a guard, not a sandbox.</strong> They match tool calls, not what a command does. Claude Code and Codex keep their own permission systems: read-only Claude Code cannot run commands; Codex runs in its sandbox and asks before escalating.</li>
+<li><strong>The knowledge bridge</strong> takes a random bearer token per run, limited to that run's project and task, revoked when the run ends. It is not an API key, and it is never saved.</li>
+<li><strong>Repository skills</strong> are scanned and need your approval before any agent sees them.</li>
+<li><strong>Spawned processes</strong> (MCP servers, coding CLIs) die with the server, even when it is killed outright, on Linux.</li>
+</ul>
+<p>Report vulnerabilities as described in the repository's <code>SECURITY.md</code>.</p>
+
+<h2 id="troubleshooting">Troubleshooting</h2>
+<dl>
+<dt>The server exits with "SESSION_SECRET is required"</dt>
+<dd>Export one of at least 32 characters, or put it in <code>packages/server/.env</code>: <code>openssl rand -hex 32</code>.</dd>
+<dt>The web app keeps showing "Connect to a Syndatis server"</dt>
+<dd>The key was refused. Use the server's <code>SIDECAR_AUTH_TOKEN</code> or an active key from the tray manager. A new key works at once; a revoked one stops working within a minute.</dd>
+<dt>The web app on port 4040 does not show a change you just built</dt>
+<dd>The server serves <code>packages/server/public/</code>, which only <code>pnpm desktop:web:build</code> updates. For development use <code>pnpm dev:web</code> (port 3333).</dd>
+<dt>The tray manager's window says it cannot connect to 127.0.0.1</dt>
+<dd>It was built with <code>cargo build</code>. Rebuild with <code>pnpm manager:build</code>.</dd>
+<dt>The tray says the server is missing</dt>
+<dd>Run <code>pnpm build</code> at the repository root; the manager runs <code>packages/server/dist/src/server/main.js</code>.</dd>
+<dt>Agents say the knowledge base is unavailable</dt>
+<dd>Install Grizabella 0.8.1 or later so <code>grizabella-mcp</code> is on the server's <code>PATH</code> (or set <code>SYNDATIS_KB_COMMAND</code>). The <code>/api/knowledge</code> routes answer 503 with the reason. To run without it, set <code>SYNDATIS_KB_DISABLED=1</code>.</dd>
+<dt>Every turn of a chat fails with a credit or quota error</dt>
+<dd>Move the chat with <strong>Change Connection</strong>, and deactivate the empty connection rather than deleting it.</dd>
+<dt>A Codex session fails to start</dt>
+<dd>Check that <code>codex</code> is installed and signed in for the server's user, and set <code>SYNDATIS_CODEX_BIN</code> if the server's <code>PATH</code> lacks it. "Could not start Codex (ENOENT)" can also mean the session's working directory no longer exists.</dd>
+<dt>Claude Code does not offer a model the installed CLI has</dt>
+<dd>The server runs the CLI bundled with the Claude Agent SDK, and offers the models that copy knows. Update the SDK dependency to get newer ones.</dd>
+<dt>A read-only Claude Code delegate reports it could not run tests</dt>
+<dd>Read-only Claude Code has no shell. Delegate with <code>workspace-write</code> and say "do not change files".</dd>
+<dt>A parallel loop ran one item at a time</dt>
+<dd>Its width comes from <code>maxParallel</code>: set it on the connection (and on the state, if it has a cap). The transcript names the width it used.</dd>
+<dt>A workflow state says an ability has no tools</dt>
+<dd>The ability comes from an MCP server you have not configured, such as <code>internet:browse</code>. Add one with that ability (see <a href="mcp.html#abilities">Abilities</a>).</dd>
+<dt>Requests fail with 507 STORAGE_FULL</dt>
+<dd>The disk is full. Free space (the <a href="upkeep.html#disk">disk cleanup</a> can help once there is a little room) and retry.</dd>
+<dt>An updated persona or workflow did not reach <code>~/.synagent</code></dt>
+<dd>Installed copies are never overwritten. Run <code>node packages/core/scripts/install.js --check</code>, then <code>--force-overwrite</code> if you want the shipped versions.</dd>
+<dt>The phone app cannot reach the server</dt>
+<dd>The server listens on <code>127.0.0.1</code> unless <code>HOST</code> says otherwise. Use an address the phone can reach, open the port in the firewall, and use HTTPS on a shared network.</dd>
+<dt>The VS Code extension forgets its key after a restart</dt>
+<dd>The editor has no keyring and keeps secrets in memory. Set <code>SYNDATIS_API_KEY</code> in the editor's environment or <code>syndatis.apiKeyFile</code>.</dd>
+<dt>Theia shows the extension's panels blank</dt>
+<dd>Set <code>THEIA_WEBVIEW_EXTERNAL_ENDPOINT={{hostname}}</code> for the Theia backend and restart it.</dd>
+</dl>
+    </article>
+    <nav class="pager" aria-label="Previous and next page">
+      <a class="prev" href="clients.html" rel="prev"><small>Previous</small>Clients</a>
+
+    </nav>
+    <footer class="site">Syndatis Agent is released under the MIT license. Screenshots come from a demo instance with made-up projects.</footer>
+  </main>
+</div>
+<script src="assets/nav.js"></script>
+</body>
+</html>

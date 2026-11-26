@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Install and first run · Syndatis Agent</title>
+<meta name="description" content="Requirements, installing and building Syndatis Agent, starting the server and the web app, the tray manager, first-run setup and API keys.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <a class="brand" href="index.html"><img src="assets/logo.svg" alt="" width="28" height="28">Syndatis Agent</a>
+  <span class="spacer"></span>
+  <a class="toplink wide" href="install.html">Install</a>
+  <a class="toplink wide" href="reference.html">Reference</a>
+</header>
+<div class="layout">
+  <nav class="sidenav" aria-label="Site">
+    <details open>
+      <summary>Contents</summary>
+      <ul>
+        <li><a href="index.html">Overview</a></li>
+        <li><a href="install.html" aria-current="page"><span class="num">1</span>Install and first run</a>
+          <ul class="sub"><li><a href="#requirements">Requirements</a></li><li><a href="#build">Install and build</a></li><li><a href="#server">Start the server</a></li><li><a href="#first-run">Open the web app</a></li><li><a href="#first-model">Connect a model and start a chat</a></li><li><a href="#tray">The tray manager and the shared server</a></li><li><a href="#api-keys">API keys</a></li><li><a href="#dev">Development mode</a></li><li><a href="#update">Updating</a></li></ul></li>
+        <li><a href="connections.html"><span class="num">2</span>Connections</a></li>
+        <li><a href="chats.html"><span class="num">3</span>Chats</a></li>
+        <li><a href="workflows.html"><span class="num">4</span>Workflows</a></li>
+        <li><a href="agents.html"><span class="num">5</span>Personas and subagents</a></li>
+        <li><a href="projects.html"><span class="num">6</span>Projects, dashboard, TODO</a></li>
+        <li><a href="knowledge.html"><span class="num">7</span>Knowledge, skills, rules</a></li>
+        <li><a href="outputs.html"><span class="num">8</span>Deliverables and artifacts</a></li>
+        <li><a href="permissions.html"><span class="num">9</span>Permissions</a></li>
+        <li><a href="mcp.html"><span class="num">10</span>MCP servers</a></li>
+        <li><a href="upkeep.html"><span class="num">11</span>Upkeep</a></li>
+        <li><a href="clients.html"><span class="num">12</span>Clients</a></li>
+        <li><a href="reference.html"><span class="num">13</span>Reference</a></li>
+      </ul>
+    </details>
+  </nav>
+  <main id="main">
+    <article>
+<h1>Install and first run</h1>
+<p class="lead">Build the monorepo, start the server, open the web app, connect a model, start a chat. About ten minutes on a machine that already has Node.js.</p>
+
+<h2 id="requirements">Requirements</h2>
+<ul>
+<li><strong>Linux.</strong> It is developed and tested there.</li>
+<li><strong>Node.js 22 to 26</strong> and <strong>pnpm 11</strong>. <code>corepack enable</code> picks the pinned pnpm version.</li>
+<li>For the desktop shell and the tray manager: a Rust toolchain and the Tauri 2 system packages (WebKitGTK, GTK and their dependencies on Linux).</li>
+<li>For the Android app: JDK 17, the Android SDK with an NDK, and rustup with the Android targets. See <a href="clients.html#android">Clients</a>.</li>
+<li>Optional:
+  <ul>
+  <li><a href="knowledge.html#engine">Grizabella</a> 0.8.1 or later, for the knowledge base;</li>
+  <li>the <code>codex</code> CLI, signed in, for Codex sessions;</li>
+  <li>a Claude subscription, for Claude Code sessions (the server uses the Claude Agent SDK, which bundles its own copy of the CLI);</li>
+  <li>Docker, for the Python sandbox MCP server.</li>
+  </ul>
+</li>
+</ul>
+
+<h2 id="build">Install and build</h2>
+<pre><code>git clone &lt;this repository&gt; syndatis-agent
+cd syndatis-agent
+corepack enable
+pnpm install            # also installs the shipped personas and workflows into ~/.synagent
+pnpm build
+pnpm desktop:web:build  # bundles the web app into packages/server/public/</code></pre>
+<p><code>pnpm install</code> runs <code>packages/core/scripts/install.js</code>, which copies the shipped personas, prompts and workflows into <code>~/.synagent</code>. It never overwrites a copy you already have, because you may have edited it. Two flags help after an update:</p>
+<ul>
+<li><code>node packages/core/scripts/install.js --check</code> lists installed copies that are missing, broken, different from the shipped ones, or extra. It writes nothing.</li>
+<li><code>node packages/core/scripts/install.js --force-overwrite</code> replaces installed copies with the shipped ones.</li>
+</ul>
+<p>A copy that is empty or is JSON that does not parse is repaired by a plain install.</p>
+
+<h2 id="server">Start the server</h2>
+<p>The server needs a session secret of at least 32 characters. The launch token, <code>SIDECAR_AUTH_TOKEN</code>, works as your first API key:</p>
+<pre><code>export SESSION_SECRET="$(openssl rand -hex 32)"
+export SIDECAR_AUTH_TOKEN="$(openssl rand -hex 24)"
+pnpm server             # listens on http://127.0.0.1:4040</code></pre>
+<p>You can also put these variables in <code>packages/server/.env</code>. The server reads that file wherever it is started from. <code>PORT</code> and <code>HOST</code> change the address; the default host is <code>127.0.0.1</code>, so nothing outside your machine can reach the server until you change it. See <a href="reference.html#security">Security notes</a> before you do.</p>
+<p>On a Linux desktop, the <a href="#tray">tray manager</a> can start and supervise the server for you instead.</p>
+
+<h2 id="first-run">Open the web app</h2>
+<p>Open <code>http://127.0.0.1:4040</code>. The first screen asks for the server URL and an API key: enter <code>http://127.0.0.1:4040</code> and the token you exported. The app stores the key in the browser and signs in with it from then on.</p>
+<figure><a href="assets/img/first-run.webp"><img src="assets/img/first-run.webp" alt="The 'Connect to a Syndatis server' screen with a Server URL field, an API key field and a Connect button." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>First-run setup. The phone app shows the same screen, where the server URL is a LAN or public address.</figcaption></figure>
+
+<h2 id="first-model">Connect a model and start a chat</h2>
+<ol>
+<li>Open the <strong>Connection Editor</strong> from the row of icons at the bottom of the sidebar (the second icon; each names itself when you point at it) and choose <strong>+ New Connection</strong>.</li>
+<li>Pick the provider, fill in the API key, the base URL (for a local or OpenAI-compatible endpoint) and the model, and press <strong>Test Connection</strong>.</li>
+<li>Save it and click its star to make it the default.</li>
+<li>Press <strong>New Chat</strong>, pick a project directory and the tools the chat may use, and send a message.</li>
+</ol>
+<p>The CLI can do the same from a terminal:</p>
+<pre><code>node packages/cli/dist/index.js connections add
+node packages/cli/dist/index.js session</code></pre>
+<p><a href="connections.html">Connections</a> describes every provider and setting.</p>
+
+<h2 id="tray">The tray manager and the shared server</h2>
+<p>The tray manager (<code>packages/server-manager</code>) is a small Tauri app that runs one <strong>shared</strong> server on <code>127.0.0.1:4040</code>, so the web app, the VS Code extension, the CLI and the desktop shell all use the same sessions. Build and run it:</p>
+<pre><code>pnpm build                # the manager runs packages/server/dist/src/server/main.js
+pnpm manager:build
+packages/server-manager/src-tauri/target/release/syndatis-server-manager</code></pre>
+<p>Build it through <code>pnpm manager:build</code> (the Tauri CLI), not with <code>cargo build</code>: a bare cargo build produces a binary whose window cannot load its own page.</p>
+<p>The tray icon's colour shows the server's state: green when it runs and the manager started it, blue when someone else started it (the manager then will not stop or restart it), amber while starting, grey when stopped, red when the last start failed. The menu starts, stops and restarts the server, opens the server log, and opens the window, which has two tabs:</p>
+<ul>
+<li><strong>API keys</strong>: create keys with a description (each is shown in full once, at creation), revoke them, and delete revoked ones. A new key works at once.</li>
+<li><strong>Settings</strong>: host, port, the checkout to run the server from, the <code>node</code> binary, whether to start the server when the app starts, and whether to start the app at login.</li>
+</ul>
+<p>When the manager starts its server it writes <code>~/.synagent/server.runtime.json</code> (mode 0600) with the URL, the process id and that launch's token. The desktop shell and the CLI read it, check <code>/api/health</code> to make sure the server it names is really running, and then join that server. A crashed server can leave a stale file behind, which is why every reader checks first.</p>
+<p>Quitting the manager stops its server. Closing the window only hides it.</p>
+
+<h2 id="api-keys">API keys</h2>
+<p>Every API route needs a key, except <code>GET /api/health</code> and the signed deliverable and artifact links. The server accepts:</p>
+<ul>
+<li>the launch token, <code>SIDECAR_AUTH_TOKEN</code>;</li>
+<li>any active key in <code>~/.synagent/api_keys.sqlite</code>. The tray manager creates them. Without the tray, a script in the server package adds one and prints it:
+<pre><code>pnpm --filter @syndatis-agent/server exec tsx scripts/generate_api_key.ts "my laptop"</code></pre></li>
+</ul>
+<p>A client sends the key as an <code>x-api-key</code> header, or exchanges it once for a session cookie with <code>POST /api/sessions</code>. In the web app, the <strong>API Key Manager</strong> (the key icon in the sidebar toolbar) shows which key the browser uses and lets you replace it.</p>
+<figure><a href="assets/img/api-key-manager.webp"><img src="assets/img/api-key-manager.webp" alt="The Server API Key Management dialog: a field for the key and Store API Key and Test API Key buttons." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The API Key Manager stores the key this browser signs in with. Keys themselves come from the tray manager or the server's token.</figcaption></figure>
+
+<h2 id="dev">Development mode</h2>
+<pre><code>export SESSION_SECRET="$(openssl rand -hex 32)"
+pnpm dev:web</code></pre>
+<p>This runs the server with hot reload (through <code>tsx</code>) and the web app on <code>http://localhost:3333</code> with hot module replacement, signed in with a fixed development token. If the server crashes, the web app stops too, so a service manager notices. <code>pnpm desktop:dev</code> runs the Tauri desktop shell in development mode.</p>
+<p>The checks the CI runs:</p>
+<pre><code>pnpm lint
+pnpm check-types
+pnpm test:unit
+pnpm test:integration   # some suites reach a live model
+pnpm check:boundaries</code></pre>
+
+<h2 id="update">Updating</h2>
+<pre><code>git pull
+pnpm install
+pnpm build
+pnpm desktop:web:build
+node packages/core/scripts/install.js --check   # shipped personas or workflows that changed</code></pre>
+<p>Then restart the server, from the tray, with <code>syndatis-cli server restart</code>, or with the restart button in the sidebar. A restart records the running tasks first, and they resume once the server is back (see <a href="upkeep.html#restart">Restarts</a>).</p>
+    </article>
+    <nav class="pager" aria-label="Previous and next page">
+      <a class="prev" href="index.html" rel="prev"><small>Previous</small>Overview</a>
+      <a class="next" href="connections.html" rel="next"><small>Next</small>Connections</a>
+    </nav>
+    <footer class="site">Syndatis Agent is released under the MIT license. Screenshots come from a demo instance with made-up projects.</footer>
+  </main>
+</div>
+<script src="assets/nav.js"></script>
+</body>
+</html>

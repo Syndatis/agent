@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chats · Syndatis Agent</title>
+<meta name="description" content="Chats in Syndatis Agent: tools, attachments, queueing and steering messages, goals, Reflect, changing the connection mid-chat, compaction and the history file, stopping a turn, and questions from the agent.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <a class="brand" href="index.html"><img src="assets/logo.svg" alt="" width="28" height="28">Syndatis Agent</a>
+  <span class="spacer"></span>
+  <a class="toplink wide" href="install.html">Install</a>
+  <a class="toplink wide" href="reference.html">Reference</a>
+</header>
+<div class="layout">
+  <nav class="sidenav" aria-label="Site">
+    <details open>
+      <summary>Contents</summary>
+      <ul>
+        <li><a href="index.html">Overview</a></li>
+        <li><a href="install.html"><span class="num">1</span>Install and first run</a></li>
+        <li><a href="connections.html"><span class="num">2</span>Connections</a></li>
+        <li><a href="chats.html" aria-current="page"><span class="num">3</span>Chats</a>
+          <ul class="sub"><li><a href="#start">Starting a chat</a></li><li><a href="#tools">Tools</a></li><li><a href="#attachments">Attachments</a></li><li><a href="#queue-steer">Queue and steer</a></li><li><a href="#goals">Goals</a></li><li><a href="#reflect">Reflect: a chat about a chat</a></li><li><a href="#change-connection">Changing the connection mid-chat</a></li><li><a href="#compaction">Compaction and the history file</a></li><li><a href="#stop">Stopping a turn</a></li><li><a href="#questions">Questions from the agent</a></li><li><a href="#history">Titles, history and resuming</a></li></ul></li>
+        <li><a href="workflows.html"><span class="num">4</span>Workflows</a></li>
+        <li><a href="agents.html"><span class="num">5</span>Personas and subagents</a></li>
+        <li><a href="projects.html"><span class="num">6</span>Projects, dashboard, TODO</a></li>
+        <li><a href="knowledge.html"><span class="num">7</span>Knowledge, skills, rules</a></li>
+        <li><a href="outputs.html"><span class="num">8</span>Deliverables and artifacts</a></li>
+        <li><a href="permissions.html"><span class="num">9</span>Permissions</a></li>
+        <li><a href="mcp.html"><span class="num">10</span>MCP servers</a></li>
+        <li><a href="upkeep.html"><span class="num">11</span>Upkeep</a></li>
+        <li><a href="clients.html"><span class="num">12</span>Clients</a></li>
+        <li><a href="reference.html"><span class="num">13</span>Reference</a></li>
+      </ul>
+    </details>
+  </nav>
+  <main id="main">
+    <article>
+<h1>Chats</h1>
+<p class="lead">A chat is a conversation with a model that can use tools in a working directory. It runs on the server: close the tab, and it carries on; open it on your phone, and it is the same chat.</p>
+
+<h2 id="start">Starting a chat</h2>
+<p>Press <strong>New Chat</strong> in the sidebar. The launcher asks for:</p>
+<dl>
+<dt>Executor, connection, model and effort</dt><dd><strong>Syndatis</strong> runs a native agent on one of your connections. <strong>Claude Code</strong> and <strong>Codex</strong> drive those CLIs. Model and effort override the connection's defaults for this chat only.</dd>
+<dt>Chat, Workflow or Iterative</dt><dd>A free-form chat, a <a href="workflows.html">workflow run</a>, or an iterative workflow that you drive turn by turn.</dd>
+<dt>Project and task</dt><dd>Where the chat is filed (see <a href="projects.html">Projects</a>). This is not a folder.</dd>
+<dt>Project directory</dt><dd>The folder on the server the chat works in. File and shell tools resolve paths against it.</dd>
+<dt>Configuration</dt><dd><strong>Custom</strong> (pick a system prompt, MCP servers, native plugins and workflow tools yourself) or <strong>Persona</strong> (use a saved <a href="agents.html">persona</a>).</dd>
+</dl>
+<figure><a href="assets/img/launcher.webp"><img src="assets/img/launcher.webp" alt="The New agent session form: executor, connection, model and effort selectors; Chat, Workflow and Iterative cards; title, project and task; project directory; configuration; system prompt; MCP servers; native plugins and workflow tools." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The launcher. A project row's chat button opens it already filed under that project.</figcaption></figure>
+
+<h2 id="tools">Tools</h2>
+<p>A native chat's tools come from <strong>native plugins</strong>, which you tick in the launcher or a persona names:</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Plugin</th><th>Tools</th></tr></thead>
+<tbody>
+<tr><td><code>file-system</code></td><td><code>fs_read</code>, <code>fs_search</code>, <code>fs_glob</code>, <code>fs_write</code>, <code>fs_edit</code></td></tr>
+<tr><td><code>shell-exec</code></td><td><code>shell_exec</code></td></tr>
+<tr><td><code>code-structure</code></td><td><code>show_structure</code>, <code>list_symbols</code>, <code>find_symbol</code>, <code>referencing_symbols</code>, <code>symbol_contents</code>, <code>replace_symbol</code> (tree-sitter; TypeScript, JavaScript, Python, C and C++)</td></tr>
+<tr><td><code>web-access</code></td><td><code>web_search</code> (Exa, Perplexity or Jina; Jina needs no key), <code>fetch_content</code></td></tr>
+<tr><td><code>project-notes</code></td><td><code>notes_read</code>, <code>notes_append</code>, <code>notes_set_section</code></td></tr>
+<tr><td><code>knowledge-base</code></td><td>The <a href="knowledge.html">knowledge base</a>, skills, guidelines and the activity log</td></tr>
+<tr><td><code>subagents</code></td><td><code>run_subagent</code>, <code>run_subagents</code>, <code>run_coding_agent</code>, <code>list_subagents</code>, <code>list_coding_models</code> (see <a href="agents.html">Personas and subagents</a>)</td></tr>
+</tbody>
+</table></div>
+<p>Every native chat also gets, whatever you tick: the <a href="projects.html#todo">TODO tools</a>, the <a href="knowledge.html#rules">rule tools</a>, <a href="outputs.html">deliverables and artifacts</a>, the <a href="upkeep.html#hardware-queue">hardware queue</a>, <code>run_adhoc_workflow</code> (<a href="workflows.html#adhoc">ad-hoc workflows</a>), and <code>mcp_servers</code> / <code>mcp_attach</code> (<a href="mcp.html#attach">MCP servers on demand</a>). <strong>Workflow tools</strong> in the launcher turn registered workflows into tools the chat can call, with some parameters pinned.</p>
+<p>Some behaviour worth knowing:</p>
+<ul>
+<li>Up to four read-only calls in a row (file reads, searches, code navigation) run at once; writes, shell commands and unknown tools run one by one, in order.</li>
+<li><code>fs_read</code> reads a range when asked, and says where to continue when a file is longer.</li>
+<li><code>fs_write</code> refuses to replace a file of 4 KB or more with content under half its size, unless the call sets <code>allow_shrink</code>. This stops a model from overwriting a file it read only part of.</li>
+<li>A very long tool result is saved to a file, and the model gets the start of it plus the path.</li>
+<li>Loop guards stop a model that repeats the same call with the same result, and nudge one that calls a single tool many times in a row.</li>
+</ul>
+<p>A session that delegated work gets an <strong>Outline</strong> pane: the tree of agents, workflows and states that ran under it, in transcript order. Click a row to open and scroll to that part of the transcript; the <strong>Outline</strong> button in the session bar hides the pane.</p>
+<p>When the server steps in like this (a result saved to a file, a compaction, a loop guard), the transcript shows a notice, so you can see what the model was told.</p>
+<figure><a href="assets/img/chat-tools.webp"><img src="assets/img/chat-tools.webp" alt="A chat titled 'Run tests and diagnose failures' with collapsed tool calls marked done, the assistant's explanation of a one-character fix, a link to a published report, and the TODO panel on the right with four finished items." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>A chat with tool calls folded into one line each. The TODO panel on the right is the plan the agent keeps.</figcaption></figure>
+<figure><a href="assets/img/tool-open.webp"><img src="assets/img/tool-open.webp" alt="The same chat scrolled to the top, with one tool call opened to show the shell command that ran the tests and its output." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Open a tool call to see its arguments and its result.</figcaption></figure>
+
+<h2 id="attachments">Attachments</h2>
+<p>Attach images or audio with the <strong>Attach</strong> button, by pasting, or by dropping files on the composer. One message takes up to 10 files, 8 MB each and 20 MB in total. A model that cannot take a file type gets a note instead (see <a href="connections.html#modalities">Image and audio input</a>). On the phone, the camera and dictation work too (see <a href="clients.html#android">the Android app</a>).</p>
+
+<h2 id="queue-steer">Queue and steer</h2>
+<p>You do not have to wait for a busy chat. While a turn runs, the composer takes your message in one of two ways, switched with the button beside <strong>Send</strong>:</p>
+<dl>
+<dt>Queue (the default)</dt><dd>The message waits and is sent as a turn of its own when the chat comes to rest. Queued messages show above the composer; you can take one back before it goes.</dd>
+<dt>Steer</dt><dd>The message goes into the running turn. A native chat reads it with the next tool result, marked as a message the user sent while the agent worked. Claude Code reads it after its next tool result. Codex receives it through its own steering request.</dd>
+</dl>
+<p>Pressing <strong>Stop</strong> hands queued messages back unsent, with a notice quoting each one, as Claude Code's own terminal does. Workflow runs do not take queued messages.</p>
+<figure><a href="assets/img/queue-steer.webp"><img src="assets/img/queue-steer.webp" alt="A busy chat waiting for approval of a shell command, with a queued message shown above the composer and the composer's queue and steer switch." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>A queued message waits above the composer until the running turn ends.</figcaption></figure>
+
+<h2 id="goals">Goals</h2>
+<p>A top-level chat can carry a goal: a condition it keeps working toward without you sending "continue". Open the <strong>Set goal</strong> pill in the chat's header, write the condition, and switch it on.</p>
+<ul>
+<li>While the goal is on, the chat's system prompt states it, and the agent has two extra tools: <code>goal_met</code> and <code>goal_unreachable</code>. The second is for a hard blocker only, and needs the blocker and the alternatives it considered. A decision is never a blocker: the agent is told to decide and carry on.</li>
+<li>When the chat comes to rest, it is reminded of the goal 15 seconds later. It is not reminded while you stopped it, while the task is paused on the dashboard, or while it waits on something it started.</li>
+<li>Three reminders in a row answered without a tool call, or five failed turns in a row, pause the goal with the reason. Failures back off: 1, 3, 9 and up to 30 minutes.</li>
+<li>States: on, paused, realized, aborted. The dashboard shows each task's goal, and the coordinator chat can set one.</li>
+</ul>
+<p>Claude Code and Codex chats use their CLI's own goal feature instead: Claude Code's <code>/goal</code>, where a small model checks the condition after each turn, and Codex's thread goal. The pill offers what each CLI supports.</p>
+<figure><a href="assets/img/goal.webp"><img src="assets/img/goal.webp" alt="A chat titled 'Write the changelog' with its goal panel open, showing the goal text and the goal marked as realized." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The goal panel. This chat reached its goal on its own and marked it realized.</figcaption></figure>
+
+<h2 id="reflect">Reflect: a chat about a chat</h2>
+<p><strong>Reflect</strong> in a session's header opens a separate chat <em>about</em> that session, for when you want to ask "what is it doing, and is it going anywhere?" without disturbing it. A reflection chat works where the session works, on the default native connection, and has three tools:</p>
+<ul>
+<li><code>reflect_status</code>: the session now (status, goal, queued messages, a question it waits on, what runs under it);</li>
+<li><code>reflect_history</code>: its whole stored log, paged, filtered by type or text;</li>
+<li><code>reflect_nudge</code>: queue or steer a message into the session, or start a turn if it is idle. The chat is told to do this only when you ask.</li>
+</ul>
+<p><strong>Reflections (N)</strong> in the header lists the reflection chats opened on a session.</p>
+<figure><a href="assets/img/reflection-chat.webp"><img src="assets/img/reflection-chat.webp" alt="A reflection chat with a badge naming the session it reflects on, the user's question, the reflection tools it called, and a two-sentence answer about what the session did." width="1440" height="470" loading="lazy" decoding="async"></a><figcaption>A reflection chat. It reads the other session's log; it does not change it unless you ask.</figcaption></figure>
+
+<h2 id="change-connection">Changing the connection mid-chat</h2>
+<p><strong>Change Connection</strong> in the session bar moves a chat to another connection, and optionally another model, with a note for the agent. The chat's history goes with it. If a turn is running, it is stopped and saved first, and then the chat is told which connections it moved between and continues. Use this when a provider runs out of credit or you want a stronger model for the next step. Coding agents the chat started keep running on their own providers.</p>
+<p><strong>Change Dir</strong> next to it changes the chat's working directory.</p>
+
+<h2 id="compaction">Compaction and the history file</h2>
+<p>A long chat eventually outgrows the model's context window. Before that happens, the server compacts it:</p>
+<ul>
+<li>The opening request stays at the top, word for word.</li>
+<li>The middle of the conversation is replaced by one summary. A middle too large for one summary request is summarised in parts and then merged.</li>
+<li>The last few turns stay at the end, word for word.</li>
+</ul>
+<p>Nothing is thrown away unrecorded: before summarising, the server appends the middle, with tool calls, results and reasoning, to a Markdown file, <code>&lt;working directory&gt;/.synagent/history/&lt;session id&gt;.md</code>. The summary names the file and the message range, so the agent can read the details back with <code>fs_read</code> or <code>fs_search</code>.</p>
+<p>A chat compacts when it passes 75% of the window before a new prompt, and also between tool rounds inside one long turn. The token counter in the session bar shows how full the window is; the button beside it compacts now. The compacted history is what the server stores and resumes from, so a chat that compacted several times comes back after a restart at its compacted size. Your transcript keeps every message.</p>
+
+<h2 id="stop">Stopping a turn</h2>
+<p><strong>Stop</strong> (or <kbd>Ctrl</kbd>+<kbd>C</kbd> in the CLI) interrupts the running turn, and the interrupt reaches the tool that is running:</p>
+<ul>
+<li><code>shell_exec</code> kills the command's whole process group (SIGTERM, then SIGKILL after two seconds), and the result says it was interrupted.</li>
+<li>An MCP tool call is cancelled on the MCP server.</li>
+<li>Subagents and coding agents the chat started are stopped with it.</li>
+</ul>
+<p>A stopped chat takes no goal reminders until you send it a message.</p>
+
+<h2 id="questions">Questions from the agent</h2>
+<p>Sometimes a session has to wait for you. It then shows a question with buttons, and its status reads <em>waiting for input</em> (the dashboard counts it under "need input"):</p>
+<ul>
+<li>an <a href="permissions.html#approvals">approval</a> for a tool call the permission system held back;</li>
+<li>Claude Code asking a multiple-choice question, or asking to use a tool its own permission system does not allow;</li>
+<li>Codex asking to run a command or change a file outside what its sandbox allows;</li>
+<li>a <a href="knowledge.html#repo-skills">repository skill</a> nobody has approved yet;</li>
+<li>a <a href="workflows.html#states"><code>HumanInTheLoop</code></a> state in a workflow.</li>
+</ul>
+<p>Every client can answer: the web app, the phone, the VS Code extension and the CLI. <a href="permissions.html#approvals">Approvals</a> shows what an approval request looks like.</p>
+
+<h2 id="history">Titles, history and resuming</h2>
+<ul>
+<li>A chat gets a title from the default native connection after its first turn. Rename it, or ask for a new title, from the sidebar.</li>
+<li>Every event of a chat is stored in <code>~/.synagent/chat_history.db</code> as it happens, so a chat survives a server restart. A turn that a restart cut short is marked interrupted.</li>
+<li>Idle chats leave the server's memory after 30 minutes and are loaded again when opened.</li>
+<li>Opening a long chat loads its last few turns first; <strong>Load earlier</strong> reads the turns before, a page at a time. Finished subagent runs arrive folded, and their steps load when you open them.</li>
+</ul>
+    </article>
+    <nav class="pager" aria-label="Previous and next page">
+      <a class="prev" href="connections.html" rel="prev"><small>Previous</small>Connections</a>
+      <a class="next" href="workflows.html" rel="next"><small>Next</small>Workflows</a>
+    </nav>
+    <footer class="site">Syndatis Agent is released under the MIT license. Screenshots come from a demo instance with made-up projects.</footer>
+  </main>
+</div>
+<script src="assets/nav.js"></script>
+</body>
+</html>

@@ -18,9 +18,9 @@ An alias saves typing (adjust the path to your checkout):
 alias syndatis-cli='node /path/to/syndatis-agent/packages/cli/dist/index.js'
 ```
 
-`syndatis-cli` with no arguments starts an interactive Claude Code REPL. Every
-command documents its own flags: `syndatis-cli <command> --help` is the
-reference; this file only gives an overview.
+`syndatis-cli` with no arguments prints the help. Every command documents its
+own flags: `syndatis-cli <command> --help` is the reference; this file only
+gives an overview.
 
 ## Commands
 
@@ -31,7 +31,7 @@ reference; this file only gives an overview.
 | `session attach <id>` | Open an existing session: its transcript (outline), then the prompt. `show`, `status`, `list [-w]`, `delete`, `rename`, `title`, `cwd`, `goal`, `compact`, `connection`, `model`, `effort`, `interrupt`, `resume`, `event` act on one session from a script. |
 | `iterate <workflow>` | Run an iterative workflow (e.g. `coding-council`) as a chat-style REPL. |
 | `list` / `ls` | List the workflows available to `run`. |
-| `chat [prompt]` | Chat with Claude Code, OpenCode or a core agent in this process; one-shot with `--oneshot`. |
+| `chat [prompt]` | Chat with Claude Code, OpenCode or a core agent in this process; one-shot with `--oneshot`. Claude Code may run only `Read`, `Glob` and `Grep` unless `--allowed-tools` names more (`Bash`, `Edit`, …). |
 | `edit [workflow]` | Edit a workflow through an LLM chat (TUI), or start a new draft. |
 | `dashboard` | Running, paused and waiting tasks across projects; `pause`, `resume [-n note]`, `status` (a model's report), `chat` (the dashboard's coordinator). |
 | `todo <session>` | A session's TODO list, or its task's or project's (`--scope`); notes folded unless `--notes`; `--watch` follows it. |
@@ -54,13 +54,18 @@ Every server command finds its server the same way (`src/lib/server-discovery.ts
 
 1. `--server <url>` or `$SYNDATIS_SERVER_URL`, used as given (never started);
 2. `~/.synagent/server.runtime.json`, which only the server manager writes,
-   trusted once its URL answers `/api/health` with the pid it names;
+   trusted once its URL answers `/api/health` with the pid it names. When
+   nothing answers there but the manager that wrote the file is still running,
+   the manager is restarting its server, and the CLI waits for it rather than
+   starting a second one;
 3. `http://127.0.0.1:4040`;
 4. nothing answers: the CLI starts one and waits for it (up to 90 s), saying
    so on stderr. It launches the server manager when that is built and set to
    start its server on launch (`startOnLaunch`), with a display for its tray;
-   otherwise `node packages/server/dist/src/server/main.js`, detached, logging
-   to `~/.synagent/logs/cli-server.log`. Without a build it says to run
+   otherwise `node packages/server/dist/src/server/main.js`, run from
+   `packages/server` (so it reads `packages/server/.env`, as the tray's server
+   does), detached, with `SYNDATIS_RESTART_METHOD=reexec`, logging to
+   `~/.synagent/logs/cli-server.log`. Without a build it says to run
    `pnpm build`. `--no-start` (or `SYNDATIS_CLI_NO_START=1`) turns this off.
 
 The key, first that applies: `--api-key` (`--server-api-key` on
@@ -69,8 +74,10 @@ The key, first that applies: `--api-key` (`--server-api-key` on
 token of a server the CLI started; `SYNDATIS_API_KEY` in `~/.synagent/.env`.
 A server the CLI starts gets a fresh `SIDECAR_AUTH_TOKEN` and `SESSION_SECRET`;
 the CLI keeps the token in `~/.synagent/cli-server.json` (0600) and sends it
-only to a server that answers health with the same boot id. The CLI never
-stops a server; `server restart` asks the server to restart itself.
+only to a server that answers health with the same boot id, or that names
+that boot as the one it replaced (`previousBootId`). The CLI never stops a
+server; `server restart` asks the server to restart itself and moves the
+claim to the new boot once it accepts the token.
 
 ### The interactive session
 
@@ -107,7 +114,9 @@ syndatis-cli run <workflow> [options]
 
 `<workflow>` is a registry id (`~/.synagent/workflows/<id>.json`, provisioned
 from `packages/core/workflows/` by `packages/core/scripts/install.js`) or a
-path, resolved against `./workflows` in the current directory.
+path, resolved against `./workflows` in the current directory. A run starts
+only the MCP servers whose abilities the workflow uses. A workflow read from a
+file keeps its memory under its `id`, or its file name, as the server does.
 
 ### `session`
 
@@ -120,7 +129,18 @@ syndatis-cli session attach <id> [--no-history] [--full]
 `--project` / `--task` say which body of work the session is filed under;
 `--project-folder` is the directory it works in, which is a different thing.
 `--headless` never prompts: a chat sends `--message` and leaves when the turn
-settles.
+settles. A persona chat sends only the persona's id (`-c` still picks the
+connection), and the server fills in the persona's prompt, tools, MCP servers
+and workflows. The session stream reconnects on its own, waiting up to 15 s
+between attempts.
+
+### Editing connections and personas
+
+`connections add` and `personas add` send no id: the server makes one from the
+name. `connections edit` and `personas edit` show the current values as
+defaults; clear one with Backspace to remove the field on the server (a base
+URL or model; a description or connection). The saved API key is never shown:
+an empty answer keeps it.
 
 ## Layout
 

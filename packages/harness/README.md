@@ -1,19 +1,23 @@
 # @syndatis-agent/harness
 
-A set of parametrizable tools for development workflows that can be plugged into the state machine system.
+Parametrizable development tools that workflows call as service nodes.
 
 ## Overview
 
-The harness package provides common development tools that can be used with the `@syndatis-agent/core` state machine workflows. Each tool is designed to work autonomously with automatic detection of project structure, build systems, and languages.
+The harness package provides common development tools for `@syndatis-agent/core` workflows. Each tool detects the project structure, build system and language on its own.
+
+Harness tools are **not** LLM tools: do not add them to an executor's tool list. A workflow names one in a `harness` provider (see [Usage](#usage)), and the model never calls it. The model's own tools come from MCP servers and native plugins, chosen by the state's `abilities`.
+
+Every `directory` and file argument is resolved against the working directory of the run that calls the tool. A tool called without `directory` works in that directory, on the run's project rather than on the server's own checkout.
 
 ## Tools
 
 ### `report_architecture`
 
-Analyzes a directory to detect project language, build system, and key configuration files.
+Detects a directory's project language, build system and key configuration files.
 
 **Parameters:**
-- `directory` (optional, string): Path to directory to analyze. Defaults to current directory.
+- `directory` (optional, string): Path to the directory to analyze, absolute or relative to the run's working directory. Defaults to the working directory.
 
 **Returns:**
 ```json
@@ -37,19 +41,19 @@ Analyzes a directory to detect project language, build system, and key configura
 - Java
 
 **Supported Build Systems:**
-- JavaScript/TypeScript: `npm`, `pnpm`, `bun`
-- Python: `turbo`, `uv`
+- JavaScript/TypeScript: `npm`, `pnpm`, `bun`, `turbo`
+- Python: `uv`
 - C/C++: `cmake`, `ninja`, `make`, `vcproj`
 - Java: `ant`, `maven`, `gradle`
 
 ### `build`
 
-Executes build commands with auto-detection of build system.
+Runs the build command for the detected build system, or an explicit one.
 
 **Parameters:**
-- `command` (optional, string): Explicit build command to run instead of auto-detection
-- `directory` (optional, string): Directory containing the project to build. Defaults to current directory.
-- `args` (optional, array): Additional arguments to pass to the build command.
+- `command` (optional, string): Explicit build command to run instead of auto-detection, through `/bin/sh`.
+- `directory` (optional, string): Directory containing the project to build, absolute or relative to the run's working directory. Defaults to the working directory.
+- `args` (optional, array): Additional arguments to pass to the build command, each as one literal argument.
 - `timeout` (optional, number): Build timeout in milliseconds. Defaults to 120000 (2 minutes).
 
 **Returns:**
@@ -64,13 +68,13 @@ Executes build commands with auto-detection of build system.
 
 ### `lint`
 
-Lints a project, directory, or file with auto-detection of language and build system.
+Lints a project, directory or file, picking the lint command from the detected language and build system.
 
 **Parameters:**
-- `target` (optional, string): File or directory to lint. Defaults to current directory.
-- `command` (optional, string): Explicit lint command to run instead of auto-detection.
-- `format` (optional, string): Output format to request from linter (e.g., "json", "text", "checkstyle").
-- `directory` (optional, string): Working directory for running lint command.
+- `target` (optional, string): File or directory to lint, passed to the lint command as one literal argument. Without it, the lint command runs with no target argument.
+- `command` (optional, string): Explicit lint command to run instead of auto-detection, through `/bin/sh`.
+- `format` (optional, string): Output format to request from the linter (e.g., "json", "text", "checkstyle"): letters, digits, `-` and `_` only. Not all linters support it. JSON output from ESLint and ruff is parsed into `errors` and `warnings`.
+- `directory` (optional, string): Working directory for the lint command, absolute or relative to the run's working directory. Defaults to the working directory.
 - `timeout` (optional, number): Lint timeout in milliseconds. Defaults to 60000 (1 minute).
 
 **Returns:**
@@ -98,10 +102,10 @@ Finds files matching a pattern with optional exclusion and content filtering.
 
 **Parameters:**
 - `pattern` (required, string): Glob pattern to match files (e.g., `*.ts`, `src/**/*.js`, `**/*.json`).
-- `directory` (optional, string): Directory to search. Defaults to current directory.
+- `directory` (optional, string): Directory to search, absolute or relative to the run's working directory. Defaults to the working directory.
 - `excludePattern` (optional, string): Glob pattern to exclude from results (e.g., `node_modules/**`, `**/*.test.ts`).
-- `contentExpression` (optional, string): Regular expression to match file contents.
-- `maxResults` (optional, number): Maximum number of results to return. Defaults to 100.
+- `contentExpression` (optional, string): Regular expression to match file contents. Only files with a match are returned, each with at most 100 matches. The expression runs with a time budget: one that takes too long fails the search.
+- `maxResults` (optional, number): Maximum number of files to return. Defaults to 100.
 
 **Returns:**
 ```json
@@ -120,14 +124,16 @@ Finds files matching a pattern with optional exclusion and content filtering.
 }
 ```
 
+When more files match than `maxResults`, the result also carries `"truncated": true`. An invalid expression, or one that runs out of time, returns an empty `files` list with an `error` message.
+
 ### `run_and_report`
 
-Executes any shell command and reports detailed results.
+Runs a shell command and reports its exit code, stdout and stderr.
 
 **Parameters:**
-- `command` (required, string): Command to execute (e.g., `npm test`, `python script.py`, `ls -la`).
-- `args` (optional, array): Array of arguments to pass to the command.
-- `directory` (optional, string): Working directory for the command. Defaults to current directory.
+- `command` (required, string): Command to execute through `/bin/sh` (e.g., `npm test`, `python script.py`, `ls -la`).
+- `args` (optional, array): Arguments to pass to the command, each as one literal argument (no shell expansion).
+- `directory` (optional, string): Working directory for the command, absolute or relative to the run's working directory. Defaults to the working directory.
 - `timeout` (optional, number): Timeout in milliseconds. Defaults to 30000 (30 seconds).
 - `captureOutput` (optional, boolean): Whether to capture stdout and stderr. Defaults to true.
 
@@ -145,7 +151,7 @@ Executes any shell command and reports detailed results.
 
 ### `curl`
 
-Performs HTTP requests similar to the curl command.
+Sends an HTTP request, like the curl command.
 
 **Parameters:**
 - `url` (required, string): URL to send request to.
@@ -169,86 +175,74 @@ Performs HTTP requests similar to the curl command.
 }
 ```
 
+### `record_ids`
+
+Keeps named, de-duplicated sets of string ids in a JSON file (`{ "<key>": ["id", ...] }`), so the model only reports ids and the bookkeeping stays deterministic. Writes are atomic (a temporary file and a rename), and calls on one file run one at a time.
+
+**Parameters:**
+- `file` (required, string): Path of the JSON store, absolute or relative to the run's working directory. `op=add` creates it.
+- `op` (optional, string): `add` (default) merges `ids` into the set at `key`; `get` reads one set with its verification marks; `llm_verify` records the model's claim that a set is finished; `complete` records the human's confirmation (re-runs skip the set); `reject` records a negative human verification; `flatten` returns the de-duplicated union of every set.
+- `key` (optional, string): The set to work on. Required for every op except `flatten`.
+- `ids` (optional, string or array): The batch to merge for `op=add`: a JSON array, or a whitespace- or comma-separated list.
+- `pattern` (optional, string): A regex; reported ids that do not match are dropped and counted as invalid.
+- `excludeFile` (optional, string): For `op=flatten`, a JSON object file whose keys are left out of the union (reported as `excluded`).
+
+### `record_entry`
+
+Merges one key → value entry into a JSON object file (`{ "<key>": <value>, ... }`), atomically, so the model never rewrites the whole file. Calls on one file run one at a time.
+
+**Parameters:**
+- `file` (required, string): Path of the JSON object store, absolute or relative to the run's working directory. `op=set` creates it.
+- `op` (optional, string): `set` (default) writes `file[key] = value`; `get` reads `file[key]`; `count` returns the number of keys.
+- `key` (optional, string): The entry to work on. Required for `set` and `get`.
+- `value` (optional): For `op=set`, the value: a JSON object or array, a JSON string, or a plain string. JSON-looking strings are parsed and stored as structure; other strings are stored as given.
+
 ## Usage
 
-### Basic Usage
+### In a workflow
+
+Register the provider once at startup (the server and the CLI do this):
 
 ```typescript
-import { getAllTools } from '@syndatis-agent/harness';
-import { LLMExecutor } from '@syndatis-agent/core';
+import { registerHarnessProvider } from '@syndatis-agent/harness';
 
-// Get all harness tools
-const harnessTools = getAllTools();
-
-// Add to LLM executor
-const executor = new LLMExecutor();
-executor.addTools(harnessTools);
-
-// Use with state machine workflow
-const factory = new StateBasedAgentFactory();
-const agent = factory.createAgent(workflowConfig, {
-  executor,
-  tools: harnessTools,
-});
+registerHarnessProvider();
 ```
 
-### Using Individual Tools
-
-```typescript
-import { 
-  createReportArchitectureTool,
-  createBuildTool,
-  createLintTool 
-} from '@syndatis-agent/harness/tools';
-
-// Get individual tools
-const reportTool = createReportArchitectureTool();
-const buildTool = createBuildTool();
-const lintTool = createLintTool();
-
-executor.addTools([reportTool, buildTool, lintTool]);
-```
-
-### Using with State Machine Configuration
+A workflow then names a harness tool wherever it takes a provider, such as a Foreach state's `collectionProvider` or a Decision state's `decisionProvider`:
 
 ```json
 {
-  "name": "MyWorkflow",
-  "version": "1.0.0",
-  "initialState": "analyze",
-  "states": [
-    {
-      "type": "SimpleTask",
-      "name": "analyze",
-      "description": "Analyze project architecture",
-      "prompt": "Analyze the current project and report its architecture",
-      "abilities": ["file:read"],
-      "transitions": [
-        { "name": "build", "target": "build_project", "llmVisible": true }
-      ]
-    },
-    {
-      "type": "SimpleTask",
-      "name": "build_project",
-      "description": "Build the project",
-      "prompt": "Build the project using the detected build system",
-      "abilities": ["shell:exec"],
-      "transitions": [
-        { "name": "lint", "target": "lint_project", "llmVisible": true }
-      ]
-    },
-    {
-      "type": "SimpleTask",
-      "name": "lint_project",
-      "description": "Lint the project",
-      "prompt": "Check the project for linting errors",
-      "abilities": ["shell:exec"],
-      "transitions": [
-        { "name": "finish", "target": "end", "llmVisible": true }
-      ]
-    }
-  ]
+  "name": "list_sources",
+  "type": "Foreach",
+  "collectionProvider": {
+    "type": "harness",
+    "tool": "find_files",
+    "args": { "pattern": "src/**/*.ts", "directory": "${projectFolder}" }
+  },
+  "iteratorParam": "source",
+  "repeatTransition": "review_source",
+  "finishTransition": "done"
 }
+```
+
+`${...}` expressions in `args` (a parameter such as `${paramName}`, or dotted access such as `${current_month.file}`) are evaluated in the workflow's expression sandbox against the state parameters, and `$memory("key")` reads workflow memory, in strings, arrays and nested objects alike. Substitution does not quote: a `${param}` inside `command` (`run_and_report`, `build`, `lint`) becomes shell syntax. Pass values that may hold untrusted text in `args` (or lint's `target`), which reach the command as separate literal arguments.
+
+Each call goes through the permission gate of the session that runs the workflow, as a native tool call would, and runs in the provider context's working directory. `getHarnessCatalogue()` lists the tools and their parameters for the workflow editor's documentation.
+
+### Individual tools
+
+The tool objects can be created on their own, for example to call one from code:
+
+```typescript
+import {
+  createReportArchitectureTool,
+  createBuildTool,
+  createLintTool
+} from '@syndatis-agent/harness/tools';
+
+const reportTool = createReportArchitectureTool();
+const output = await reportTool.executor({ directory: '/path/to/project' }); // a JSON string
 ```
 
 ## Helper Functions
@@ -327,7 +321,10 @@ pnpm build
 ## Testing
 
 ```bash
-# Run all tests
+# Run the unit tests once
+pnpm test:unit
+
+# Run all tests (vitest)
 pnpm test
 
 # Run tests in watch mode
@@ -343,4 +340,4 @@ MIT
 
 ## Contributing
 
-This package is part of the Syndatis Agent monorepo. Contributions should follow the monorepo's contribution guidelines.
+This package is part of the Syndatis Agent monorepo; follow the monorepo's contribution guidelines.

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deliverables and artifacts · Syndatis Agent</title>
+<meta name="description" content="How agents hand files to you in Syndatis Agent: deliverables published once from a working directory, and artifacts kept up to date across runs, both opened from signed links in a sandbox.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <a class="brand" href="index.html"><img src="assets/logo.svg" alt="" width="28" height="28">Syndatis Agent</a>
+  <span class="spacer"></span>
+  <a class="toplink wide" href="install.html">Install</a>
+  <a class="toplink wide" href="reference.html">Reference</a>
+</header>
+<div class="layout">
+  <nav class="sidenav" aria-label="Site">
+    <details open>
+      <summary>Contents</summary>
+      <ul>
+        <li><a href="index.html">Overview</a></li>
+        <li><a href="install.html"><span class="num">1</span>Install and first run</a></li>
+        <li><a href="connections.html"><span class="num">2</span>Connections</a></li>
+        <li><a href="chats.html"><span class="num">3</span>Chats</a></li>
+        <li><a href="workflows.html"><span class="num">4</span>Workflows</a></li>
+        <li><a href="agents.html"><span class="num">5</span>Personas and subagents</a></li>
+        <li><a href="projects.html"><span class="num">6</span>Projects, dashboard, TODO</a></li>
+        <li><a href="knowledge.html"><span class="num">7</span>Knowledge, skills, rules</a></li>
+        <li><a href="outputs.html" aria-current="page"><span class="num">8</span>Deliverables and artifacts</a>
+          <ul class="sub"><li><a href="#deliverables">Deliverables</a></li><li><a href="#artifacts">Artifacts</a></li><li><a href="#links">Links and safety</a></li></ul></li>
+        <li><a href="permissions.html"><span class="num">9</span>Permissions</a></li>
+        <li><a href="mcp.html"><span class="num">10</span>MCP servers</a></li>
+        <li><a href="upkeep.html"><span class="num">11</span>Upkeep</a></li>
+        <li><a href="clients.html"><span class="num">12</span>Clients</a></li>
+        <li><a href="reference.html"><span class="num">13</span>Reference</a></li>
+      </ul>
+    </details>
+  </nav>
+  <main id="main">
+    <article>
+<h1>Deliverables and artifacts</h1>
+<p class="lead">Agents produce reports, pages and tables you want to open in a browser, not read in a transcript. A <strong>deliverable</strong> is a finished file handed over once. An <strong>artifact</strong> is a folder that runs keep writing to and you keep opening: a dashboard, a status page, a results table that grows.</p>
+
+<h2 id="deliverables">Deliverables</h2>
+<p><code>deliverable_publish</code> writes content under a name, or copies a file or a whole folder, into <code>.synagent/deliverables/</code> under the session's working directory, outside the project's own files. A copied folder keeps an HTML page together with its images and scripts, and its <code>index.html</code> is the link. <code>deliverable_list</code> lists what a session published.</p>
+<p>Every native chat has both tools, personas too (only the list when read-only), and Claude Code and Codex through the knowledge bridge.</p>
+<p>The agent answers with a link. Where to find deliverables later:</p>
+<ul>
+<li><strong>Deliverables (N)</strong> in a chat's header opens the session's folder panel on its deliverables, each shown in a frame, with copy-link and open-in-new-tab.</li>
+<li>The dashboard and each project's overview list recent deliverables across the folders their chats worked in.</li>
+<li><code>syndatis-cli deliverables</code> lists them in a terminal.</li>
+</ul>
+<figure><a href="assets/img/deliverables.webp"><img src="assets/img/deliverables.webp" alt="A chat with the folder panel open in deliverables mode, showing the published test-report.html rendered in a frame, with Copy link and Open in new tab buttons." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>A chat's deliverables. The report opens in a frame beside the conversation.</figcaption></figure>
+
+<h3 id="files">Browsing the working directory</h3>
+<p><strong>Show Files</strong> in the session bar opens the same panel on the whole working directory. It renders Markdown, shows HTML pages in a sandboxed frame (the lightning button switches their scripts on and off), and opens PDFs.</p>
+<figure><a href="assets/img/folder-view.webp"><img src="assets/img/folder-view.webp" alt="The folder panel listing the files of the demo shop project with README.md opened and rendered as Markdown." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Show Files: the project's README rendered beside the chat.</figcaption></figure>
+
+<h2 id="artifacts">Artifacts</h2>
+<p>An artifact lives in <code>~/.synagent/artifacts/</code>, not in a checkout, so any session that may reach it can update it later. It is scoped like knowledge: <strong>task</strong> (the default), <strong>project</strong> or <strong>global</strong>. A global artifact belongs to everyone; a project's or task's to the sessions of that project. A session never writes another project's artifacts, but a session in General, such as the dashboard chat, may read all of them.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Tool</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>artifact_create</code></td><td>Creates an artifact with a name, scope, description and entry file. Called again with the same name in the same scope, it returns the existing one.</td></tr>
+<tr><td><code>artifact_write</code></td><td>Writes or appends a file, copies a file or folder in, or removes a path. Each file is written aside and renamed into place, so a reader never sees half a file.</td></tr>
+<tr><td><code>artifact_read</code>, <code>artifact_list</code></td><td>Read a file (200 KB per call, with an offset); list artifacts or one artifact's files.</td></tr>
+<tr><td><code>artifact_display</code></td><td>Returns the link: to the artifact, to a path in it, or to one of its scripts.</td></tr>
+</tbody>
+</table></div>
+<p>An artifact's entry can be an HTML page, or a <code>.js</code> or <code>.mjs</code> file, which the server wraps in a generated page. Scripts run in your browser, in a sandbox, and may read the artifact's own files; nothing an artifact contains ever runs on the server. The dashboard and project overviews list artifacts with copy-link and delete; <code>syndatis-cli artifacts</code> lists, shows and deletes them.</p>
+<figure><a href="assets/img/artifact-page.webp"><img src="assets/img/artifact-page.webp" alt="The 'Page speed' artifact opened in a browser tab: a heading, one sentence of explanation and a table of median response times per endpoint over three days." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>An artifact a chat created for the Performance task. Later runs can add rows to it.</figcaption></figure>
+
+<h2 id="links">Links and safety</h2>
+<ul>
+<li>Deliverable and artifact links carry a token signed with the server's <code>SESSION_SECRET</code>, so they open in a new tab or another client without signing in. <strong>Anyone who has a link can open what it points to</strong>: a deliverable link opens that session's whole deliverables folder (and nothing else in its directory). Share links only with the people meant to read them.</li>
+<li>An artifact link is tied to the artifact's creation time: an artifact deleted and created again under the same name does not answer the old links.</li>
+<li>Agent-written pages are untrusted. Everything except PDF is served with <code>Content-Security-Policy: sandbox</code>: an opaque origin, no access to the app's cookies or storage, and no way to call the API. An artifact's scripts may fetch only from the artifact's own address.</li>
+<li>Links are built on <code>SYNDATIS_PUBLIC_URL</code>, or <code>http://127.0.0.1:&lt;port&gt;</code>. The web app, the phone and the VS Code extension rewrite a link an agent wrote onto the server address they use, so a link written as <code>127.0.0.1</code> still opens on your phone.</li>
+</ul>
+<p>Deleting a project or task deletes its artifacts. Deliverables stay in their working directories until you remove them (the <a href="upkeep.html#disk">disk cleanup</a> never touches them).</p>
+    </article>
+    <nav class="pager" aria-label="Previous and next page">
+      <a class="prev" href="knowledge.html" rel="prev"><small>Previous</small>Knowledge, skills, rules</a>
+      <a class="next" href="permissions.html" rel="next"><small>Next</small>Permissions</a>
+    </nav>
+    <footer class="site">Syndatis Agent is released under the MIT license. Screenshots come from a demo instance with made-up projects.</footer>
+  </main>
+</div>
+<script src="assets/nav.js"></script>
+</body>
+</html>

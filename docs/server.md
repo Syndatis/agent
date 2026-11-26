@@ -1,6 +1,10 @@
-# REST API Documentation for Server
+# Server: deployment and the legacy agent API
 
-This document details the REST API endpoints defined in `server/main.ts`.
+This document covers deploying the server, signing in (`POST /api/sessions`,
+in `packages/server/src/server/main.ts`) and the legacy agent endpoints
+(`packages/server/src/routes/agentsRoutes.ts`). The routers that clients use
+(`/api/agent-sessions`, `/api/connections`, `/api/personas`, …) are mounted
+from `packages/server/src/routes/index.ts`.
 
 ## Production deployment
 
@@ -21,229 +25,99 @@ HTTPS endpoint ending in `/api/mcp/knowledge`. See
 [Shared knowledge MCP](workspace-coordination.md#shared-knowledge-mcp) for
 transport, authentication, proxy, and local sidecar configuration.
 
-## 1. Create Session
+## Authentication
 
-Creates a new session for API interaction. Requires a valid API key.
+Every route requires one of the following, except `POST /api/sessions`,
+`GET /api/health`, the knowledge MCP bridge (a per-run bearer lease) and the
+deliverable and artifact links (a signed token in the URL):
+
+* the session cookie (`connect.sid`) set by `POST /api/sessions`;
+* an `x-api-key` header holding the per-launch `SIDECAR_AUTH_TOKEN` or an
+  active key from `~/.synagent/api_keys.sqlite`;
+* a short-lived, path-scoped stream ticket, for browser `EventSource`
+  connections, which cannot send headers.
+
+A state-changing request authenticated by the cookie alone is refused with 403
+when it comes from another site or another port on the same host (for example
+`Sec-Fetch-Site: same-site`), unless its origin is a trusted one (the Tauri
+shells, `CORS_ALLOWED_ORIGINS`). Such a client sends the key in `x-api-key`
+instead. A request with no credential gets 401:
+
+```json
+{
+  "error": "Authentication required. POST /api/sessions with a valid x-api-key header first."
+}
+```
+
+## 1. Log in
 
 * **HTTP Method:** `POST`
 * **Full Path:** `/api/sessions`
-* **Description:** Initializes a new session, returning a `sessionId` that must be used in subsequent requests for session-based operations. Authentication is performed via an API key provided in the `X-API-Key` header.
-
-### 1.1. Request Headers
-
-* `X-API-Key` (string, **required**): The API key for authentication.
-
-### 1.2. Request Body
-
-None.
-
-### 1.3. Responses
-
-* **201 Created**
-  * Description: Session successfully created.
-  * Example Body:
-
-```json
-{
-  "sessionId": "a1b2c3d4-e5f6-7890-1234-567890abcdef"
-}
-```
-
-* **400 Bad Request**
-  * Description: The `X-API-Key` header is missing.
-  * Example Body:
-
-```json
-{
-  "error": "API key is required in X-API-Key header"
-}
-```
-
-* **401 Unauthorized**
-  * Description: The provided API key is invalid.
-  * Example Body:
-
-```json
-{
-  "error": "Invalid API key"
-}
-```
-
-* **500 Internal Server Error**
-  * Description: A server-side error occurred (e.g., database issue).
-  * Example Body:
-
-```json
-{
-  "error": "An internal server error occurred."
-}
-```
-
-or
-
-```json
-{
-  "error": "A database error occurred."
-}
-```
-
----
-
-## 2. Create Agent
-
-Creates and activates an agent instance within a given session.
-
-* **HTTP Method:** `POST`
-* **Full Path:** `/api/sessions/:sessionId/agents`
-* **Description:** Instantiates a configured agent (for example, `workflowAgent`) and associates it with the current session. The `sessionId` from the path must correspond to an active session.
-
-### 2.1. Request Headers
-
-* `X-Session-Id` (string, **required**): The session ID obtained from the "Create Session" endpoint. (Note: While the endpoint path includes `:sessionId`, the `validateSession` middleware primarily checks this header. It's good practice to ensure consistency or rely on the header as the primary source for session validation logic).
-
-### 2.2. Path Parameters
-
-* `:sessionId` (string, **required**): The ID of the active session.
-
-### 2.3. Request Body
-
-* Content-Type: `application/json`
-* Example:
-
-```json
-{
-  "agentId": "workflowAgent"
-}
-```
-
-* Fields:
-  * `agentId` (string, **required**): The registration identifier from `agent-handlers.json`.
-
-### 2.4. Responses
-
-* **201 Created**
-  * Description: Agent successfully created and associated with the session.
-  * Example Body:
-
-```json
-{
-  "message": "Workflow Agent instance b2c3d4e5-f6g7-8901-2345-67890abcdef1 created.",
-  "agentInstanceId": "b2c3d4e5-f6g7-8901-2345-67890abcdef1",
-  "agentId": "workflowAgent"
-}
-```
-
-* **400 Bad Request**
-  * Description: Invalid request, e.g., `agentId` missing or invalid.
-  * Example Bodies:
-
-```json
-{
-  "error": "agentId is required in the request body."
-}
-```
-
-```json
-{
-  "error": "Invalid agentId: unknownAgent. Not found in available agents."
-}
-```
-
-```json
-{
-  "error": "Agent type for agentId 'someAgent' not implemented."
-}
-```
-
-* **401 Unauthorized** (from `validateSession` middleware)
-  * Description: The `X-Session-Id` header is missing or the URL parameter `sessionId` is missing where expected by middleware.
-  * Example Body:
-
-```json
-{
-  "error": "Session ID is required in X-Session-Id header or URL parameter."
-}
-```
-
-* **403 Forbidden** (from `validateSession` middleware)
-  * Description: The provided session ID is invalid or has expired.
-  * Example Body:
-
-```json
-{
-  "error": "Invalid or expired session ID."
-}
-```
-
-* **500 Internal Server Error**
-  * Description: A server-side error occurred during agent instantiation or if session data was unexpectedly not found after validation.
-  * Example Body:
-
-```json
-{
-  "error": "An internal server error occurred."
-}
-```
-
-or
-
-```json
-{
-  "error": "Session data not found after validation."
-}
-```
-
----
-
-## 3. Execute Command
-
-Executes a command using the active agent instance within a session.
-
-* **HTTP Method:** `POST`
-* **Full Path:** `/api/sessions/:sessionId/agents/:agentInstanceId/execute`
-* **Description:** Sends a command (either text or WAV audio) to the specified agent instance for processing. The result includes the processed text and language information.
-
-### Request Headers
-
-* `X-Session-Id` (string, **required**): The session ID. (Handled by `validateSession` middleware).
-
-### Path Parameters
-
-* `:sessionId` (string, **required**): The ID of the active session.
-* `:agentInstanceId` (string, **required**): The ID of the active agent instance (obtained from the "Create Agent" endpoint).
-
-### Request Body
-
-* Content-Type: `application/json`
-* Example (for text command):
-
-```json
-{
-  "commandType": "text",
-  "commandPayload": "Hello, world!"
-}
-```
-
-* Example (for WAV command):
-
-```json
-{
-  "commandType": "wav",
-  "commandPayload": "UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAAABkYXRhAAAAAA=="
-}
-```
-
-* Fields:
-  * `commandType` (string, **required**): Specifies the type of command. Must be either `"text"` or `"wav"`.
-  * `commandPayload` (string, **required**):
-    * If `commandType` is `"text"`, this is the text string to be processed.
-    * If `commandType` is `"wav"`, this is a base64 encoded string of the WAV audio file.
+* **Headers:** `x-api-key` (string, **required**): the per-launch
+  `SIDECAR_AUTH_TOKEN` or an active key from `api_keys`.
+* **Request Body:** none.
 
 ### Responses
 
-* **200 OK**
-  * Description: Command successfully executed by the agent.
-  * Example Body:
+* **201 Created**: the HTTP session is open. Clients without a cookie jar
+  (Node `fetch` in the VS Code extension host and the CLI) cannot read
+  `Set-Cookie`, so the body also carries the cookie, which they send as their
+  `Cookie` header.
+
+```json
+{
+  "sessionId": "a1b2c3d4-e5f6-7890-1234-567890abcdef",
+  "sessionCookie": "connect.sid=s:a1b2c3d4-e5f6-7890-1234-567890abcdef.<signature>"
+}
+```
+
+* **400 Bad Request**: `{ "error": "API key is required." }`
+* **401 Unauthorized**: `{ "error": "Invalid API key." }`
+* **500 Internal Server Error**: `{ "error": "An internal server error occurred." }`
+
+---
+
+## 2. Agent handlers
+
+These routes drive the agent handlers listed in `~/.synagent/agent-handlers.json`
+(or the file `AGENT_HANDLERS_CONFIG` names). They predate `/api/agent-sessions`,
+and the desktop, VS Code and CLI clients no longer use them for chats or
+workflows. Each handler writes its own response bodies; the shapes below are
+those of the in-tree handlers.
+
+### 2.1. List handlers
+
+`GET /api/agents` returns the available handlers.
+
+### 2.2. Create an agent
+
+`POST /api/agents` with `{ "agentId": "delegatingAgent" }` creates an instance of
+that handler's agent and makes it the HTTP session's active agent. Other fields
+of the body go to the handler (`workflowAgent`, for one, takes a
+`workflowPath`).
+
+* **201 Created** (a core-agent handler):
+
+```json
+{
+  "message": "Agent 'Delegating Agent' (instance b2c3d4e5-f6a7-8901-2345-67890abcdef1) created and associated with session.",
+  "agentInstanceId": "b2c3d4e5-f6a7-8901-2345-67890abcdef1",
+  "agentId": "delegatingAgent",
+  "hasHandoff": false
+}
+```
+
+* **400 Bad Request**: `{ "error": "agentId is required." }` or
+  `{ "error": "Invalid agentId: unknownAgent." }`
+
+### 2.3. Execute a command
+
+`POST /api/agents/execute` sends input to the session's active agent. A handler
+that supports streaming answers as Server-Sent Events when the body sets
+`"stream": true` or the request accepts `text/event-stream`;
+`POST /api/agents/execute/stream` always streams. The in-tree core-agent
+handlers take `{ "parameters": { … }, "attachments": [ … ] }`, transcribe an
+audio attachment if there is one, and answer:
 
 ```json
 {
@@ -253,106 +127,20 @@ Executes a command using the active agent instance within a session.
 }
 ```
 
-* **400 Bad Request**
-  * Description: Invalid request parameters or payload.
-  * Example Bodies:
+* **403 Forbidden**: `{ "error": "No active agent." }`
+* **404 Not Found**: `{ "error": "Handler for agentId 'someAgent' not found." }`
 
-```json
-{
-  "error": "commandType and commandPayload are required."
-}
-```
+### 2.4. Summary and handoff
 
-```json
-{
-  "error": "For text commandType, commandPayload must be a string."
-}
-```
+* `GET /api/agents/:instanceId/summary` asks the handler that owns the
+  instance for a short handoff summary (404 when no handler owns it).
+* `POST /api/agents/handoff` with `{ "sourceInstanceId", "targetAgentId",
+  "extraParams"? }` takes that summary and creates an agent of
+  `targetAgentId` with it as `handoffContext`.
 
-```json
-{
-  "error": "Input text from commandPayload cannot be empty or just whitespace for text commandType."
-}
-```
+## Errors
 
-```json
-{
-  "error": "For wav commandType, commandPayload must be a base64 encoded string."
-}
-```
-
-```json
-{
-  "error": "Invalid commandType. Must be \"text\" or \"wav\"."
-}
-```
-
-```json
-{
-  "error": "Input text could not be processed from commandPayload."
-}
-```
-
-* **401 Unauthorized** (from `validateSession` middleware)
-  * Description: The `X-Session-Id` header is missing.
-  * Example Body:
-
-```json
-{
-  "error": "Session ID is required in X-Session-Id header or URL parameter."
-}
-```
-
-* **403 Forbidden**
-  * Description: Access denied due to session issues or agent mismatch.
-  * Example Bodies:
-    * (from `validateSession` middleware)
-
-```json
-{
-  "error": "Invalid or expired session ID."
-}
-```
-
-* No active agent in the current session.
-
-```json
-{
-  "error": "No active agent in this session."
-}
-```
-
-* The `agentInstanceId` in the path does not match the active agent's instance ID in the session.
-
-```json
-{
-  "error": "Agent instance ID mismatch."
-}
-```
-
-* **500 Internal Server Error**
-  * Description: A server-side error occurred during command execution.
-  * Example Bodies:
-    * Error during WAV processing or transcription:
-
-```json
-{
-  "error": "Failed to process audio input.",
-  "details": "Specific error message from transcription process"
-}
-```
-
-* Agent returned an unexpected response format:
-
-```json
-{
-  "error": "Agent returned an unexpected response format."
-}
-```
-
-* General server error:
-
-```json
-{
-  "error": "An internal server error occurred."
-}
+A 4xx answer carries the error's message (and its `code`, when it has one). A
+5xx answer is `{ "error": "An internal server error occurred." }`, except a full
+disk (`SQLITE_FULL`, `ENOSPC`), which answers 507 with `code: "STORAGE_FULL"`
+and a message saying so.

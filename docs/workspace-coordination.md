@@ -50,7 +50,7 @@ reported by their authors, not an independent claim that verification succeeded.
 | `WorkspaceOverview` | Read-only projection of saved chat/workflow history and current session state |
 | `SessionManager` | Creates/resumes native and coding sessions; deduplicates concurrent restore requests |
 | `CodingSession` | Provider identity, lifecycle, transcript, approvals, persistence, cancellation, directory coordination |
-| `services/coding/runner.ts` | Claude Agent SDK and Codex JSONL adapters |
+| `services/coding/runner.ts` | Claude Agent SDK and Codex adapters (`codex app-server`, or `codex exec --json`) |
 | `KnowledgeMcpBridge` | Authenticated HTTP/SSE knowledge tools, scoped credentials, and shared usage instructions for external providers |
 | `coordinator-tools.ts` | Explicit workspace tools attached only to coordinator chats |
 | `WorkspaceHub` | Shared React overview, status editor, launcher, and coordination chat |
@@ -114,17 +114,21 @@ Install and authenticate the Codex CLI for the server account. The executable is
 `codex` on the server's `PATH`; `SYNDATIS_CODEX_BIN` can name an absolute executable
 when a desktop/service launch has a different `PATH`.
 
-The adapter runs `codex exec --json` and sends the prompt on stdin, using an argv
-array with no shell. Follow-ups use `codex exec resume <provider-session-id>`.
-`approval_policy="on-request"` and `approvals_reviewer="auto_review"` select
-automatic approval review on both initial and resumed runs. An explicit
+The adapter runs `codex app-server` (one process per run, JSON-RPC over stdio,
+an argv array with no shell): `thread/start` or `thread/resume`, then
+`turn/start` per message. `SYNDATIS_CODEX_TRANSPORT=exec` brings back
+`codex exec --json`, with follow-ups through `codex exec resume
+<provider-session-id>`. `approval_policy="on-request"` and
+`approvals_reviewer="auto_review"` select automatic approval review on both
+initial and resumed runs. An explicit
 `sandbox_mode` preserves the selected read-only or workspace-write access.
 Model selection defaults to Sol (`gpt-6.2-sol`); an explicit session model overrides it.
 
 - Read-only or workspace-write sandbox; no full-access or approval-bypass switch.
 - Eligible requests for additional permission go to Codex's automatic reviewer.
-  Its decisions and the configured sandbox still apply. Interactive manual Codex
-  approval exchange would require a future app-server adapter.
+  Its decisions and the configured sandbox still apply. Under `app-server`, a
+  command or file-change approval Codex asks for goes to the user as
+  **Allow once / Deny**, like Claude's.
 - Every initial and resumed prompt explains how to request `require_escalated`
   for authorized SSH/network operations. A sandbox network failure is not proof
   that the remote host is down. On Linux, sandbox ownership mapping can also
@@ -139,8 +143,8 @@ Model selection defaults to Sol (`gpt-6.2-sol`); an explicit session model overr
   automatically attached. Native remote protocol work must establish its real
   endpoint and authentication, and cannot be reported as verified by an SSH test.
 - The directory must satisfy the CLI's normal Git-repository/trust requirements.
-- Stderr is bounded and reported when the process fails. A zero exit status
-  without a completed-turn event is an error, not a successful run.
+- Stderr is bounded and reported when the process fails. Under `exec`, a zero
+  exit status without a completed-turn event is an error, not a successful run.
 - Stop terminates the owned process group on Unix and escalates to SIGKILL after
   a grace period. A supported Linux parent-death signal also covers server death.
 
@@ -207,13 +211,18 @@ Every Syndatis-launched Claude Code and Codex turn automatically registers
 `syndatis_knowledge`. This includes resumed turns and the older Claude handler's
 streaming, non-streaming, and summary paths. No global CLI configuration is edited.
 
-The server exposes the native plugin's eleven knowledge tools: queries, topic
-browsing, individual entries, versioned writes, retirement, and conflict curation.
+The server exposes the knowledge-base plugin's tools (queries, topic browsing,
+individual entries, versioned writes, retirement, conflict curation, the
+activity log, session history, guidelines and skills), the hardware queue,
+deliverables and artifacts (their reading tools only for a read-only run), the
+TODO tools when the run works in a list, and `coding_agent_start`,
+`coding_agent_wait`, `coding_agent_stop` and `list_coding_models`, so Claude
+Code and Codex can start each other.
 The provider receives the same knowledge protocol as native sessions: query first,
 record durable verified findings before reporting, choose the correct scope, and
-report an unavailable engine accurately. Claude receives appended system
-instructions; Codex receives the protocol before each assignment on stdin. MCP
-initialization also returns these instructions.
+report an unavailable engine accurately. Claude receives it in its appended
+system prompt; Codex at the head of its input. The MCP server declares no
+`instructions`, so the protocol is not sent twice.
 
 Each turn receives a random bearer credential restricted to that session's project
 and task. The credential is revoked at completion, failure, cancellation, or server
@@ -281,6 +290,9 @@ the conversation is resumed. Ordinary chats do not receive workspace control too
 | `workspace_launch` | Launch Claude Code, Codex, a persona chat, or a registered workflow |
 | `workspace_send` | Send a follow-up to a session at rest |
 | `workspace_stop` | Request cancellation of a live session |
+| `workspace_tasks` | List the running and paused tasks, newest activity first |
+| `workspace_pause` / `workspace_resume` | Pause a task (and what runs under it), or resume it with the stored record and an optional note |
+| `workspace_goal` | Set, change or clear a top-level chat's goal |
 
 Knowledge queries retain scope boundaries: the coordinator chooses one valid
 project/task for each query instead of obtaining an unfiltered dump of the base.
@@ -289,11 +301,13 @@ carry relevant findings selected by the coordinator. External providers also que
 the knowledge bridge directly using their own scope. They do not inherit unrelated
 Syndatis MCP servers. Native persona launches preserve their configured delegation policy.
 
-Coding sessions reject simultaneous turns. Overlapping canonical directory paths
-cannot have a coding writer while another coding session is active. This guard
-covers coding sessions in this server process; it does not lock independent
-terminals, native workflow tools, or other server instances. Separate checkouts
-are needed for parallel edits. Automatic worktree creation is not included.
+A message sent to a busy coding session is queued (delivered when the turn
+ends) or steered into the running turn; a second run of the same session is
+refused. Two coding sessions may share a checkout: the second gets a
+transcript notice naming the other, since edits from both land in the same
+checkout. Nothing locks the directory against terminals, native workflow tools
+or other server instances. Use separate checkouts for parallel edits.
+Automatic worktree creation is not included.
 
 ## REST and validation
 

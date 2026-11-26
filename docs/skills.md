@@ -148,8 +148,8 @@ traffic was not available in the retained calibration set; those surfaces
 have deterministic wiring tests, not measured traffic accuracy. The numerical
 matrix is pinned in `knowledgeSkillsSelection.test.ts` and
 `fixtures/skillCalibration.json`, without copying private prompt text into
-source fixtures. Full labels, vectors and scoring script are in
-`.synagent/artifacts/kb-skills/`.
+source fixtures. The full labels, vectors and scoring script are not part of
+the repository.
 
 ## Limits and files
 
@@ -284,6 +284,18 @@ which keeps the user's own `[[skills.config]]` entries from
 shared catalogue leaves out the folder each CLI lists itself.
 `SYNDATIS_REPO_SKILLS_DISABLED=1` switches repository skills off.
 
+**To verify a skill from a Codex or Claude Code delegate**, call
+`syndatis_knowledge.skill_list` with `{"query":"deslopify"}` (or the project
+skill's name). The response lists shared matches under `skills` and approved
+work-folder matches under `repositorySkills`. Pass the returned `id` to
+`skill_read` to inspect the body or `skill_use` to apply it. Both tools also
+accept a name such as `deslopify` or `/deslopify`. For shared skills with the
+same name, the task takes precedence over the project, then the global scope.
+Use the listed ID to choose a specific match. This lookup also
+works for approved skills in the CLI's own skill folders. A changed project
+skill needs approval again. Claude Code's `Agent` children receive both
+catalogues at startup.
+
 ## Configuration and verification
 
 In `~/.synagent/plugins/knowledge-base.json`:
@@ -294,15 +306,6 @@ In `~/.synagent/plugins/knowledge-base.json`:
 
 The default is true. `SYNDATIS_KB_SKILLS_ENABLED=0` disables it; `=1` overrides
 a false plugin setting. Disabling the entire knowledge base also disables
-skills. Off means no skill store calls, no selection and no skill prompt
-section; tools return a disabled explanation. Configuration is loaded through
+shared skills. Coding agents can still list, read and use approved repository
+skills from the work folder. Configuration is loaded through
 the existing plugin configuration path and takes effect on server restart.
-
-The campaign's reproducible demo is
-`.synagent/artifacts/kb-skills/demo/demo.mjs`. It creates a fresh scratch
-Grizabella database, sets `SYNDATIS_KB_DB_PATH` to that directory, forces CPU
-embeddings, files global/project/task fixtures, prints catalogue and prompt
-sections, explicitly runs one materialized fixture script, proves scope
-isolation and disposes its materialized directories. It never files a live
-skill. The demo needed host execution because LanceDB startup stalled inside
-the restricted sandbox; the live server and base were not used.

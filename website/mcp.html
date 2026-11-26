@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP servers · Syndatis Agent</title>
+<meta name="description" content="Using Model Context Protocol servers in Syndatis Agent: local stdio servers and remote Streamable HTTP and SSE servers, abilities for workflows, and attaching a server to a chat while it runs.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <a class="brand" href="index.html"><img src="assets/logo.svg" alt="" width="28" height="28">Syndatis Agent</a>
+  <span class="spacer"></span>
+  <a class="toplink wide" href="install.html">Install</a>
+  <a class="toplink wide" href="reference.html">Reference</a>
+</header>
+<div class="layout">
+  <nav class="sidenav" aria-label="Site">
+    <details open>
+      <summary>Contents</summary>
+      <ul>
+        <li><a href="index.html">Overview</a></li>
+        <li><a href="install.html"><span class="num">1</span>Install and first run</a></li>
+        <li><a href="connections.html"><span class="num">2</span>Connections</a></li>
+        <li><a href="chats.html"><span class="num">3</span>Chats</a></li>
+        <li><a href="workflows.html"><span class="num">4</span>Workflows</a></li>
+        <li><a href="agents.html"><span class="num">5</span>Personas and subagents</a></li>
+        <li><a href="projects.html"><span class="num">6</span>Projects, dashboard, TODO</a></li>
+        <li><a href="knowledge.html"><span class="num">7</span>Knowledge, skills, rules</a></li>
+        <li><a href="outputs.html"><span class="num">8</span>Deliverables and artifacts</a></li>
+        <li><a href="permissions.html"><span class="num">9</span>Permissions</a></li>
+        <li><a href="mcp.html" aria-current="page"><span class="num">10</span>MCP servers</a>
+          <ul class="sub"><li><a href="#configure">Configuring servers</a></li><li><a href="#transports">Transports</a></li><li><a href="#abilities">Abilities</a></li><li><a href="#chats">MCP servers in chats and personas</a></li></ul></li>
+        <li><a href="upkeep.html"><span class="num">11</span>Upkeep</a></li>
+        <li><a href="clients.html"><span class="num">12</span>Clients</a></li>
+        <li><a href="reference.html"><span class="num">13</span>Reference</a></li>
+      </ul>
+    </details>
+  </nav>
+  <main id="main">
+    <article>
+<h1>MCP servers</h1>
+<p class="lead">Model Context Protocol servers add tools from outside: a browser, a database, an issue tracker, a profiler. Syndatis Agent connects to local servers it starts itself and to remote ones over HTTP.</p>
+
+<h2 id="configure">Configuring servers</h2>
+<p>Servers are listed in <code>~/.synagent/mcp.json</code>. Edit them in the <strong>MCP Server Editor</strong> (the wrench icon in the sidebar's toolbar), in the VS Code extension's MCP view, or with <code>syndatis-cli mcp</code>. The <strong>Test</strong> button connects, and reports which protocol answered and how many tools the server has, or why it failed.</p>
+<figure><a href="assets/img/mcp-editor.webp"><img src="assets/img/mcp-editor.webp" alt="The MCP Server Editor listing three servers: a local stdio server, a remote Streamable HTTP server and a legacy SSE server." width="1440" height="320" loading="lazy" decoding="async"></a><figcaption>The MCP Server Editor.</figcaption></figure>
+<figure><a href="assets/img/mcp-form.webp"><img src="assets/img/mcp-form.webp" alt="The MCP server form for a remote server: name, server type Streamable HTTP (remote), URL, a masked Authorization header, a description, and Test Server and Save Server buttons." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>A remote server's form. Saved header values are masked.</figcaption></figure>
+
+<h2 id="transports">Transports</h2>
+<div class="table-wrap"><table>
+<thead><tr><th><code>type</code></th><th>What it is</th><th>Fields</th></tr></thead>
+<tbody>
+<tr><td><code>stdio</code> (default)</td><td>A local process the server starts.</td><td><code>command</code>, <code>args</code>, <code>env</code></td></tr>
+<tr><td><code>http</code> (or <code>streamable-http</code>)</td><td>A remote server speaking Streamable HTTP.</td><td><code>url</code>, <code>headers</code></td></tr>
+<tr><td><code>sse</code></td><td>A remote server speaking the older HTTP+SSE protocol.</td><td><code>url</code>, <code>headers</code></td></tr>
+</tbody>
+</table></div>
+<p>The names match other MCP clients' configuration files, so an entry can be copied between them.</p>
+<pre><code>{
+  "servers": [
+    { "name": "fetch", "command": "uvx", "args": ["mcp-server-fetch"] },
+    {
+      "name": "github",
+      "type": "http",
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": { "Authorization": "Bearer ${GITHUB_PAT}" },
+      "abilities": { "code:search": ["search_code"] }
+    },
+    { "name": "legacy-tools", "type": "sse", "url": "http://192.0.2.5:8000/sse" }
+  ]
+}</code></pre>
+<ul>
+<li><code>${VAR}</code> and <code>${VAR:-default}</code> in <code>url</code> and <code>headers</code> are read from the server's environment, so tokens need not sit in the file. An unset variable without a default is an error naming it, never an empty <code>Bearer</code>.</li>
+<li>Saved <code>env</code> and <code>headers</code> values never leave the server: a client receives each as a <code>********stored-value:</code> placeholder, which the editors show as <code>(saved value, unchanged)</code>. Sending the placeholder back keeps the value; leaving an entry out of a map you send removes it.</li>
+<li>An <code>http</code> server that answers the first request with 404 or 405 is tried again over SSE, as the MCP specification describes. A 401 or 403, or a refused connection, is reported as it is.</li>
+<li>If a remote server drops the session, the client reconnects once and sends the call again, but only when the call certainly never ran.</li>
+<li>OAuth is not implemented: a remote server that needs a login must accept a token in a header.</li>
+<li>A server that fails to connect is recorded with its reason and does not stop the others.</li>
+</ul>
+<p>Local servers do not outlive the Syndatis server: they are stopped on a normal close, on SIGTERM, SIGINT or SIGHUP, and, on Linux, even when the server is killed outright (they are started with a parent-death signal).</p>
+
+<h2 id="abilities">Abilities</h2>
+<p>Workflow states do not name tools; they name <strong>abilities</strong>, such as <code>internet:browse</code>. An MCP server entry maps abilities to its tools. The web app's form keeps an entry's abilities but does not edit them: write them in <code>mcp.json</code>, or use <code>syndatis-cli mcp add</code> / <code>edit</code> with <code>--ability name=tool1,tool2</code>. A tool list takes exact names, patterns with <code>*</code> (any run of characters) and <code>?</code> (one character), or <code>[]</code> for every tool of the server:</p>
+<pre><code>{ "name": "Playwright", "command": "npx", "args": ["@playwright/mcp@latest"],
+  "abilities": { "internet:browse": ["browser_*"] } }</code></pre>
+<p>Most abilities the shipped workflows use come with the server itself (files, shell, web search and fetch, knowledge, workflow memory, TODO). Two come only from servers you add: <code>internet:browse</code>, a browser automation server, for <code>coding-council</code>, <code>internet-researcher</code>, <code>research-council</code> and <code>security-auditor</code> (the Coder++ persona also names a server called <code>Playwright</code>); and <code>profiler:profile</code>, <code>profiler:read</code> and <code>profiler:tune</code>, a GPU profiler, for <code>kernel-optimizer</code>.</p>
+<p>An MCP tool that the server marks <code>readOnlyHint: true</code> can run in parallel with other reads.</p>
+
+<h2 id="chats">MCP servers in chats and personas</h2>
+<p>A chat gets the servers you tick in the launcher, or the ones its persona lists. Not every configured server is started for every chat, because most are processes of their own.</p>
+<h3 id="attach">Attaching a server to a running chat</h3>
+<p>Every chat also has two tools:</p>
+<dl>
+<dt><code>mcp_servers</code></dt><dd>Lists the servers <code>mcp.json</code> configures, with their abilities.</dd>
+<dt><code>mcp_attach</code></dt><dd>Connects one. Its tools are available from the chat's next step. The server's name is saved with the chat, so a resumed chat reconnects it, and the connection closes when the chat does.</dd>
+</dl>
+<p>So a quick chat that started without any MCP servers can still say "I need the browser for this" and attach it. The <em>No shell or delegation</em> permission pack denies <code>mcp_attach</code>.</p>
+    </article>
+    <nav class="pager" aria-label="Previous and next page">
+      <a class="prev" href="permissions.html" rel="prev"><small>Previous</small>Permissions</a>
+      <a class="next" href="upkeep.html" rel="next"><small>Next</small>Upkeep</a>
+    </nav>
+    <footer class="site">Syndatis Agent is released under the MIT license. Screenshots come from a demo instance with made-up projects.</footer>
+  </main>
+</div>
+<script src="assets/nav.js"></script>
+</body>
+</html>

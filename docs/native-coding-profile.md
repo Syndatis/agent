@@ -38,8 +38,9 @@ checks. It does not change title generation.
 
 ## Tool batches
 
-OpenAI-compatible and OpenAI Responses execution overlaps up to four consecutive
-tools explicitly marked `readOnly: true`. Native file reads, searches, globs and
+Every executor (OpenAI-compatible, OpenAI Responses, Anthropic, Gemini and
+Mistral) overlaps up to four consecutive tools explicitly marked
+`readOnly: true`, in any profile. Native file reads, searches, globs and
 code-navigation tools carry that flag. Writes, shell commands, unmarked tools
 and turn-ending tools form ordered barriers. Repeated identical requests are
 serialized. Tool filters still apply to each call, all active reads receive
@@ -48,8 +49,7 @@ Completed results reach conversation history as soon as the preceding results
 are available; a later long-running command does not hold them back.
 
 Mark a custom tool read-only only when it can safely overlap with other reads.
-MCP annotations do not automatically grant this flag. Other provider executors
-retain their existing dispatch behavior.
+An MCP tool gets the flag when its server marks it `readOnlyHint: true`.
 
 ## File results
 
@@ -65,11 +65,7 @@ returns the saved custom system prompt so reloading a native chat keeps it.
 
 ## Experiment scope
 
-This implementation lives in the separate `experiment/sacb-native-tools-20261119`
-worktree. The comparison freezes the inherited source and compiled baseline
-before applying the changes. It tests baseline, parallel reads alone, and the
-full coding profile against the same local LFM3 model and SACB tasks. The full
-profile combines several changes; its result cannot identify the effect of
-each one separately. Evidence and the patch against the frozen baseline live
-under `.synagent/artifacts/sacb-tool-experiments-20261119/` in the original
-checkout.
+The profiles were measured against a frozen baseline on one local model and
+one coding benchmark: baseline, parallel reads alone, and the full coding
+profile. The full profile combines several changes, so its result cannot
+identify the effect of each one separately.

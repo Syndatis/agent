@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Personas and subagents · Syndatis Agent</title>
+<meta name="description" content="Personas in Syndatis Agent, delegating work to them, read-only parallel assignments, and starting Claude Code and Codex sessions from a chat or from each other.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <a class="brand" href="index.html"><img src="assets/logo.svg" alt="" width="28" height="28">Syndatis Agent</a>
+  <span class="spacer"></span>
+  <a class="toplink wide" href="install.html">Install</a>
+  <a class="toplink wide" href="reference.html">Reference</a>
+</header>
+<div class="layout">
+  <nav class="sidenav" aria-label="Site">
+    <details open>
+      <summary>Contents</summary>
+      <ul>
+        <li><a href="index.html">Overview</a></li>
+        <li><a href="install.html"><span class="num">1</span>Install and first run</a></li>
+        <li><a href="connections.html"><span class="num">2</span>Connections</a></li>
+        <li><a href="chats.html"><span class="num">3</span>Chats</a></li>
+        <li><a href="workflows.html"><span class="num">4</span>Workflows</a></li>
+        <li><a href="agents.html" aria-current="page"><span class="num">5</span>Personas and subagents</a>
+          <ul class="sub"><li><a href="#personas">Shipped personas</a></li><li><a href="#editor">The persona editor</a></li><li><a href="#delegation">Delegating to a persona</a></li><li><a href="#parallel">Read-only parallel assignments</a></li><li><a href="#coding-agents">Coding agents: Claude Code and Codex from a chat</a></li><li><a href="#cli-sessions">Claude Code and Codex sessions</a></li><li><a href="#each-other">Claude Code and Codex start each other</a></li></ul></li>
+        <li><a href="projects.html"><span class="num">6</span>Projects, dashboard, TODO</a></li>
+        <li><a href="knowledge.html"><span class="num">7</span>Knowledge, skills, rules</a></li>
+        <li><a href="outputs.html"><span class="num">8</span>Deliverables and artifacts</a></li>
+        <li><a href="permissions.html"><span class="num">9</span>Permissions</a></li>
+        <li><a href="mcp.html"><span class="num">10</span>MCP servers</a></li>
+        <li><a href="upkeep.html"><span class="num">11</span>Upkeep</a></li>
+        <li><a href="clients.html"><span class="num">12</span>Clients</a></li>
+        <li><a href="reference.html"><span class="num">13</span>Reference</a></li>
+      </ul>
+    </details>
+  </nav>
+  <main id="main">
+    <article>
+<h1>Personas and subagents</h1>
+<p class="lead">A persona is a saved agent: a prompt, a set of tools and, optionally, a connection. You can start a chat as a persona, and a chat can hand a piece of work to one and get its report back.</p>
+
+<h2 id="personas">Shipped personas</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>Persona</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td>Orchestrator</td><td>Plans work as a TODO tree, delegates it to the other personas, judges their reports and puts the results together.</td></tr>
+<tr><td>Coder++</td><td>A coder with the native tools plus the coding council and the researcher workflows.</td></tr>
+<tr><td>SimpleCoder</td><td>One well-defined change: edit, build, test, report. No councils, no delegation.</td></tr>
+<tr><td>Planner</td><td>Turns a goal into an implementation plan. Plans only.</td></tr>
+<tr><td>Researcher</td><td>Answers questions with cited evidence from the code or the web, and writes the report.</td></tr>
+<tr><td>Reviewer</td><td>A read-only reviewer that runs the adversarial review workflow and reports what holds up.</td></tr>
+<tr><td>Knowledge Base Consultant</td><td>Talks with you about the knowledge base: what is known about a subject, changes on request, research to fill gaps.</td></tr>
+<tr><td>Ad-hoc Workflow Runner</td><td>Internal: validates and repairs <a href="workflows.html#adhoc">ad-hoc workflows</a> before they run.</td></tr>
+</tbody>
+</table></div>
+<p>Each persona is two files: <code>~/.synagent/personas/&lt;id&gt;.json</code> and its prompt, <code>~/.synagent/prompts/&lt;id&gt;.txt</code>. The id must match the file name.</p>
+
+<h2 id="editor">The persona editor</h2>
+<p>The <strong>Persona Editor</strong> (third icon in the sidebar's toolbar) lists, creates, edits, duplicates and deletes personas; <code>syndatis-cli personas export</code> and <code>import</code> move them between machines. A persona sets:</p>
+<ul>
+<li>a name and a description (the description is what a delegating agent reads when it chooses a persona);</li>
+<li>a connection, or none to run on the default native connection;</li>
+<li>MCP servers, native plugins and, optionally, a narrower list of allowed native tools;</li>
+<li>workflow tools, with pinned parameters;</li>
+<li>the system prompt, which <strong>Generate Prompt</strong> can draft for you from the selected tools.</li>
+</ul>
+<figure><a href="assets/img/persona-editor.webp"><img src="assets/img/persona-editor.webp" alt="The Persona Editor listing the shipped personas with their descriptions, with buttons to edit, duplicate and delete each." width="1440" height="660" loading="lazy" decoding="async"></a><figcaption>The Persona Editor.</figcaption></figure>
+<figure><a href="assets/img/persona-form.webp"><img src="assets/img/persona-form.webp" alt="The form for the Reviewer persona: name, description, connection, MCP servers, native plugins, workflow tools with adversarial-review selected, and the system prompt." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Editing the Reviewer persona. Its workflow tool, adversarial-review, has its parameters pinned.</figcaption></figure>
+<p>The VS Code extension and <code>syndatis-cli personas</code> manage the same files through the server. Fields the form does not show, such as <code>allowedSubagents</code>, are set in the JSON file.</p>
+
+<h2 id="delegation">Delegating to a persona</h2>
+<p>A chat with the <code>subagents</code> plugin delegates with these tools:</p>
+<dl>
+<dt><code>run_subagent</code></dt><dd>Gives one persona an assignment and waits for its report.</dd>
+<dt><code>run_subagents</code></dt><dd>Runs up to three assignments at once (see <a href="#parallel">below</a>).</dd>
+<dt><code>list_subagents</code></dt><dd>Lists the personas this chat may use, and the coding agents and their models.</dd>
+</dl>
+<p>Which personas a chat may use is an allow-list that fails closed: a chat started as a persona may delegate to the personas in that persona's <code>allowedSubagents</code> (the Orchestrator lists all the others), and a plain chat that only loads the plugin may delegate to none. The chat that a project's or task's chat button opens may delegate to any persona.</p>
+<p>A delegated run appears in the transcript as a box with the persona's own steps, which you can open. Before it starts, the server adds to the assignment the <a href="knowledge.html#guidelines">delegation guidelines</a> and up to three <a href="knowledge.html">knowledge entries</a> that fit it, and the box says which. The persona works in its caller's <a href="projects.html#todo">TODO list</a>, under an item made for its assignment.</p>
+<figure><a href="assets/img/delegation.webp"><img src="assets/img/delegation.webp" alt="A chat that delegated a review to the Reviewer persona: the persona's steps in a run box with an orange border, an outline of the session on the left, and below it the chat's summary of three findings." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>A delegation to the Reviewer persona. The box holds the persona's own steps.</figcaption></figure>
+<p>A persona runs on its own connection if it names one, otherwise on the default native connection. If the turn of a persona is ended by the loop guard, it gets one "finish now" prompt; a second stop fails the run with what it had so far.</p>
+
+<h2 id="parallel">Read-only parallel assignments</h2>
+<p><code>run_subagents</code> runs several assignments side by side: up to three, and never more than the narrowest <code>maxParallel</code> of the connections involved. They share one working directory, so each runs <strong>read-only</strong>: it keeps only tools that change nothing, plus the knowledge base, TODO and web tools, and no workflow that could write. No file writes or edits, no shell, no persona delegation; it may still start a read-only coding agent. Use it for independent reading jobs: reviews from several angles, research on several questions, looking at several modules.</p>
+
+<h2 id="coding-agents">Coding agents: Claude Code and Codex from a chat</h2>
+<p><code>run_coding_agent</code> hands an assignment to Claude Code or Codex. The coding agent runs as a session of its own, filed under the chat that started it, and its steps show in a box in the caller's transcript. The tool takes:</p>
+<ul>
+<li><code>provider</code>: <code>claude-code</code> or <code>codex</code>;</li>
+<li><code>access</code>: <code>read-only</code> (the default) or <code>workspace-write</code>;</li>
+<li><code>directory</code>: where it works. Without one, it works in the caller's working directory, then the project's default directory; never in the server's own folder;</li>
+<li><code>model</code> and <code>effort</code>, matched against the CLI's own catalogue (<code>list_coding_models</code> lists it), so "astra" or "xHigh" resolve to the exact ids. An effort the model lacks is refused with the choices.</li>
+</ul>
+<div class="note warn"><p><strong>Read-only means no shell on Claude Code.</strong> A read-only Claude Code run gets <code>Read</code>, <code>Glob</code> and <code>Grep</code> and nothing else, so it cannot run tests, builds, git or curl. Give an assignment that must run a command <code>workspace-write</code>, and say "do not change files" in the instruction if that applies. Read-only Codex still runs commands, inside a read-only sandbox.</p></div>
+<p>A report longer than 30,000 characters is saved under the caller's <code>.synagent/reports/</code> and returned as its start plus the file's path. Two coding sessions may work in the same checkout; the second gets a notice naming the first, since both write to the same files.</p>
+<p>Coding agents can be started at any depth: an Orchestrator running as a subagent, or a coder under it, can start one too. A read-only run can start only read-only ones.</p>
+
+<h2 id="cli-sessions">Claude Code and Codex sessions</h2>
+<p>A chat on a Claude Code or Codex connection, or one started with <code>run_coding_agent</code>, is a coding session. It shares the rest of the system with native chats:</p>
+<ul>
+<li><strong>The knowledge bridge.</strong> Every run gets an MCP server called <code>syndatis_knowledge</code> with the knowledge base, skills, guidelines, the activity log and session history, the TODO tools, the hardware queue, deliverables and artifacts. Its credential is a random token for that run, limited to the session's project and task, and revoked when the run ends.</li>
+<li><strong>Instructions.</strong> Your <a href="knowledge.html#rules">rules</a> and the knowledge instructions go into Claude Code's appended system prompt and at the head of Codex's input. Each CLI reads its own project files (Claude Code reads <code>CLAUDE.md</code>, Codex reads <code>AGENTS.md</code>); the server adds the one it does not.</li>
+<li><strong>Claude Code's own subagents</strong> (its <code>Agent</code> tool) are briefed like native delegates: each gets the rules, the knowledge instructions and the skill catalogue, and, on runs that may write, the guidelines and knowledge that fit its prompt.</li>
+<li><strong>Background work.</strong> When Claude Code starts background work (a background agent, a background shell, a monitor), the run stays open until that work reports back, and wakeups it schedules are fired by the server. A delegated run left with nothing but watchers is ended after 20 idle minutes.</li>
+<li><strong>Goals, queue and steer</strong> work as described in <a href="chats.html">Chats</a>, using each CLI's own mechanism.</li>
+</ul>
+<figure><a href="assets/img/claude-code-chat.webp"><img src="assets/img/claude-code-chat.webp" alt="A Claude Code chat titled 'Suggest a book', with the CLI's file read shown as a tool call and its one-sentence answer." width="1440" height="400" loading="lazy" decoding="async"></a><figcaption>A Claude Code chat. The transcript looks the same as a native chat's.</figcaption></figure>
+
+<h2 id="each-other">Claude Code and Codex start each other</h2>
+<p>Through the knowledge bridge, every Claude Code and Codex run also has <code>coding_agent_start</code>, <code>coding_agent_wait</code>, <code>coding_agent_stop</code> and <code>list_coding_models</code>. The child is a delegate like one from <code>run_coding_agent</code>: a session of its own under the caller, in the caller's TODO list, with its steps in a box in the caller's transcript. <code>start</code> returns at once and <code>wait</code> blocks for up to ten minutes per call. Stopping the caller stops its children. A chain is at most two levels deep, and one caller runs at most three children at a time.</p>
+<figure><a href="assets/img/codex-chat.webp"><img src="assets/img/codex-chat.webp" alt="A Codex chat titled 'Explain checkout.ts' showing the commands Codex ran to read the file and its one-paragraph explanation." width="1440" height="420" loading="lazy" decoding="async"></a><figcaption>A Codex chat on the demo project.</figcaption></figure>
+    </article>
+    <nav class="pager" aria-label="Previous and next page">
+      <a class="prev" href="workflows.html" rel="prev"><small>Previous</small>Workflows</a>
+      <a class="next" href="projects.html" rel="next"><small>Next</small>Projects, dashboard, TODO</a>
+    </nav>
+    <footer class="site">Syndatis Agent is released under the MIT license. Screenshots come from a demo instance with made-up projects.</footer>
+  </main>
+</div>
+<script src="assets/nav.js"></script>
+</body>
+</html>

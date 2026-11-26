@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workflows · Syndatis Agent</title>
+<meta name="description" content="Workflows in Syndatis Agent: the shipped workflows, running one with parameters, the workflow format, the graph editor, ad-hoc workflows written by agents, parallel loops and workflow memory.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <a class="brand" href="index.html"><img src="assets/logo.svg" alt="" width="28" height="28">Syndatis Agent</a>
+  <span class="spacer"></span>
+  <a class="toplink wide" href="install.html">Install</a>
+  <a class="toplink wide" href="reference.html">Reference</a>
+</header>
+<div class="layout">
+  <nav class="sidenav" aria-label="Site">
+    <details open>
+      <summary>Contents</summary>
+      <ul>
+        <li><a href="index.html">Overview</a></li>
+        <li><a href="install.html"><span class="num">1</span>Install and first run</a></li>
+        <li><a href="connections.html"><span class="num">2</span>Connections</a></li>
+        <li><a href="chats.html"><span class="num">3</span>Chats</a></li>
+        <li><a href="workflows.html" aria-current="page"><span class="num">4</span>Workflows</a>
+          <ul class="sub"><li><a href="#shipped">Shipped workflows</a></li><li><a href="#run">Running a workflow</a></li><li><a href="#format">The workflow format</a></li><li><a href="#editor">The workflow editor</a></li><li><a href="#adhoc">Ad-hoc workflows</a></li><li><a href="#parallel">Parallel loops</a></li><li><a href="#memory">Workflow memory</a></li></ul></li>
+        <li><a href="agents.html"><span class="num">5</span>Personas and subagents</a></li>
+        <li><a href="projects.html"><span class="num">6</span>Projects, dashboard, TODO</a></li>
+        <li><a href="knowledge.html"><span class="num">7</span>Knowledge, skills, rules</a></li>
+        <li><a href="outputs.html"><span class="num">8</span>Deliverables and artifacts</a></li>
+        <li><a href="permissions.html"><span class="num">9</span>Permissions</a></li>
+        <li><a href="mcp.html"><span class="num">10</span>MCP servers</a></li>
+        <li><a href="upkeep.html"><span class="num">11</span>Upkeep</a></li>
+        <li><a href="clients.html"><span class="num">12</span>Clients</a></li>
+        <li><a href="reference.html"><span class="num">13</span>Reference</a></li>
+      </ul>
+    </details>
+  </nav>
+  <main id="main">
+    <article>
+<h1>Workflows</h1>
+<p class="lead">A workflow is a state machine written in JSON. Each state gives the model one job, the tools for it, and the ways out. Use one when a task has steps you want done the same way every time: a review with several angles, a research pass that ends in a report, a cleanup with fixed rules.</p>
+
+<h2 id="shipped">Shipped workflows</h2>
+<p>Twelve workflows ship in <code>packages/core/workflows/</code> and are installed into <code>~/.synagent/workflows/</code>:</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Workflow</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>adversarial-review</code></td><td>A read-only code review. A lead picks several angles of attack; each angle gets its own review and then a prover/skeptic debate about every candidate issue. What survives is merged into one review.</td></tr>
+<tr><td><code>code-researcher</code></td><td>Studies a reference implementation (a local directory, a git URL or a Hugging Face repo) and writes a code-level reference document. Reads modules in a parallel loop.</td></tr>
+<tr><td><code>coding-council</code></td><td>Iterative. Three models explore a project read-only in parallel, agree on a plan, then edit and review in turns until they agree or reach a round limit. Each chat message is one request.</td></tr>
+<tr><td><code>implementation-planner</code></td><td>Writes an implementation plan with a measurable completion check per module, before any code is written.</td></tr>
+<tr><td><code>research-council</code></td><td>Two or three models explore a project in parallel; the lead reconciles their findings into one answer.</td></tr>
+<tr><td><code>internet-researcher</code></td><td>Researches a topic on the web with search, fetch and a real browser.</td></tr>
+<tr><td><code>file-researcher</code></td><td>Reports on one source file in short, medium or long form, optionally focused on a topic.</td></tr>
+<tr><td><code>security-auditor</code></td><td>Scans a repository's architecture, looks up known issues online, and audits it.</td></tr>
+<tr><td><code>kernel-optimizer</code></td><td>Optimizes one GPU kernel on a ROCm GPU, profiling each candidate. Needs a GPU profiler MCP server.</td></tr>
+<tr><td><code>workflow-reviewer</code></td><td>Reviews the transcript log of an earlier workflow run.</td></tr>
+<tr><td><code>disk-cleanup</code></td><td>Maintenance: frees space on a low disk (see <a href="upkeep.html#disk">Disk space</a>).</td></tr>
+<tr><td><code>knowledge-consolidator</code></td><td>Maintenance: merges near-duplicate knowledge entries (see <a href="knowledge.html#consolidation">Consolidation</a>).</td></tr>
+</tbody>
+</table></div>
+<p>Some of them ask for abilities that only an MCP server you configure provides: <code>internet:browse</code> (a browser automation server) for the researchers, the council and the auditor; <code>profiler:*</code> for the kernel optimizer. A state whose ability nothing provides still runs, and the run shows a notice saying so. See <a href="mcp.html#abilities">Abilities</a>.</p>
+
+<h2 id="run">Running a workflow</h2>
+<p>Press <strong>Run Workflow</strong> in the sidebar, or pick <strong>Workflow</strong> in the launcher. Choose the workflow, the connection, the project and task it is filed under, and fill in its parameters. The form follows each parameter's declared type, allowed values, default and whether it is required; a <code>connection</code> parameter gets a connection picker and a <code>projectDirectory</code> parameter a folder picker. <strong>Descriptive mode</strong> has the model describe each tool call in plain words, so the log reads "Read the cart module" rather than a tool name. <strong>Log full transcript to file</strong> writes every step, subagents included, to <code>~/.synagent/logs/&lt;execution id&gt;/transcript.jsonl</code>.</p>
+<figure><a href="assets/img/run-workflow.webp"><img src="assets/img/run-workflow.webp" alt="The launcher on the Workflow tab, with code-researcher selected and its parameters: the source path, the question, the project folder and the report path." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Starting a workflow. The parameter fields come from the workflow's own definition.</figcaption></figure>
+<p>A running workflow opens as a session with three panes: the <strong>graph</strong>, with the current state highlighted; the <strong>execution log</strong> and transcript; and the <strong>inspector</strong>, which shows the current state, the <a href="#memory">workflow memory</a> and the state parameters. When the run ends, <strong>Output</strong> shows what the End state returned. A run that a restart or an error stopped short can be continued with <strong>Resume</strong>.</p>
+<figure><a href="assets/img/workflow-run.webp"><img src="assets/img/workflow-run.webp" alt="A finished code-researcher run: the state graph on the left with the end state highlighted, the execution log in the middle, and the inspector on the right with workflow memory entries and state parameters." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>A finished run of code-researcher. Its Foreach state studied each module in parallel and kept the findings in workflow memory.</figcaption></figure>
+<figure><a href="assets/img/workflow-log.webp"><img src="assets/img/workflow-log.webp" alt="A finished file-researcher run: a small graph with a decision state and three producer states, the execution log listing each state entered and each tool call, and the state parameters in the inspector." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The execution log of a short file-researcher run: states entered, tool calls and results, in order.</figcaption></figure>
+<p><strong>Iterative</strong> workflows (marked <code>"iterative": true</code>, such as <code>coding-council</code>) run as a chat: each message you send is one request, and the run keeps its memory between requests.</p>
+<p>From a terminal: <code>syndatis-cli run &lt;workflow&gt;</code> runs one in the CLI's own process, <code>syndatis-cli session --workflow &lt;id&gt; --param name=value</code> runs one on the server, and <code>syndatis-cli iterate &lt;workflow&gt;</code> drives an iterative one. A chat can also run registered workflows as tools (the launcher's <strong>Workflow tools</strong>), and a persona can list workflows with some parameters pinned.</p>
+
+<h2 id="format">The workflow format</h2>
+<p>A workflow names its <code>initialState</code>, its <code>inputParameters</code> and its <code>states</code>. <code>maxIterations</code> (default 100) caps the number of steps. Here is a complete, valid two-state workflow:</p>
+<pre><code>{
+  "name": "release-notes",
+  "version": "1.0.0",
+  "description": "Draft release notes from the commits since a tag.",
+  "initialState": "draft",
+  "inputParameters": [
+    { "name": "projectFolder", "type": "projectDirectory", "label": "Project directory", "required": true },
+    { "name": "since", "type": "string", "description": "Tag or commit to start from", "required": true }
+  ],
+  "states": [
+    {
+      "name": "draft",
+      "type": "SimpleTask",
+      "description": "Read the commits and write the notes.",
+      "prompt": "Run `git log --oneline ${since}..HEAD` and draft release notes grouped into Features and Fixes. Then call `done` with the notes as `report`.",
+      "abilities": ["shell:exec", "file:read"],
+      "transitions": [
+        {
+          "name": "done",
+          "target": "end",
+          "description": "Hand over the draft.",
+          "parameterMappings": { "report": "params.get('report')" }
+        }
+      ]
+    },
+    {
+      "name": "end",
+      "type": "End",
+      "description": "Return the draft.",
+      "outputParams": ["report"],
+      "successMessage": "Release notes drafted."
+    }
+  ]
+}</code></pre>
+
+<h3 id="states">State types</h3>
+<div class="table-wrap"><table>
+<thead><tr><th>Type</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>SimpleTask</code></td><td>The model does a task with the tools its <code>abilities</code> grant. Its transitions are tools the model calls to move on.</td></tr>
+<tr><td><code>Decision</code></td><td>Branches: <code>auto</code> evaluates conditions on a provider's result; <code>manual</code> lets the model choose.</td></tr>
+<tr><td><code>Foreach</code></td><td>Runs a part of the graph once per item of a collection, one after another or <a href="#parallel">in parallel</a>.</td></tr>
+<tr><td><code>HumanInTheLoop</code></td><td>Stops and asks you, with buttons that map to transitions.</td></tr>
+<tr><td><code>Operation</code></td><td>The model must call one named transition with the required parameters.</td></tr>
+<tr><td><code>Subagent</code></td><td>Runs another workflow as a child, maps parameters in and out, and continues when it finishes.</td></tr>
+<tr><td><code>ParallelSubagents</code></td><td>Runs several agents at once and continues when all are done.</td></tr>
+<tr><td><code>End</code></td><td>Ends the run and returns its <code>outputParams</code>.</td></tr>
+</tbody>
+</table></div>
+<p>Other parts of the format:</p>
+<ul>
+<li><strong>Abilities</strong> (<code>file:read</code>, <code>file:edit</code>, <code>shell:exec</code>, <code>internet:search</code>, <code>knowledge:read</code>, <code>memory:write</code>, <code>todo:write</code> and so on) decide which tools a state gets, from the server's native plugins or from MCP servers.</li>
+<li><strong>Providers</strong> feed <code>Decision</code> and <code>Foreach</code> states: <code>rest</code> (an HTTP request), <code>executable</code> (a command; parameter values reach the shell as variables, never as shell syntax), <code>expression</code>, and <code>harness</code> (a helper from <code>@syndatis-agent/harness</code>: <code>build</code>, <code>lint</code>, <code>run_and_report</code>, <code>find_files</code>, <code>curl</code>, <code>report_architecture</code>, <code>record_ids</code>, <code>record_entry</code>).</li>
+<li><strong>Expressions</strong> (<code>${...}</code> in prompts, conditions, parameter mappings and provider fields) run in a sandboxed interpreter with no access to the host, unless the workflow sets <code>allowTrustedExpressions</code>.</li>
+<li><strong>History modes</strong>: <code>retain</code> keeps the conversation across states; <code>clear</code> starts a state on a clean context.</li>
+<li>A state can name its own <code>connectionId</code>, so one workflow can mix models.</li>
+</ul>
+<p>The repository's <code>docs/creating-workflows.md</code> and the schema, <code>packages/core/src/state-machine.schema.json</code>, have the details.</p>
+
+<h2 id="editor">The workflow editor</h2>
+<p>The <strong>Workflow Editor</strong> (first icon in the sidebar's toolbar) edits workflows with a model's help. Start from an existing workflow or a new draft, or import a JSON file. Then:</p>
+<ul>
+<li>Describe a change in the editor's chat; the model edits the draft and the server validates it after each round.</li>
+<li>The graph shows the states and transitions. Click a state to edit its properties in a form, or add a blank state.</li>
+<li>Validation problems are listed under the graph. <strong>Save</strong> and <strong>Test Run</strong> stay disabled until they are fixed.</li>
+<li><strong>Test Run</strong> runs the draft with parameters you fill in, on a connection, model and effort you choose. Export writes the draft as JSON.</li>
+</ul>
+<figure><a href="assets/img/workflow-editor.webp"><img src="assets/img/workflow-editor.webp" alt="The workflow editor with code-researcher open: a chat on the left where a change was requested and answered, the state graph on the right, and Add State, Import, Export, Save and Test Run buttons at the top." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The workflow editor with a draft based on code-researcher. The chat on the left edits the draft; the graph follows.</figcaption></figure>
+
+<h2 id="adhoc">Ad-hoc workflows</h2>
+<p>An agent can write a workflow for the job at hand and run it at once, without saving it: every native chat, and personas that may write, have <code>run_adhoc_workflow</code>. The tool's <code>showWorkflowDocs</code> action gives the agent the full format reference, the connections and workflows on this server, and a worked example.</p>
+<p>Before anything runs, the definition is checked in four layers: the shape, whether every state is reachable, whether the graph can reach an End state at all (a graph that can only loop is refused), and each state type's fields as written. A failure comes back naming the state and the field. Then the <code>adhoc-workflow-runner</code> persona reviews it: it can test that a command a prompt names exists, repair the definition, or refuse it.</p>
+<p>Limits, checked again after the validator's repairs: an ad-hoc run cannot contain a <code>HumanInTheLoop</code> state (nobody is there to answer), a definition that runs commands on the host outside the tool permissions (<code>executable</code> or <code>harness</code> providers, trusted expressions) is refused unless the caller has <code>shell_exec</code> and its permission settings allow each such command, and the run starts on an empty history rather than the chat's. What it returns is the End state's output parameters.</p>
+
+<h2 id="parallel">Parallel loops</h2>
+<p>Set <code>"parallel": true</code> on a <code>Foreach</code> state and each item runs as its own child agent, from a snapshot of the parameters, sharing the run's workflow memory. The loop is a pool: up to <em>width</em> items run at once, and the next starts as soon as one finishes. The width is the smallest of the connection's <code>maxParallel</code>, the state's own <code>maxParallel</code>, and the <code>maxParallel</code> of any connection a worker state names. If the width comes out as 1, the loop runs one item at a time and the transcript says why.</p>
+<p>Parallel workers write their results to workflow memory keyed by the item's index, not to the state parameters. In the transcript, each item's steps appear under its own name (<code>&lt;graph&gt;__foreach_&lt;state&gt;#&lt;i&gt;</code>).</p>
+<p><code>ParallelSubagents</code> states are the other way to run work side by side: their agents always run at once.</p>
+
+<h2 id="memory">Workflow memory</h2>
+<p>Each run has a key-value store that survives state changes and <code>clear</code> history modes. States with the <code>memory:write</code> ability get <code>memory_set</code>; <code>memory:remove</code> adds <code>memory_remove</code> and <code>memory_clear</code>. Prompts read it with <code>$memory("key")</code> for one value or <code>$memory()</code> for all of it. The inspector in the run view shows the current memory. An iterative workflow keeps its memory between requests.</p>
+    </article>
+    <nav class="pager" aria-label="Previous and next page">
+      <a class="prev" href="chats.html" rel="prev"><small>Previous</small>Chats</a>
+      <a class="next" href="agents.html" rel="next"><small>Next</small>Personas and subagents</a>
+    </nav>
+    <footer class="site">Syndatis Agent is released under the MIT license. Screenshots come from a demo instance with made-up projects.</footer>
+  </main>
+</div>
+<script src="assets/nav.js"></script>
+</body>
+</html>

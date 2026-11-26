@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Projects, the dashboard and TODO plans · Syndatis Agent</title>
+<meta name="description" content="Filing work in projects and tasks, the project overview, the dashboard with pause, resume, status reports and a timeline, the coordinator chat, and the TODO lists chats, personas and coding agents share.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <a class="brand" href="index.html"><img src="assets/logo.svg" alt="" width="28" height="28">Syndatis Agent</a>
+  <span class="spacer"></span>
+  <a class="toplink wide" href="install.html">Install</a>
+  <a class="toplink wide" href="reference.html">Reference</a>
+</header>
+<div class="layout">
+  <nav class="sidenav" aria-label="Site">
+    <details open>
+      <summary>Contents</summary>
+      <ul>
+        <li><a href="index.html">Overview</a></li>
+        <li><a href="install.html"><span class="num">1</span>Install and first run</a></li>
+        <li><a href="connections.html"><span class="num">2</span>Connections</a></li>
+        <li><a href="chats.html"><span class="num">3</span>Chats</a></li>
+        <li><a href="workflows.html"><span class="num">4</span>Workflows</a></li>
+        <li><a href="agents.html"><span class="num">5</span>Personas and subagents</a></li>
+        <li><a href="projects.html" aria-current="page"><span class="num">6</span>Projects, dashboard, TODO</a>
+          <ul class="sub"><li><a href="#projects">Projects and tasks</a></li><li><a href="#overview">The project overview</a></li><li><a href="#dashboard">The dashboard</a></li><li><a href="#todo">TODO plans</a></li></ul></li>
+        <li><a href="knowledge.html"><span class="num">7</span>Knowledge, skills, rules</a></li>
+        <li><a href="outputs.html"><span class="num">8</span>Deliverables and artifacts</a></li>
+        <li><a href="permissions.html"><span class="num">9</span>Permissions</a></li>
+        <li><a href="mcp.html"><span class="num">10</span>MCP servers</a></li>
+        <li><a href="upkeep.html"><span class="num">11</span>Upkeep</a></li>
+        <li><a href="clients.html"><span class="num">12</span>Clients</a></li>
+        <li><a href="reference.html"><span class="num">13</span>Reference</a></li>
+      </ul>
+    </details>
+  </nav>
+  <main id="main">
+    <article>
+<h1>Projects, the dashboard and TODO plans</h1>
+<p class="lead">Projects and tasks say what a session is part of. The dashboard shows every task across them, what runs, what waits for you and what is paused. TODO lists hold the plan every agent on a task works from.</p>
+
+<h2 id="projects">Projects and tasks</h2>
+<p>A <strong>project</strong> is a body of work you name, such as a product or a long investigation. A <strong>task</strong> is a subject inside it that spans several sessions: a feature, a bug, a research question. Every chat and workflow run is filed under one project and task.</p>
+<ul>
+<li><strong>A directory is not a project.</strong> A session's working directory says where the work happens; its project says what it belongs to. Several projects can share one checkout. A project can have a default directory, which new sessions in it start from.</li>
+<li><strong>General</strong> and each project's <strong>Default</strong> task are built in. A session filed nowhere else goes there, and they cannot be archived or deleted.</li>
+<li><strong>Archiving</strong> hides a project or task from the default lists and changes nothing else.</li>
+<li><strong>Deleting</strong> a project or task destroys what is scoped to it: its knowledge entries, rules, artifacts and TODO lists. Its sessions are not deleted: a deleted task's sessions move to its project's Default task, a deleted project's to General. If one step of a deletion fails, the answer names what is already gone, and the same delete request finishes the job later.</li>
+</ul>
+<p>Projects live in <code>~/.synagent/workspace.json</code>, and their ids are readable slugs (<code>acme-shop</code>, <code>acme-shop:checkout-flow</code>). The sidebar lists projects; the VS Code extension shows a project, task and session tree where you can drag any session, chat or workflow run, to another task; <code>syndatis-cli projects</code> manages them from a terminal.</p>
+
+<h2 id="overview">The project overview</h2>
+<p>Click a project in the sidebar, or <strong>All projects</strong>, to see its tasks and recent activity: native chats, workflow runs, Claude Code and Codex sessions together, newest first, with an excerpt of each one's latest answer. From here you can:</p>
+<ul>
+<li><strong>Update status</strong> on a project or task: planned, active, blocked or done, with a note and a next step. Nothing changes the status on its own when a run finishes.</li>
+<li>Start a <strong>New task</strong>: pick the executor (Syndatis, Claude Code or Codex), the project and task, a working directory, the access level for the CLIs, a model and an effort, and write the assignment. It keeps running when you close the browser.</li>
+<li>See the project's recent <a href="outputs.html">deliverables and artifacts</a>.</li>
+</ul>
+<p>Every session's header has a <strong>Project dashboard</strong> link back to its project. Project URLs (<code>?project=&lt;id&gt;</code>) survive a reload and open in another tab, the phone included.</p>
+<figure><a href="assets/img/project-overview.webp"><img src="assets/img/project-overview.webp" alt="The overview of the Acme Shop project: its status, its tasks (Default, Checkout flow, Performance) and a list of recent sessions with excerpts." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>A project overview: tasks, status and recent activity in one place.</figcaption></figure>
+
+<h2 id="dashboard">The dashboard</h2>
+<p><strong>Dashboard</strong> in the sidebar shows every task across the projects, newest activity first. A task is a top-level session together with everything it started: its delegates, its workflow runs, its coding agents. A coordinator chat is not a task; what it launches are tasks of their own. The counters at the top say how many tasks run, need your input, or are paused.</p>
+<dl>
+<dt>Pause</dt><dd>Interrupts the task first, so it does not react to its delegates stopping by starting them again, then stops everything still running under it, and records where each delegate stood.</dd>
+<dt>Resume</dt><dd>Sends the task that record, optionally with a note from you. A message you write to a paused task also resumes it.</dd>
+<dt>Get status</dt><dd>Has the default native connection read a digest of the task's recent conversation and steps, and of what runs under it, and write a short report. The task itself is not touched.</dd>
+</dl>
+<p>A server that stops with tasks running records them the same way. After a restart they resume on their own (see <a href="upkeep.html#restart">Restarts</a>), or wait under Paused if they could not.</p>
+<figure><a href="assets/img/dashboard-paused.webp"><img src="assets/img/dashboard-paused.webp" alt="The dashboard with one paused task, showing its title, project, when it was paused, and Resume, Resume with a note and Status buttons." width="760" height="361" loading="lazy" decoding="async"></a><figcaption>A paused task waits on the dashboard with its record; Resume sends the task where its delegates stood.</figcaption></figure>
+
+<h3 id="timeline">The timeline</h3>
+<p>The timeline shows, per project, when each task was active, in 5-minute steps over the last 6 hours, 24 hours, 3 days or 7 days. Git pushes made from the checkouts a task worked in appear on its row, read from git's own records: a push counts for the task that was active in that repository within 30 minutes of it. Maintenance runs (knowledge consolidation, disk cleanup) stay hidden unless you switch them on.</p>
+
+<h3 id="coordinator">The coordinator chat</h3>
+<p>The dashboard has its own chat, and <strong>General chat</strong> in the sidebar opens another. These are coordinator chats: they get a fresh overview of the workspace before each of your messages, and tools to act on it.</p>
+<div class="table-wrap"><table>
+<thead><tr><th>Tool</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>workspace_overview</code>, <code>workspace_tasks</code></td><td>Projects, tasks and recent activity; the running and paused tasks.</td></tr>
+<tr><td><code>workspace_session</code></td><td>A session's status and the end of its transcript, including what a running chat is doing now.</td></tr>
+<tr><td><code>workspace_catalog</code>, <code>workspace_models</code></td><td>Personas, workflows and connections; the models and efforts each executor offers.</td></tr>
+<tr><td><code>workspace_create</code>, <code>workspace_update</code></td><td>Create a project or task; record a status, a note and a next step.</td></tr>
+<tr><td><code>workspace_launch</code></td><td>Start Claude Code, Codex, a persona chat or a registered workflow. The transcript shows a <strong>Session started</strong> card with an <strong>Open session</strong> link.</td></tr>
+<tr><td><code>workspace_send</code>, <code>workspace_stop</code></td><td>Send a follow-up to a session at rest; stop a live one.</td></tr>
+<tr><td><code>workspace_pause</code>, <code>workspace_resume</code>, <code>workspace_goal</code></td><td>Pause or resume a task; set, change or clear a chat's goal.</td></tr>
+<tr><td><code>workspace_knowledge</code></td><td>Query global knowledge plus one chosen project's or task's.</td></tr>
+</tbody>
+</table></div>
+<p>Before launching work, a coordinator asks which executor, model and effort to use if you have not said. It returns after launching rather than keeping a turn busy waiting; ask it again when you want an update. The dashboard chat works in <code>~/.synagent/dashboard</code>, outside every project's directory.</p>
+
+<h3 id="notifications">Completion notifications</h3>
+<p>The bell beside <strong>New Chat</strong> collects chats and workflow runs that finished or failed while you were elsewhere. It leaves out subagents, coordinators and maintenance runs, and a turn that you stopped or a pause interrupted. If you allow browser notifications, it also raises one while the tab is in the background. The VS Code extension raises its own notification with an <strong>Open</strong> button.</p>
+<figure><a href="assets/img/notifications.webp"><img src="assets/img/notifications.webp" alt="The notification panel open under the bell, listing finished chats and workflow runs with their projects and times." width="760" height="560" loading="lazy" decoding="async"></a><figcaption>Finished work collects under the bell until you open or dismiss it.</figcaption></figure>
+
+<h2 id="todo">TODO plans</h2>
+<p>One TODO store serves everything that plans: native chats, personas, workflow states and, through the knowledge bridge, Claude Code and Codex. The tools are the same everywhere: <code>todo_list</code>, <code>todo_add</code> and <code>todo_update</code>. Items have a title, details, a "done when", notes, an outcome, a parent, prerequisites and a status (new, planned, in progress, postponed, finished, cancelled, rejected and a few more). Claude Code's and Codex's own planners are switched off for runs that have a list, so there is only one plan.</p>
+<ul>
+<li><strong>Three lists per session.</strong> A session works in its own list. Its task and its project each have a list too. A top-level session may add items to those wider lists and put notes on any item there, but only the session that added an item may change its status, outcome or title.</li>
+<li><strong>Delegates work in their caller's list.</strong> Before a persona, a coding agent or a workflow run starts, an item for its assignment is added to the caller's list, and the delegate may change only that item and the items under it. A delegate that ends with work in progress hands the item back as planned, with a note, and the caller decides.</li>
+<li><strong>Stale items.</strong> An item in progress for two hours, whose owner no longer runs, is marked stale.</li>
+<li><strong>Every input carries the plan.</strong> Each message to an agent comes with a short digest of its list, so the plan stays in view after compaction.</li>
+</ul>
+<p>The <strong>TODO panel</strong> at the right of each session shows the list read-only and updates live. Its Session, Task and Project buttons switch between the three lists. Each item's notes, details and "done when" are folded behind one toggle. Hide the panel with <strong>Hide TODO</strong> in the session bar. On the phone the list is a tab of the session; in the CLI it is <code>syndatis-cli todo &lt;session&gt;</code> or <code>/todo</code> inside a session.</p>
+<figure class="phone"><a href="assets/img/todo-panel.webp"><img src="assets/img/todo-panel.webp" alt="The TODO panel of a chat: four finished items, each with its outcome, and folded notes showing how many notes each item has and when the latest was written." width="319" height="720" loading="lazy" decoding="async"></a><figcaption>The TODO panel. Outcomes stay visible; notes are folded.</figcaption></figure>
+<p>The store is <code>~/.synagent/todos.sqlite</code>. Deleting a session, task or project removes its list, except a list a run that may still come back is working in, which is kept.</p>
+    </article>
+    <nav class="pager" aria-label="Previous and next page">
+      <a class="prev" href="agents.html" rel="prev"><small>Previous</small>Personas and subagents</a>
+      <a class="next" href="knowledge.html" rel="next"><small>Next</small>Knowledge, skills, rules</a>
+    </nav>
+    <footer class="site">Syndatis Agent is released under the MIT license. Screenshots come from a demo instance with made-up projects.</footer>
+  </main>
+</div>
+<script src="assets/nav.js"></script>
+</body>
+</html>

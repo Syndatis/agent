@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connections · Syndatis Agent</title>
+<meta name="description" content="Model connections in Syndatis Agent: hosted providers, local and OpenAI-compatible endpoints, the Responses API, Claude Code and Codex, the two defaults, deactivating, and image and audio input.">
+<link rel="icon" href="assets/logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="topbar">
+  <a class="brand" href="index.html"><img src="assets/logo.svg" alt="" width="28" height="28">Syndatis Agent</a>
+  <span class="spacer"></span>
+  <a class="toplink wide" href="install.html">Install</a>
+  <a class="toplink wide" href="reference.html">Reference</a>
+</header>
+<div class="layout">
+  <nav class="sidenav" aria-label="Site">
+    <details open>
+      <summary>Contents</summary>
+      <ul>
+        <li><a href="index.html">Overview</a></li>
+        <li><a href="install.html"><span class="num">1</span>Install and first run</a></li>
+        <li><a href="connections.html" aria-current="page"><span class="num">2</span>Connections</a>
+          <ul class="sub"><li><a href="#files">Where connections live</a></li><li><a href="#providers">Providers</a></li><li><a href="#local">Local and OpenAI-compatible endpoints</a></li><li><a href="#responses">Chat Completions or the Responses API</a></li><li><a href="#effort">Reasoning effort</a></li><li><a href="#coding">Claude Code and Codex</a></li><li><a href="#defaults">The two defaults</a></li><li><a href="#deactivate">Deactivating a connection</a></li><li><a href="#modalities">Image and audio input</a></li><li><a href="#quirks">Provider quirks</a></li><li><a href="#example">Example file</a></li></ul></li>
+        <li><a href="chats.html"><span class="num">3</span>Chats</a></li>
+        <li><a href="workflows.html"><span class="num">4</span>Workflows</a></li>
+        <li><a href="agents.html"><span class="num">5</span>Personas and subagents</a></li>
+        <li><a href="projects.html"><span class="num">6</span>Projects, dashboard, TODO</a></li>
+        <li><a href="knowledge.html"><span class="num">7</span>Knowledge, skills, rules</a></li>
+        <li><a href="outputs.html"><span class="num">8</span>Deliverables and artifacts</a></li>
+        <li><a href="permissions.html"><span class="num">9</span>Permissions</a></li>
+        <li><a href="mcp.html"><span class="num">10</span>MCP servers</a></li>
+        <li><a href="upkeep.html"><span class="num">11</span>Upkeep</a></li>
+        <li><a href="clients.html"><span class="num">12</span>Clients</a></li>
+        <li><a href="reference.html"><span class="num">13</span>Reference</a></li>
+      </ul>
+    </details>
+  </nav>
+  <main id="main">
+    <article>
+<h1>Connections</h1>
+<p class="lead">A connection is one model on one endpoint: a provider, an address, a key and a model. Chats, workflows and personas each run on a connection, and you can keep as many as you like.</p>
+
+<figure><a href="assets/img/connection-editor.webp"><img src="assets/img/connection-editor.webp" alt="The Connection Editor: a list of three connections (Claude Code, Codex and DeepSeek V4.1 Flash) with buttons to edit, duplicate, deactivate, star as default and pin as the default native connection." width="1440" height="360" loading="lazy" decoding="async"></a><figcaption>The Connection Editor. The star marks the default for new chats; the pin marks the default native connection.</figcaption></figure>
+
+<h2 id="files">Where connections live</h2>
+<p>Each connection is a JSON file, <code>~/.synagent/connections/&lt;id&gt;.json</code>. You manage them from the Connection Editor in the web app, the VS Code extension's Connections view, or <code>syndatis-cli connections</code> (list, add, edit, test, duplicate, show, delete, activate, deactivate, export, import). All three go through the server, so you never need to edit the files by hand, though you can.</p>
+<p>When the server sends a connection to a client, the key is replaced with a placeholder (<code>********stored-key:&lt;id&gt;</code>). Saving the form with the placeholder keeps the stored key. Only an explicit export (<code>syndatis-cli connections export</code>) includes the key itself.</p>
+
+<h2 id="providers">Providers</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>Provider</th><th>What it needs</th><th>Notes</th></tr></thead>
+<tbody>
+<tr><td>OpenAI</td><td>API key</td><td>Chat Completions or the Responses API.</td></tr>
+<tr><td>OpenAI Compatible</td><td>API key, base URL, model</td><td>Any server that speaks the OpenAI API: llama.cpp's <code>llama-server</code>, vLLM, gateways.</td></tr>
+<tr><td>Anthropic</td><td>API key (base URL optional)</td><td>Images, no audio.</td></tr>
+<tr><td>Gemini</td><td>API key</td><td></td></tr>
+<tr><td>Mistral</td><td>API key</td><td>Uses the official SDK; reads the context window and whether the model reasons from Mistral's models endpoint.</td></tr>
+<tr><td>OpenRouter, Chutes</td><td>API key</td><td>OpenAI-compatible with a fixed address.</td></tr>
+<tr><td>LM Studio, Ollama</td><td>Base URL, model</td><td>Default addresses <code>http://127.0.0.1:1234/v1</code> and <code>http://127.0.0.1:11434/v1</code>.</td></tr>
+<tr><td>Claude Code</td><td>A signed-in Claude Code (subscription)</td><td>See <a href="#coding">below</a>.</td></tr>
+<tr><td>Codex</td><td>A signed-in <code>codex</code> CLI (subscription)</td><td>See <a href="#coding">below</a>.</td></tr>
+</tbody>
+</table></div>
+<p>LM Studio, Ollama, OpenRouter and Chutes use the same executor as OpenAI-compatible endpoints; there is no separate SDK for them. The form lists the provider's models when the provider can answer that question, and takes a typed model id otherwise.</p>
+
+<figure><a href="assets/img/connection-form.webp"><img src="assets/img/connection-form.webp" alt="The connection form for an OpenAI-compatible connection: name, provider, stored API key, base URL, model, API (Chat Completions), effort, timeout, context window, max output tokens, max parallelism, retry policy, and the probed input modalities." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Editing a connection. Fields the provider does not use are hidden.</figcaption></figure>
+
+<h2 id="local">Local and OpenAI-compatible endpoints</h2>
+<p>For a model you serve yourself, choose <strong>OpenAI Compatible</strong> (or LM Studio or Ollama) and give the base URL including <code>/v1</code>, for example <code>http://127.0.0.1:8080/v1</code> for <code>llama-server</code>. Give a key even if the server ignores it.</p>
+<p>The server treats an endpoint on your machine or LAN differently from a hosted one in one place: how long it waits for the first token. A local model may spend minutes reading a long prompt, so it gets up to ten minutes; a hosted gateway that sends nothing for two minutes is treated as stalled, and the request is retried.</p>
+<p>Fields worth setting for a local model:</p>
+<dl>
+<dt>Context window</dt><dd>The model's window in tokens. The server compacts the conversation before it outgrows it (see <a href="chats.html#compaction">Compaction</a>).</dd>
+<dt>Max parallelism</dt><dd>How many requests the endpoint takes at once. Parallel <code>Foreach</code> loops in workflows and parallel persona assignments (<code>run_subagents</code>) never go wider than this; unset means one at a time.</dd>
+<dt>Max output tokens</dt><dd>A cap on each reply, sent only when you set it.</dd>
+<dt>Timeout and retries</dt><dd>Per-request timeout, and how failed requests are retried (count, first delay, maximum delay, multiplier).</dd>
+</dl>
+
+<h2 id="responses">Chat Completions or the Responses API</h2>
+<p>An OpenAI-family connection (OpenAI, OpenAI Compatible, OpenRouter, Chutes, LM Studio, Ollama) speaks Chat Completions unless its <strong>API</strong> setting (<code>wireApi</code> in the file) is <strong>Responses</strong>. A new OpenAI connection starts on Responses.</p>
+<ul>
+<li>Requests are stateless (<code>store: false</code>): the server keeps the history, so compaction and resuming work the same way on both.</li>
+<li>A reasoning model's sealed reasoning is sent back for the rest of that turn.</li>
+<li>Tools are sent with <code>strict: false</code>, so tools with optional parameters work.</li>
+<li>If an endpoint refuses a setting the server adds by itself (temperature, top-p, reasoning summaries, <code>include</code>, <code>store</code>), the request is sent again without it, and the server remembers that for the endpoint and model. The model and effort you chose are never dropped.</li>
+</ul>
+<p>llama.cpp's <code>/v1/responses</code> works with this executor.</p>
+
+<h2 id="effort">Reasoning effort</h2>
+<p>A connection can set a default reasoning effort, and a chat can override the model and effort for itself from the launcher or the session bar. The list of efforts depends on the model; a model that does not reason gets none. The server sends effort in each provider's own form: <code>reasoning_effort</code> for OpenAI-compatible APIs, adaptive thinking with an effort for Anthropic, a thinking level for Gemini, and <code>reasoningEffort</code> for Mistral. A provider that has no way to send it refuses an explicit effort rather than ignoring it.</p>
+
+<h2 id="coding">Claude Code and Codex</h2>
+<p>A connection whose provider is <strong>Claude Code</strong> or <strong>Codex</strong> does not call a model API. A chat on it drives the CLI itself, signed in with your subscription, under the server's user account.</p>
+<ul>
+<li><strong>Claude Code</strong> runs through the Claude Agent SDK, which bundles its own copy of the CLI. The models on offer are the ones that copy knows.</li>
+<li><strong>Codex</strong> runs <code>codex app-server</code>, one process per run. The server finds <code>codex</code> on its <code>PATH</code>; set <code>SYNDATIS_CODEX_BIN</code> to an absolute path when the server's <code>PATH</code> differs from your shell's.</li>
+</ul>
+<p>The form for these connections offers a model (the CLI's default, one from the CLI's own catalogue, or a custom id), an effort, an optional working directory, and the access level: <strong>May change files in the working directory</strong> or <strong>Read only</strong>. The connection list shows whether the CLI is installed and signed in; the CLI command <code>syndatis-cli connections status</code> shows the same, and <code>connections login</code> starts a sign-in.</p>
+<figure><a href="assets/img/connection-form-coding.webp"><img src="assets/img/connection-form-coding.webp" alt="The connection form for a Claude Code connection: model (CLI default or a model from the catalogue), effort, optional working directory, and access level." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>A Claude Code connection: model, effort, working directory and access.</figcaption></figure>
+<p>Claude Code and Codex keep their own permission systems. Read-only Claude Code gets only <code>Read</code>, <code>Glob</code> and <code>Grep</code>, so it cannot run commands at all; read-only Codex runs commands in a read-only sandbox. <a href="agents.html#coding-agents">Coding agents</a> covers what these sessions can do.</p>
+
+<h2 id="defaults">The two defaults</h2>
+<dl>
+<dt>The default connection (the star)</dt>
+<dd>Where new chats start. It can be a Claude Code or Codex connection.</dd>
+<dt>The default native connection (the pin)</dt>
+<dd>What workflows, personas and small one-shot requests (chat titles, progress updates, dashboard status reports) run on. It must be a text connection. When none is pinned, the server falls back to a starred text connection, then the <code>DEFAULT_CONNECTION_ID</code> environment variable, then the first active text connection on disk, and the Connection Editor says which one it uses and why.</dd>
+</dl>
+<p>Both are stored in <code>~/.synagent/.env</code> as <code>DEFAULT_CONNECTION_ID</code> and <code>DEFAULT_NATIVE_CONNECTION_ID</code>. The CLI sets them with <code>connections default</code> and <code>connections default-native</code>.</p>
+
+<h2 id="deactivate">Deactivating a connection</h2>
+<p>When an account runs out of credit, deactivate its connection instead of deleting it. Its settings and its chats stay.</p>
+<ul>
+<li>Nothing new starts on it, and the pickers leave it out.</li>
+<li>A chat on it still opens, so you can move it to another connection with <a href="chats.html#change-connection">Change Connection</a>. Each turn it tries fails at once, saying why.</li>
+<li>A persona pinned to it runs on the default connection, with a notice in the transcript. A workflow state that names it falls back to the run's default.</li>
+</ul>
+
+<h2 id="modalities">Image and audio input</h2>
+<p>Whether a model accepts images and audio is found out by testing, not by guessing from its name. When you save a connection, or press <strong>Test Connection</strong>, the server sends a 1×1 PNG and, where the provider's format allows it, a one-sample WAV, and reads the answer:</p>
+<ul>
+<li>a 4xx error that names the content means the model does not take it;</li>
+<li>a 5xx error or a timeout means unknown, never no.</li>
+</ul>
+<p>The result is saved on the connection as <code>modalities</code>. When a chat sends an image or a clip to a model that cannot take it, the server removes it and adds a note saying so, so the model knows it is missing something and the provider does not refuse the request. A few answers come from a fixed catalogue instead: Mistral connections take text only, and Anthropic's API has no audio input. Set <code>SYNDATIS_SKIP_CAPABILITY_PROBE=1</code>, or <code>metadata.skipCapabilityProbe</code> on a connection, to skip the probe.</p>
+
+<h2 id="quirks">Provider quirks</h2>
+<p>Some endpoints need an extra header. A static header needs no code: put it in the connection's <code>metadata.headers</code>. Anything more goes into a small adapter object in <code>packages/core/src/services/ConnectionAdapters.ts</code> rather than a new executor. One ships: OpenCode gateways get an <code>x-opencode-session</code> header.</p>
+
+<h2 id="example">Example file</h2>
+<pre><code>{
+  "id": "local-llama",
+  "name": "llama.cpp on this machine",
+  "provider": "openai-compatible",
+  "baseUrl": "http://127.0.0.1:8080/v1",
+  "apiKey": "none",
+  "model": "local-model",
+  "contextWindow": 65536,
+  "maxParallel": 2
+}</code></pre>
+    </article>
+    <nav class="pager" aria-label="Previous and next page">
+      <a class="prev" href="install.html" rel="prev"><small>Previous</small>Install and first run</a>
+      <a class="next" href="chats.html" rel="next"><small>Next</small>Chats</a>
+    </nav>
+    <footer class="site">Syndatis Agent is released under the MIT license. Screenshots come from a demo instance with made-up projects.</footer>
+  </main>
+</div>
+<script src="assets/nav.js"></script>
+</body>
+</html>

@@ -93,7 +93,7 @@ export interface TextToSpeech {
 
 ### 1.3 Base Classes
 
-To facilitate implementation of providers, we define abstract base classes that handle common functionality:
+Abstract base classes hold what every provider shares, so a provider implements only its own calls:
 
 ```typescript
 export abstract class BaseSpeechToText implements SpeechToText {
@@ -344,10 +344,12 @@ The speech processing providers will extend the existing connection configuratio
   },
   "metadata": {
     "defaultLanguage": "en",
-    "modelPath": "/home/dev/whisper.cpp/models/ggml-large-v3-turbo-q5_0.bin"
+    "modelPath": "/path/to/whisper.cpp/models/ggml-large-v3-turbo-q5_0.bin"
   }
 }
 ```
+
+`metadata.modelPath` is the model file for whisper.cpp's `whisper-cli`, or a file or model name for faster-whisper. Without it the provider reads `WHISPER_MODEL_PATH`; faster-whisper then falls back to `large-v3-turbo`, and whisper-cli fails with an error naming both settings.
 
 ```json
 {
@@ -1186,7 +1188,7 @@ export const transcribeAudioTool = {
 
 ## 6. Seamless Provider Switching
 
-The architecture supports seamless switching between providers through:
+Switching between providers works through:
 
 1. **Configuration-driven selection**: Providers are selected through connection configurations stored in the FileService
 2. **Unified interfaces**: All providers implement the same interfaces, ensuring consistent behavior
@@ -1213,7 +1215,7 @@ Providers that support streaming (like Google Cloud) implement optional streamin
 
 ## 8. Error Handling and Retries
 
-The architecture incorporates robust error handling:
+Error handling:
 1. **Provider-specific error handling**: Each provider handles errors according to its API
 2. **Retry mechanisms**: Configurable retry policies through the connection configuration
 3. **Timeout handling**: Configurable timeouts for API calls
