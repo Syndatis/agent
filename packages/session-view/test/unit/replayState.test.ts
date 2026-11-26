@@ -51,3 +51,16 @@ describe('the present state at the end of a replay', () => {
     expect(state.earlierBefore).toBeUndefined();
   });
 });
+
+describe('stream markers carry no seq of their own', () => {
+  it('replay_complete stamped with the last event\'s seq (as EventSource reports it) still applies', () => {
+    let state = initialState();
+    // The replay ends on a finished earlier turn...
+    state = applyEvent(state, { type: 'done', seq: 433, data: { status: 'completed' } } as never);
+    expect(state.status).toBe('completed');
+    // ...and the marker that follows arrives with that same id.
+    state = applyEvent(state, { type: 'replay_complete', seq: 433, data: { replayed: 476, status: 'running' } } as never);
+    expect(state.status).toBe('running');
+    expect(state.sending).toBe(true);
+  });
+});

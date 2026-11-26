@@ -35,6 +35,7 @@ import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import type { StateGraphConfig } from '@syndatis-agent/core/types/state-machine';
 import type { PermissionPack, PermissionSettings, PublicPermissionSettings, ApprovalSnapshot } from '@syndatis-agent/permissions';
 import type { DeliveryMode, SessionAttachment, SessionEvent, TaskExecutor, WorkStatusFields } from '@syndatis-agent/session-view';
+import { STREAM_MARKERS } from '@syndatis-agent/session-view';
 
 import { removeSetting, readSetting, writeSetting } from './local-setting';
 import { resolveFetch, usesNativeFetch } from './native-fetch';
@@ -717,7 +718,9 @@ async function subscribeEventStream(
   const deliver = (data: string, id: string | undefined) => {
     try {
       const parsed = JSON.parse(data) as SessionEvent;
-      if (parsed.seq === undefined && id && /^\d+$/.test(id)) parsed.seq = Number(id);
+      // EventSource reports the previous id for a frame without its own, so a
+      // marker the server sends without one must not take it as its seq.
+      if (parsed.seq === undefined && id && /^\d+$/.test(id) && !STREAM_MARKERS.has(parsed.type)) parsed.seq = Number(id);
       onEvent(parsed);
     } catch (err) {
       console.warn('[api] Failed to parse SSE payload:', err, data);

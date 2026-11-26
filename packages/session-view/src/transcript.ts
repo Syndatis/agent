@@ -545,12 +545,20 @@ function transcriptKey(role: string, content: string, ts: string, attachments = 
 
 export type SessionEventLike = SessionEvent;
 
+/**
+ * Markers the server writes without an `id:` line. A browser EventSource
+ * reports the previous event's id for them, so a seq they carry is borrowed
+ * and must not be checked: `replay_complete` dropped as a repeat left a
+ * running session reading as finished, with no Stop button.
+ */
+export const STREAM_MARKERS: ReadonlySet<string> = new Set(['replay_window', 'replay_complete']);
+
 export function applyEvent(state: ViewState, event: SessionEventLike): ViewState {
   // Idempotency gate: a replayed backlog re-delivers events we've already
   // folded in (same seq). Skip them so replay converges on one deterministic
   // tree instead of stacking duplicates. Events without a seq (legacy, or the
   // optimistic local echo) fall through to the per-type dedupe below.
-  if (typeof event.seq === 'number') {
+  if (typeof event.seq === 'number' && !STREAM_MARKERS.has(event.type)) {
     if (state.appliedSeqs.has(event.seq)) return state;
     state.appliedSeqs.add(event.seq);
   }
