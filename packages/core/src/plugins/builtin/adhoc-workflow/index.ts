@@ -2,7 +2,7 @@ import { ADHOC_WORKFLOW_TOOL_NAME, createAdhocWorkflowTool } from '../../../agen
 import type { NativePlugin } from '../../types.js';
 
 /** Ability a workflow state declares to get the ad-hoc workflow tool. */
-export const ADHOC_WORKFLOW_ABILITY = 'skill:adhoc-workflow';
+const ADHOC_WORKFLOW_ABILITY = 'skill:adhoc-workflow';
 
 /**
  * Exposes the ad-hoc workflow tool to workflow STATES (ability-resolved

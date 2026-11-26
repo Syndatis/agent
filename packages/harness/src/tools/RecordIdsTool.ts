@@ -10,7 +10,9 @@
  * state's transition parameters) — storage, de-duplication and
  * consolidation are plain TypeScript here, never model work. Use from a
  * Decision.decisionProvider / Foreach.collectionProvider as a
- * `{ type: 'harness', tool: 'record_ids', ... }` provider.
+ * `{ type: 'harness', tool: 'record_ids', ... }` provider. Calls on the
+ * same file are serialised, so concurrent Foreach elements cannot lose
+ * each other's IDs.
  *
  * Operations:
  * - add        — merge a batch of IDs into the set at `key` (file and set
@@ -35,9 +37,11 @@
  */
 
 import { promises as fs } from 'node:fs';
-import path from 'node:path';
 
 import type { Tool } from '@syndatis-agent/core/classes/LLMExecutor';
+
+import { withFileLock, writeFileAtomic } from '../lib/atomic-file.js';
+import { harnessPath } from '../lib/working-directory.js';
 
 type IdSets = Record<string, string[]>;
 
@@ -54,11 +58,10 @@ const LLM_VERIFIED_KEY = '__llm_verified__';
 const REJECTED_KEY = '__rejected__';
 /**
  * Per-set pass counter, encoded as "key:N" strings so it fits the
- * string[] store shape. One op=add call = one collection pass = one
- * scroll step of the gathering loop, so N is the loop's true scroll
- * cursor — unlike the ID count, which diverges from it whenever a pass
- * records several posts (dense feeds) or none (sparse feeds). Resume /
- * healing fast-forwards min(ids, passes) steps: never past the cursor,
+ * string[] store shape. One op=add call = one pass of the collection
+ * loop, so N is the loop's true position — unlike the ID count, which
+ * diverges from it whenever a pass records several IDs or none. Resume /
+ * healing fast-forwards min(ids, passes) passes: never past the cursor,
  * deliberately short when the ID count is the smaller bound.
  */
 const PASSES_KEY = '__passes__';
@@ -182,10 +185,7 @@ async function readSets(file: string): Promise<IdSets> {
 }
 
 async function writeSets(file: string, sets: IdSets): Promise<void> {
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(sets, null, 2) + '\n', 'utf8');
-  await fs.rename(tmp, file);
+  await writeFileAtomic(file, JSON.stringify(sets, null, 2) + '\n');
 }
 
 /**
@@ -202,7 +202,7 @@ export function createRecordIdsTool(): Tool {
       {
         name: 'file',
         type: 'string',
-        description: 'Path of the JSON store holding the sets ({ "<key>": ["id", ...] }). Created on demand by op=add.',
+        description: 'Path of the JSON store holding the sets ({ "<key>": ["id", ...] }), absolute or relative to the run\'s working directory. Created on demand by op=add.',
         required: true,
       },
       {
@@ -226,13 +226,13 @@ export function createRecordIdsTool(): Tool {
       {
         name: 'pattern',
         type: 'string',
-        description: 'Optional regex (full-match recommended, e.g. "^pfbid[A-Za-z0-9]{65,67}$"); reported IDs that do not match are dropped and counted as invalid.',
+        description: 'Optional regex (full-match recommended, e.g. "^[A-Z]{3}-\\d+$"); reported IDs that do not match are dropped and counted as invalid.',
         required: false,
       },
       {
         name: 'excludeFile',
         type: 'string',
-        description: 'For op=flatten: path of a JSON object file; union IDs present as keys in it are dropped (reported as `excluded`). Lets incremental runs skip already-processed IDs. Missing file = no exclusions.',
+        description: 'For op=flatten: path of a JSON object file (absolute or relative to the run\'s working directory); union IDs present as keys in it are dropped (reported as `excluded`). Lets incremental runs skip already-processed IDs. Missing file = no exclusions.',
         required: false,
       },
     ],
@@ -248,125 +248,128 @@ export function createRecordIdsTool(): Tool {
       if (!file || typeof file !== 'string') {
         throw new Error('record_ids requires a "file" path');
       }
+      const store = harnessPath(file);
 
-      const sets = await readSets(file);
+      return withFileLock(store, async () => {
+        const sets = await readSets(store);
 
-      if (op === 'flatten') {
-        let union: string[] = [];
-        const seen = new Set<string>();
-        const counts: Record<string, number> = {};
-        for (const [setKey, setIds] of Object.entries(sets)) {
-          if (RESERVED_KEYS.has(setKey)) continue;
-          counts[setKey] = setIds.length;
-          for (const id of setIds) {
-            if (!seen.has(id)) {
-              seen.add(id);
-              union.push(id);
+        if (op === 'flatten') {
+          let union: string[] = [];
+          const seen = new Set<string>();
+          const counts: Record<string, number> = {};
+          for (const [setKey, setIds] of Object.entries(sets)) {
+            if (RESERVED_KEYS.has(setKey)) continue;
+            counts[setKey] = setIds.length;
+            for (const id of setIds) {
+              if (!seen.has(id)) {
+                seen.add(id);
+                union.push(id);
+              }
             }
           }
-        }
-        // Incremental runs: drop IDs already present as keys in the
-        // exclusion file (e.g. all_dates.json — posts a previous run
-        // already detailed). Missing/empty exclusion file = no exclusions.
-        let excluded = 0;
-        if (excludeFile && typeof excludeFile === 'string') {
-          let done: Record<string, unknown> = {};
-          try {
-            const text = await fs.readFile(excludeFile, 'utf8');
-            const parsed = text.trim() ? JSON.parse(text) : {};
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) done = parsed as Record<string, unknown>;
-          } catch (err) {
-            if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+          // Incremental runs: drop IDs already present as keys in the
+          // exclusion file (e.g. a record_entry store of the items a previous
+          // run already processed). Missing/empty exclusion file = no exclusions.
+          let excluded = 0;
+          if (excludeFile && typeof excludeFile === 'string') {
+            let done: Record<string, unknown> = {};
+            try {
+              const text = await fs.readFile(harnessPath(excludeFile), 'utf8');
+              const parsed = text.trim() ? JSON.parse(text) : {};
+              if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) done = parsed as Record<string, unknown>;
+            } catch (err) {
+              if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+            }
+            const before = union.length;
+            union = union.filter((id) => !(id in done));
+            excluded = before - union.length;
           }
-          const before = union.length;
-          union = union.filter((id) => !(id in done));
-          excluded = before - union.length;
+          return JSON.stringify({
+            op, file, sets: counts,
+            completed: sets[COMPLETED_KEY] ?? [],
+            llmVerified: sets[LLM_VERIFIED_KEY] ?? [],
+            rejected: sets[REJECTED_KEY] ?? [],
+            excluded,
+            count: union.length,
+            ids: union,
+          });
         }
-        return JSON.stringify({
-          op, file, sets: counts,
-          completed: sets[COMPLETED_KEY] ?? [],
-          llmVerified: sets[LLM_VERIFIED_KEY] ?? [],
-          rejected: sets[REJECTED_KEY] ?? [],
-          excluded,
-          count: union.length,
-          ids: union,
-        });
-      }
 
-      if (!key || typeof key !== 'string') {
-        throw new Error(`record_ids op=${op} requires a "key"`);
-      }
-      if (RESERVED_KEYS.has(key)) {
-        throw new Error(`record_ids: "${key}" is a reserved key`);
-      }
+        if (!key || typeof key !== 'string') {
+          throw new Error(`record_ids op=${op} requires a "key"`);
+        }
+        if (RESERVED_KEYS.has(key)) {
+          throw new Error(`record_ids: "${key}" is a reserved key`);
+        }
 
-      if (op === 'get') {
+        if (op === 'get') {
+          const existing = sets[key] ?? [];
+          return JSON.stringify({ op, file, key, ...marks(sets, key), count: existing.length, ids: existing });
+        }
+
+        if (op === 'llm_verify' || op === 'complete' || op === 'reject') {
+          const existing = sets[key] ?? [];
+          sets[key] = existing;
+          if (op === 'llm_verify') {
+            addMark(sets, LLM_VERIFIED_KEY, key);
+          } else if (op === 'complete') {
+            // Human confirmation subsumes (and clears) the model's claim.
+            addMark(sets, COMPLETED_KEY, key);
+            removeMark(sets, LLM_VERIFIED_KEY, key);
+          } else {
+            // Negative human verification: the finish claim was wrong.
+            // Clear both verification marks, leave a sticky rejected mark,
+            // and KEEP the collected IDs — collection resumes past them.
+            removeMark(sets, LLM_VERIFIED_KEY, key);
+            removeMark(sets, COMPLETED_KEY, key);
+            addMark(sets, REJECTED_KEY, key);
+            // The healing pass will fast-forward min(ids, passes) passes;
+            // reset the cursor to that value so the counter keeps matching
+            // the loop's real position across repeated rejects.
+            // Legacy stores without a pass record fall back to the ID count.
+            const passes = getPasses(sets, key) || existing.length;
+            setPasses(sets, key, Math.min(existing.length, passes));
+          }
+          await writeSets(store, sets);
+          return JSON.stringify({ op, file, key, ...marks(sets, key), count: existing.length, ids: existing });
+        }
+
+        if (op !== 'add') {
+          throw new Error(`record_ids: unknown op '${op}' (expected add, get, llm_verify, complete, reject or flatten)`);
+        }
+
+        const matcher = pattern ? new RegExp(pattern) : null;
         const existing = sets[key] ?? [];
-        return JSON.stringify({ op, file, key, ...marks(sets, key), count: existing.length, ids: existing });
-      }
-
-      if (op === 'llm_verify' || op === 'complete' || op === 'reject') {
-        const existing = sets[key] ?? [];
+        const set = new Set(existing);
+        let added = 0;
+        let duplicates = 0;
+        let invalid = 0;
+        for (const id of parseIds(ids)) {
+          if (matcher && !matcher.test(id)) {
+            invalid++;
+            continue;
+          }
+          if (set.has(id)) {
+            duplicates++;
+            continue;
+          }
+          set.add(id);
+          existing.push(id);
+          added++;
+        }
         sets[key] = existing;
-        if (op === 'llm_verify') {
-          addMark(sets, LLM_VERIFIED_KEY, key);
-        } else if (op === 'complete') {
-          // Human confirmation subsumes (and clears) the model's claim.
-          addMark(sets, COMPLETED_KEY, key);
-          removeMark(sets, LLM_VERIFIED_KEY, key);
-        } else {
-          // Negative human verification: the finish claim was wrong.
-          // Clear both verification marks, leave a sticky rejected mark,
-          // and KEEP the collected IDs — scraping resumes past them.
-          removeMark(sets, LLM_VERIFIED_KEY, key);
-          removeMark(sets, COMPLETED_KEY, key);
-          addMark(sets, REJECTED_KEY, key);
-          // The healing pass will fast-forward min(ids, passes) scroll
-          // steps; reset the cursor to that value so the counter keeps
-          // matching the real scroll position across repeated rejects.
-          // Legacy stores without a pass record fall back to the ID count.
-          const passes = getPasses(sets, key) || existing.length;
-          setPasses(sets, key, Math.min(existing.length, passes));
-        }
-        await writeSets(file, sets);
-        return JSON.stringify({ op, file, key, ...marks(sets, key), count: existing.length, ids: existing });
-      }
+        // Every add call is one pass of the collection loop (batches with
+        // zero new IDs included) — advance the persisted cursor so
+        // resume/healing can replay the true distance.
+        setPasses(sets, key, getPasses(sets, key) + 1);
+        await writeSets(store, sets);
 
-      if (op !== 'add') {
-        throw new Error(`record_ids: unknown op '${op}' (expected add, get, llm_verify, complete, reject or flatten)`);
-      }
-
-      const matcher = pattern ? new RegExp(pattern) : null;
-      const existing = sets[key] ?? [];
-      const set = new Set(existing);
-      let added = 0;
-      let duplicates = 0;
-      let invalid = 0;
-      for (const id of parseIds(ids)) {
-        if (matcher && !matcher.test(id)) {
-          invalid++;
-          continue;
-        }
-        if (set.has(id)) {
-          duplicates++;
-          continue;
-        }
-        set.add(id);
-        existing.push(id);
-        added++;
-      }
-      sets[key] = existing;
-      // Every add call is one collection pass (= one scroll step of the
-      // gathering loop, batches with zero new IDs included) — advance the
-      // persisted cursor so resume/healing can replay the true distance.
-      setPasses(sets, key, getPasses(sets, key) + 1);
-      await writeSets(file, sets);
-
-      return JSON.stringify({
-        op, file, key, added, duplicates, invalid,
-        ...marks(sets, key),
-        count: existing.length,
-        ids: existing,
+        return JSON.stringify({
+          op, file, key, added, duplicates, invalid,
+          ...marks(sets, key),
+          count: existing.length,
+          ids: existing,
+        });
       });
     },
   };

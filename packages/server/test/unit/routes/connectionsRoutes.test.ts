@@ -4,6 +4,7 @@ import request from 'supertest';
 
 
 import { createConnectionsRouter } from '../../../src/routes/connectionsRoutes.js';
+import { storedKeyPlaceholder } from '../../../src/services/connection-keys.js';
 
 vi.mock('@syndatis-agent/core/services', () => ({
   ConnectionService: {
@@ -212,5 +213,69 @@ describe('connectionsRoutes', () => {
       const res = await request(buildApp()).post('/api/connections/import').send({});
       expect(res.status).toBe(400);
     });
+  });
+
+  describe('saved API keys', () => {
+    const saved = { id: 'openai-main', name: 'Main', provider: 'openai', apiKey: 'sk-secret' };
+    const placeholder = storedKeyPlaceholder('openai-main');
+
+    test('never go out in a list or a read; a connection without one is unchanged', async () => {
+      Mocked.listConnections.mockResolvedValue([saved, { id: 'local', provider: 'ollama' }]);
+      const list = await request(buildApp()).get('/api/connections');
+      expect(list.body.connections).toEqual([{ ...saved, apiKey: placeholder }, { id: 'local', provider: 'ollama' }]);
+      expect(JSON.stringify(list.body)).not.toContain('sk-secret');
+
+      Mocked.getConnection.mockResolvedValue(saved);
+      expect((await request(buildApp()).get('/api/connections/openai-main')).body.connection.apiKey).toBe(placeholder);
+
+      Mocked.updateConnection.mockResolvedValue(saved);
+      expect((await request(buildApp()).put('/api/connections/openai-main').send({ name: 'Main' })).body.connection.apiKey).toBe(placeholder);
+    });
+
+    test('a form sending the placeholder back keeps the key; null and a new key pass through', async () => {
+      Mocked.updateConnection.mockResolvedValue(saved);
+      await request(buildApp()).put('/api/connections/openai-main').send({ name: 'Renamed', apiKey: placeholder });
+      expect(Mocked.updateConnection).toHaveBeenLastCalledWith('openai-main', { name: 'Renamed' });
+
+      await request(buildApp()).put('/api/connections/openai-main').send({ apiKey: null, model: null });
+      expect(Mocked.updateConnection).toHaveBeenLastCalledWith('openai-main', { apiKey: null, model: null });
+
+      await request(buildApp()).put('/api/connections/openai-main').send({ apiKey: 'sk-new' });
+      expect(Mocked.updateConnection).toHaveBeenLastCalledWith('openai-main', { apiKey: 'sk-new' });
+    });
+
+    test('testing or creating with a placeholder uses the key it stands for', async () => {
+      Mocked.getConnection.mockImplementation(async (id: string) => (id === 'openai-main' ? saved : null));
+      Mocked.testConnection.mockResolvedValue({ success: true });
+      await request(buildApp()).post('/api/connections/test').send({ ...saved, apiKey: placeholder });
+      expect(Mocked.testConnection).toHaveBeenCalledWith(saved);
+
+      Mocked.createConnection.mockImplementation(async (config: unknown) => config);
+      const created = await request(buildApp()).post('/api/connections').send({ id: 'copy', name: 'Copy', provider: 'openai', apiKey: placeholder });
+      expect(Mocked.createConnection).toHaveBeenCalledWith({ id: 'copy', name: 'Copy', provider: 'openai', apiKey: 'sk-secret' });
+      expect(created.body.connection.apiKey).toBe(storedKeyPlaceholder('copy'));
+
+      const gone = await request(buildApp()).post('/api/connections/test').send({ provider: 'openai', apiKey: storedKeyPlaceholder('gone') });
+      expect(gone.status).toBe(400);
+    });
+
+    test('export keeps the key: it is the explicit way to move a connection', async () => {
+      Mocked.exportConnection.mockResolvedValue(JSON.stringify(saved));
+      expect((await request(buildApp()).get('/api/connections/openai-main/export')).body.json).toContain('sk-secret');
+    });
+  });
+
+  test('a caller\'s mistake reported by core answers 4xx with its reason, not a bare 500', async () => {
+    const refusal = (status: number, message: string) => Object.assign(new Error(message), { status });
+    Mocked.createConnection.mockRejectedValue(refusal(409, "Failed to create connection 'a': Connection with ID 'a' already exists"));
+    const dup = await request(buildApp()).post('/api/connections').send({ id: 'a' });
+    expect(dup.status).toBe(409);
+    expect(dup.body.error).toMatch(/already exists/);
+
+    Mocked.importConnection.mockRejectedValue(refusal(400, 'Failed to import connection: Invalid JSON format in connection data:{}'));
+    expect((await request(buildApp()).post('/api/connections/import').send({ json: '{oops' })).status).toBe(400);
+
+    Mocked.updateConnection.mockRejectedValue(refusal(400, "Failed to update connection 'a': Connection validation failed: name is required"));
+    expect((await request(buildApp()).put('/api/connections/a').send({ name: '' })).status).toBe(400);
   });
 });

@@ -1,7 +1,8 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 
 import type { ToolExecutionResult } from '../../src/classes/LLMExecutor.js';
 import { runWithSessionContext } from '../../src/lib/session-context.js';
+import { runWithToolAbortSignal } from '../../src/lib/tool-abort.js';
 import { createHardwareQueuePlugin, createHardwareQueueTool } from '../../src/plugins/builtin/hardware-queue/index.js';
 import {
   DEFAULT_ACQUIRE_TIMEOUT_MS,
@@ -119,17 +120,113 @@ describe('RoundRobinHardwareQueue', () => {
     await expect(q.acquire('A', 'gpu', { slots: 3 })).rejects.toThrow(/capacity is 1/);
   });
 
-  test('a timed-out wait rejects with HardwareQueueTimeoutError carrying the position', async () => {
+  test('a timed-out wait rejects with HardwareQueueTimeoutError carrying the position, and keeps its place', async () => {
     const q = new RoundRobinHardwareQueue();
     await q.acquire('A', 'gpu');
     const b1 = q.acquire('B', 'gpu', { timeoutMs: 20 });
-    const b2 = q.acquire('B', 'gpu', { timeoutMs: 20 });
     await expect(b1).rejects.toBeInstanceOf(HardwareQueueTimeoutError);
     await expect(b1).rejects.toMatchObject({ position: 1, resource: 'gpu' });
-    // The second waiter is still queued at position 1 after the first left.
-    expect(q.status('gpu')[0].waiters.map((w) => w.position)).toEqual([1]);
+    expect(q.status('gpu')[0].waiters).toMatchObject([{ sessionId: 'B', position: 1, parked: true }]);
     q.releaseSession('A');
-    await b2;
+    q.releaseSession('B');
+  });
+
+  test('the next acquire after a timeout resumes the old place instead of joining the back', async () => {
+    const q = new RoundRobinHardwareQueue();
+    const held = await q.acquire('H', 'gpu');
+    const first = q.acquire('C', 'gpu', { timeoutMs: 20 });
+    await expect(first).rejects.toBeInstanceOf(HardwareQueueTimeoutError);
+    // N arrives while C is between calls; C must still go first.
+    const order: string[] = [];
+    const n = q.acquire('N', 'gpu').then((g) => order.push(g.sessionId));
+    const c = q.acquire('C', 'gpu').then((g) => order.push(g.sessionId));
+    expect(q.status('gpu')[0].waiters.map((w) => [w.sessionId, w.position, w.parked ?? false]))
+      .toEqual([['C', 1, false], ['N', 2, false]]);
+    q.release(held.id);
+    await c;
+    q.release(q.status('gpu')[0].holders[0].id);
+    await n;
+    expect(order).toEqual(['C', 'N']);
+  });
+
+  test('a slot that frees while a waiter is parked is kept for it, then passed on if it does not come back', async () => {
+    vi.useFakeTimers();
+    try {
+      const q = new RoundRobinHardwareQueue({ parkedGraceMs: 1000 });
+      const held = await q.acquire('H', 'gpu');
+      const parked = q.acquire('C', 'gpu', { timeoutMs: 10 });
+      const timedOut = expect(parked).rejects.toBeInstanceOf(HardwareQueueTimeoutError);
+      await vi.advanceTimersByTimeAsync(10);
+      await timedOut;
+      const next = q.acquire('N', 'gpu');
+
+      q.release(held.id);
+      // Held for C, not handed to N.
+      expect(q.status('gpu')[0]).toMatchObject({ inUse: 1, holders: [{ sessionId: 'C' }] });
+      const back = await q.acquire('C', 'gpu');
+      expect(back.sessionId).toBe('C');
+      q.release(back.id);
+      expect((await next).sessionId).toBe('N');
+
+      // This time C never comes back: after the grace the slot goes to M.
+      const again = q.acquire('C', 'gpu', { timeoutMs: 10 });
+      const timedOutAgain = expect(again).rejects.toBeInstanceOf(HardwareQueueTimeoutError);
+      await vi.advanceTimersByTimeAsync(10);
+      await timedOutAgain;
+      const m = q.acquire('M', 'gpu');
+      q.release(q.status('gpu')[0].holders[0].id);
+      expect(q.status('gpu')[0].holders.map((h) => h.sessionId)).toEqual(['C']);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect((await m).sessionId).toBe('M');
+      expect(q.status('gpu')[0].waiters).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('a parked waiter that never comes back leaves the queue after the grace', async () => {
+    vi.useFakeTimers();
+    try {
+      const q = new RoundRobinHardwareQueue({ parkedGraceMs: 1000 });
+      await q.acquire('H', 'gpu');
+      const parked = q.acquire('C', 'gpu', { timeoutMs: 10 });
+      const timedOut = expect(parked).rejects.toBeInstanceOf(HardwareQueueTimeoutError);
+      await vi.advanceTimersByTimeAsync(10);
+      await timedOut;
+      expect(q.status('gpu')[0].waiters).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(q.status('gpu')[0].waiters).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test('an aborted wait leaves the queue at once', async () => {
+    const q = new RoundRobinHardwareQueue();
+    await q.acquire('H', 'gpu');
+    const controller = new AbortController();
+    const waiting = q.acquire('C', 'gpu', { signal: controller.signal });
+    expect(q.status('gpu')[0].waiters).toHaveLength(1);
+    controller.abort();
+    await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
+    expect(q.status('gpu')[0].waiters).toEqual([]);
+    await expect(q.acquire('C', 'gpu', { signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(q.status('gpu')[0].waiters).toEqual([]);
+  });
+
+  test('releaseSession does not hand the slot it frees to the same session', async () => {
+    const q = new RoundRobinHardwareQueue();
+    await q.acquire('S', 'gpu', { label: 'subagent A' });
+    const b = q.acquire('S', 'gpu', { label: 'subagent B' });
+    expect(q.releaseSession('S')).toBe(1);
+    await expect(b).rejects.toThrow(/Session 'S' ended/);
+    expect(q.status('gpu')[0]).toMatchObject({ inUse: 0, holders: [], waiters: [] });
+  });
+
+  test('status of a resource nobody uses answers empty and does not create it', () => {
+    const q = new RoundRobinHardwareQueue();
+    expect(q.status('GPU')).toEqual([{ resource: 'GPU', capacity: 1, inUse: 0, holders: [], waiters: [] }]);
+    expect(q.status()).toEqual([]);
   });
 
   test('releaseSession frees a dead session’s grants and rejects its waiters', async () => {
@@ -216,6 +313,48 @@ describe('hardware_queue tool', () => {
     }
   });
 
+  test('a session cannot release, or read the id of, another session\'s grant', async () => {
+    const q = new RoundRobinHardwareQueue();
+    setHardwareQueueProvider(q);
+    try {
+      const tool = createHardwareQueueTool();
+      const as = (sessionId: string, args: Record<string, unknown>) =>
+        runWithSessionContext({ sessionId, kind: 'chat' }, async () => JSON.parse(toolText(await tool.executor(args))));
+      const mine = await as('A', { action: 'acquire', resource: 'gpu' });
+      expect(mine.ok).toBe(true);
+      const seen = await as('B', { action: 'status', resource: 'gpu' });
+      expect(seen.queues[0].holders).toEqual([expect.objectContaining({ sessionId: 'A' })]);
+      expect(seen.queues[0].holders[0].id).toBeUndefined();
+      expect((await as('A', { action: 'status', resource: 'gpu' })).queues[0].holders[0].id).toBe(mine.grant.id);
+      const stolen = await as('B', { action: 'release', grant: mine.grant.id });
+      expect(stolen).toMatchObject({ ok: false, released: 0 });
+      expect(stolen.error).toMatch(/belongs to another session/);
+      expect(q.getGrant(mine.grant.id)).toBeDefined();
+      expect((await as('B', { action: 'release', resource: 'gpu' })).released).toBe(0);
+      expect(await as('A', { action: 'release', grant: mine.grant.id })).toMatchObject({ ok: true, released: 1 });
+    } finally {
+      setHardwareQueueProvider(undefined);
+    }
+  });
+
+  test('stopping the turn ends a blocked acquire and leaves the queue', async () => {
+    const q = new RoundRobinHardwareQueue();
+    setHardwareQueueProvider(q);
+    try {
+      await q.acquire('holder', 'gpu');
+      const tool = createHardwareQueueTool();
+      const stop = new AbortController();
+      const waiting = runWithToolAbortSignal(stop.signal, () => runWithSessionContext({ sessionId: 'chat', kind: 'chat' },
+        () => tool.executor({ action: 'acquire', resource: 'gpu' })));
+      await vi.waitFor(() => expect(q.status('gpu')[0].waiters).toHaveLength(1));
+      stop.abort();
+      expect(JSON.parse(toolText(await waiting))).toMatchObject({ ok: false, error: "The wait for 'gpu' was interrupted." });
+      expect(q.status('gpu')[0]).toMatchObject({ inUse: 1, waiters: [] });
+    } finally {
+      setHardwareQueueProvider(undefined);
+    }
+  });
+
   test('a capped tool answers "still queued" within its cap, and takes nothing it was not handed', async () => {
     // Through the bridge Codex gives up on an MCP call after 60 s: a wait the
     // queue kept longer would be granted to nobody.
@@ -229,8 +368,10 @@ describe('hardware_queue tool', () => {
       const out = JSON.parse(toolText(await runWithSessionContext({ sessionId: 'codex-run', kind: 'codex' },
         () => tool.executor({ action: 'acquire', resource: 'gpu', timeout_seconds: 900 }))));
       expect(Date.now() - started).toBeLessThan(2500);
-      expect(out).toMatchObject({ ok: false, stillQueued: true, position: 0 });
-      expect(q.status('gpu')[0]).toMatchObject({ inUse: 1, waiters: [] });
+      // Still queued, at its place, and granted nothing.
+      expect(out).toMatchObject({ ok: false, stillQueued: true, position: 1 });
+      expect(q.status('gpu')[0]).toMatchObject({ inUse: 1, waiters: [{ sessionId: 'codex-run', parked: true }] });
+      q.releaseSession('codex-run');
     } finally {
       setHardwareQueueProvider(undefined);
     }
@@ -238,10 +379,9 @@ describe('hardware_queue tool', () => {
 
   test('tells the agent to take the GPU before a benchmark', () => {
     expect(createHardwareQueueTool().description).toMatch(/BEFORE running anything that uses the GPU/);
-    // The NPU has its own queue: an NPU run waited behind a six-trial GPU campaign.
+    // The NPU has its own queue, so NPU work never waits behind GPU work.
     expect(createHardwareQueueTool().description).toContain('acquire "npu" for it, not "gpu"');
-    // A session queued six minutes behind a GPU benchmark for jsdom tests,
-    // reading "a test suite" as every test suite.
+    // CPU-only test suites need no slot; "a test suite" alone reads as every test suite.
     expect(createHardwareQueueTool().description).toMatch(/CPU only \(unit tests, vitest\/jsdom suites.*needs no slot/);
   });
 

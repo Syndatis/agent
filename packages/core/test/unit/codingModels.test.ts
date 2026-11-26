@@ -43,7 +43,7 @@ describe('run_coding_agent remote assignments', () => {
       emit: () => {},
       runCodingAgent: async (req) => { seen = req; return { ok: true }; },
     };
-    const instruction = 'Use SSH to read hostname on 192.168.0.10. No remote writes. Stop if escalation is denied.';
+    const instruction = 'Use SSH to read hostname on 192.0.2.10. No remote writes. Stop if escalation is denied.';
     const result = await run(host, 'run_coding_agent', { provider: 'codex', instruction, access });
     expect(result.ok).toBe(true);
     expect(seen).toMatchObject({ provider: 'codex', access });

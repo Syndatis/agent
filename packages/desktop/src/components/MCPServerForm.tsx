@@ -1,8 +1,12 @@
+import { SAVED_VALUE_TEXT, showSavedValues, withSavedValues } from '@syndatis-agent/api-client';
 import React, { useState, useEffect } from 'react';
 
+import { useReportDirty } from '../hooks/useDiscardGuard';
 import type { McpServerConfig } from '../lib/api';
 import { TRANSPORT_OPTIONS, formatHeaders, parseHeaders, transportOf } from '../lib/mcp-config';
+import { sameValue } from '../lib/same-value';
 
+import { formatArgs, parseArgs, parseEnvLines } from './mcp-args';
 import styles from './MCPServerForm.module.css';
 import Select from './Select';
 
@@ -12,11 +16,63 @@ export interface MCPServerFormProps {
   onCancel: () => void;
   onTest?: (config: McpServerConfig) => Promise<{ success: boolean; error?: string; detail?: string }>;
   isLoading?: boolean;
+  /** Told whether the form holds edits that are not saved, and false once it closes. */
+  onDirtyChange?: (dirty: boolean) => void;
+}
+
+/** What tells an edited form from an untouched one: the fields, with args, env and headers as typed. */
+function editedState(
+  formData: Partial<McpServerConfig>,
+  text: { args: string; env: string; headers: string },
+): unknown {
+  const { args: _args, env: _env, headers: _headers, ...fields } = formData;
+  return { fields, ...text };
 }
 
 interface FormErrors {
   [key: string]: string;
 }
+
+/**
+ * A line with its value hidden: `KEY=••••••`, `Name: ••••••`. A value naming
+ * `${VAR}` is no secret and stays, and so does a saved value's
+ * "(saved value, unchanged)".
+ */
+function maskValue(line: string, separator: '=' | ':'): string {
+  const at = line.indexOf(separator);
+  if (at === -1) return line;
+  const value = line.slice(at + 1).trim();
+  if (!value || value.includes('${') || value === SAVED_VALUE_TEXT) return line;
+  return `${line.slice(0, at + 1)}${separator === ':' ? ' ' : ''}••••••`;
+}
+
+interface SecretLinesProps extends Omit<React.TextareaHTMLAttributes<HTMLTextAreaElement>, 'value' | 'onChange'> {
+  value: string;
+  onChange: (value: string) => void;
+  separator: '=' | ':';
+}
+
+/**
+ * A textarea of KEY=value or Name: value lines whose values (tokens, often)
+ * are hidden until the box has focus, so they are not on screen while it is shared.
+ */
+const SecretLines: React.FC<SecretLinesProps> = ({ value, onChange, separator, ...rest }) => {
+  const [revealed, setRevealed] = useState(false);
+  const masked = value.split('\n').map((line) => maskValue(line, separator)).join('\n');
+  return (
+    <textarea
+      {...rest}
+      value={revealed ? value : masked}
+      readOnly={!revealed}
+      onFocus={() => setRevealed(true)}
+      onBlur={() => setRevealed(false)}
+      onChange={(e) => {
+        setRevealed(true);
+        onChange(e.target.value);
+      }}
+    />
+  );
+};
 
 const MCPServerForm: React.FC<MCPServerFormProps> = ({
   server,
@@ -24,6 +80,7 @@ const MCPServerForm: React.FC<MCPServerFormProps> = ({
   onCancel,
   onTest,
   isLoading = false,
+  onDirtyChange,
 }) => {
   const [formData, setFormData] = useState<Partial<McpServerConfig>>({
     name: '',
@@ -43,21 +100,35 @@ const MCPServerForm: React.FC<MCPServerFormProps> = ({
   const [headersString, setHeadersString] = useState('');
   const transport = transportOf(formData);
   const remote = transport !== 'stdio';
+  /** What the form opened with, to tell an edit from an untouched form. */
+  const [baseline, setBaseline] = useState<unknown>(null);
+  /**
+   * The placeholders the server sent for saved env and header values, by
+   * key. The boxes show "(saved value, unchanged)" instead, and a line still
+   * reading so goes back as its placeholder, which keeps the saved value.
+   */
+  const [saved, setSaved] = useState<{ env: Record<string, string>; headers: Record<string, string> }>({ env: {}, headers: {} });
 
   useEffect(() => {
     if (server) {
-      setFormData({ ...server, type: transportOf(server) });
-      setHeadersString(formatHeaders(server.headers));
-      setArgsString(server.args ? server.args.join(' ') : '');
-      setEnvString(
-        server.env
-          ? Object.entries(server.env)
-              .map(([key, value]) => `${key}=${value}`)
-              .join('\n')
-          : '',
-      );
+      const opened = { ...server, type: transportOf(server) };
+      const env = showSavedValues(server.env);
+      const headers = showSavedValues(server.headers);
+      const text = {
+        headers: formatHeaders(headers.shown),
+        args: formatArgs(server.args ?? []),
+        env: Object.entries(env.shown)
+          .map(([key, value]) => `${key}=${value}`)
+          .join('\n'),
+      };
+      setSaved({ env: env.saved, headers: headers.saved });
+      setFormData(opened);
+      setHeadersString(text.headers);
+      setArgsString(text.args);
+      setEnvString(text.env);
+      setBaseline(editedState(opened, text));
     } else {
-      setFormData({
+      const opened: Partial<McpServerConfig> = {
         name: '',
         type: 'stdio',
         command: '',
@@ -65,32 +136,22 @@ const MCPServerForm: React.FC<MCPServerFormProps> = ({
         env: {},
         capabilities: {},
         metadata: {},
-      });
+      };
+      setSaved({ env: {}, headers: {} });
+      setFormData(opened);
       setArgsString('');
       setEnvString('');
       setHeadersString('');
+      setBaseline(editedState(opened, { args: '', env: '', headers: '' }));
     }
     setErrors({});
     setTestResult(null);
   }, [server]);
 
-  const parseEnvString = (envStr: string): Record<string, string> => {
-    const env: Record<string, string> = {};
-    if (!envStr.trim()) return env;
-    const lines = envStr.split('\n').filter((line) => line.trim());
-    for (const line of lines) {
-      const [key, ...valueParts] = line.split('=');
-      if (key && valueParts.length > 0) {
-        env[key.trim()] = valueParts.join('=').trim();
-      }
-    }
-    return env;
-  };
-
-  const parseArgsString = (argsStr: string): string[] => {
-    if (!argsStr.trim()) return [];
-    return argsStr.split(/\s+/).filter((arg) => arg.length > 0);
-  };
+  useReportDirty(
+    baseline !== null && !sameValue(baseline, editedState(formData, { args: argsString, env: envString, headers: headersString })),
+    onDirtyChange,
+  );
 
   const handleInputChange = (field: keyof McpServerConfig, value: unknown) => {
     setFormData((prev) => ({ ...prev, [field]: value }));
@@ -101,8 +162,7 @@ const MCPServerForm: React.FC<MCPServerFormProps> = ({
 
   const handleArgsChange = (value: string) => {
     setArgsString(value);
-    const args = parseArgsString(value);
-    setFormData((prev) => ({ ...prev, args }));
+    setFormData((prev) => ({ ...prev, args: parseArgs(value) }));
     if (errors.args) setErrors((prev) => ({ ...prev, args: '' }));
   };
 
@@ -114,8 +174,7 @@ const MCPServerForm: React.FC<MCPServerFormProps> = ({
 
   const handleEnvChange = (value: string) => {
     setEnvString(value);
-    const env = parseEnvString(value);
-    setFormData((prev) => ({ ...prev, env }));
+    setFormData((prev) => ({ ...prev, env: parseEnvLines(value).env }));
     if (errors.env) setErrors((prev) => ({ ...prev, env: '' }));
   };
 
@@ -133,6 +192,13 @@ const MCPServerForm: React.FC<MCPServerFormProps> = ({
       newErrors.command = 'Command is required';
     }
 
+    if (!remote) {
+      const { env, invalid } = parseEnvLines(envString);
+      const { problems } = withSavedValues(env, saved.env);
+      if (invalid.length) newErrors.env = `Not a KEY=value line: ${invalid[0]}`;
+      else if (problems.length) newErrors.env = problems[0];
+    }
+
     if (remote) {
       const url = formData.url?.trim() ?? '';
       if (!url) {
@@ -147,22 +213,25 @@ const MCPServerForm: React.FC<MCPServerFormProps> = ({
           newErrors.url = 'Enter a full URL, e.g. https://mcp.example.com/mcp';
         }
       }
-      const { invalid } = parseHeaders(headersString);
+      const { headers, invalid } = parseHeaders(headersString);
+      const { problems } = withSavedValues(headers, saved.headers);
       if (invalid.length) newErrors.headers = `Not a "Name: value" line: ${invalid[0]}`;
+      else if (problems.length) newErrors.headers = problems[0];
     }
 
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   };
 
-  // Only the fields the transport uses are saved: a server switched from
-  // stdio to http must not keep a stale command that reads as its own.
+  // Only the fields the transport uses are sent; on a switch between stdio
+  // and a remote transport the server also removes the old transport's
+  // fields, so a server moved to http does not keep its command.
   const buildConfig = (): McpServerConfig => ({
     name: formData.name || '',
     type: transport,
     ...(remote
-      ? { url: formData.url?.trim() || '', headers: parseHeaders(headersString).headers }
-      : { command: formData.command || '', args: formData.args || [], env: formData.env || {} }),
+      ? { url: formData.url?.trim() || '', headers: withSavedValues(parseHeaders(headersString).headers, saved.headers).values }
+      : { command: formData.command || '', args: formData.args || [], env: withSavedValues(parseEnvLines(envString).env, saved.env).values }),
     ...(formData.abilities ? { abilities: formData.abilities } : {}),
     capabilities: formData.capabilities || {},
     metadata: formData.metadata || {},
@@ -266,10 +335,11 @@ const MCPServerForm: React.FC<MCPServerFormProps> = ({
               <label htmlFor="headers" className={styles.label}>
                 Headers
               </label>
-              <textarea
+              <SecretLines
                 id="headers"
+                separator=":"
                 value={headersString}
-                onChange={(e) => handleHeadersChange(e.target.value)}
+                onChange={handleHeadersChange}
                 className={`${styles.textarea} ${errors.headers ? styles.inputError : ''}`}
                 placeholder={'Authorization: Bearer ${MY_MCP_TOKEN}'}
                 rows={3}
@@ -279,6 +349,7 @@ const MCPServerForm: React.FC<MCPServerFormProps> = ({
               <div className={styles.helpText}>
                 One <code>Name: value</code> per line, sent with every request. <code>{'${VAR}'}</code> is
                 replaced from the Syndatis server's environment, so a token need not be stored here.
+                A saved value shows as <code>{SAVED_VALUE_TEXT}</code> and is kept; replace that text to change it.
               </div>
               {errors.headers && <span className={styles.error}>{errors.headers}</span>}
             </div>
@@ -315,13 +386,13 @@ const MCPServerForm: React.FC<MCPServerFormProps> = ({
               value={argsString}
               onChange={(e) => handleArgsChange(e.target.value)}
               className={`${styles.textarea} ${errors.args ? styles.inputError : ''}`}
-              placeholder="Enter command arguments separated by spaces (e.g., --port 4040 --verbose)"
+              placeholder='Enter command arguments separated by spaces (e.g., --port 4040 --root "/data/My Models")'
               rows={2}
               disabled={isLoading}
             />
             <div className={styles.helpText}>
-              Command line arguments to pass to the executable. Separate multiple arguments with
-              spaces.
+              Command line arguments to pass to the executable, separated by spaces. Quote an
+              argument that contains a space.
             </div>
             {errors.args && <span className={styles.error}>{errors.args}</span>}
           </div>
@@ -330,17 +401,20 @@ const MCPServerForm: React.FC<MCPServerFormProps> = ({
             <label htmlFor="env" className={styles.label}>
               Environment Variables
             </label>
-            <textarea
+            <SecretLines
               id="env"
+              separator="="
               value={envString}
-              onChange={(e) => handleEnvChange(e.target.value)}
+              onChange={handleEnvChange}
               className={`${styles.textarea} ${errors.env ? styles.inputError : ''}`}
               placeholder="KEY=value&#10;ANOTHER_KEY=another_value"
               rows={4}
               disabled={isLoading}
             />
             <div className={styles.helpText}>
-              Environment variables in KEY=VALUE format. One per line.
+              Environment variables in KEY=VALUE format. One per line. Values are hidden until
+              you click into the box. A saved value shows as <code>{SAVED_VALUE_TEXT}</code> and is
+              kept; replace that text to change it.
             </div>
             {errors.env && <span className={styles.error}>{errors.env}</span>}
           </div>

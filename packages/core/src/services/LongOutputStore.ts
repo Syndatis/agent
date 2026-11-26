@@ -28,6 +28,15 @@ import { promises as fs } from 'fs';
 import path from 'path';
 
 import { FileService } from './FileService.js';
+import { slugOf } from './ids.js';
+
+/**
+ * The byte cap of a full-file `fs_read`: a larger file must be read in
+ * line-range mode, and the refusal names its line count. 30 KB is about
+ * 13K tokens on a Llama-class tokeniser, so a handful of reads still fits a
+ * 130K window. The read tool imports it and the recovery hint quotes it.
+ */
+export const READ_TOOL_MAX_BYTES = 30 * 1024;
 
 /** Default character budget — roughly 15 000 tokens at 4 chars/token. */
 const DEFAULT_MAX_CHARS = 60_000;
@@ -69,13 +78,7 @@ export interface CaptureOptions {
 }
 
 function sanitiseLabel(label: string | undefined): string {
-  if (!label) return 'output';
-  const cleaned = label
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 24);
-  return cleaned || 'output';
+  return slugOf(label ?? '', { maxLength: 24, fallback: 'output' });
 }
 
 function snapHeadCutoff(content: string, planned: number): number {
@@ -354,7 +357,7 @@ function buildReadHint(window: number, fullReadRefused: boolean, fellBackToDefau
       : '') +
     'Read _fullOutputPath for the complete result — the JSON tool result saved to disk. ' +
     (fullReadRefused
-      ? "A full-file read is refused because the spill exceeds the read tool's 30,720-byte cap; the refusal names total_lines. "
+      ? `A full-file read is refused because the spill exceeds the read tool's ${READ_TOOL_MAX_BYTES.toLocaleString('en')}-byte cap; the refusal names total_lines. `
       : 'A full-file read may return it whole; if it is refused as too large, the refusal names total_lines. ') +
     'Call fs_read(path=_fullOutputPath, start_line=1, end_line=1) to learn total_lines, then read the short structural lines with line ranges. ' +
     `A long value sits on ONE line, which a line-range read returns only to be spilled again (total_lines is 1: the whole file is one line). Find it with fs_search(path=_fullOutputPath, pattern="^.{${window}}", context_lines=0, max_matches=1): "line" is the FIRST line of at least ${window} chars; "truncated": true means more such lines exist. If THAT head probe returns match_count 0, no line is that long, so line ranges read everything: fs_read(start_line=N, end_line=N) has no byte cap. ` +
@@ -418,9 +421,9 @@ export async function captureToolResult(
     // search tool's JSON result.
     const window = Math.max(512, Math.min(20_000, Math.floor(maxChars / 2)));
     // The read tool refuses a full-file read only when the file exceeds its
-    // own 30,720-byte cap. A spill is longer than `maxChars` chars, so it is
+    // own byte cap. A spill is longer than `maxChars` chars, so it is
     // certainly refused only while `maxChars` exceeds that cap.
-    const fullReadRefused = maxChars > 30 * 1024;
+    const fullReadRefused = maxChars > READ_TOOL_MAX_BYTES;
     const readHint = (textFields.length
       ? 'Its long text values are ALSO saved as plain text, one file per value with its real line breaks — see _textFields ' +
         '(field, path, lines). Read those with fs_read line ranges (e.g. start_line=1, end_line=300, then onward): no windowing needed. ' +

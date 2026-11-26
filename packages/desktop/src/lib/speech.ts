@@ -16,6 +16,7 @@
  * that cannot work.
  */
 import { errorText } from './error-text';
+import { isTauri } from './surface';
 
 
 export type SpeechEvent =
@@ -113,6 +114,9 @@ export function createNativeBackend(bridge: TauriBridge): SpeechBackend {
         });
       } catch (err) {
         sink = undefined;
+        // Cancelled before listening began (the user left, the app paused):
+        // the plugin has already sent `end`, so there is nothing to report.
+        if ((err as { code?: unknown } | null)?.code === 'cancelled') return;
         throw err;
       }
     },
@@ -298,8 +302,7 @@ export const noSpeech: SpeechBackend = {
  * on-device mode; else none.
  */
 export async function detectSpeechBackend(options: { webOptIn?: boolean; language?: string } = {}): Promise<SpeechBackend> {
-  const tauri = (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== undefined;
-  if (tauri) {
+  if (isTauri()) {
     try {
       const core = await import('@tauri-apps/api/core');
       const native = createNativeBackend({
@@ -319,4 +322,9 @@ export async function detectSpeechBackend(options: { webOptIn?: boolean; languag
 /** Whether this browser has a speech recogniser at all (the opt-in is only offered where it does). */
 export function hasWebRecognition(): boolean {
   return webRecognitionCtor() !== undefined;
+}
+
+/** Dictated `addition` after `text`, with one space between them when `text` does not already end in one. */
+export function appendDictation(text: string, addition: string): string {
+  return text && !text.endsWith(' ') ? `${text} ${addition}` : `${text}${addition}`;
 }

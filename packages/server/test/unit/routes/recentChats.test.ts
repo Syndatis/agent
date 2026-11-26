@@ -7,12 +7,12 @@ import { recentRoots, withOpenChats } from '../../../src/routes/chatHistoryRoute
 import type { SessionSnapshot } from '../../../src/sessions/types.js';
 
 const saved = [
-  { sessionId: 'sess_saved', title: 'Saved chat', createdAt: '2026-09-29 20:00:00.000', updatedAt: '2026-09-29 20:05:00.000', projectId: 'lemonade', taskId: 'lemonade:default' },
+  { sessionId: 'sess_saved', title: 'Saved chat', createdAt: '2026-09-29 20:00:00.000', updatedAt: '2026-09-29 20:05:00.000', projectId: 'proj-b', taskId: 'proj-b:default' },
   { sessionId: 'sess_older', createdAt: '2026-09-29 10:00:00.000', updatedAt: '2026-09-29 10:00:00.000' },
 ];
 const open = (id: string, type: 'chat' | 'workflow', updatedAt: string, extra: Partial<SessionSnapshot> = {}): SessionSnapshot => ({
   id, type, status: 'idle', createdAt: updatedAt, updatedAt, messages: [],
-  metadata: { projectId: 'llama-cpp', taskId: 'llama-cpp:glm-5-3', projectDirectory: '/home/dev/llama.cpp', model: 'ds4flash' },
+  metadata: { projectId: 'proj-a', taskId: 'proj-a:task-1', projectDirectory: '/work/project', model: 'model-a' },
   ...extra,
 } as SessionSnapshot);
 
@@ -20,8 +20,8 @@ test('an open chat not saved yet is listed, newest first, with its scope', () =>
   const merged = withOpenChats(saved, [open('sess_new', 'chat', '2026-09-29T21:00:00.000Z')]);
   expect(merged.map((c) => c.sessionId)).toEqual(['sess_new', 'sess_saved', 'sess_older']);
   expect(merged[0]).toEqual({
-    sessionId: 'sess_new', modelName: 'ds4flash', createdAt: '2026-09-29T21:00:00.000Z', updatedAt: '2026-09-29T21:00:00.000Z',
-    projectDirectory: '/home/dev/llama.cpp', projectId: 'llama-cpp', taskId: 'llama-cpp:glm-5-3',
+    sessionId: 'sess_new', modelName: 'model-a', createdAt: '2026-09-29T21:00:00.000Z', updatedAt: '2026-09-29T21:00:00.000Z',
+    projectDirectory: '/work/project', projectId: 'proj-a', taskId: 'proj-a:task-1',
   });
 });
 
@@ -46,8 +46,7 @@ test('the store\'s timestamps and a live session\'s ISO ones sort together', () 
 });
 
 describe('recentRoots: the last N chats, not the last N rows', () => {
-  // 2026-10-07: the ten most recent rows were two chats and eight of their
-  // delegates, so the sidebar showed one or two chats however it was expanded.
+  // A chat's delegates must not fill the listing: ten rows could be two chats and eight delegates.
   const at = (min: number) => `2026-10-07 09:${String(min).padStart(2, '0')}:00.000`;
   const row = (sessionId: string, min: number, parentSessionId?: string) => ({
     sessionId, createdAt: at(min), updatedAt: at(min), ...(parentSessionId ? { parentSessionId } : {}),

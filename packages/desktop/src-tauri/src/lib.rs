@@ -23,33 +23,52 @@ pub mod adopt;
 #[cfg(desktop)]
 use std::path::{Path, PathBuf};
 #[cfg(desktop)]
-use std::process::{Child, Command, Stdio};
-#[cfg(desktop)]
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Mutex;
+#[cfg(desktop)]
+use std::time::{Duration, Instant};
 
+use serde::Serialize;
 #[cfg(desktop)]
 use tauri::{Manager, RunEvent};
 use tauri::State;
 
-/// Shared state holding the sidecar child process (desktop-only) and its URL.
+/// Where the frontend talks to, and what it authenticates with.
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerEndpoint {
+    pub url: String,
+    /// Shared secret the frontend logs in with. Empty on mobile (the user
+    /// provides a real key in FirstRunSetup) and for a joined server that
+    /// published no token.
+    pub auth_token: String,
+}
+
+/// Shared state: the server the frontend talks to, and the sidecar child
+/// process when the shell started one (desktop only).
 ///
-/// Wrapped in a `Mutex` so the Tauri command and the shutdown hook can
-/// both observe/modify it safely. On mobile the `child` slot is always
-/// `None` and `url` is the empty string (the frontend falls back to
-/// user-configured remote server URL).
+/// The endpoint can change while the app runs: a joined server that the tray
+/// restarted has a new launch token, which `refresh_server` reads again.
 pub struct SidecarState {
     #[cfg(desktop)]
     pub child: Mutex<Option<Child>>,
-    pub url: String,
-    /// Shared secret to hand to the frontend so it can auto-login
-    /// against the local sidecar. Empty on mobile (no sidecar).
-    pub auth_token: String,
+    pub endpoint: Mutex<ServerEndpoint>,
+    /// True when the server was joined rather than started here.
+    #[cfg_attr(mobile, allow(dead_code))]
+    pub adopted: bool,
+}
+
+impl SidecarState {
+    fn endpoint(&self) -> ServerEndpoint {
+        self.endpoint.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
 }
 
 #[cfg(desktop)]
 #[derive(Debug)]
 pub enum SidecarError {
     NoFreePort,
+    WorkspaceNotFound,
     ServerBundleMissing(PathBuf),
     Spawn(std::io::Error),
 }
@@ -59,8 +78,12 @@ impl std::fmt::Display for SidecarError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             SidecarError::NoFreePort => write!(f, "no free TCP port available"),
+            SidecarError::WorkspaceNotFound => write!(
+                f,
+                "no Syndatis checkout found (set SYNDATIS_WORKSPACE_ROOT to the folder holding pnpm-workspace.yaml)"
+            ),
             SidecarError::ServerBundleMissing(p) => {
-                write!(f, "server bundle missing at {}", p.display())
+                write!(f, "server bundle missing at {} (run `pnpm build`)", p.display())
             }
             SidecarError::Spawn(e) => write!(f, "failed to spawn node sidecar: {e}"),
         }
@@ -87,12 +110,17 @@ pub struct SidecarPlan {
     /// `invoke('get_api_key')`. Lets the desktop shell skip the human
     /// API-key handshake while still using the same auth contract.
     pub auth_token: String,
+    /// Per-launch secret that signs the session cookie: its own random bytes,
+    /// since it protects something other than the auth token does.
+    pub session_secret: String,
 }
 
 #[cfg(desktop)]
 impl SidecarPlan {
     /// Build a plan from a workspace root (directory containing `packages/`).
-    /// Picks a free port and the path to the compiled server entry.
+    /// Picks a free port and the path to the compiled server entry. The server
+    /// runs in `packages/server`, as the tray and the CLI run it, so the same
+    /// `.env` applies whoever starts it.
     pub fn for_workspace(
         workspace_root: &Path,
         agent_handlers_config: PathBuf,
@@ -113,8 +141,9 @@ impl SidecarPlan {
             entry,
             port,
             agent_handlers_config,
-            working_dir: workspace_root.to_path_buf(),
+            working_dir: workspace_root.join("packages").join("server"),
             auth_token: generate_auth_token(),
+            session_secret: random_hex(32),
         })
     }
 
@@ -128,9 +157,15 @@ impl SidecarPlan {
 /// Lives only for the process lifetime; never persisted.
 #[cfg(desktop)]
 fn generate_auth_token() -> String {
-    let mut bytes = [0u8; 16];
+    random_hex(16)
+}
+
+/// `len` random bytes as hex (twice as many characters).
+#[cfg(desktop)]
+fn random_hex(len: usize) -> String {
+    let mut bytes = vec![0u8; len];
     getrandom::getrandom(&mut bytes).expect("system entropy unavailable");
-    let mut s = String::with_capacity(32);
+    let mut s = String::with_capacity(len * 2);
     for b in bytes.iter() {
         use std::fmt::Write;
         let _ = write!(&mut s, "{:02x}", b);
@@ -139,6 +174,9 @@ fn generate_auth_token() -> String {
 }
 
 /// Launch the sidecar described by `plan`. Returns the running child.
+///
+/// On Linux the child is told to receive SIGTERM when the shell dies, so a
+/// crashed or killed shell does not leave its private server running.
 #[cfg(desktop)]
 pub fn spawn_sidecar(plan: &SidecarPlan) -> Result<Child, SidecarError> {
     let mut cmd = Command::new(&plan.node_bin);
@@ -146,72 +184,198 @@ pub fn spawn_sidecar(plan: &SidecarPlan) -> Result<Child, SidecarError> {
         .env("PORT", plan.port.to_string())
         .env("AGENT_HANDLERS_CONFIG", &plan.agent_handlers_config)
         .env("SIDECAR_AUTH_TOKEN", &plan.auth_token)
-        .env("SESSION_SECRET", &plan.auth_token)
+        .env("SESSION_SECRET", &plan.session_secret)
         .env("HOST", "127.0.0.1")
         .env("NODE_ENV", "production")
+        // A restart re-executes the server rather than restarting whatever
+        // systemd unit the desktop session runs in.
+        .env("SYNDATIS_RESTART_METHOD", "reexec")
         .current_dir(&plan.working_dir)
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit());
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // Safety: prctl is async-signal-safe and touches only the child.
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
     cmd.spawn().map_err(SidecarError::Spawn)
 }
 
-/// Resolve the workspace root by walking up from the current exe / CWD looking
-/// for a `pnpm-workspace.yaml`. Returns the current working directory as a
-/// fallback so dev-mode (`pnpm tauri dev`, started from `packages/desktop`) works.
+/// Find the Syndatis checkout to run the server from: `SYNDATIS_WORKSPACE_ROOT`,
+/// then upwards from this binary, then upwards from the current directory.
+///
+/// A desktop entry or file manager starts the app with the working directory
+/// at `$HOME`, so the binary's own location (under the checkout's `target/`)
+/// is the one that finds it; `pnpm tauri dev` works from either.
 #[cfg(desktop)]
-pub fn resolve_workspace_root() -> PathBuf {
-    // `pnpm tauri dev` executes with CWD = packages/desktop/src-tauri. Walk up.
-    let mut cur = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    for _ in 0..6 {
-        if cur.join("pnpm-workspace.yaml").is_file() {
-            return cur;
-        }
-        if !cur.pop() {
-            break;
+pub fn resolve_workspace_root() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("SYNDATIS_WORKSPACE_ROOT") {
+        let path = PathBuf::from(explicit);
+        if is_workspace(&path) {
+            return Some(path);
         }
     }
-    // Fallback: best-effort -- three levels up from a typical src-tauri cwd.
-    std::env::current_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .ancestors()
-        .nth(2)
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| PathBuf::from("."))
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| ascend_to_workspace(&exe))
+        .or_else(|| std::env::current_dir().ok().and_then(|cwd| ascend_to_workspace(&cwd)))
+}
+
+/// `start` and its ancestors, nearest first, up to a depth that covers
+/// `packages/desktop/src-tauri/target/release/<binary>` with room to spare.
+#[cfg(desktop)]
+fn ascend_to_workspace(start: &Path) -> Option<PathBuf> {
+    start.ancestors().take(12).find(|dir| is_workspace(dir)).map(Path::to_path_buf)
+}
+
+#[cfg(desktop)]
+fn is_workspace(dir: &Path) -> bool {
+    dir.join("pnpm-workspace.yaml").is_file()
 }
 
 #[tauri::command]
 fn get_server_url(state: State<'_, SidecarState>) -> String {
-    state.url.clone()
+    state.endpoint().url
 }
 
-/// Per-launch shared secret for the local sidecar. The frontend uses
-/// this to call `POST /api/sessions` once, after which the
-/// express-session cookie carries auth. Empty string on mobile
-/// (no sidecar — user provides a real key via FirstRunSetup).
+/// Per-launch shared secret for the server. The frontend uses this to call
+/// `POST /api/sessions` once, after which the express-session cookie carries
+/// auth. Empty string on mobile (no sidecar: the user provides a real key via
+/// FirstRunSetup).
 #[tauri::command]
 fn get_api_key(state: State<'_, SidecarState>) -> String {
-    state.auth_token.clone()
+    state.endpoint().auth_token
 }
 
-/// Attempt to stop the sidecar. Best-effort: we `kill()` first then `wait()` to
-/// reap the child. Errors are logged to stderr only; we never want shutdown to
-/// panic.
+/// Read the joined server's handshake again and return the endpoint. The tray
+/// mints a new launch token each time it starts its server, so after a tray
+/// restart the token read at launch is refused; the frontend calls this when
+/// its login is. A server the shell started itself keeps its token across a
+/// restart, so its endpoint is returned as it is.
+#[tauri::command]
+async fn refresh_server(state: State<'_, SidecarState>) -> Result<ServerEndpoint, String> {
+    #[cfg(desktop)]
+    if state.adopted {
+        let found = tauri::async_runtime::spawn_blocking(adopt::discover)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(found) = found {
+            let fresh = ServerEndpoint { url: found.url, auth_token: found.auth_token };
+            *state.endpoint.lock().unwrap_or_else(|e| e.into_inner()) = fresh.clone();
+            return Ok(fresh);
+        }
+    }
+    Ok(state.endpoint())
+}
+
+/// How long a server we stop gets to run its own shutdown (settle running
+/// turns, record them for resume, flush the event journal, reap its children)
+/// before it is killed. The server gives itself 15 s.
+#[cfg(desktop)]
+const STOP_GRACE: Duration = Duration::from_secs(20);
+
+/// Stop the server the shell started, asking first: SIGTERM, then SIGKILL if
+/// it has not exited within [`STOP_GRACE`]. A no-op for a joined server.
+///
+/// A Restart from the app re-executes the server: the process we started exits
+/// and a detached replacement, started with our token, takes over the port.
+/// That replacement is ours too, and is stopped the same way.
 #[cfg(desktop)]
 pub fn stop_sidecar(state: &SidecarState) {
-    let mut guard = match state.child.lock() {
-        Ok(g) => g,
-        Err(poisoned) => poisoned.into_inner(),
+    let child = state.child.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let Some(mut child) = child else {
+        return;
     };
-    if let Some(mut child) = guard.take() {
-        match child.kill() {
-            Ok(_) => {
-                let _ = child.wait();
-                eprintln!("[spike] sidecar stopped");
+    let endpoint = state.endpoint();
+    let replacement = adopt::probe(&endpoint.url)
+        .and_then(|health| health.pid)
+        .filter(|pid| *pid != child.id() && is_signalable_pid(*pid))
+        .filter(|_| adopt::token_accepted(&endpoint.url, &endpoint.auth_token));
+    match stop_gracefully(&mut child, STOP_GRACE) {
+        Ok(_) => eprintln!("[shell] sidecar stopped"),
+        Err(e) => eprintln!("[shell] failed to stop the sidecar: {e}"),
+    }
+    if let Some(pid) = replacement {
+        eprintln!("[shell] stopping the server a restart started (pid {pid})");
+        stop_pid_gracefully(pid, STOP_GRACE);
+    }
+}
+
+/// SIGTERM a child, SIGKILL it if it has not exited within `grace`, and reap
+/// it. Signalling by pid is safe here: until we reap it, the pid is still this
+/// child's, even once it has exited.
+#[cfg(desktop)]
+fn stop_gracefully(child: &mut Child, grace: Duration) -> std::io::Result<ExitStatus> {
+    if let Some(exit) = child.try_wait()? {
+        return Ok(exit);
+    }
+    if terminate(child.id()) {
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline {
+            if let Some(exit) = child.try_wait()? {
+                return Ok(exit);
             }
-            Err(e) => eprintln!("[spike] failed to kill sidecar: {e}"),
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let _ = child.kill();
+    child.wait()
+}
+
+/// The same for a process we hold no `Child` for.
+#[cfg(desktop)]
+fn stop_pid_gracefully(pid: u32, grace: Duration) {
+    if !terminate(pid) {
+        return;
+    }
+    let deadline = Instant::now() + grace;
+    while Instant::now() < deadline {
+        if !adopt::is_alive(pid) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    kill_hard(pid);
+}
+
+/// A pid we are willing to signal: `kill(0, _)` addresses our own process
+/// group, and 1 is init.
+#[cfg(desktop)]
+fn is_signalable_pid(pid: u32) -> bool {
+    pid > 1
+}
+
+#[cfg(all(desktop, unix))]
+fn terminate(pid: u32) -> bool {
+    // Safety: a plain SIGTERM to a pid this process started.
+    is_signalable_pid(pid) && unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) == 0 }
+}
+
+#[cfg(all(desktop, unix))]
+fn kill_hard(pid: u32) {
+    if is_signalable_pid(pid) {
+        // Safety: SIGKILL to a pid this process started, after SIGTERM had its time.
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGKILL);
         }
     }
 }
+
+#[cfg(all(desktop, not(unix)))]
+fn terminate(_pid: u32) -> bool {
+    false
+}
+
+#[cfg(all(desktop, not(unix)))]
+fn kill_hard(_pid: u32) {}
 
 /// Main entry point called from `main.rs`. Kept in `lib.rs` so integration
 /// tests can exercise pure helpers without dragging in the full Tauri runtime.
@@ -227,19 +391,19 @@ pub fn run() {
     }
 }
 
-/// Desktop: spawn the Node sidecar (an in-process instance of
-/// `@syndatis-agent/server`) and expose its URL via `get_server_url`.
+/// Desktop: join a shared server when one is up, else spawn the Node sidecar
+/// (a child process running `@syndatis-agent/server`) and expose its URL via
+/// `get_server_url`.
 #[cfg(desktop)]
 fn run_desktop() {
     // A shared server, if one is up, beats starting a private one.
     if let Some(shared) = adopt::discover() {
         eprintln!("[shell] adopting the shared server at {}", shared.url);
-        let sidecar_state = SidecarState {
+        run_tauri(SidecarState {
             child: Mutex::new(None),
-            url: shared.url,
-            auth_token: shared.auth_token,
-        };
-        run_tauri(sidecar_state);
+            endpoint: Mutex::new(ServerEndpoint { url: shared.url, auth_token: shared.auth_token }),
+            adopted: true,
+        });
         return;
     }
     eprintln!(
@@ -247,7 +411,31 @@ fn run_desktop() {
         adopt::default_shared_url()
     );
 
-    let workspace_root = resolve_workspace_root();
+    match start_private_sidecar() {
+        Ok((child, endpoint)) => {
+            eprintln!("[shell] sidecar pid={} url={}", child.id(), endpoint.url);
+            run_tauri(SidecarState {
+                child: Mutex::new(Some(child)),
+                endpoint: Mutex::new(endpoint),
+                adopted: false,
+            });
+        }
+        Err(err) => {
+            // Open the window anyway: with no server URL the frontend shows
+            // its connect screen, where another server can be named.
+            eprintln!("[shell] could not start the server: {err}");
+            run_tauri(SidecarState {
+                child: Mutex::new(None),
+                endpoint: Mutex::new(ServerEndpoint::default()),
+                adopted: false,
+            });
+        }
+    }
+}
+
+#[cfg(desktop)]
+fn start_private_sidecar() -> Result<(Child, ServerEndpoint), SidecarError> {
+    let workspace_root = resolve_workspace_root().ok_or(SidecarError::WorkspaceNotFound)?;
     let handlers_config = std::env::var("AGENT_HANDLERS_CONFIG")
         .map(PathBuf::from)
         .unwrap_or_else(|_| {
@@ -258,27 +446,15 @@ fn run_desktop() {
             home.map(|h| h.join(".synagent").join("agent-handlers.json"))
                 .unwrap_or_else(|| PathBuf::from(".synagent/agent-handlers.json"))
         });
-
-    let plan = SidecarPlan::for_workspace(&workspace_root, handlers_config)
-        .expect("failed to plan sidecar launch");
+    let plan = SidecarPlan::for_workspace(&workspace_root, handlers_config)?;
     eprintln!(
-        "[spike] launching sidecar: node {} (port={}, cwd={})",
+        "[shell] launching sidecar: node {} (port={}, cwd={})",
         plan.entry.display(),
         plan.port,
         plan.working_dir.display()
     );
-    let auth_token = plan.auth_token.clone();
-    let child = spawn_sidecar(&plan).expect("failed to spawn sidecar");
-    let url = plan.url();
-    eprintln!("[spike] sidecar pid={} url={}", child.id(), url);
-
-    let sidecar_state = SidecarState {
-        child: Mutex::new(Some(child)),
-        url,
-        auth_token,
-    };
-
-    run_tauri(sidecar_state);
+    let child = spawn_sidecar(&plan)?;
+    Ok((child, ServerEndpoint { url: plan.url(), auth_token: plan.auth_token }))
 }
 
 /// Run the Tauri app against whichever server `state` points at.
@@ -292,7 +468,7 @@ fn run_tauri(state: SidecarState) {
         // Same plugin as mobile, answering "unavailable": the composer's
         // microphone button then falls back to the browser's recogniser.
         .plugin(tauri_plugin_speech::init())
-        .invoke_handler(tauri::generate_handler![get_server_url, get_api_key])
+        .invoke_handler(tauri::generate_handler![get_server_url, get_api_key, refresh_server])
         .build(tauri::generate_context!())
         .expect("failed to build Tauri app")
         .run(|app, event| {
@@ -310,8 +486,8 @@ fn run_tauri(state: SidecarState) {
 #[cfg(mobile)]
 fn run_mobile() {
     let sidecar_state = SidecarState {
-        url: String::new(),
-        auth_token: String::new(),
+        endpoint: Mutex::new(ServerEndpoint::default()),
+        adopted: false,
     };
 
     tauri::Builder::default()
@@ -324,7 +500,7 @@ fn run_mobile() {
         .plugin(tauri_plugin_http::init())
         // Keeps the page clear of the status bar, navigation bar and keyboard.
         .plugin(tauri_plugin_android_shell::init())
-        .invoke_handler(tauri::generate_handler![get_server_url, get_api_key])
+        .invoke_handler(tauri::generate_handler![get_server_url, get_api_key, refresh_server])
         .run(tauri::generate_context!())
         .expect("failed to run Tauri mobile app");
 }
@@ -366,6 +542,54 @@ mod tests {
     }
 
     #[test]
+    fn the_workspace_is_found_from_a_binary_deep_in_target() {
+        let root = std::env::temp_dir().join("syndatis-shell-ws-lookup");
+        let _ = fs::remove_dir_all(&root);
+        let release = root.join("packages/desktop/src-tauri/target/release");
+        fs::create_dir_all(&release).unwrap();
+        fs::write(root.join("pnpm-workspace.yaml"), "packages:\n  - packages/*\n").unwrap();
+        assert_eq!(ascend_to_workspace(&release.join("syndatis-desktop-spike")), Some(root.clone()));
+        assert_eq!(ascend_to_workspace(&std::env::temp_dir().join("syndatis-shell-nowhere")), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_a_child_asks_it_first() {
+        // A shell that exits 0 on SIGTERM: killed with SIGKILL it would report a signal.
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg("trap 'exit 0' TERM; while :; do sleep 0.05; done")
+            .spawn()
+            .expect("spawn sh");
+        std::thread::sleep(Duration::from_millis(200));
+        let status = stop_gracefully(&mut child, Duration::from_secs(5)).expect("stopped");
+        assert!(status.success(), "expected a clean exit on SIGTERM, got {status:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_child_that_ignores_sigterm_is_killed_after_the_grace() {
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg("trap '' TERM; while :; do sleep 0.05; done")
+            .spawn()
+            .expect("spawn sh");
+        std::thread::sleep(Duration::from_millis(200));
+        let started = Instant::now();
+        let status = stop_gracefully(&mut child, Duration::from_millis(500)).expect("stopped");
+        assert!(!status.success());
+        assert!(started.elapsed() >= Duration::from_millis(500));
+    }
+
+    #[test]
+    fn refuses_to_signal_pid_zero_or_init() {
+        assert!(!is_signalable_pid(0));
+        assert!(!is_signalable_pid(1));
+        assert!(!terminate(0));
+    }
+
+    #[test]
     fn spawn_sidecar_uses_configured_node_binary() {
         // Use `/bin/true` as a fake "node" so the spawn returns immediately.
         let tmp = std::env::temp_dir().join("syndatis-spike-spawn");
@@ -381,5 +605,20 @@ mod tests {
         let mut child = spawn_sidecar(&plan).expect("spawned");
         let status = child.wait().expect("wait");
         assert!(status.success(), "/bin/true should exit 0");
+    }
+
+    #[test]
+    fn sidecar_runs_in_the_server_package_with_its_own_session_secret() {
+        let tmp = std::env::temp_dir().join("syndatis-spike-plan");
+        let _ = fs::remove_dir_all(&tmp);
+        let entry_dir = tmp.join("packages/server/dist/src/server");
+        fs::create_dir_all(&entry_dir).unwrap();
+        fs::write(entry_dir.join("main.js"), "// stub\n").unwrap();
+        let plan = SidecarPlan::for_workspace(&tmp, tmp.join("agent-handlers.json")).expect("plan built");
+        assert_eq!(plan.working_dir, tmp.join("packages").join("server"));
+        assert_eq!(plan.auth_token.len(), 32);
+        assert_eq!(plan.session_secret.len(), 64);
+        assert_ne!(plan.session_secret, plan.auth_token);
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

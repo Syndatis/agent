@@ -3,6 +3,7 @@ import React, { useState } from 'react';
 
 import type { ChatWorkflowToolSpec, ConnectionConfig } from '../lib/api';
 
+import ModalBackdrop from './ModalBackdrop';
 import Select from './Select';
 import WorkflowParamInput from './WorkflowParamInput';
 import styles from './WorkflowToolsPicker.module.css';
@@ -214,8 +215,8 @@ const PinDefaultsModal: React.FC<PinDefaultsModalProps> = ({
     else onSet(name, values[name] ?? '');
   };
   return (
-    <div className={styles.modalBackdrop} onClick={onClose}>
-      <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
+    <ModalBackdrop className={styles.modalBackdrop} onDismiss={onClose}>
+      <div className={styles.modal} role="dialog" aria-modal="true">
         <div className={styles.modalHeader}>
           <span className={styles.modalTitle}>
             Default parameters — {workflow.config.name ?? workflow.id}
@@ -263,7 +264,7 @@ const PinDefaultsModal: React.FC<PinDefaultsModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 };
 

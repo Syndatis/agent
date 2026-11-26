@@ -1,8 +1,7 @@
-import { spawn } from 'child_process';
 import * as path from 'path';
 
 import type { Tool } from '../../../classes/LLMExecutor.js';
-import { reapChild, reapProcessGroup } from '../../../lib/child-reaper.js';
+import { runCommand } from '../../../lib/run-command.js';
 import { getToolAbortSignal, toolAbortReason } from '../../../lib/tool-abort.js';
 import { getEffectiveWorkingDirectory } from '../../../lib/working-directory.js';
 import type { NativePlugin } from '../../types.js';
@@ -10,19 +9,6 @@ import { toolFailure as fail, toolSuccess as succeed } from '../tool-response.js
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_TIMEOUT_MS = 30 * 60 * 1000;
-const MAX_OUTPUT_CHARS = 256 * 1024;
-
-function truncate(text: string): { text: string; truncated: boolean; original_length: number } {
-  if (text.length <= MAX_OUTPUT_CHARS) {
-    return { text, truncated: false, original_length: text.length };
-  }
-  return {
-    text: text.slice(0, MAX_OUTPUT_CHARS) + `\n…[truncated ${text.length - MAX_OUTPUT_CHARS} chars]`,
-    truncated: true,
-    original_length: text.length,
-  };
-}
-
 function createShellExecTool(): Tool {
   return {
     name: 'shell_exec',
@@ -68,9 +54,8 @@ function createShellExecTool(): Tool {
         }
       }
 
-      // Interrupting the executor aborts this (see lib/tool-abort). Before,
-      // nothing reached a running command: a subagent's benchmark loop kept
-      // launching llama-bench on the shared GPU after its chat was stopped.
+      // Interrupting the executor aborts this (see lib/tool-abort), so a
+      // stopped chat also stops the command it was running.
       const signal = getToolAbortSignal();
       if (signal?.aborted) {
         return fail('Command was not run: the call was interrupted', {
@@ -81,105 +66,34 @@ function createShellExecTool(): Tool {
         });
       }
 
-      return await new Promise<string>((resolve) => {
-        let stdout = '';
-        let stderr = '';
-        let stoppedBy: 'timeout' | 'interrupt' | null = null;
-        let closed = false;
-        /** The kill of the whole group, once a timeout or an interrupt started it. */
-        let reaping: Promise<void> | undefined;
-        const start = Date.now();
-        // `detached: true` puts the shell (and its descendants) in
-        // their own process group whose pgid == child.pid, so a timeout
-        // or an interrupt can kill the shell AND every grandchild it
-        // spawned (`perf report`, `head`, the command inside a `for`
-        // loop). Signalling the shell alone left those running: a
-        // `perf report | head -60` held its pipe open so `close` never
-        // fired and the call hung, and a loop went on to its next
-        // iteration.
-        const child = spawn(command, {
-          cwd,
-          env: { ...process.env, ...envOverrides },
-          shell: true,
-          windowsHide: true,
-          detached: process.platform !== 'win32',
+      // The command runs in a process group of its own, so a timeout or an
+      // interrupt kills the shell and every process it started (a loop's next
+      // iteration included), and the answer comes once the whole group is gone.
+      const result = await runCommand({ command, shell: true, cwd, env: { ...process.env, ...envOverrides }, timeoutMs, signal });
+      if (result.spawnError !== undefined) return fail(`spawn failed: ${result.spawnError}`, { cwd, command });
+      const report = {
+        cwd,
+        command,
+        exit_code: result.exitCode,
+        elapsed_ms: result.elapsedMs,
+        stdout: result.stdout.text,
+        stderr: result.stderr.text,
+        stdout_truncated: result.stdout.truncated,
+        stderr_truncated: result.stderr.truncated,
+        stdout_original_length: result.stdout.length,
+        stderr_original_length: result.stderr.length,
+      };
+      if (result.stoppedBy === 'interrupt') {
+        return fail('Command was interrupted and killed', {
+          ...report,
+          interrupted: true,
+          reason: signal ? toolAbortReason(signal) : undefined,
         });
-
-        const stop = (why: 'timeout' | 'interrupt') => {
-          if (stoppedBy || closed || typeof child.pid !== 'number') return;
-          stoppedBy = why;
-          clearTimeout(timer);
-          // Windows has no process groups: only the shell can be signalled.
-          const reaped = process.platform === 'win32' ? reapChild(child) : reapProcessGroup(child.pid);
-          reaping = reaped.catch(() => {});
-          void reaped.then(() => {
-            // A process that left the group (setsid, a daemon) can still hold
-            // our pipes, and `close` waits for them.
-            setTimeout(() => {
-              if (closed) return;
-              child.stdout?.destroy();
-              child.stderr?.destroy();
-            }, 500).unref?.();
-          });
-        };
-        const timer = setTimeout(() => stop('timeout'), timeoutMs);
-        const onAbort = () => stop('interrupt');
-        signal?.addEventListener('abort', onAbort, { once: true });
-
-        child.stdout?.on('data', (chunk: Buffer | string) => {
-          stdout += typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
-          if (stdout.length > MAX_OUTPUT_CHARS * 2) stdout = stdout.slice(-MAX_OUTPUT_CHARS * 2);
-        });
-        child.stderr?.on('data', (chunk: Buffer | string) => {
-          stderr += typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
-          if (stderr.length > MAX_OUTPUT_CHARS * 2) stderr = stderr.slice(-MAX_OUTPUT_CHARS * 2);
-        });
-        child.on('error', (err) => {
-          clearTimeout(timer);
-          signal?.removeEventListener('abort', onAbort);
-          closed = true;
-          resolve(fail(`spawn failed: ${err.message}`, { cwd, command }));
-        });
-        child.on('close', (code) => {
-          clearTimeout(timer);
-          signal?.removeEventListener('abort', onAbort);
-          closed = true;
-          const out = truncate(stdout);
-          const errOut = truncate(stderr);
-          const report = {
-            cwd,
-            command,
-            exit_code: code,
-            elapsed_ms: Date.now() - start,
-            stdout: out.text,
-            stderr: errOut.text,
-            stdout_truncated: out.truncated,
-            stderr_truncated: errOut.truncated,
-            stdout_original_length: out.original_length,
-            stderr_original_length: errOut.original_length,
-          };
-          // A stopped command answers once its whole group is gone, not when
-          // the shell's pipes close: a killed child closes its files before it
-          // finishes exiting, and on a loaded CI runner the call returned while
-          // that child was still alive.
-          const afterReap = (value: string) => void (reaping ?? Promise.resolve()).then(() => resolve(value));
-          if (stoppedBy === 'interrupt') {
-            afterReap(
-              fail('Command was interrupted and killed', {
-                ...report,
-                interrupted: true,
-                reason: signal ? toolAbortReason(signal) : undefined,
-              }),
-            );
-            return;
-          }
-          if (stoppedBy === 'timeout') {
-            afterReap(fail('Command timed out and was killed', { ...report, timeout_ms: timeoutMs }));
-            return;
-          }
-          resolve(succeed({ ...report, exit_code: code ?? 0 }));
-        });
-      });
+      }
+      if (result.stoppedBy === 'timeout') return fail('Command timed out and was killed', { ...report, timeout_ms: timeoutMs });
+      // A process killed by a signal has no exit code; it did not succeed.
+      if (result.signal) return fail(`Command was killed by ${result.signal}`, { ...report, exit_code: null, signal: result.signal });
+      return succeed({ ...report, exit_code: result.exitCode ?? 0 });
     },
   };
 }

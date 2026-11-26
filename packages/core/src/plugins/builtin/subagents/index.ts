@@ -22,18 +22,39 @@ import {
   runPersonaSubagent,
   type SubagentCatalogueEntry,
 } from '../../../agents/persona-subagent.js';
-import type { Tool } from '../../../classes/LLMExecutor.js';
+import type { Tool, ToolParameter } from '../../../classes/LLMExecutor.js';
 import { saveReportFiles } from '../../../lib/report-files.js';
 import { getSubagentHost } from '../../../lib/subagent-host.js';
 import { getExplicitWorkingDirectory } from '../../../lib/working-directory.js';
 import type { NativePlugin } from '../../types.js';
 import { toolFailure, toolSuccess } from '../tool-response.js';
 
-export const SUBAGENT_ABILITY = 'skill:subagent';
+const SUBAGENT_ABILITY = 'skill:subagent';
 
 /** The most assignments `run_subagents` accepts in one call, and runs at once. */
-export const MAX_PARALLEL_TASKS = 8;
-export const MAX_PARALLEL_WIDTH = 3;
+const MAX_PARALLEL_TASKS = 8;
+const MAX_PARALLEL_WIDTH = 3;
+
+/** The external coding CLIs run_coding_agent can start. */
+const CODING_PROVIDERS = ['claude-code', 'codex'] as const;
+type CodingProvider = typeof CODING_PROVIDERS[number];
+
+function isCodingProvider(value: unknown): value is CodingProvider {
+  return (CODING_PROVIDERS as readonly unknown[]).includes(value);
+}
+
+const BAD_PROVIDER = "`provider` must be 'claude-code' or 'codex'.";
+
+/** The `todo` parameter of every delegation tool. */
+const TODO_PARAM: ToolParameter = {
+  name: 'todo',
+  type: 'string',
+  description:
+    'The TODO element this assignment carries out, by exact title or id, when you have already ' +
+    'planned it. Omit it and an element is added for the assignment. Either way the run works ' +
+    'inside that element: it may add children and notes there and close it, and nothing else.',
+  required: false,
+};
 
 /**
  * The external coding agents, for the catalogue: a model the user names ("an
@@ -58,8 +79,8 @@ async function describeCodingAgents(host: ReturnType<typeof getSubagentHost>): P
 
 /**
  * Returned with every read-only Claude Code report. Such a run has Read, Glob
- * and Grep only: four delegates on 2026-11-08 were sent to verify changes or
- * probe tools that way, and each reported back that it could run nothing.
+ * and Grep only, so a delegate sent to verify changes or probe tools that way
+ * can run nothing, and its report must say so.
  */
 export const CLAUDE_READ_ONLY_NOTE =
   'This run had no shell (read-only Claude Code: Read, Glob and Grep only). Anything the ' +
@@ -73,9 +94,8 @@ const REPORT_HEAD_CHARS = 12_000;
 /**
  * Save a coding agent's report under the CALLER's working directory — the one
  * place the caller's file tools can read; the agent may have run in another
- * checkout — and return it whole when short, else its head and the path.
- * Returned whole, a 150 KB Codex report overflowed the tool-result budget,
- * and the chat spent its next turns trying to page the spill.
+ * checkout — and return it whole when short, else its head and the path: a
+ * long report returned whole overflows the tool-result budget.
  */
 export function codingReport(report: string, provider: string): Record<string, unknown> {
   const saved = saveReportFiles(report, provider, getExplicitWorkingDirectory(), undefined);
@@ -156,15 +176,7 @@ export function createSubagentsPlugin(): NativePlugin {
           ASSIGNMENT_CHECKLIST,
         required: true,
       },
-      {
-        name: 'todo',
-        type: 'string',
-        description:
-          'The TODO element this assignment carries out, by exact title or id, when you have already ' +
-          'planned it. Omit it and an element is added for the assignment. Either way the run works ' +
-          'inside that element: it may add children and notes there and close it, and nothing else.',
-        required: false,
-      },
+      TODO_PARAM,
     ],
     executor: async (args: Record<string, unknown>): Promise<string> => {
       // Never throws: a failure has to come back as something the calling
@@ -201,6 +213,7 @@ export function createSubagentsPlugin(): NativePlugin {
           instruction: guided.instruction,
           workingDirectory,
           host,
+          ...(host?.readOnly ? { readOnly: true } : {}),
           guidelinesNote: guidelineNotice(guided),
           ...(todoRef(args.todo) ? { todo: todoRef(args.todo) } : {}),
         });
@@ -247,7 +260,7 @@ export function createSubagentsPlugin(): NativePlugin {
               type: 'string',
               description: 'One short line naming this assignment; it titles its box in the transcript.',
             },
-            todo: { type: 'string', description: 'The TODO element this assignment carries out (exact title or id); omitted, one is added for it.' },
+            todo: { type: 'string', description: TODO_PARAM.description },
           },
           required: ['persona', 'instruction'],
         },
@@ -300,22 +313,28 @@ export function createSubagentsPlugin(): NativePlugin {
           while (next < tasks.length) {
             const i = next++;
             const { persona, instruction, description, todo } = tasks[i];
-            const guided = await withGuidelines(instruction, host);
-            const result = await runPersonaSubagent({
-              personaId: persona,
-              instruction: guided.instruction,
-              description,
-              workingDirectory,
-              host,
-              readOnly: true,
-              guidelinesNote: guidelineNotice(guided),
-              ...(todo ? { todo } : {}),
-            });
-            if (result.ok) {
-              const saved = saveReportFiles(result.report, persona, workingDirectory, undefined);
-              results[i] = { ...result, ...guidelinesAdded(guided), ...(saved.autoPath ? { savedTo: saved.autoPath } : {}) };
-            } else {
-              results[i] = { ...result, ...guidelinesAdded(guided) };
+            // One assignment that throws (its persona became unloadable since the
+            // check above) fails alone: the others' reports still come back.
+            try {
+              const guided = await withGuidelines(instruction, host);
+              const result = await runPersonaSubagent({
+                personaId: persona,
+                instruction: guided.instruction,
+                description,
+                workingDirectory,
+                host,
+                readOnly: true,
+                guidelinesNote: guidelineNotice(guided),
+                ...(todo ? { todo } : {}),
+              });
+              if (result.ok) {
+                const saved = saveReportFiles(result.report, persona, workingDirectory, undefined);
+                results[i] = { ...result, ...guidelinesAdded(guided), ...(saved.autoPath ? { savedTo: saved.autoPath } : {}) };
+              } else {
+                results[i] = { ...result, ...guidelinesAdded(guided) };
+              }
+            } catch (err) {
+              results[i] = { ok: false, persona, error: err instanceof Error ? err.message : String(err) };
             }
           }
         };
@@ -329,6 +348,7 @@ export function createSubagentsPlugin(): NativePlugin {
 
   const listSubagents: Tool = {
     name: 'list_subagents',
+    readOnly: true,
     description:
       'List the personas you can delegate to with run_subagent, with what each is for AND what ' +
       'each can do — the workflows it can run and the tool families it carries. Read the ' +
@@ -373,7 +393,7 @@ export function createSubagentsPlugin(): NativePlugin {
       {
         name: 'provider',
         type: 'string',
-        enum: ['claude-code', 'codex'],
+        enum: [...CODING_PROVIDERS],
         description: 'Which coding CLI to run the assignment on.',
         required: true,
       },
@@ -409,15 +429,7 @@ export function createSubagentsPlugin(): NativePlugin {
         description: 'Short label for the delegated session, for the transcript.',
         required: false,
       },
-      {
-        name: 'todo',
-        type: 'string',
-        description:
-          'The TODO element this assignment carries out, by exact title or id, when you have already ' +
-          'planned it. Omit it and an element is added for the assignment. Either way the run works ' +
-          'inside that element: it may add children and notes there and close it, and nothing else.',
-        required: false,
-      },
+      TODO_PARAM,
       {
         name: 'directory',
         type: 'string',
@@ -459,9 +471,7 @@ export function createSubagentsPlugin(): NativePlugin {
           );
         }
         const providerRaw = String(args.provider ?? '').trim();
-        if (providerRaw !== 'claude-code' && providerRaw !== 'codex') {
-          return toolFailure("`provider` must be 'claude-code' or 'codex'.");
-        }
+        if (!isCodingProvider(providerRaw)) return toolFailure(BAD_PROVIDER);
         const instruction = String(args.instruction ?? '').trim();
         if (!instruction) {
           return toolFailure('`instruction` is required — the coding agent cannot ask you what you meant.');
@@ -523,6 +533,7 @@ export function createSubagentsPlugin(): NativePlugin {
 
   const listCodingModels: Tool = {
     name: 'list_coding_models',
+    readOnly: true,
     description:
       'List the models an external coding agent (Claude Code / Codex) can run on, with each ' +
       "model's reasoning efforts and the executor's default — as the CLIs report them. Use it " +
@@ -531,7 +542,7 @@ export function createSubagentsPlugin(): NativePlugin {
       {
         name: 'provider',
         type: 'string',
-        enum: ['claude-code', 'codex'],
+        enum: [...CODING_PROVIDERS],
         description: 'Only this executor; both when omitted.',
         required: false,
       },
@@ -543,10 +554,8 @@ export function createSubagentsPlugin(): NativePlugin {
           return toolFailure("Coding agents aren't available in this session, so neither are their models.");
         }
         const asked = args.provider === undefined ? undefined : String(args.provider);
-        if (asked !== undefined && asked !== 'claude-code' && asked !== 'codex') {
-          return toolFailure("`provider` must be 'claude-code' or 'codex'.");
-        }
-        const providers = asked ? [asked as 'claude-code' | 'codex'] : (['codex', 'claude-code'] as const);
+        if (asked !== undefined && !isCodingProvider(asked)) return toolFailure(BAD_PROVIDER);
+        const providers: readonly CodingProvider[] = asked ? [asked] : ['codex', 'claude-code'];
         const catalogs: Record<string, unknown> = {};
         for (const provider of providers) catalogs[provider] = await host.codingModels(provider);
         return toolSuccess(catalogs);

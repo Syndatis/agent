@@ -27,7 +27,9 @@ export function isStateType(value: unknown): value is StateType {
 }
 
 /**
- * History management modes.
+ * History management modes: `clear` empties the conversation on entering the
+ * state, `retain` keeps it. `spawn` is accepted for older definitions and
+ * behaves as `retain`; nothing isolates a state's history.
  */
 export type HistoryMode = 'clear' | 'retain' | 'spawn';
 
@@ -59,7 +61,7 @@ export interface TransitionConfig {
 }
 
 /**
- * Spawn configuration for isolated subagent execution.
+ * @deprecated Not used by the runtime; a Subagent state runs a workflow in isolation.
  */
 export interface SpawnConfig {
   /** Parameters to inherit from parent */
@@ -84,11 +86,11 @@ export interface BaseStateConfig {
   historyMode?: HistoryMode;
   /** Error transition state name */
   errorTransition?: string;
-  /** Maximum retries on error */
+  /** @deprecated Not used by the runtime; for a retry path use `errorTransition`. */
   maxRetries?: number;
-  /** Timeout in milliseconds */
+  /** HumanInTheLoop states only: how long to wait for the human, in milliseconds. */
   timeout?: number;
-  /** Spawn configuration for isolated execution */
+  /** @deprecated Not used by the runtime. */
   spawnConfig?: SpawnConfig;
 }
 
@@ -128,9 +130,9 @@ export interface ForeachStateConfig extends BaseStateConfig {
   /** Transition to take when done */
   finishTransition: string;
   /**
-   * Opt in to grouped concurrent processing. When true, elements are
-   * dispatched in barrier-synchronised batches of the effective
-   * parallelism width (see `maxParallel`); each element runs the worker
+   * Opt in to concurrent processing. When true, up to the effective
+   * parallelism width (see `maxParallel`) elements run at once, the next
+   * starting as soon as one finishes; each element runs the worker
    * subgraph on its own child agent + executor, sharing the parent's
    * workflow memory. IMPORTANT: parallel workers must persist their
    * results to workflow memory keyed by the index param (e.g.
@@ -145,9 +147,10 @@ export interface ForeachStateConfig extends BaseStateConfig {
    */
   connectionId?: string;
   /**
-   * Optional state-level cap on the batch width. Effective width =
-   * min(state.maxParallel, connection.maxParallel); when that resolves
-   * to 1 or less the loop degrades to sequential processing.
+   * Optional state-level cap on the width. Effective width = the minimum of
+   * this, the gateway connection's `maxParallel` and that of every
+   * connection the worker states name; when that resolves to 1 or less the
+   * loop degrades to sequential processing.
    */
   maxParallel?: number;
 }
@@ -490,7 +493,7 @@ export interface StateGraphConfig {
   defaultHistoryMode?: HistoryMode;
   /** Maximum iterations before timeout */
   maxIterations?: number;
-  /** Global timeout in milliseconds */
+  /** @deprecated Not used: a run has no global timeout; `maxIterations` bounds it. */
   timeout?: number;
   /** Tags for categorization */
   tags?: string[];

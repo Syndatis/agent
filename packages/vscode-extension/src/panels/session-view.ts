@@ -39,7 +39,7 @@ export const SESSION_VIEW_ID = 'syndatis.chatPane';
  * opening a session evicted the list it was picked from. So: one container,
  * one icon, and an explicit switch between the two states.
  */
-export const MODE_CONTEXT_KEY = 'syndatis.mode';
+const MODE_CONTEXT_KEY = 'syndatis.mode';
 export type SyndatisMode = 'session' | 'config';
 
 export async function setMode(mode: SyndatisMode): Promise<void> {

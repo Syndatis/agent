@@ -1,7 +1,7 @@
+import { INITIAL_TODO_STATE, TodoSync, type TodoSyncState, type TodoTransport } from '@syndatis-agent/session-view';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { getTodoListSnapshot, getTodoSnapshot, subscribeTodoList, type TodoScopeKind } from '../lib/api';
-import { INITIAL_TODO_STATE, TodoSync, type TodoSyncState, type TodoTransport } from '../lib/todo-sync';
 
 const transport: TodoTransport = {
   snapshot: (sessionId) => getTodoSnapshot(sessionId),

@@ -17,6 +17,8 @@
 
 import React, { useEffect } from 'react';
 
+import { prettyJson } from '../lib/format';
+
 import styles from './PayloadModal.module.css';
 
 interface PayloadModalProps {
@@ -25,27 +27,10 @@ interface PayloadModalProps {
   onClose: () => void;
 }
 
+/** The server often wraps a result as a JSON string: it is shown indented rather than escaped. */
 function formatPayload(payload: unknown): string {
   if (payload === undefined || payload === null) return '(empty)';
-  if (typeof payload === 'string') {
-    // Common shape: the server wraps results as JSON strings. Try to
-    // peel that so the user sees structured output rather than escaped
-    // braces. Non-JSON strings (shell stdout, etc.) fall through.
-    const trimmed = payload.trim();
-    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-      try {
-        return JSON.stringify(JSON.parse(trimmed), null, 2);
-      } catch {
-        return payload;
-      }
-    }
-    return payload;
-  }
-  try {
-    return JSON.stringify(payload, null, 2);
-  } catch {
-    return String(payload);
-  }
+  return prettyJson(payload, { parseJsonStrings: true });
 }
 
 const PayloadModal: React.FC<PayloadModalProps> = ({ title, payload, onClose }) => {

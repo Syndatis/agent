@@ -6,7 +6,8 @@ import type {
 } from '@syndatis-agent/core/types/provider';
 import React, { useState, useCallback } from 'react';
 
-
+import { DelimitedInput, formatCommaList, parseCommaList } from '../DelimitedInput';
+import JsonTextarea from '../JsonTextarea';
 import Select from '../Select';
 import styles from '../StateEditor.module.css';
 
@@ -14,7 +15,6 @@ interface ProviderEditorProps {
   provider?: WorkflowProvider;
   onChange: (provider: WorkflowProvider) => void;
   label?: string;
-  disabled?: boolean;
   allowTrusted?: boolean;
 }
 
@@ -43,7 +43,6 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
   provider,
   onChange,
   label = 'Provider',
-  disabled = false,
   allowTrusted = false,
 }) => {
   const [showHeaders, setShowHeaders] = useState(false);
@@ -57,67 +56,53 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
 
   const handleTypeChange = useCallback(
     (newType: 'rest' | 'executable' | 'expression') => {
-      if (disabled) return;
       onChange(DEFAULT_PROVIDERS[newType]);
     },
-    [onChange, disabled]
+    [onChange]
   );
 
   const updateProvider = useCallback(
     <T extends WorkflowProvider>(updates: Partial<T>) => {
-      if (disabled || !provider) return;
+      if (!provider) return;
       onChange({ ...provider, ...updates } as WorkflowProvider);
     },
-    [provider, onChange, disabled]
+    [provider, onChange]
   );
 
   // REST API provider handlers
   const addHeader = useCallback(() => {
-    if (!newHeaderKey.trim() || disabled || provider?.type !== 'rest') return;
+    if (!newHeaderKey.trim() || provider?.type !== 'rest') return;
     const headers = { ...(provider.headers || {}), [newHeaderKey]: newHeaderValue };
     updateProvider<RestApiProvider>({ headers });
     setNewHeaderKey('');
     setNewHeaderValue('');
-  }, [newHeaderKey, newHeaderValue, provider, updateProvider, disabled]);
+  }, [newHeaderKey, newHeaderValue, provider, updateProvider]);
 
   const removeHeader = useCallback(
     (key: string) => {
-      if (disabled || provider?.type !== 'rest') return;
+      if (provider?.type !== 'rest') return;
       const headers = { ...provider.headers };
       delete headers[key];
       updateProvider<RestApiProvider>({ headers: Object.keys(headers).length > 0 ? headers : undefined });
     },
-    [provider, updateProvider, disabled]
+    [provider, updateProvider]
   );
 
   // Executable provider handlers
   const addEnvVar = useCallback(() => {
-    if (!newEnvKey.trim() || disabled || provider?.type !== 'executable') return;
+    if (!newEnvKey.trim() || provider?.type !== 'executable') return;
     const env = { ...(provider.env || {}), [newEnvKey]: newEnvValue };
     updateProvider<ExecutableProvider>({ env });
     setNewEnvKey('');
     setNewEnvValue('');
-  }, [newEnvKey, newEnvValue, provider, updateProvider, disabled]);
+  }, [newEnvKey, newEnvValue, provider, updateProvider]);
 
   const removeEnvVar = useCallback(
     (key: string) => {
-      if (disabled || provider?.type !== 'executable') return;
+      if (provider?.type !== 'executable') return;
       const env = { ...provider.env };
       delete env[key];
       updateProvider<ExecutableProvider>({ env: Object.keys(env).length > 0 ? env : undefined });
-    },
-    [provider, updateProvider, disabled]
-  );
-
-  const handleArgsChange = useCallback(
-    (argsStr: string) => {
-      if (provider?.type !== 'executable') return;
-      // Split by commas, but preserve quoted strings
-      const args = argsStr
-        .split(',')
-        .map((a) => a.trim())
-        .filter((a) => a.length > 0);
-      updateProvider<ExecutableProvider>({ args: args.length > 0 ? args : undefined });
     },
     [provider, updateProvider]
   );
@@ -132,7 +117,6 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
           type="button"
           className={`${styles.typeButton} ${currentType === 'expression' ? styles.active : ''}`}
           onClick={() => handleTypeChange('expression')}
-          disabled={disabled}
         >
           Expression
         </button>
@@ -140,7 +124,6 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
           type="button"
           className={`${styles.typeButton} ${currentType === 'executable' ? styles.active : ''}`}
           onClick={() => handleTypeChange('executable')}
-          disabled={disabled}
         >
           Executable
         </button>
@@ -148,7 +131,6 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
           type="button"
           className={`${styles.typeButton} ${currentType === 'rest' ? styles.active : ''}`}
           onClick={() => handleTypeChange('rest')}
-          disabled={disabled}
         >
           REST API
         </button>
@@ -164,7 +146,6 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
               onChange={(e) => updateProvider<ExpressionProvider>({ expression: e.target.value })}
               placeholder="JavaScript expression with access to params"
               rows={3}
-              disabled={disabled}
             />
           </label>
           <div className={styles.helpText}>
@@ -177,7 +158,6 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
                 type="checkbox"
                 checked={provider.trusted || false}
                 onChange={(e) => updateProvider<ExpressionProvider>({ trusted: e.target.checked })}
-                disabled={disabled}
               />
               Trusted mode (full Node.js access - security risk!)
             </label>
@@ -195,18 +175,20 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
               value={provider.command}
               onChange={(e) => updateProvider<ExecutableProvider>({ command: e.target.value })}
               placeholder="Command to execute"
-              disabled={disabled}
             />
           </label>
 
           <label>
             Arguments (comma-separated):
-            <input
-              type="text"
-              value={provider.args?.join(', ') || ''}
-              onChange={(e) => handleArgsChange(e.target.value)}
+            <DelimitedInput<string[] | undefined>
+              value={provider.args}
+              parse={(text) => {
+                const args = parseCommaList(text);
+                return args.length > 0 ? args : undefined;
+              }}
+              format={formatCommaList}
+              onChange={(args) => updateProvider<ExecutableProvider>({ args })}
               placeholder="arg1, arg2, arg3"
-              disabled={disabled}
             />
           </label>
 
@@ -221,7 +203,6 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
                 })
               }
               placeholder="${workdir} or /path/to/directory"
-              disabled={disabled}
             />
           </label>
 
@@ -239,7 +220,6 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
                 { value: 'json', label: 'JSON (parse as object)' },
                 { value: 'lines', label: 'Lines (array of strings)' },
               ]}
-              disabled={disabled}
             />
           </label>
 
@@ -254,7 +234,6 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
                 })
               }
               placeholder="30000"
-              disabled={disabled}
             />
           </label>
 
@@ -281,7 +260,6 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
                       <button
                         type="button"
                         onClick={() => removeEnvVar(key)}
-                        disabled={disabled}
                         className={styles.removeButton}
                       >
                         &times;
@@ -294,16 +272,14 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
                     value={newEnvKey}
                     onChange={(e) => setNewEnvKey(e.target.value)}
                     placeholder="KEY"
-                    disabled={disabled}
                   />
                   <input
                     type="text"
                     value={newEnvValue}
                     onChange={(e) => setNewEnvValue(e.target.value)}
                     placeholder="value"
-                    disabled={disabled}
                   />
-                  <button type="button" onClick={addEnvVar} disabled={disabled || !newEnvKey.trim()}>
+                  <button type="button" onClick={addEnvVar} disabled={!newEnvKey.trim()}>
                     Add
                   </button>
                 </div>
@@ -332,7 +308,6 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
                 { value: 'DELETE', label: 'DELETE' },
                 { value: 'PATCH', label: 'PATCH' },
               ]}
-              disabled={disabled}
             />
           </label>
 
@@ -343,7 +318,6 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
               value={provider.url}
               onChange={(e) => updateProvider<RestApiProvider>({ url: e.target.value })}
               placeholder="https://api.example.com/${endpoint}"
-              disabled={disabled}
             />
           </label>
 
@@ -358,7 +332,6 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
                 })
               }
               placeholder="$.data.items"
-              disabled={disabled}
             />
           </label>
 
@@ -373,7 +346,6 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
                 })
               }
               placeholder="30000"
-              disabled={disabled}
             />
           </label>
 
@@ -381,19 +353,12 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
           {(provider.method === 'POST' || provider.method === 'PUT' || provider.method === 'PATCH') && (
             <label>
               Request Body (JSON):
-              <textarea
-                value={provider.body ? JSON.stringify(provider.body, null, 2) : ''}
-                onChange={(e) => {
-                  try {
-                    const body = e.target.value ? JSON.parse(e.target.value) : undefined;
-                    updateProvider<RestApiProvider>({ body });
-                  } catch {
-                    // Invalid JSON, ignore
-                  }
-                }}
+              <JsonTextarea
+                value={provider.body}
+                onChange={(body) => updateProvider<RestApiProvider>({ body })}
+                errorClassName={styles.validationError}
                 placeholder='{"key": "${value}"}'
                 rows={4}
-                disabled={disabled}
               />
             </label>
           )}
@@ -421,7 +386,6 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
                       <button
                         type="button"
                         onClick={() => removeHeader(key)}
-                        disabled={disabled}
                         className={styles.removeButton}
                       >
                         &times;
@@ -434,20 +398,14 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
                     value={newHeaderKey}
                     onChange={(e) => setNewHeaderKey(e.target.value)}
                     placeholder="Header-Name"
-                    disabled={disabled}
                   />
                   <input
                     type="text"
                     value={newHeaderValue}
                     onChange={(e) => setNewHeaderValue(e.target.value)}
                     placeholder="value"
-                    disabled={disabled}
                   />
-                  <button
-                    type="button"
-                    onClick={addHeader}
-                    disabled={disabled || !newHeaderKey.trim()}
-                  >
+                  <button type="button" onClick={addHeader} disabled={!newHeaderKey.trim()}>
                     Add
                   </button>
                 </div>
@@ -460,4 +418,3 @@ export const ProviderEditor: React.FC<ProviderEditorProps> = ({
   );
 };
 
-export default ProviderEditor;

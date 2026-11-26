@@ -123,7 +123,8 @@ describe('empty-response retry', () => {
   });
   afterAll(() => __setSharedTokenCalibrationStore(null));
 
-  it('applies configured transient retries to base providers without stacking failed history', async () => {
+  it('does not run a failed turn again: transient retries are per request, inside the provider', async () => {
+    // Re-running the turn from its prompt would run its tool rounds again.
     const provider = new TransientProvider();
     provider.setRetryPolicy({
       maxRetries: 1,
@@ -133,9 +134,8 @@ describe('empty-response retry', () => {
       useJitter: false,
     });
 
-    await expect(provider.execute('go')).resolves.toMatchObject({ content: 'recovered' });
-    expect(provider.attempts).toBe(2);
-    expect(provider.historyLengths).toEqual([0, 0]);
+    await expect(provider.execute('go')).rejects.toThrow('Request timed out.');
+    expect(provider.attempts).toBe(1);
   });
   it('retries an empty completion and returns the first real one', async () => {
     const p = new ScriptedProvider([empty, real]);

@@ -2,12 +2,10 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
 import type { SubagentEvent } from '@syndatis-agent/core/lib/subagent-host';
-import { appendKnowledgeContext } from '@syndatis-agent/core/plugins/builtin/knowledge-base/index';
-import { SkillContext } from '@syndatis-agent/core/plugins/builtin/knowledge-base/skills-context';
-import { ConnectionInactiveError, ConnectionService } from '@syndatis-agent/core/services';
+import { SkillContext, type SkillContextOptions } from '@syndatis-agent/core/plugins/builtin/knowledge-base/skills-context';
+import { ConnectionService, inactiveConnectionError } from '@syndatis-agent/core/services';
 import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
 import { todoDigestFor, withTodoDigest, type TodoRun } from '@syndatis-agent/core/services/todo/index';
-import { isConnectionActive } from '@syndatis-agent/core/types/connection';
 import type { ChatGoal, CodingSessionParams, HumanInputOption } from '@syndatis-agent/session-view';
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
@@ -18,17 +16,19 @@ import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
 import { codexSkipGitCheckReason } from '../services/coding/git-check.js';
 import { nativeRepoSkillKinds } from '../services/coding/repo-skills.js';
 import { CLAUDE_READ_ONLY_TOOLS, CodingInput, runCodingAgent, type CodingRunner, type CodingSettingsChange } from '../services/coding/runner.js';
+import { storedTimeMs } from '../services/sqlite-time.js';
 import { codingTodoRun } from '../services/TodoService.js';
 
-import { afterTurn, changeGoal, type GoalChange } from './chat-goal.js';
+import { afterTurn, changeGoal, goalUpdatedEvent, withoutStop, type GoalChange } from './chat-goal.js';
 import {
   CLAUDE_GOAL_CLEAR, claudeGoalFromStatus, claudeTranscriptPath, CODEX_GOAL_STATUS, codexGoalFromThread,
   codexGoalRequest, goalCheckReason, goalCommand, isGoalCommand, parseGoalCommand, readClaudeGoalStatus, type CodexThreadGoal,
 } from './coding-goal.js';
-import { deliveredMessage, DeliveryQueue, deliveryRequestOf, type DeliveryRequest, type PendingDelivery, type QueuedMessage } from './delivery-queue.js';
+import { deliveredMessage, deliveryMarks, DeliveryQueue, deliveryRequestOf, REFLECTION_NOTE, type DeliveryRequest, type PendingDelivery, type QueuedMessage } from './delivery-queue.js';
 import { EventJournal, SESSION_MEMORY_BYTES, SESSION_MEMORY_EVENTS } from './event-journal.js';
+import { PendingInput } from './pending-input.js';
 import { RepoSkillReviewer } from './repo-skill-review.js';
-import { Session, SessionConflictError } from './Session.js';
+import { Session, SessionConflictError, type ShutdownOptions } from './Session.js';
 import type { SessionEvent, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
 
 /**
@@ -65,16 +65,13 @@ interface RunExtras {
   note?: string;
 }
 
-/** How a reflection chat's nudge is introduced to the CLI. */
-const REFLECTION_NOTE = '[A note from a reflection chat the user opened on this conversation]';
-
 /** What a CLI chat is called until it is given a title. */
-export function untitledCodingChat(provider: CodingSessionParams['provider']): string {
+function untitledCodingChat(provider: CodingSessionParams['provider']): string {
   return provider === 'codex' ? 'Codex chat' : 'Claude Code chat';
 }
 
 /** Whether `title` is a real name rather than the placeholder stored for an untitled CLI chat. */
-export function isCodingChatTitled(title: string | undefined | null): title is string {
+function isCodingChatTitled(title: string | undefined | null): title is string {
   return !!title?.trim() && title !== untitledCodingChat('codex') && title !== untitledCodingChat('claude-code');
 }
 
@@ -123,7 +120,15 @@ export class CodingSession extends Session {
    * background work in flight; `idle` is true between its turns, when a new
    * message goes into the same run instead of starting another.
    */
-  private live?: { input: CodingInput; idle: boolean; background: string[] };
+  private live?: { input: CodingInput; idle: boolean; background: string[]; ready: Promise<void> };
+  /** Inputs being prepared one at a time: preparing reads the skill delta the last preparation left. */
+  private preparing: Promise<unknown> = Promise.resolve();
+  /**
+   * Set when the stored status said a turn was running: the restart cut it
+   * off, and the constructor closed it as interrupted. Saved by whoever
+   * restores the session, or each resume would report the restart again.
+   */
+  readonly interruptedOnRestore: boolean = false;
   /** The status last announced to clients; see {@link emitStatus}. */
   private statusSent?: SessionStatus;
   /** See CodingRun.idleEndMs: set for an unattended (delegated) session. */
@@ -132,10 +137,12 @@ export class CodingSession extends Session {
   private checkpoint?: NodeJS.Timeout;
   private closed = false;
   private permissionQueue: Promise<unknown> = Promise.resolve();
-  // One pending human-input request at a time. `settle` resolves the awaiting
-  // caller with the chosen option's name (or null when aborted/dismissed);
-  // `valid` is the set of option names the caller will accept.
-  private pending?: { event: SessionEvent; settle: (option: string | null) => void; valid: Set<string> };
+  /** The one question open at a time (a permission prompt, a question of the CLI's, the skill review). */
+  private readonly question = new PendingInput({
+    id: this.id, touch: (status) => this.touch(status), emit: (event) => this.emit(event),
+    onAsked: (withdraw) => { void this.persist().catch(withdraw); },
+    onAnswered: () => this.emitStatus('running'),
+  });
   /** Writes this session's events to the store as they happen. */
   private readonly journal: EventJournal;
   /** Set once an automatic title has been asked for: it is asked for once per load. */
@@ -177,10 +184,13 @@ export class CodingSession extends Session {
     this._status = seed?.state?.status ?? 'idle';
     this.error = seed?.state?.error;
     this._goal = seed?.goal ?? null;
-    if (seed?.createdAt) this.createdAt.setTime(parseDate(seed.createdAt));
-    if (seed?.updatedAt) this._updatedAt = new Date(parseDate(seed.updatedAt));
+    const created = storedTimeMs(seed?.createdAt);
+    const updated = storedTimeMs(seed?.updatedAt);
+    if (created) this.createdAt.setTime(created);
+    if (updated) this._updatedAt = new Date(updated);
     if (seed?.events?.length) this.sseInstrumentation.importLog(seed.events, { persisted: true });
     if (this._status === 'running' || this._status === 'waiting-input') {
+      this.interruptedOnRestore = true;
       this.touch('interrupted');
       this.error = 'The server restarted during this turn. Review the transcript before continuing.';
       this.emit({ type: 'notice', data: { level: 'error', ephemeral: true, message: this.error } });
@@ -189,6 +199,7 @@ export class CodingSession extends Session {
     } else if (seed?.state?.background?.length) {
       // The turn had ended, but the process running its background work
       // went down with the server.
+      this.interruptedOnRestore = true;
       this.touch('interrupted');
       this.error = `The server restarted while background work was still running (${seed.state.background.join('; ')}). ` +
         'It was stopped; ask the agent to resume it.';
@@ -277,17 +288,6 @@ export class CodingSession extends Session {
       : { level: 'info', message: 'Model and effort changes apply from the next turn.' } });
   }
 
-  /**
-   * Set when this chat's connection has been deactivated. The chat is still
-   * opened; its turns refuse, as a chat on a deactivated text connection's do,
-   * rather than start the CLI on a plan the user switched off.
-   */
-  private async inactiveConnection(): Promise<ConnectionInactiveError | undefined> {
-    if (!this.params.connectionId) return undefined;
-    const connection = await ConnectionService.getConnection(this.params.connectionId).catch(() => null);
-    return connection && !isConnectionActive(connection) ? new ConnectionInactiveError(connection) : undefined;
-  }
-
   addNotice(message: string): void { this.emit({ type: 'notice', data: { level: 'info', message } }); }
 
   sendMessage(content: string, _attachments?: unknown, options?: Record<string, unknown>): Promise<void> {
@@ -342,6 +342,9 @@ export class CodingSession extends Session {
     const item = this.deliveries.add(content, request.mode, { from: request.from, cancellable: !claude });
     const text = request.from === 'reflection' ? `${REFLECTION_NOTE}\n${content}` : content;
     const prompt = request.mode === 'steer' ? text : (await this.prepareInput(text)).prompt;
+    // Not ahead of the run's own prompt: a run still starting (the
+    // repository-skill review, preparing its input) pushes that first.
+    await this.live?.ready;
     if (!this.deliveries.get(item.id)) return;
     const live = this.live;
     // The turn ended while it was being prepared (a live run between turns):
@@ -387,7 +390,7 @@ export class CodingSession extends Session {
       const live = this.live;
       const active = this.active;
       this.live.idle = false;
-      return this.inactiveConnection().then((inactive) => {
+      return inactiveConnectionError(this.params.connectionId).then((inactive) => {
         if (!inactive) return preparedPrompt !== undefined ? { prompt: preparedPrompt } : this.prepareInput(extras.note ? `${extras.note}\n${content}` : content);
         live.idle = true;
         this.addMessage('user', content, extras.delivered);
@@ -445,10 +448,16 @@ export class CodingSession extends Session {
     this.nextRunIsReminder = false;
     this.turnToolCalls = 0;
     // A new turn lifts the hold a stop put on the goal's continuations.
-    if (this._goal?.stoppedAt) {
-      const { stoppedAt: _lifted, ...goal } = this._goal;
-      void this.applyGoal(goal, 'system', { quiet: true });
-    }
+    if (this._goal?.stoppedAt) void this.applyGoal(withoutStop(this._goal), 'system', { quiet: true });
+  }
+
+  private skillOptions(): SkillContextOptions {
+    return {
+      visibleTo: { projectId: this.params.projectId, taskId: this.params.taskId },
+      workingDirectory: this.params.projectDirectory, sessionId: this.id,
+      repoSkills: { excludeKinds: nativeRepoSkillKinds(this.params.provider, this.params.access) },
+      notice: (message) => this.emit({ type: 'executor_notice', data: { kind: 'skill_applied', message } }),
+    };
   }
 
   /**
@@ -457,22 +466,22 @@ export class CodingSession extends Session {
    * input (never into the system prompt), so a run resumed after a restart or
    * a compaction reads the list as it is.
    */
-  private async prepareInput(content: string): Promise<{ prompt: string; todo?: TodoRun }> {
+  private prepareInput(content: string): Promise<{ prompt: string; todo?: TodoRun }> {
+    const next = this.preparing.then(() => this.prepareOne(content));
+    this.preparing = next.catch(() => {});
+    return next;
+  }
+
+  private async prepareOne(content: string): Promise<{ prompt: string; todo?: TodoRun }> {
     // A /goal command goes as written: anything appended would become part of the goal.
     if (isGoalCommand(content)) {
+      await this.skills.bind(this.skillOptions());
       const todo = await this.todoRun();
       return { prompt: content.trim(), ...(todo ? { todo } : {}) };
     }
-    await this.skills.prepare(content, {
-      visibleTo: { projectId: this.params.projectId, taskId: this.params.taskId },
-      workingDirectory: this.params.projectDirectory, sessionId: this.id,
-      // The repository's skills the CLI lists itself are held to the user's
-      // decisions in the runner (services/coding/repo-skills.ts).
-      repoSkills: { excludeKinds: nativeRepoSkillKinds(this.params.provider, this.params.access) },
-      notice: (message) => this.emit({ type: 'executor_notice', data: { kind: 'skill_applied', message } }),
-    });
+    const { delta } = await this.skills.prepareTurn(content, this.skillOptions());
     const todo = await this.todoRun();
-    const prompt = appendKnowledgeContext(content, undefined, { protocol: false, skills: this.skills.delta }).prompt;
+    const prompt = delta ? `${content}\n\n<knowledge-skills>\n${delta}\n</knowledge-skills>` : content;
     return { prompt: withTodoDigest(prompt, await todoDigestFor(todo)), ...(todo ? { todo } : {}) };
   }
 
@@ -490,7 +499,9 @@ export class CodingSession extends Session {
   private async runTurn(content: string, preparedPrompt?: string, extras: RunExtras = {}): Promise<void> {
     const signal = this.controller!.signal;
     const input = new CodingInput();
-    this.live = { input, idle: false, background: [] };
+    let markReady!: () => void;
+    const ready = new Promise<void>((resolve) => { markReady = resolve; });
+    this.live = { input, idle: false, background: [], ready };
     const firstRun = !this.messages.some((m) => m.role === 'user');
     // A run started for a goal has no message of its own: Codex pursues the goal.
     if (!extras.goal) this.addMessage('user', content, extras.delivered);
@@ -502,7 +513,7 @@ export class CodingSession extends Session {
     }
     try {
       await this.persist();
-      const inactive = await this.inactiveConnection();
+      const inactive = await inactiveConnectionError(this.params.connectionId);
       if (inactive) throw inactive;
       // A session the user started puts the repository's unreviewed skills to
       // them first. One started by an agent never asks: a delegate's questions
@@ -514,11 +525,13 @@ export class CodingSession extends Session {
       }
       // A message handed over by a live run that had just closed comes prepared;
       // who the run is for the TODO is read again either way.
+      if (extras.goal) await this.skills.bind(this.skillOptions());
       const prepared = extras.goal ? { prompt: '', todo: await this.todoRun() }
         : preparedPrompt !== undefined ? { prompt: preparedPrompt, todo: await this.todoRun() }
           : await this.prepareInput(extras.note ? `${extras.note}\n${content}` : content);
       const prompt = prepared.prompt;
       if (!extras.goal) input.push(prompt);
+      markReady();
       const skipReason = this.params.provider === 'codex'
         ? await codexSkipGitCheckReason(this.params.projectDirectory, this.params.skipGitRepoCheck) : undefined;
       if (skipReason) this.emit({ type: 'notice', data: { level: 'info', message:
@@ -535,14 +548,14 @@ export class CodingSession extends Session {
       this.error = error instanceof Error ? error.message : String(error);
       if (!signal.aborted) this.emit({ type: 'error', data: { message: this.error } });
     } finally {
+      markReady();
       input.close();
       this.live = undefined;
       // What the run took through the knowledge bridge, it gives back.
       releaseSessionHardware(this.id);
       if (this.checkpoint) clearTimeout(this.checkpoint);
       this.checkpoint = undefined;
-      this.pending?.settle(null);
-      this.pending = undefined;
+      this.question.cancel();
       this.emit({ type: 'human_input_received', data: {} });
       this.emit({ type: 'done', data: { status: this.status } });
       await this.persist();
@@ -552,6 +565,24 @@ export class CodingSession extends Session {
   setScope(scope: { projectId: string; taskId: string }): void {
     this.params.projectId = scope.projectId;
     this.params.taskId = scope.taskId;
+  }
+
+  /**
+   * Work in `directory` from the next run on; the caller stores it with the
+   * session (agent_config.projectDirectory). Refused while a run is live, since
+   * its CLI works where it started, and for a Claude Code chat that already
+   * has a conversation: Claude Code keeps a conversation's transcript under
+   * the directory it started in (claudeTranscriptPath), so a resume from
+   * another one would not find it.
+   */
+  setWorkingDirectory(directory: string): void {
+    if (directory === this.params.projectDirectory) return;
+    if (this.closed) throw new SessionConflictError('This session is closed.');
+    if (this.active || this.live) throw new SessionConflictError('This chat is running: stop it, or wait for its run to end, then change its directory.');
+    if (this.params.provider === 'claude-code' && this.providerSessionId) {
+      throw new SessionConflictError(`Claude Code keeps this conversation in ${this.params.projectDirectory}: start a new chat in ${directory} instead.`);
+    }
+    this.params.projectDirectory = directory;
   }
 
   async setTitle(title: string): Promise<void> {
@@ -582,11 +613,7 @@ export class CodingSession extends Session {
   private addMessage(role: 'user' | 'assistant', content: string, delivered?: Record<string, unknown>): void {
     const message: SessionMessage = { role, content, timestamp: new Date().toISOString() };
     this.messages.push(message);
-    const marks = delivered ? {
-      ...(delivered.queueId ? { queueId: delivered.queueId, delivery: delivered.delivery } : {}),
-      ...(delivered.from ? { from: delivered.from } : {}),
-    } : {};
-    this.emit({ type: role === 'user' ? 'message_user' : 'message_assistant', data: { ...message, ...marks } });
+    this.emit({ type: role === 'user' ? 'message_user' : 'message_assistant', data: { ...message, ...deliveryMarks(delivered) } });
   }
 
   private receive(event: SessionEvent): void {
@@ -661,9 +688,8 @@ export class CodingSession extends Session {
   }
 
   /**
-   * Announce the status, only when it changed. Sent after every event, it put
-   * 25,000 identical "running" events into one delegate's log: half of its
-   * 50,000-event history, and every one of them stored and replayed.
+   * Announce the status, only when it changed: sent after every event, it
+   * would fill a long run's stored log with identical status events.
    */
   private emitStatus(status: SessionStatus = this.status): void {
     if (status === this.statusSent) return;
@@ -680,30 +706,8 @@ export class CodingSession extends Session {
   private requestInput(signal: AbortSignal, build: (id: string) => { prompt: string; options: HumanInputOption[] }): Promise<string | null> {
     const request = this.permissionQueue.then(() => {
       if (signal.aborted) return null;
-      const id = randomUUID();
-      return new Promise<string | null>((resolve) => {
-        let done = false;
-        const settle = (option: string | null) => {
-          if (done) return;
-          done = true;
-          signal.removeEventListener('abort', abort);
-          this.pending = undefined;
-          this.touch('running');
-          this.emit({ type: 'human_input_received', data: {} });
-          this.emitStatus('running');
-          resolve(option);
-        };
-        const abort = () => settle(null);
-        const { prompt, options } = build(id);
-        const event: SessionEvent = { type: 'human_input_required', data: {
-          executionId: this.id, prompt, options,
-        } };
-        this.pending = { event, settle, valid: new Set(options.map((o) => o.name)) };
-        signal.addEventListener('abort', abort, { once: true });
-        this.touch('waiting-input');
-        this.emit(event);
-        void this.persist().catch(() => settle(null));
-      });
+      const { prompt, options } = build(randomUUID());
+      return this.question.ask(prompt, options, signal);
     });
     this.permissionQueue = request;
     return request;
@@ -728,13 +732,10 @@ export class CodingSession extends Session {
    */
   endIdleRunsAfter(ms: number): void { this.idleEndMs = ms; }
 
-  getPendingInput(): SessionEvent | undefined { return this.pending?.event; }
+  getPendingInput(): SessionEvent | undefined { return this.question.event; }
 
   provideInput(option: string): boolean {
-    const pending = this.pending;
-    if (!pending || !pending.valid.has(option)) return false;
-    pending.settle(option);
-    return true;
+    return this.question.provide(option);
   }
 
   interrupt(): void {
@@ -948,12 +949,8 @@ export class CodingSession extends Session {
     const previous = this._goal;
     if (goal === previous) return;
     this._goal = goal;
-    // A visible change (set, state, outcome, hold) goes into the transcript;
-    // a quiet one (a stop's hold lifted) reaches clients without a line in
-    // the flow; counters alone send nothing.
-    if (previous?.state !== goal?.state || previous?.text !== goal?.text || previous?.outcome !== goal?.outcome || !!previous?.stoppedAt !== !!goal?.stoppedAt) {
-      this.emit({ type: 'goal_updated', data: { goal, previousState: previous?.state ?? 'off', by, ...(options.quiet ? { silent: true } : {}) } });
-    }
+    const event = goalUpdatedEvent(previous, goal, by, options.quiet);
+    if (event) this.emit(event);
     try {
       if (!this.initialized) await this.persist();
       const write = this.writes.then(() => this.history.setGoal(this.id, goal));
@@ -965,14 +962,18 @@ export class CodingSession extends Session {
   }
 
   isQuiescent(): boolean {
-    return !this.live && !this.pending && !this.checkpoint && this._status !== 'running' && this._status !== 'waiting-input' && this.deliveries.size === 0;
+    return !this.live && !this.question.event && !this.checkpoint && this._status !== 'running' && this._status !== 'waiting-input' && this.deliveries.size === 0;
   }
 
   async flush(): Promise<void> {
     await this.persist();
+    // persist() logs a failed event write and carries on; a flush must not.
+    await this.journal.flush();
   }
 
-  async shutdown(): Promise<void> {
+  async shutdown(options: ShutdownOptions = {}): Promise<void> {
+    // Unloading, the last save comes first: one that fails leaves the session open.
+    if (options.unloading) await this.journal.flush();
     this.closed = true;
     this.interrupt();
     await this.active;
@@ -980,8 +981,4 @@ export class CodingSession extends Session {
     await this.skills.dispose().catch(() => {});
     this.sseInstrumentation.closeAll();
   }
-}
-
-function parseDate(value: string): number {
-  return Date.parse(value.includes('T') ? value : value.replace(' ', 'T') + 'Z');
 }

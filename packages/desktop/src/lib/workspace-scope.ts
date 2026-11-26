@@ -10,16 +10,16 @@
  * A DIRECTORY IS NOT A PROJECT. Nothing here reads `projectDirectory`; the
  * two are independent and the launcher keeps them so.
  */
-import type { ProjectWithTasks, Task, WorkspaceScope } from './api';
+import { GENERAL_PROJECT_ID, defaultTaskId } from '@syndatis-agent/session-view';
 
-/** Mirrors the server's built-in ids; see core's WorkspaceRegistry. */
-export const GENERAL_PROJECT_ID = 'general';
+import type { ProjectWithTasks, Task, WorkspaceScope } from './api';
+import { settingsStorage } from './local-setting';
+
+export { GENERAL_PROJECT_ID, defaultTaskId };
+
+/** The server's built-in names; the ids come from session-view (core's WorkspaceRegistry). */
 const GENERAL_PROJECT_NAME = 'General';
 const DEFAULT_TASK_NAME = 'Default';
-
-export function defaultTaskId(projectId: string): string {
-  return `${projectId}:default`;
-}
 
 /**
  * Sentinel option values for the inline "create one" entries in the pickers.
@@ -37,16 +37,7 @@ export interface RememberedScope {
 const PROJECT_KEY = 'syndatis.launcher.projectId';
 const TASK_KEY = 'syndatis.launcher.taskId';
 
-/**
- * Node 22 exposes a localStorage GLOBAL whose methods are undefined unless
- * the process was started with --localstorage-file, so the classic `typeof`
- * guard passes and the call then throws. Probe the method itself.
- */
-function storage(): Storage | null {
-  return typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function'
-    ? localStorage
-    : null;
-}
+const storage = settingsStorage;
 
 export function readRememberedScope(): RememberedScope {
   const store = storage();

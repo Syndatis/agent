@@ -126,6 +126,11 @@
         "category": "Syndatis"
       },
       {
+        "command": "syndatis.clearApiKey",
+        "title": "Clear Stored API Key",
+        "category": "Syndatis"
+      },
+      {
         "command": "syndatis.refresh",
         "title": "Refresh",
         "category": "Syndatis",
@@ -716,7 +721,7 @@
         },
         {
           "command": "syndatis.session.move",
-          "when": "view == syndatis.sessions && viewItem =~ /^session\\b/",
+          "when": "view == syndatis.sessions && viewItem =~ /^session\\./",
           "group": "1_modify@0"
         },
         {
@@ -731,7 +736,7 @@
         },
         {
           "command": "syndatis.renameSession",
-          "when": "view == syndatis.sessions && viewItem =~ /^session\\b/",
+          "when": "view == syndatis.sessions && viewItem =~ /^session\\./",
           "group": "inline@0"
         },
         {
@@ -741,7 +746,7 @@
         },
         {
           "command": "syndatis.generateSessionTitle",
-          "when": "view == syndatis.sessions && viewItem =~ /^session\\b/",
+          "when": "view == syndatis.sessions && viewItem =~ /^session\\.chat\\b/",
           "group": "1_modify@1"
         },
         {
@@ -975,6 +980,10 @@
           "when": "false"
         },
         {
+          "command": "syndatis.deleteSession",
+          "when": "false"
+        },
+        {
           "command": "syndatis.project.rename",
           "when": "false"
         },
@@ -1116,7 +1125,7 @@
     "watch": "node esbuild.mjs --watch",
     "check-types": "tsc --noEmit",
     "lint": "eslint -c ../../eslint.config.cjs src test",
-    "package": "node esbuild.mjs --production && vsce package --no-dependencies --out dist/syndatis-vscode-0.0.1.vsix",
+    "package": "node esbuild.mjs --production && vsce package --no-dependencies --out dist/",
     "deploy:theia": "node scripts/deploy-theia.mjs",
     "test": "vitest run --passWithNoTests",
     "test:run": "vitest run --passWithNoTests",

@@ -41,13 +41,13 @@ vi.setConfig({ testTimeout: 30_000 });
 
 /** How much bigger the simulated provider's tokeniser is than TikToken. */
 const PROVIDER_RATIO = 1.5;
-/** Real model context size in tokens (matches the user's Syndatis endpoint). */
+/** Real model context size in tokens. */
 const REAL_WINDOW = 130_000;
 /** Per the connection: user declared budget, also the planning target. */
 const CONFIGURED_BUDGET = 120_000;
 
 /**
- * Fake executor that mimics the Syndatis provider:
+ * Fake executor that mimics a provider with a bigger tokeniser:
  *   - Reports usage.prompt_tokens = ceil(RATIO * ourTikTokenEstimate),
  *     so the calibration store can converge on RATIO.
  *   - Hard-rejects when the real prompt exceeds REAL_WINDOW (mimics

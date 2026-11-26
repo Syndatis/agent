@@ -9,8 +9,7 @@
  *
  * Usage:  node scripts/deploy-theia.mjs [--dir <deployedPlugins path>]
  *
- * Restart the backend afterwards to pick it up:
- *   systemctl --user restart theia-server
+ * Restart the Theia backend afterwards to pick it up.
  */
 import { cp, mkdir, readFile, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -52,4 +51,4 @@ for (const entry of payload) {
 }
 
 console.log(`Deployed to ${target}`);
-console.log('Restart Theia to load it:  systemctl --user restart theia-server');
+console.log('Restart the Theia backend to load it.');

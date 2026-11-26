@@ -153,27 +153,37 @@ describe('the near-duplicate sweep', () => {
     const llama = { scope: 'project' as const, scopeId: 'llama' };
     const rpg = { scope: 'project' as const, scopeId: 'rpg' };
     const llamaTask = { scope: 'task' as const, scopeId: 'llama:kv' };
+    const rpgTask = { scope: 'task' as const, scopeId: 'rpg:ui' };
     const inLlama = await kb.add(claim({ ...llama, title: 'llama' }));
-    await kb.add(claim({ ...rpg, title: 'rpg' }));
-    await kb.add(claim({ ...llamaTask, title: 'llama task' }));
+    const inRpg = await kb.add(claim({ ...rpg, title: 'rpg' }));
+    const inLlamaTask = await kb.add(claim({ ...llamaTask, title: 'llama task' }));
+    await kb.add(claim({ ...rpgTask, title: 'rpg task' }));
 
     const state = emptyConsolidationState();
     await sweepAt(state, minutes(10));
-    // Two projects, and a project and a task: no reader sees both of either pair.
-    expect(state.pairs).toEqual([]);
+    // Two projects, or a task and another project, never meet; a project and
+    // one of its own tasks do: a session in that task reads both.
+    const pairOf = (p: { a: { id: string }; b: { id: string } }) => [p.a.id, p.b.id].sort().join('|');
+    expect(state.pairs.map(pairOf).sort()).toEqual([
+      [inLlama.id, inLlamaTask.id].sort().join('|'),
+      [inRpg.id, (await kb.query({ includeAllScopes: true, scope: 'task', scopeId: 'rpg:ui' }))[0].id].sort().join('|'),
+    ].sort());
+    const llamaCluster = state.clusters.find((c) => c.members.some((m) => m.id === inLlama.id))!;
+    // The run must stand in the task to see both.
+    expect(llamaCluster).toMatchObject({ scope: 'task', scopeId: 'llama:kv' });
 
-    // A global entry can be read with any of them; it joins ONE of them.
+    // A global entry can be read with any of them; it joins ONE cluster, never
+    // putting two projects together.
     vi.setSystemTime(minutes(20));
     const global = await kb.add(claim({ title: 'global', content: `${PAGED} everywhere` }));
     await sweepAt(state, minutes(30));
-    expect(state.pairs).toHaveLength(3);
-    expect(state.clusters).toHaveLength(1);
-    const [cluster] = state.clusters;
-    expect(cluster.members).toHaveLength(2);
-    expect(cluster.members.map((m) => m.id)).toContain(global.id);
-    expect(cluster.scope).not.toBe('global');
-    if (cluster.scope === 'project' && cluster.scopeId === 'llama') {
-      expect(cluster.members.map((m) => m.id)).toContain(inLlama.id);
+    expect(state.pairs).toHaveLength(6);
+    expect(state.clusters).toHaveLength(2);
+    expect(state.clusters.filter((c) => c.members.some((m) => m.id === global.id))).toHaveLength(1);
+    for (const cluster of state.clusters) {
+      const projects = new Set(cluster.members.filter((m) => m.scopeId).map((m) => m.scopeId!.split(':')[0]));
+      expect(projects.size).toBe(1);
+      expect(cluster.scope).toBe('task');
     }
   });
 
@@ -332,6 +342,24 @@ describe('the state file', () => {
     // Held for longer than any sweep takes: taken over.
     states.update((s) => { s.locks = { sweep: { pid: process.ppid, at: minutes(-24 * 60).toISOString() } }; });
     expect(states.tryLock('sweep')).toBe(true);
+  });
+
+  it('takes the lock with a file created exclusively, so two processes cannot both read it free', () => {
+    const file = path.join(dir, 'consolidation.json');
+    const states = new ConsolidationStateStore(file);
+    // Another live process (our parent) took the lock file a moment ago and
+    // has not recorded it in the state yet.
+    fs.writeFileSync(`${file}.sweep.lock`, JSON.stringify({ pid: process.ppid, at: new Date().toISOString() }));
+    expect(states.tryLock('sweep')).toBe(false);
+    expect(states.load().locks?.sweep).toBeUndefined();
+
+    // A lock file left by a process that is gone is taken over, and given up on unlock.
+    fs.writeFileSync(`${file}.sweep.lock`, JSON.stringify({ pid: 2_147_483_646, at: new Date().toISOString() }));
+    expect(states.tryLock('sweep')).toBe(true);
+    expect(JSON.parse(fs.readFileSync(`${file}.sweep.lock`, 'utf8')).pid).toBe(process.pid);
+    states.unlock('sweep');
+    expect(fs.existsSync(`${file}.sweep.lock`)).toBe(false);
+    expect(fs.readdirSync(dir).filter((f) => f.endsWith('.tmp'))).toEqual([]);
   });
 });
 

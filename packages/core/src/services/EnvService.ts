@@ -17,14 +17,13 @@ import { ensurePrivateDirectory, writePrivateFileSync } from './secure-files.js'
  *  - TEST_TIMEOUT           — integration-test timeout in ms
  *  - PROJECT_ROOT           — default project directory pre-filled in the
  *    chat launcher (every chat operates within a project directory)
- *  - OPENAI_API_KEY / ANTHROPIC_API_KEY / MISTRAL_API_KEY /
- *    GEMINI_API_KEY        — provider-specific keys (also respected by
- *    their respective executors via process.env)
+ *  - MISTRAL_API_KEY       — the key a Mistral executor falls back to when
+ *    its connection has none. The other providers' fallback keys
+ *    (OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY) are read from
+ *    process.env only; nothing copies this file into process.env.
  *
  * The file is parsed on demand (not cached) so edits pick up without a
- * process restart during tests. Entries also override process.env so
- * SDKs that read env directly (OpenAI, Anthropic, Mistral, Google)
- * continue to work.
+ * process restart. `get` prefers the file's value over process.env.
  */
 export class EnvService {
   /**

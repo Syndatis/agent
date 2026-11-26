@@ -114,6 +114,13 @@ describe('a Codex run through the app-server', () => {
     expect(typed(events, 'message_assistant').map((m) => m.content)).toContain('approval: decline');
   });
 
+  it('joins the argv of a legacy approval request into one command line', async () => {
+    const asked: Array<Record<string, unknown>> = [];
+    const { run } = start('This legacy call needs approval', {}, async (_tool: string, args: Record<string, unknown>) => { asked.push(args); return true; });
+    await run;
+    expect(asked).toEqual([expect.objectContaining({ command: 'rm -rf build' })]);
+  });
+
   it('a working directory that is gone fails the run, not the server', async () => {
     const { run } = start('Hello', { projectDirectory: join(dir, 'gone') });
     await expect(run).rejects.toThrow(/Could not start Codex/);

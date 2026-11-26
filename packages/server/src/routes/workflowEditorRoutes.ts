@@ -1,8 +1,8 @@
 import type { Request } from 'express';
 import { Router } from 'express';
 
+import { initSSE, sendSSE } from '../server/sse.js';
 import type { SessionManager } from '../sessions/SessionManager.js';
-import { initSSE } from '../types/external-agent.js';
 
 import { requireAuth } from './auth.js';
 
@@ -19,23 +19,19 @@ export function createWorkflowEditorRouter(manager: SessionManager): Router {
   const router = Router();
   router.use(requireAuth);
 
-  router.post('/', async (req, res, next) => {
-    try {
-      const { connectionId, baseWorkflowId, draftName } = req.body ?? {};
-      if (!connectionId || typeof connectionId !== 'string') {
-        res.status(400).json({ error: 'connectionId is required and must be a string.' });
-        return;
-      }
-      const id = await manager.createWorkflowEditorSession({
-        connectionId,
-        baseWorkflowId: typeof baseWorkflowId === 'string' ? baseWorkflowId : undefined,
-        draftName: typeof draftName === 'string' ? draftName : undefined,
-      });
-      const session = manager.getEditorSession(id);
-      res.status(201).json({ id, snapshot: session?.getSnapshot() });
-    } catch (err) {
-      next(err);
+  router.post('/', async (req, res) => {
+    const { connectionId, baseWorkflowId, draftName } = req.body ?? {};
+    if (!connectionId || typeof connectionId !== 'string') {
+      res.status(400).json({ error: 'connectionId is required and must be a string.' });
+      return;
     }
+    const id = await manager.createWorkflowEditorSession({
+      connectionId,
+      baseWorkflowId: typeof baseWorkflowId === 'string' ? baseWorkflowId : undefined,
+      draftName: typeof draftName === 'string' ? draftName : undefined,
+    });
+    const session = manager.getEditorSession(id);
+    res.status(201).json({ id, snapshot: session?.getSnapshot() });
   });
 
   router.get('/:id', (req, res) => {
@@ -99,39 +95,31 @@ export function createWorkflowEditorRouter(manager: SessionManager): Router {
     res.status(200).json({ snapshot: session.getSnapshot() });
   });
 
-  router.post('/:id/save', async (req, res, next) => {
-    try {
-      const session = manager.getEditorSession(req.params.id);
-      if (!session) {
-        res.status(404).json({ error: `Editor session '${req.params.id}' not found.` });
-        return;
-      }
-      const { id } = req.body ?? {};
-      const { id: finalId, path: filePath } = await session.save(typeof id === 'string' ? id : undefined);
-      res.status(200).json({ id: finalId, path: filePath, snapshot: session.getSnapshot() });
-    } catch (err) {
-      next(err);
+  router.post('/:id/save', async (req, res) => {
+    const session = manager.getEditorSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: `Editor session '${req.params.id}' not found.` });
+      return;
     }
+    const { id } = req.body ?? {};
+    const { id: finalId, path: filePath } = await session.save(typeof id === 'string' ? id : undefined);
+    res.status(200).json({ id: finalId, path: filePath, snapshot: session.getSnapshot() });
   });
 
-  router.post('/:id/test-run', async (req, res, next) => {
-    try {
-      const session = manager.getEditorSession(req.params.id);
-      if (!session) {
-        res.status(404).json({ error: `Editor session '${req.params.id}' not found.` });
-        return;
-      }
-      const { params, title, connectionId, model, effort } = req.body ?? {};
-      const sessionId = await manager.testRunEditorDraft(req.params.id, {
-        params: params && typeof params === 'object' ? (params as Record<string, unknown>) : undefined,
-        title: typeof title === 'string' ? title : undefined,
-        connectionId: typeof connectionId === 'string' ? connectionId : undefined,
-        model, effort,
-      });
-      res.status(201).json({ sessionId });
-    } catch (err) {
-      next(err);
+  router.post('/:id/test-run', async (req, res) => {
+    const session = manager.getEditorSession(req.params.id);
+    if (!session) {
+      res.status(404).json({ error: `Editor session '${req.params.id}' not found.` });
+      return;
     }
+    const { params, title, connectionId, model, effort } = req.body ?? {};
+    const sessionId = await manager.testRunEditorDraft(req.params.id, {
+      params: params && typeof params === 'object' ? (params as Record<string, unknown>) : undefined,
+      title: typeof title === 'string' ? title : undefined,
+      connectionId: typeof connectionId === 'string' ? connectionId : undefined,
+      model, effort,
+    });
+    res.status(201).json({ sessionId });
   });
 
   router.delete('/:id', async (req, res) => {
@@ -152,17 +140,9 @@ export function createWorkflowEditorRouter(manager: SessionManager): Router {
     }
     initSSE(res);
 
-    const history = session.sseInstrumentation.getRecentEvents(1000);
-    for (const event of history) {
-      res.write(`data: ${JSON.stringify(event)}\n\n`);
-    }
-    session.sseInstrumentation.registerClient(session.id, res);
-
-    const onClose = () => {
-      session.sseInstrumentation.unregisterClient(session.id, res);
-    };
-    req.on('close', onClose);
-    res.on('close', onClose);
+    for (const event of session.sseInstrumentation.getRecentEvents(1000)) sendSSE(res, event);
+    // Unregisters itself when the response closes.
+    void session.sseInstrumentation.registerClient(session.id, res);
   });
 
   return router;

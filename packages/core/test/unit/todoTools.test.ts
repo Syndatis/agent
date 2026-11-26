@@ -362,6 +362,16 @@ it.each(['id', 'title'])('explains cross-list prerequisites and moves named by %
     expect(unknown.errors[0].error).not.toContain('another list');
 });
 
+it('does not say that a list the caller cannot read holds an element of that name', async () => {
+    const stranger = { defaultList: 'session:stranger', writableLists: ['session:stranger'], requireBinding: false };
+    success(await applyCommands(f.store, stranger, { kind: 'agent', id: 'stranger', label: 'Stranger' }, { receipt: 'secret', items: [{ type: 'add', title: 'Secret project plan' }] }));
+    await call('todo_add', { receipt: 'local', items: [{ title: 'Local work' }] });
+    const probe = await call('todo_update', { receipt: 'probe', changes: [{ ref: 'Local work', addRequires: ['Secret project plan'] }] });
+    expect(probe.ok).toBe(false);
+    expect(probe.errors[0].error).toContain('Unknown element');
+    expect(probe.errors[0].error).not.toContain('another list');
+});
+
 it('limits an unbound run, per list, to the granted operations on elements it did not add', async () => {
     const other: TodoActor = { kind: 'agent', id: 'chat-b', label: 'Chat B' };
     const mine: TodoActor = { kind: 'agent', id: 'chat-a', label: 'Chat A' };
@@ -392,8 +402,9 @@ it('limits an unbound run, per list, to the granted operations on elements it di
         { type: 'update', ref: 'Draft the notes', position: 0, addRequires: ['Release the panel'], title: 'Draft the release notes' },
     ]));
     const list = await f.store.read('project:test');
-    expect(list.elements.find(e => e.title === 'Release the panel')).toMatchObject({ status: 'in_progress', createdBy: { id: 'chat-b' } });
-    expect(list.elements.find(e => e.title === 'Release the panel')!.notes.map(n => [n.by.label, n.kind])).toEqual([['Chat A', 'note'], ['TODO service', 'system']]);
+    // Starting work under another session's element does not roll its status up: that status is still Chat B's.
+    expect(list.elements.find(e => e.title === 'Release the panel')).toMatchObject({ status: 'new', createdBy: { id: 'chat-b' } });
+    expect(list.elements.find(e => e.title === 'Release the panel')!.notes.map(n => [n.by.label, n.kind])).toEqual([['Chat A', 'note']]);
     // Dropping its own element does not reach through to work somebody else put under it.
     success(await write(other, [{ type: 'add', title: 'Sign the installer', parent: 'Check the installer' }]));
     const cascade = await write(mine, [{ type: 'update', ref: 'Check the installer', status: 'cancelled', note: 'Dropped.' }]);
@@ -409,6 +420,16 @@ it('limits an unbound run, per list, to the granted operations on elements it di
     success(await f.apply([{ type: 'bind', runId: 'run-d', ref: 'Assignment', ops: ['add', 'status', 'note'] }], user));
     const delegate: TodoActor = { kind: 'agent', id: 'd', label: 'Delegate', runId: 'run-d' };
     success(await applyCommands(f.store, { ...scope, operations: { 'session:test': ['note'] } }, delegate, { receipt: 'd1', items: [{ type: 'update', ref: 'Assignment', status: 'in_progress' }] }));
+});
+
+it('a delegate starting work rolls up inside its assignment only', async () => {
+    success(await f.apply([{ type: 'add', title: 'Caller plan' }, { type: 'add', title: 'Delegated part', parent: { item: 0 } }], user));
+    success(await f.apply([{ type: 'bind', runId: 'run-roll', ref: 'Delegated part', ops: ['add', 'status', 'note'] }], user));
+    const delegate: TodoActor = { kind: 'agent', id: 'roll', label: 'Delegate', runId: 'run-roll' };
+    success(await applyCommands(f.store, scope, delegate, { receipt: 'roll-1', items: [{ type: 'add', title: 'First step', status: 'in_progress' }] }));
+    const list = await f.store.read(scope.defaultList);
+    expect(list.elements.find(e => e.title === 'Delegated part')?.status).toBe('in_progress');
+    expect(list.elements.find(e => e.title === 'Caller plan')?.status).toBe('new');
 });
 
 it('checks add grants at the list boundary, including roots and children of its own elements', async () => {

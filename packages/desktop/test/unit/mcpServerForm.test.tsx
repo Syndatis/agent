@@ -90,10 +90,10 @@ describe('MCPServerForm with a remote transport', () => {
     };
     render(<MCPServerForm server={existing} onSave={onSave} onCancel={() => {}} />);
     await chooseTransport('Streamable HTTP (remote)');
-    type('url', 'http://10.0.0.5:8000/mcp');
+    type('url', 'http://192.0.2.20:8000/mcp');
     await submit();
     const saved = onSave.mock.calls[0][0];
-    expect(saved).toMatchObject({ type: 'http', url: 'http://10.0.0.5:8000/mcp', abilities: { 'internet:search': ['search'] } });
+    expect(saved).toMatchObject({ type: 'http', url: 'http://192.0.2.20:8000/mcp', abilities: { 'internet:search': ['search'] } });
     expect(saved).not.toHaveProperty('command');
   });
 
@@ -116,6 +116,48 @@ describe('MCPServerForm with a remote transport', () => {
       fireEvent.click(screen.getByText('Test Server'));
     });
     expect(screen.getByText('✓ Connected over SSE · 3 tools')).toBeTruthy();
+  });
+});
+
+describe('saved env and header values', () => {
+  const placeholder = (field: string, key: string) => `********stored-value:search:${field}:${key}`;
+  const existing: McpServerConfig = {
+    name: 'search',
+    type: 'stdio',
+    command: 'npx',
+    env: { TOKEN: placeholder('env', 'TOKEN'), MODE: placeholder('env', 'MODE') },
+  };
+  const envBox = () => document.getElementById('env') as HTMLTextAreaElement;
+
+  it('show as unchanged, never as the placeholder, and go back as it', async () => {
+    const onSave = vi.fn(async (_c: McpServerConfig) => undefined);
+    render(<MCPServerForm server={existing} onSave={onSave} onCancel={() => {}} />);
+    fireEvent.focus(envBox());
+    expect(envBox().value).toBe('TOKEN=(saved value, unchanged)\nMODE=(saved value, unchanged)');
+    type('env', 'TOKEN=(saved value, unchanged)\nMODE=fast\nEXTRA=1');
+    await submit();
+    expect(onSave.mock.calls[0][0].env).toEqual({ TOKEN: placeholder('env', 'TOKEN'), MODE: 'fast', EXTRA: '1' });
+  });
+
+  it('refuse text typed around a saved value, and one moved to a new name', async () => {
+    const onSave = vi.fn(async () => undefined);
+    render(<MCPServerForm server={existing} onSave={onSave} onCancel={() => {}} />);
+    type('env', 'TOKEN=(saved value, unchanged)abc');
+    await submit();
+    expect(screen.getByText('TOKEN: replace all of "(saved value, unchanged)" with the new value, or leave it as it is.')).toBeTruthy();
+    type('env', 'OTHER=(saved value, unchanged)');
+    await submit();
+    expect(screen.getByText('OTHER has no saved value: enter its value.')).toBeTruthy();
+    expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it('keep a saved header the same way', async () => {
+    const onSave = vi.fn(async (_c: McpServerConfig) => undefined);
+    const remote: McpServerConfig = { name: 'search', type: 'http', url: 'https://mcp.example.com/mcp', headers: { Authorization: placeholder('headers', 'Authorization') } };
+    render(<MCPServerForm server={remote} onSave={onSave} onCancel={() => {}} />);
+    expect((document.getElementById('headers') as HTMLTextAreaElement).value).toBe('Authorization: (saved value, unchanged)');
+    await submit();
+    expect(onSave.mock.calls[0][0].headers).toEqual({ Authorization: placeholder('headers', 'Authorization') });
   });
 });
 

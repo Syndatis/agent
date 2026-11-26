@@ -132,11 +132,17 @@ const registry: ConnectionAdapter[] = [openCodeAdapter, metadataHeadersAdapter];
  * Add an adapter, or replace an existing one with the same name. Lets the
  * private package and downstream consumers contribute quirks without editing
  * core. Registration order is contribution order, so a replacement keeps the
- * original's position and a genuinely new adapter appends.
+ * original's position, and a new adapter goes after the others but before
+ * `metadataHeadersAdapter`, so a connection's own `metadata.headers` still win.
  */
 export function registerConnectionAdapter(adapter: ConnectionAdapter): void {
   const existing = registry.findIndex((a) => a.name === adapter.name);
-  if (existing >= 0) registry[existing] = adapter;
+  if (existing >= 0) {
+    registry[existing] = adapter;
+    return;
+  }
+  const metadata = registry.findIndex((a) => a.name === metadataHeadersAdapter.name);
+  if (metadata >= 0) registry.splice(metadata, 0, adapter);
   else registry.push(adapter);
 }
 

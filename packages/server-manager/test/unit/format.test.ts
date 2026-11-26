@@ -4,7 +4,6 @@ import {
   availableActions,
   formatDate,
   formatUptime,
-  maskKey,
   stateDetail,
   stateLabel,
 } from '../../src/format';
@@ -48,18 +47,6 @@ describe('formatUptime', () => {
   it('refuses nonsense rather than rendering NaN', () => {
     expect(formatUptime(Number.NaN)).toBe('—');
     expect(formatUptime(-1)).toBe('—');
-  });
-});
-
-describe('maskKey', () => {
-  it('keeps enough of a long key to identify it', () => {
-    const key = 'a'.repeat(60) + 'beef';
-    expect(maskKey(key)).toBe('aaaaaaaa…beef');
-  });
-
-  it('leaves a short value alone rather than masking it to nothing', () => {
-    expect(maskKey('short')).toBe('short');
-    expect(maskKey('a'.repeat(14))).toBe('a'.repeat(14));
   });
 });
 

@@ -13,12 +13,12 @@ import path from 'node:path';
 
 import { FileService } from '../FileService.js';
 
+import { configString as str, positiveNumber as num } from './config-values.js';
 import { GrizabellaClient } from './GrizabellaClient.js';
 import { DEFAULT_EMBEDDING_MODEL, DEFAULT_MIN_RELEVANCE, DEFAULT_SIMILARITY_SCALE, KnowledgeBase } from './KnowledgeBase.js';
 import type { KnowledgeStore } from './types.js';
 
 export * from './KnowledgeBase.js';
-export * from './migrate-taxonomy.js';
 export * from './taxonomy.js';
 export * from './types.js';
 export { GrizabellaClient, type GrizabellaClientOptions } from './GrizabellaClient.js';
@@ -39,8 +39,8 @@ export interface KnowledgeBaseConfig {
   similarityScale: number;
 }
 
-export const DEFAULT_KB_COMMAND = 'grizabella-mcp';
-export const KB_INSTALL_HINT = "Install the engine with `uv tool install --python 3.13 'grizabella>=0.8.1'` (puts `grizabella-mcp` on PATH), or set `command` in ~/.synagent/plugins/knowledge-base.json. Older releases never compact the vector store and pin a LadybugDB that cannot read this one's graph storage format.";
+const DEFAULT_KB_COMMAND = 'grizabella-mcp';
+const KB_INSTALL_HINT = "Install the engine with `uv tool install --python 3.13 'grizabella>=0.8.1'` (puts `grizabella-mcp` on PATH), or set `command` in ~/.synagent/plugins/knowledge-base.json. Older releases never compact the vector store and pin a LadybugDB that cannot read this one's graph storage format.";
 
 /** How long a failed start keeps the base marked unavailable before another attempt. */
 const RETRY_AFTER_FAILURE_MS = 60_000;
@@ -49,8 +49,6 @@ export function resolveKnowledgeConfig(
   pluginConfig: Record<string, unknown> = {},
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): KnowledgeBaseConfig {
-  const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
-  const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined);
   const disabled = env.SYNDATIS_KB_DISABLED === '1' || pluginConfig.enabled === false;
   return {
     enabled: !disabled,

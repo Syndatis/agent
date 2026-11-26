@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { SSE_KEEP_ALIVE_MS, initSSE } from '../../src/types/external-agent.js';
+import { SSE_KEEP_ALIVE_MS, initSSE } from '../../src/server/sse.js';
 
 /**
  * An idle stream was cut by the client's body timeout every five minutes;

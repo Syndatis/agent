@@ -53,13 +53,15 @@ export default class StructurizingAgent extends LLMAgent {
           throw new Error(`Failed to fetch URL: ${response.status} ${response.statusText}`);
         }
         const content = await response.text();
+        // The prompt names the file as attached: `<name>.md` once converted.
         if (input.toMarkdown) {
-          let markdown = await convertToMarkdown(filename, content, true);
-          await this.getExecutor().addFile(filename + ".md", Buffer.from(markdown));
+          const markdown = await convertToMarkdown(filename, content, true);
+          contentRef = `${filename}.md`;
+          await this.getExecutor().addFile(contentRef, Buffer.from(markdown));
         } else {
-          await this.getExecutor().addFile(filename, Buffer.from(content));
+          contentRef = filename;
+          await this.getExecutor().addFile(contentRef, Buffer.from(content));
         }
-        contentRef = filename;
       }
       else if (input.filename && input.file) {
         // Add base64 file

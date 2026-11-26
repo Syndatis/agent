@@ -10,14 +10,5 @@
   },
   "include": [
     "src/**/*"
-  ],
-  "ts-node": {
-    "esm": true,
-    "compilerOptions": {
-      "module": "NodeNext"
-    },
-    "require": [
-      "tsconfig-paths/register"
-    ]
-  }
+  ]
 }

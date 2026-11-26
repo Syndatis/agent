@@ -133,30 +133,30 @@ describe('describeToolCall', () => {
   });
 
   it('says what a Claude Code call touches when it carries no description', () => {
-    expect(describeToolCall('Read', { file_path: '/home/dev/xdna-wt/.claude/c3/findings-v3.md' })).toBe('Read …/c3/findings-v3.md');
-    expect(describeToolCall('Edit', { file_path: '/home/dev/xdna-wt/ggml/src/ggml-xdna/kernels/build_blklayer_c.py', old_string: 'a', new_string: 'b' }))
-      .toBe('Edit …/kernels/build_blklayer_c.py');
+    expect(describeToolCall('Read', { file_path: '/work/repo/.claude/notes/findings-v3.md' })).toBe('Read …/notes/findings-v3.md');
+    expect(describeToolCall('Edit', { file_path: '/work/repo/src/backend/kernels/build_layer.py', old_string: 'a', new_string: 'b' }))
+      .toBe('Edit …/kernels/build_layer.py');
     expect(describeToolCall('Bash', { command: 'pnpm   build\n  --filter core' })).toBe('$ pnpm build --filter core');
-    expect(describeToolCall('Grep', { pattern: 'ggml_backend_sched', path: '/home/dev/llama.cpp/ggml/src' })).toBe('Search for "ggml_backend_sched" in …/ggml/src');
+    expect(describeToolCall('Grep', { pattern: 'backend_sched', path: '/work/engine/lib/src' })).toBe('Search for "backend_sched" in …/lib/src');
     expect(describeToolCall('TaskCreate', { subject: 'Understand v1+v2 coarse code', description: 'long…' })).toBe('New task: Understand v1+v2 coarse code');
     expect(describeToolCall('TaskUpdate', { taskId: '1', status: 'in_progress' })).toBe('Task 1: in_progress');
     expect(describeToolCall('ToolSearch', { query: 'select:kb_query,kb_get', max_results: 10 })).toBe('Look up tools: kb_query,kb_get');
   });
 
   it("names the knowledge bridge's calls by what they ask or record", () => {
-    expect(describeToolCall('mcp__syndatis_knowledge__kb_query', { question: 'XDNA2 NoC bandwidth streaming ceiling', limit: 12 }))
-      .toBe('Ask the knowledge base: XDNA2 NoC bandwidth streaming ceiling');
-    expect(describeToolCall('mcp__syndatis_knowledge__activity_log', { summary: 'C3 v3 built and audited', outcome: 'done' }))
-      .toBe('Log: C3 v3 built and audited');
+    expect(describeToolCall('mcp__syndatis_knowledge__kb_query', { question: 'NPU bandwidth streaming ceiling', limit: 12 }))
+      .toBe('Ask the knowledge base: NPU bandwidth streaming ceiling');
+    expect(describeToolCall('mcp__syndatis_knowledge__activity_log', { summary: 'Kernel v3 built and audited', outcome: 'done' }))
+      .toBe('Log: Kernel v3 built and audited');
     expect(describeToolCall('mcp__playwright__browser_click', { ref: 'e1' })).toBe('browser_click');
   });
 
   it("reads Codex's command lines, MCP calls and file changes", () => {
-    expect(describeToolCall('command_execution', `/bin/bash -lc "rg -n 'DevLab|strix-llama' /home/u/.codex/memories/MEMORY.md"`))
-      .toBe(`$ rg -n 'DevLab|strix-llama' /home/u/.codex/memories/MEMORY.md`);
+    expect(describeToolCall('command_execution', `/bin/bash -lc "rg -n 'gpu-box|build-host' /home/u/.codex/memories/MEMORY.md"`))
+      .toBe(`$ rg -n 'gpu-box|build-host' /home/u/.codex/memories/MEMORY.md`);
     expect(describeToolCall('command_execution', `/bin/bash -lc "echo \\"quoted\\""`)).toBe('$ echo "quoted"');
-    expect(describeToolCall('mcp_tool_call', { server: 'syndatis_knowledge', tool: 'kb_query', arguments: { question: 'strix-llama conventions' } }))
-      .toBe('Ask the knowledge base: strix-llama conventions');
+    expect(describeToolCall('mcp_tool_call', { server: 'syndatis_knowledge', tool: 'kb_query', arguments: { question: 'build-host conventions' } }))
+      .toBe('Ask the knowledge base: build-host conventions');
     expect(describeToolCall('file_change', { changes: [{ path: '/r/src/a.cpp', kind: 'update' }, { path: '/r/src/b.h', kind: 'add' }] }))
       .toBe('Edit …/src/a.cpp, …/src/b.h');
   });

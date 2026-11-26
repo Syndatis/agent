@@ -11,6 +11,7 @@ import {
   findDanglingStates,
   formatAbilityCatalogue,
   formatHarnessCatalogue,
+  runWithAutoValidation,
   type EditResult,
 } from '@syndatis-agent/core/services';
 import type { StateGraphConfig } from '@syndatis-agent/core/types';
@@ -44,6 +45,9 @@ export interface WorkflowEditorSnapshot {
  * Edit tools mutate `this.draft` directly and emit graph_updated so the
  * desktop can refresh the visualisation in real time.
  */
+/** The registry id prefix of an editor's stashed test-run draft. */
+export const EDITOR_TEST_PREFIX = '__editor_test_';
+
 export class WorkflowEditorSession {
   public readonly id: string;
   public readonly createdAt: Date;
@@ -203,73 +207,53 @@ export class WorkflowEditorSession {
     this.executor.setSystemPrompt(this.buildSystemPrompt());
 
     try {
-      let prompt = content;
-      let lastDangling: string[] = [];
-      // Auto-validation loop: after each turn we check for unreachable
-      // states. If any exist, we feed the LLM a correction prompt and
-      // let it edit again. Capped at 3 rounds — the LLM either fixes the
-      // graph or surfaces a final note, but we never spin forever.
-      const MAX_AUTO_VALIDATION_ROUNDS = 3;
-      for (let round = 0; round < MAX_AUTO_VALIDATION_ROUNDS; round++) {
-        const response = await this.executor.executeStreaming(prompt, (chunk) => {
-          if (chunk.reasoning_delta) {
-            this.emit({ type: 'reasoning_token', data: { delta: chunk.reasoning_delta } });
-          }
-          if (chunk.delta) {
-            this.emit({ type: 'token', data: { delta: chunk.delta } });
-          }
-        });
-        const assistantMsg: SessionMessage = {
-          role: 'assistant',
-          content: response.content ?? '',
-          timestamp: new Date().toISOString(),
-        };
-        this.messages.push(assistantMsg);
-        this.emit({
-          type: 'message_assistant',
-          data: {
-            content: assistantMsg.content,
-            thinking: response.thinking,
-            tool_calls: response.tool_calls,
-          },
-        });
-
-        const dangling = findDanglingStates(this.draft);
-        if (dangling.length === 0) {
-          break;
-        }
-        const noProgress =
-          lastDangling.length === dangling.length &&
-          lastDangling.every((n, i) => n === dangling[i]);
-        lastDangling = dangling;
-        const isFinalRound = round === MAX_AUTO_VALIDATION_ROUNDS - 1;
-        if (isFinalRound || noProgress) {
-          // Surface as a progress note and stop looping. Don't pester the
-          // LLM further — either it's stuck or it intentionally left the
-          // states unwired (e.g. work in progress mid-edit).
+      // After each turn the editor checks for unreachable states and asks the
+      // model to fix them, a few rounds at most (runWithAutoValidation).
+      await runWithAutoValidation(content, {
+        runTurn: async (prompt, round) => {
+          // Re-rendered so the model sees the draft as the last turn left it.
+          if (round > 0) this.executor.setSystemPrompt(this.buildSystemPrompt());
+          const response = await this.executor.executeStreaming(prompt, (chunk) => {
+            // A request sent again after part of its reply streamed: live only,
+            // the stored message is the response as a whole.
+            if (chunk.reset) {
+              this.emit({ type: 'stream_reset', data: { ephemeral: true } });
+              return;
+            }
+            if (chunk.reasoning_delta) {
+              this.emit({ type: 'reasoning_token', data: { delta: chunk.reasoning_delta } });
+            }
+            if (chunk.delta) {
+              this.emit({ type: 'token', data: { delta: chunk.delta } });
+            }
+          });
+          const assistantMsg: SessionMessage = {
+            role: 'assistant',
+            content: response.content ?? '',
+            timestamp: new Date().toISOString(),
+          };
+          this.messages.push(assistantMsg);
+          this.emit({
+            type: 'message_assistant',
+            data: {
+              content: assistantMsg.content,
+              thinking: response.thinking,
+              tool_calls: response.tool_calls,
+            },
+          });
+        },
+        getDraft: () => this.draft,
+        onDangling: ({ dangling, round, stopping }) => {
           this.emit({
             type: 'progress',
             data: {
-              message: `Auto-validation: ${dangling.length} state(s) still unreachable from initialState (${dangling.join(', ')}). Stopping after ${round + 1} round(s); ask the model to address them in your next message if the workflow is meant to be complete.`,
+              message: stopping
+                ? `Auto-validation: ${dangling.length} state(s) still unreachable from initialState (${dangling.join(', ')}). Stopping after ${round + 1} round(s); ask the model to address them in your next message if the workflow is meant to be complete.`
+                : `Auto-validation: ${dangling.length} dangling state(s) detected (${dangling.join(', ')}). Asking the model to fix.`,
             },
           });
-          break;
-        }
-        // Refresh the system prompt with the current draft so the LLM
-        // sees the latest validation state before its next turn.
-        this.executor.setSystemPrompt(this.buildSystemPrompt());
-        const correction =
-          `Auto-validation: after your last response the workflow has the following states unreachable from '${this.draft.initialState}': ${dangling.join(', ')}. ` +
-          `Either wire them up with appropriate transitions (use add_transition / update_state / view_graph_outline as needed) or remove them with delete_state if they were left over. ` +
-          `If they are intentionally orphaned mid-edit, just say so explicitly and I will stop pinging you about it.`;
-        this.emit({
-          type: 'progress',
-          data: {
-            message: `Auto-validation: ${dangling.length} dangling state(s) detected (${dangling.join(', ')}). Asking the model to fix.`,
-          },
-        });
-        prompt = correction;
-      }
+        },
+      });
       this.status = 'idle';
       this.touch();
       this.emit({ type: 'done', data: { status: this.status } });
@@ -310,14 +294,14 @@ export class WorkflowEditorSession {
    * the caller's responsibility (see `cleanupTestRunArtifact`).
    */
   async stashTestDraft(): Promise<string> {
-    const tempId = `__editor_test_${this.id}`;
+    const tempId = `${EDITOR_TEST_PREFIX}${this.id}`;
     await WorkflowService.saveWorkflow(tempId, this.draft);
     return tempId;
   }
 
   static async cleanupTestRunArtifact(editorSessionId: string): Promise<void> {
     try {
-      await WorkflowService.deleteWorkflow(`__editor_test_${editorSessionId}`);
+      await WorkflowService.deleteWorkflow(`${EDITOR_TEST_PREFIX}${editorSessionId}`);
     } catch {
       // best-effort
     }
@@ -325,6 +309,16 @@ export class WorkflowEditorSession {
 
   shutdown(): void {
     this.sseInstrumentation.closeAll();
+  }
+
+  /** When the editor last did anything. */
+  get lastActivityAt(): Date {
+    return this.updatedAt;
+  }
+
+  /** No turn of its chat in flight. */
+  isQuiescent(): boolean {
+    return this.status !== 'running';
   }
 
   private buildSystemPrompt(): string {

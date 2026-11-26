@@ -156,6 +156,12 @@ describe('ephemeral events', () => {
     expect(isEphemeralEvent(ev('workflow_failed'))).toBe(false);
   });
 
+  test('any event marked ephemeral is shown, not persisted', () => {
+    expect(isEphemeralEvent({ type: 'notice', data: { ephemeral: true, message: 'restarted' } } as never)).toBe(true);
+    expect(isEphemeralEvent({ type: 'state_changed', data: { state: 'work', restored: true, ephemeral: true } } as never)).toBe(true);
+    expect(isEphemeralEvent({ type: 'state_changed', data: { state: 'work' } } as never)).toBe(false);
+  });
+
   test('ordinary transcript events are persisted', () => {
     for (const t of ['message_user', 'message_assistant', 'tool_call', 'subworkflow_transition']) {
       expect(isEphemeralEvent(ev(t))).toBe(false);

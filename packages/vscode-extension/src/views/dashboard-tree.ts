@@ -14,10 +14,12 @@
 import type { DashboardData, DashboardSessionRef, DashboardTask } from '@syndatis-agent/session-view';
 import * as vscode from 'vscode';
 
-import { logError } from '../log';
+import { errorText, logError, showError } from '../log';
 import type { ServerLink } from '../server-link';
+import { goalStateLabel } from '../session-capabilities';
 
 import { defaultTaskId } from './session-grouping';
+import { VisiblePoll } from './visible-poll';
 
 const POLL_INTERVAL_MS = 15_000;
 
@@ -49,7 +51,7 @@ export function taskScopeLabel(task: Pick<DashboardTask, 'projectId' | 'taskId'>
 
 export function taskDescription(task: DashboardTask, projects: DashboardData['projects']): string {
   const bits = [taskScopeLabel(task, projects)];
-  if (task.goal) bits.push(`goal ${task.goal.state === 'on' && task.goal.stoppedAt ? 'on hold' : task.goal.state}`);
+  if (task.goal) bits.push(`goal ${goalStateLabel(task.goal)}`);
   if (task.active.length > 0) bits.push(`${task.active.length} running under it`);
   if (task.pause) bits.push(task.pause.reason === 'restart' ? 'stopped by a restart' : 'paused');
   return bits.join(' · ');
@@ -118,29 +120,14 @@ export type DashboardRow = DashboardGroupItem | DashboardTaskItem | DashboardChi
 export class DashboardTreeProvider implements vscode.TreeDataProvider<DashboardRow>, vscode.Disposable {
   private readonly _onDidChangeTreeData = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
-  private poll: ReturnType<typeof setInterval> | undefined;
-  private visible = false;
-  private readonly disposables: vscode.Disposable[] = [];
+  private readonly poll: VisiblePoll;
 
   constructor(private readonly link: ServerLink) {
-    this.disposables.push(
-      link.onDidChange(() => {
-        this.syncPolling();
-        this.refresh();
-      }),
-    );
+    this.poll = new VisiblePoll(link, POLL_INTERVAL_MS, () => this.refresh());
   }
 
   attach(view: vscode.TreeView<DashboardRow>): void {
-    this.visible = view.visible;
-    this.syncPolling();
-    this.disposables.push(
-      view.onDidChangeVisibility((e) => {
-        this.visible = e.visible;
-        this.syncPolling();
-        if (e.visible) this.refresh();
-      }),
-    );
+    this.poll.attach(view);
   }
 
   refresh(): void {
@@ -164,23 +151,13 @@ export class DashboardTreeProvider implements vscode.TreeDataProvider<DashboardR
       return groups.map((g) => new DashboardGroupItem(g, data.projects));
     } catch (err) {
       logError('Dashboard view: failed to load', err);
-      return [new DashboardNotice(`Could not load the dashboard: ${err instanceof Error ? err.message : String(err)}`)];
-    }
-  }
-
-  private syncPolling(): void {
-    const shouldPoll = this.visible && this.link.current.status === 'connected';
-    if (shouldPoll && !this.poll) this.poll = setInterval(() => this.refresh(), POLL_INTERVAL_MS);
-    else if (!shouldPoll && this.poll) {
-      clearInterval(this.poll);
-      this.poll = undefined;
+      return [new DashboardNotice(`Could not load the dashboard: ${errorText(err)}`)];
     }
   }
 
   dispose(): void {
-    if (this.poll) clearInterval(this.poll);
+    this.poll.dispose();
     this._onDidChangeTreeData.dispose();
-    for (const d of this.disposables) d.dispose();
   }
 }
 
@@ -268,9 +245,4 @@ export async function openDashboardChat(link: ServerLink): Promise<void> {
   } catch (err) {
     showError('open the dashboard chat', err);
   }
-}
-
-function showError(action: string, err: unknown): void {
-  const detail = err instanceof Error ? err.message : String(err);
-  vscode.window.showErrorMessage(`Syndatis: could not ${action} — ${detail}`);
 }

@@ -210,16 +210,15 @@ describe('LangfuseInstrumentation', () => {
         expect(roots[0].ended).toBe(true);
     });
 
-    it('reports unknown enabled event types without corrupting the hierarchy', () => {
+    it('ignores event types it does not trace, quietly and without corrupting the hierarchy', () => {
         const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
         const { instrumentation, roots } = enabledHarness();
 
-        instrumentation.emit({
-            type: 'future_event' as InstrumentationEventType,
-            data: {},
-        });
+        for (const type of ['future_event', InstrumentationEventType.TokenUsageUpdated, InstrumentationEventType.StreamingProgress]) {
+            instrumentation.emit({ type: type as InstrumentationEventType, data: {} });
+        }
 
-        expect(warn).toHaveBeenCalledWith('Unhandled instrumentation event type: future_event');
+        expect(warn).not.toHaveBeenCalled();
         expect(roots).toHaveLength(0);
     });
 });

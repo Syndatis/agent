@@ -6,13 +6,13 @@
  * Notes, details and done-when are folded: each element says how many notes
  * it has, and `--notes` prints them.
  */
+import type { TodoScopeKind, TodoSnapshot } from '@syndatis-agent/api-client';
 import chalk from 'chalk';
 import { Command } from 'commander';
 
 import type { ServerClient } from '../lib/server-client.js';
 import { clientFor, print, runAction, withServerOptions, type ServerOptions } from '../lib/server-command.js';
 import { formatTodo, loadTodoScope, parseTodoScope } from '../lib/todo-view.js';
-import type { TodoScopeKind, TodoSnapshot } from '../lib/wire-types.js';
 
 interface TodoOptions extends ServerOptions {
   scope?: string;

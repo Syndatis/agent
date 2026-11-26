@@ -18,18 +18,16 @@
  *
  * Both model calls are skipped when no guideline comes close to the
  * assignment's own words (PREFILTER_MIN_SCORE), and a decision is reused for
- * the same assignment within one run. They cost ~1,070 model calls in two
- * weeks, and the answer was "none" for 156 of 535 delegations (kb-analysis F8).
+ * the same assignment within one run: most delegations match nothing, and
+ * asking anyway costs a model call each time for a "none".
  *
- * Measured again on 2026-11-19 (1,915 decisions): a choice the model did not
- * give became every candidate sharing two words with the assignment, up to
- * six, in 20% of the selections that attached anything, and 47% of the choice
- * calls answered "none" after being shown a list built from one shared word.
- * So keywords that match most guidelines are dropped before ranking
+ * Keywords that match most guidelines are dropped before ranking
  * (pruneKeywords), the choice is not asked when no candidate is close
  * (CHOICE_MIN_SCORE / CHOICE_MIN_RELEVANCE), a failed choice is asked once more
  * unless it timed out, and without a choice at most FALLBACK_MAX guidelines
- * naming FALLBACK_MIN_NAMED of the keywords among their own are taken.
+ * naming FALLBACK_MIN_NAMED of the keywords among their own are taken. Each
+ * keeps a list built from one shared word, which the model mostly answers
+ * "none", from being shown or attached.
  */
 import { createHash } from 'node:crypto';
 
@@ -83,10 +81,9 @@ export interface DelegationOptions {
 /**
  * What every assignment must carry, said in the `instruction` parameter of
  * each delegation tool (run_subagent, run_subagents, run_coding_agent,
- * coding_agent_start). Only the orchestrator persona was told this; every
- * other agent read "be specific". 41% of 1,950 recorded assignments to
- * 2026-11-19 repeated a standing rule the delegate already gets, while
- * instructions from the conversation, which it never sees, have to be passed on.
+ * coding_agent_start). Delegating agents tend to repeat the standing rules
+ * the delegate already gets, while the instructions from the conversation,
+ * which it never sees, are the ones that have to be passed on.
  */
 export const ASSIGNMENT_CHECKLIST =
   'Write it for a reader who has seen none of your conversation. Include: the goal and what done looks like; ' +
@@ -114,12 +111,10 @@ const MAX_CANDIDATES = 6;
 /**
  * Below this, no model is asked at all. keywordScore gives 2 for each of a
  * guideline's applies-to keywords the assignment names and 1 for each other
- * word they share. One named keyword is not enough: tags like `llama.cpp`,
- * `testing` or `gpu` name the workspace's whole subject. Replaying 448
- * delegations of 2026-10-10..24, a bar of 2 would have skipped 2 of them; at 4
- * (two named keywords, or one and two shared words) it skips 44, of which the
- * model had answered "none" for 37, and the other 7 lose 11 of ~1,100
- * attached guidelines.
+ * word they share. One named keyword is not enough: tags like `testing` or
+ * `gpu` name the workspace's whole subject. At 4 (two named keywords, or one
+ * and two shared words) the delegations skipped are almost all ones the model
+ * would have answered "none" for.
  */
 export const PREFILTER_MIN_SCORE = 4;
 
@@ -127,8 +122,7 @@ export const PREFILTER_MIN_SCORE = 4;
  * After the keyword call: the choice is asked only when some candidate scores
  * this much against the model's keywords (one applies-to keyword named, or two
  * shared words), or the semantic search found one at CHOICE_MIN_RELEVANCE.
- * A list ranked in on one shared word is answered "none" (2026-11-19: 678 of
- * the 834 "none" answers were given a full list of six).
+ * A list ranked in on one shared word is mostly answered "none".
  */
 export const CHOICE_MIN_SCORE = 2;
 /** The base's own floor for a strong answer to a question (kb_query). */
@@ -138,13 +132,10 @@ export const GUIDELINE_ASK_TIMEOUT_MS = 30_000;
 /**
  * Without a usable choice, keyword matching takes at most FALLBACK_MAX
  * candidates, and only ones naming FALLBACK_MIN_NAMED of the assignment's
- * keywords among their own applies-to keywords. It took every candidate
- * sharing two words, up to six: 63 delegations on 2026-11-17/18 were handed
- * six guidelines that way. Replayed on the 1,532 decisions the model made to
- * 2026-11-19, that rule picked 8,627 guidelines and the model had chosen 11%
- * of them; one named keyword (cap 2): 2,134 and 17%; two named keywords
- * (cap 2): 426 and 40%. A single named keyword is too often the workspace's
- * whole subject (benchmark, verification, report).
+ * keywords among their own applies-to keywords. Looser rules (every candidate
+ * sharing two words, or one named keyword) attach mostly guidelines the model
+ * itself would not have chosen; a single named keyword is too often the
+ * workspace's whole subject (benchmark, verification, report).
  */
 export const FALLBACK_MAX = 2;
 export const FALLBACK_MIN_NAMED = 2;
@@ -281,9 +272,8 @@ const PROVIDER_KEYWORDS: Array<[DelegateProvider, RegExp]> = [
 
 /**
  * Whether a guideline may go to a delegate on `provider`: not when its
- * keywords name a coding agent and that one is not among them. The Claude
- * Code absolute-paths guideline reached 15 Codex runs and none of the 63
- * Claude Code runs in the week to 2026-11-01.
+ * keywords name a coding agent and that one is not among them, so a guideline
+ * written for Claude Code does not reach Codex runs instead.
  */
 export function suitsProvider(g: Pick<Guideline, 'appliesTo'>, provider: DelegateProvider | undefined): boolean {
   if (!provider) return true;
@@ -295,9 +285,8 @@ export function suitsProvider(g: Pick<Guideline, 'appliesTo'>, provider: Delegat
 
 /**
  * What a keyword answer cannot contain: tool-call markup (Anthropic's,
- * DeepSeek's DSML, `<|…|>` tokens), code, JSON, shell pipes. 24 delegations
- * in the week to 2026-11-01 took such an answer for keywords and chose
- * guidelines from it.
+ * DeepSeek's DSML, `<|…|>` tokens), code, JSON, shell pipes. Models do answer
+ * with these, and taken for keywords they choose guidelines at random.
  */
 const KEYWORD_MARKUP = [/antml:/i, /<\s*\/?\s*(?:function|invoke|parameter|tool)/i, /```/, /\{\s*"/, /[|｜]/, /<\/?[a-z][\w:.-]*(?:\s[^<>]*)?>/i];
 /** A keyword is a short phrase; an item longer than this, or one ending a sentence, is prose. */

@@ -4,32 +4,13 @@ import { login, setApiKey } from '../lib/api';
 
 import styles from './ApiKeyManager.module.css';
 
-interface ApiKeyManagerProps {
-  onApiKeyReady?: (apiKey: string) => void;
-}
-
 /**
- * API Key Manager (ported from electron-app).
- *
- * Behavior change vs Electron:
- * The old electron-app stored/generated API keys on the local machine via
- * `window.electronAPI.getOrCreateApiKey()` / `generateApiKey()` /
- * `storeApiKey()`. In the Tauri desktop build we don't have those helpers
- * because the sidecar manages its own keys on startup and the desktop
- * process simply reads them via the `get_server_url` / auth flow.
- *
- * Consequently this component now exposes a reduced surface:
- *   - Enter/paste an API key
- *   - Test it via `POST /api/sessions`
- *   - Remember it in-process (via `setApiKey`)
- *   - Persist it to localStorage under `syndatis.apiKey` for UX convenience
- *
- * Removed: "Get or Create", "Generate New", "Delete Stored" — these were
- * backed by electron-side key-store APIs that don't exist on the server.
- * We keep the same component name so Phase 3d / legacy callers still wire
- * to it as `onApiKeyReady(key)`.
+ * The key this client signs in to the server with. A key is entered here,
+ * tested with `POST /api/sessions`, and stored in localStorage under
+ * `syndatis.apiKey`; keys themselves are issued by the server manager. The
+ * stored key is never put back into the box, only named by its ends.
  */
-export const ApiKeyManager: React.FC<ApiKeyManagerProps> = ({ onApiKeyReady }) => {
+export const ApiKeyManager: React.FC = () => {
   const [apiKey, setApiKeyState] = useState<string>('');
   const [storedApiKey, setStoredApiKey] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
@@ -41,14 +22,11 @@ export const ApiKeyManager: React.FC<ApiKeyManagerProps> = ({ onApiKeyReady }) =
       const stored = (typeof localStorage !== 'undefined' && localStorage.getItem('syndatis.apiKey')) || '';
       if (stored) {
         setStoredApiKey(stored);
-        setApiKeyState(stored);
         setApiKey(stored);
-        onApiKeyReady?.(stored);
       }
     } catch (err) {
       console.error('Failed to load stored API key:', err);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const handleStoreApiKey = () => {
@@ -64,8 +42,8 @@ export const ApiKeyManager: React.FC<ApiKeyManagerProps> = ({ onApiKeyReady }) =
       setApiKey(apiKey.trim());
       localStorage.setItem('syndatis.apiKey', apiKey.trim());
       setStoredApiKey(apiKey.trim());
+      setApiKeyState('');
       setSuccess('API key stored successfully!');
-      onApiKeyReady?.(apiKey.trim());
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to store API key');
     } finally {
@@ -74,7 +52,9 @@ export const ApiKeyManager: React.FC<ApiKeyManagerProps> = ({ onApiKeyReady }) =
   };
 
   const handleTestApiKey = async () => {
-    if (!apiKey.trim()) {
+    // An empty box tests the stored key, which the box never shows.
+    const key = apiKey.trim() || storedApiKey;
+    if (!key) {
       setError('Please enter an API key to test');
       return;
     }
@@ -84,9 +64,8 @@ export const ApiKeyManager: React.FC<ApiKeyManagerProps> = ({ onApiKeyReady }) =
     setSuccess('');
 
     try {
-      await login(apiKey.trim());
+      await login(key);
       setSuccess('API key is valid and working!');
-      onApiKeyReady?.(apiKey.trim());
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to test API key');
     } finally {
@@ -105,7 +84,6 @@ export const ApiKeyManager: React.FC<ApiKeyManagerProps> = ({ onApiKeyReady }) =
       setStoredApiKey('');
       setApiKey('');
       setSuccess('Stored API key deleted successfully!');
-      onApiKeyReady?.('');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete API key');
     } finally {
@@ -131,20 +109,22 @@ export const ApiKeyManager: React.FC<ApiKeyManagerProps> = ({ onApiKeyReady }) =
 
       <div className={styles.formGroup}>
         <label htmlFor="apiKeyInput">API Key:</label>
-        <textarea
+        <input
           id="apiKeyInput"
+          type="password"
           className={styles.formControl}
-          rows={3}
           value={apiKey}
           onChange={(e) => setApiKeyState(e.target.value)}
-          placeholder="Enter your server API key (64-character hex string)"
+          placeholder={storedApiKey ? 'Enter a new key to replace the stored one' : 'Enter your server API key (64-character hex string)'}
+          autoComplete="off"
+          spellCheck={false}
           disabled={loading}
         />
       </div>
 
       <div className={`${styles.buttonGroup} ${loading ? styles.loading : ''}`}>
         <button
-          className={`${styles.btn} ${styles.btnInfo}`}
+          className={`${styles.btn} ${styles.btnPrimary}`}
           onClick={handleStoreApiKey}
           disabled={loading}
         >
@@ -152,7 +132,7 @@ export const ApiKeyManager: React.FC<ApiKeyManagerProps> = ({ onApiKeyReady }) =
         </button>
 
         <button
-          className={`${styles.btn} ${styles.btnWarning}`}
+          className={`${styles.btn} ${styles.btnSecondary}`}
           onClick={handleTestApiKey}
           disabled={loading}
         >

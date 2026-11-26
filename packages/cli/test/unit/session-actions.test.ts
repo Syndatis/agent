@@ -11,6 +11,7 @@ import {
   resolveConnectionRef,
   sessionMeta,
   splitArgs,
+  splitConnectionArgs,
   statusText,
   type SessionActionClient,
 } from '../../src/lib/session-actions';
@@ -60,6 +61,25 @@ describe('parseGoalArgs', () => {
     expect(await goalAction(client, 's1', 'off')).toBe('Goal cleared.\n');
     expect(await goalAction(client, 's1', '')).toContain('No goal set');
   });
+
+  it("refuses a move the chat's goal does not have, before asking the server", async () => {
+    const goal = (state: string) => ({ text: 'ship it', state, setAt: '', updatedAt: '', reminders: 0, idleReminders: 0, failedTurns: 0 });
+    const claude = fakeClient({
+      getSession: vi.fn(async () => ({ id: 's1', type: 'chat', status: 'idle', metadata: { provider: 'claude-code', externalProvider: 'claude-code', goal: goal('on') } })),
+    });
+    await expect(goalAction(claude, 's1', 'pause')).rejects.toThrow("A Claude Code chat's goal, on, cannot take '/goal pause'. It can: set, off.");
+    expect(claude.setGoal).not.toHaveBeenCalled();
+
+    const codex = fakeClient({
+      getSession: vi.fn(async () => ({ id: 's1', type: 'chat', status: 'idle', metadata: { externalProvider: 'codex', goal: goal('on') } })),
+    });
+    await expect(goalAction(codex, 's1', 'abort')).rejects.toThrow('cannot take');
+    await goalAction(codex, 's1', 'pause');
+    expect(codex.setGoal).toHaveBeenCalledWith('s1', { state: 'paused' });
+
+    const none = fakeClient();
+    await expect(goalAction(none, 's1', 'pause')).rejects.toThrow('no goal to pause');
+  });
 });
 
 describe('parseTodoArgs and splitArgs', () => {
@@ -67,6 +87,12 @@ describe('parseTodoArgs and splitArgs', () => {
     expect(parseTodoArgs('')).toEqual({ scope: 'session', notes: false, all: false });
     expect(parseTodoArgs('project --notes --all')).toEqual({ scope: 'project', notes: true, all: true });
     expect(() => parseTodoArgs('everything')).toThrow('Unknown /todo argument');
+  });
+
+  it('splits /connection into the connection and the note as typed', () => {
+    expect(splitConnectionArgs(`local-qwen say "hi" to C:\\x`)).toEqual({ ref: 'local-qwen', note: 'say "hi" to C:\\x' });
+    expect(splitConnectionArgs(`"Local Qwen" moving you`)).toEqual({ ref: 'Local Qwen', note: 'moving you' });
+    expect(splitConnectionArgs('  ')).toEqual({ ref: '', note: '' });
   });
 
   it('keeps quoted words together', () => {
@@ -109,8 +135,8 @@ describe('connections', () => {
 
   it('moves the chat with a note, and refuses a deactivated connection', async () => {
     const client = fakeClient();
-    const text = await connectionAction(client, 's1', 'local-qwen "the gateway ran out of credit"');
-    expect(client.switchConnection).toHaveBeenCalledWith('s1', { connectionId: 'local-qwen', note: 'the gateway ran out of credit' });
+    const text = await connectionAction(client, 's1', 'local-qwen', 'the gateway said "out of credit" \\ again');
+    expect(client.switchConnection).toHaveBeenCalledWith('s1', { connectionId: 'local-qwen', note: 'the gateway said "out of credit" \\ again' });
     expect(text).toContain('Moved to local-qwen');
     await expect(connectionAction(client, 's1', 'mistral')).rejects.toThrow('deactivated');
   });
@@ -119,7 +145,7 @@ describe('connections', () => {
 describe('model and working directory', () => {
   it('shows the catalog of a Claude Code chat, and changes model and effort', async () => {
     const client = fakeClient({
-      getSession: vi.fn(async () => ({ id: 's1', type: 'chat', status: 'idle', metadata: { provider: 'claude-code', connectionId: 'opus-5-5-j5l1g9', model: 'opus', effort: 'high' } })),
+      getSession: vi.fn(async () => ({ id: 's1', type: 'chat', status: 'idle', metadata: { provider: 'claude-code', externalProvider: 'claude-code', connectionId: 'opus-5-5-j5l1g9', model: 'opus', effort: 'high' } })),
     });
     const catalog = await modelAction(client, 's1', '');
     expect(client.getExecutorModels).toHaveBeenCalledWith('claude-code', 'opus-5-5-j5l1g9');

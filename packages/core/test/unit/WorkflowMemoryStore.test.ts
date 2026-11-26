@@ -54,11 +54,45 @@ describe('WorkflowMemoryStore', () => {
     expect(await WorkflowMemoryStore.load(key)).toEqual({ findings: 'updated' });
   });
 
-  it('load tolerates a corrupt file by returning empty', async () => {
+  it('load moves a corrupt file aside and returns empty', async () => {
     const key = 'corrupt-key';
     const dir = path.join(tmpHome, 'iterative-memory');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, `${key}.json`), '{ not json', 'utf8');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     expect(await WorkflowMemoryStore.load(key)).toEqual({});
+    warn.mockRestore();
+    expect(fs.readFileSync(path.join(dir, `${key}.json.corrupt`), 'utf8')).toBe('{ not json');
+    expect(fs.existsSync(path.join(dir, `${key}.json`))).toBe(false);
+  });
+
+  it('overlapping saves of one key leave the last one, whole', async () => {
+    const key = 'overlap-key';
+    const long = { findings: 'x'.repeat(1_000_000) };
+    const short = { findings: 'short' };
+    for (let i = 0; i < 20; i++) {
+      await Promise.all([WorkflowMemoryStore.save(key, long), WorkflowMemoryStore.save(key, short)]);
+      expect(await WorkflowMemoryStore.load(key)).toEqual(short);
+    }
+    const dir = path.join(tmpHome, 'iterative-memory');
+    expect(fs.readdirSync(dir).filter((f) => f.includes('overlap-key'))).toEqual(['overlap-key.json']);
+  });
+
+  it('keys that differ only in unsafe characters keep separate memory', async () => {
+    await WorkflowMemoryStore.save('team a', { who: 'space' });
+    await WorkflowMemoryStore.save('team/a', { who: 'slash' });
+    await WorkflowMemoryStore.save('team_a', { who: 'underscore' });
+    expect(await WorkflowMemoryStore.load('team a')).toEqual({ who: 'space' });
+    expect(await WorkflowMemoryStore.load('team/a')).toEqual({ who: 'slash' });
+    expect(await WorkflowMemoryStore.load('team_a')).toEqual({ who: 'underscore' });
+  });
+
+  it('reads memory saved under the earlier file name of a key', async () => {
+    const dir = path.join(tmpHome, 'iterative-memory');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'Old_Flow.json'), JSON.stringify({ kept: 'yes' }), 'utf8');
+    expect(await WorkflowMemoryStore.load('Old Flow')).toEqual({ kept: 'yes' });
+    await WorkflowMemoryStore.save('Old Flow', { kept: 'updated' });
+    expect(await WorkflowMemoryStore.load('Old Flow')).toEqual({ kept: 'updated' });
   });
 });

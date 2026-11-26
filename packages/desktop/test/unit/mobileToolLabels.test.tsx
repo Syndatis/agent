@@ -1,0 +1,39 @@
+/**
+ * @vitest-environment jsdom
+ *
+ * The phone's tool rows read like the desktop's: a TODO call names its
+ * elements by title and says when the store refused it.
+ */
+import { applyEvent, initialState, type ViewState } from '@syndatis-agent/session-view';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import React from 'react';
+import { afterEach, describe, expect, it } from 'vitest';
+
+import { TodoTitlesContext } from '../../src/components/todoTitles';
+import { EntryRow } from '../../src/mobile/MobileTranscript';
+
+function replay(events: any[]): ViewState {
+  let state = initialState();
+  let seq = 0;
+  for (const e of events) state = applyEvent(state, { ...e, seq: ++seq, timestamp: new Date().toISOString() });
+  return state;
+}
+
+afterEach(cleanup);
+
+describe('phone tool rows', () => {
+  it('name a TODO element by title and mark a refused write', () => {
+    const state = replay([
+      { type: 'tool_call', data: { id: 't1', name: 'todo_update', arguments: { receipt: 'r', changes: [{ ref: 'td_0123456789abcdef0123456789abcdef', status: 'finished' }] } } },
+      { type: 'tool_result', data: { id: 't1', name: 'todo_update', result: JSON.stringify({ ok: false, error: 'not yours' }) } },
+    ]);
+    const entry = state.entries.find((e) => e.kind === 'assistant')!;
+    render(
+      <TodoTitlesContext.Provider value={(id) => (id === 'td_0123456789abcdef0123456789abcdef' ? 'Rewrite the parser' : undefined)}>
+        <EntryRow entry={entry} options={{ showReasoning: false }} />
+      </TodoTitlesContext.Provider>,
+    );
+    fireEvent.click(screen.getByTestId('m-tools-pill'));
+    expect(screen.getByText('TODO (refused): Rewrite the parser → finished')).toBeTruthy();
+  });
+});

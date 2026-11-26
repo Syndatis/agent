@@ -172,11 +172,12 @@ describe('a Claude Code run', () => {
     expect(session.recentMessages(50).filter((m) => m.role === 'user').at(-1)?.content).toBe('Now port the decoder.');
 
     const started = fx.claudeRuns.at(-1)!;
-    // Always loaded, each tool on its own; the knowledge tools beside them are not.
+    // Always loaded, each tool on its own, as the skill tools are; the knowledge tools beside them are not.
     const todoTools = started.tools.filter((t) => t.name.startsWith('todo_'));
     expect(todoTools.map((t) => t.name).sort()).toEqual(['todo_add', 'todo_list', 'todo_update']);
     for (const tool of todoTools) expect(tool._meta).toEqual({ 'anthropic/alwaysLoad': true });
-    expect(started.tools.filter((t) => !t.name.startsWith('todo_')).every((t) => t._meta === undefined)).toBe(true);
+    const alwaysLoaded = started.tools.filter((t) => t._meta !== undefined).map((t) => t.name).sort();
+    expect(alwaysLoaded).toEqual(['skill_list', 'skill_read', 'skill_use', 'todo_add', 'todo_list', 'todo_update']);
     expect(started.tools.some((t) => t.name === 'hardware_queue')).toBe(true);
     // The short protocol with the run's instructions; its element with its input.
     expect(started.instructions).toContain(`## TODO\n${TODO_DELEGATE_PROTOCOL}`);
@@ -398,9 +399,8 @@ describe('pause and resume', () => {
     fx.model.say(marker,
       [{ name: 'todo_add', args: { receipt: 'plan', items: [{ title: 'Tune the scheduler' }, { title: 'Benchmark the scheduler' }] } }],
       [{ name: 'todo_update', args: { receipt: 'start', changes: [{ ref: 'Tune the scheduler', status: 'in_progress' }] } }],
-      [{ name: 'run_coding_agent', args: { provider: 'codex', instruction: 'Benchmark the scheduler and report.', access: 'read-only', todo: 'Benchmark the scheduler' } }],
-      // The executor asks once more when the stopped call returns; the turn ends there.
-      'Stopped.');
+      // Pausing stops the call and ends the turn: the model is not asked again.
+      [{ name: 'run_coding_agent', args: { provider: 'codex', instruction: 'Benchmark the scheduler and report.', access: 'read-only', todo: 'Benchmark the scheduler' } }]);
     const turn = fx.send(id, 'Tune the scheduler.').catch((error: unknown) => error);
     // The delegate is at work, holding its element.
     await until(async () => (await fx.snapshot(paused)).elements.some((e) => e.title === 'Warm the caches'), 30_000);

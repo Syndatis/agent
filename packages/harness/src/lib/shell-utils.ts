@@ -8,6 +8,8 @@ import { spawn } from 'child_process';
 
 import type { RunCommandOptions, RunAndReportResult } from '../types/index.js';
 
+import { harnessDirectory } from './working-directory.js';
+
 /**
  * Execute a shell command and capture output.
  *
@@ -17,7 +19,6 @@ import type { RunCommandOptions, RunAndReportResult } from '../types/index.js';
 export async function runCommand(options: RunCommandOptions): Promise<RunAndReportResult> {
   const {
     command,
-    directory = process.cwd(),
     args = [],
     env = {},
     timeout = 30000,
@@ -63,7 +64,7 @@ export async function runCommand(options: RunCommandOptions): Promise<RunAndRepo
       }
 
       const childProcess = spawn(executable, spawnArgs, {
-        cwd: directory,
+        cwd: harnessDirectory(options.directory),
         env: processEnv as NodeJS.ProcessEnv,
         // On POSIX, put the shell and every command it launches in their own
         // process group. A timeout can then terminate the whole tree instead

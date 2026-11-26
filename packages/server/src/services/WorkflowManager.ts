@@ -1,7 +1,8 @@
 import path from 'path';
 
 import { StateBasedAgentFactory } from '@syndatis-agent/core/agents/StateBasedAgentFactory';
-import { LLMExecutor } from '@syndatis-agent/core/classes/LLMExecutor';
+import { isRegistryId, mcpServersForWorkflow, persistentMemoryKeyFor, workflowUsesAbilities } from '@syndatis-agent/core/agents/workflow-launch';
+import { LLMExecutor, type StreamingChunk } from '@syndatis-agent/core/classes/LLMExecutor';
 import { MCPClientWrapper } from '@syndatis-agent/core/classes/MCPClientWrapper';
 import { PersonaExecutorFactory } from '@syndatis-agent/core/classes/PersonaExecutorFactory';
 import { ConsoleInstrumentation, LangfuseInstrumentation, CompoundInstrumentation, FileInstrumentation } from '@syndatis-agent/core/lib';
@@ -11,8 +12,9 @@ import { resolveProjectWorkingDirectory } from '@syndatis-agent/core/lib/working
 import {
   ConnectionService,
   FileService,
-  WorkflowMemoryStore,
+  getWorkspaceRegistry,
   getWorkspaceScope,
+  runWithWorkspaceScope,
   type WorkspaceScope,
 } from '@syndatis-agent/core/services';
 import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
@@ -24,8 +26,11 @@ import type { ConnectionConfig as CoreConnectionConfig } from '@syndatis-agent/c
 import type { ExecutionSettings } from '@syndatis-agent/session-view';
 
 import { WorkflowHumanInputHandler } from '../handlers/WorkflowHumanInputHandler.js';
+import type { BufferedEvent, SessionWireEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
+import { EventJournal } from '../sessions/event-journal.js';
 
+import type { ChatHistoryStore } from './ChatHistoryStore.js';
 import { applyExecutionSettings, executionSettings } from './execution-settings.js';
 import type { SessionStore } from './SessionStore.js';
 import { bindingLacksOutcome } from './TodoService.js';
@@ -42,9 +47,18 @@ export interface WorkflowExecution {
    */
   workflowConfig: any; // StateGraphConfig
   agent: any; // StateMachineAgent
-  humanInputHandler: WorkflowHumanInputHandler;
   sseInstrumentation: SSEStreamInstrumentation;
   params: Record<string, unknown>;
+  /** The connection the run's executor was built from (model and effort applied). */
+  connection?: ConnectionConfig;
+  /**
+   * The project and task the run is filed under: its agent's scope, and what
+   * a live run reports in its snapshot as a stored one does (the dashboard
+   * files it by them).
+   */
+  workspaceScope?: WorkspaceScope;
+  /** Whether the run appends its events to its transcript file. */
+  logToFile?: boolean;
   startTime: Date;
   /**
    * 'interrupted' is set by `cancelWorkflow` when the user cancels via
@@ -59,7 +73,13 @@ export interface WorkflowExecution {
   currentState?: string; // Track current state name
   result?: any;
   error?: string;
-  mcpWrapper?: MCPClientWrapper; // Keep reference to cleanup later
+  /** The run's MCP clients, closed once it finishes (see `releaseMcp`). */
+  mcpWrapper?: MCPClientWrapper;
+  /**
+   * The run's MCP clients are not open: closed when it finished, or never
+   * opened for a run revived from its row. Resuming it rebuilds its runtime.
+   */
+  mcpReleased?: boolean;
   /** Serialised StateMachineAgent state captured at interrupt time. */
   agentSnapshot?: string;
   interruptReason?: string;
@@ -96,14 +116,53 @@ export interface ConnectionConfig {
   [key: string]: any;
 }
 
+type RunEvent = { type: string; data?: unknown };
+
+/** What a run needs to execute: its agent, the stream its viewers watch, and its MCP clients. */
+interface RunRuntime {
+  agent: any; // StateMachineAgent
+  sseInstrumentation: SSEStreamInstrumentation;
+  mcpWrapper?: MCPClientWrapper;
+}
+
+interface RuntimeOptions {
+  /** What the run was started from: a registry id or a path to a workflow file. */
+  workflowPath: string;
+  /** A live run's stream, reused when its runtime is rebuilt so its viewers stay subscribed. */
+  sseInstrumentation?: SSEStreamInstrumentation;
+  logToFile: boolean;
+  onEvent?: (event: InstrumentationEvent) => void;
+  /** An explicit per-run choice; otherwise the workflow's `descriptiveModeDefault` (on unless false). */
+  descriptiveMode?: boolean;
+  workspaceScope?: WorkspaceScope;
+  /** Tell the run's viewers which MCP servers were brought up (a new run). */
+  announceMcp?: boolean;
+  /** Bring up no MCP servers: a revived run that is only looked at until it is resumed. */
+  withoutMcp?: boolean;
+}
+
+/** How many of a revived run's stored events come back into memory (the rest are replayed from the store). */
+const STORED_EVENTS_LOADED = 500;
+
+/**
+ * Sends an event to whoever watches a run. Viewers register under the
+ * session id, not the execution id, and the stream belongs to one run, so the
+ * event is broadcast on it.
+ */
+function emitOn(sse: SSEStreamInstrumentation, event: RunEvent): void {
+  sse.emitToAll(event as unknown as SessionWireEvent);
+}
+
 /**
  * Manages workflow executions, including state persistence, human input handling, and SSE streaming.
  * Creates its own LLMExecutor from a connection configuration, following the CLI pattern.
  */
 export class WorkflowManager {
   private executions: Map<string, WorkflowExecution> = new Map();
+  /** Where runs' events are stored as they happen (the chats' `session_events`), keyed by execution id. */
+  private eventStore?: ChatHistoryStore;
+  private readonly journals = new Map<string, EventJournal>();
   private humanInputHandler: WorkflowHumanInputHandler;
-  private currentExecutionId: string | null = null; // Used by HumanInputHandler to get current execution
   private connectionConfig: ConnectionConfig;
   private sessionStore: SessionStore | undefined;
 
@@ -117,10 +176,23 @@ export class WorkflowManager {
   }
 
   /**
-   * On server startup, load incomplete workflow executions from the store.
-   * Currently we mark them as 'paused' so the client knows they are
-   * interrupted — full replay of a StateMachineAgent mid-execution is
-   * not supported yet.
+   * Store every run's events in `store` as they happen, as chats' are, so a
+   * run rebuilt from its row (after an idle unload or a restart) replays its
+   * whole log. A run whose events a chat already mirrors (`onEvent`) is not
+   * stored twice.
+   */
+  public setEventStore(store: ChatHistoryStore): void {
+    this.eventStore = store;
+  }
+
+  /** Write a run's pending events now; a write that fails throws. */
+  public async flushRunEvents(executionId: string): Promise<void> {
+    await this.journals.get(executionId)?.flush();
+  }
+
+  /**
+   * On server startup, mark the runs the previous process left running as
+   * 'interrupted': a resume rebuilds them from their stored snapshot.
    */
   public async restorePersistedExecutions(): Promise<string[]> {
     if (!this.sessionStore) return [];
@@ -197,224 +269,41 @@ export class WorkflowManager {
     } = {}
   ): Promise<string> {
     const executionId = this.generateExecutionId();
-    
-    // Create a new SSE instrumentation for this execution
-    const sseInstrumentation = new SSEStreamInstrumentation();
-    let mcpWrapper: MCPClientWrapper | undefined;
-
-    // Set up state tracking: listen for AgentProgress events to update currentState.
-    //
-    // Filter by `emitter` — when the parent agent invokes a child
-    // workflow via the `delegate` tool, the child's StateMachineAgent
-    // emits its own AgentProgress events through the SAME compound
-    // instrumentation. Without the filter the parent's
-    // `execution.currentState` would race against the child's
-    // transient states (e.g. `produce_short`) and the persisted DB
-    // row would end up pointing at a state that doesn't exist in the
-    // parent workflow — breaking restart-resume. We only mutate state
-    // for events whose emitter matches the *parent* agent's name.
-    sseInstrumentation.setOnEventCallback((event: InstrumentationEvent) => {
-      // Feed every event to the progress narrator (iterative runs only —
-      // it's undefined otherwise) before the state-tracking short-circuit.
-      this.executions.get(executionId)?.narrator?.onEvent(event);
-      if (event.type !== InstrumentationEventType.AgentProgress) return;
-      const execution = this.executions.get(executionId);
-      if (!execution) return;
-      const parentName = execution.agent?.getName?.() ?? execution.workflowConfig?.name;
-      // emitter is optional on the event — if undefined, treat it as
-      // a top-level event (the agent's pre-name initialisation can
-      // emit a few events before name is set; better to record those
-      // against the parent than drop them entirely).
-      if (event.emitter && parentName && event.emitter !== parentName) return;
-
-      const progress = event.data as any;
-      execution.currentState = progress.toState;
-      if (this.sessionStore) {
-        // Persist BOTH the current state *and* a fresh agent
-        // snapshot. The snapshot is what a server-restart
-        // resume reads back via agent.fromJSON — keeping it
-        // refreshed on each state-change is the cheapest way
-        // to bound resume divergence to the work done inside
-        // the current state (rather than the entire run since
-        // last snapshot). toJSON is synchronous and bounded so
-        // the cost is negligible per transition.
-        let snapshot: string | undefined;
-        try {
-          if (execution.agent && typeof execution.agent.toJSON === 'function') {
-            snapshot = execution.agent.toJSON();
-            execution.agentSnapshot = snapshot;
-          }
-        } catch (err) {
-          console.warn('[WorkflowManager] toJSON failed during state-change persist:', err);
-        }
-        this.sessionStore
-          .updateWorkflowStatus(executionId, {
-            currentState: progress.toState,
-            ...(snapshot !== undefined ? { agentSnapshot: snapshot } : {}),
-          })
-          .catch(err => console.warn('[WorkflowManager] Persist state update failed:', err));
-      }
-    });
-
+    let runtime: RunRuntime | undefined;
     try {
-      // Load workflow configuration
       const config = await this.loadWorkflowConfig(workflowPath);
       console.log(`[WorkflowManager] Starting workflow: ${workflowPath}. Current executions map size: ${this.executions.size}`);
-      
-      // Check if workflow states require abilities (i.e., need MCP tools)
-      const usesAbilities = this.checkUsesAbilities(config);
 
-      // Resolve which connection config to use for this execution.
       const selected = executionSettings(options.executionSettings ?? {});
       const effectiveConnection = { ...(options.connectionOverride ?? this.connectionConfig), ...(selected.model ? { model: selected.model } : {}), ...(selected.effort ? { reasoningEffort: selected.effort } : {}) };
-
-      // Initialize MCP clients if abilities are used
-      if (usesAbilities) {
-        sseInstrumentation.emitToClient(executionId, {
-          type: 'notification',
-          data: { message: 'Initializing MCP servers for ability-based tools...' }
-        } as any);
-        // Explicit mcpServers from the connection still win when set.
-        // Otherwise, pick only the MCP servers from ~/.synagent/mcp.json
-        // that advertise at least one ability the workflow actually uses
-        // — bringing up every configured server (e.g. Serena + clangd) on
-        // every workflow run is both slow and wasteful when native
-        // plugins already satisfy the simple file/shell abilities.
-        let mcpServers: string[] | undefined;
-        if (effectiveConnection.mcpServers && effectiveConnection.mcpServers.length > 0) {
-          mcpServers = effectiveConnection.mcpServers;
-        } else {
-          const workflowAbilities = this.collectWorkflowAbilities(config);
-          mcpServers = await this.selectMcpServersForAbilities(workflowAbilities);
-          if (mcpServers.length === 0) {
-            mcpServers = undefined; // signal: no MCP servers needed at all
-          }
-        }
-        if (mcpServers && mcpServers.length > 0) {
-          mcpWrapper = new MCPClientWrapper(mcpServers);
-          await mcpWrapper.initializeClients();
-          sseInstrumentation.emitToClient(executionId, {
-            type: 'notification',
-            data: { message: `MCP servers initialized: ${mcpServers.join(', ')}` }
-          } as any);
-        } else {
-          sseInstrumentation.emitToClient(executionId, {
-            type: 'notification',
-            data: { message: 'No MCP servers needed (all required abilities provided by native plugins).' }
-          } as any);
-        }
-      }
-
-      // Create LLM executor from connection config (override or default)
-      const executor = await this.createExecutor(mcpWrapper, effectiveConnection);
-
-      // Create StateMachineAgent using StateBasedAgentFactory
-      const factory = new StateBasedAgentFactory();
-
-      // Set up compound instrumentation: console + langfuse + sse streaming
-      const consoleInstr = new ConsoleInstrumentation();
-      const langfuseInstr = new LangfuseInstrumentation();
-      // Associate all traces from this execution with a session (using executionId)
-      langfuseInstr.setSessionId(executionId);
-      const instrumentations: Instrumentation[] = [consoleInstr, langfuseInstr, sseInstrumentation];
-      // Default ON, matching chat sessions. A run's transcript is only useful
-      // if it exists when something goes wrong, and "wrong" is never known in
-      // advance — opt-in meant the runs worth diagnosing were exactly the ones
-      // with no file. Pass `logToFile: false` to suppress it.
-      if (options.logToFile !== false) {
-        instrumentations.push(this.createTranscriptSink(executionId));
-      }
-      if (options.onEvent) {
-        const sink = options.onEvent;
-        instrumentations.push({ emit: (event: InstrumentationEvent) => sink(event) });
-      }
-      const compoundInstr = new CompoundInstrumentation(instrumentations);
-
-      // Operate in the workflow's target directory (from its
-      // projectDirectory / projectFolder / ... input param), not the
-      // server's cwd — otherwise file/shell tools would read and search
-      // the server's own directory instead of the audited project. Also
-      // used as the project scope for persistent memory.
-      const projectWorkingDir = resolveProjectWorkingDirectory(params);
       // A workflow launched from a chat runs inside that chat's turn, so the
       // ambient scope is already the right one; an API-started run is told.
       const workspaceScope = options.workspaceScope ?? getWorkspaceScope();
-      // Descriptive mode: explicit per-run flag wins; otherwise iterative
-      // workflows (or those declaring descriptiveModeDefault) default it on.
-      // Default ON. A tool row reading "Build the project" instead of
-      // `shell_exec` is what makes a transcript legible, and it is the nested
-      // runs — where the reader has least context — that benefit most. A
-      // workflow opts out with `descriptiveModeDefault: false`, a single run
-      // with the explicit option.
-      const descriptiveMode =
-        typeof options.descriptiveMode === 'boolean'
-          ? options.descriptiveMode
-          : config.descriptiveModeDefault !== false;
-      // Cross-run persistent memory key (iterative workflows only).
-      const persistentMemoryKey = config.persistentMemory
-        ? WorkflowMemoryStore.computeKey(config.name, config.persistentMemory, projectWorkingDir) ?? undefined
-        : undefined;
+      // Default ON, matching chat sessions: a run's transcript is only useful
+      // if it exists when something goes wrong, which is never known in
+      // advance. Pass `logToFile: false` to suppress it.
+      const logToFile = options.logToFile !== false;
 
-      const agent = factory.createAgent(config, {
-         executor,
-         tools: [], // No inherent tools - all tools come from MCP via abilities
-         instrumentation: compoundInstr,
-         initialParams: params,
-         humanInputHandler: this.humanInputHandler,
-         abortOnError: false,
-         workingDirectory: projectWorkingDir,
-         workspaceScope,
-         descriptiveMode,
-         persistentMemoryKey,
-         // Parallel-enabled Foreach states without an explicit
-         // connectionId read their maxParallel batch width from (and run
-         // per-element child executors on) the run's default connection.
-         // Cast: chat/override connections are real core ConnectionConfigs;
-         // the legacy bootstrap shape has no maxParallel, so a parallel
-         // Foreach on it just degrades to sequential.
-         defaultConnection: effectiveConnection as unknown as CoreConnectionConfig,
-       });
+      runtime = await this.buildRuntime(executionId, config, params, effectiveConnection, {
+        workflowPath,
+        logToFile,
+        onEvent: options.onEvent,
+        descriptiveMode: options.descriptiveMode,
+        workspaceScope,
+        announceMcp: true,
+      });
+      const { agent, sseInstrumentation, mcpWrapper } = runtime;
 
-      // Forward streaming chunks (delta + reasoning_delta) over SSE so
-      // the desktop / TUI session views can render live tokens and
-      // reasoning during workflow execution. Without this hook the
-      // agent runs through executor.execute() and the user only sees
-      // tool_call / state_changed events.
-      if (typeof (agent as any).setChunkHandler === 'function') {
-        (agent as any).setChunkHandler((chunk: { delta?: string; reasoning_delta?: string }) => {
-          // Tag each chunk with the acting agent/role so the chat can
-          // attribute streamed content (and start a new bubble when the
-          // active model changes between states). emitToAll, not the keyed
-          // emitToClient(executionId): the SSE client is registered under
-          // the SESSION id, so a keyed emit by execution id is silently
-          // dropped and live tokens never reach the chat window.
-          const source = ((): string | undefined => {
-            try { return (agent as any).getExecutor?.()?.getName?.() || undefined; } catch { return undefined; }
-          })();
-          if (chunk.reasoning_delta) {
-            sseInstrumentation.emitToAll({
-              type: 'reasoning_token',
-              data: { delta: chunk.reasoning_delta, source },
-            } as any);
-          }
-          if (chunk.delta) {
-            sseInstrumentation.emitToAll({
-              type: 'token',
-              data: { delta: chunk.delta, source },
-            } as any);
-          }
-        });
-      }
-
-      // Store execution
       const execution: WorkflowExecution = {
         executionId,
         workflowPath,
         workflowConfig: config,
         agent,
-        humanInputHandler: this.humanInputHandler,
         sseInstrumentation,
         params,
+        connection: effectiveConnection,
+        workspaceScope,
+        logToFile,
         startTime: new Date(),
         status: 'running',
         currentState: agent.getCurrentState(),
@@ -427,13 +316,10 @@ export class WorkflowManager {
       };
 
       this.executions.set(executionId, execution);
-      this.currentExecutionId = executionId;
 
-      // Persist the execution start. Capture connectionId + a
-      // synthetic title so the sidebar has something readable
-      // ("knowledge-consolidator @ 14:23") without waiting on
-      // an LLM titling round-trip. The title is overwritten later if
-      // a smarter generator gets wired up.
+      // Persist the execution start, with the connection id and a synthetic
+      // title ("knowledge-consolidator @ 14:23") so the sidebar has something
+      // readable at once.
       if (this.sessionStore) {
         try {
           const initialSnapshot = (() => {
@@ -467,57 +353,208 @@ export class WorkflowManager {
             parentSessionId: options.parentSessionId ?? null,
             // A delegate of the turn that launched it, for as long as the run exists.
             todoDelegate: execution.todoDelegate ?? null,
-            // Prefer the caller-supplied title (set via the launcher's
-            // "Title" field, plumbed through SessionManager →
-            // WorkflowManager). Fall back to the synthetic
-            // "<WorkflowName> @ HH:MM" only when no user title was
-            // provided, so the sidebar still has a readable label
-            // either way.
+            // The caller's title (the launcher's "Title" field) when given,
+            // else the synthetic "<WorkflowName> @ HH:MM".
             title:
               (typeof options.title === 'string' && options.title.trim().length > 0)
                 ? options.title.trim()
                 : this.buildInitialTitle(config, workflowPath, execution.startTime),
-            // Persisted so a server-restart resume keeps appending to the
-            // same transcript file (descriptiveMode, by contrast, is a
-            // runtime-only flag and is deliberately not stored).
-            logToFile: options.logToFile === true,
+            // Stored so a resumed run keeps appending to the same transcript
+            // (descriptiveMode, by contrast, is runtime-only).
+            logToFile,
           });
         } catch (err) {
           console.warn('[WorkflowManager] Persist start failed:', err);
         }
       }
 
-      // Start execution asynchronously
-      this.runWorkflowAsync(execution);
-
+      void this.runWorkflowAsync(execution);
       return executionId;
     } catch (error: any) {
-      // Log the error for debugging
       console.error(`[WorkflowManager] Error starting workflow ${workflowPath} (executionId: ${executionId}):`, error);
-      // A failure after registration is a real execution failure and remains
-      // queryable. Setup failures before registration are not executions: close
-      // any partially-created MCP clients and reject so callers return the real
-      // error instead of a ghost 202/execution id that can only ever 404.
-      const execution = this.executions.get(executionId);
-      if (execution) {
-        execution.status = 'error';
-        execution.error = error.message || String(error);
-        execution.sseInstrumentation.emitToClient(executionId, {
-          type: 'error',
-          data: { error: execution.error },
-        } as any);
-        execution.sseInstrumentation.unregisterClient(executionId);
-        return executionId;
-      }
-      if (mcpWrapper) {
-        try {
-          await mcpWrapper.close();
-        } catch (closeError) {
-          console.warn('[WorkflowManager] Failed to close MCP clients after startup error:', closeError);
-        }
-      }
+      // A setup failure is not an execution: reject so the caller returns the
+      // real error rather than an execution id that can only ever 404.
+      if (runtime && !this.executions.has(executionId)) await this.closeMcp(runtime.mcpWrapper, executionId);
+      if (!this.executions.has(executionId)) void this.dropStoredEvents(executionId);
       throw error;
     }
+  }
+
+  /**
+   * Build what a run executes on: its stream, MCP clients, executor and
+   * agent. The start path and the resume path both come through here, so a
+   * resumed run is built exactly as a new one (its scope, transcript and
+   * human-input routing included). MCP clients opened here are closed again
+   * if a later step fails.
+   */
+  private async buildRuntime(
+    executionId: string,
+    config: any,
+    params: Record<string, unknown>,
+    connection: ConnectionConfig,
+    opts: RuntimeOptions,
+  ): Promise<RunRuntime> {
+    const sseInstrumentation = opts.sseInstrumentation ?? this.createRunStream(executionId, [], !opts.onEvent);
+    let mcpWrapper: MCPClientWrapper | undefined;
+    try {
+      if (!opts.withoutMcp) mcpWrapper = await this.openMcpServers(config, connection, opts.announceMcp ? sseInstrumentation : undefined);
+      const executor = await this.createExecutor(mcpWrapper, connection);
+
+      const langfuseInstr = new LangfuseInstrumentation();
+      langfuseInstr.setSessionId(executionId);
+      const instrumentations: Instrumentation[] = [new ConsoleInstrumentation(), langfuseInstr, sseInstrumentation];
+      if (opts.logToFile) instrumentations.push(this.createTranscriptSink(executionId));
+      if (opts.onEvent) {
+        const sink = opts.onEvent;
+        instrumentations.push({ emit: (event: InstrumentationEvent) => sink(event) });
+      }
+
+      // Operate in the workflow's target directory (its projectDirectory /
+      // projectFolder / ... param), not the server's cwd; it is also the
+      // project scope for persistent memory.
+      const projectWorkingDir = resolveProjectWorkingDirectory(params);
+      // A tool row reading "Build the project" instead of `shell_exec` is what
+      // makes a transcript legible, so descriptive mode is on unless the
+      // workflow sets `descriptiveModeDefault: false` or the run says
+      // otherwise. A resumed agent restores its own setting from its snapshot.
+      const descriptiveMode = typeof opts.descriptiveMode === 'boolean'
+        ? opts.descriptiveMode
+        : config.descriptiveModeDefault !== false;
+      const persistentMemoryKey = config.persistentMemory
+        ? await persistentMemoryKeyFor(config, opts.workflowPath, projectWorkingDir)
+        : undefined;
+
+      const agent = new StateBasedAgentFactory().createAgent(config, {
+        executor,
+        tools: [], // every tool comes from MCP servers and native plugins through abilities
+        instrumentation: new CompoundInstrumentation(instrumentations),
+        initialParams: params,
+        humanInputHandler: this.humanInputHandler.forExecution(executionId),
+        abortOnError: false,
+        workingDirectory: projectWorkingDir,
+        workspaceScope: opts.workspaceScope,
+        descriptiveMode,
+        persistentMemoryKey,
+        // Parallel Foreach states without a connectionId size their pool
+        // from, and run their elements on, the run's default connection.
+        defaultConnection: connection as unknown as CoreConnectionConfig,
+      });
+      this.streamChunks(agent, sseInstrumentation);
+      return { agent, sseInstrumentation, mcpWrapper };
+    } catch (error) {
+      await this.closeMcp(mcpWrapper, executionId);
+      throw error;
+    }
+  }
+
+  /**
+   * A run's event stream. Every event feeds the run's progress narrator, and
+   * a state change of the run's own agent is recorded with a fresh snapshot,
+   * which is what a resume after a restart reads back. A child workflow
+   * spawned with `delegate` emits through the same stream under its own
+   * name; its states are not the run's and are skipped, or the stored state
+   * would name one the workflow does not have.
+   */
+  private createRunStream(executionId: string, stored: BufferedEvent[] = [], journal = true): SSEStreamInstrumentation {
+    const sse = new SSEStreamInstrumentation();
+    // The stored tail first, so new events number on from it.
+    if (stored.length > 0) sse.importLog(stored, { persisted: true });
+    if (this.eventStore && journal) {
+      const events = new EventJournal(this.eventStore, executionId, sse);
+      sse.attachJournal(events);
+      this.journals.set(executionId, events);
+    }
+    sse.setOnEventCallback((event: InstrumentationEvent) => {
+      const execution = this.executions.get(executionId);
+      execution?.narrator?.onEvent(event);
+      if (event.type !== InstrumentationEventType.AgentProgress || !execution) return;
+      const parentName = execution.agent?.getName?.() ?? execution.workflowConfig?.name;
+      // An event with no emitter comes from the agent before it is named: the run's own.
+      if (event.emitter && parentName && event.emitter !== parentName) return;
+
+      const progress = event.data as any;
+      execution.currentState = progress.toState;
+      if (!this.sessionStore) return;
+      let snapshot: string | undefined;
+      try {
+        if (execution.agent && typeof execution.agent.toJSON === 'function') {
+          snapshot = execution.agent.toJSON();
+          execution.agentSnapshot = snapshot;
+        }
+      } catch (err) {
+        console.warn('[WorkflowManager] toJSON failed during state-change persist:', err);
+      }
+      this.sessionStore
+        .updateWorkflowStatus(executionId, {
+          currentState: progress.toState,
+          ...(snapshot !== undefined ? { agentSnapshot: snapshot } : {}),
+        })
+        .catch(err => console.warn('[WorkflowManager] Persist state update failed:', err));
+    });
+    return sse;
+  }
+
+  /**
+   * The MCP clients a workflow needs: the connection's own `mcpServers` when
+   * it names any, else the servers in mcp.json that advertise an ability
+   * some state uses (bringing up every configured server on every run is
+   * slow when native plugins already cover the simple abilities). None when
+   * no state uses abilities. `announce` tells the run's viewers what came up.
+   */
+  private async openMcpServers(
+    config: any,
+    connection: ConnectionConfig,
+    announce?: SSEStreamInstrumentation,
+  ): Promise<MCPClientWrapper | undefined> {
+    if (!workflowUsesAbilities(config)) return undefined;
+    if (announce) emitOn(announce, { type: 'notification', data: { message: 'Initializing MCP servers for ability-based tools...' } });
+    const mcpServers = mcpServersForWorkflow(config, connection.mcpServers);
+    if (mcpServers.length === 0) {
+      if (announce) emitOn(announce, { type: 'notification', data: { message: 'No MCP servers needed (all required abilities provided by native plugins).' } });
+      return undefined;
+    }
+    const wrapper = new MCPClientWrapper(mcpServers);
+    try {
+      await wrapper.initializeClients();
+    } catch (error) {
+      await this.closeMcp(wrapper);
+      throw error;
+    }
+    if (announce) emitOn(announce, { type: 'notification', data: { message: `MCP servers initialized: ${mcpServers.join(', ')}` } });
+    return wrapper;
+  }
+
+  private async closeMcp(wrapper: MCPClientWrapper | undefined, executionId?: string): Promise<void> {
+    if (!wrapper) return;
+    try {
+      await wrapper.close();
+    } catch (err) {
+      console.warn(`[WorkflowManager] Failed to close MCP clients${executionId ? ` of ${executionId}` : ''}:`, err);
+    }
+  }
+
+  /**
+   * Forward the agent's streaming chunks (text and reasoning deltas) to the
+   * run's viewers, tagged with the acting executor's name so a chat can
+   * attribute streamed content and start a new bubble when the model changes
+   * between states. A request sent again after part of its reply streamed
+   * becomes a live-only `stream_reset` with the same tag, so viewers drop
+   * that attempt's text from the right bubble; the stored transcript takes
+   * the state's message whole, so nothing stored needs dropping.
+   */
+  private streamChunks(agent: any, sse: SSEStreamInstrumentation): void {
+    if (typeof agent.setChunkHandler !== 'function') return;
+    agent.setChunkHandler((chunk: StreamingChunk) => {
+      const source = ((): string | undefined => {
+        try { return agent.getExecutor?.()?.getName?.() || undefined; } catch { return undefined; }
+      })();
+      if (chunk.reset) {
+        emitOn(sse, { type: 'stream_reset', data: { ephemeral: true, source } });
+        return;
+      }
+      if (chunk.reasoning_delta) emitOn(sse, { type: 'reasoning_token', data: { delta: chunk.reasoning_delta, source } });
+      if (chunk.delta) emitOn(sse, { type: 'token', data: { delta: chunk.delta, source } });
+    });
   }
 
   /**
@@ -561,79 +598,6 @@ export class WorkflowManager {
   }
 
   /**
-   * Check if a workflow configuration uses abilities (requires MCP tools).
-   */
-  private checkUsesAbilities(config: any): boolean {
-    if (!config.states || !Array.isArray(config.states)) {
-      return false;
-    }
-    return config.states.some((state: any) =>
-      state.abilities && Array.isArray(state.abilities) && state.abilities.length > 0
-    );
-  }
-
-  /**
-   * Union of every ability declared by any state in the workflow.
-   * Used to decide which MCP servers to spawn for this execution.
-   */
-  private collectWorkflowAbilities(config: any): Set<string> {
-    const abilities = new Set<string>();
-    if (!config?.states || !Array.isArray(config.states)) return abilities;
-    const addAll = (list: unknown) => {
-      if (!Array.isArray(list)) return;
-      for (const a of list) {
-        if (typeof a === 'string') abilities.add(a);
-      }
-    };
-    for (const state of config.states) {
-      addAll(state?.abilities);
-      // ParallelSubagents nest their read/write abilities under agents[],
-      // not the state itself — pull those in too so the MCP servers that
-      // back them get selected.
-      if (Array.isArray(state?.agents)) {
-        for (const agent of state.agents) addAll(agent?.abilities);
-      }
-    }
-    return abilities;
-  }
-
-  /**
-   * Read `~/.synagent/mcp.json` and return the names of servers whose
-   * declared abilities intersect with `needed`. Servers without an
-   * `abilities` block are treated as eligible (cannot prove they are
-   * unneeded). Returns [] when the config is missing or unreadable.
-   */
-  private async selectMcpServersForAbilities(needed: Set<string>): Promise<string[]> {
-    if (needed.size === 0) return [];
-    try {
-      const { FileService } = await import('@syndatis-agent/core/services');
-      const fs = await import('fs/promises');
-      const path = await import('path');
-      const configPath = path.join(FileService.getSynagentDir(), 'mcp.json');
-      const raw = await fs.readFile(configPath, 'utf-8');
-      const parsed = JSON.parse(raw) as { servers?: Array<{ name?: string; abilities?: Record<string, unknown> }> };
-      const servers = Array.isArray(parsed?.servers) ? parsed.servers : [];
-      const selected: string[] = [];
-      for (const s of servers) {
-        if (typeof s?.name !== 'string') continue;
-        const declared = s.abilities && typeof s.abilities === 'object' ? Object.keys(s.abilities) : null;
-        if (!declared) {
-          // No abilities block: legacy server, include defensively.
-          selected.push(s.name);
-          continue;
-        }
-        if (declared.some((a) => needed.has(a))) {
-          selected.push(s.name);
-        }
-      }
-      return selected;
-    } catch (err) {
-      console.warn('[WorkflowManager] Could not read mcp.json for ability filtering:', err);
-      return [];
-    }
-  }
-
-  /**
    * Who a run is for the TODO, decided each time it starts or resumes.
    *
    * A run launched from inside a turn (a chat's workflow tool) is a
@@ -649,8 +613,8 @@ export class WorkflowManager {
    * mark is stored with it (`todoDelegate`), like a coding delegate's. With
    * no binding (its assignment was refused, or its list went) it is confined
    * to its caller's list with nothing to write, and never gets a list of
-   * its own. Before the mark was stored, such a run came back as a top-level
-   * run and wrote freely.
+   * its own: without the mark it would come back as a top-level run and
+   * write freely.
    *
    * It fails closed: with a store that cannot say whether the run is bound,
    * or an assignment that could not be written, the run reads and writes
@@ -727,24 +691,22 @@ export class WorkflowManager {
   /**
    * Run the workflow asynchronously, handling completion and errors.
    */
-  private async runWorkflowAsync(execution: WorkflowExecution): Promise<void> {
+  private async runWorkflowAsync(execution: WorkflowExecution, resumed = false): Promise<void> {
     let todoRun: TodoRun | undefined;
     // Alive for the TODO while it runs: an element it holds is not stale, and
     // a list it is bound into is not removed under it.
     const releaseTodoRun = trackTodoRun(execution.executionId);
     try {
-      // Emit workflow started event
-      execution.sseInstrumentation.emitToClient(execution.executionId, {
+      emitOn(execution.sseInstrumentation, {
         type: 'workflow_started',
-        data: { executionId: execution.executionId, workflowPath: execution.workflowPath }
-      } as any);
-
-      // Live progress narration for iterative runs — but only when a default
-      // connection is configured (it's the model that writes the updates).
-      // Centralised here so both the start and resume paths get it exactly
-      // once. Without a default connection the narrator stays inert.
+        data: { executionId: execution.executionId, workflowPath: execution.workflowPath, ...(resumed ? { resumed: true } : {}) },
+      });
+      // Live progress narration for iterative runs, when a default connection
+      // is configured (its model writes the updates). Here so the start and
+      // resume paths both get it; a narrator stopped by an interrupt never
+      // speaks again, so a resumed run gets a new one.
       if (
-        !execution.narrator &&
+        (!execution.narrator || execution.narrator.isStopped) &&
         execution.workflowConfig?.iterative === true &&
         (await ConnectionService.getDefaultExecutorConnectionId())
       ) {
@@ -759,8 +721,10 @@ export class WorkflowManager {
 
       // Tools the run calls (an activity-log entry, say) know which session they work for.
       todoRun = await this.todoRunFor(execution);
-      const result = await runWithSessionContext({ sessionId: execution.executionId, kind: 'workflow' },
-        () => runWithTodoRun(todoRun, () => execution.agent.execute(execution.params)));
+      // The run's scope is ambient too, for tools that read it rather than the agent's.
+      const result = await runWithWorkspaceScope(execution.workspaceScope, () =>
+        runWithSessionContext({ sessionId: execution.executionId, kind: 'workflow' },
+          () => runWithTodoRun(todoRun, () => execution.agent.execute(execution.params))));
       // If `cancelWorkflow` ran during the agent's loop, the agent
       // unwinds via WorkflowInterruptedError → caught below. Reaching
       // here with status==='interrupted' would be a bug in the agent
@@ -774,26 +738,15 @@ export class WorkflowManager {
       } else {
         execution.status = 'completed';
         execution.result = result;
-        // emitToAll, NOT the keyed emitToClient(executionId): the SSE client
-        // for a session is registered under the SESSION id, not the execution
-        // id (see sessionsRoutes registerClient(session.id, res)), so a keyed
-        // emit by execution id is silently dropped and the live client never
-        // learns the run finished — the "Output" button/banner then only
-        // appeared after re-entering the session (which hydrates result from
-        // the persisted snapshot). emitToAll targets whoever is subscribed to
-        // this execution's isolated stream — i.e. exactly this session.
-        execution.sseInstrumentation.emitToAll({
-          type: 'workflow_completed',
-          data: { result },
-        } as any);
+        emitOn(execution.sseInstrumentation, { type: 'workflow_completed', data: { result } });
       }
     } catch (error: any) {
       const errorName: string | undefined = error?.name;
       const isConnectionError = errorName === 'WorkflowConnectionError';
-      const isInterrupt =
-        execution.status === 'interrupted' ||
-        errorName === 'WorkflowInterruptedError' ||
-        /interrupt|aborted/i.test(error?.message ?? '');
+      // Told by the status cancelWorkflow set or by the agent's own error
+      // class, never by the wording: a fetch timeout reads "This operation
+      // was aborted" and is a failure, with a message worth showing.
+      const isInterrupt = execution.status === 'interrupted' || errorName === 'WorkflowInterruptedError';
       if (isConnectionError) {
         // Transient connection/network failure (the executor already
         // exhausted its own retries). Treat it like an interrupt, NOT a
@@ -807,13 +760,10 @@ export class WorkflowManager {
         execution.status = 'interrupted';
         execution.error = reason;
         execution.interruptReason = reason;
-        // emitToAll, not the keyed emitToClient: the SSE client is
-        // registered under the session id, so a keyed emit by execution id
-        // would silently miss it and the badge would never update.
-        execution.sseInstrumentation.emitToAll({
+        emitOn(execution.sseInstrumentation, {
           type: 'workflow_interrupted',
           data: { executionId: execution.executionId, reason, connectionError: true },
-        } as any);
+        });
       } else if (isInterrupt) {
         // User-driven cancellation: cancelWorkflow already set the
         // status, snapshot, reason, and emitted `workflow_interrupted`.
@@ -824,13 +774,7 @@ export class WorkflowManager {
       } else {
         execution.status = 'error';
         execution.error = error.message || String(error);
-        // emitToAll for the same reason as workflow_completed above: the
-        // client is keyed by session id, so a keyed emit by execution id
-        // would never reach the live error banner.
-        execution.sseInstrumentation.emitToAll({
-          type: 'error',
-          data: { error: execution.error },
-        } as any);
+        emitOn(execution.sseInstrumentation, { type: 'error', data: { error: execution.error } });
       }
     } finally {
       // What a bound run left in progress goes back to planned with a note,
@@ -871,15 +815,28 @@ export class WorkflowManager {
         }
       }
 
-      // Cleanup: stop the narrator's timer, unregister SSE client and cancel
-      // any pending human input.
+      // Stop the narrator, drop a client registered under the execution id
+      // (the agent-handler API's stream) and cancel any pending human input.
       execution.narrator?.stop();
       execution.sseInstrumentation.unregisterClient(execution.executionId);
       this.humanInputHandler.cancelAllForExecution(execution.executionId);
-
-      // Keep the execution in the map for a while so the client can retrieve results
-      // Could implement automatic cleanup after a timeout
+      // The execution stays in the map so its session can show the result;
+      // a finished run's MCP servers are not left running for it.
+      if (execution.status === 'completed' || execution.status === 'error') await this.releaseMcp(execution);
     }
+  }
+
+  /**
+   * Close a finished run's MCP clients. A completed run cannot be resumed; a
+   * failed one can, and `resumeWorkflow` rebuilds its runtime first. An
+   * interrupted run keeps them: Stop and then Resume is the usual pairing.
+   */
+  private async releaseMcp(execution: WorkflowExecution): Promise<void> {
+    const wrapper = execution.mcpWrapper;
+    if (!wrapper) return;
+    execution.mcpWrapper = undefined;
+    execution.mcpReleased = true;
+    await this.closeMcp(wrapper, execution.executionId);
   }
 
   /**
@@ -895,53 +852,14 @@ export class WorkflowManager {
     }
 
     const success = this.humanInputHandler.resolveInput(executionId, { option, params });
-    if (success) {
-      // Send acknowledgment event. MUST go through emitToAll, not the
-      // keyed emitToClient(executionId): the SSE client is registered
-      // under the SESSION id (sess_…), so a lookup by execution id (exec_…)
-      // silently no-ops and the GUI never learns the input was accepted —
-      // leaving the badge stuck on 'waiting-input' forever. emitToAll is
-      // key-agnostic (this instrumentation belongs to exactly one run), the
-      // same path that delivers human_input_required.
-      execution.sseInstrumentation.emitToAll({
-        type: 'human_input_received',
-        data: { option, params },
-      } as any);
-    }
+    if (success) emitOn(execution.sseInstrumentation, { type: 'human_input_received', data: { option, params } });
     return success;
   }
 
-  /**
-   * Get the current execution ID (used by WorkflowHumanInputHandler).
-   */
-  public getCurrentExecutionId(): string {
-    if (!this.currentExecutionId) {
-      throw new Error('No active workflow execution');
-    }
-    return this.currentExecutionId;
-  }
-
-  /**
-   * Emit an event to the client viewing this execution (used by
-   * WorkflowHumanInputHandler for `human_input_required` /
-   * `human_input_received`).
-   *
-   * IMPORTANT: the SSE client does NOT subscribe under the executionId — a
-   * workflow *session* wraps the execution under a different `sess_…` id and
-   * registers its EventSource under THAT id (see SessionManager /
-   * sessionsRoutes). The per-execution `sseInstrumentation` is keyed by the
-   * registering client's id, so `emitToClient(executionId, …)` looked the
-   * client up under the wrong key and silently dropped the event — which is
-   * exactly why `human_input_required` never reached the HITL popup. This
-   * instrumentation belongs to a single execution, so broadcasting reaches
-   * precisely that run's session client(s) — the same key-agnostic path every
-   * agent-emitted event (agent_progress, …) already takes via emit→emitToAll.
-   */
-  public emitToClient(executionId: string, event: any): void {
+  /** Send an event to the viewers of a run (the human-input handler's requests and notifications). */
+  public emitToRun(executionId: string, event: RunEvent): void {
     const execution = this.executions.get(executionId);
-    if (execution) {
-      execution.sseInstrumentation.emitToAll(event as any);
-    }
+    if (execution) emitOn(execution.sseInstrumentation, event);
   }
 
   /**
@@ -990,15 +908,22 @@ export class WorkflowManager {
   /**
    * Permanently delete a workflow execution: drop any live in-memory
    * execution AND the persisted `workflow_executions` row, so it stops
-   * showing up in the sidebar history. Without the DB delete, removing
-   * the in-memory session alone left the row behind and the run
-   * reappeared on the next history refresh.
+   * showing up in the sidebar history. True when there was either to delete.
    */
-  public async deleteExecution(executionId: string): Promise<void> {
+  public async deleteExecution(executionId: string): Promise<boolean> {
+    const live = this.executions.has(executionId);
     await this.forgetExecution(executionId);
-    if (this.sessionStore) {
-      await this.sessionStore.deleteWorkflow(executionId);
-    }
+    const stored = this.sessionStore ? await this.sessionStore.deleteWorkflow(executionId) : false;
+    await this.dropStoredEvents(executionId);
+    return live || stored;
+  }
+
+  /** Remove a run's stored events (after any write still pending). */
+  private async dropStoredEvents(executionId: string): Promise<void> {
+    const journal = this.journals.get(executionId);
+    this.journals.delete(executionId);
+    await journal?.flush().catch(() => {});
+    await this.eventStore?.deleteChat(executionId).catch((err) => console.warn(`[WorkflowManager] Could not remove the stored events of ${executionId}:`, err));
   }
 
   /**
@@ -1010,17 +935,31 @@ export class WorkflowManager {
    */
   public async forgetExecution(executionId: string): Promise<void> {
     const live = this.executions.get(executionId);
-    if (live?.mcpWrapper) {
-      try {
-        await live.mcpWrapper.close();
-      } catch (err) {
-        console.warn(`[WorkflowManager] mcp close failed during forget of ${executionId}:`, err);
-      }
-    }
+    // What it has not stored yet is written first; a failure here is logged, not lost silently.
+    const journal = this.journals.get(executionId);
+    this.journals.delete(executionId);
+    await journal?.flush().catch((err) => console.warn(`[WorkflowManager] Could not store the last events of ${executionId}:`, err));
     this.executions.delete(executionId);
-    if (this.currentExecutionId === executionId) {
-      this.currentExecutionId = null;
-    }
+    if (live) this.humanInputHandler.cancelAllForExecution(executionId);
+    await this.closeMcp(live?.mcpWrapper, executionId);
+  }
+
+  /** Rename a run's stored row (a loaded run's session holds the title it shows). */
+  public async renameExecution(executionId: string, title: string): Promise<void> {
+    await this.sessionStore?.updateWorkflowStatus(executionId, { title });
+  }
+
+  /**
+   * File a run under another project and task: its row, and while it is
+   * loaded its execution (what its snapshot reports and a rebuilt runtime runs
+   * in) and its agent (what its knowledge, rules and skills read).
+   */
+  public async refileExecution(executionId: string, scope: WorkspaceScope): Promise<void> {
+    await this.sessionStore?.updateWorkflowStatus(executionId, { projectId: scope.projectId, taskId: scope.taskId });
+    const live = this.executions.get(executionId);
+    if (!live) return;
+    live.workspaceScope = scope;
+    live.agent?.setWorkspaceScope?.(scope);
   }
 
   /**
@@ -1041,11 +980,10 @@ export class WorkflowManager {
    * felt instantly rather than at the next iteration boundary:
    *
    *  1. `agent.requestInterrupt(reason)` flips the agent's
-   *     `interrupted` flag AND calls `executor.interrupt(reason)` —
-   *     the executor's AbortController rejects the in-flight LLM
-   *     fetch (the main source of "I clicked interrupt and it kept
-   *     running for 30s"). The agent then exits its loop at the
-   *     next check, throwing WorkflowInterruptedError.
+   *     `interrupted` flag AND calls `executor.interrupt(reason)`, whose
+   *     AbortController rejects the in-flight LLM request, so the run does
+   *     not carry on until that request ends. The agent then exits its
+   *     loop at the next check, throwing WorkflowInterruptedError.
    *  2. The pending human-input handler is cancelled so workflows
    *     blocked on a HITL prompt don't sit forever.
    *  3. We capture `agent.toJSON()` into `execution.agentSnapshot`
@@ -1113,12 +1051,8 @@ export class WorkflowManager {
       console.warn('[WorkflowManager] Agent interrupt threw:', err);
     }
 
-    // Surface the interrupt to any connected SSE client immediately so
-    // the UI flips its badge before the agent loop fully unwinds.
-    execution.sseInstrumentation.emitToClient(executionId, {
-      type: 'workflow_interrupted',
-      data: { executionId, reason: cancelReason },
-    } as any);
+    // Tell the run's viewers now, so the badge changes before the agent loop unwinds.
+    emitOn(execution.sseInstrumentation, { type: 'workflow_interrupted', data: { executionId, reason: cancelReason } });
 
     // Free any pending human input — workflows blocked waiting for a
     // HITL response need to unblock so the agent loop can exit.
@@ -1142,8 +1076,7 @@ export class WorkflowManager {
    */
   private async loadWorkflowConfig(workflowPath: string): Promise<any> {
     const { WorkflowService, normalizeStateGraphConfig } = await import('@syndatis-agent/core/services');
-    const looksLikeRegistryId = !workflowPath.includes('/') && !workflowPath.includes('\\') && !workflowPath.endsWith('.json');
-    if (looksLikeRegistryId) {
+    if (isRegistryId(workflowPath)) {
       const config = await WorkflowService.getWorkflow(workflowPath);
       if (config) return normalizeStateGraphConfig(config);
     }
@@ -1160,9 +1093,6 @@ export class WorkflowManager {
   }
 
   /**
-   * Generate a unique execution ID.
-   */
-  /**
    * Build a dormant in-memory `WorkflowExecution` from a persisted
    * row, keyed by the SAME executionId. The agent is constructed via
    * the factory and seeded with the persisted snapshot, but the run
@@ -1172,9 +1102,9 @@ export class WorkflowManager {
    * `resumeWorkflow(executionId)` to actually kick the loop again.
    *
    * Idempotent: returns the live execution if one already exists.
-   * Returns null when the row is missing, when the persisted
-   * connectionId can't be loaded, or when re-creating the executor /
-   * agent / MCP wrapper throws.
+   * Returns null when the row is missing or when re-creating the
+   * executor or agent throws. MCP servers are not brought up until the run
+   * is resumed.
    */
   public async hydrateExecutionFromRow(executionId: string): Promise<WorkflowExecution | null> {
     const live = this.executions.get(executionId);
@@ -1186,120 +1116,18 @@ export class WorkflowManager {
     try {
       const config = await this.loadWorkflowConfig(row.workflowPath);
       const params: Record<string, unknown> = row.params ? JSON.parse(row.params) : {};
-
-      // Resolve connection: prefer the one persisted on the row;
-      // fall back to the manager's default. Either way we need a
-      // working executor before we can build the agent (the agent
-      // factory requires one — even for a dormant agent).
-      let effectiveConnection: ConnectionConfig = this.connectionConfig;
-      if (row.connectionId) {
-        try {
-          const { ConnectionService } = await import('@syndatis-agent/core/services');
-          const conn = await ConnectionService.getConnection(row.connectionId);
-          if (conn) {
-            effectiveConnection = conn as unknown as ConnectionConfig;
-          }
-        } catch (err) {
-          console.warn(`[WorkflowManager] Could not load persisted connection ${row.connectionId}:`, err);
-        }
-      }
-
-      if (row.executionSettings) {
-        const selected = executionSettings(JSON.parse(row.executionSettings));
-        effectiveConnection = { ...effectiveConnection, ...(selected.model ? { model: selected.model } : {}), ...(selected.effort ? { reasoningEffort: selected.effort } : {}) };
-      }
-
-      // MCP: rebuild the same wrapper that would have been live.
-      // Same heuristic as startWorkflow — only spin up servers
-      // whose advertised abilities the workflow actually uses.
-      let mcpWrapper: MCPClientWrapper | undefined;
-      if (this.checkUsesAbilities(config)) {
-        let mcpServers: string[] | undefined;
-        if (effectiveConnection.mcpServers && effectiveConnection.mcpServers.length > 0) {
-          mcpServers = effectiveConnection.mcpServers as string[];
-        } else {
-          const abilities = this.collectWorkflowAbilities(config);
-          mcpServers = await this.selectMcpServersForAbilities(abilities);
-          if (mcpServers.length === 0) mcpServers = undefined;
-        }
-        if (mcpServers && mcpServers.length > 0) {
-          mcpWrapper = new MCPClientWrapper(mcpServers);
-          await mcpWrapper.initializeClients();
-        }
-      }
-
-      const executor = await this.createExecutor(mcpWrapper, effectiveConnection);
-      const factory = new StateBasedAgentFactory();
-      const sseInstrumentation = new SSEStreamInstrumentation();
-
-      // Reuse the same state-change persistence callback startWorkflow
-      // wires up — once the agent is revived, any subsequent run
-      // (via resumeWorkflow) needs the snapshot column to stay fresh.
-      //
-      // Filter on `emitter` exactly as the start path does: a child
-      // workflow spawned via `delegate` must not corrupt the parent's
-      // persisted state (see the start-path note above for details).
-      sseInstrumentation.setOnEventCallback((event: InstrumentationEvent) => {
-        this.executions.get(executionId)?.narrator?.onEvent(event);
-        if (event.type !== InstrumentationEventType.AgentProgress) return;
-        const exec = this.executions.get(executionId);
-        if (!exec) return;
-        const parentName = exec.agent?.getName?.() ?? exec.workflowConfig?.name;
-        if (event.emitter && parentName && event.emitter !== parentName) return;
-
-        const progress = event.data as any;
-        exec.currentState = progress.toState;
-        if (this.sessionStore) {
-          let snapshot: string | undefined;
-          try {
-            if (exec.agent && typeof exec.agent.toJSON === 'function') {
-              snapshot = exec.agent.toJSON();
-              exec.agentSnapshot = snapshot;
-            }
-          } catch {/* swallow */}
-          this.sessionStore
-            .updateWorkflowStatus(executionId, {
-              currentState: progress.toState,
-              ...(snapshot !== undefined ? { agentSnapshot: snapshot } : {}),
-            })
-            .catch(err => console.warn('[WorkflowManager] Persist state update failed:', err));
-        }
-      });
-
-      const consoleInstr = new ConsoleInstrumentation();
-      const langfuseInstr = new LangfuseInstrumentation();
-      langfuseInstr.setSessionId(executionId);
-      const instrumentations: Instrumentation[] = [consoleInstr, langfuseInstr, sseInstrumentation];
-      if (row.logToFile) {
-        // The run opted into transcript logging at start time — keep
-        // appending to the same <executionId>.jsonl across the resume.
-        instrumentations.push(this.createTranscriptSink(executionId));
-      }
-      const compoundInstr = new CompoundInstrumentation(instrumentations);
-
-      // Same as the start path: a resumed run must operate in the
-      // workflow's target directory, derived from its persisted params,
-      // and re-attach descriptive mode + persistent memory from the config.
-      const projectWorkingDir = resolveProjectWorkingDirectory(params);
-      // The agent snapshot restores the run's own descriptiveMode via
-      // fromJSON below; this is just the config-derived pre-seed.
-      const descriptiveMode = config.descriptiveModeDefault !== false;
-      const persistentMemoryKey = config.persistentMemory
-        ? WorkflowMemoryStore.computeKey(config.name, config.persistentMemory, projectWorkingDir) ?? undefined
-        : undefined;
-
-      const agent = factory.createAgent(config, {
-        executor,
-        tools: [],
-        instrumentation: compoundInstr,
-        initialParams: params,
-        humanInputHandler: this.humanInputHandler,
-        abortOnError: false,
-        workingDirectory: projectWorkingDir,
-        descriptiveMode,
-        persistentMemoryKey,
-        defaultConnection: effectiveConnection as unknown as CoreConnectionConfig,
-      });
+      const connection = await this.storedConnection(row.connectionId, row.executionSettings);
+      const workspaceScope = this.storedScope(row.projectId, row.taskId);
+      const logToFile = row.logToFile === true;
+      // The events stored while it ran: the newest come back into memory, a
+      // client opening it is replayed the rest from the store.
+      const stored = this.eventStore ? await this.eventStore.readEventTail(executionId, STORED_EVENTS_LOADED).catch((err) => {
+        console.warn(`[WorkflowManager] Could not read the stored events of ${executionId}:`, err);
+        return [];
+      }) : [];
+      const stream = this.createRunStream(executionId, stored);
+      // Opening a stored run only shows it: its MCP servers come up when it is resumed.
+      const { agent, sseInstrumentation } = await this.buildRuntime(executionId, config, params, connection, { workflowPath: row.workflowPath, logToFile, workspaceScope, withoutMcp: true, sseInstrumentation: stream });
 
       // Feed the snapshot back into the agent. Skip on missing
       // snapshot — agent stays at the workflow's initialState which
@@ -1313,66 +1141,9 @@ export class WorkflowManager {
         }
       }
 
-      // Re-broadcast the restored state to any client that connects
-      // to the SSE stream after hydration. The desktop reducer
-      // populates its inspector pane (memory / current state /
-      // visited states / params) EXCLUSIVELY from streamed events —
-      // a session re-opened post-restart shows an empty pane until
-      // the next live event lands. Emitting these synthetic events
-      // here puts them in `getRecentEvents` so the replay-on-
-      // subscribe path delivers them on the next /stream subscribe.
-      try {
-        const restoredState =
-          typeof (agent as any).getCurrentState === 'function'
-            ? (agent as any).getCurrentState()
-            : row.currentState;
-        if (restoredState) {
-          sseInstrumentation.emitToClient(executionId, {
-            type: 'state_changed',
-            data: { state: restoredState, restored: true },
-          } as any);
-        }
-        if (typeof (agent as any).getWorkflowMemory === 'function') {
-          const mem = (agent as any).getWorkflowMemory();
-          if (mem && typeof mem.toObject === 'function') {
-            sseInstrumentation.emitToClient(executionId, {
-              type: 'memory_snapshot',
-              data: { memory: mem.toObject(), restored: true },
-            } as any);
-          }
-        }
-        if (typeof (agent as any).getStateParameters === 'function') {
-          const params = (agent as any).getStateParameters();
-          if (params && typeof params.entries === 'function') {
-            sseInstrumentation.emitToClient(executionId, {
-              type: 'params_snapshot',
-              data: { params: Object.fromEntries(params.entries()), restored: true },
-            } as any);
-          }
-        }
-      } catch (err) {
-        console.warn('[WorkflowManager] Failed to broadcast post-hydrate snapshots:', err);
-      }
-
-      if (typeof (agent as any).setChunkHandler === 'function') {
-        (agent as any).setChunkHandler((chunk: { delta?: string; reasoning_delta?: string }) => {
-          // See the start-path handler above: emitToAll (client keyed by
-          // session id) + `source` for per-model attribution.
-          const source = ((): string | undefined => {
-            try { return (agent as any).getExecutor?.()?.getName?.() || undefined; } catch { return undefined; }
-          })();
-          if (chunk.reasoning_delta) {
-            sseInstrumentation.emitToAll({
-              type: 'reasoning_token', data: { delta: chunk.reasoning_delta, source },
-            } as any);
-          }
-          if (chunk.delta) {
-            sseInstrumentation.emitToAll({
-              type: 'token', data: { delta: chunk.delta, source },
-            } as any);
-          }
-        });
-      }
+      const result = row.result ? this.safeParse(row.result) : undefined;
+      // A stored log already ends with the run's own completion.
+      this.replayRestoredState(agent, sseInstrumentation, row.currentState, row.status === 'completed' && stored.length === 0 ? result : undefined);
 
       // A row still marked 'running' that we're HYDRATING — i.e. it was
       // NOT found live in this process's executions map (getOrResumeSession
@@ -1396,15 +1167,17 @@ export class WorkflowManager {
         workflowPath: row.workflowPath,
         workflowConfig: config,
         agent,
-        humanInputHandler: this.humanInputHandler,
         sseInstrumentation,
         params,
+        connection,
+        workspaceScope,
+        logToFile,
         startTime: new Date(row.startTime),
         status: effectiveStatus,
         currentState: row.currentState ?? (typeof agent.getCurrentState === 'function' ? agent.getCurrentState() : undefined),
-        result: row.result ? this.safeParse(row.result) : undefined,
+        result,
         error: orphanRunning ? orphanError : (row.error ?? undefined),
-        mcpWrapper,
+        mcpReleased: workflowUsesAbilities(config),
         agentSnapshot: row.agentSnapshot ?? undefined,
         interruptReason: effectiveStatus === 'interrupted' ? (orphanRunning ? orphanError : (row.error ?? undefined)) : undefined,
         // Still a delegate of the turn that launched it (see todoRunFor).
@@ -1420,29 +1193,82 @@ export class WorkflowManager {
   }
 
   /**
+   * The connection a stored run was built from: the one named on its row
+   * (else the manager's default), with the model and effort it ran with.
+   */
+  private async storedConnection(connectionId: string | null | undefined, settings: string | null | undefined): Promise<ConnectionConfig> {
+    let connection: ConnectionConfig = this.connectionConfig;
+    if (connectionId) {
+      try {
+        const stored = await ConnectionService.getConnection(connectionId);
+        if (stored) connection = stored as unknown as ConnectionConfig;
+      } catch (err) {
+        console.warn(`[WorkflowManager] Could not load persisted connection ${connectionId}:`, err);
+      }
+    }
+    if (!settings) return connection;
+    const selected = executionSettings(JSON.parse(settings));
+    return { ...connection, ...(selected.model ? { model: selected.model } : {}), ...(selected.effort ? { reasoningEffort: selected.effort } : {}) };
+  }
+
+  /**
+   * The project and task a stored run is filed under, as the registry has
+   * them now (a deleted project or task reads as General / Default). None
+   * for a row that predates the columns.
+   */
+  private storedScope(projectId: string | null | undefined, taskId: string | null | undefined): WorkspaceScope | undefined {
+    if (!projectId) return undefined;
+    try {
+      return getWorkspaceRegistry().resolveScope({ projectId, ...(taskId ? { taskId } : {}) });
+    } catch (err) {
+      console.warn('[WorkflowManager] Could not read the workspace registry; using the stored scope as is:', err);
+      return taskId ? { projectId, taskId } : undefined;
+    }
+  }
+
+  /**
+   * Put a revived run's state into its stream, so a client opening it gets
+   * the inspector (current state, memory, parameters) and, for a finished
+   * run with no stored log (one from before runs' events were stored), its
+   * output. Clients build those panes from events only. The events are
+   * `ephemeral`: shown, never stored, so reopening a run adds nothing to its log.
+   */
+  private replayRestoredState(agent: any, sse: SSEStreamInstrumentation, storedState: string | null | undefined, result: unknown): void {
+    try {
+      const restoredState = typeof agent.getCurrentState === 'function' ? agent.getCurrentState() : storedState;
+      if (restoredState) emitOn(sse, { type: 'state_changed', data: { state: restoredState, restored: true, ephemeral: true } });
+      const memory = typeof agent.getWorkflowMemory === 'function' ? agent.getWorkflowMemory() : undefined;
+      if (memory && typeof memory.toObject === 'function') {
+        emitOn(sse, { type: 'memory_snapshot', data: { memory: memory.toObject(), restored: true, ephemeral: true } });
+      }
+      const stateParams = typeof agent.getStateParameters === 'function' ? agent.getStateParameters() : undefined;
+      if (stateParams && typeof stateParams.entries === 'function') {
+        emitOn(sse, { type: 'params_snapshot', data: { params: Object.fromEntries(stateParams.entries()), restored: true, ephemeral: true } });
+      }
+      if (result !== undefined) emitOn(sse, { type: 'workflow_completed', data: { result, restored: true, ephemeral: true } });
+    } catch (err) {
+      console.warn('[WorkflowManager] Failed to broadcast post-hydrate snapshots:', err);
+    }
+  }
+
+  /**
    * Resume an interrupted (or otherwise-paused) workflow: hydrate
    * the in-memory execution if needed, flip the status to 'running',
    * clear the agent's interrupt flag, and kick the run loop again
-   * from the persisted state. The SSE clients connected to this
-   * executionId receive a fresh `workflow_started` event and then
-   * the usual progression as the run continues.
+   * from the persisted state. The run's viewers receive a fresh
+   * `workflow_started` event and then the usual progression.
    *
    * Rejects when the row is missing or when status is already
    * 'running' / 'completed' (idempotent guard against double-resume).
    */
   public async resumeWorkflow(executionId: string): Promise<boolean> {
-    // CRITICAL: reuse the live in-memory execution if one exists. Opening
-    // the session (getOrResumeSession) already hydrated it and the desktop
-    // client subscribed to THAT execution's sseInstrumentation. Calling
-    // hydrateExecutionFromRow again would mint a brand-new
-    // sseInstrumentation and overwrite the map entry, orphaning the
-    // client's open EventSource — so the resumed run's `workflow_started`
-    // and subsequent events would go to an instrumentation nobody is
-    // listening to, and the UI would look like nothing happened. Only
-    // hydrate from disk when there is no live execution to reuse.
+    // Reuse the live execution when there is one: opening the session
+    // hydrated it, and its viewers are subscribed to THAT execution's stream.
+    // Hydrating again would mint a new stream nobody listens to.
     const exec = this.executions.get(executionId) ?? (await this.hydrateExecutionFromRow(executionId));
     if (!exec) return false;
     if (exec.status === 'running' || exec.status === 'completed') return false;
+    if (exec.mcpReleased && !(await this.rebuildRuntime(exec))) return false;
 
     // Clear the interrupt flag on the agent so it doesn't bail out
     // immediately on the next loop tick.
@@ -1459,29 +1285,39 @@ export class WorkflowManager {
     exec.status = 'running';
     exec.error = undefined;
     exec.interruptReason = undefined;
-
-    // CRITICAL: mark this as the current execution. The HumanInputHandler
-    // resolves "which run is asking for input" via getCurrentExecutionId(),
-    // which is otherwise only set by startWorkflow. Without this, resuming
-    // a run that re-enters a HumanInTheLoop state makes requestInput throw
-    // (no active execution) — the entry action throws, the HITL is skipped,
-    // and the run silently falls through its first option transition to the
-    // next state and hands control to the LLM. Setting it here lets the
-    // resumed HITL pause and emit its input request correctly.
-    this.currentExecutionId = executionId;
     if (this.sessionStore) {
       this.sessionStore
         .updateWorkflowStatus(executionId, { status: 'running', error: null })
         .catch(err => console.warn('[WorkflowManager] Persist resume failed:', err));
     }
 
-    exec.sseInstrumentation.emitToClient(executionId, {
-      type: 'workflow_started',
-      data: { executionId, resumed: true },
-    } as any);
-
-    void this.runWorkflowAsync(exec);
+    void this.runWorkflowAsync(exec, true);
     return true;
+  }
+
+  /**
+   * Build a run's runtime again, MCP clients included, on the same stream so
+   * its viewers stay subscribed, and carry the agent's state over. False when
+   * the rebuild fails; the run keeps the agent it had.
+   */
+  private async rebuildRuntime(exec: WorkflowExecution): Promise<boolean> {
+    try {
+      const snapshot = typeof exec.agent?.toJSON === 'function' ? exec.agent.toJSON() : exec.agentSnapshot;
+      const runtime = await this.buildRuntime(exec.executionId, exec.workflowConfig, exec.params, exec.connection ?? this.connectionConfig, {
+        workflowPath: exec.workflowPath,
+        sseInstrumentation: exec.sseInstrumentation,
+        logToFile: exec.logToFile === true,
+        workspaceScope: exec.workspaceScope,
+      });
+      if (snapshot) await runtime.agent.fromJSON(snapshot);
+      exec.agent = runtime.agent;
+      exec.mcpWrapper = runtime.mcpWrapper;
+      exec.mcpReleased = false;
+      return true;
+    } catch (err) {
+      console.warn(`[WorkflowManager] Could not rebuild the runtime of ${exec.executionId} to resume it:`, err);
+      return false;
+    }
   }
 
   private safeParse(s: string): unknown {
@@ -1521,7 +1357,7 @@ export class WorkflowManager {
   }
 
   /**
-   * Opt-in transcript sink: appends every instrumentation event of the
+   * Transcript sink (on by default): appends every instrumentation event of the
    * execution (prompts, completions, tool calls/results, state
    * transitions, memory snapshots) as JSON Lines to
    * ~/.synagent/logs/<executionId>/transcript.jsonl — one directory per

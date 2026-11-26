@@ -118,10 +118,10 @@ describe('deletion', () => {
 
 describe('default directory', () => {
   it('stores a project default directory on create and survives reload', () => {
-    const project = registry.createProject({ name: 'Trellis', defaultDirectory: '/home/dev/trellis.cpp' });
-    expect(project.defaultDirectory).toBe('/home/dev/trellis.cpp');
+    const project = registry.createProject({ name: 'Trellis', defaultDirectory: '/home/user/src/trellis.cpp' });
+    expect(project.defaultDirectory).toBe('/home/user/src/trellis.cpp');
     const reloaded = new WorkspaceRegistry(file);
-    expect(reloaded.getProject(project.id)?.defaultDirectory).toBe('/home/dev/trellis.cpp');
+    expect(reloaded.getProject(project.id)?.defaultDirectory).toBe('/home/user/src/trellis.cpp');
   });
 
   it('updates and clears the directory (empty string means no default)', () => {
@@ -214,12 +214,39 @@ describe('the file on disk', () => {
     expect(fresh.getTask('orphan')).toBeUndefined();
   });
 
-  it('treats an absent or corrupt file as an empty workspace', () => {
+  it('treats an absent file as an empty workspace', () => {
     const missing = new WorkspaceRegistry(join(dir, 'nothing-here.json'));
     expect(missing.ensureDefaults().projects.map((p) => p.id)).toEqual([GENERAL_PROJECT_ID]);
-    writeFileSync(file, '{ not json');
-    const corrupt = new WorkspaceRegistry(file);
-    expect(corrupt.listProjects({ includeArchived: true })).toEqual([]);
+  });
+
+  it('never writes over a file that does not parse, and keeps serving the last good registry', () => {
+    registry.createProject({ name: 'My RPG Engine' });
+    registry.createProject({ name: 'Llama Work' });
+    const broken = readFileSync(file, 'utf8').replace(/\n\s*\]\s*,\s*\n\s*"tasks"/, ',\n  ],\n  "tasks"');
+    expect(() => JSON.parse(broken)).toThrow();
+    writeFileSync(file, broken);
+
+    // The running registry keeps what it last read; a fresh one has General only.
+    expect(registry.listProjects().map((p) => p.id).sort()).toEqual([GENERAL_PROJECT_ID, 'llama-work', 'my-rpg-engine']);
+    const fresh = new WorkspaceRegistry(file);
+    expect(fresh.ensureDefaults().projects.map((p) => p.id)).toEqual([GENERAL_PROJECT_ID]);
+    expect(fresh.resolveScope(undefined)).toEqual({ projectId: GENERAL_PROJECT_ID, taskId: defaultTaskId(GENERAL_PROJECT_ID) });
+
+    // Every change is refused, naming the file, and the file is left as it was.
+    expect(() => registry.createProject({ name: 'Another' })).toThrow(/workspace\.json is not valid JSON/);
+    expect(() => fresh.updateProject('my-rpg-engine', { name: 'x' })).toThrow(/not valid JSON/);
+    expect(readFileSync(file, 'utf8')).toBe(broken);
+  });
+
+  it('picks up a hand edit made while it runs, and saves over it only with it included', () => {
+    registry.createProject({ name: 'First' });
+    const data = JSON.parse(readFileSync(file, 'utf8'));
+    data.projects.push({ id: 'by-hand', name: 'By Hand' });
+    writeFileSync(file, `${JSON.stringify(data, null, 2)}\n\n`);
+    expect(registry.getProject('by-hand')?.name).toBe('By Hand');
+    registry.createProject({ name: 'Second' });
+    const ids = JSON.parse(readFileSync(file, 'utf8')).projects.map((p: { id: string }) => p.id);
+    expect(ids).toEqual(expect.arrayContaining(['first', 'by-hand', 'second']));
   });
 });
 
@@ -232,4 +259,15 @@ it('status notes survive reload and invalid status cannot change a project', () 
   const restored = new WorkspaceRegistry(file);
   expect(restored.getProject(project.id)).toMatchObject({ name: 'Status example', status: 'active', statusNote: 'Implementation underway', nextStep: 'Run validation' });
   expect(restored.getTask(task.id)?.status).toBe('blocked');
+});
+
+describe('findProject', () => {
+  it('finds a project by id, else by name in any case, archived ones included', () => {
+    const rpg = registry.createProject({ name: 'My RPG Engine' });
+    expect(registry.findProject(rpg.id)?.id).toBe(rpg.id);
+    expect(registry.findProject(' my rpg engine ')?.id).toBe(rpg.id);
+    registry.updateProject(rpg.id, { archived: true });
+    expect(registry.findProject('My RPG Engine')?.id).toBe(rpg.id);
+    expect(registry.findProject('nothing-like-it')).toBeUndefined();
+  });
 });

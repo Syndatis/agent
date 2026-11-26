@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
+import { readSetting, writeSetting } from '../lib/local-setting';
+
 /** The one key for the desktop surface's TODO panel. Mobile gets its own. */
 export const TODO_PANEL_STORAGE_KEY = 'syndatis.todoPanel.desktop';
 
@@ -11,10 +13,7 @@ export const TODO_PANEL_STORAGE_KEY = 'syndatis.todoPanel.desktop';
 export type TodoPanelPreference = 'open' | 'hidden';
 
 function read(): TodoPanelPreference {
-  // Node 22 has a localStorage global whose methods are undefined unless it
-  // was started with --localstorage-file, so probe the method (tests, SSR).
-  if (typeof localStorage === 'undefined' || typeof localStorage.getItem !== 'function') return 'open';
-  return localStorage.getItem(TODO_PANEL_STORAGE_KEY) === 'hidden' ? 'hidden' : 'open';
+  return readSetting(TODO_PANEL_STORAGE_KEY) === 'hidden' ? 'hidden' : 'open';
 }
 
 /**
@@ -39,9 +38,7 @@ export function useTodoPanel(): [TodoPanelPreference, (value: TodoPanelPreferenc
 
   const update = useCallback((value: TodoPanelPreference) => {
     setPreference(value);
-    if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
-      localStorage.setItem(TODO_PANEL_STORAGE_KEY, value);
-    }
+    writeSetting(TODO_PANEL_STORAGE_KEY, value);
   }, []);
 
   return [preference, update];

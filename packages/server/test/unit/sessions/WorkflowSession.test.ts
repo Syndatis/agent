@@ -49,6 +49,14 @@ describe('WorkflowSession', () => {
     expect(snap.metadata).toMatchObject({ executionId: 'exec-1', workflowPath: 'wf.json' });
   });
 
+  test('getSnapshot carries the project and task the run is filed under', () => {
+    const manager = fakeManager({
+      getExecutionStatus: vi.fn(() => ({ status: 'running', currentState: 'S1', workspaceScope: { projectId: 'acme', taskId: 'acme:checkout' } })),
+    });
+    const session = new WorkflowSession('s', manager, 'exec-1', 'wf.json', new SSEStreamInstrumentation());
+    expect(session.getSnapshot().metadata).toMatchObject({ projectId: 'acme', taskId: 'acme:checkout' });
+  });
+
   test('getSnapshot maps manager statuses to session statuses', () => {
     const statusCases: Array<[string, string]> = [
       ['running', 'running'],
@@ -117,5 +125,31 @@ describe('WorkflowSession', () => {
 
     const plain = new WorkflowSession('s', fakeManager({ getExecutionStatus: vi.fn(() => ({ status: 'completed' })) }), 'exec-1', 'wf.json', new SSEStreamInstrumentation());
     expect(plain.messageRefusal()).toMatch(/through \/input/);
+  });
+  test('only a finished run nobody watches is quiescent; an unload forgets its execution, a plain close does not', async () => {
+    const state = { status: 'running' };
+    const manager = { ...fakeManager({ getExecutionStatus: vi.fn(() => ({ status: state.status })) }), forgetExecution: vi.fn().mockResolvedValue(undefined), flushRunEvents: vi.fn().mockResolvedValue(undefined) };
+    const sse = new SSEStreamInstrumentation();
+    const session = new WorkflowSession('sess_test_3', manager, 'exec_test_3', 'wf.json', sse);
+    expect(session.isQuiescent()).toBe(false);
+    state.status = 'completed';
+    const client = { write: vi.fn() };
+    await sse.registerClient('exec_test_3', client);
+    expect(session.isQuiescent()).toBe(false);
+    sse.unregisterClient('exec_test_3', client);
+    expect(session.isQuiescent()).toBe(true);
+    expect(session.lastActivityAt.getTime()).toBeGreaterThanOrEqual(Date.now() - 1_000);
+
+    await session.shutdown();
+    expect(manager.forgetExecution).not.toHaveBeenCalled();
+    await session.shutdown({ unloading: true });
+    expect(manager.flushRunEvents).toHaveBeenCalledWith('exec_test_3');
+    expect(manager.forgetExecution).toHaveBeenCalledWith('exec_test_3');
+
+    // Its last events could not be stored: it is not forgotten, so it stays loaded with them.
+    manager.forgetExecution.mockClear();
+    manager.flushRunEvents.mockRejectedValueOnce(new Error('database or disk is full'));
+    await expect(session.shutdown({ unloading: true })).rejects.toThrow('disk is full');
+    expect(manager.forgetExecution).not.toHaveBeenCalled();
   });
 });

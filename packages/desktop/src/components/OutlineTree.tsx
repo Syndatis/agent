@@ -37,7 +37,6 @@ const OutlineTree: React.FC<OutlineTreeProps> = ({
         <OutlineRow
           key={node.key}
           node={node}
-          depth={0}
           isRoot={node.key === OUTLINE_ROOT_KEY}
           selectedKey={selectedKey}
           onSelect={onSelect}
@@ -49,11 +48,10 @@ const OutlineTree: React.FC<OutlineTreeProps> = ({
 
 const OutlineRow: React.FC<{
   node: OutlineNode;
-  depth: number;
   isRoot: boolean;
   selectedKey?: string;
   onSelect: (key: string) => void;
-}> = ({ node, depth, isRoot, selectedKey, onSelect }) => {
+}> = ({ node, isRoot, selectedKey, onSelect }) => {
   // Open by default — a run the user is watching should be visible without a
   // click; folding is for tidying finished branches away. Fold state is local
   // to the outline, independent of the transcript boxes' own collapse state.
@@ -117,7 +115,6 @@ const OutlineRow: React.FC<{
             <OutlineRow
               key={child.key}
               node={child}
-              depth={depth + 1}
               isRoot={false}
               selectedKey={selectedKey}
               onSelect={onSelect}

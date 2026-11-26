@@ -1,7 +1,8 @@
-import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+import { writeFileAtomicSync } from '@syndatis-agent/core/lib/atomic-write';
 import { getWorkspaceRegistry, type DeletionResult, type WorkspaceScope } from '@syndatis-agent/core/services';
 import { createGraphIndex } from '@syndatis-agent/core/services/todo/graph';
 import {
@@ -54,7 +55,7 @@ export interface TodoScopePurge {
   kept: DetachedList[];
 }
 
-/** Where a session's directory keeps the retired task list's file, frozen at cutover (proposal D11). */
+/** Where a session's directory keeps the retired task-list plugin's file, which is pointed at and never imported. */
 export interface LegacyTasks { path: string; entries?: number }
 
 /**
@@ -108,9 +109,7 @@ function readLifetimes(path: string): Lifetimes {
 }
 
 function writeLifetimes(path: string, lifetimes: Lifetimes): void {
-  const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(lifetimes, null, 2)}\n`, { mode: 0o600 });
-  renameSync(temporary, path);
+  writeFileAtomicSync(path, `${JSON.stringify(lifetimes, null, 2)}\n`, { mode: 0o600 });
 }
 
 /** The retired task list's file in `directory`, when it is there. */
@@ -135,6 +134,11 @@ export const projectTodoList = (projectId: string): string => `project:${project
 /** A task's list. A task id is `<projectId>:<slug>`, and so is the address after `task:`. */
 export function taskTodoList(taskId: string, projectId?: string): string {
   return taskId.includes(':') || !projectId ? `task:${taskId}` : `task:${projectId}:${taskId}`;
+}
+
+/** The list names (before any `~N` re-address) of the projects and tasks a deletion takes. */
+export function scopeListBases(doomed: DeletionResult): string[] {
+  return [...doomed.projectIds.map(projectTodoList), ...doomed.taskIds.map((id) => taskTodoList(id))];
 }
 
 /** The name a scope list's address stands for: `project:x~2` is the second list under `project:x`. Ids are slugs, so a name holds no `~`. */
@@ -478,6 +482,7 @@ export class TodoService implements TodoHost {
     }
   }
 
+  /** @internal How many streams follow `list` (tests). */
   subscriberCount(list: string): number {
     return this.listeners.get(list)?.size ?? 0;
   }
@@ -610,7 +615,7 @@ export class TodoService implements TodoHost {
   }
 
   /**
-   * The startup sweep of proposal D12: which lists on file have lost their
+   * The startup sweep: which lists on file have lost their
    * owner. A session's list whose session the server no longer has (loaded,
    * stored, or a workflow run on file); a task's or a project's list whose
    * task or project the registry no longer names, or whose name has moved on
@@ -731,7 +736,7 @@ export class TodoService implements TodoHost {
    * project or task created under one of the names starts on its own list.
    */
   scopesDeleted(doomed: DeletionResult): void {
-    this.lift([...doomed.projectIds.map(projectTodoList), ...doomed.taskIds.map((id) => taskTodoList(id))]);
+    this.lift(scopeListBases(doomed));
   }
 
   /** A top-level run was given `lists` (its task's and its project's): remember it, so a removal reaches it. */
@@ -810,7 +815,7 @@ export class TodoService implements TodoHost {
   }
 
   /**
-   * The explicit purge of proposal D12: remove the detached lists nothing
+   * The explicit purge: remove the detached lists nothing
    * needs any more (the run a list was kept for has since been deleted, or
    * has finished for good), by the same reference check. Nothing calls it on
    * its own: a deletion elsewhere and a startup only report what is detached.
@@ -841,7 +846,7 @@ export class TodoService implements TodoHost {
    * name starts with an empty list and never opens this one.
    */
   async purgeScopes(doomed: DeletionResult): Promise<TodoScopePurge> {
-    const bases = [...doomed.projectIds.map(projectTodoList), ...doomed.taskIds.map((id) => taskTodoList(id))].filter(isTodoListAddress);
+    const bases = scopeListBases(doomed).filter(isTodoListAddress);
     // The record of lifetimes is a file beside the database: the store is opened (and its directory made) first.
     await this.open();
     // Then, on file before anything is revoked or removed: from here no run

@@ -2,8 +2,10 @@ import { ConnectionService, getWorkspaceRegistry } from '@syndatis-agent/core/se
 import { isAgentProvider, isLLMProvider } from '@syndatis-agent/core/types/connection';
 import type { CodingProvider, ExecutionSettings } from '@syndatis-agent/session-view';
 
+import { badRequest } from '../server/http-error.js';
+import { workspaceRoot } from '../server/paths.js';
+
 import { resolveCodingModel } from './coding/models.js';
-import { workspaceRoot } from './ServerRestart.js';
 
 export interface SelfImprovementRequest {
   mode: 'general' | 'targeted';
@@ -53,28 +55,28 @@ export async function validateSelfImprovement(
   resolve: typeof resolveCodingModel = resolveCodingModel,
   connectionOf = ConnectionService.getConnection.bind(ConnectionService),
 ): Promise<SelfImprovementRequest> {
-  if (!input || typeof input !== 'object') throw new Error('A self-improvement request is required.');
+  if (!input || typeof input !== 'object') throw badRequest('A self-improvement request is required.');
   const value = input as Record<string, unknown>;
-  if (value.mode !== 'general' && value.mode !== 'targeted') throw new Error('Mode must be general or targeted.');
+  if (value.mode !== 'general' && value.mode !== 'targeted') throw badRequest('Mode must be general or targeted.');
   const goals = typeof value.goals === 'string' ? value.goals.trim() : '';
-  if (value.mode === 'targeted' && !goals) throw new Error('Targeted mode requires improvement goals.');
-  if (goals.length > 12_000) throw new Error('Improvement goals must be at most 12000 characters.');
-  if (typeof value.connectionId !== 'string' || !value.connectionId.trim()) throw new Error('A native connection is required.');
-  const connection = await connectionOf(value.connectionId);
-  if (!connection || !isLLMProvider(connection.provider) || isAgentProvider(connection.provider) || connection.active === false) throw new Error('Select an active native LLM connection.');
-  if (typeof value.projectId !== 'string' || !value.projectId || typeof value.taskId !== 'string' || !value.taskId) throw new Error('A project and task are required.');
+  if (value.mode === 'targeted' && !goals) throw badRequest('Targeted mode requires improvement goals.');
+  if (goals.length > 12_000) throw badRequest('Improvement goals must be at most 12000 characters.');
+  if (typeof value.connectionId !== 'string' || !value.connectionId.trim()) throw badRequest('A native connection is required.');
+  const connection = await connectionOf(value.connectionId).catch(() => null);
+  if (!connection || !isLLMProvider(connection.provider) || isAgentProvider(connection.provider) || connection.active === false) throw badRequest('Select an active native LLM connection.');
+  if (typeof value.projectId !== 'string' || !value.projectId || typeof value.taskId !== 'string' || !value.taskId) throw badRequest('A project and task are required.');
   const result: SelfImprovementRequest = {
     mode: value.mode, goals, connectionId: value.connectionId, projectId: value.projectId, taskId: value.taskId,
   };
   for (const [key, provider] of [['claude', 'claude-code'], ['codex', 'codex']] as const) {
     if (value[key] === undefined) continue;
     const settings = value[key];
-    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw new Error(key + ' must contain model/effort settings, or be omitted.');
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) throw badRequest(key + ' must contain model/effort settings, or be omitted.');
     const { model, effort } = settings as Record<string, unknown>;
     if ((model !== undefined && (typeof model !== 'string' || !model.trim() || model.length > 200)) ||
-      (effort !== undefined && (typeof effort !== 'string' || !effort.trim() || effort.length > 32))) throw new Error('Invalid ' + key + ' model/effort.');
+      (effort !== undefined && (typeof effort !== 'string' || !effort.trim() || effort.length > 32))) throw badRequest('Invalid ' + key + ' model/effort.');
     const resolved = await resolve(provider, model as string | undefined, effort as string | undefined);
-    if (!resolved.ok) throw new Error(resolved.error);
+    if (!resolved.ok) throw badRequest(resolved.error);
     result[key] = { ...(resolved.model ? { model: resolved.model } : {}), ...(resolved.effort ? { effort: resolved.effort } : {}) };
   }
   return result;
@@ -83,7 +85,7 @@ export async function validateSelfImprovement(
 export function improvementScope(request: SelfImprovementRequest): string {
   const registry = getWorkspaceRegistry();
   registry.ensureDefaults();
-  if (!registry.getProject(request.projectId) || registry.resolveScope(request).taskId !== request.taskId) throw new Error('Project/task not found.');
+  if (!registry.getProject(request.projectId) || registry.resolveScope(request).taskId !== request.taskId) throw badRequest('Project/task not found.');
   return workspaceRoot();
 }
 

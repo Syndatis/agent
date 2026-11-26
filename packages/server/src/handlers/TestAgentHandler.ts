@@ -1,6 +1,6 @@
 import { LLMAgent } from '@syndatis-agent/core/classes/LLMAgent';
 import { LLMExecutor, Message } from '@syndatis-agent/core/classes/LLMExecutor';
-import { ContextLimitCheck, ContextCondensationResult, TokenTrackingStatus, TokenUsage } from '@syndatis-agent/core/lib/token-counting/types';
+import { ContextLimitCheck, ContextCondensationResult, TokenUsage } from '@syndatis-agent/core/lib/token-counting/types';
 import { Request, Response, NextFunction } from 'express';
 
 import BaseAgentHandler from './BaseAgentHandler.js';
@@ -9,12 +9,6 @@ import BaseAgentHandler from './BaseAgentHandler.js';
 class MockLLMExecutor implements LLMExecutor {
   getCurrentTokenUsage(): TokenUsage | null {
     return null;
-  }
-  getTokenUsagePercentage(): number {
-    return 0;
-  }
-  estimatePromptTokens(_prompt: string): Promise<number> {
-    return Promise.resolve(0);
   }
   estimateTokensForMessages(_messages: Message[]): Promise<number> {
     return Promise.resolve(0);
@@ -43,19 +37,6 @@ class MockLLMExecutor implements LLMExecutor {
     });
   }
   setTokenTrackingEnabled(_enabled: boolean): void {}
-  getTokenTrackingStatus(): TokenTrackingStatus {
-    return {
-      currentUsage: {
-        inputTokens: 0,
-        outputTokens: 0,
-        timestamp: new Date(),
-        totalTokens: 0,
-      },
-      enabled: false,
-      maxContextSize: 0,
-      trackingSince: new Date(),
-    };
-  }
   public getName = () => "MockExecutor";
   public setName = (_name: string) => {};
   public canUseTools = () => false;
@@ -68,15 +49,10 @@ class MockLLMExecutor implements LLMExecutor {
   public setParams = (_params: any) => {};
   public setSystemPrompt = (_prompt: string) => {};
   public setStructuredOutput = (_schema: any) => {};
-  public setThinking = (_parameters: any) => {};
   public addMessage = (_message: any) => {};
   public getMessages = () => [];
   public clearMessages = () => {};
   public execute = async (_prompt: string) => ({ content: "Mock response" });
-  public registerToolResponse = async (
-    _tool_call_id: string,
-    _toolResponse: string
-  ) => ({ content: "Mock response" });
   public setAlternateToolProvider = (_provider: any) => {};
   public setInstrumentation = (_instrumentation: any) => {};
   public executeStreaming = async (_prompt: string, _chunkHandler: any) => ({

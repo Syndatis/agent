@@ -7,6 +7,7 @@
 import type { Tool } from '@syndatis-agent/core/classes/LLMExecutor';
 
 import { findFiles } from '../lib/file-utils.js';
+import { harnessDirectory } from '../lib/working-directory.js';
 import type { FindFilesResult } from '../types/index.js';
 
 /**
@@ -34,7 +35,7 @@ export function createFindFilesTool(): Tool {
       {
         name: 'directory',
         type: 'string',
-        description: 'Directory to search. Defaults to current directory if not provided.',
+        description: 'Directory to search, absolute or relative to the run\'s working directory. Defaults to the working directory.',
         required: false,
       },
       {
@@ -46,7 +47,7 @@ export function createFindFilesTool(): Tool {
       {
         name: 'contentExpression',
         type: 'string',
-        description: 'Regular expression to match file contents. Only files containing matches will be returned.',
+        description: 'Regular expression to match file contents. Only files containing matches will be returned, with at most 100 matches each. A pattern that takes too long fails the search.',
         required: false,
       },
       {
@@ -75,7 +76,7 @@ export function createFindFilesTool(): Tool {
         // Find files
         const result = await findFiles({
           pattern,
-          directory: directory || process.cwd(),
+          directory,
           excludePattern,
           contentExpression,
           maxResults,
@@ -85,12 +86,11 @@ export function createFindFilesTool(): Tool {
       } catch (error) {
         const errorMessage = error instanceof Error ? error.message : String(error);
         const paramsTyped = params as { directory?: string };
-        const searchDir = paramsTyped.directory || process.cwd();
-        
+
         const errorResult: FindFilesResult = {
           files: [],
           count: 0,
-          searchDirectory: searchDir,
+          searchDirectory: harnessDirectory(paramsTyped.directory),
         };
 
         return JSON.stringify({

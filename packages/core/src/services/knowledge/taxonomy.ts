@@ -1,27 +1,58 @@
 /**
  * The keys entries are filed by, and the rules agents' writes are held to.
  *
- * Until October 2026 `type`, `subtype` and `topic` were all free text, and
- * they indexed nothing: 2,685 live claims sat under 1,059 paths, 749 of them
- * holding one entry, 217 subtypes that were sometimes an area (`ml`, `gpu`)
- * and sometimes a project name, and `library/gpu` was used as a type. An
- * agent querying by key missed (it asked for a topic as a type). Now an
- * agent picks a type from a short list, the subtype is no longer asked for
- * (it stays stored, as `general`), and the topic stays free but a new one
- * that nearly matches an existing one is pointed at it.
+ * Free-text types and subtypes index nothing: agents file one subject under
+ * many paths and ask for a topic as a type. So an agent picks a type from a
+ * short list, the subtype is no longer asked for (it stays stored, as
+ * `general`), and the topic stays free, but a new one that nearly matches an
+ * existing one is pointed at it.
  *
- * Pure functions only: the base applies them (KnowledgeBase.addChecked) and
- * the migration of the existing entries reuses them (migrate-taxonomy).
+ * Pure functions only (KnowledgeBase.addChecked applies them), over
+ * constants: nothing here reaches the store.
  */
+import { invalidInput } from '../client-error.js';
+
+import { SKILL_FILE_TYPE, SKILL_TYPE } from './skill-format.js';
+import type { KnowledgeStatus } from './types.js';
 
 /**
  * Dated measurements, run results and decisions at a commit. Not claims: a
- * record is true of one moment, and a dozen of them on one campaign crowded
- * every answer about its subject (a thousand of 2,685 live claims carried a date). Kept,
- * like the activity log, out of untyped queries and the topic index; asking
- * for the type returns them.
+ * record is true of one moment, and a dozen of them on one campaign would
+ * crowd every answer about its subject. Kept, like the activity log, out of
+ * untyped queries and the topic index; asking for the type returns them.
  */
 export const RECORD_TYPE = 'record';
+
+/**
+ * The activity log: what sessions did and when, filed as
+ * `activity-log/<projectId>/<taskId>`. A record, not a claim — so an agent's
+ * untyped query, the topic index and consolidation leave it out (it would
+ * crowd claims out of every answer, and a hundred entries on one task are a
+ * log, not a conflict). Asking for the type, or the owner's view, shows it.
+ */
+export const ACTIVITY_LOG_TYPE = 'activity-log';
+
+/**
+ * Guidelines: standing instructions for delegated work ("in an optimization
+ * run, test only the kernels the change touches"), added to a subagent's
+ * instruction when they fit it (agents/delegation-guidelines). Instructions,
+ * not claims — kept out of the same places as the activity log.
+ */
+export const GUIDELINE_TYPE = 'guideline';
+
+/** Types written only by their own tools, never compared with what an agent files through kb_add. */
+export const INTERNAL_TYPES: ReadonlySet<string> = new Set([ACTIVITY_LOG_TYPE, GUIDELINE_TYPE, SKILL_TYPE, SKILL_FILE_TYPE]);
+
+/**
+ * The types that are not claims: untyped queries, the topic index and
+ * consolidation skip them. Records are among them: a campaign's dated
+ * measurements are a log of one moment each, not claims to crowd answers
+ * with or to group as conflicts.
+ */
+export const NON_CLAIM_TYPES: ReadonlySet<string> = new Set([...INTERNAL_TYPES, RECORD_TYPE]);
+
+/** The statuses of an entry still in circulation; `superseded` is history. */
+export const LIVE_STATUSES: readonly KnowledgeStatus[] = ['active', 'conflict'];
 
 /** What an agent may file an entry as. */
 export const KNOWLEDGE_TYPES = ['library', 'tool', 'api', 'hardware', 'convention', 'project', 'dataset', RECORD_TYPE] as const;
@@ -30,22 +61,12 @@ export type KnowledgeType = (typeof KNOWLEDGE_TYPES)[number];
 /** The subtype every entry an agent writes is stored under; agents no longer choose one. */
 export const DEFAULT_SUBTYPE = 'general';
 
-/** How an entry's area reads: its type, with the subtype only where one still means something. */
-export function filingArea(type: string, subtype: string | undefined): string {
-  return subtype && subtype !== DEFAULT_SUBTYPE ? `${type}/${subtype}` : type;
-}
-
-/**
- * The internal types, written only by their own tools: an agent filing one
- * through kb_add is told which tool it wanted. (KnowledgeBase's
- * ACTIVITY_LOG_TYPE and GUIDELINE_TYPE; named here to keep this module free
- * of the base.)
- */
-const INTERNAL_TYPES: Record<string, string> = {
-  'activity-log': 'activity_log (what a session did)',
-  guideline: 'guideline_add (a standing instruction for delegated work)',
-  skill: 'skill_add / skill_update (a reusable procedure)',
-  'skill-file': 'skill_add / skill_update (files belonging to a procedure)',
+/** The tool that writes each internal type: an agent filing one through kb_add is told which tool it wanted. */
+const INTERNAL_TYPE_TOOLS: Record<string, string> = {
+  [ACTIVITY_LOG_TYPE]: 'activity_log (what a session did)',
+  [GUIDELINE_TYPE]: 'guideline_add (a standing instruction for delegated work)',
+  [SKILL_TYPE]: 'skill_add / skill_update (a reusable procedure)',
+  [SKILL_FILE_TYPE]: 'skill_add / skill_update (files belonging to a procedure)',
 };
 
 /** Words agents used for a type, mapped onto the list rather than refused. */
@@ -71,7 +92,8 @@ export interface ResolvedType {
   qualifier?: string;
 }
 
-function keyOf(value: string): string {
+/** A metadata key in the one form it is stored and matched in: trimmed, lowercase, dashes for spaces. */
+export function filingKey(value: string): string {
   return value.trim().toLowerCase().replace(/\s+/g, '-');
 }
 
@@ -95,15 +117,15 @@ function variantOf(word: string): KnowledgeType | undefined {
  * `benchmark` → `record`), or a refusal listing the choices.
  */
 export function resolveAgentType(value: string | undefined): ResolvedType {
-  const asked = keyOf(value ?? '');
-  if (!asked) throw new Error(`\`type\` is required: one of ${TYPE_LIST}.`);
+  const asked = filingKey(value ?? '');
+  if (!asked) throw invalidInput(`\`type\` is required: one of ${TYPE_LIST}.`);
   const [head, ...rest] = asked.split('/').filter(Boolean);
-  if (head && Object.hasOwn(INTERNAL_TYPES, head)) {
-    throw new Error(`\`type\` '${asked}' is written by its own tool: use ${INTERNAL_TYPES[head]}.`);
+  if (head && Object.hasOwn(INTERNAL_TYPE_TOOLS, head)) {
+    throw invalidInput(`\`type\` '${asked}' is written by its own tool: use ${INTERNAL_TYPE_TOOLS[head]}.`);
   }
   const type = variantOf(asked) ?? (head ? variantOf(head) : undefined);
   if (!type) {
-    throw new Error(
+    throw invalidInput(
       `\`type\` must be one of ${TYPE_LIST} (got '${asked}'). The subject goes in \`topic\`, and anything ` +
       "finer in `tags`; a dated measurement, a run's result or a decision at a commit is 'record'.",
     );
@@ -117,13 +139,13 @@ export function resolveAgentType(value: string | undefined): ResolvedType {
  * ones, which an agent may ask for by name. Undefined when none was given.
  */
 export function resolveReadType(value: string | undefined): string | undefined {
-  const asked = keyOf(value ?? '');
+  const asked = filingKey(value ?? '');
   if (!asked) return undefined;
-  if (Object.hasOwn(INTERNAL_TYPES, asked)) return asked;
+  if (INTERNAL_TYPES.has(asked)) return asked;
   const [head] = asked.split('/');
   const type = variantOf(asked) ?? (head ? variantOf(head) : undefined);
   if (type) return type;
-  throw new Error(
+  throw invalidInput(
     `\`type\` must be one of ${TYPE_LIST} (got '${asked}'). If that is a subject, pass it as \`topic\`, ` +
     'or ask kb_query a question.',
   );
@@ -132,18 +154,22 @@ export function resolveReadType(value: string | undefined): string | undefined {
 // ---- size -----------------------------------------------------------------------
 
 /**
- * The most an entry an agent writes may hold. Live claims had a median of
- * 1.8 KB; one session filed 60 entries of 2–11 KB documenting a repository
- * file by file, which is a wiki, not a claim.
+ * The most an entry an agent writes may hold. A claim is a paragraph or two;
+ * entries of several kilobytes documenting a repository file by file are a
+ * wiki, not a claim.
  */
 export const CLAIM_CONTENT_LIMIT = 4_000;
 /** What to aim for. */
-export const CLAIM_CONTENT_TARGET = 1_500;
+const CLAIM_CONTENT_TARGET = 1_500;
+/** A title names the claim in a list; it is not a second content field. */
+export const CLAIM_TITLE_LIMIT = 200;
+/** Evidence is a pointer (file and symbol, command, URL), not a transcript. */
+export const CLAIM_EVIDENCE_LIMIT = 2_000;
 
 export function checkClaimContent(content: string): void {
   const length = content.trim().length;
   if (length <= CLAIM_CONTENT_LIMIT) return;
-  throw new Error(
+  throw invalidInput(
     `\`content\` is ${length.toLocaleString('en-US')} characters; an entry holds at most ` +
     `${CLAIM_CONTENT_LIMIT.toLocaleString('en-US')} (aim for ${CLAIM_CONTENT_TARGET.toLocaleString('en-US')} or less). ` +
     'Split it into separate claims, one kb_add each, or put the long text in a file and cite its path ' +
@@ -151,108 +177,51 @@ export function checkClaimContent(content: string): void {
   );
 }
 
+/**
+ * The size rules of an agent's write: {@link checkClaimContent}, and caps on
+ * the title and the evidence, which would otherwise carry what the content
+ * cap keeps out. Fields left undefined are not checked.
+ */
+export function checkClaimFields(fields: { title?: string; content?: string; evidence?: string }): void {
+  if (fields.content !== undefined) checkClaimContent(fields.content);
+  const title = fields.title?.trim().length ?? 0;
+  if (title > CLAIM_TITLE_LIMIT) {
+    throw invalidInput(
+      `\`title\` is ${title.toLocaleString('en-US')} characters; a title holds at most ${CLAIM_TITLE_LIMIT}. ` +
+      'Name the claim in a line and put the rest in `content`.',
+    );
+  }
+  const evidence = fields.evidence?.trim().length ?? 0;
+  if (evidence > CLAIM_EVIDENCE_LIMIT) {
+    throw invalidInput(
+      `\`evidence\` is ${evidence.toLocaleString('en-US')} characters; evidence holds at most ` +
+      `${CLAIM_EVIDENCE_LIMIT.toLocaleString('en-US')}. Point at the source (file and symbol, command, URL or report path) ` +
+      'rather than quoting it.',
+    );
+  }
+}
+
 // ---- records ----------------------------------------------------------------------
 
 const ISO_DATE = /\b20\d\d-[01]\d-[0-3]\d\b/;
-const LEADING_DATE = /^\W*20\d\d-[01]\d-[0-3]\d\b/;
-/** A title date that dates a fact rather than an event: "fixed 2026-10-23", "as of 2026-10-16". */
-const AS_OF = /\b(?:fixed|since|as of|until|before|after|from|through|landed|merged)\b[^.;:]{0,25}$/i;
 /** 7–40 hex digits with at least one digit and one letter: a commit, not a word or a number. */
 const COMMIT = /\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/;
-const VERDICT = /\b(?:PASS(?:ED|ES)?|FAIL(?:ED|S)?|NO-GO|GO|QUALIFIED|REJECTED|ACCEPTED|SUPERSEDED)\b/;
-const MEASUREMENT = /[-+~]?\d+(?:\.\d+)?\s?(?:%|tok\/s|t\/s|tps\b|ms\b|µs|GB\/s|GiB\/s|MB\/s)/i;
-/** Words that make a title the account of a run. Bare "run(s)" is too often a verb ("runs on gfx1151"). */
-const RUN_WORDS = /\b(?:re-?runs?|re-?measured|trials?|attempts?|sweeps?|baseline|repro(?:duced|duction)?|survey|watch|harvest|stage [a-z0-9]+)\b/i;
-/** For the write-time hint, which only suggests: "run" and "session" too. */
+/** Words that make a title the account of a run. */
 const HINT_RUN_WORDS = /\b(?:runs?|re-?runs?|trials?|attempts?|session|sweeps?|baseline)\b/i;
-
-export interface RecordSignals {
-  /** The first ISO date in the title. */
-  titleDate?: string;
-  /** The title starts with the date: a log line ("2026-10-23 XDNA host watch: …"). */
-  leadingDate: boolean;
-  /** The title's date dates a fact ("fixed 2026-10-23"), not an event. */
-  asOfDate: boolean;
-  contentDate?: string;
-  /** A commit in the title. */
-  commit?: string;
-  /** PASS / FAIL / QUALIFIED … in the title. */
-  verdict?: string;
-  runWord?: string;
-  /** A number with a unit in the title: 29.97 tok/s, -46%, 13.7 ms. */
-  measurement?: string;
-}
-
-export function recordSignals(title: string, content: string): RecordSignals {
-  const titleDate = ISO_DATE.exec(title);
-  const found: Partial<RecordSignals> = {
-    titleDate: titleDate?.[0],
-    contentDate: ISO_DATE.exec(content)?.[0],
-    commit: COMMIT.exec(title)?.[0],
-    verdict: VERDICT.exec(title)?.[0],
-    runWord: RUN_WORDS.exec(title)?.[0],
-    measurement: MEASUREMENT.exec(title)?.[0],
-  };
-  return {
-    ...Object.fromEntries(Object.entries(found).filter(([, v]) => v !== undefined)),
-    leadingDate: LEADING_DATE.test(title),
-    asOfDate: !!titleDate && AS_OF.test(title.slice(0, titleDate.index)),
-  };
-}
-
-/** The signals, as words for a person reading a list. */
-export function describeSignals(s: RecordSignals): string[] {
-  return [
-    s.titleDate ? `title date ${s.titleDate}${s.leadingDate ? ' (leading)' : s.asOfDate ? ' (as-of)' : ''}` : undefined,
-    s.contentDate && !s.titleDate ? `content date ${s.contentDate}` : undefined,
-    s.commit ? `commit ${s.commit}` : undefined,
-    s.verdict ? `verdict ${s.verdict}` : undefined,
-    s.runWord ? `'${s.runWord}'` : undefined,
-    s.measurement ? `measurement ${s.measurement}` : undefined,
-  ].filter((x): x is string => !!x);
-}
-
-/**
- * Whether an existing claim is confidently a record, borderline, or neither —
- * for the migration, which re-types only the confident ones.
- *
- * Calibrated by reading the live base (2026-10-24): a date leading the title
- * is a log line; a dated title with a run word, verdict, commit or measurement
- * is a run's account; without a title date, a verdict with a commit,
- * measurement or run word, or a measurement with a commit or run word, is a
- * result. A global entry is re-typed only when its title leads with a date:
- * it is knowledge about something public, and hiding a durable claim from
- * untyped questions costs more than leaving a record among the claims.
- * Everything else that carries a date and one signal is borderline, and left
- * for a person.
- */
-export function classifyRecord(entry: { title: string; content: string; scope?: string }): 'record' | 'borderline' | undefined {
-  const s = recordSignals(entry.title, entry.content);
-  if (!s.titleDate && !s.contentDate) return undefined;
-  const titleSignals = [s.commit, s.verdict, s.runWord, s.measurement].filter(Boolean).length;
-  const datedTitle = !!s.titleDate && !s.asOfDate;
-  const confident = s.leadingDate
-    || (datedTitle && titleSignals >= 1)
-    || (!!s.verdict && !!(s.commit || s.measurement || s.runWord))
-    || (!!s.measurement && !!(s.commit || s.runWord));
-  if (confident && (entry.scope !== 'global' || s.leadingDate)) return 'record';
-  if (confident || s.titleDate || titleSignals >= 1) return 'borderline';
-  return undefined;
-}
 
 /**
  * The write-time hint: a claim that reads like a record is accepted, and the
- * writer told what it looks like and how to file it instead. Looser than
- * {@link classifyRecord} — it only suggests.
+ * writer told what it looks like and how to file it instead. It only
+ * suggests: nothing is re-typed.
  */
 export function recordHint(title: string, content: string): string | undefined {
-  const s = recordSignals(title, content);
-  const date = s.titleDate ?? s.contentDate;
+  const date = ISO_DATE.exec(title)?.[0] ?? ISO_DATE.exec(content)?.[0];
+  const commit = COMMIT.exec(title)?.[0];
   const pass = /\b(?:PASS(?:ED)?|FAIL(?:ED)?)\b/.exec(`${title}\n${content}`)?.[0];
   const run = HINT_RUN_WORDS.exec(title)?.[0];
   const why = [
     date ? `a date (${date})` : undefined,
-    s.commit ? `a commit (${s.commit})` : undefined,
+    commit ? `a commit (${commit})` : undefined,
     pass,
     run ? `'${run}'` : undefined,
   ].filter((x): x is string => !!x);
@@ -282,8 +251,8 @@ function editDistance(a: string, b: string): number {
 
 /**
  * Existing topics a new one is probably meant to be: the same name spelled
- * differently (`strix-llama-cpp` / `strix-llama.cpp`), a near-typo, or a
- * shortened form (`strix-llama` / `strix-llama.cpp`). Most used first.
+ * differently (`rocm-llama-cpp` / `rocm-llama.cpp`), a near-typo, or a
+ * shortened form (`rocm-llama` / `rocm-llama.cpp`). Most used first.
  */
 export function similarTopics(
   topic: string,

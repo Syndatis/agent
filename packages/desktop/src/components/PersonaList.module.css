@@ -25,10 +25,11 @@
 }
 
 .createButton {
-  @apply bg-[var(--primary)];
-  @apply text-[var(--text-primary)];
-  padding: 5px 12px;
-  border-radius: var(--radius-md);
+  background-color: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+  min-height: var(--control-h);
+  padding: 0 14px;
+  border-radius: var(--control-radius);
   font-size: var(--fs-sm);
   font-weight: 600;
   white-space: nowrap;

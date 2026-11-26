@@ -2,9 +2,9 @@
  * The pieces of the MCP server editor that are not markup: transport names,
  * the headers text box, and what a server's row says it connects to.
  */
-import type { McpServerConfig } from './api';
+import { transportOf, type McpServerConfig, type McpTransport } from '@syndatis-agent/api-client';
 
-export type McpTransport = 'stdio' | 'http' | 'sse';
+export { transportOf, type McpTransport };
 
 export const TRANSPORT_OPTIONS: Array<{ value: McpTransport; label: string; help: string }> = [
   {
@@ -23,13 +23,6 @@ export const TRANSPORT_OPTIONS: Array<{ value: McpTransport; label: string; help
     help: 'A server at a URL speaking the 2024 HTTP+SSE protocol.',
   },
 ];
-
-/** The transport a stored config uses; `streamable-http` is the same as `http`. */
-export function transportOf(config: Pick<McpServerConfig, 'type'>): McpTransport {
-  if (config.type === 'http' || config.type === 'streamable-http') return 'http';
-  if (config.type === 'sse') return 'sse';
-  return 'stdio';
-}
 
 export function isRemote(config: Pick<McpServerConfig, 'type'>): boolean {
   return transportOf(config) !== 'stdio';

@@ -1,84 +1,32 @@
 import type { OperationParam } from '@syndatis-agent/core/types';
-import React, { useState, useCallback } from 'react';
-
+import React from 'react';
 
 import Select from '../Select';
 import styles from '../StateEditor.module.css';
 
+import { useEditableList } from './useEditableList';
+
 interface OperationParamEditorProps {
   params: OperationParam[];
   onChange: (params: OperationParam[]) => void;
-  disabled?: boolean;
 }
 
-export const OperationParamEditor: React.FC<OperationParamEditorProps> = ({
-  params,
-  onChange,
-  disabled = false,
-}) => {
-  const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
+export const OperationParamEditor: React.FC<OperationParamEditorProps> = ({ params, onChange }) => {
+  const list = useEditableList(params, onChange);
 
-  const addParam = useCallback(() => {
-    if (disabled) return;
-    const newParam: OperationParam = {
+  const addParam = () =>
+    list.add({
       name: `param_${params.length + 1}`,
       type: 'string',
       description: '',
       required: true,
-    };
-    onChange([...params, newParam]);
-    setExpandedIndex(params.length);
-  }, [params, onChange, disabled]);
-
-  const updateParam = useCallback(
-    (index: number, updates: Partial<OperationParam>) => {
-      if (disabled) return;
-      const updated = params.map((p, i) => (i === index ? { ...p, ...updates } : p));
-      onChange(updated);
-    },
-    [params, onChange, disabled]
-  );
-
-  const removeParam = useCallback(
-    (index: number) => {
-      if (disabled) return;
-      onChange(params.filter((_, i) => i !== index));
-      if (expandedIndex === index) {
-        setExpandedIndex(null);
-      }
-    },
-    [params, expandedIndex, onChange, disabled]
-  );
-
-  const moveParam = useCallback(
-    (index: number, direction: 'up' | 'down') => {
-      if (disabled) return;
-      const newIndex = direction === 'up' ? index - 1 : index + 1;
-      if (newIndex < 0 || newIndex >= params.length) return;
-
-      const updated = [...params];
-      [updated[index], updated[newIndex]] = [updated[newIndex], updated[index]];
-      onChange(updated);
-
-      if (expandedIndex === index) {
-        setExpandedIndex(newIndex);
-      } else if (expandedIndex === newIndex) {
-        setExpandedIndex(index);
-      }
-    },
-    [params, expandedIndex, onChange, disabled]
-  );
+    });
 
   return (
     <div className={styles.operationParamEditor}>
       <label className={styles.paramEditorLabel}>
         Required Parameters
-        <button
-          type="button"
-          onClick={addParam}
-          disabled={disabled}
-          className={styles.addButton}
-        >
+        <button type="button" onClick={addParam} className={styles.addButton}>
           + Add Parameter
         </button>
       </label>
@@ -90,10 +38,10 @@ export const OperationParamEditor: React.FC<OperationParamEditorProps> = ({
           <div key={index} className={styles.paramItem}>
             <div
               className={styles.paramHeader}
-              onClick={() => setExpandedIndex(expandedIndex === index ? null : index)}
+              onClick={() => list.toggle(index)}
             >
               <span className={styles.expandToggle}>
-                {expandedIndex === index ? '▼' : '▶'}
+                {list.expanded === index ? '▼' : '▶'}
               </span>
               <span className={styles.paramName}>{param.name}</span>
               <span className={styles.paramTypeBadge}>{param.type}</span>
@@ -103,9 +51,9 @@ export const OperationParamEditor: React.FC<OperationParamEditorProps> = ({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    moveParam(index, 'up');
+                    list.move(index, -1);
                   }}
-                  disabled={disabled || index === 0}
+                  disabled={index === 0}
                   className={styles.moveButton}
                   title="Move up"
                 >
@@ -115,9 +63,9 @@ export const OperationParamEditor: React.FC<OperationParamEditorProps> = ({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    moveParam(index, 'down');
+                    list.move(index, 1);
                   }}
-                  disabled={disabled || index === params.length - 1}
+                  disabled={index === params.length - 1}
                   className={styles.moveButton}
                   title="Move down"
                 >
@@ -127,53 +75,51 @@ export const OperationParamEditor: React.FC<OperationParamEditorProps> = ({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    removeParam(index);
+                    list.remove(index);
                   }}
-                  disabled={disabled}
                   className={styles.removeButton}
+                  aria-label={`Remove parameter ${param.name}`}
+                  title="Remove parameter"
                 >
                   &times;
                 </button>
               </div>
             </div>
 
-            {expandedIndex === index && (
+            {list.expanded === index && (
               <div className={styles.paramDetails}>
                 <label>
                   Name:
                   <input
                     type="text"
                     value={param.name}
-                    onChange={(e) => updateParam(index, { name: e.target.value })}
+                    onChange={(e) => list.update(index, { name: e.target.value })}
                     placeholder="parameter_name"
-                    disabled={disabled}
                   />
                 </label>
 
-                 <label>
-                   Type:
-                   <Select
-                     value={param.type}
-                     onChange={(v) => updateParam(index, { type: v as 'string' | 'number' | 'boolean' | 'array' | 'object' })}
-                     options={[
-                       { value: 'string', label: 'String' },
-                       { value: 'number', label: 'Number' },
-                       { value: 'boolean', label: 'Boolean' },
-                       { value: 'array', label: 'Array' },
-                       { value: 'object', label: 'Object' },
-                     ]}
-                     disabled={disabled}
-                   />
-                 </label>
+                <label>
+                  Type:
+                  <Select
+                    value={param.type}
+                    onChange={(v) => list.update(index, { type: v as 'string' | 'number' | 'boolean' | 'array' | 'object' })}
+                    options={[
+                      { value: 'string', label: 'String' },
+                      { value: 'number', label: 'Number' },
+                      { value: 'boolean', label: 'Boolean' },
+                      { value: 'array', label: 'Array' },
+                      { value: 'object', label: 'Object' },
+                    ]}
+                  />
+                </label>
 
                 <label>
                   Description (shown to LLM):
                   <textarea
                     value={param.description}
-                    onChange={(e) => updateParam(index, { description: e.target.value })}
+                    onChange={(e) => list.update(index, { description: e.target.value })}
                     placeholder="Describe what this parameter should contain"
                     rows={2}
-                    disabled={disabled}
                   />
                 </label>
 
@@ -181,8 +127,7 @@ export const OperationParamEditor: React.FC<OperationParamEditorProps> = ({
                   <input
                     type="checkbox"
                     checked={param.required}
-                    onChange={(e) => updateParam(index, { required: e.target.checked })}
-                    disabled={disabled}
+                    onChange={(e) => list.update(index, { required: e.target.checked })}
                   />
                   Required
                 </label>
@@ -192,11 +137,10 @@ export const OperationParamEditor: React.FC<OperationParamEditorProps> = ({
                   <textarea
                     value={param.validation || ''}
                     onChange={(e) =>
-                      updateParam(index, { validation: e.target.value || undefined })
+                      list.update(index, { validation: e.target.value || undefined })
                     }
                     placeholder="value.length > 0 && value.length < 1000"
                     rows={2}
-                    disabled={disabled}
                   />
                   <div className={styles.helpText}>
                     JavaScript expression with access to <code>value</code>. Returns true if valid.
@@ -233,4 +177,3 @@ export const OperationParamEditor: React.FC<OperationParamEditorProps> = ({
   );
 };
 
-export default OperationParamEditor;

@@ -16,37 +16,38 @@ import {
   type SubagentHost,
   type SubagentNotice,
 } from '@syndatis-agent/core/lib/subagent-host';
+import { runWithToolPermissionGate } from '@syndatis-agent/core/lib/tool-permissions';
 import { ToolCallEventCorrelator } from '@syndatis-agent/core/lib/ToolCallEventCorrelator';
 import { runWithWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
-import { appendKnowledgeContext } from '@syndatis-agent/core/plugins/builtin/knowledge-base/index';
+import { appendKnowledgeContext, describeKnowledgeScope } from '@syndatis-agent/core/plugins/builtin/knowledge-base/index';
 import { SkillContext } from '@syndatis-agent/core/plugins/builtin/knowledge-base/skills-context';
 import { appendProjectContext, createProjectNotesPlugin } from '@syndatis-agent/core/plugins/builtin/project-notes/index';
 import {
-  getWorkspaceRegistry,
   runWithWorkspaceScope,
   type WorkspaceScope,
 } from '@syndatis-agent/core/services';
-import { ConnectionInactiveError, ConnectionService, FileService } from '@syndatis-agent/core/services';
+import { ConnectionService, FileService, inactiveConnectionError } from '@syndatis-agent/core/services';
 import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
 import { appendRules } from '@syndatis-agent/core/services/rules';
 import { appendTodoProtocol, getTodoHost, runWithTodoRun, todoDigestFor, withTodoDigest, type TodoRun } from '@syndatis-agent/core/services/todo/index';
-import { isConnectionActive } from '@syndatis-agent/core/types/connection';
-import type { HumanInputOption } from '@syndatis-agent/session-view';
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
 import type { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 import { generateChatTitle } from '../services/chat-title.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { applyExecutionSettings } from '../services/execution-settings.js';
+import { nativePermissions } from '../services/NativePermissions.js';
+import { storedTimeMs } from '../services/sqlite-time.js';
 import { sessionTodoRun, todoWiderListsLine } from '../services/TodoService.js';
 
-import { afterTurn, changeGoal, GOAL_TOOL_NAMES, goalPromptBlock, goalReminder, goalTools, type GoalChange } from './chat-goal.js';
+import { afterTurn, changeGoal, GOAL_TOOL_NAMES, goalPromptBlock, goalReminder, goalTools, goalUpdatedEvent, withoutStop, type GoalChange } from './chat-goal.js';
 import { applyCodingToolProfile, CODING_GUIDANCE, enableParallelToolCalls, PARALLEL_READ_GUIDANCE } from './coding-profile.js';
-import { deliveredMessage, DeliveryQueue, deliveryRequestOf, type DeliveryRequest, type QueuedMessage } from './delivery-queue.js';
+import { deliveredMessage, deliveryMarks, DeliveryQueue, deliveryRequestOf, REFLECTION_NOTE, type DeliveryRequest, type QueuedMessage } from './delivery-queue.js';
 import { EventJournal } from './event-journal.js';
 import type { McpConnection } from './mcp-attach.js';
+import { PendingInput } from './pending-input.js';
 import { RepoSkillReviewer } from './repo-skill-review.js';
-import { Session } from './Session.js';
+import { Session, SessionConflictError, type ShutdownOptions } from './Session.js';
 import type { ChatGoal, MessageSegment, SessionAttachment, SessionEvent, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
 
 function optionalString(value: unknown): string | undefined {
@@ -79,7 +80,7 @@ export type ChatCodingDelegate = (req: {
   registerCancel: (cancel: () => void) => () => void;
 }) => Promise<{ ok: boolean; report?: string; sessionId?: string; error?: string; model?: string; effort?: string }>;
 
-export interface ChatSessionOptions {
+interface ChatSessionOptions {
   title?: string;
   workspaceContext?: () => Promise<string>;
   savedActivity?: { status?: string; createdAt?: string; updatedAt?: string };
@@ -207,6 +208,8 @@ export class ChatSession extends Session {
   private _goal: ChatGoal | null = null;
   /** The next turn is a goal reminder (counted by the loop guards). */
   private nextTurnIsReminder = false;
+  /** The running turn was stopped (Stop, a dashboard pause): its end is no completion. */
+  private turnStopped = false;
   private readonly onIdle?: (session: ChatSession) => void;
   private readonly historyMeta: {
     agentConfig?: Record<string, unknown>;
@@ -256,6 +259,17 @@ export class ChatSession extends Session {
     const last = this.turnSegments[this.turnSegments.length - 1];
     if (last && last.kind === 'tools') last.ids.push(id);
     else this.turnSegments.push({ kind: 'tools', ids: [id] });
+    this.turnContentAtToolRound = this.turnContent.length;
+  }
+
+  /**
+   * A model request streaming into this turn failed part-way and is being
+   * sent again: forget the text and thinking it streamed since the last tool
+   * round (or the turn's start), so the retry does not follow them.
+   */
+  private dropStreamedAttempt(): void {
+    this.turnContent = this.turnContent.slice(0, this.turnContentAtToolRound);
+    while (this.turnSegments.length && this.turnSegments[this.turnSegments.length - 1].kind !== 'tools') this.turnSegments.pop();
   }
 
   private appendTurnText(delta: string): void {
@@ -268,11 +282,11 @@ export class ChatSession extends Session {
    * Assistant content streamed so far in the CURRENT turn. Accumulated
    * from chunk deltas purely for durability: a turn that dies mid-flight
    * (interrupt, executor error, server restart) persists this partial
-   * instead of losing the whole turn — previously only a cleanly
-   * completed turn ever wrote its assistant message, so a long council
-   * run killed at minute 40 restored as just the user's message.
+   * instead of losing the whole turn.
    */
   private turnContent = '';
+  /** Length of `turnContent` when the turn's last tool round was requested. */
+  private turnContentAtToolRound = 0;
   /** Wall clock of the last provisional persist (throttle). */
   private lastProvisionalPersist = 0;
 
@@ -320,9 +334,10 @@ export class ChatSession extends Session {
   ) {
     super(id, 'chat', sseInstrumentation);
     const saved = options.savedActivity;
-    const parseTime = (value: string) => Date.parse(value.includes('T') ? value : value.replace(' ', 'T') + 'Z');
-    if (saved?.createdAt && Number.isFinite(parseTime(saved.createdAt))) this.createdAt.setTime(parseTime(saved.createdAt));
-    if (saved?.updatedAt && Number.isFinite(parseTime(saved.updatedAt))) this._updatedAt = new Date(parseTime(saved.updatedAt));
+    const created = storedTimeMs(saved?.createdAt);
+    const updated = storedTimeMs(saved?.updatedAt);
+    if (created) this.createdAt.setTime(created);
+    if (updated) this._updatedAt = new Date(updated);
     if (saved?.status && ['idle', 'completed', 'error', 'interrupted'].includes(saved.status)) this._status = saved.status as SessionStatus;
     this.workspaceContext = options.workspaceContext;
     this.toolEvents = new ToolCallEventCorrelator(`chat:${id}`);
@@ -453,8 +468,7 @@ export class ChatSession extends Session {
       this.turnToolCalls.set(id, { ...prev, id, name, result: d.result, error: d.error });
       this.emit({ type: 'tool_result', data: { id, name, result: d.result, error: d.error, ...(d.metadata ? { metadata: d.metadata } : {}) } });
       // Every completed tool call is meaningful progress — checkpoint the
-      // in-flight turn unconditionally (a council run's report survives
-      // even if the turn later dies).
+      // in-flight turn unconditionally, so its results survive the turn dying later.
       this.maybePersistProvisional(true);
       return;
     }
@@ -564,19 +578,26 @@ export class ChatSession extends Session {
    * assistant turn — without being added to `this.messages` (the next
    * checkpoint or the final write supersedes it).
    */
-  private persist(provisional?: SessionMessage): Promise<void> {
-    this.persistChain = this.persistChain.then(() => this.doPersist(provisional));
-    return this.persistChain;
+  private persist(provisional?: SessionMessage, strict = false): Promise<void> {
+    const next = this.persistChain.then(() => this.doPersist(provisional, strict));
+    this.persistChain = next.catch(() => {});
+    return next;
   }
 
-  private async doPersist(provisional?: SessionMessage): Promise<void> {
+  /**
+   * `strict`: a failed write throws rather than being logged, for a save the
+   * caller acts on (an idle unload drops the session only once it is saved).
+   * Checkpoints during a turn stay lenient.
+   */
+  private async doPersist(provisional?: SessionMessage, strict = false): Promise<void> {
     if (!this.historyStore) return;
     const messages = provisional ? [...this.messages, provisional] : this.messages;
     // The events are stored as they happen (EventJournal); a save makes
     // sure the ones still pending are written with the messages. Execution
     // errors are shown live but never stored: they are a property of THAT
     // run, not of the conversation (isEphemeralEvent).
-    await this.journal?.flush().catch(() => {});
+    if (strict) await this.journal?.flush();
+    else await this.journal?.flush().catch(() => {});
     // The executor's own history, as it stands AFTER any compaction this
     // turn. `messages` above is the display transcript and never shrinks —
     // resuming from it would discard every compaction the session has done
@@ -617,6 +638,7 @@ export class ChatSession extends Session {
         });
       }
     } catch (err) {
+      if (strict) throw err;
       console.warn(`[ChatSession ${this.id}] history persist failed:`, err);
     }
   }
@@ -808,13 +830,6 @@ export class ChatSession extends Session {
     return cfg && typeof cfg.connectionId === 'string' ? cfg.connectionId : undefined;
   }
 
-  private async inactiveConnection(): Promise<ConnectionInactiveError | undefined> {
-    const id = this.getConnectionId();
-    if (!id) return undefined;
-    const connection = await ConnectionService.getConnection(id).catch(() => null);
-    return connection && !isConnectionActive(connection) ? new ConnectionInactiveError(connection) : undefined;
-  }
-
   /** How long {@link shutdown} waits for a turn it has just stopped. */
   static CLOSE_SETTLE_MS = 15_000;
 
@@ -840,6 +855,7 @@ export class ChatSession extends Session {
   private activeTurn: Promise<void> | null = null;
 
   async sendMessage(content: string, attachments?: SessionAttachment[], options?: Record<string, unknown>): Promise<void> {
+    if (this.closed) throw new SessionConflictError('This session is closed.');
     const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
     if ((!content || typeof content !== 'string' || !content.trim()) && !hasAttachments) {
       throw new Error('Message content must be a non-empty string, or carry an attachment.');
@@ -950,11 +966,9 @@ export class ChatSession extends Session {
   private async runTurn(content: string, attachments?: SessionAttachment[], delivered?: Record<string, unknown>): Promise<void> {
     const reminder = this.nextTurnIsReminder;
     this.nextTurnIsReminder = false;
+    this.turnStopped = false;
     // A new turn lifts the hold a stop put on the goal's reminders.
-    if (this._goal?.stoppedAt) {
-      const { stoppedAt: _lifted, ...goal } = this._goal;
-      await this.applyGoal(goal, 'system', { quiet: true, notify: false });
-    }
+    if (this._goal?.stoppedAt) await this.applyGoal(withoutStop(this._goal), 'system', { quiet: true, notify: false });
     // Split the wire attachments by kind: images ride the executor's vision
     // path, audio its audio path; anything else is ignored here.
     const images = (attachments ?? []).filter((a) => a.mimeType.startsWith('image/'));
@@ -969,11 +983,7 @@ export class ChatSession extends Session {
     this.messages.push(userMsg);
     this.countSegment();
     // A message from the queue says so, and which it was, so clients take it off their list.
-    const marks = delivered ? {
-      ...(delivered.queueId ? { queueId: delivered.queueId, delivery: delivered.delivery } : {}),
-      ...(delivered.from ? { from: delivered.from } : {}),
-    } : {};
-    this.emit({ type: 'message_user', data: { ...userMsg, ...marks } });
+    this.emit({ type: 'message_user', data: { ...userMsg, ...deliveryMarks(delivered) } });
     this.touch('running');
     // Persist as soon as the user speaks so the chat shows up in Recent
     // Chats immediately — before the (possibly long) assistant turn, and so
@@ -985,6 +995,7 @@ export class ChatSession extends Session {
     this.toolEvents.reset();
     this.turnSegments = [];
     this.turnContent = '';
+    this.turnContentAtToolRound = 0;
     this.lastProvisionalPersist = 0;
 
     // Persistent project context (notes + AGENTS.md) rides the SYSTEM prompt,
@@ -998,7 +1009,7 @@ export class ChatSession extends Session {
     // Skills the repository carries that the user has not decided on are put
     // to them first; a goal reminder has nobody to ask.
     if (!reminder) {
-      await this.repoSkillReview.review(this.workingDirectory, (prompt, options) => this.askUser(prompt, options),
+      await this.repoSkillReview.review(this.workingDirectory, (prompt, options) => this.question.ask(prompt, options),
         (message, level = 'info') => this.emit({ type: 'notice', data: { level, message } }), `chat:${this.id}`);
     }
     await this.skills.prepare(content, { visibleTo: this._scope, workingDirectory: this.workingDirectory, sessionId: this.id,
@@ -1014,7 +1025,7 @@ export class ChatSession extends Session {
     // A chat on a connection the user deactivated is still opened, so it can
     // be moved elsewhere; its turns refuse rather than call a model that has
     // run out of credit. Checked before the compaction, which calls it too.
-    const inactive = await this.inactiveConnection();
+    const inactive = await inactiveConnectionError(this.getConnectionId());
     if (!inactive) await this.maybeCompactBeforeSend(content);
 
     // Who this chat is for the TODO, and what its list holds now. The digest
@@ -1024,7 +1035,7 @@ export class ChatSession extends Session {
     // the same from turn to turn.
     const todoRun = this.todoRun();
     // A reflection chat's nudge says where it came from; the transcript keeps the text as sent.
-    const said = delivered?.from === 'reflection' ? `[A note from a reflection chat the user opened on this conversation]\n${content}` : content;
+    const said = delivered?.from === 'reflection' ? `${REFLECTION_NOTE}\n${content}` : content;
     const input = withTodoDigest(said, await todoDigestFor(todoRun));
 
     try {
@@ -1038,7 +1049,18 @@ export class ChatSession extends Session {
       // the full server-side text and clearing the streaming flag).
       const response = await runWithSessionContext({ sessionId: this.id, kind: 'chat' }, () => runWithWorkspaceScope(this._scope, () => runWithWorkingDirectory(this.workingDirectory, () =>
         runWithTodoRun(todoRun, () => runWithSubagentHost(this.subagentHost(), () =>
-        this.executor.executeStreaming(input, (chunk) => {
+        this.withPermissionInputs(() => runWithToolPermissionGate((call, tool, signal) => nativePermissions.authorize({ ...call, description: tool.description }, {
+          id: this.id, title: this.currentTitle ?? this.title ?? 'Native chat',
+          userMessages: () => this.messages.filter(m => m.role === 'user').map(m => typeof m.content === 'string' ? m.content : ''),
+          notice: message => this.emit({ type: 'executor_notice', data: { kind: 'permissions', message } }),
+          waiting: waiting => this.permissionWaiting(waiting),
+        }, signal), () => this.executor.executeStreaming(input, (chunk) => {
+          if (chunk.reset) {
+            // Live only (ephemeral): the stored turn is rebuilt from the retry.
+            this.dropStreamedAttempt();
+            this.emit({ type: 'stream_reset', data: { ephemeral: true } });
+            return;
+          }
           if (chunk.reasoning_delta) {
             this.appendTurnThinking(chunk.reasoning_delta);
             this.emit({ type: 'reasoning_token', data: { delta: chunk.reasoning_delta } });
@@ -1054,7 +1076,7 @@ export class ChatSession extends Session {
         },
         images.length > 0 || audio.length > 0
           ? { ...(images.length > 0 ? { images } : {}), ...(audio.length > 0 ? { audio } : {}) }
-          : undefined),
+          : undefined))),
         )),
       )));
       const turnTools = [...this.turnToolCalls.values()];
@@ -1082,7 +1104,7 @@ export class ChatSession extends Session {
       });
       this.touch('idle');
       await this.persist();
-      this.emit({ type: 'done', data: { status: this._status } });
+      this.emit({ type: 'done', data: { status: this._status, ...(this.turnStopped ? { stopped: true } : {}) } });
       await this.goalAfterTurn({ reminder, failed: false, toolCalls: turnTools.length });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -1100,7 +1122,7 @@ export class ChatSession extends Session {
       // Stored where the ephemeral `error` is not: without it the saved log of
       // a failed or stopped turn ends mid-turn, and the next resume (an idle
       // unload, a connection move) reports a server restart that never happened.
-      this.emit({ type: 'turn_ended', data: { status: this._status } });
+      this.emit({ type: 'turn_ended', data: { status: this._status, ...(this.turnStopped ? { stopped: true } : {}) } });
       await this.goalAfterTurn({ reminder, failed: true, toolCalls: this.turnToolCalls.size, error: message });
       throw err;
     } finally {
@@ -1119,34 +1141,38 @@ export class ChatSession extends Session {
   private readonly skills = new SkillContext();
   private readonly repoSkillReview = new RepoSkillReviewer();
   /** A question put to the user mid-turn (the repository-skill review), until answered. */
-  private pendingInput?: { event: SessionEvent; settle: (option: string | null) => void; valid: Set<string> };
+  private readonly question = new PendingInput({ id: this.id, touch: (status) => this.touch(status), emit: (event) => this.emit(event) });
 
-  getPendingInput(): SessionEvent | undefined { return this.pendingInput?.event; }
+  private permissionInput?: SessionEvent;
 
-  provideInput(option: string, _params?: Record<string, unknown>): boolean {
-    const pending = this.pendingInput;
-    if (!pending || !pending.valid.has(option)) return false;
-    pending.settle(option);
-    return true;
+  getPendingInput(): SessionEvent | undefined { return this.question.event ?? this.permissionInput; }
+
+  private async withPermissionInputs<T>(run: () => Promise<T>): Promise<T> {
+    let shown: string | undefined;
+    const sync = (snapshot = nativePermissions.snapshot()) => {
+      const row = snapshot.pending.find(item => item.sessionId === this.id);
+      if (row?.id === shown) return;
+      if (shown) this.emit({ type: 'human_input_received', data: {} });
+      shown = row?.id;
+      this.permissionInput = row ? { type: 'human_input_required', data: {
+        executionId: this.id, kind: 'tool-permission',
+        prompt: `${row.tool.name}\n${row.reason}\n${JSON.stringify(row.tool.arguments, null, 2)}${row.scores ? `\nRisk scores: ${JSON.stringify(row.scores)}\nThresholds: ${JSON.stringify(row.thresholds)}` : ''}`,
+        options: [{ name: `permission:allow:${row.id}`, label: 'Allow once' }, { name: `permission:deny:${row.id}`, label: 'Deny' }],
+      } } : undefined;
+      if (this.permissionInput) this.emit(this.permissionInput);
+    };
+    const unsubscribe = nativePermissions.subscribe(sync);
+    try { sync(); return await run(); }
+    finally { unsubscribe(); this.permissionInput = undefined; }
   }
 
-  /** Ask the user and wait; null when the turn is stopped first. */
-  private askUser(prompt: string, options: HumanInputOption[]): Promise<string | null> {
-    return new Promise((resolve) => {
-      let done = false;
-      const settle = (option: string | null) => {
-        if (done) return;
-        done = true;
-        this.pendingInput = undefined;
-        this.touch('running');
-        this.emit({ type: 'human_input_received', data: {} });
-        resolve(option);
-      };
-      const event: SessionEvent = { type: 'human_input_required', data: { executionId: this.id, prompt, options } };
-      this.pendingInput = { event, settle, valid: new Set(options.map((o) => o.name)) };
-      this.touch('waiting-input');
-      this.emit(event);
-    });
+  provideInput(option: string, _params?: Record<string, unknown>): boolean {
+    const permission = /^permission:(allow|deny):(.+)$/.exec(option);
+    if (permission) {
+      const row = nativePermissions.snapshot().pending.find(item => item.id === permission[2] && item.sessionId === this.id);
+      return !!row && nativePermissions.decide(row.id, permission[1] === 'allow');
+    }
+    return this.question.provide(option);
   }
   /** Whether the current executor prompt carries an injected AGENTS.md block. */
   private agentsMdInjected = false;
@@ -1175,9 +1201,8 @@ export class ChatSession extends Session {
    * project rules + the project's persistent notes (.synagent/notes.md) +
    * its AGENTS.md and CLAUDE.md (`renderProjectGuidance`). The rules come first:
    * they are the user's own, and take precedence over the repository's. Both ride the SYSTEM prompt, so they survive
-   * condensation by construction — the audiogen postmortem's core amnesia
-   * failure (user constraints and verified findings wiped by 98–99.6%-loss
-   * condensations) is structurally impossible for anything recorded there.
+   * condensation by construction: a summary cannot lose a constraint or a
+   * finding recorded there.
    * AGENTS.md carries the project's own conventions, commands and
    * architecture guidance and is appended whenever the file exists.
    * Best-effort: any failure leaves the base prompt in place.
@@ -1200,7 +1225,7 @@ export class ChatSession extends Session {
       }
       // The shared knowledge base's protocol (and what it has on file) rides
       // the system prompt too, for a chat that carries the plugin's tools.
-      const knowledge = appendKnowledgeContext(prompt, this.knowledgeScopeContext(), {
+      const knowledge = appendKnowledgeContext(prompt, describeKnowledgeScope(this._scope), {
         protocol: this.hasKnowledgeTools(), skills: this.skills.section,
       });
       prompt = knowledge.prompt;
@@ -1299,32 +1324,6 @@ export class ChatSession extends Session {
     this.executor.setHistoryArchivePath?.(path.join(this.workingDirectory, '.synagent', 'history', `${this.id}.md`));
   }
 
-  /**
-   * Where this chat stands, for the knowledge-base prompt section. The names
-   * matter as much as the ids: an agent choosing 'project' scope has to know
-   * which project that is.
-   */
-  private knowledgeScopeContext(): {
-    projectId?: string;
-    projectName?: string;
-    taskId?: string;
-    taskName?: string;
-  } | undefined {
-    if (!this._scope) return undefined;
-    try {
-      const registry = getWorkspaceRegistry();
-      return {
-        projectId: this._scope.projectId,
-        projectName: registry.getProject(this._scope.projectId)?.name,
-        taskId: this._scope.taskId,
-        taskName: registry.getTask(this._scope.taskId)?.name,
-      };
-    } catch {
-      return { projectId: this._scope.projectId, taskId: this._scope.taskId };
-    }
-  }
-
-  /** Whether this chat's executor carries the knowledge-base tools. */
   /** A chat carries the TODO protocol when it has the tools and the server has a store for them. */
   private hasTodoTools(): boolean {
     if (!getTodoHost()) return false;
@@ -1348,6 +1347,7 @@ export class ChatSession extends Session {
     return getTodoHost() ? sessionTodoRun(this.id, this.personaId ?? 'Chat', this._scope) : undefined;
   }
 
+  /** Whether this chat's executor carries the knowledge-base tools. */
   private hasKnowledgeTools(): boolean {
     try {
       return this.executor.listTools().some((tool) => tool.name === 'kb_query');
@@ -1393,15 +1393,16 @@ export class ChatSession extends Session {
    * few turns. It aimed at half the window only, so a chat under that was
    * "nothing to compact" — and that answer, like a refusal, went out as a
    * `progress` event no client shows: the button did nothing visible. Each
-   * outcome is now a notice (shown, not stored). Refuses mid-turn —
-   * compaction mutates the executor history a running turn is appending to.
+   * outcome is now a notice (shown, not stored). Refuses while a turn is in
+   * flight (running, waiting on a permission prompt, or unwinding after a
+   * Stop) — compaction mutates the executor history the turn is appending to.
    */
   async compactNow(): Promise<{ ok: boolean; message: string }> {
     const report = (ok: boolean, message: string) => {
       this.emit({ type: 'notice', data: { level: ok ? 'info' : 'error', ephemeral: true, message } });
       return { ok, message };
     };
-    if (this._status === 'running') {
+    if (this._status === 'running' || this.activeTurn) {
       return report(false, 'Not compacted: a turn is in flight. Wait for it to finish, or stop it first.');
     }
     try {
@@ -1450,9 +1451,19 @@ export class ChatSession extends Session {
     }
   }
 
+  private permissionWaiters = 0;
+
+  private permissionWaiting(waiting: boolean): void {
+    this.permissionWaiters = Math.max(0, this.permissionWaiters + (waiting ? 1 : -1));
+    if (!this.question.event) this.touch(this.permissionWaiters ? 'waiting-input' : 'running');
+    this.emit({ type: 'session_status', data: { status: this.status } });
+  }
+
   interrupt(reason?: string): void {
+    this.turnStopped = true;
+    nativePermissions.cancelSession(this.id);
     // A question still open is withdrawn; the turn then stops at the executor.
-    this.pendingInput?.settle(null);
+    this.question.cancel();
     // Messages still waiting go back to the user: stopping is taking control.
     this.executor.takePendingSteers?.();
     this.deliveries.clear('stopped');
@@ -1495,8 +1506,11 @@ export class ChatSession extends Session {
   }
 
   async flush(): Promise<void> {
-    await this.persist();
+    await this.persist(undefined, true);
   }
+
+  /** Set once it starts closing: a message then is refused, as a closed coding session refuses one. */
+  private closed = false;
 
   /**
    * Close the session. A turn still in flight is stopped and waited for
@@ -1505,7 +1519,10 @@ export class ChatSession extends Session {
    * is not overtaken by a tool call the turn had still to make. The server's
    * own shutdown and the idle sweep reach here with no turn in flight.
    */
-  async shutdown(): Promise<void> {
+  async shutdown(options: ShutdownOptions = {}): Promise<void> {
+    // Unloading, the last save comes first: one that fails leaves the chat open.
+    if (options.unloading) await this.journal?.flush();
+    this.closed = true;
     if (this.activeTurn) {
       this.interrupt('The session is closing.');
       if (!(await this.settled(ChatSession.CLOSE_SETTLE_MS))) {
@@ -1615,12 +1632,8 @@ export class ChatSession extends Session {
     const previous = this._goal;
     this._goal = goal;
     this.syncGoalTools();
-    // A visible change (set, state, outcome, hold) goes into the transcript;
-    // a quiet one (a stop's hold lifted) reaches clients without a line in
-    // the flow; counters alone send nothing.
-    if (previous?.state !== goal?.state || previous?.text !== goal?.text || previous?.outcome !== goal?.outcome || !!previous?.stoppedAt !== !!goal?.stoppedAt) {
-      this.emit({ type: 'goal_updated', data: { goal, previousState: previous?.state ?? 'off', by, ...(options.quiet ? { silent: true } : {}) } });
-    }
+    const event = goalUpdatedEvent(previous, goal, by, options.quiet);
+    if (event) this.emit(event);
     if (this.historyStore) {
       try {
         // A chat that never spoke has no row yet for the goal to go on.

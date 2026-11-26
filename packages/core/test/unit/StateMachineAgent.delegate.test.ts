@@ -131,7 +131,7 @@ describe('workflow-delegate — basic tool surface', () => {
     expect(result).toEqual({ ok: true, output: { report: 'hello' } });
   });
 
-  test('coerces a non-object `inputs` to an empty map', async () => {
+  test('reads `inputs` sent as a JSON string, and refuses one that is not an object', async () => {
     let captured: Record<string, unknown> | null = null;
     const ctx: DelegateContext = {
       catalogue: [{ id: 'r', name: 'R' }],
@@ -141,7 +141,15 @@ describe('workflow-delegate — basic tool surface', () => {
       },
     };
     const [tool] = createDelegateTools(ctx, ['skill:delegate']);
-    await tool.executor({ workflow: 'r', inputs: 'not-an-object' });
+    await tool.executor({ workflow: 'r', inputs: '{"query":"q"}' });
+    expect(captured).toEqual({ query: 'q' });
+
+    captured = null;
+    const refused = JSON.parse(String(await tool.executor({ workflow: 'r', inputs: 'not-an-object' })));
+    expect(refused.ok).toBe(false);
+    expect(captured).toBeNull();
+
+    await tool.executor({ workflow: 'r' });
     expect(captured).toEqual({});
   });
 

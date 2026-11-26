@@ -1,3 +1,11 @@
+/** The project every unfiled session goes to (core's `WorkspaceRegistry`); it cannot be removed. */
+export const GENERAL_PROJECT_ID = 'general';
+
+/** A project's built-in Default task, where its unfiled sessions go. */
+export function defaultTaskId(projectId: string): string {
+  return `${projectId}:default`;
+}
+
 export type WorkStatus = 'planned' | 'active' | 'blocked' | 'done';
 
 export interface WorkStatusFields {
@@ -227,8 +235,28 @@ export function goalDescription(agent?: CodingProvider): string {
   return 'While the goal is on, the chat is reminded of it whenever it stops, and makes its own decisions rather than asking you. It ends the goal with goal_met, or goal_unreachable for a hard blocker.';
 }
 
+/** A goal's state as the clients word it: an `on` goal held after a stop reads "on hold". */
+export function goalStateLabel(goal: Pick<ChatGoal, 'state' | 'stoppedAt'>): string {
+  return goal.state === 'on' && goal.stoppedAt ? 'on hold' : goal.state;
+}
+
+/** Whether a provider name is one of the coding CLIs (Claude Code, Codex). */
+export function isCodingProvider(provider: unknown): provider is CodingProvider {
+  return provider === 'claude-code' || provider === 'codex';
+}
+
 /** The CLI whose `/goal` a chat's goal goes through, from its snapshot metadata; undefined for a native chat. */
 export function goalAgentOf(metadata: Record<string, unknown> | undefined): CodingProvider | undefined {
   const provider = metadata?.externalProvider;
-  return provider === 'claude-code' || provider === 'codex' ? provider : undefined;
+  return isCodingProvider(provider) ? provider : undefined;
+}
+
+/** The CLI behind an agent connection, as the user knows it. */
+export function agentName(provider: string | undefined): string {
+  return provider === 'claude-code' ? 'Claude Code' : provider === 'codex' ? 'Codex' : provider ?? '';
+}
+
+/** An effort level as the pickers name it. */
+export function effortLabel(effort: string): string {
+  return effort === 'xhigh' ? 'Extra high' : effort.charAt(0).toUpperCase() + effort.slice(1);
 }

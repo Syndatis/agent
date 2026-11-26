@@ -64,19 +64,20 @@ const createTaskSpy = vi.fn(async (projectId: string, name: string) => ({
   updatedAt: '',
 }));
 let projectListing: ProjectWithTasks[] = [general];
+const localConnection = { id: 'conn-1', name: 'Local', provider: 'ollama', model: 'llama' };
+let connectionListing: Array<Record<string, unknown>> = [localConnection];
+let workflowListing: Array<{ id: string; config: Record<string, unknown> }> = [];
 
 vi.mock('../../src/lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/lib/api')>()),
   getExecutorModels: async () => ({ models: [{ id: 'chosen-model', name: 'Chosen model', efforts: ['low', 'high'] }], efforts: ['low', 'high'] }),
-  getConnections: async () => [
-    { id: 'conn-1', name: 'Local', provider: 'ollama', model: 'llama' },
-  ],
+  getConnections: async () => connectionListing,
   getDefaultConnectionId: async () => null,
   getPersonas: async () => [],
   getMcpServers: async () => [],
   getNativePlugins: async () => [],
-  listWorkflows: async () => [],
-  getProjectRoot: async () => '/devel/checkout',
+  listWorkflows: async () => workflowListing,
+  getProjectRoot: async () => '/work/checkout',
   listProjects: async () => projectListing,
   createProject: (name: string) => createProjectSpy(name),
   createTask: (projectId: string, name: string) => createTaskSpy(projectId, name),
@@ -113,6 +114,8 @@ async function choose(triggerId: string, optionLabel: string): Promise<void> {
 describe('AgentSessionLauncher — project and task', () => {
   beforeEach(() => {
     projectListing = [general];
+    connectionListing = [localConnection];
+    workflowListing = [];
     vi.stubGlobal('localStorage', memoryStorage());
     createSessionSpy.mockClear();
     createProjectSpy.mockClear();
@@ -136,7 +139,7 @@ describe('AgentSessionLauncher — project and task', () => {
       projectId: 'general',
       taskId: 'general:default',
       // The directory is a separate setting and must survive untouched.
-      projectDirectory: '/devel/checkout',
+      projectDirectory: '/work/checkout',
     });
   });
 
@@ -162,7 +165,7 @@ describe('AgentSessionLauncher — project and task', () => {
     fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'chosen-model' } });
     fireEvent.change(screen.getByLabelText('Effort'), { target: { value: 'high' } });
     fireEvent.click(screen.getByText('Create session'));
-    await waitFor(() => expect(createSessionSpy).toHaveBeenCalledWith(expect.objectContaining({ type: 'coding', provider: executor, model: 'chosen-model', effort: 'high', projectDirectory: '/devel/checkout' })));
+    await waitFor(() => expect(createSessionSpy).toHaveBeenCalledWith(expect.objectContaining({ type: 'coding', provider: executor, model: 'chosen-model', effort: 'high', projectDirectory: '/work/checkout' })));
   });
 
   test('switching executor clears model and effort and uses native settings for Syndatis', async () => {
@@ -248,5 +251,59 @@ describe('AgentSessionLauncher — project and task', () => {
     await screen.findByText('General');
     fireEvent.click(document.getElementById('project-picker')!);
     expect(screen.queryByRole('option', { name: 'My RPG Engine' })).toBeNull();
+  });
+});
+
+describe('AgentSessionLauncher — staying mounted', () => {
+  beforeEach(() => {
+    projectListing = [general, rpg];
+    connectionListing = [localConnection];
+    workflowListing = [];
+    vi.stubGlobal('localStorage', memoryStorage());
+    createSessionSpy.mockClear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  test('editing connections keeps the chosen project, and replaces a connection that was deactivated', async () => {
+    const view = render(<AgentSessionLauncher onCreated={() => {}} connectionsVersion={0} />);
+    await screen.findByText('General');
+    await choose('project-picker', 'My RPG Engine');
+    connectionListing = [{ ...localConnection, active: false }, { id: 'conn-2', name: 'Other', provider: 'ollama', model: 'qwen' }];
+    view.rerender(<AgentSessionLauncher onCreated={() => {}} connectionsVersion={1} />);
+    // The option reads "Local · ollama", so wait for the choice itself: the reload is asynchronous.
+    await waitFor(() => expect((screen.getByLabelText('Connection') as HTMLSelectElement).value).toBe('conn-2'));
+    expect(screen.queryByRole('option', { name: /^Local/ })).toBeNull();
+    expect(screen.getByText('My RPG Engine')).toBeTruthy();
+    fireEvent.click(screen.getByText('Create session'));
+    await waitFor(() => expect(createSessionSpy).toHaveBeenCalled());
+    expect(createSessionSpy.mock.calls[0][0]).toMatchObject({ connectionId: 'conn-2', projectId: 'my-rpg-engine' });
+  });
+
+  test('a workflow picked under Workflow does not start as an iterative one', async () => {
+    workflowListing = [
+      { id: 'researcher', config: { name: 'Researcher', inputParameters: [{ name: 'query', type: 'string', required: true }] } },
+      { id: 'iterate', config: { name: 'Iterate', iterative: true } },
+    ];
+    render(<AgentSessionLauncher onCreated={() => {}} initialMode="workflow" />);
+    await screen.findByText('General');
+    await choose('workflow-picker', 'Researcher (researcher)');
+    expect(screen.getByLabelText(/query/)).toBeTruthy();
+    fireEvent.click(screen.getByText('Iterative'));
+    expect(screen.queryByLabelText(/query/)).toBeNull();
+    fireEvent.click(screen.getByText('Create session'));
+    expect(await screen.findByText('Please select a workflow')).toBeTruthy();
+    expect(createSessionSpy).not.toHaveBeenCalled();
+  });
+
+  test('an open launcher follows the mode the sidebar asks for', async () => {
+    const view = render(<AgentSessionLauncher onCreated={() => {}} initialMode="chat" />);
+    await screen.findByText('General');
+    expect(document.getElementById('workflow-picker')).toBeNull();
+    view.rerender(<AgentSessionLauncher onCreated={() => {}} initialMode="workflow" />);
+    expect(document.getElementById('workflow-picker')).toBeTruthy();
   });
 });

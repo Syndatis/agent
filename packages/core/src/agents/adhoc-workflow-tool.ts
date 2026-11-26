@@ -10,8 +10,11 @@
  *     (`validateAdhocWorkflowDefinition`). A broken definition never
  *     reaches the persona; the issues come straight back to the model.
  *  3. Guard rails — HumanInTheLoop states are refused unless the caller
- *     supplied an answerer (an ad-hoc run has no human), and a read-only
- *     run refuses definitions whose states could write.
+ *     supplied an answerer (an ad-hoc run has no human), and a definition
+ *     that would run code on the host outside the tool permission gate
+ *     (`executable` / `harness` providers, `allowTrustedExpressions`) is
+ *     refused unless the caller may run that as a shell command itself.
+ *     They run again on a definition the validator repaired.
  *  4. The validator persona (`adhoc-workflow-runner`) does the semantic
  *     pass the static checks cannot: correct state-type usage, abilities
  *     that exist, referenced workflows that exist, shell commands that
@@ -38,7 +41,8 @@
 import type { LLMExecutor, Tool } from '../classes/LLMExecutor.js';
 import { getCallDescription } from '../lib/call-description.js';
 import type { Instrumentation } from '../lib/instrumentation.js';
-import { saveReportFiles } from '../lib/report-files.js';
+import { getToolAbortSignal } from '../lib/tool-abort.js';
+import { authorizeToolCall } from '../lib/tool-permissions.js';
 import { getExplicitWorkingDirectory } from '../lib/working-directory.js';
 import {
   ADHOC_WORKFLOW_PERSONA_ID,
@@ -53,19 +57,20 @@ import { WorkflowService } from '../services/WorkflowService.js';
 import type { ConnectionConfig } from '../types/connection.js';
 import type { StateGraphConfig } from '../types/state-machine.js';
 
+import { INLINE_REPORT_CAP, packageReport, runReport } from './workflow-report.js';
 import { spawnWorkflowOnExecutor, type AnswerAsHuman } from './workflow-spawn.js';
+import { providerRunsCommand, stateProviders } from './write-capability.js';
+
+export { runReport };
 
 export const ADHOC_WORKFLOW_TOOL_NAME = 'run_adhoc_workflow';
-
-/** Reports longer than this are truncated inline; the file has the full text. */
-const INLINE_REPORT_CAP = 16_000;
 
 /** How much of the validator's review rides along when it changed nothing. */
 const VALIDATOR_NOTE_CAP = 2_000;
 /**
  * The validator reviews one definition: it reads a little and checks that the
- * commands it names exist. Unbounded, one re-read a single file for 55 minutes
- * (sess_1000000000000_00000000); past these the run proceeds on the static checks.
+ * commands it names exist. Unbounded, it can re-read one file for an hour;
+ * past these the run proceeds on the static checks.
  */
 const VALIDATOR_TOOL_ROUNDS = 40;
 const VALIDATOR_TURNS = 3;
@@ -94,8 +99,6 @@ export interface AdhocWorkflowToolContext {
   answerAsHuman?: AnswerAsHuman;
   /** The connection a spawned workflow's parallel loops size from. */
   defaultConnection?: ConnectionConfig;
-  /** A read-only caller may not run a workflow whose states could write. */
-  readOnly?: boolean;
 }
 
 function fail(
@@ -143,32 +146,63 @@ export function validatorSubject(config: StateGraphConfig): string {
   return lines.join('\n');
 }
 
-function section(name: string, value: unknown): string {
-  const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
-  return `## ${name}\n\n${text}`;
+/**
+ * What a definition would run on the host outside the tool permission gate,
+ * as shell-like command lines: each `executable` provider's command, each
+ * `harness` provider's tool, and `allowTrustedExpressions` (expressions with
+ * full access to the server process).
+ */
+export function hostExecutions(config: StateGraphConfig): string[] {
+  const commands: string[] = [];
+  if (config.allowTrustedExpressions === true) {
+    commands.push(`(trusted JavaScript expressions of workflow "${config.name}", run in the server process)`);
+  }
+  for (const state of config.states) {
+    for (const provider of stateProviders(state as unknown as Record<string, unknown>)) {
+      if (!providerRunsCommand(provider)) continue;
+      const p = provider as { type: string; command?: unknown; args?: unknown; tool?: unknown };
+      commands.push(p.type === 'executable'
+        ? [p.command, ...(Array.isArray(p.args) ? p.args : [])].map(String).join(' ')
+        : `(harness tool "${String(p.tool)}" in state "${state.name}")`);
+    }
+  }
+  return commands;
 }
 
 /**
- * What a run hands back. The run's `__result` is every state parameter as
- * JSON; when the End state named outputParams (`__output`), those are the
- * report — one section each, with the success message and any error summary.
+ * Why `config` may not run for this caller, or null. A definition that runs
+ * commands on the host needs a caller that may run them itself: one with
+ * `shell_exec`, whose permission settings allow each command.
  */
-export function runReport(output: Record<string, unknown> | undefined): string {
-  const raw = output?.__result;
-  if (typeof raw !== 'string') return JSON.stringify(output ?? {}, null, 2);
-  let params: Record<string, unknown>;
-  try {
-    params = JSON.parse(raw) as Record<string, unknown>;
-  } catch {
-    return raw;
+async function hostExecutionRefusal(config: StateGraphConfig, executor: LLMExecutor | undefined): Promise<string | null> {
+  const commands = hostExecutions(config);
+  if (commands.length === 0) return null;
+  const shell = executor?.getTool?.('shell_exec');
+  if (!shell) {
+    return 'The definition runs code on the host outside the tool permission gate ' +
+      `(${commands.join('; ')}), and this caller cannot run shell commands. Use SimpleTask states with ` +
+      'the shell:exec ability instead, so each command goes through the tool permissions, or remove it.';
   }
-  const chosen = params?.__output;
-  if (!chosen || typeof chosen !== 'object' || Object.keys(chosen).length === 0) return raw;
-  const parts: string[] = [];
-  if (typeof params.__successMessage === 'string' && params.__successMessage) parts.push(params.__successMessage);
-  for (const [name, value] of Object.entries(chosen as Record<string, unknown>)) parts.push(section(name, value));
-  if (typeof params.errorSummary === 'string' && params.errorSummary) parts.push(section('errors', params.errorSummary));
-  return parts.join('\n\n');
+  for (const [index, command] of commands.entries()) {
+    const verdict = await authorizeToolCall(
+      { id: `adhoc-host-${index}`, name: 'shell_exec', arguments: { command } }, shell, getToolAbortSignal());
+    if (!verdict.allowed) {
+      return `The permission settings refuse what the definition would run on the host (${command})` +
+        (verdict.reason ? `: ${verdict.reason}` : '.');
+    }
+  }
+  return null;
+}
+
+/** The checks a definition must pass before it runs, before and after the validator repairs it. */
+async function guardRails(config: StateGraphConfig, ctx: AdhocWorkflowToolContext): Promise<string | null> {
+  if (containsHumanInTheLoop(config) && !ctx.answerAsHuman) {
+    return 'The definition contains a HumanInTheLoop state, but an ad-hoc run has no human to answer ' +
+      'it. Remove the HumanInTheLoop state (a Decision or a SimpleTask with an LLM-chosen ' +
+      'transition is the ad-hoc equivalent), or run this as a registry workflow where the user ' +
+      'can answer.';
+  }
+  return hostExecutionRefusal(config, ctx.executor);
 }
 
 export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Tool {
@@ -260,26 +294,8 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
         let config = staticResult.config;
 
         // ---- 3. guard rails ---------------------------------------------------
-        if (containsHumanInTheLoop(config) && !ctx.answerAsHuman) {
-          return fail(
-            'The definition contains a HumanInTheLoop state, but an ad-hoc run has no human to answer ' +
-              'it. Remove the HumanInTheLoop state (a Decision or a SimpleTask with an LLM-chosen ' +
-              'transition is the ad-hoc equivalent), or run this as a registry workflow where the user ' +
-              'can answer.',
-            { stage: 'static-validation' },
-          );
-        }
-        if (ctx.readOnly) {
-          // Dynamic import: persona-subagent imports this module statically.
-          const { workflowCanWrite } = await import('./persona-subagent.js');
-          if (workflowCanWrite(config as unknown as { states: Array<Record<string, unknown>> })) {
-            return fail(
-              'This run is read-only, but the definition’s states grant write abilities ' +
-                '(file:write / shell:exec / …). Remove them, or run the workflow from a writable session.',
-              { stage: 'static-validation' },
-            );
-          }
-        }
+        const refusal = await guardRails(config, ctx);
+        if (refusal) return fail(refusal, { stage: 'static-validation' });
 
         // ---- 4. validator persona --------------------------------------------
         let validatedBy = 'static-checks';
@@ -335,6 +351,10 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
                 { stage: 'persona-validation', issues: recheck.issues },
               );
             }
+            const repairedRefusal = await guardRails(recheck.config, ctx);
+            if (repairedRefusal) {
+              return fail(`The validator persona's repaired definition cannot run: ${repairedRefusal}`, { stage: 'persona-validation' });
+            }
             config = recheck.config;
           }
         }
@@ -374,23 +394,16 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
           });
         }
 
-        const report = runReport(result.output);
-        const saved = saveReportFiles(report, 'adhoc-workflow', workingDirectory, args.save_report_to as string | undefined);
-        const inline =
-          report.length > INLINE_REPORT_CAP
-            ? `${report.slice(0, INLINE_REPORT_CAP)}\n\n…[truncated — full report saved to ${saved.requestedPath ?? saved.autoPath ?? 'nowhere (no project directory)'}]`
-            : report;
+        const { __result, ...saved } = packageReport(runReport(result.output), 'adhoc-workflow', workingDirectory, args.save_report_to);
         return JSON.stringify({
           ok: true,
           output: {
-            __result: inline,
+            __result,
             workflow: config.name,
             validatedBy,
             ...(validatorNote ? { validatorNote } : {}),
             ...(staticResult.warnings.length > 0 ? { warnings: staticResult.warnings } : {}),
-            ...(saved.autoPath ? { report_file: saved.autoPath } : {}),
-            ...(saved.requestedPath ? { saved_to: saved.requestedPath } : {}),
-            ...(saved.error ? { save_report_to_error: saved.error } : {}),
+            ...saved,
           },
         });
       } catch (err) {

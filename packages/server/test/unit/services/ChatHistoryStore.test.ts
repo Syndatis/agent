@@ -2,6 +2,9 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
+import { open } from 'sqlite';
+import sqlite3 from 'sqlite3';
+
 import { decodeEventLog, encodeEventLog, type BufferedEvent } from '../../../src/instrumentation/event-log.js';
 import { ChatHistoryStore } from '../../../src/services/ChatHistoryStore.js';
 
@@ -111,11 +114,9 @@ describe('ChatHistoryStore', () => {
     await expect(store.write({ sessionId: 'x', messages: [] })).rejects.toThrow(/not initialized/);
   });
 
-  test('persists and round-trips the event log across insert + follow-up updates', async () => {
+  test('an INSERT carrying a legacy event log seeds the column; follow-up writes leave it alone', async () => {
     const store = new ChatHistoryStore(tmpDbPath('eventlog'));
     await store.initialize();
-
-    // Insert carries the first turn's log.
     const log1 = sampleLog();
     await store.write({
       sessionId: 'e',
@@ -123,35 +124,11 @@ describe('ChatHistoryStore', () => {
       messages: [{ role: 'user', content: 'hi' }],
       eventLog: encodeEventLog(log1),
     });
-
-    let history = await store.getHistory('e');
+    expect(decodeEventLog((await store.getHistory('e')).eventLog)).toEqual(log1);
+    await store.write({ sessionId: 'e', messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'hello' }], eventLog: encodeEventLog([]) });
+    const history = await store.getHistory('e');
+    expect(history.messages).toHaveLength(2);
     expect(decodeEventLog(history.eventLog)).toEqual(log1);
-
-    // Follow-up turn appends to the log; the UPDATE path must refresh it.
-    const log2 = [
-      ...log1,
-      { seq: 10, event: { type: 'message_user', data: { content: 'more' } } },
-      { seq: 18, event: { type: 'message_assistant', data: { content: 'ok' } } },
-    ];
-    await store.write({
-      sessionId: 'e',
-      messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'hello' }],
-      eventLog: encodeEventLog(log2),
-    });
-
-    history = await store.getHistory('e');
-    expect(decodeEventLog(history.eventLog)).toEqual(log2);
-
-    // store(restore(store(X))) through the DB is a fixed point.
-    const restored = decodeEventLog(history.eventLog);
-    await store.write({
-      sessionId: 'e',
-      messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'hello' }],
-      eventLog: encodeEventLog(restored),
-    });
-    const again = await store.getHistory('e');
-    expect(decodeEventLog(again.eventLog)).toEqual(log2);
-
     await store.close();
   });
 
@@ -366,31 +343,30 @@ describe('ChatHistoryStore — compacted executor history survives a restart', (
     await store.write({
       sessionId: 'moving',
       modelName: 'step-5-preview',
-      agentConfig: { provider: 'openai-compatible', connectionId: 'stepfun', projectDirectory: '/devel/x', descriptiveMode: true },
+      agentConfig: { provider: 'openai-compatible', connectionId: 'conn-a', projectDirectory: '/work/project', descriptiveMode: true },
       messages: [{ role: 'user', content: 'hi' }],
     });
     const changed = await store.setConnection('moving', {
-      connectionId: 'ds4flash', provider: 'openai-compatible', model: 'deepseek-v4.1-flash',
-      modelName: 'deepseek-v4.1-flash', endpoint: 'https://gateway/v1',
+      connectionId: 'conn-b', provider: 'openai-compatible', model: 'model-b',
+      modelName: 'model-b', endpoint: 'https://gateway.example.com/v1',
     });
     expect(changed).toBe(1);
     const history = await store.getHistory('moving');
     expect(history.agentConfig).toEqual({
-      provider: 'openai-compatible', connectionId: 'ds4flash', model: 'deepseek-v4.1-flash',
-      projectDirectory: '/devel/x', descriptiveMode: true,
+      provider: 'openai-compatible', connectionId: 'conn-b', model: 'model-b',
+      projectDirectory: '/work/project', descriptiveMode: true,
     });
     expect(await store.setConnection('nobody', { connectionId: 'x', provider: 'p', model: null, modelName: null, endpoint: null })).toBe(0);
     await store.close();
   });
 
-  // A null model was read on resume as a model named, and refused: the chat
-  // could no longer be opened ("Session not found", 2026-10-25).
+  // A null model reads on resume as a model named, which is refused: the chat could not be opened.
   test('setConnection without a model drops the one the chat had, rather than saving null', async () => {
     const store = new ChatHistoryStore(tmpDbPath('connection-default-model'));
     await store.initialize();
-    await store.write({ sessionId: 'moving', agentConfig: { connectionId: 'go', provider: 'openai-compatible', model: 'deepseek-v4.1-flash' }, messages: [] });
-    await store.setConnection('moving', { connectionId: 'free', provider: 'openai-compatible', model: null, modelName: 'beam-free', endpoint: null });
-    expect((await store.getHistory('moving')).agentConfig).toEqual({ connectionId: 'free', provider: 'openai-compatible' });
+    await store.write({ sessionId: 'moving', agentConfig: { connectionId: 'conn-a', provider: 'openai-compatible', model: 'model-a' }, messages: [] });
+    await store.setConnection('moving', { connectionId: 'conn-b', provider: 'openai-compatible', model: null, modelName: 'model-b', endpoint: null });
+    expect((await store.getHistory('moving')).agentConfig).toEqual({ connectionId: 'conn-b', provider: 'openai-compatible' });
     await store.close();
   });
 
@@ -407,3 +383,91 @@ describe('ChatHistoryStore — compacted executor history survives a restart', (
     await store.close();
   });
 });
+
+describe('ChatHistoryStore — what it hands back', () => {
+  const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+  test('timestamps go out as ISO (UTC), not SQLite\'s zone-less form', async () => {
+    const store = new ChatHistoryStore(tmpDbPath('iso'));
+    await store.initialize();
+    const before = Date.now() - 1000;
+    await store.write({ sessionId: 't', agentConfig: { connectionId: 'c', projectDirectory: '/work/project', reflectionOf: { id: 'x', title: 'X' } }, messages: [] });
+    const [recent] = await store.listRecent(5);
+    const [activity] = await store.listActivity(5);
+    const [head] = await store.listSessionHeads(['t']);
+    const history = await store.getHistory('t');
+    const [reflection] = await store.listReflections('x');
+    const [directory] = await store.listWorkingDirectories();
+    for (const value of [recent.createdAt, recent.updatedAt, activity.createdAt, activity.updatedAt, head.createdAt, head.updatedAt,
+      history.createdAt, history.updatedAt, reflection.createdAt, reflection.updatedAt, directory.updatedAt]) {
+      expect(value).toMatch(ISO);
+      expect(Date.parse(value!)).toBeGreaterThan(before);
+      expect(Date.parse(value!)).toBeLessThan(Date.now() + 1000);
+    }
+    await store.close();
+  });
+
+  test('a corrupt external_state does not stop the session from loading', async () => {
+    const dbPath = tmpDbPath('corrupt-external');
+    const store = new ChatHistoryStore(dbPath);
+    await store.initialize();
+    await store.write({ sessionId: 'c', agentConfig: { externalProvider: 'codex' }, messages: [{ role: 'user', content: 'hi' }], externalState: { thread: 'a' } });
+    await store.close();
+    const raw = await open({ filename: dbPath, driver: sqlite3.Database });
+    await raw.run(`UPDATE chat_history SET external_state = '{not json' WHERE session_id = 'c'`);
+    await raw.close();
+    const reopened = new ChatHistoryStore(dbPath);
+    await reopened.initialize();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const history = await reopened.getHistory('c');
+    expect(history.messages).toHaveLength(1);
+    expect(history.externalState).toBeUndefined();
+    await reopened.close();
+  });
+
+  test('a follow-up write stores the activity status and external state with the transcript', async () => {
+    const store = new ChatHistoryStore(tmpDbPath('activity'));
+    await store.initialize();
+    await store.write({ sessionId: 'a', agentConfig: { externalProvider: 'codex' }, messages: [], activityStatus: 'running' });
+    expect((await store.getHistory('a')).activityStatus).toBe('running');
+    await store.write({ sessionId: 'a', messages: [{ role: 'user', content: 'hi' }], activityStatus: 'completed', externalState: { thread: 't1' } });
+    const history = await store.getHistory('a');
+    expect(history).toMatchObject({ activityStatus: 'completed', externalState: { thread: 't1' } });
+    // No opinion leaves both as they were.
+    await store.write({ sessionId: 'a', messages: [{ role: 'user', content: 'hi' }] });
+    expect(await store.getHistory('a')).toMatchObject({ activityStatus: 'completed', externalState: { thread: 't1' } });
+    await store.close();
+  });
+
+  test('a write the database refuses fails with its own error, not with a failed rollback', async () => {
+    const store = new ChatHistoryStore(tmpDbPath('refused'));
+    await store.initialize();
+    await store.write({ sessionId: 'full', agentConfig: { connectionId: 'c' }, messages: [] });
+    // RAISE(ROLLBACK) ends any open transaction, as SQLITE_FULL does.
+    await (store as unknown as { db: { exec(sql: string): Promise<void> } }).db.exec(
+      `CREATE TRIGGER refuse BEFORE UPDATE ON chat_history WHEN NEW.session_id = 'full'
+       BEGIN SELECT RAISE(ROLLBACK, 'database or disk is full'); END`,
+    );
+    await expect(store.write({ sessionId: 'full', messages: [{ role: 'user', content: 'x' }] })).rejects.toThrow(/disk is full/);
+    // The queue goes on.
+    await store.write({ sessionId: 'other', agentConfig: { connectionId: 'c' }, messages: [] });
+    expect((await store.getHistory('other')).agentConfig).toEqual({ connectionId: 'c' });
+    await store.close();
+  });
+
+  test('deleting a chat removes its completion record too', async () => {
+    const store = new ChatHistoryStore(tmpDbPath('delete-completions'));
+    await store.initialize();
+    await store.write({ sessionId: 'gone', agentConfig: { connectionId: 'c' }, messages: [] });
+    await store.appendEvents('gone', [
+      { seq: 1, event: { type: 'message_user', data: { content: 'hi' }, timestamp: new Date().toISOString() } as never },
+      { seq: 2, event: { type: 'done', data: { status: 'completed' }, timestamp: new Date().toISOString() } as never },
+    ]);
+    expect((await store.listCompletions('1970-01-01')).map((c) => c.id)).toEqual(['gone']);
+    await store.deleteChat('gone');
+    await store.write({ sessionId: 'gone', agentConfig: { connectionId: 'c' }, messages: [] });
+    expect(await store.listCompletions('1970-01-01')).toEqual([]);
+    await store.close();
+  });
+});
+

@@ -1,16 +1,11 @@
 import * as fs from 'fs';
-import * as fsPromises from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 
 import { ConnectionConfig } from '../types/connection.js';
 
-import {
-  ensurePrivateDirectory,
-  resolveContainedFilename,
-  resolveRegistryFile,
-  writePrivateFile,
-} from './secure-files.js';
+import { JsonRegistry } from './json-registry.js';
+import { ensurePrivateDirectory, resolveContainedFilename } from './secure-files.js';
 
 /**
  * Service for managing file operations including connection and speech configuration storage
@@ -59,6 +54,11 @@ export class FileService {
     return ensurePrivateDirectory(connectionsDir);
   }
 
+  private static readonly connections = new JsonRegistry<ConnectionConfig>(
+    () => FileService.getConnectionsDir(),
+    'connection config',
+  );
+
   /**
    * Get the file path for a specific connection or speech configuration
    * @param connectionId - The unique identifier for the connection or speech configuration
@@ -66,98 +66,27 @@ export class FileService {
    * @returns The absolute path to the connection or speech configuration file
    */
   static getConnectionFilePath(connectionId: string, extension: string = 'json'): string {
-    const connectionsDir = this.getConnectionsDir();
-    return resolveRegistryFile(connectionsDir, connectionId, extension);
+    return this.connections.filePath(connectionId, extension);
   }
 
-  /**
-   * List all connection files in the connections directory
-   * This includes both general connection configurations and speech processing configurations
-   * @returns Promise resolving to an array of connection filenames (without extensions)
-   */
+  /** The ids of the connection files in the connections directory (speech configurations included). */
   static async listConnectionFiles(): Promise<string[]> {
-    try {
-      const connectionsDir = this.getConnectionsDir();
-      const files = await fsPromises.readdir(connectionsDir);
-
-      // Filter for JSON files and remove the extension to get connection IDs
-      return files
-        .filter(file => file.endsWith('.json'))
-        .map(file => file.replace(/\.json$/, ''));
-    } catch (error) {
-      console.error('Error listing connection files:', error);
-      return [];
-    }
+    return this.connections.ids();
   }
 
-  /**
-   * Save a connection or speech configuration to file
-   * @param connectionId - The unique identifier for the connection or speech configuration
-   * @param config - The connection or speech configuration to save
-   * @throws Error if saving fails
-   */
+  /** Save a connection or speech configuration, privately and atomically. */
   static async saveConnectionConfig(connectionId: string, config: ConnectionConfig): Promise<void> {
-    try {
-      const filePath = this.getConnectionFilePath(connectionId);
-
-      // Ensure the connections directory exists
-      const connectionsDir = this.getConnectionsDir();
-      ensurePrivateDirectory(connectionsDir);
-
-      // Write the configuration with proper formatting
-      await writePrivateFile(filePath, JSON.stringify(config, null, 2));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to save connection config for '${connectionId}': ${message}`);
-    }
+    await this.connections.save(connectionId, config);
   }
 
-  /**
-   * Load a connection or speech configuration from file
-   * @param connectionId - The unique identifier for the connection or speech configuration
-   * @returns Promise resolving to the connection or speech config or null if not found
-   */
+  /** Load a connection or speech configuration, or null when it has no file. */
   static async loadConnectionConfig(connectionId: string): Promise<ConnectionConfig | null> {
-    try {
-      const filePath = this.getConnectionFilePath(connectionId);
-
-      // Check if file exists
-      if (!fs.existsSync(filePath)) {
-        return null;
-      }
-
-      // Read and parse the configuration
-      const content = await fsPromises.readFile(filePath, 'utf-8');
-      const config = JSON.parse(content);
-
-      return config;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to load connection config for '${connectionId}': ${message}`);
-    }
+    return this.connections.load(connectionId);
   }
 
-  /**
-   * Delete a connection or speech configuration file
-   * @param connectionId - The unique identifier for the connection or speech configuration
-   * @returns Promise resolving to true if deleted, false if not found
-   */
+  /** Delete a connection or speech configuration file: true if deleted, false if not found. */
   static async deleteConnectionConfig(connectionId: string): Promise<boolean> {
-    try {
-      const filePath = this.getConnectionFilePath(connectionId);
-
-      // Check if file exists
-      if (!fs.existsSync(filePath)) {
-        return false;
-      }
-
-      // Delete the file
-      await fsPromises.unlink(filePath);
-      return true;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to delete connection config for '${connectionId}': ${message}`);
-    }
+    return this.connections.delete(connectionId);
   }
 
   /**

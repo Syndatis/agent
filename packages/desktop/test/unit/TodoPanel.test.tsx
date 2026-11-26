@@ -5,15 +5,16 @@
  * holds an element, nothing while hidden. And what a tree shows: statuses,
  * notes, blockers by title, closed subtrees folded into a count.
  */
+import { notesFoldLabel } from '@syndatis-agent/session-view';
+import type { TodoSyncState } from '@syndatis-agent/session-view';
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import TodoPanel, { notesFoldLabel } from '../../src/components/TodoPanel';
+import TodoPanel from '../../src/components/TodoPanel';
 import { TODO_LEGACY_HINT_STORAGE_KEY, useTodoLegacyHint } from '../../src/hooks/useTodoLegacyHint';
 import { TODO_PANEL_STORAGE_KEY, useTodoPanel } from '../../src/hooks/useTodoPanel';
 import type { TodoSnapshot } from '../../src/lib/api';
-import type { TodoSyncState } from '../../src/lib/todo-sync';
 
 import { element, note, PROJECT_LIST, scopeEntries, snapshot, TASK_LIST, todoId } from './todoFixtures';
 

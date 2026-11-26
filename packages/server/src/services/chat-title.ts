@@ -14,7 +14,7 @@ import { isAgentProvider } from '@syndatis-agent/core/types/connection';
  * chats with no completed turn can be titled. Returns null when there is
  * nothing worth summarising.
  */
-export function sampleForTitle(
+function sampleForTitle(
   messages: Array<Record<string, unknown>>,
   systemPrompt?: string,
 ): string | null {
@@ -51,7 +51,7 @@ export function sampleForTitle(
   return null;
 }
 
-export function sanitizeTitle(raw: string): string {
+function sanitizeTitle(raw: string): string {
   return raw
     .trim()
     .replace(/^["'`]+|["'`]+$/g, '')
@@ -83,7 +83,7 @@ export class TitleGenerationError extends Error {
  * Mistral SDK puts the body after "Status 402\nBody: "), else the first line
  * of the error's message.
  */
-export function providerErrorReason(err: unknown): { status?: number; reason: string } {
+function providerErrorReason(err: unknown): { status?: number; reason: string } {
   const e = (err ?? {}) as { status?: unknown; statusCode?: unknown; body?: unknown; message?: unknown; error?: unknown };
   const status = Number(e.status ?? e.statusCode) || undefined;
   const message = typeof e.message === 'string' ? e.message : String(err);

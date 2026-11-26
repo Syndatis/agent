@@ -24,6 +24,7 @@ function buildApp(
   app.use('/api/stream-tickets', createStreamTicketsRouter());
   app.get('/api/example/stream', requireAuth, (_req, res) => res.json({ ok: true }));
   app.get('/api/protected', requireAuth, (_req, res) => res.json({ ok: true }));
+  app.post('/api/protected', requireAuth, (_req, res) => res.json({ ok: true }));
   return app;
 }
 
@@ -112,11 +113,11 @@ describe('requireAuth', () => {
       },
     };
 
-    test('is accepted when active, and sets the session for the cookie path', async () => {
+    test('is accepted when active, without writing a session for each request', async () => {
       const session: Record<string, unknown> = {};
       const res = await request(buildApp(session, db)).get('/api/protected').set('x-api-key', 'phone-key');
       expect(res.status).toBe(200);
-      expect(session.apiKey).toBe('phone-key');
+      expect(session.apiKey).toBeUndefined();
     });
 
     test('is refused when revoked or unknown', async () => {
@@ -135,6 +136,85 @@ describe('requireAuth', () => {
 
     test('is refused when no database is attached to the request', async () => {
       expect((await request(buildApp({})).get('/api/protected').set('x-api-key', 'phone-key')).status).toBe(401);
+    });
+  });
+
+  describe('a key held in a cookie session', () => {
+    const keys: Record<string, string> = { 'phone-key': 'active', 'old-key': 'revoked' };
+    const db = { async get(_sql: string, key: unknown) { const status = keys[String(key)]; return status ? { key, status } : undefined; } };
+
+    test('stops working once the key is revoked, and the session is dropped', async () => {
+      const destroy = vi.fn((cb: (err?: unknown) => void) => cb());
+      const session: Record<string, unknown> = { apiKey: 'old-key', destroy };
+      const res = await request(buildApp(session, db)).get('/api/protected');
+      expect(res.status).toBe(401);
+      expect(destroy).toHaveBeenCalled();
+    });
+
+    test('still works while the key is active, or when it is the current sidecar token', async () => {
+      expect((await request(buildApp({ apiKey: 'phone-key' }, db)).get('/api/protected')).status).toBe(200);
+      expect((await request(buildApp({ apiKey: 'sidecar-secret' }, db)).get('/api/protected')).status).toBe(200);
+    });
+
+    test('a session key that is not a string is refused, not thrown on', async () => {
+      // Every writer stores the key as a string; any other value is not a credential.
+      const res = await request(buildApp({ apiKey: true }, db)).get('/api/protected');
+      expect(res.status).toBe(401);
+    });
+
+    test('a key store that throws still gets the request answered', async () => {
+      const broken = { get: () => { throw new Error('store gone'); } };
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const app = buildApp({ apiKey: 'phone-key' }, broken);
+      app.use(((err, _req, res, _next) => { res.status(500).json({ error: String(err) }); }) as express.ErrorRequestHandler);
+      const res = await request(app).get('/api/protected');
+      expect([401, 500]).toContain(res.status);
+    });
+
+    test('a revoked cookie does not hide a valid key sent with the request', async () => {
+      const res = await request(buildApp({ apiKey: 'old-key' }, db)).get('/api/protected').set('x-api-key', 'sidecar-secret');
+      expect(res.status).toBe(200);
+    });
+  });
+
+  describe('a state-changing request authenticated only by the cookie', () => {
+    const post = (headers: Record<string, string>) => {
+      let req = request(buildApp({ apiKey: 'k' })).post('/api/protected');
+      for (const [name, value] of Object.entries(headers)) req = req.set(name, value);
+      return req.send({});
+    };
+
+    test('is refused when the browser says it came from another site (another port on the host is same-site)', async () => {
+      expect((await post({ 'Sec-Fetch-Site': 'cross-site', Origin: 'http://evil.example' })).status).toBe(403);
+      expect((await post({ 'Sec-Fetch-Site': 'same-site', Origin: 'http://127.0.0.1:8000' })).status).toBe(403);
+    });
+
+    test('goes ahead from the page itself, from a typed URL, or without any browser headers', async () => {
+      expect((await post({ 'Sec-Fetch-Site': 'same-origin', Origin: 'http://127.0.0.1:3333' })).status).toBe(200);
+      expect((await post({ 'Sec-Fetch-Site': 'none' })).status).toBe(200);
+      expect((await post({})).status).toBe(200);
+    });
+
+    test('goes ahead when it carries a key header, which another site cannot add', async () => {
+      expect((await post({ 'Sec-Fetch-Site': 'cross-site', Origin: 'http://evil.example', 'x-api-key': 'k' })).status).toBe(200);
+    });
+
+    test('goes ahead from a trusted cross-origin caller (the Tauri shell)', async () => {
+      expect((await post({ 'Sec-Fetch-Site': 'cross-site', Origin: 'tauri://localhost' })).status).toBe(200);
+    });
+
+    test('without Sec-Fetch-Site, is judged by its Origin against the host it was sent to', async () => {
+      const own = await request(buildApp({ apiKey: 'k' })).post('/api/protected').set('Host', '127.0.0.1:4040').set('Origin', 'http://127.0.0.1:4040').send({});
+      expect(own.status).toBe(200);
+      const proxied = await request(buildApp({ apiKey: 'k' })).post('/api/protected')
+        .set('Host', 'localhost:4040').set('X-Forwarded-Host', '10.0.0.5:3333').set('Origin', 'http://10.0.0.5:3333').send({});
+      expect(proxied.status).toBe(200);
+      expect((await post({ Origin: 'http://127.0.0.1:9999' })).status).toBe(403);
+    });
+
+    test('reads are not affected', async () => {
+      const res = await request(buildApp({ apiKey: 'k' })).get('/api/protected').set('Sec-Fetch-Site', 'cross-site');
+      expect(res.status).toBe(200);
     });
   });
 });

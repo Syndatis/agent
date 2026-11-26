@@ -6,7 +6,9 @@
  * The plugin name and the tool names stay for one release, because an
  * installed persona is never overwritten: an installed Orchestrator still
  * lists `task-list` among its plugins and tells its model to call `task_add`.
- * Each old tool now answers with how to make the same call on the new tools.
+ * Each old tool now answers with how to make the same call on the new tools,
+ * and the old ability, `project:tasks`, gives a workflow state the TODO tools
+ * instead of these.
  * It reads nothing and writes nothing: there are no adapters, so the TODO
  * store has one command path. Chats and persona subagents carry the TODO
  * tools whatever their plugin list says.
@@ -17,8 +19,6 @@ import * as path from 'path';
 
 import type { Tool, ToolParameter } from '../../../classes/LLMExecutor.js';
 import type { NativePlugin } from '../../types.js';
-
-export const TASK_LIST_ABILITY = 'project:tasks';
 
 /** Project-relative location of the old task file, which is kept and no longer read. */
 export const TASKS_RELATIVE_PATH = path.join('.synagent', 'tasks.json');
@@ -61,7 +61,7 @@ export const LEGACY_TASK_GUIDANCE: Record<LegacyTaskToolName, { replacedBy: stri
 };
 
 /** The answer a retired tool gives: what replaces it, and that nothing was done. */
-export function legacyTaskGuidance(name: LegacyTaskToolName): string {
+function legacyTaskGuidance(name: LegacyTaskToolName): string {
   const { replacedBy, how, example } = LEGACY_TASK_GUIDANCE[name];
   return JSON.stringify({
     ok: false,
@@ -103,6 +103,7 @@ const LEGACY_PARAMETERS: Record<LegacyTaskToolName, ToolParameter[]> = {
 export function createTaskListPlugin(): NativePlugin {
   const tools: Tool[] = LEGACY_TASK_TOOL_NAMES.map((name) => ({
     name,
+    readOnly: true,
     description: `Retired: use ${LEGACY_TASK_GUIDANCE[name].replacedBy}. Calling this changes nothing and answers with the equivalent ${LEGACY_TASK_GUIDANCE[name].replacedBy} call.`,
     parameters: LEGACY_PARAMETERS[name],
     executor: async (): Promise<string> => legacyTaskGuidance(name),
@@ -114,7 +115,8 @@ export function createTaskListPlugin(): NativePlugin {
     description:
       'Retired task list. Its tools (task_list, task_add, task_set_status, task_note, task_move) answer with the ' +
       'todo_list / todo_add / todo_update call that replaces them and change nothing.',
-    abilities: { [TASK_LIST_ABILITY]: [...LEGACY_TASK_TOOL_NAMES] },
+    // `project:tasks` now names the TODO tools alone (the todo plugin maps it).
+    abilities: {},
     tools,
   };
 }

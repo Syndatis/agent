@@ -5,15 +5,16 @@
  * so the three forms share validation, dirty-tracking and the save/cancel
  * footer. The host does all the I/O; this file only ever posts messages.
  */
+import { isStoredKeyPlaceholder } from '@syndatis-agent/api-client';
+
 import { escapeHtml } from '../markdown';
 import { getVsCodeApi } from '../vscode-api';
 
 import type { Field } from './fields';
-import { cleanMcpServer, mcpServerFields } from './mcp-fields';
+import { mcpServerFields, savedMcpValues, type SavedMcpValues } from './mcp-fields';
+import { formPayload, type FormKind } from './payload';
 
 const vscode = getVsCodeApi();
-
-type FormKind = 'connection' | 'persona' | 'mcpServer';
 
 interface WorkflowParamOption {
   name: string;
@@ -55,6 +56,15 @@ let context: FormContext = {
 };
 let errors: Record<string, string> = {};
 let modelOptions: string[] | undefined;
+/**
+ * The placeholder a connection read gives out for its saved key. It is never
+ * shown as the key: the field starts empty, and empty means "keep it".
+ */
+let savedKey: string | undefined;
+/** The placeholders an MCP server read gave out for its saved env and header values. */
+let savedValues: SavedMcpValues = { env: {}, headers: {} };
+/** What `check` found wrong with a field's text as typed, by field. */
+let typedProblems: Record<string, string> = {};
 
 const root = document.getElementById('root')!;
 
@@ -65,6 +75,9 @@ window.addEventListener('message', (event: MessageEvent) => {
       kind = msg.kind as FormKind;
       mode = msg.mode as 'create' | 'edit';
       value = { ...(msg.value as Value) };
+      savedKey = isStoredKeyPlaceholder(value.apiKey) ? value.apiKey : undefined;
+      savedValues = savedMcpValues(value);
+      typedProblems = {};
       context = msg.context as FormContext;
       render();
       return;
@@ -202,7 +215,7 @@ function fieldsFor(k: FormKind): Field[] {
       ];
 
     case 'mcpServer':
-      return mcpServerFields(value.type);
+      return mcpServerFields(value.type, savedValues);
   }
 }
 
@@ -367,11 +380,14 @@ function fieldHtml(field: Field): string {
       }"${locked ? ' readonly' : ''} />`;
       break;
 
-    case 'password':
+    case 'password': {
+      // The saved key's placeholder is not a key: typing into it would append to it.
+      const kept = isStoredKeyPlaceholder(raw);
       control = `<input id="${id}" type="password" value="${
-        raw != null ? escapeHtml(String(raw)) : ''
-      }" />`;
+        raw != null && !kept ? escapeHtml(String(raw)) : ''
+      }"${kept ? ' placeholder="Saved key kept. Type a new key to replace it."' : ''} />`;
       break;
+    }
 
     default:
       control = `<input id="${id}" type="text" value="${
@@ -512,11 +528,15 @@ function bind(fields: Field[]): void {
       });
       document.getElementById(`${id}-fetch`)?.addEventListener('click', () => {
         setTestResult('busy', 'Listing models…');
+        // A saved connection whose key was not retyped is named by its id: the
+        // server lists models with the key it holds.
+        const keptKey = !value.apiKey || isStoredKeyPlaceholder(value.apiKey);
         vscode.postMessage({
           type: 'fetchModels',
           provider: String(value.provider ?? ''),
           baseUrl: value.baseUrl ? String(value.baseUrl) : undefined,
-          apiKey: value.apiKey ? String(value.apiKey) : undefined,
+          apiKey: keptKey ? undefined : String(value.apiKey),
+          connectionId: mode === 'edit' && keptKey && value.id ? String(value.id) : undefined,
         });
       });
       const select = document.getElementById(`${id}-select`) as HTMLSelectElement | null;
@@ -531,6 +551,9 @@ function bind(fields: Field[]): void {
     el?.addEventListener('input', () => {
       const control = el as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
       value[field.key] = readControl(field, control.value);
+      // An emptied key field keeps the saved key.
+      if (field.type === 'password' && control.value === '' && savedKey) value[field.key] = savedKey;
+      noteTypedProblem(field, control.value);
       if (errors[field.key]) {
         delete errors[field.key];
         document.querySelector(`.field[data-field="${field.key}"]`)?.classList.remove('invalid');
@@ -539,6 +562,7 @@ function bind(fields: Field[]): void {
     el?.addEventListener('change', () => {
       const control = el as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
       value[field.key] = readControl(field, control.value);
+      if (field.type === 'password' && control.value === '' && savedKey) value[field.key] = savedKey;
       // The model picker's availability depends on the chosen provider.
       if (field.key === 'provider') {
         modelOptions = undefined;
@@ -555,7 +579,7 @@ function bind(fields: Field[]): void {
 
   document.getElementById('test')?.addEventListener('click', () => {
     setTestResult('busy', 'Testing…');
-    vscode.postMessage({ type: 'test', value: cleaned() });
+    vscode.postMessage({ type: 'test', value: formPayload(kind, 'create', value, fieldsFor(kind)) });
   });
 
   document.getElementById('form')?.addEventListener('submit', (e: Event) => {
@@ -565,7 +589,7 @@ function bind(fields: Field[]): void {
       return;
     }
     setBusy(true);
-    vscode.postMessage({ type: 'save', value: cleaned() });
+    vscode.postMessage({ type: 'save', value: formPayload(kind, mode, value, fieldsFor(kind)) });
   });
 }
 
@@ -575,9 +599,17 @@ function readControl(field: Field, raw: string): unknown {
   return raw;
 }
 
+function noteTypedProblem(field: Field, raw: string): void {
+  if (!field.check) return;
+  const problem = field.check(raw);
+  if (problem) typedProblems[field.key] = problem;
+  else delete typedProblems[field.key];
+}
+
 function validate(): boolean {
   errors = {};
   for (const field of fieldsFor(kind)) {
+    if (typedProblems[field.key]) errors[field.key] = typedProblems[field.key];
     if (!field.required) continue;
     const v = value[field.key];
     if (v == null || (typeof v === 'string' && v.trim() === '')) {
@@ -585,25 +617,13 @@ function validate(): boolean {
     }
   }
   if (kind === 'connection' || kind === 'persona') {
+    // Core's rule for connection and persona ids (`isConfigId`): they name the registry file.
     const id = String(value.id ?? '');
-    if (id && !/^[A-Za-z0-9._-]+$/.test(id)) {
-      errors.id = 'Use letters, digits, dot, dash or underscore only.';
+    if (id && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id)) {
+      errors.id = 'Start with a letter or digit; use letters, digits, dash or underscore only.';
     }
   }
   return Object.keys(errors).length === 0;
-}
-
-/** Drop empty optionals so the server stores absence, not empty strings. */
-function cleaned(): Value {
-  const out: Value = {};
-  for (const [k, v] of Object.entries(value)) {
-    if (v === undefined || v === null) continue;
-    if (typeof v === 'string' && v.trim() === '') continue;
-    if (Array.isArray(v) && v.length === 0) continue;
-    if (typeof v === 'number' && Number.isNaN(v)) continue;
-    out[k] = v;
-  }
-  return kind === 'mcpServer' ? cleanMcpServer(out) : out;
 }
 
 function titleFor(): string {

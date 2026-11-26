@@ -5,6 +5,8 @@ import { dirname, join } from 'node:path';
 
 import sqlite3 from 'sqlite3';
 
+import { stableStringify } from '../stable-json.js';
+
 import type { TodoActor, TodoBatch, TodoBinding, TodoChange, TodoElement, TodoList, TodoNote, TodoPrerequisite, TodoResult } from './types.js';
 
 export interface TodoRemovalResult {
@@ -35,7 +37,8 @@ interface Transaction {
     binding?: TodoBinding;
     bindings: TodoBinding[];
     getBinding(runId: string): Promise<TodoBinding | undefined>;
-    hasElementOutsideList(reference: string): Promise<boolean>;
+    /** Whether `reference` names an element (by id or title) in one of `lists` other than this one. */
+    hasElementOutsideList(reference: string, lists: readonly string[]): Promise<boolean>;
     newId(): Promise<string>;
 }
 type Reducer = (transaction: Transaction) => Promise<TodoResult>;
@@ -45,12 +48,6 @@ export function transactTodo(store: TodoStore, list: string, actor: TodoActor, b
     const write = writers.get(store);
     if (!write) throw new Error('Unknown TODO store');
     return write(list, actor, batch, reduce);
-}
-
-function canonical(value: unknown): string {
-    if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
-    if (value !== null && typeof value === 'object') return `{${Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;
-    return JSON.stringify(value);
 }
 
 function emptyList(id: string): TodoList {
@@ -173,7 +170,7 @@ export async function openTodoStore(path = process.env.SYNDATIS_TODO_DB ?? join(
     writers.set(store, (id, actor, batch, reduce) => serial(async () => {
         await exec('BEGIN IMMEDIATE');
         try {
-            const fingerprint = createHash('sha256').update(canonical({ actor: {kind: actor.kind, id: actor.id, runId: actor.runId}, items: batch.items })).digest('hex');
+            const fingerprint = createHash('sha256').update(stableStringify({ actor: {kind: actor.kind, id: actor.id, runId: actor.runId}, items: batch.items })).digest('hex');
             const receipt = await get<{ fingerprint: string; result: string }>('SELECT fingerprint, result FROM commands WHERE list_id=? AND receipt=?', id, batch.receipt);
             if (receipt) {
                 if (receipt.fingerprint !== fingerprint) throw new Error('Receipt already belongs to a different command or actor; its original write was acknowledged. This retry made no changes.');
@@ -187,9 +184,12 @@ export async function openTodoStore(path = process.env.SYNDATIS_TODO_DB ?? join(
             const originalLinks = new Set(list.elements.flatMap(e => e.requires.map(p => p.id)));
             const noteCounts = new Map(list.elements.map(e => [e.id, e.notes.at(-1)?.seq ?? 0]));
             const tx: Transaction = { list, binding: actor.runId ? await binding(actor.runId) : undefined, bindings: [], getBinding: binding,
-                hasElementOutsideList: async reference => {
-                    if (await get('SELECT id FROM elements WHERE id=? AND list_id<>?', reference, id)) return true;
-                    return (await all<{ title: string }>('SELECT title FROM elements WHERE list_id<>?', id))
+                hasElementOutsideList: async (reference, lists) => {
+                    const others = [...new Set(lists)].filter(list => list !== id);
+                    if (!others.length) return false;
+                    const among = `list_id IN (${others.map(() => '?').join(',')})`;
+                    if (await get(`SELECT id FROM elements WHERE id=? AND ${among}`, reference, ...others)) return true;
+                    return (await all<{ title: string }>(`SELECT title FROM elements WHERE ${among}`, ...others))
                         .some(row => row.title.toLocaleLowerCase() === reference.toLocaleLowerCase());
                 }, newId: async () => {
                 let id: string;

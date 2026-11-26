@@ -1,11 +1,11 @@
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 
 import { WorkflowHumanInputHandler } from '../../src/handlers/WorkflowHumanInputHandler';
 import { WorkflowManager } from '../../src/services/WorkflowManager';
 
 /**
- * Covers the belt-and-suspenders fix: a run paused on a HumanInTheLoop
- * state must be re-surfaceable to a (re)subscribing client. The
+ * A run paused on a HumanInTheLoop state must be re-surfaceable to a
+ * (re)subscribing client. The
  * `human_input_required` SSE event fires only once, so the pending-input
  * map (not the bounded event-history buffer) is the source of truth the
  * stream route re-emits from.
@@ -13,14 +13,12 @@ import { WorkflowManager } from '../../src/services/WorkflowManager';
 describe('WorkflowHumanInputHandler — pending-input lifecycle', () => {
   test('requestInput emits once and tracks the pending request until resolved', async () => {
     const captured: Array<{ id: string; ev: any }> = [];
-    const mockWM = {
-      getCurrentExecutionId: () => 'exec-1',
-      emitToClient: (id: string, ev: any) => captured.push({ id, ev }),
-    };
-    const handler = new WorkflowHumanInputHandler(mockWM as any);
+    const handler = new WorkflowHumanInputHandler({
+      emitToRun: (id, ev) => captured.push({ id, ev }),
+    });
 
     // Fire the request; do NOT await — it blocks until resolveInput.
-    const pendingPromise = handler.requestInput('Please log in, then continue.', [
+    const pendingPromise = handler.forExecution('exec-1').requestInput('Please log in, then continue.', [
       { name: 'continue', label: 'Continue' },
       { name: 'abort', label: 'Abort' },
     ]);
@@ -41,6 +39,63 @@ describe('WorkflowHumanInputHandler — pending-input lifecycle', () => {
     handler.resolveInput('exec-1', { option: 'continue' });
     await expect(pendingPromise).resolves.toEqual({ option: 'continue' });
     expect(handler.getPendingInput('exec-1')).toBeUndefined();
+  });
+});
+
+describe('WorkflowHumanInputHandler — one handler per run', () => {
+  test('two runs asking at once keep their own requests, answers and notifications', async () => {
+    const captured: Array<{ id: string; type: string }> = [];
+    const handler = new WorkflowHumanInputHandler({
+      emitToRun: (id, ev) => captured.push({ id, type: ev.type }),
+    });
+    const a = handler.forExecution('exec-a');
+    const b = handler.forExecution('exec-b');
+
+    const answerA = a.requestInput('A asks', [{ name: 'go', label: 'Go' }]);
+    // B starts (and asks) after A is already waiting: A's request stays A's.
+    const answerB = b.requestInput('B asks', [{ name: 'stop', label: 'Stop' }]);
+    await b.notify!('ui', 'B says hello');
+
+    expect(captured).toEqual([
+      { id: 'exec-a', type: 'human_input_required' },
+      { id: 'exec-b', type: 'human_input_required' },
+      { id: 'exec-b', type: 'notification' },
+    ]);
+    expect(handler.getPendingInput('exec-a')?.prompt).toBe('A asks');
+    expect(handler.getPendingInput('exec-b')?.prompt).toBe('B asks');
+
+    handler.resolveInput('exec-b', { option: 'stop' });
+    await expect(answerB).resolves.toEqual({ option: 'stop' });
+    // B finishing leaves A waiting, and A can still be answered.
+    handler.cancelAllForExecution('exec-b');
+    expect(handler.hasPendingInput('exec-a')).toBe(true);
+    handler.resolveInput('exec-a', { option: 'go', params: { note: 'x' } });
+    await expect(answerA).resolves.toEqual({ option: 'go', params: { note: 'x' } });
+  });
+
+  test('a second request of the same run rejects the first instead of replacing it silently', async () => {
+    const handler = new WorkflowHumanInputHandler({ emitToRun: () => {} });
+    const run = handler.forExecution('exec-1');
+    const first = run.requestInput('first', [{ name: 'a', label: 'A' }]);
+    const second = run.requestInput('second', [{ name: 'b', label: 'B' }]);
+    await expect(first).rejects.toThrow(/newer input request/);
+    expect(handler.getPendingInput('exec-1')?.prompt).toBe('second');
+    handler.resolveInput('exec-1', { option: 'b' });
+    await expect(second).resolves.toEqual({ option: 'b' });
+  });
+
+  test('a timeout answers with the default option only for its own request', async () => {
+    vi.useFakeTimers();
+    try {
+      const handler = new WorkflowHumanInputHandler({ emitToRun: () => {} });
+      const run = handler.forExecution('exec-1');
+      const timed = run.requestInput('timed', [{ name: 'a', label: 'A' }], 5, 'a');
+      await vi.advanceTimersByTimeAsync(5_000);
+      await expect(timed).resolves.toEqual({ option: 'a' });
+      expect(handler.hasPendingInput('exec-1')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

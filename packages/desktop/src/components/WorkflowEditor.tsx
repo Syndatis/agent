@@ -9,7 +9,8 @@
  */
 
 import type { StateConfig } from '@syndatis-agent/core/types';
-import { isConnectionActive, isTextConnection } from '@syndatis-agent/core/types/connection';
+import { usableTextConnections } from '@syndatis-agent/core/types/connection';
+import type { WorkflowParameter } from '@syndatis-agent/core/types/state-machine';
 import type { ExecutionSettings } from '@syndatis-agent/session-view';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -31,17 +32,17 @@ import {
   subscribeWorkflowEditor,
   testRunWorkflowEditor,
 } from '../lib/api';
-
+import { coerceWorkflowParams, missingWorkflowParams } from '../lib/workflow-params';
 
 import AgentSessionView from './AgentSessionView';
-import DirectoryPicker from './DirectoryPicker';
 import ExecutionSelector from './ExecutionSelector';
 import Message from './Message';
+import ModalBackdrop from './ModalBackdrop';
 import Select from './Select';
 import { WorkflowStateModal } from './stateeditor/StateModal';
 import styles from './WorkflowEditor.module.css';
 import WorkflowGraphView from './WorkflowGraphView';
-
+import WorkflowParamInput from './WorkflowParamInput';
 
 // Stable empty set passed to WorkflowGraphView's visitedStates prop. The
 // editor doesn't track visited states (there's no live execution), but a
@@ -60,6 +61,19 @@ function appendAfterClosingStream(prev: UIMessage[], next: UIMessage): UIMessage
     ? prev.map((m) => (m.streaming ? { ...m, streaming: false } : m))
     : prev;
   return [...closed, next];
+}
+
+/**
+ * The `update_state` updates for an edit of one state: the edited fields,
+ * and `null` for each field the user cleared (or an old type's field after a
+ * type change), which the editor removes. A field left out would be kept.
+ */
+export function stateUpdates(original: StateConfig, updated: StateConfig): Record<string, unknown> {
+  const updates: Record<string, unknown> = { ...updated };
+  for (const key of Object.keys(original)) {
+    if (key !== 'name' && updates[key] === undefined) updates[key] = null;
+  }
+  return updates;
 }
 
 interface WorkflowEditorProps {
@@ -146,7 +160,7 @@ const WorkflowEditor: React.FC<WorkflowEditorProps> = ({ onClose }) => {
       .then(([conns, ws]) => {
         if (cancelled) return;
         // A workflow's states, its default and its test run all need an executor: no CLI connections.
-        const usable = conns.filter((c) => isTextConnection(c) && isConnectionActive(c));
+        const usable = usableTextConnections(conns);
         setConnections(usable);
         setWorkflows(ws);
         if (usable.length > 0) setSelectedConnectionId(usable[0].id);
@@ -169,10 +183,13 @@ const WorkflowEditor: React.FC<WorkflowEditorProps> = ({ onClose }) => {
     let unsubscribe: (() => void) | null = null;
     (async () => {
       try {
-        unsubscribe = await subscribeWorkflowEditor(editorId, (event) => {
+        const unsub = await subscribeWorkflowEditor(editorId, (event) => {
           if (cancelled) return;
           handleEvent(event);
         });
+        // Closed during the subscribe round trip: the cleanup below already ran.
+        if (cancelled) unsub();
+        else unsubscribe = unsub;
       } catch (err) {
         if (!cancelled) {
           setError(err instanceof Error ? err.message : 'Failed to subscribe to editor stream');
@@ -185,6 +202,25 @@ const WorkflowEditor: React.FC<WorkflowEditorProps> = ({ onClose }) => {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editorId]);
+
+  // The server keeps an editor session (its executor, history and test run)
+  // until it is deleted: every way out of the editor deletes it once.
+  const liveEditorRef = useRef<string | null>(null);
+  const closeEditorSession = useCallback(() => {
+    const id = liveEditorRef.current;
+    if (!id) return;
+    liveEditorRef.current = null;
+    void deleteWorkflowEditor(id).catch(() => undefined);
+  }, []);
+  useEffect(() => {
+    if (!editorId) return;
+    liveEditorRef.current = editorId;
+    return closeEditorSession;
+  }, [editorId, closeEditorSession]);
+
+  // The draft as last saved (or as the session started): closing asks
+  // before discarding anything changed since.
+  const savedDraftRef = useRef<string | null>(null);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -438,6 +474,7 @@ const WorkflowEditor: React.FC<WorkflowEditorProps> = ({ onClose }) => {
         draftName: baseWorkflowId ? undefined : draftName,
       });
       seedFromSnapshot(result.snapshot);
+      savedDraftRef.current = JSON.stringify(result.snapshot.draft);
       setEditorId(result.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to start editor');
@@ -465,7 +502,8 @@ const WorkflowEditor: React.FC<WorkflowEditorProps> = ({ onClose }) => {
   const handleSave = async () => {
     if (!editorId) return;
     try {
-      const { id, path } = await saveWorkflowEditor(editorId);
+      const { id, path, snapshot } = await saveWorkflowEditor(editorId);
+      savedDraftRef.current = JSON.stringify(snapshot?.draft ?? draftRef.current);
       setMessages((m) => [
         ...m,
         {
@@ -487,47 +525,41 @@ const WorkflowEditor: React.FC<WorkflowEditorProps> = ({ onClose }) => {
     }
   };
 
-  const handleClose = async () => {
-    if (editorId) {
-      try {
-        await deleteWorkflowEditor(editorId);
-      } catch {
-        // best-effort
-      }
-    }
-    onClose();
-  };
-
-  // Stable callback so memoized WorkflowGraphView doesn't re-render on every
-  // composer keystroke / streamed token. Reads `draft` from a ref so the
-  // identity stays constant even as draft updates.
+  // Stable callbacks so memoized WorkflowGraphView doesn't re-render on every
+  // composer keystroke / streamed token. They read `draft` and `sending` from
+  // refs so their identity stays constant as those change.
   const draftRef = useRef(draft);
+  const sendingRef = useRef(sending);
   useEffect(() => {
     draftRef.current = draft;
-  }, [draft]);
+    sendingRef.current = sending;
+  }, [draft, sending]);
+
+  const handleClose = useCallback(() => {
+    const saved = savedDraftRef.current;
+    const changed = liveEditorRef.current !== null && saved !== null && JSON.stringify(draftRef.current) !== saved;
+    if (changed && !window.confirm('Close the workflow editor and discard the changes made since the last save?')) return;
+    closeEditorSession();
+    onClose();
+  }, [closeEditorSession, onClose]);
+
+  // A state is not opened while the model is editing: saving the modal's
+  // snapshot would overwrite what the model changed meanwhile.
   const handleStateClick = useCallback((stateName: string) => {
     const current = draftRef.current;
-    if (!current) return;
+    if (!current || sendingRef.current) return;
     const state = current.states.find((s) => s.name === stateName);
     if (state) setEditingState(state);
   }, []);
 
-  const handleStateModalSave = async (updated: StateConfig) => {
+  /** Resolves once the edit is applied; a rejection keeps the modal open with its reason. */
+  const handleStateModalSave = async (updated: StateConfig): Promise<void> => {
     if (!editorId || !editingState) return;
-    try {
-      const result = await applyWorkflowEdit(editorId, 'update_state', {
-        name: editingState.name,
-        updates: updated,
-      });
-      if (!result.success) {
-        setError(result.error ?? 'Edit failed');
-      }
-      // The SSE stream will deliver the graph_updated event with the
-      // canonical config, so we just optimistically close the modal.
-      setEditingState(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to apply edit');
-    }
+    const result = await applyWorkflowEdit(editorId, 'update_state', {
+      name: editingState.name,
+      updates: stateUpdates(editingState, updated),
+    });
+    if (!result.success) throw new Error(result.error ?? 'The editor refused the change');
   };
 
   const replaceDraftWholesale = async (config: StateGraphConfig) => {
@@ -541,7 +573,7 @@ const WorkflowEditor: React.FC<WorkflowEditorProps> = ({ onClose }) => {
   };
 
   /**
-   * Manual state creation (ported from the retired visual State Editor):
+   * Manual state creation:
    * adds a blank SimpleTask via the same structured-edit route the LLM
    * uses, then opens the property modal on it immediately so the user
    * lands straight in editing. The SSE graph_updated event delivers the
@@ -576,7 +608,7 @@ const WorkflowEditor: React.FC<WorkflowEditorProps> = ({ onClose }) => {
   };
 
   /**
-   * JSON file import/export (ported from the retired State Editor).
+   * JSON file import and export.
    * Import replaces the active draft wholesale — or, from the start
    * form, spins up a fresh editor session seeded with the file. Export
    * downloads the current draft.
@@ -616,6 +648,7 @@ const WorkflowEditor: React.FC<WorkflowEditorProps> = ({ onClose }) => {
       });
       const { snapshot } = await setWorkflowEditorDraft(result.id, config);
       seedFromSnapshot(snapshot);
+      savedDraftRef.current = JSON.stringify(snapshot.draft);
       setEditorId(result.id);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to import workflow');
@@ -633,18 +666,29 @@ const WorkflowEditor: React.FC<WorkflowEditorProps> = ({ onClose }) => {
     a.href = url;
     a.download = `${current.name || 'workflow'}.json`;
     a.click();
-    URL.revokeObjectURL(url);
+    // Revoked later: some engines (WebKit) cancel a download whose URL is revoked in the same tick.
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
   };
 
   const stateNames = useMemo(() => draft?.states.map((s) => s.name) ?? [], [draft]);
   const allowTrustedExpressions = draft?.allowTrustedExpressions ?? false;
 
+  // The editor is its own modal, so every way out (backdrop, Escape, Close)
+  // goes through handleClose.
+  const shell = (content: React.ReactNode) => (
+    <ModalBackdrop onDismiss={handleClose}>
+      <div className="state-editor-modal" role="dialog" aria-modal="true" aria-label="Workflow editor">
+        {content}
+      </div>
+    </ModalBackdrop>
+  );
+
   if (!editorId) {
-    return (
+    return shell(
       <div className={styles.editorRoot}>
         <div className={styles.toolbar}>
           <h2>Workflow Editor</h2>
-          <button className={styles.toolbarButton} onClick={onClose}>Close</button>
+          <button className={styles.toolbarButton} onClick={handleClose}>Close</button>
         </div>
         {error && <div className={styles.errorBanner}>{error}</div>}
         <div style={{ padding: 20, maxWidth: 480 }}>
@@ -711,7 +755,7 @@ const WorkflowEditor: React.FC<WorkflowEditorProps> = ({ onClose }) => {
     );
   }
 
-  return (
+  return shell(
     <div className={styles.editorRoot}>
       <div className={styles.toolbar}>
         <h2>{draft?.name ?? 'Workflow'}</h2>
@@ -881,7 +925,6 @@ const WorkflowEditor: React.FC<WorkflowEditorProps> = ({ onClose }) => {
 
       {editingState && (
         <WorkflowStateModal
-          isOpen
           onClose={() => setEditingState(null)}
           onSave={handleStateModalSave}
           initialData={editingState}
@@ -905,7 +948,8 @@ const WorkflowEditor: React.FC<WorkflowEditorProps> = ({ onClose }) => {
       )}
 
       {testRunSessionId && (
-        <div className={styles.modal}>
+        // No dismissal on the backdrop: the run goes on, and this view is the only way back to it.
+        <ModalBackdrop className={styles.modal}>
           <div className={styles.modalCard} style={{ width: '80vw', height: '80vh', display: 'flex', flexDirection: 'column' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <h3 style={{ flex: 1 }}>Test Run</h3>
@@ -921,7 +965,7 @@ const WorkflowEditor: React.FC<WorkflowEditorProps> = ({ onClose }) => {
               />
             </div>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
     </div>
   );
@@ -936,20 +980,13 @@ interface TestRunModalProps {
   onLaunched: (sessionId: string) => void;
 }
 
-interface TestRunFieldDescriptor {
-  name: string;
-  label: string;
-  description?: string;
-  type: 'string' | 'number' | 'boolean' | 'object' | 'array' | 'connection' | 'projectDirectory';
-  required: boolean;
-  multiline: boolean;
-  placeholder?: string;
-  defaultValue?: unknown;
-  /** Allowed values — when set, the field renders as a combo box. */
-  enum?: (string | number)[];
+interface TestRunField extends WorkflowParameter {
   /** True when this field came from the legacy template-extraction path. */
   inferred: boolean;
 }
+
+const defaultPlaceholder = (p: WorkflowParameter): string =>
+  p.type === 'object' || p.type === 'array' ? `JSON ${p.type}` : `value for ${p.name}`;
 
 /**
  * Pick the best source for the test-run form's input fields:
@@ -960,28 +997,15 @@ interface TestRunFieldDescriptor {
  *      in tool args / providers and over-collects working variables) but
  *      it keeps existing un-annotated workflows runnable.
  */
-function buildTestRunFields(draft: StateGraphConfig): TestRunFieldDescriptor[] {
+function buildTestRunFields(draft: StateGraphConfig): TestRunField[] {
   const declared = (draft.inputParameters ?? []).filter((p) => p && typeof p.name === 'string');
   if (declared.length > 0) {
-    return declared.map((p) => ({
-      name: p.name,
-      label: p.label ?? p.name,
-      description: p.description,
-      type: p.type,
-      required: !!p.required,
-      multiline: !!p.multiline,
-      placeholder: p.placeholder,
-      defaultValue: p.defaultValue,
-      enum: p.enum,
-      inferred: false,
-    }));
+    return declared.map((p) => ({ ...p, placeholder: p.placeholder ?? defaultPlaceholder(p), inferred: false }));
   }
   return extractParamNames(draft).map((name) => ({
     name,
-    label: name,
     type: 'string' as const,
-    required: false,
-    multiline: false,
+    placeholder: `value for ${name}`,
     inferred: true,
   }));
 }
@@ -1000,7 +1024,11 @@ const TestRunModal: React.FC<TestRunModalProps> = ({
     Object.fromEntries(
       fields.map((f) => [
         f.name,
-        f.defaultValue !== undefined && f.defaultValue !== null ? String(f.defaultValue) : '',
+        f.defaultValue !== undefined && f.defaultValue !== null
+          ? String(f.defaultValue)
+          : f.type === 'boolean'
+            ? 'false'
+            : '',
       ]),
     ),
   );
@@ -1009,43 +1037,16 @@ const TestRunModal: React.FC<TestRunModalProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
-  const coerce = (raw: string, type: TestRunFieldDescriptor['type']): unknown => {
-    if (raw === '') return '';
-    switch (type) {
-      case 'number': {
-        const n = Number(raw);
-        return Number.isFinite(n) ? n : raw;
-      }
-      case 'boolean':
-        return raw === 'true' || raw === '1';
-      case 'object':
-      case 'array':
-        try {
-          return JSON.parse(raw);
-        } catch {
-          return raw;
-        }
-      default:
-        return raw;
-    }
-  };
-
   const handleLaunch = async () => {
     setSubmitting(true);
     setErrMsg(null);
     try {
-      const missing = fields
-        .filter((f) => f.required)
-        .filter((f) => (paramValues[f.name] ?? '') === '');
+      const missing = missingWorkflowParams(fields, paramValues);
       if (missing.length > 0) {
         throw new Error(`Required parameter(s) missing: ${missing.map((f) => f.name).join(', ')}`);
       }
-      const params: Record<string, unknown> = {};
-      for (const f of fields) {
-        const raw = paramValues[f.name] ?? '';
-        if (raw === '') continue;
-        params[f.name] = coerce(raw, f.type);
-      }
+      // The launchers' coercion: a value that is not its type is refused with the parameter's name.
+      const params = coerceWorkflowParams(fields, paramValues);
       const { sessionId } = await testRunWorkflowEditor(editorId, {
         params,
         connectionId: runConnectionId || undefined,
@@ -1060,8 +1061,8 @@ const TestRunModal: React.FC<TestRunModalProps> = ({
   };
 
   return (
-    <div className={styles.modal} onClick={onClose}>
-      <div className={styles.modalCard} onClick={(e) => e.stopPropagation()}>
+    <ModalBackdrop className={styles.modal} onDismiss={onClose} disabled={submitting}>
+      <div className={styles.modalCard}>
         <h3>Test Run</h3>
         <ExecutionSelector executor="syndatis" settings={execution} onChange={setExecution} connections={connections} connectionId={runConnectionId} onConnectionChange={setRunConnectionId} disabled={submitting} nativeReason="State-machine workflows run on the Syndatis executor. These settings apply to the default workflow model; explicitly configured role connections keep their own models." />
         {fields.length > 0 && (
@@ -1081,61 +1082,18 @@ const TestRunModal: React.FC<TestRunModalProps> = ({
               {fields.map((f) => (
                 <div key={f.name} className={styles.kvRow}>
                   <input
-                    value={`${f.label}${f.required ? ' *' : ''}${f.type !== 'string' ? ` :${f.type}` : ''}`}
+                    value={`${f.label ?? f.name}${f.required ? ' *' : ''}${f.type !== 'string' ? ` :${f.type}` : ''}`}
                     readOnly
                     style={{ width: 200 }}
                     title={f.description ?? f.name}
                   />
-                  {f.enum && f.enum.length > 0 ? (
-                    <Select
-                      value={paramValues[f.name] ?? ''}
-                      onChange={(v) => setParamValues((p) => ({ ...p, [f.name]: v }))}
-                      options={[
-                        ...(paramValues[f.name] ? [] : [{ value: '', label: '— select —' }]),
-                        ...f.enum.map((v) => ({ value: String(v), label: String(v) })),
-                      ]}
-                      disabled={submitting}
-                    />
-                  ) : f.type === 'connection' ? (
-                    <Select
-                      value={paramValues[f.name] ?? ''}
-                      onChange={(v) => setParamValues((p) => ({ ...p, [f.name]: v }))}
-                      options={[
-                        { value: '', label: '— select a connection —' },
-                        ...connections.map((c) => ({ value: c.id, label: c.name })),
-                      ]}
-                      disabled={submitting}
-                    />
-                  ) : f.type === 'projectDirectory' ? (
-                    <DirectoryPicker
-                      value={paramValues[f.name] ?? ''}
-                      onChange={(v) => setParamValues((p) => ({ ...p, [f.name]: v }))}
-                      placeholder={f.placeholder}
-                      disabled={submitting}
-                    />
-                  ) : f.multiline ? (
-                    <textarea
-                      value={paramValues[f.name] ?? ''}
-                      onChange={(e) =>
-                        setParamValues((p) => ({ ...p, [f.name]: e.target.value }))
-                      }
-                      placeholder={f.placeholder ?? `value for ${f.name}`}
-                      rows={3}
-                    />
-                  ) : (
-                    <input
-                      value={paramValues[f.name] ?? ''}
-                      onChange={(e) =>
-                        setParamValues((p) => ({ ...p, [f.name]: e.target.value }))
-                      }
-                      placeholder={
-                        f.placeholder ??
-                        (f.type === 'object' || f.type === 'array'
-                          ? `JSON ${f.type}`
-                          : `value for ${f.name}`)
-                      }
-                    />
-                  )}
+                  <WorkflowParamInput
+                    param={f}
+                    value={paramValues[f.name] ?? ''}
+                    onChange={(v) => setParamValues((p) => ({ ...p, [f.name]: v }))}
+                    connections={connections}
+                    disabled={submitting}
+                  />
                 </div>
               ))}
             </div>
@@ -1155,7 +1113,7 @@ const TestRunModal: React.FC<TestRunModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 };
 

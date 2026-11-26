@@ -1,3 +1,4 @@
+import type { ServerHealth } from '@syndatis-agent/api-client';
 import { describe, expect, it, vi } from 'vitest';
 
 import { ServerClient } from '../../src/lib/server-client';
@@ -5,12 +6,12 @@ import {
   DEFAULT_SERVER_URL,
   checkoutPaths,
   discoverServer,
+  followRestart,
   keyFromEnvFile,
   synagentPaths,
   type CliServerClaim,
   type DiscoveryDeps,
 } from '../../src/lib/server-discovery';
-import type { ServerHealth } from '../../src/lib/wire-types';
 
 const HOME = '/home/u';
 const ROOT = '/repo';
@@ -24,10 +25,12 @@ interface World {
   existing: Set<string>;
   running: Set<string>;
   alive: boolean;
+  /** Tokens each URL accepts on an authenticated route. */
+  accepts: Record<string, string>;
 }
 
 function fakeDeps(world: Partial<World> = {}, env: NodeJS.ProcessEnv = {}) {
-  const w: World = { files: {}, servers: {}, existing: new Set(), running: new Set(), alive: true, ...world };
+  const w: World = { files: {}, servers: {}, existing: new Set(), running: new Set(), alive: true, accepts: {}, ...world };
   const attempts: Record<string, number> = {};
   const claims: Array<{ path: string; claim: CliServerClaim }> = [];
   const spawned: Array<{ command: string; args: string[]; options: { cwd: string; env: NodeJS.ProcessEnv; logFile?: string } }> = [];
@@ -48,6 +51,7 @@ function fakeDeps(world: Partial<World> = {}, env: NodeJS.ProcessEnv = {}) {
     readText: async (path) => w.files[path],
     writeClaim: vi.fn(async (path, claim) => {
       claims.push({ path, claim });
+      w.files[path] = JSON.stringify(claim);
     }),
     exists: (path) => w.existing.has(path),
     processRunning: (name) => w.running.has(name),
@@ -56,6 +60,7 @@ function fakeDeps(world: Partial<World> = {}, env: NodeJS.ProcessEnv = {}) {
       return 4242;
     }),
     isAlive: () => w.alive,
+    tokenAccepted: vi.fn(async (url: string, token: string) => w.accepts[url] === token),
     sleep: async (ms) => {
       clock += ms;
     },
@@ -110,6 +115,59 @@ describe('finding the server', () => {
     await expect(discoverServer({}, restarted.deps)).resolves.toMatchObject({ apiKey: '', source: 'default' });
   });
 
+  it('follows its server through a restart that names the boot it replaced', async () => {
+    const claim: CliServerClaim = { url: DEFAULT_SERVER_URL, pid: 100, bootId: 'boot-1', authToken: 'cli-token', owner: 'syndatis-cli' };
+    const { deps, claims } = fakeDeps({
+      files: { [paths.cliClaimFile]: JSON.stringify(claim) },
+      servers: { [DEFAULT_SERVER_URL]: health({ pid: 101, bootId: 'boot-2', previousBootId: 'boot-1', startedAt: 't1' }) },
+    });
+    await expect(discoverServer({}, deps)).resolves.toMatchObject({ apiKey: 'cli-token', keySource: 'the server this CLI started' });
+    expect(claims).toEqual([{ path: paths.cliClaimFile, claim: { ...claim, pid: 101, bootId: 'boot-2', startedAt: 't1' } }]);
+  });
+
+  it('moves the claim to the new boot after a restart, once the new boot accepts the token', async () => {
+    const claim: CliServerClaim = { url: DEFAULT_SERVER_URL, pid: 100, bootId: 'boot-1', authToken: 'cli-token', owner: 'syndatis-cli' };
+    const fresh = health({ pid: 101, bootId: 'boot-2', startedAt: 't1' });
+
+    const accepted = fakeDeps({ files: { [paths.cliClaimFile]: JSON.stringify(claim) }, accepts: { [DEFAULT_SERVER_URL]: 'cli-token' } });
+    await expect(followRestart(DEFAULT_SERVER_URL, 'boot-1', fresh, accepted.deps)).resolves.toBe(true);
+    expect(JSON.parse(accepted.world.files[paths.cliClaimFile])).toMatchObject({ bootId: 'boot-2', pid: 101, authToken: 'cli-token' });
+    // and the next command sends the token again
+    accepted.world.servers[DEFAULT_SERVER_URL] = fresh;
+    await expect(discoverServer({}, accepted.deps)).resolves.toMatchObject({ apiKey: 'cli-token' });
+
+    // Refused by the new boot, or the claim is for another boot: nothing moves.
+    const refused = fakeDeps({ files: { [paths.cliClaimFile]: JSON.stringify(claim) } });
+    await expect(followRestart(DEFAULT_SERVER_URL, 'boot-1', fresh, refused.deps)).resolves.toBe(false);
+    const other = fakeDeps({ files: { [paths.cliClaimFile]: JSON.stringify(claim) }, accepts: { [DEFAULT_SERVER_URL]: 'cli-token' } });
+    await expect(followRestart(DEFAULT_SERVER_URL, 'boot-0', fresh, other.deps)).resolves.toBe(false);
+    expect([...refused.claims, ...other.claims]).toHaveLength(0);
+    expect(other.deps.tokenAccepted).not.toHaveBeenCalled();
+  });
+
+  it('waits for a running tray that is starting its server again, rather than starting one', async () => {
+    const runtime = { url: DEFAULT_SERVER_URL, pid: 7, authToken: 'tray-token', managerPid: 50 };
+    const { deps, spawned, logs } = fakeDeps({
+      existing: new Set([checkout.serverEntry]),
+      files: { [paths.runtimeFile]: JSON.stringify(runtime) },
+      servers: { [DEFAULT_SERVER_URL]: (attempt) => (attempt < 4 ? undefined : health({ pid: 7 })) },
+    });
+    await expect(discoverServer({}, deps)).resolves.toMatchObject({ apiKey: 'tray-token', source: 'runtime-file' });
+    expect(spawned).toHaveLength(0);
+    expect(logs.join('')).toContain('is starting its server');
+
+    // The tray is gone: its file is stale, and a server is started as usual.
+    const gone = fakeDeps({
+      existing: new Set([checkout.serverEntry]),
+      alive: false,
+      files: { [paths.runtimeFile]: JSON.stringify(runtime) },
+      servers: { [DEFAULT_SERVER_URL]: (attempt) => (attempt < 3 ? undefined : health({ pid: 4242 })) },
+    });
+    gone.deps.isAlive = (pid) => pid === 4242;
+    await discoverServer({}, gone.deps);
+    expect(gone.spawned).toHaveLength(1);
+  });
+
   it('reads SYNDATIS_API_KEY from a dotenv file', () => {
     expect(keyFromEnvFile('A=1\nexport SYNDATIS_API_KEY=\'abc\'\n')).toBe('abc');
     expect(keyFromEnvFile('SYNDATIS_API_KEY=\n')).toBeUndefined();
@@ -141,9 +199,9 @@ describe('starting a server when none answers', () => {
     const { command, args, options } = spawned[0];
     expect(command).toBe('/usr/bin/node');
     expect(args).toEqual([checkout.serverEntry]);
-    expect(options.cwd).toBe(ROOT);
+    expect(options.cwd).toBe(checkout.serverDir);
     expect(options.logFile).toBe(paths.logFile);
-    expect(options.env).toMatchObject({ PORT: '4040', HOST: '127.0.0.1', NODE_ENV: 'production' });
+    expect(options.env).toMatchObject({ PORT: '4040', HOST: '127.0.0.1', NODE_ENV: 'production', SYNDATIS_RESTART_METHOD: 'reexec' });
     expect(options.env.SIDECAR_AUTH_TOKEN).toHaveLength(32);
     expect(options.env.SESSION_SECRET).toHaveLength(64);
     expect(options.env.SESSION_SECRET).not.toBe(options.env.SIDECAR_AUTH_TOKEN);
@@ -180,6 +238,29 @@ describe('starting a server when none answers', () => {
     });
     await expect(discoverServer({}, deps)).resolves.toMatchObject({ source: 'default', apiKey: '' });
     expect(claims).toHaveLength(0);
+  });
+
+  it("takes the winning command's token once it has recorded it", async () => {
+    const winner: CliServerClaim = { url: DEFAULT_SERVER_URL, pid: 999, bootId: 'boot-1', authToken: 'their-token', owner: 'syndatis-cli' };
+    const { deps, world } = fakeDeps({ existing: new Set([checkout.serverEntry]) });
+    let sleeps = 0;
+    const sleep = deps.sleep;
+    deps.sleep = async (ms) => {
+      if (++sleeps === 3) world.files[paths.cliClaimFile] = JSON.stringify(winner);
+      await sleep(ms);
+    };
+    world.servers[DEFAULT_SERVER_URL] = (attempt) => (attempt < 2 ? undefined : health({ pid: 999 }));
+    await expect(discoverServer({}, deps)).resolves.toMatchObject({ source: 'default', apiKey: 'their-token' });
+  });
+
+  it('keeps waiting when the server it started lost the port to another starting server', async () => {
+    const { deps } = fakeDeps({
+      existing: new Set([checkout.serverEntry]),
+      alive: false,
+      files: { [paths.logFile]: 'Error: listen EADDRINUSE: address already in use 127.0.0.1:4040\n' },
+      servers: { [DEFAULT_SERVER_URL]: (attempt) => (attempt < 5 ? undefined : health({ pid: 999 })) },
+    });
+    await expect(discoverServer({}, deps)).resolves.toMatchObject({ source: 'default' });
   });
 
   it('starts the tray manager when it will start its server, and takes its runtime token', async () => {

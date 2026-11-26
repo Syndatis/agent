@@ -9,7 +9,7 @@ import express, { type RequestHandler } from 'express';
 import request from 'supertest';
 
 import { createArtifactsRouter } from '../../../src/routes/artifactsRoutes.js';
-import { ArtifactLinker, artifactToken } from '../../../src/services/ArtifactLinks.js';
+import { ArtifactLinker, artifactToken, verifyArtifactToken } from '../../../src/services/ArtifactLinks.js';
 
 const SECRET = 'test-secret-for-artifact-links-0123456789';
 const SCOPE = { projectId: 'engine', taskId: 'engine:combat' };
@@ -65,6 +65,15 @@ describe('artifact links and routes', () => {
 
   const base = () => `/api/artifacts/${encodeURIComponent(dash.meta.id)}/${artifactToken(SECRET, dash.meta)}/`;
 
+  test('a link minted before the token code was shared still verifies', () => {
+    // HMAC-SHA256 of "artifacts:<id>:<createdAt>" under SECRET, cut to 32 base64url characters.
+    const meta = { id: 'global:legacy', createdAt: '2026-01-01T00:00:00.000Z' };
+    const legacy = 'WOlDcmFur3I5rKddG-naA2GiFUmHSvO6';
+    expect(artifactToken(SECRET, meta)).toBe(legacy);
+    expect(verifyArtifactToken(SECRET, meta, legacy)).toBe(true);
+    expect(verifyArtifactToken(SECRET, { ...meta, createdAt: '2026-01-02T00:00:00.000Z' }, legacy)).toBe(false);
+  });
+
   test('a link names the artifact, its token and the path inside it', () => {
     expect(linker.href(dash.meta)).toBe(base());
     expect(linker.link(dash.meta, 'site/img/a.png')).toBe(`http://127.0.0.1:4040${base()}site/img/a.png`);
@@ -102,8 +111,8 @@ describe('artifact links and routes', () => {
     });
 
     test('x-forwarded-host and x-forwarded-proto: that origin replaces the Host one', async () => {
-      const res = await get({ Host: 'localhost:4040', 'X-Forwarded-Host': '192.168.0.10:3333', 'X-Forwarded-Proto': 'http' });
-      expect(connectSrc(res.headers['content-security-policy'])).toBe(`http://192.168.0.10:3333${base()}${LOOPBACK()}`);
+      const res = await get({ Host: 'localhost:4040', 'X-Forwarded-Host': '203.0.113.10:3333', 'X-Forwarded-Proto': 'http' });
+      expect(connectSrc(res.headers['content-security-policy'])).toBe(`http://203.0.113.10:3333${base()}${LOOPBACK()}`);
       const chained = await get({
         Host: 'localhost:4040',
         'X-Forwarded-Host': 'agent.example.com, inner:3333',

@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React from 'react';
 
+import { useEntityEditor, type EditorMode } from '../hooks/useEntityEditor';
 import {
   deleteMcpServer,
   duplicateMcpServer,
@@ -17,110 +18,30 @@ import MCPServerList from './MCPServerList';
 
 export interface MCPServerEditorProps {
   onClose?: () => void;
-  initialMode?: 'list' | 'create' | 'edit';
-  initialServer?: McpServerConfig | null;
-  className?: string;
-}
-
-type EditorMode = 'list' | 'create' | 'edit';
-
-interface MCPServerEditorState {
-  mode: EditorMode;
-  currentServer: McpServerConfig | null;
-  servers: McpServerConfig[];
-  isLoading: boolean;
-  error: string | null;
+  /** 'list', or 'create' to open on a new item's form. */
+  initialMode?: Exclude<EditorMode, 'edit'>;
+  /** Told whether the open form holds unsaved edits, so whatever closes the editor can ask first. */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 const MCPServerEditor: React.FC<MCPServerEditorProps> = ({
   onClose,
   initialMode = 'list',
-  initialServer = null,
-  className = '',
+  onDirtyChange,
 }) => {
-  const [state, setState] = useState<MCPServerEditorState>({
-    mode: initialMode,
-    currentServer: initialServer,
-    servers: [],
-    isLoading: false,
-    error: null,
+  // An edit goes to the name the server was opened under, so a rename moves
+  // it rather than adding a second server, and a new server whose name is
+  // taken is refused by the server instead of merged over the existing one.
+  const editor = useEntityEditor<McpServerConfig>({
+    noun: 'MCP server',
+    load: getMcpServers,
+    create: saveMcpServer,
+    update: updateMcpServer,
+    remove: deleteMcpServer,
+    duplicate: duplicateMcpServer,
+    keyOf: (s) => s.name,
+    initialMode,
   });
-
-  const loadServers = useCallback(async () => {
-    setState((prev) => ({ ...prev, isLoading: true, error: null }));
-    try {
-      const servers = await getMcpServers();
-      setState((prev) => ({ ...prev, servers: servers as McpServerConfig[], isLoading: false }));
-    } catch (err) {
-      setState((prev) => ({
-        ...prev,
-        error: err instanceof Error ? err.message : 'Failed to load MCP servers',
-        isLoading: false,
-      }));
-    }
-  }, []);
-
-  useEffect(() => {
-    loadServers();
-  }, [loadServers]);
-
-  const handleCreateServer = () => {
-    setState((prev) => ({ ...prev, mode: 'create', currentServer: null, error: null }));
-  };
-
-  const handleEditServer = (server: McpServerConfig) => {
-    setState((prev) => ({ ...prev, mode: 'edit', currentServer: server, error: null }));
-  };
-
-  const handleSaveServer = async (config: McpServerConfig) => {
-    setState((prev) => ({ ...prev, isLoading: true, error: null }));
-    try {
-      const existing = state.servers.find((s) => s.name === config.name);
-      if (existing) {
-        await updateMcpServer(config.name, config);
-      } else {
-        await saveMcpServer(config);
-      }
-      await loadServers();
-      setState((prev) => ({ ...prev, mode: 'list', currentServer: null, isLoading: false }));
-    } catch (err) {
-      setState((prev) => ({
-        ...prev,
-        error: err instanceof Error ? err.message : 'Failed to save MCP server',
-        isLoading: false,
-      }));
-    }
-  };
-
-  const handleDeleteServer = async (serverName: string) => {
-    setState((prev) => ({ ...prev, isLoading: true, error: null }));
-    try {
-      await deleteMcpServer(serverName);
-      await loadServers();
-      setState((prev) => ({ ...prev, isLoading: false }));
-    } catch (err) {
-      setState((prev) => ({
-        ...prev,
-        error: err instanceof Error ? err.message : 'Failed to delete MCP server',
-        isLoading: false,
-      }));
-    }
-  };
-
-  const handleDuplicateServer = async (serverName: string) => {
-    setState((prev) => ({ ...prev, isLoading: true, error: null }));
-    try {
-      await duplicateMcpServer(serverName);
-      await loadServers();
-      setState((prev) => ({ ...prev, isLoading: false }));
-    } catch (err) {
-      setState((prev) => ({
-        ...prev,
-        error: err instanceof Error ? err.message : 'Failed to duplicate MCP server',
-        isLoading: false,
-      }));
-    }
-  };
 
   const handleTestServer = async (config: McpServerConfig) => {
     try {
@@ -135,44 +56,35 @@ const MCPServerEditor: React.FC<MCPServerEditorProps> = ({
   };
 
   const handleCancel = () => {
-    if (state.mode === 'list') {
-      onClose?.();
-    } else {
-      setState((prev) => ({ ...prev, mode: 'list', currentServer: null, error: null }));
-    }
+    if (!editor.cancel()) onClose?.();
   };
 
-  const renderContent = () => {
-    switch (state.mode) {
-      case 'create':
-      case 'edit':
-        return (
-          <MCPServerForm
-            server={state.currentServer}
-            onSave={handleSaveServer}
-            onCancel={handleCancel}
-            onTest={handleTestServer}
-            isLoading={state.isLoading}
-          />
-        );
-      case 'list':
-      default:
-        return (
-          <MCPServerList
-            servers={state.servers}
-            onEdit={handleEditServer}
-            onDelete={handleDeleteServer}
-            onDuplicate={handleDuplicateServer}
-            onTest={handleTestServer}
-            onCreateNew={handleCreateServer}
-            isLoading={state.isLoading}
-            error={state.error}
-          />
-        );
-    }
-  };
-
-  return <div className={`${styles.container} ${className}`}>{renderContent()}</div>;
+  return (
+    <div className={styles.container}>
+      {editor.mode === 'list' ? (
+        <MCPServerList
+          servers={editor.items}
+          onEdit={editor.startEdit}
+          onDelete={editor.remove}
+          onDuplicate={editor.duplicate}
+          onTest={handleTestServer}
+          onCreateNew={editor.startCreate}
+          isLoading={editor.loading && editor.items.length === 0}
+          error={editor.error}
+          onDismissError={() => editor.setError(null)}
+        />
+      ) : (
+        <MCPServerForm
+          server={editor.current}
+          onSave={editor.save}
+          onCancel={handleCancel}
+          onTest={handleTestServer}
+          isLoading={editor.saving}
+          onDirtyChange={onDirtyChange}
+        />
+      )}
+    </div>
+  );
 };
 
 export default MCPServerEditor;

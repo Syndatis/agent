@@ -1,11 +1,14 @@
 import { reasoningEfforts } from '@syndatis-agent/core/lib/reasoning-effort';
 import { ConnectionConfig, isAgentProvider, type ConnectionModalities } from '@syndatis-agent/core/types/connection';
-import type { ExecutorModelCatalog } from '@syndatis-agent/session-view';
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 
+import { useReportDirty } from '../hooks/useDiscardGuard';
+import { useExecutorModels } from '../hooks/useExecutorModels';
 import { agentName, effortLabel, isAbsolutePath } from '../lib/agent-labels';
-import { fetchModels, getExecutorModels, type ModelId } from '../lib/api';
+import { fetchModels, type ModelId } from '../lib/api';
+import { sameValue } from '../lib/same-value';
 
+import { PROVIDERS, baseUrlAfterProviderChange, providerInfo } from './connection-providers';
 import styles from './ConnectionForm.module.css';
 import DirectoryPicker from './DirectoryPicker';
 import Select from './Select';
@@ -13,8 +16,48 @@ import Select from './Select';
 /** The model select's entry for typing a model id the catalogue does not list. */
 const CUSTOM_MODEL = '__custom';
 
-/** Providers that speak OpenAI's APIs, and so can use either Chat Completions or Responses. */
-const OPENAI_FAMILY = ['openai', 'openai-compatible', 'openrouter', 'chutes', 'lmstudio', 'ollama'];
+/** How long typing in the key or address waits before the model list is asked again. */
+const MODEL_LIST_DEBOUNCE_MS = 400;
+
+/** A whole number typed into a box, 0 included; `fallback` for anything that is not one. */
+function wholeOr(raw: string, fallback: number): number {
+  const n = parseInt(raw, 10);
+  return Number.isNaN(n) ? fallback : n;
+}
+
+/** The object without its undefined keys (a null, which removes a stored field, stays). */
+function withoutUndefined<T extends object>(value: T): T {
+  return Object.fromEntries(Object.entries(value).filter(([, v]) => v !== undefined)) as T;
+}
+
+/** A base URL as the server compares one: without trailing slashes. */
+const sameUrl = (a: string | undefined, b: string | undefined) => (a ?? '').replace(/\/+$/, '') === (b ?? '').replace(/\/+$/, '');
+
+/** The form a new connection opens with. */
+function blankConnection(): Partial<ConnectionConfig> {
+  return {
+    id: '',
+    name: '',
+    provider: undefined,
+    baseUrl: '',
+    model: '',
+    timeout: 30000,
+    retryPolicy: {
+      maxRetries: 3,
+      initialDelay: 1000,
+      maxDelay: 10000,
+      backoffMultiplier: 2,
+      useJitter: true,
+    },
+    metadata: {},
+  };
+}
+
+/** A saved connection as the form edits it: its key stays apart, in `savedKey`. */
+function editable(connection: ConnectionConfig): Partial<ConnectionConfig> {
+  const { apiKey: _savedKey, ...rest } = connection;
+  return rest;
+}
 
 /** Render a probed modality: yes / no / not probed. */
 function modalityLabel(value: boolean | undefined): string {
@@ -27,6 +70,8 @@ export interface ConnectionFormProps {
   onCancel: () => void;
   onTest?: (config: ConnectionConfig) => Promise<{ success: boolean; error?: string; response?: string; modalities?: ConnectionModalities }>;
   isLoading?: boolean;
+  /** Told whether the form holds edits that are not saved, and false once it closes. */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 interface FormErrors {
@@ -34,14 +79,12 @@ interface FormErrors {
 }
 
 /**
- * Connection form (ported from electron-app).
- *
- * Behavior change vs Electron:
- * The original reads OS env vars via `window.electronAPI.getEnv()` to
- * pre-fill API key inputs (e.g. from `OPENAI_API_KEY`). The server does
- * not expose raw environment on purpose. On the desktop build, the
- * saved connection's apiKey is the source of truth; new connections
- * start blank and the user pastes their key.
+ * The connection form. A new connection starts without a key (the server
+ * does not expose its environment), so the user pastes one. A saved
+ * connection's key never reaches the form: the server sends a placeholder
+ * for it, the key box starts empty, and a save sends a key only when the
+ * user typed a new one. On an edit a cleared optional field is sent as null,
+ * which the server reads as "remove it": a key left out keeps its stored value.
  */
 const ConnectionForm: React.FC<ConnectionFormProps> = ({
   connection,
@@ -49,228 +92,101 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
   onCancel,
   onTest,
   isLoading = false,
+  onDirtyChange,
 }) => {
-  const [formData, setFormData] = useState<Partial<ConnectionConfig>>({
-    id: '',
-    name: '',
-    provider: undefined,
-    baseUrl: '',
-    apiKey: '',
-    model: '',
-    timeout: 30000,
-    contextWindow: undefined,
-    maxCompletionTokens: undefined,
-    maxParallel: undefined,
-    retryPolicy: {
-      maxRetries: 3,
-      initialDelay: 1000,
-      maxDelay: 10000,
-      backoffMultiplier: 2,
-      useJitter: true,
-    },
-    metadata: {},
-  });
+  const [formData, setFormData] = useState<Partial<ConnectionConfig>>(() => (connection ? editable(connection) : blankConnection()));
+  /** What the form opened with, to tell an edit from an untouched form. */
+  const [baseline, setBaseline] = useState<Partial<ConnectionConfig>>(formData);
+  /** A key the user typed; empty keeps the saved one. */
+  const [newKey, setNewKey] = useState('');
+  /** The server's placeholder for the key saved with this connection, if it has one. */
+  const savedKey = connection?.apiKey || undefined;
 
   const [errors, setErrors] = useState<FormErrors>({});
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; error?: string; response?: string; modalities?: ConnectionModalities } | null>(null);
   const [availableModels, setAvailableModels] = useState<ModelId[]>([]);
   const [isLoadingModels, setIsLoadingModels] = useState(false);
-  /** The CLI's own models and effort levels, for a Claude Code or Codex connection. */
-  const [agentCatalog, setAgentCatalog] = useState<ExecutorModelCatalog | null>(null);
+  /** The CLI's own models and effort levels, for a Claude Code or Codex connection: they come from the CLI, not from a provider endpoint. */
+  const agentCatalog = useExecutorModels(isAgentProvider(formData.provider) ? formData.provider : undefined);
   const [customAgentModel, setCustomAgentModel] = useState(false);
 
   const isAgent = isAgentProvider(formData.provider);
 
-  const providers = [
-    { value: 'claude-code', label: 'Claude Code (subscription)', requiresApiKey: false, requiresBaseUrl: false },
-    { value: 'codex', label: 'Codex (subscription)', requiresApiKey: false, requiresBaseUrl: false },
-    { value: 'openai', label: 'OpenAI', requiresApiKey: true, requiresBaseUrl: false },
-    { value: 'openai-compatible', label: 'OpenAI Compatible', requiresApiKey: true, requiresBaseUrl: true },
-    { value: 'mistral', label: 'Mistral', requiresApiKey: true, requiresBaseUrl: false },
-    { value: 'gemini', label: 'Gemini', requiresApiKey: true, requiresBaseUrl: false },
-    { value: 'anthropic', label: 'Anthropic', requiresApiKey: true, requiresBaseUrl: false, allowsBaseUrl: true },
-    { value: 'openrouter', label: 'OpenRouter', requiresApiKey: true, requiresBaseUrl: false },
-    { value: 'chutes', label: 'Chutes', requiresApiKey: true, requiresBaseUrl: false },
-    { value: 'lmstudio', label: 'LMStudio', requiresApiKey: false, requiresBaseUrl: true },
-    { value: 'ollama', label: 'Ollama', requiresApiKey: false, requiresBaseUrl: true },
-  ];
-
   // A saved connection keeps its kind: the server refuses a change between a
   // CLI and a text provider, which would strand every chat pinned to it.
   const selectableProviders = connection
-    ? providers.filter((p) => isAgentProvider(p.value) === isAgentProvider(connection.provider))
-    : providers;
+    ? PROVIDERS.filter((p) => isAgentProvider(p.value) === isAgentProvider(connection.provider))
+    : PROVIDERS;
 
   useEffect(() => {
-    if (connection) {
-      setFormData(connection);
-    } else {
-      setFormData({
-        id: '',
-        name: '',
-        provider: undefined,
-        baseUrl: '',
-        apiKey: '',
-        model: '',
-        timeout: 30000,
-        retryPolicy: {
-          maxRetries: 3,
-          initialDelay: 1000,
-          maxDelay: 10000,
-          backoffMultiplier: 2,
-          useJitter: true,
-        },
-        metadata: {},
-      });
-    }
+    const opened = connection ? editable(connection) : blankConnection();
+    setFormData(opened);
+    setBaseline(opened);
+    setNewKey('');
     setErrors({});
     setTestResult(null);
   }, [connection]);
 
-  // Load models when provider or API key changes.
+  useReportDirty(!!newKey || !sameValue(baseline, formData), onDirtyChange);
+
+  // Load models when the provider, key or address changes. Typing in the key
+  // or address waits a moment, and an answer that arrives after a newer
+  // request started is dropped. A saved connection with no new key typed is
+  // named by its id, so the server uses its key at its own address; asked at
+  // another address (a fixed one, or one the user changed) the server's
+  // placeholder stands for the key instead.
+  const lastModelProvider = useRef(formData.provider);
+  const savedId = connection?.id;
+  const savedBaseUrl = connection?.baseUrl;
   useEffect(() => {
-    const loadModelsForProvider = async () => {
-      if (!formData.provider) return;
-
-      const needsApiKey = ['gemini', 'openai', 'openai-compatible', 'mistral', 'anthropic', 'openrouter', 'chutes'].includes(
-        formData.provider,
-      );
-      const needsModels = [
-        'lmstudio',
-        'ollama',
-        'gemini',
-        'openai',
-        'openai-compatible',
-        'mistral',
-        'anthropic',
-        'openrouter',
-        'chutes',
-      ].includes(formData.provider);
-
-      if (!needsModels) {
-        setAvailableModels([]);
-        return;
-      }
-
-      if (needsApiKey && !formData.apiKey) {
-        setAvailableModels([]);
-        return;
-      }
-
-      setIsLoadingModels(true);
-      try {
-        let models: ModelId[] = [];
-        switch (formData.provider) {
-          case 'lmstudio':
-            models = await fetchModels('lmstudio');
-            break;
-          case 'ollama':
-            models = await fetchModels('ollama');
-            break;
-          case 'gemini':
-            models = await fetchModels('gemini', { providerApiKey: formData.apiKey });
-            break;
-          case 'openai':
-            models = await fetchModels('openai', { providerApiKey: formData.apiKey });
-            break;
-          case 'openai-compatible':
-            models = await fetchModels('openai-compatible', {
-              providerApiKey: formData.apiKey,
-              baseUrl: formData.baseUrl || undefined,
-            });
-            break;
-          case 'mistral':
-            models = await fetchModels('mistral', { providerApiKey: formData.apiKey });
-            break;
-          case 'anthropic':
-            // Fetch the ACTUAL model list from the endpoint (respecting a
-            // custom base URL); on failure the catch below clears the list
-            // and the model field falls back to free text.
-            models = await fetchModels('anthropic', {
-              providerApiKey: formData.apiKey,
-              baseUrl: formData.baseUrl || undefined,
-            });
-            break;
-          case 'openrouter':
-            models = await fetchModels('openai-compatible', {
-              providerApiKey: formData.apiKey,
-              baseUrl: 'https://openrouter.ai/api/v1',
-            });
-            break;
-          case 'chutes':
-            models = await fetchModels('openai-compatible', {
-              providerApiKey: formData.apiKey,
-              baseUrl: 'https://llm.chutes.ai/v1',
-            });
-            break;
-          default:
-            break;
-        }
-        setAvailableModels(models);
-      } catch (error) {
-        console.error(`Error loading models for ${formData.provider}:`, error);
-        setAvailableModels([]);
-      } finally {
-        setIsLoadingModels(false);
-      }
-    };
-
-    loadModelsForProvider();
-    // formData.baseUrl is a dependency because the Anthropic branch fetches
-    // models from the (possibly custom) endpoint — a base-URL change should
-    // re-resolve the model list.
-  }, [formData.provider, formData.apiKey, formData.baseUrl]);
-
-  // A CLI connection's models and efforts come from the CLI, not from a provider endpoint.
-  useEffect(() => {
-    if (!isAgentProvider(formData.provider)) {
-      setAgentCatalog(null);
+    const info = providerInfo(formData.provider);
+    if (!formData.provider || !info?.models) {
+      setAvailableModels([]);
       return;
     }
+    const typedKey = newKey.trim();
+    if (info.requiresApiKey && !typedKey && !savedKey) {
+      setAvailableModels([]);
+      return;
+    }
+    const providerChanged = lastModelProvider.current !== formData.provider;
+    lastModelProvider.current = formData.provider;
     let alive = true;
-    setAgentCatalog(null);
-    setCustomAgentModel(false);
-    Promise.resolve()
-      .then(() => getExecutorModels(formData.provider as 'claude-code' | 'codex'))
-      .then((catalog) => { if (alive) setAgentCatalog(catalog); })
-      .catch(() => { if (alive) setAgentCatalog({ models: [], efforts: [], warning: 'Could not load the CLI\'s models. Leave the default or enter a model ID.' }); });
-    return () => { alive = false; };
-  }, [formData.provider]);
+    const { source, baseUrl: fixedBaseUrl } = info.models;
+    const baseUrl = fixedBaseUrl ?? (formData.baseUrl || undefined);
+    const keyFor = (): Parameters<typeof fetchModels>[1] => {
+      if (!info.requiresApiKey) return { baseUrl };
+      if (typedKey) return { providerApiKey: typedKey, baseUrl };
+      if (savedId && sameUrl(baseUrl, savedBaseUrl)) return { connectionId: savedId, baseUrl };
+      return { providerApiKey: savedKey, baseUrl };
+    };
+    const timer = setTimeout(() => {
+      setIsLoadingModels(true);
+      fetchModels(source, keyFor())
+        .then((models) => { if (alive) setAvailableModels(models); })
+        .catch((error) => {
+          if (!alive) return;
+          console.error(`Error loading models for ${formData.provider}:`, error);
+          setAvailableModels([]);
+        })
+        .finally(() => { if (alive) setIsLoadingModels(false); });
+    }, providerChanged ? 0 : MODEL_LIST_DEBOUNCE_MS);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+      setIsLoadingModels(false);
+    };
+  }, [formData.provider, newKey, formData.baseUrl, savedKey, savedId, savedBaseUrl]);
+
+  useEffect(() => setCustomAgentModel(false), [formData.provider]);
 
   useEffect(() => {
     if (testResult) setTestResult(null);
     // testResult is intentionally omitted: this effect clears a stale result
     // when form fields change; depending on it would wipe a just-set result.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [formData.name, formData.provider, formData.baseUrl, formData.apiKey, formData.model, formData.wireApi, formData.reasoningEffort]);
-
-  // Seed default base URLs per provider.
-  useEffect(() => {
-    if (!formData.provider) return;
-    if (formData.baseUrl) return;
-    const defaults: Record<string, string> = {
-      lmstudio: 'http://localhost:1234',
-      ollama: 'http://localhost:11434',
-      'openai-compatible': 'https://api.openai.com',
-      mistral: 'https://api.mistral.ai',
-      gemini: 'https://generativelanguage.googleapis.com',
-      openrouter: 'https://openrouter.ai/api/v1',
-      chutes: 'https://llm.chutes.ai/v1',
-    };
-    const next = defaults[formData.provider];
-    if (next) setFormData((prev) => ({ ...prev, baseUrl: next }));
-    // Re-seed only when the provider changes; formData.baseUrl is read as a
-    // guard, not a trigger.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [formData.provider]);
-
-  const generateConnectionId = (name: string): string => {
-    const safeName = name?.trim() || 'connection';
-    const baseId = safeName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-    const hash = Math.random().toString(36).substring(2, 8);
-    return `${baseId}-${hash}`;
-  };
+  }, [formData.name, formData.provider, formData.baseUrl, newKey, formData.model, formData.wireApi, formData.reasoningEffort]);
 
   // The provider's effort levels, none for a model its listing says does not reason.
   const providerEfforts = reasoningEfforts(formData.provider ?? '');
@@ -306,30 +222,24 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
       return Object.keys(newErrors).length === 0;
     }
 
-    const selectedProvider = providers.find((p) => p.value === formData.provider);
+    const selectedProvider = providerInfo(formData.provider);
     if (selectedProvider) {
-      if (selectedProvider.requiresApiKey && !formData.apiKey?.trim()) {
+      if (selectedProvider.requiresApiKey && !newKey.trim() && !savedKey) {
         newErrors.apiKey = `${selectedProvider.label} requires an API key`;
       }
-      if (selectedProvider.requiresBaseUrl && !formData.baseUrl?.trim()) {
+      if (selectedProvider.baseUrl === 'required' && !formData.baseUrl?.trim()) {
         newErrors.baseUrl = `${selectedProvider.label} requires a base URL`;
       }
-      // Validate URL format whenever a base URL is provided — required
-      // (openai-compatible/ollama/…) OR an optional custom endpoint
-      // (anthropic). An empty optional field is fine (SDK default).
-      if (formData.baseUrl?.trim()) {
+      // A base URL the form shows must parse, required or an optional custom
+      // endpoint (anthropic). An empty optional field means the SDK default.
+      if (selectedProvider.baseUrl && formData.baseUrl?.trim()) {
         try {
           new URL(formData.baseUrl);
         } catch {
           newErrors.baseUrl = 'Please enter a valid URL';
         }
       }
-      if (
-        (formData.provider === 'lmstudio' ||
-          formData.provider === 'ollama' ||
-          formData.provider === 'openai-compatible') &&
-        !formData.model?.trim()
-      ) {
+      if (selectedProvider.requiresModel && !formData.model?.trim()) {
         newErrors.model = `${selectedProvider.label} requires a model name`;
       }
     }
@@ -351,6 +261,11 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
     return Object.keys(newErrors).length === 0;
   };
 
+  // On an edit a cleared optional field goes out as null: the server merges
+  // an update over the saved connection, so a key left out keeps its old
+  // value. (The config type has no null; it is the wire's word for "unset".)
+  const unset = (connection ? null : undefined) as undefined;
+
   /**
    * A CLI connection carries only what the CLI takes: no base URL, key, wire
    * API, timeout, window, token cap or retry policy, whatever the form held
@@ -360,13 +275,9 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
     const { access: _access, directory: _directory, ...rest } = formData.metadata ?? {};
     const directory = formData.metadata?.directory?.trim();
     const model = formData.model?.trim();
-    // On an edit "CLI default" and "Model default" go out as null: the server
-    // merges an update over the saved connection, so a key left out keeps its
-    // old value and the default could never be chosen again.
-    // (The config type has no null; it is the wire's word for "unset".)
-    const unset = (connection ? null : undefined) as undefined;
     return {
-      id: connection ? formData.id || '' : generateConnectionId(formData.name || ''),
+      // A new connection goes without an id: the server makes one from its name.
+      id: connection ? formData.id || '' : '',
       name: formData.name || '',
       provider: formData.provider as ConnectionConfig['provider'],
       ...(model ? { model } : connection ? { model: unset } : {}),
@@ -379,28 +290,37 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
     };
   };
 
-  const buildConfig = (): ConnectionConfig => isAgent ? buildAgentConfig() : ({
-    id: connection ? formData.id || '' : generateConnectionId(formData.name || ''),
-    name: formData.name || '',
-    provider: formData.provider as ConnectionConfig['provider'],
-    baseUrl: formData.baseUrl,
-    apiKey: formData.apiKey,
-    model: formData.model,
-    timeout: formData.timeout,
-    ...(typeof formData.contextWindow === 'number' && formData.contextWindow > 0
-      ? { contextWindow: formData.contextWindow }
-      : {}),
-    ...(typeof formData.maxCompletionTokens === 'number' && formData.maxCompletionTokens > 0
-      ? { maxCompletionTokens: formData.maxCompletionTokens }
-      : {}),
-    ...(typeof formData.maxParallel === 'number' && formData.maxParallel > 1
-      ? { maxParallel: formData.maxParallel }
-      : {}),
-    ...(formData.wireApi && OPENAI_FAMILY.includes(formData.provider ?? '') ? { wireApi: formData.wireApi } : {}),
-    ...(effort ? { reasoningEffort: effort } : {}),
-    retryPolicy: formData.retryPolicy,
-    metadata: formData.metadata,
-  });
+  /**
+   * `forTest`: a test with no new key typed sends the server's placeholder,
+   * which it reads as the saved key. A save sends no key unless one was typed.
+   */
+  const buildTextConfig = (forTest: boolean): ConnectionConfig => {
+    const info = providerInfo(formData.provider);
+    const positive = (n: number | undefined, min = 0) => (typeof n === 'number' && n > min ? n : unset);
+    // A Base URL the form does not show is left out (an edit keeps the stored
+    // one), except after a provider change, when the old provider's is removed.
+    const providerChanged = !!connection && connection.provider !== formData.provider;
+    const baseUrl = info?.baseUrl ? formData.baseUrl : providerChanged ? unset : undefined;
+    return withoutUndefined({
+      id: connection ? formData.id || '' : '',
+      name: formData.name || '',
+      provider: formData.provider as ConnectionConfig['provider'],
+      baseUrl,
+      apiKey: newKey.trim() || (forTest ? savedKey : undefined),
+      model: formData.model,
+      timeout: formData.timeout,
+      contextWindow: positive(formData.contextWindow),
+      maxCompletionTokens: positive(formData.maxCompletionTokens),
+      // 1 is sequential, the default.
+      maxParallel: positive(formData.maxParallel, 1),
+      wireApi: formData.wireApi && info?.openaiFamily ? formData.wireApi : unset,
+      reasoningEffort: effort ?? unset,
+      retryPolicy: formData.retryPolicy,
+      metadata: formData.metadata,
+    });
+  };
+
+  const buildConfig = (forTest = false): ConnectionConfig => (isAgent ? buildAgentConfig() : buildTextConfig(forTest));
 
   const handleTestConnection = async () => {
     if (!validateForm() || !onTest || isTesting) return;
@@ -408,7 +328,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
     setIsTesting(true);
     setTestResult(null);
     try {
-      const result = await onTest(buildConfig());
+      const result = await onTest(buildConfig(true));
       setTestResult(result);
     } catch (error) {
       setTestResult({
@@ -437,7 +357,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
     }
   };
 
-  const selectedProvider = providers.find((p) => p.value === formData.provider);
+  const selectedProvider = providerInfo(formData.provider);
   const agentModel = agentCatalog?.models.find((m) => m.id === (formData.model || agentCatalog.defaultModel));
   const agentModelIsCustom = customAgentModel || (!!formData.model && !!agentCatalog && !agentCatalog.models.some((m) => m.id === formData.model));
   const listedEfforts = agentModel?.efforts ?? agentCatalog?.efforts ?? [];
@@ -450,7 +370,8 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
     setFormData((prev) => ({ ...prev, metadata: { ...(prev.metadata ?? {}), [field]: value } }));
     if (errors[field]) setErrors((prev) => ({ ...prev, [field]: '' }));
   };
-  const modelProviders = ['gemini', 'openai', 'mistral', 'anthropic', 'openrouter', 'chutes'];
+  /** The model list waits for a key: the field says so until one is entered. */
+  const needsKeyForModels = !!selectedProvider?.models && !!selectedProvider.requiresApiKey;
 
   return (
     <div className={styles.formContainer}>
@@ -481,7 +402,8 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
             id="provider"
             value={formData.provider || ''}
             onChange={(v) => {
-              handleInputChange('provider', v);
+              setFormData((prev) => ({ ...prev, provider: v as ConnectionConfig['provider'], baseUrl: baseUrlAfterProviderChange(prev.baseUrl, prev.provider, v) }));
+              if (errors.provider || errors.baseUrl) setErrors((prev) => ({ ...prev, provider: '', baseUrl: '' }));
               // OpenAI's own endpoint serves its newest models on the Responses API.
               if (!connection && v === 'openai' && !formData.wireApi) handleInputChange('wireApi', 'responses');
             }}
@@ -622,20 +544,30 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
             <input
               type="password"
               id="apiKey"
-              value={formData.apiKey || ''}
-              onChange={(e) => handleInputChange('apiKey', e.target.value)}
+              autoComplete="new-password"
+              value={newKey}
+              onChange={(e) => {
+                setNewKey(e.target.value);
+                if (errors.apiKey) setErrors((prev) => ({ ...prev, apiKey: '' }));
+              }}
               className={`${styles.input} ${errors.apiKey ? styles.inputError : ''}`}
-              placeholder={`Enter ${selectedProvider.label} API key`}
+              placeholder={savedKey ? 'Key stored: type to replace it' : `Enter ${selectedProvider.label} API key`}
+              aria-describedby={savedKey ? 'apiKeyStored' : undefined}
               disabled={isLoading}
             />
+            {savedKey && (
+              <div id="apiKeyStored" className={styles.helpText}>
+                {newKey ? 'Saving replaces the stored key with this one.' : 'A key is stored with this connection. Leave the box empty to keep it.'}
+              </div>
+            )}
             {errors.apiKey && <span className={styles.error}>{errors.apiKey}</span>}
           </div>
         )}
 
-        {(selectedProvider?.requiresBaseUrl || selectedProvider?.allowsBaseUrl) && (
+        {selectedProvider?.baseUrl && (
           <div className={styles.formGroup}>
             <label htmlFor="baseUrl" className={styles.label}>
-              Base URL {selectedProvider?.requiresBaseUrl ? '*' : '(optional — custom endpoint)'}
+              Base URL {selectedProvider.baseUrl === 'required' ? '*' : '(optional — custom endpoint)'}
             </label>
             <input
               type="url"
@@ -644,9 +576,9 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
               onChange={(e) => handleInputChange('baseUrl', e.target.value)}
               className={`${styles.input} ${errors.baseUrl ? styles.inputError : ''}`}
               placeholder={
-                selectedProvider?.requiresBaseUrl
+                selectedProvider.baseUrl === 'required'
                   ? `Enter ${selectedProvider.label} base URL`
-                  : `Leave blank for the default ${selectedProvider?.label} endpoint`
+                  : `Leave blank for the default ${selectedProvider.label} endpoint`
               }
               disabled={isLoading}
             />
@@ -657,7 +589,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
         <div className={styles.formGroup}>
           <label htmlFor="model" className={styles.label}>
             Model{' '}
-            {selectedProvider?.requiresBaseUrl || formData.provider === 'openai-compatible' ? '*' : ''}
+            {selectedProvider?.requiresModel ? '*' : ''}
           </label>
           {availableModels.length > 0 ? (
             <Select
@@ -678,19 +610,14 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
               placeholder={
                 isLoadingModels
                   ? 'Loading models...'
-                  : formData.provider && modelProviders.includes(formData.provider)
+                  : needsKeyForModels
                     ? 'Enter API key first to load available models'
                     : 'Enter model name (e.g., gpt-5, llama2)'
               }
-              disabled={
-                isLoading ||
-                (!!formData.provider &&
-                  modelProviders.includes(formData.provider) &&
-                  isLoadingModels)
-              }
+              disabled={isLoading || (needsKeyForModels && isLoadingModels)}
             />
           )}
-          {formData.provider && modelProviders.includes(formData.provider) && !formData.apiKey && (
+          {needsKeyForModels && !newKey && !savedKey && (
             <div className={styles.helpText}>
               Enter your API key to automatically load available models
             </div>
@@ -698,7 +625,7 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
           {errors.model && <span className={styles.error}>{errors.model}</span>}
         </div>
 
-        {OPENAI_FAMILY.includes(formData.provider ?? '') && (
+        {selectedProvider?.openaiFamily && (
           <div className={styles.formGroup}>
             <label htmlFor="wireApi" className={styles.label}>
               API
@@ -856,8 +783,8 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
               <input
                 type="number"
                 id="maxRetries"
-                value={formData.retryPolicy?.maxRetries || 3}
-                onChange={(e) => handleRetryPolicyChange('maxRetries', parseInt(e.target.value) || 3)}
+                value={formData.retryPolicy?.maxRetries ?? 3}
+                onChange={(e) => handleRetryPolicyChange('maxRetries', wholeOr(e.target.value, 3))}
                 className={styles.input}
                 min="0"
                 disabled={isLoading}
@@ -871,10 +798,8 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
               <input
                 type="number"
                 id="initialDelay"
-                value={formData.retryPolicy?.initialDelay || 1000}
-                onChange={(e) =>
-                  handleRetryPolicyChange('initialDelay', parseInt(e.target.value) || 1000)
-                }
+                value={formData.retryPolicy?.initialDelay ?? 1000}
+                onChange={(e) => handleRetryPolicyChange('initialDelay', wholeOr(e.target.value, 1000))}
                 className={styles.input}
                 min="0"
                 step="100"

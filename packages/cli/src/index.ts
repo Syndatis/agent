@@ -2,7 +2,6 @@
  * Syndatis CLI - Terminal client for running and observing workflows
  */
 
-import chalk from 'chalk';
 import { Command } from 'commander';
 
 import { createArtifactsCommand } from './commands/artifacts.js';
@@ -21,7 +20,6 @@ import { createRunCommand } from './commands/run.js';
 import { createServerCommand } from './commands/server.js';
 import { createSessionCommand } from './commands/session.js';
 import { createTodoCommand } from './commands/todo.js';
-import { InteractiveSession } from './lib/interactive-session.js';
 
 const program = new Command();
 
@@ -52,14 +50,5 @@ program.addCommand(createDiskCommand());
 program.addCommand(createMcpCommand());
 program.addCommand(createServerCommand());
 
-// Parse arguments
+// With no arguments Commander prints the help and exits.
 program.parse(process.argv);
-
-// If no subcommand was provided, launch the interactive REPL
-if (!process.argv.slice(2).length) {
-  const session = new InteractiveSession({ agentType: 'claude-code', verbose: false });
-  session.start().catch((err: any) => {
-    console.error(chalk.red(`Error: ${err?.message ?? err}`));
-    process.exit(1);
-  });
-}

@@ -39,8 +39,8 @@ describe('working-directory async context', () => {
 
 describe('resolveProjectWorkingDirectory', () => {
   test('absolute projectDirectory is used as-is', () => {
-    expect(resolveProjectWorkingDirectory({ projectDirectory: '/home/dev/llama.cpp' })).toBe(
-      '/home/dev/llama.cpp',
+    expect(resolveProjectWorkingDirectory({ projectDirectory: '/srv/project' })).toBe(
+      '/srv/project',
     );
   });
 

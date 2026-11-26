@@ -14,6 +14,7 @@
 
 import { describe, test, expect } from 'vitest';
 
+import { substituteExpressions } from '../../src/agents/workflow-expressions';
 import { substituteParams, coerceSubstitutionValue } from '../../src/types/provider';
 
 describe('coerceSubstitutionValue', () => {
@@ -81,8 +82,8 @@ describe('substituteParams — object values in templates', () => {
   });
 
   test('simple string params still substitute as before', () => {
-    const params = new Map<string, unknown>([['name', 'Piotr']]);
-    expect(substituteParams('Hello ${name}', params)).toBe('Hello Piotr');
+    const params = new Map<string, unknown>([['name', 'Ada']]);
+    expect(substituteParams('Hello ${name}', params)).toBe('Hello Ada');
   });
 
   test('|| fallback chain still works with object values', () => {
@@ -94,17 +95,21 @@ describe('substituteParams — object values in templates', () => {
     expect(out).toContain('"kind": "fallback"');
   });
 
-  test('complex JS expression yielding an object also stringifies', () => {
+  test('an expression yielding an object also stringifies (sandboxed path)', async () => {
     // `${item.metadata}` where `metadata` is an object should not
-    // produce `[object Object]` — the complex-expression branch was
-    // patched too.
+    // produce `[object Object]`.
     const params = new Map<string, unknown>([
       ['item', { id: 7, metadata: { tag: 'urgent', dueIn: 3 } }],
     ]);
-    const out = substituteParams('${item.metadata}', params);
+    const out = await substituteExpressions('${item.metadata}', params, { trusted: false });
     expect(out).toContain('"tag": "urgent"');
     expect(out).toContain('"dueIn": 3');
     expect(out).not.toMatch(/\[object Object\]/);
+  });
+
+  test('the synchronous substitution leaves an expression as written', () => {
+    const params = new Map<string, unknown>([['item', { metadata: { tag: 'urgent' } }]]);
+    expect(substituteParams('${item.metadata}', params)).toBe('${item.metadata}');
   });
 
   test('missing simple param still preserves the placeholder', () => {

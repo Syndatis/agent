@@ -1,11 +1,18 @@
-import type { ToolCallEntry } from '@syndatis-agent/session-view';
+import { isCodingProvider, type ToolCallEntry } from '@syndatis-agent/session-view';
 import React from 'react';
 
-import { isSessionId, sessionHref } from '../lib/session-links';
+import { agentName } from '../lib/agent-labels';
+import { isSessionId } from '../lib/session-links';
 
+import { SessionLink } from './Reflection';
 import styles from './SessionLaunchNotice.module.css';
 
-const executors: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', chat: 'Syndatis', workflow: 'Syndatis workflow' };
+/** What a `workspace_launch` started, by the kind it names. */
+function executorOf(kind: unknown): string | undefined {
+  if (kind === 'chat') return 'Syndatis';
+  if (kind === 'workflow') return 'Syndatis workflow';
+  return isCodingProvider(kind) ? agentName(kind) : undefined;
+}
 
 function object(value: unknown): Record<string, unknown> | undefined {
   try {
@@ -22,17 +29,15 @@ export default function SessionLaunchNotice({ call, onOpenSession }: { call: Too
   const args = object(call.args);
   const title = typeof args?.title === 'string' && args.title.trim() ? args.title
     : typeof args?.prompt === 'string' && args.prompt.trim() ? args.prompt.slice(0, 100) : 'New session';
-  const executor = typeof args?.kind === 'string' ? executors[args.kind] : undefined;
+  const executor = executorOf(args?.kind);
   return <section className={styles.notice} aria-label={`Session started: ${title}`}>
     <div className={styles.details}>
       <span className={styles.label}>Session started{executor ? ` · ${executor}` : ''}</span>
       <strong className={styles.title}>{title}</strong>
       <code className={styles.id}>{sessionId}</code>
     </div>
-    <a className={styles.link} href={sessionHref(sessionId)} aria-label={`Open session: ${title}`} onClick={(event) => {
-      if (!onOpenSession || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-      event.preventDefault();
-      onOpenSession(sessionId);
-    }}>Open session <span aria-hidden="true">→</span></a>
+    <SessionLink className={styles.link} sessionId={sessionId} onOpenSession={onOpenSession} aria-label={`Open session: ${title}`}>
+      Open session <span aria-hidden="true">→</span>
+    </SessionLink>
   </section>;
 }

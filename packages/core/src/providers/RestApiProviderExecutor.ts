@@ -1,15 +1,18 @@
 /**
  * REST API Provider Executor
  *
- * Executes HTTP requests to REST APIs with parameter substitution.
+ * Executes HTTP requests to REST APIs with `${param}` and `${expression}`
+ * values filled in; an expression (`${user.id}`) is evaluated in the
+ * workflow's expression sandbox.
  */
 
+import { substituteExpressions, type ExpressionOptions } from '../agents/workflow-expressions.js';
+import { getToolAbortSignal } from '../lib/tool-abort.js';
 import type {
   RestApiProvider,
   ProviderResult,
   ProviderContext,
 } from '../types/provider.js';
-import { substituteParams } from '../types/provider.js';
 
 import { BaseProviderExecutor, successResult, failureResult } from './ProviderExecutor.js';
 
@@ -17,6 +20,15 @@ import { BaseProviderExecutor, successResult, failureResult } from './ProviderEx
  * Default timeout for REST requests (30 seconds).
  */
 const DEFAULT_TIMEOUT = 30000;
+
+/**
+ * The URL with its `${...}` values written in, each URL-encoded so a value
+ * cannot change the path or the query (`1/../admin?x=`). A placeholder that
+ * opens the URL supplies its base and goes in as it is.
+ */
+export function substituteUrl(template: string, params: Map<string, unknown>, options: ExpressionOptions): Promise<string> {
+  return substituteExpressions(template, params, options, (value, offset) => offset === 0 ? value : encodeURIComponent(value));
+}
 
 /**
  * Executor for REST API providers.
@@ -27,14 +39,14 @@ export class RestApiProviderExecutor extends BaseProviderExecutor<RestApiProvide
    */
   async execute(provider: RestApiProvider, context: ProviderContext): Promise<ProviderResult> {
     try {
-      // Substitute parameters in URL
-      const url = substituteParams(provider.url, context.params);
+      const options: ExpressionOptions = { trusted: context.allowTrusted, memory: context.memory };
+      const url = await substituteUrl(provider.url, context.params, options);
 
       // Substitute parameters in headers
       const headers: Record<string, string> = {};
       if (provider.headers) {
         for (const [key, value] of Object.entries(provider.headers)) {
-          headers[key] = substituteParams(value, context.params);
+          headers[key] = await substituteExpressions(value, context.params, options);
         }
       }
 
@@ -42,46 +54,43 @@ export class RestApiProviderExecutor extends BaseProviderExecutor<RestApiProvide
       let body: string | undefined;
       if (provider.body !== undefined) {
         if (typeof provider.body === 'string') {
-          body = substituteParams(provider.body, context.params);
+          body = await substituteExpressions(provider.body, context.params, options);
         } else {
           // For objects, substitute in string values recursively
-          body = JSON.stringify(this.substituteInObject(provider.body, context.params));
+          body = JSON.stringify(await this.substituteInObject(provider.body, context.params, options));
           if (!headers['Content-Type']) {
             headers['Content-Type'] = 'application/json';
           }
         }
       }
 
-      // Create abort controller for timeout
-      const controller = new AbortController();
-      const timeoutId = setTimeout(
-        () => controller.abort(),
-        provider.timeout ?? DEFAULT_TIMEOUT
-      );
-
-      // Merge abort signals if context has one
-      if (context.abortSignal) {
-        context.abortSignal.addEventListener('abort', () => controller.abort());
-      }
+      // The timeout covers reading the body too, and the run's own signal stops it.
+      const caller = context.abortSignal ?? getToolAbortSignal();
+      const timeout = AbortSignal.timeout(provider.timeout ?? DEFAULT_TIMEOUT);
+      const signal = caller ? AbortSignal.any([caller, timeout]) : timeout;
 
       try {
         const response = await fetch(url, {
           method: provider.method,
           headers,
           body,
-          signal: controller.signal,
+          signal,
         });
 
-        clearTimeout(timeoutId);
-
-        // Read response body
         const contentType = response.headers.get('content-type') || '';
         let responseData: unknown;
-
+        const text = await response.text();
         if (contentType.includes('application/json')) {
-          responseData = await response.json();
+          try {
+            responseData = JSON.parse(text);
+          } catch (error) {
+            return failureResult(`The response is not valid JSON: ${error instanceof Error ? error.message : String(error)}`, {
+              errorCode: 'PARSE_ERROR',
+              recoverable: false,
+            });
+          }
         } else {
-          responseData = await response.text();
+          responseData = text;
         }
 
         // Check if request was successful
@@ -106,10 +115,11 @@ export class RestApiProviderExecutor extends BaseProviderExecutor<RestApiProvide
         return successResult(responseData);
 
       } catch (error) {
-        clearTimeout(timeoutId);
-
         if (error instanceof Error) {
-          if (error.name === 'AbortError') {
+          if (caller?.aborted) {
+            return failureResult('Request was aborted', { errorCode: 'ABORTED', recoverable: false });
+          }
+          if (error.name === 'AbortError' || error.name === 'TimeoutError') {
             return failureResult('Request timed out', {
               errorCode: 'TIMEOUT',
               recoverable: true,
@@ -133,51 +143,21 @@ export class RestApiProviderExecutor extends BaseProviderExecutor<RestApiProvide
   }
 
   /**
-   * Validate REST API provider configuration.
-   */
-  validate(provider: RestApiProvider): string | null {
-    if (!provider.url) {
-      return 'REST provider requires a URL';
-    }
-
-    if (!provider.method) {
-      return 'REST provider requires a method';
-    }
-
-    const validMethods = ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'];
-    if (!validMethods.includes(provider.method)) {
-      return `Invalid HTTP method: ${provider.method}`;
-    }
-
-    // Validate URL format (basic check)
-    try {
-      // URL might have placeholders, so we just check it's not empty
-      if (provider.url.trim().length === 0) {
-        return 'URL cannot be empty';
-      }
-    } catch {
-      return 'Invalid URL format';
-    }
-
-    return null;
-  }
-
-  /**
    * Recursively substitute parameters in an object.
    */
-  private substituteInObject(obj: unknown, params: Map<string, unknown>): unknown {
+  private async substituteInObject(obj: unknown, params: Map<string, unknown>, options: ExpressionOptions): Promise<unknown> {
     if (typeof obj === 'string') {
-      return substituteParams(obj, params);
+      return substituteExpressions(obj, params, options);
     }
 
     if (Array.isArray(obj)) {
-      return obj.map(item => this.substituteInObject(item, params));
+      return Promise.all(obj.map(item => this.substituteInObject(item, params, options)));
     }
 
     if (obj !== null && typeof obj === 'object') {
       const result: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(obj)) {
-        result[key] = this.substituteInObject(value, params);
+        result[key] = await this.substituteInObject(value, params, options);
       }
       return result;
     }

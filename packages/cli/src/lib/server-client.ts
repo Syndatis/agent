@@ -16,19 +16,43 @@
 
 import {
   ApiError,
-  SseFrameDecoder,
   SyndatisClient,
+  errorMessage,
+  openSseStream,
+  rebaseServerLink,
+  type ArtifactFiles,
+  type ArtifactList,
+  type ArtifactScope,
+  type ConnectionTestResult,
+  type CreateSessionParams,
+  type DeliverablesList,
+  type DiskCleanupRecord,
+  type DiskConfigPatch,
+  type DiskStatus,
+  type HardwareQueueStatus,
   type McpServerConfig,
+  type NativeDefault,
+  type PendingDeletion,
   type Project,
   type ProjectWithTasks,
   type RecentChatSummary,
+  type RecentDeliverables,
+  type RecentWorkflowSummary,
+  type RecordUpdates,
+  type RestartStatus,
   type ScopeChanges,
   type ScopeDeletionResult,
+  type ServerHealth,
+  type ServerRestart,
   type SseFrame,
+  type StateGraphConfig,
   type Task,
+  type TodoInvalidation,
+  type TodoSnapshot,
+  type WorkflowRegistryEntry,
 } from '@syndatis-agent/api-client';
 import type { PersonaConfig } from '@syndatis-agent/core/services/PersonaService';
-import type { ConnectionConfig, ConnectionModalities } from '@syndatis-agent/core/types/connection';
+import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import type {
   AgentLogin,
   AgentStatusReport,
@@ -44,27 +68,9 @@ import type {
   TaskStatusReport,
 } from '@syndatis-agent/session-view';
 
-import type {
-  ArtifactFiles,
-  ArtifactList,
-  ArtifactScope,
-  DeliverablesList,
-  DiskCleanupRecord,
-  DiskConfigPatch,
-  DiskStatus,
-  HardwareQueueStatus,
-  NativeDefault,
-  RecentDeliverables,
-  RecentWorkflowSummary,
-  RestartStatus,
-  RestartTicket,
-  ServerHealth,
-  TodoInvalidation,
-  TodoSnapshot,
-} from './wire-types.js';
-
 export { ApiError } from '@syndatis-agent/api-client';
 export type {
+  CreateSessionParams,
   McpServerConfig,
   Project,
   ProjectWithTasks,
@@ -73,6 +79,13 @@ export type {
   ScopeDeletionResult,
   Task,
 } from '@syndatis-agent/api-client';
+
+/** The CLI reads and writes connections and personas as core defines them. */
+interface CoreRecords {
+  connection: ConnectionConfig;
+  persona: PersonaConfig;
+  workflow: StateGraphConfig;
+}
 
 export interface ServerClientOptions {
   baseUrl: string;
@@ -84,57 +97,13 @@ export interface ServerClientOptions {
 /** A raw event off the session stream, as the shared reducer consumes it. */
 export type ServerSessionEvent = SessionEvent;
 
-/** A persona as the detail endpoint returns it. */
-export interface PersonaDetail {
-  id: string;
-  name?: string;
-  description?: string;
-  connectionId?: string;
-  mcpServers?: string[];
-  nativePlugins?: string[];
-  workflows?: Array<{ workflowId: string; pinnedParams?: Record<string, unknown> }>;
-}
-
-export type CreateSessionParams =
-  | {
-      type: 'chat';
-      connectionId?: string;
-      personaId?: string;
-      systemPrompt?: string;
-      title?: string;
-      projectDirectory?: string;
-      /**
-       * The body of work this session belongs to, and the knowledge scope its
-       * tool calls read and write — NOT the directory it runs in, which is
-       * `projectDirectory`. Omitted, the server files it under General /
-       * Default.
-       */
-      projectId?: string;
-      taskId?: string;
-      mcpServers?: string[];
-      nativePlugins?: string[];
-      workflows?: Array<{ workflowId: string; pinnedParams?: Record<string, unknown> }>;
-    }
-  | {
-      type: 'workflow';
-      workflowId?: string;
-      workflowPath?: string;
-      params?: Record<string, unknown>;
-      title?: string;
-      connectionId?: string;
-      projectId?: string;
-      taskId?: string;
-      descriptiveMode?: boolean;
-      iterative?: boolean;
-    };
-
 export class ServerClient {
   private baseUrl = '';
   private apiKey = '';
   private keySource: string | undefined;
   private sessionCookie: string | undefined;
   private loginAttempt: Promise<void> | undefined;
-  private readonly api: SyndatisClient;
+  private readonly api: SyndatisClient<CoreRecords>;
   /** Where the server is: known, or found (and started) on first use. */
   private readonly locate: () => Promise<ServerClientOptions>;
   private located: Promise<void> | undefined;
@@ -145,7 +114,7 @@ export class ServerClient {
    */
   constructor(opts: ServerClientOptions | (() => Promise<ServerClientOptions>)) {
     this.locate = typeof opts === 'function' ? opts : async () => opts;
-    this.api = new SyndatisClient((path, init) => this.authenticatedFetch(path, init));
+    this.api = new SyndatisClient<CoreRecords>((path, init) => this.authenticatedFetch(path, withJsonContentType(init)));
   }
 
   /** Find the server once; a failure is retried by the next call. */
@@ -177,7 +146,10 @@ export class ServerClient {
     return h;
   }
 
-  /** Exchange the api key for a session cookie. Idempotent and memoised. */
+  /**
+   * Exchange the api key for a session cookie. Idempotent and memoised. It
+   * goes around the shared client, whose every request logs in first.
+   */
   async login(): Promise<void> {
     if (!this.loginAttempt) {
       this.loginAttempt = (async () => {
@@ -227,54 +199,10 @@ export class ServerClient {
     return res;
   }
 
-  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
-    return this.api.request<T>(path, {
-      ...init,
-      headers: { 'content-type': 'application/json', ...(init.headers as object) },
-    });
-  }
-
   // ---- catalogues ----
 
-  /**
-   * Personas, including each one's `connectionId`. Note the shipped personas set
-   * it to `''` to mean "unset — track whatever the server default is" rather
-   * than pinning a copy that goes stale, so callers must treat empty as absent.
-   */
-  async listPersonas(): Promise<
-    Array<{ id: string; name?: string; description?: string; connectionId?: string }>
-  > {
-    const r = await this.request<{
-      personas: Array<{ id: string; name?: string; description?: string; connectionId?: string }>;
-    }>('/api/personas');
-    return r.personas ?? [];
-  }
-
-  async listWorkflows(): Promise<Array<{ id: string; config?: WorkflowConfigLike }>> {
-    const r = await this.request<{ workflows: Array<{ id: string; config?: WorkflowConfigLike }> }>(
-      '/api/workflows',
-    );
-    return r.workflows ?? [];
-  }
-
-  /** `active: false` marks a deactivated connection (kept, but nothing new runs on it). */
-  async listConnections(): Promise<Array<{ id: string; name?: string; provider?: string; model?: string; active?: boolean }>> {
-    const r = await this.request<{
-      connections: Array<{ id: string; name?: string; provider?: string; model?: string; active?: boolean }>;
-    }>('/api/connections');
-    return r.connections ?? [];
-  }
-
-  /**
-   * One persona in full. The LIST endpoint omits `nativePlugins` and
-   * `workflows`, so a launcher has to fetch the persona itself — without those
-   * the session is created with no tools at all.
-   */
-  async getPersona(id: string): Promise<PersonaDetail> {
-    const r = await this.request<{ persona: PersonaDetail }>(
-      `/api/personas/${encodeURIComponent(id)}`,
-    );
-    return r.persona ?? (r as unknown as PersonaDetail);
+  async listWorkflows(): Promise<WorkflowRegistryEntry<StateGraphConfig>[]> {
+    return (await this.api.listWorkflows()) ?? [];
   }
 
   /**
@@ -283,139 +211,107 @@ export class ServerClient {
    * wants to pre-select the default has to ask for it separately.
    */
   async getDefaultConnectionId(): Promise<string | undefined> {
-    const r = await this.request<{ id: string | null }>('/api/connections/default');
-    return r.id ?? undefined;
+    return (await this.api.getDefaultConnectionId()) ?? undefined;
   }
 
   // ---- connections (stored by the server, in ~/.synagent/connections) ----
 
-  /** Every connection in full. */
-  async listConnectionConfigs(): Promise<ConnectionConfig[]> {
-    const r = await this.request<{ connections: ConnectionConfig[] }>('/api/connections');
-    return r.connections ?? [];
+  /** Every connection in full; `active: false` marks a deactivated one (kept, but nothing new runs on it). */
+  async listConnections(): Promise<ConnectionConfig[]> {
+    return (await this.api.getConnections()) ?? [];
   }
 
   /** One connection, or null when there is none by that id. */
   async findConnection(id: string): Promise<ConnectionConfig | null> {
-    return orNull(this.request<{ connection: ConnectionConfig }>(`/api/connections/${encodeURIComponent(id)}`).then((r) => r.connection));
+    return orNull(this.api.getConnection(id));
   }
 
   /** Create a connection (the caller names its id); the server probes what input it takes. */
   async createConnection(config: ConnectionConfig): Promise<ConnectionConfig> {
-    const r = await this.request<{ connection: ConnectionConfig }>('/api/connections', {
-      method: 'POST',
-      body: JSON.stringify(config),
-    });
-    return r.connection;
+    return this.api.saveConnection(config);
   }
 
-  /** Change some of a connection's fields; null when there is none by that id. */
-  async updateConnection(id: string, updates: Partial<ConnectionConfig>): Promise<ConnectionConfig | null> {
-    return orNull(
-      this.request<{ connection: ConnectionConfig }>(`/api/connections/${encodeURIComponent(id)}`, {
-        method: 'PUT',
-        body: JSON.stringify(updates),
-      }).then((r) => r.connection),
-    );
+  /** Change some of a connection's fields (`null` removes one); null when there is none by that id. */
+  async updateConnection(id: string, updates: RecordUpdates<ConnectionConfig>): Promise<ConnectionConfig | null> {
+    return orNull(this.api.updateConnection(id, updates));
   }
 
   /** False when there was none by that id. */
   async deleteConnection(id: string): Promise<boolean> {
-    return (await orNull(this.request(`/api/connections/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(() => true))) ?? false;
+    return (await orNull(this.api.deleteConnection(id).then(() => true))) ?? false;
   }
 
   async duplicateConnection(id: string, newName?: string): Promise<ConnectionConfig | null> {
-    return orNull(
-      this.request<{ connection: ConnectionConfig }>(`/api/connections/${encodeURIComponent(id)}/duplicate`, {
-        method: 'POST',
-        body: JSON.stringify(newName ? { newName } : {}),
-      }).then((r) => r.connection),
-    );
+    return orNull(this.api.duplicateConnection(id, newName));
   }
 
   /**
    * Test a connection as configured: a model connection is sent a request; a
    * Claude Code / Codex one is asked whether its CLI is signed in.
    */
-  async testConnection(
-    config: ConnectionConfig,
-  ): Promise<{ success: boolean; error?: string; response?: string; modalities?: ConnectionModalities; auth?: AgentStatusReport['auth'] }> {
-    return this.request('/api/connections/test', { method: 'POST', body: JSON.stringify(config) });
+  async testConnection(config: ConnectionConfig): Promise<ConnectionTestResult> {
+    return this.api.testConnection(config);
   }
 
   /** Activate or deactivate (kept, but nothing new runs on it); null when there is none by that id. */
   async setConnectionActive(id: string, active: boolean): Promise<ConnectionConfig | null> {
-    return orNull(
-      this.request<{ connection: ConnectionConfig }>(`/api/connections/${encodeURIComponent(id)}/active`, {
-        method: 'PUT',
-        body: JSON.stringify({ active }),
-      }).then((r) => r.connection),
-    );
+    return orNull(this.api.setConnectionActive(id, active));
   }
 
   async exportConnection(id: string): Promise<string> {
-    return (await this.request<{ json: string }>(`/api/connections/${encodeURIComponent(id)}/export`)).json;
+    return this.api.exportConnection(id);
   }
 
   async importConnection(json: string): Promise<ConnectionConfig> {
-    const r = await this.request<{ connection: ConnectionConfig }>('/api/connections/import', {
-      method: 'POST',
-      body: JSON.stringify({ json }),
-    });
-    return r.connection;
+    return this.api.importConnection(json);
   }
 
   // ---- personas (stored by the server, in ~/.synagent/personas) ----
 
-  async listPersonaConfigs(): Promise<PersonaConfig[]> {
-    const r = await this.request<{ personas: PersonaConfig[] }>('/api/personas');
-    return r.personas ?? [];
+  /**
+   * Personas, including each one's `connectionId`. The shipped personas set
+   * it to `''` to mean "unset: track whatever the server default is", so
+   * callers must treat empty as absent. The list omits `nativePlugins` and
+   * `workflows`: `findPersona` has them.
+   */
+  async listPersonas(): Promise<PersonaConfig[]> {
+    return (await this.api.getPersonas()) ?? [];
   }
 
+  /** One persona in full, or null when there is none by that id. */
   async findPersona(id: string): Promise<PersonaConfig | null> {
-    return orNull(this.request<{ persona: PersonaConfig }>(`/api/personas/${encodeURIComponent(id)}`).then((r) => r.persona));
+    return orNull(this.api.getPersona(id));
   }
 
   /** Create a persona (the caller names its id); a `systemPrompt` is saved to its prompt file. */
   async createPersona(config: PersonaConfig): Promise<PersonaConfig> {
-    const r = await this.request<{ persona: PersonaConfig }>('/api/personas', { method: 'POST', body: JSON.stringify(config) });
-    return r.persona;
+    return this.api.savePersona(config);
   }
 
-  async updatePersona(id: string, updates: Partial<PersonaConfig>): Promise<PersonaConfig | null> {
-    return orNull(
-      this.request<{ persona: PersonaConfig }>(`/api/personas/${encodeURIComponent(id)}`, {
-        method: 'PUT',
-        body: JSON.stringify(updates),
-      }).then((r) => r.persona),
-    );
+  /** Change some of a persona's fields (`null` removes one); null when there is none by that id. */
+  async updatePersona(id: string, updates: RecordUpdates<PersonaConfig>): Promise<PersonaConfig | null> {
+    return orNull(this.api.updatePersona(id, updates));
   }
 
   async deletePersona(id: string): Promise<boolean> {
-    return (await orNull(this.request(`/api/personas/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(() => true))) ?? false;
+    return (await orNull(this.api.deletePersona(id).then(() => true))) ?? false;
   }
 
   async duplicatePersona(id: string, newName?: string): Promise<PersonaConfig | null> {
-    return orNull(
-      this.request<{ persona: PersonaConfig }>(`/api/personas/${encodeURIComponent(id)}/duplicate`, {
-        method: 'POST',
-        body: JSON.stringify(newName ? { newName } : {}),
-      }).then((r) => r.persona),
-    );
+    return orNull(this.api.duplicatePersona(id, newName));
   }
 
   /** The persona's system prompt (from its prompt file or inline), or null when it has none. */
   async getPersonaPrompt(id: string): Promise<string | null> {
-    return orNull(this.request<{ prompt: string }>(`/api/personas/${encodeURIComponent(id)}/prompt`).then((r) => r.prompt));
+    return orNull(this.api.getPersonaPrompt(id));
   }
 
   async exportPersona(id: string): Promise<string> {
-    return (await this.request<{ json: string }>(`/api/personas/${encodeURIComponent(id)}/export`)).json;
+    return this.api.exportPersona(id);
   }
 
   async importPersona(json: string): Promise<PersonaConfig> {
-    const r = await this.request<{ persona: PersonaConfig }>('/api/personas/import', { method: 'POST', body: JSON.stringify({ json }) });
-    return r.persona;
+    return this.api.importPersona(json);
   }
 
   // ---- projects and tasks ----
@@ -428,46 +324,25 @@ export class ServerClient {
    * is legal and must not read as "unknown project".
    */
   async listProjects(opts: { includeArchived?: boolean } = {}): Promise<ProjectWithTasks[]> {
-    const query = opts.includeArchived ? '?includeArchived=1' : '';
-    const r = await this.request<{ projects: ProjectWithTasks[] }>(`/api/projects${query}`);
-    return r.projects ?? [];
+    return (await this.api.listProjects(opts.includeArchived)) ?? [];
   }
 
   /** Creates the project and its built-in `Default` task in one call. */
   async createProject(input: { name: string; description?: string; defaultDirectory?: string }): Promise<ProjectWithTasks> {
-    const r = await this.request<{ project: ProjectWithTasks; tasks: Task[] }>('/api/projects', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    });
-    return { ...r.project, tasks: r.tasks ?? [] };
+    return this.api.createProject(input.name, input.description, input.defaultDirectory);
   }
 
-  async createTask(
-    projectId: string,
-    input: { name: string; description?: string },
-  ): Promise<Task> {
-    const r = await this.request<{ task: Task }>(
-      `/api/projects/${encodeURIComponent(projectId)}/tasks`,
-      { method: 'POST', body: JSON.stringify(input) },
-    );
-    return r.task;
+  async createTask(projectId: string, input: { name: string; description?: string }): Promise<Task> {
+    return this.api.createTask(projectId, input.name, input.description);
   }
 
   /** `defaultDirectory: ''` clears the directory a chat filed under the project opens in. */
   async updateProject(id: string, changes: ScopeChanges & { defaultDirectory?: string }): Promise<Project> {
-    const r = await this.request<{ project: Project }>(`/api/projects/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify(changes),
-    });
-    return r.project;
+    return this.api.updateProject(id, changes);
   }
 
   async updateTask(id: string, changes: ScopeChanges): Promise<Task> {
-    const r = await this.request<{ task: Task }>(`/api/tasks/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      body: JSON.stringify(changes),
-    });
-    return r.task;
+    return this.api.updateTask(id, changes);
   }
 
   /**
@@ -478,17 +353,16 @@ export class ServerClient {
    * entries.
    */
   async deleteProject(id: string, opts: { force?: boolean } = {}): Promise<ScopeDeletionResult> {
-    return this.request<ScopeDeletionResult>(
-      `/api/projects/${encodeURIComponent(id)}${opts.force ? '?force=1' : ''}`,
-      { method: 'DELETE' },
-    );
+    return this.api.deleteProject(id, opts);
+  }
+
+  /** Deletions that stopped part-way; the same DELETE finishes one, also after its registry entry is gone. */
+  async listPendingDeletions(): Promise<PendingDeletion[]> {
+    return this.api.listPendingDeletions();
   }
 
   async deleteTask(id: string, opts: { force?: boolean } = {}): Promise<ScopeDeletionResult> {
-    return this.request<ScopeDeletionResult>(
-      `/api/tasks/${encodeURIComponent(id)}${opts.force ? '?force=1' : ''}`,
-      { method: 'DELETE' },
-    );
+    return this.api.deleteTask(id, opts);
   }
 
   // ---- sessions ----
@@ -499,25 +373,15 @@ export class ServerClient {
    * General / Default.
    */
   async listRecentChats(limit = 50): Promise<RecentChatSummary[]> {
-    const r = await this.request<{ sessions: RecentChatSummary[] }>(
-      `/api/chat-history/sessions?limit=${encodeURIComponent(String(limit))}`,
-    );
-    return r.sessions ?? [];
+    return (await this.api.getRecentChats(limit)) ?? [];
   }
 
   async createSession(params: CreateSessionParams): Promise<string> {
-    const r = await this.request<{ sessionId: string }>('/api/agent-sessions', {
-      method: 'POST',
-      body: JSON.stringify(params),
-    });
-    return r.sessionId;
+    return this.api.createSession(params);
   }
 
-  async getSession(id: string): Promise<SessionSnapshotLike> {
-    const r = await this.request<{ session: SessionSnapshotLike }>(
-      `/api/agent-sessions/${encodeURIComponent(id)}`,
-    );
-    return r.session;
+  async getSession(id: string): Promise<SessionSnapshot> {
+    return this.api.getSession(id);
   }
 
   /**
@@ -525,24 +389,16 @@ export class ServerClient {
    * the array (10 files, 8 MB each, 20 MB in all) and answers 400 otherwise.
    */
   async sendMessage(id: string, content: string, attachments?: SessionAttachment[]): Promise<void> {
-    await this.request(`/api/agent-sessions/${encodeURIComponent(id)}/messages`, {
-      method: 'POST',
-      body: JSON.stringify(attachments && attachments.length > 0 ? { content, attachments } : { content }),
-    });
+    await this.api.sendMessage(id, content, attachments);
   }
 
-  async provideInput(id: string, payload: Record<string, unknown>): Promise<void> {
-    await this.request(`/api/agent-sessions/${encodeURIComponent(id)}/input`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
+  /** Answer the question a session waits on: the option chosen, and the parameters it asked for. */
+  async provideInput(id: string, option: string, params?: Record<string, unknown>): Promise<void> {
+    await this.api.provideInput(id, option, params);
   }
 
   async interrupt(id: string, reason?: string): Promise<void> {
-    await this.request(`/api/agent-sessions/${encodeURIComponent(id)}/interrupt`, {
-      method: 'POST',
-      body: JSON.stringify({ reason }),
-    });
+    await this.api.interruptSession(id, reason);
   }
 
   /**
@@ -589,43 +445,82 @@ export class ServerClient {
   }
 
   /**
-   * Server-sent frames from `path`, reconnecting with `Last-Event-ID` (when
-   * the frames carry numeric ids) until `signal` aborts. A 400, 403 or 404 is
-   * thrown: retrying would get the same answer.
+   * Server-sent frames from `path`, through api-client's `openSseStream`
+   * (reconnecting with `Last-Event-ID` and a growing delay), until `signal`
+   * aborts. Only a server that cannot be reached or answers 5xx, 408 or 429
+   * is retried. Anything else is thrown, since retrying would get the same
+   * answer: a 400, 403 or 404; a key refused even after one fresh login
+   * (401); and a server that cannot be found or started.
    */
   private async *sse(path: string, signal?: AbortSignal): AsyncGenerator<SseFrame, void, void> {
-    let lastEventId: number | undefined;
-    let reconnectDelay = 250;
+    // Discovery and a refused key surface here, before any stream is opened.
+    await this.login();
+    if (signal?.aborted) return;
 
-    while (!signal?.aborted) {
-      const headers: Record<string, string> = { accept: 'text/event-stream' };
-      if (lastEventId !== undefined) headers['last-event-id'] = String(lastEventId);
-      try {
-        const res = await this.authenticatedFetch(path, { headers, signal });
-        if (!res.ok || !res.body) {
-          throw new ApiError(`stream failed: HTTP ${res.status}`, res.status);
-        }
+    const frames: SseFrame[] = [];
+    let failure: unknown;
+    let ended = false;
+    let wake: (() => void) | undefined;
+    const notify = () => {
+      wake?.();
+      wake = undefined;
+    };
+    const end = (err?: unknown) => {
+      if (err !== undefined) failure ??= err;
+      ended = true;
+      stream.close();
+      notify();
+    };
+    // One fresh login per refusal; a second 401 in a row means the key itself is refused.
+    let loggedInAgain = false;
 
-        reconnectDelay = 250;
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder();
-        const frameDecoder = new SseFrameDecoder();
-        while (!signal?.aborted) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          for (const frame of frameDecoder.push(decoder.decode(value, { stream: true }))) {
-            if (frame.id && /^\d+$/.test(frame.id)) lastEventId = Number(frame.id);
-            yield frame;
+    const stream = openSseStream(
+      () => `${this.baseUrl}${path}`,
+      {
+        fetchImpl: (input, init) => fetch(input, {
+          ...init,
+          headers: this.headers({ ...(init?.headers as Record<string, string> | undefined) }),
+        }),
+        isTerminal: (status) => !isRetryableStatus(status),
+        onOpen: () => {
+          loggedInAgain = false;
+        },
+        onUnauthorized: async () => {
+          if (loggedInAgain) return false;
+          loggedInAgain = true;
+          this.invalidateLogin();
+          try {
+            await this.login();
+            return true;
+          } catch (err) {
+            failure ??= err;
+            return false;
           }
-        }
-      } catch (error) {
-        if (signal?.aborted || isAbortError(error)) return;
-        if (error instanceof ApiError && [400, 403, 404].includes(error.status)) throw error;
+        },
+        onTerminal: (status) => end(new ApiError(`stream failed: HTTP ${status}`, status)),
+        onError: (err) => {
+          if (!isRetryableStreamError(err)) end(err);
+        },
+      },
+      (frame) => {
+        frames.push(frame);
+        notify();
+      },
+    );
+    const onAbort = () => end();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      for (;;) {
+        while (frames.length > 0) yield frames.shift()!;
+        if (ended || signal?.aborted) break;
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+        });
       }
-
-      if (signal?.aborted) return;
-      await abortableDelay(reconnectDelay, signal);
-      reconnectDelay = Math.min(reconnectDelay * 2, 5_000);
+      if (failure !== undefined && !signal?.aborted) throw failure;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+      stream.close();
     }
   }
 
@@ -633,12 +528,8 @@ export class ServerClient {
 
   /** On-demand compaction of a chat's context. `ok: false` says why nothing was done. */
   async compactSession(id: string): Promise<{ ok: boolean; message: string }> {
-    const res = await this.authenticatedFetch(`/api/agent-sessions/${encodeURIComponent(id)}/compact`, { method: 'POST' });
-    const body = (await res.json().catch(() => null)) as { ok?: boolean; message?: string; error?: string } | null;
-    // 409 carries the reason the compaction was refused; it is an answer, not a failure.
-    if (res.status === 409 && body && typeof body.message === 'string') return { ok: false, message: body.message };
-    if (!res.ok) throw new ApiError(body?.error ?? `HTTP ${res.status}`, res.status, body);
-    return { ok: body?.ok ?? true, message: body?.message ?? '' };
+    const result = await this.api.compactSession(id);
+    return { ok: result?.ok ?? true, message: result?.message ?? '' };
   }
 
   /**
@@ -650,59 +541,37 @@ export class ServerClient {
     id: string,
     change: { connectionId?: string; model?: string | null; effort?: string | null; note?: string },
   ): Promise<{ ok: true; connectionId?: string; model?: string; effort?: string; continued: boolean }> {
-    return this.request(`/api/agent-sessions/${encodeURIComponent(id)}/connection`, {
-      method: 'PATCH',
-      body: JSON.stringify({
-        ...(change.connectionId ? { connectionId: change.connectionId } : {}),
-        ...(change.model !== undefined ? { model: change.model } : {}),
-        ...(change.effort !== undefined ? { effort: change.effort } : {}),
-        ...(change.note ? { note: change.note } : {}),
-      }),
-    });
+    const { connectionId, ...options } = change;
+    return this.api.switchSessionConnection(id, connectionId, options);
   }
 
   /** Set, change or clear (`off`) a top-level chat's goal. */
   async setGoal(id: string, change: { state: GoalState | 'off'; text?: string }): Promise<ChatGoal | null> {
-    const r = await this.request<{ goal: ChatGoal | null }>(`/api/agent-sessions/${encodeURIComponent(id)}/goal`, {
-      method: 'PUT',
-      body: JSON.stringify(change),
-    });
-    return r.goal ?? null;
+    return (await this.api.setSessionGoal(id, change)) ?? null;
   }
 
   /** Resume an interrupted workflow run from its saved snapshot. */
   async resumeWorkflow(id: string): Promise<void> {
-    await this.request(`/api/agent-sessions/${encodeURIComponent(id)}/resume`, { method: 'POST', body: '{}' });
+    await this.api.resumeSession(id);
   }
 
   /** Delete a session, live or stored (a chat or a workflow run). */
   async deleteSession(id: string): Promise<void> {
-    await this.request(`/api/agent-sessions/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    await this.api.deleteSession(id);
   }
 
   async setTitle(id: string, title: string): Promise<string> {
-    const r = await this.request<{ title: string }>(`/api/chat-history/sessions/${encodeURIComponent(id)}/title`, {
-      method: 'PUT',
-      body: JSON.stringify({ title }),
-    });
-    return r.title;
+    return this.api.setChatTitle(id, title);
   }
 
   /** Have the default native connection's model title the chat. */
   async generateTitle(id: string): Promise<string> {
-    const r = await this.request<{ title: string }>(`/api/chat-history/sessions/${encodeURIComponent(id)}/title`, {
-      method: 'POST',
-    });
-    return r.title;
+    return this.api.generateChatTitle(id);
   }
 
   /** Repoint where a chat's file and shell tools work; applies from its next turn. */
   async setWorkingDirectory(id: string, directory: string): Promise<string> {
-    const r = await this.request<{ directory: string }>(
-      `/api/chat-history/sessions/${encodeURIComponent(id)}/working-directory`,
-      { method: 'PATCH', body: JSON.stringify({ directory }) },
-    );
-    return r.directory;
+    return this.api.setSessionWorkingDirectory(id, directory);
   }
 
   /** The steps of a subagent run the outline replay folded (`collapsed: {fromSeq, toSeq}`). */
@@ -712,178 +581,155 @@ export class ServerClient {
     fromSeq: number,
     toSeq: number,
   ): Promise<{ events: Array<{ seq: number; event: SessionEvent }>; omitted: number }> {
-    const query = new URLSearchParams({ from: String(fromSeq), to: String(toSeq) });
-    return this.request(
-      `/api/agent-sessions/${encodeURIComponent(id)}/runs/${encodeURIComponent(runId)}/events?${query.toString()}`,
-    );
+    return this.api.getRunEvents(id, runId, fromSeq, toSeq);
   }
 
   /** One event whole: a tool result or argument the outline cut short. */
   async getSessionEvent(id: string, seq: number): Promise<{ seq: number; event: SessionEvent }> {
-    return this.request(`/api/agent-sessions/${encodeURIComponent(id)}/events/${seq}`);
+    return this.api.getSessionEvent(id, seq);
   }
 
   /** The models and efforts an executor offers (Claude Code, Codex), as the server's catalog has them. */
   async getExecutorModels(executor: TaskExecutor, connectionId?: string): Promise<ExecutorModelCatalog> {
-    const query = connectionId ? `?connectionId=${encodeURIComponent(connectionId)}` : '';
-    return this.request(`/api/executors/${encodeURIComponent(executor)}/models${query}`);
+    return this.api.getExecutorModels(executor, connectionId);
   }
 
   /** Workflow runs, newest first. */
   async listRecentWorkflows(limit = 50): Promise<RecentWorkflowSummary[]> {
-    const r = await this.request<{ sessions: RecentWorkflowSummary[] }>(
-      `/api/workflow-history/sessions?limit=${encodeURIComponent(String(limit))}`,
-    );
-    return r.sessions ?? [];
+    return (await this.api.listRecentWorkflows(limit)) ?? [];
   }
 
   // ---- TODO lists (read only) ----
 
   /** The list a session works in (a delegate's is its caller's), with the lists it can look at. */
   async getTodoSnapshot(sessionId: string): Promise<TodoSnapshot> {
-    return this.request(`/api/todos?sessionId=${encodeURIComponent(sessionId)}`);
+    return this.api.getTodoSnapshot(sessionId);
   }
 
   /** One list by the address the server named for it. */
   async getTodoList(list: string): Promise<TodoSnapshot> {
-    return this.request(`/api/todos/list?list=${encodeURIComponent(list)}`);
+    return this.api.getTodoList(list);
   }
 
   // ---- deliverables and artifacts ----
 
+  /**
+   * Deliverable and artifact links name the server as it knows itself
+   * (`SYNDATIS_PUBLIC_URL`, else 127.0.0.1), so each is moved onto the
+   * address this client reached it at, where it opens.
+   */
+  private rebase(url: string): string {
+    return rebaseServerLink(url, this.baseUrl);
+  }
+
   async listDeliverables(sessionId: string): Promise<DeliverablesList> {
-    return this.request(`/api/deliverables?${new URLSearchParams({ sessionId }).toString()}`);
+    const list = await this.api.listDeliverables(sessionId);
+    return {
+      ...list,
+      folderUrl: this.rebase(list.folderUrl),
+      entries: (list.entries ?? []).map((entry) => ({ ...entry, url: this.rebase(entry.url) })),
+    };
   }
 
   async listRecentDeliverables(options: { projectId?: string; limit?: number } = {}): Promise<RecentDeliverables> {
-    const query = new URLSearchParams();
-    if (options.projectId) query.set('projectId', options.projectId);
-    if (options.limit) query.set('limit', String(options.limit));
-    const qs = query.toString();
-    return this.request(`/api/deliverables/recent${qs ? `?${qs}` : ''}`);
+    const recent = await this.api.listRecentDeliverables(options);
+    return {
+      ...recent,
+      folders: (recent.folders ?? []).map((folder) => ({ ...folder, folderUrl: this.rebase(folder.folderUrl) })),
+      entries: (recent.entries ?? []).map((entry) => ({ ...entry, url: this.rebase(entry.url) })),
+    };
   }
 
   async listArtifacts(
     options: { projectId?: string; taskId?: string; scope?: ArtifactScope; limit?: number } = {},
   ): Promise<ArtifactList> {
-    const query = new URLSearchParams();
-    if (options.projectId) query.set('projectId', options.projectId);
-    if (options.taskId) query.set('taskId', options.taskId);
-    if (options.scope) query.set('scope', options.scope);
-    if (options.limit) query.set('limit', String(options.limit));
-    const qs = query.toString();
-    return this.request(`/api/artifacts${qs ? `?${qs}` : ''}`);
+    const list = await this.api.listArtifacts(options);
+    return { ...list, artifacts: (list.artifacts ?? []).map((a) => ({ ...a, url: this.rebase(a.url) })) };
   }
 
   async getArtifactFiles(id: string): Promise<ArtifactFiles> {
-    return this.request(`/api/artifacts/files?${new URLSearchParams({ id }).toString()}`);
+    const files = await this.api.getArtifactFiles(id);
+    return { ...files, url: this.rebase(files.url), files: (files.files ?? []).map((f) => ({ ...f, url: this.rebase(f.url) })) };
   }
 
   async deleteArtifact(id: string): Promise<void> {
-    await this.request(`/api/artifacts?${new URLSearchParams({ id }).toString()}`, { method: 'DELETE' });
+    await this.api.deleteArtifact(id);
   }
 
   // ---- dashboard ----
 
   async getDashboard(hours = 24): Promise<DashboardData> {
-    return this.request(`/api/dashboard?hours=${encodeURIComponent(String(hours))}`);
+    return this.api.getDashboard(hours);
   }
 
   /** The dashboard's own coordinator chat, created on first use. */
   async getDashboardChat(): Promise<string> {
-    const r = await this.request<{ sessionId: string }>('/api/dashboard/chat', { method: 'POST', body: '{}' });
-    return r.sessionId;
+    return this.api.getDashboardChat();
   }
 
   async pauseTask(sessionId: string): Promise<TaskPauseRecord> {
-    const r = await this.request<{ pause: TaskPauseRecord }>(
-      `/api/dashboard/tasks/${encodeURIComponent(sessionId)}/pause`,
-      { method: 'POST', body: '{}' },
-    );
-    return r.pause;
+    return this.api.pauseTask(sessionId);
   }
 
   async resumeTask(sessionId: string, note?: string): Promise<void> {
-    await this.request(`/api/dashboard/tasks/${encodeURIComponent(sessionId)}/resume`, {
-      method: 'POST',
-      body: JSON.stringify(note ? { note } : {}),
-    });
+    await this.api.resumeTask(sessionId, note);
   }
 
   async getTaskStatusReport(sessionId: string): Promise<TaskStatusReport> {
-    const r = await this.request<{ report: TaskStatusReport }>(
-      `/api/dashboard/tasks/${encodeURIComponent(sessionId)}/status`,
-      { method: 'POST', body: '{}' },
-    );
-    return r.report;
+    return this.api.getTaskStatusReport(sessionId);
   }
 
   // ---- disk space ----
 
   async getDiskStatus(): Promise<DiskStatus> {
-    return this.request('/api/disk');
+    return this.api.getDiskStatus();
   }
 
   /** Save the settings given (`connectionId: null` = the default connection) and measure again. */
   async saveDiskSettings(patch: DiskConfigPatch): Promise<DiskStatus> {
-    return this.request('/api/disk/config', { method: 'PUT', body: JSON.stringify(patch) });
+    return this.api.saveDiskSettings(patch);
   }
 
   /** Measure the disks again now. */
   async checkDisk(): Promise<DiskStatus> {
-    return this.request('/api/disk/check', { method: 'POST', body: '{}' });
+    return this.api.checkDisk();
   }
 
   /** Start a cleanup now, of `device` or of the fullest disk. */
-  async startDiskCleanup(device?: string): Promise<DiskCleanupRecord> {
-    return this.request('/api/disk/cleanup', { method: 'POST', body: JSON.stringify(device ? { device } : {}) });
+  async startDiskCleanup(device?: string): Promise<Omit<DiskCleanupRecord, 'status'>> {
+    return this.api.startDiskCleanup(device);
   }
 
   // ---- connections (what the server holds: the defaults, CLI sign-in) ----
 
   /** Star a connection as the server default, or clear the star with null. */
   async setDefaultConnectionId(id: string | null): Promise<string | undefined> {
-    const r = await this.request<{ id: string | null }>('/api/connections/default', {
-      method: 'PUT',
-      body: JSON.stringify({ id }),
-    });
-    return r.id ?? undefined;
+    return (await this.api.setDefaultConnectionId(id)) ?? undefined;
   }
 
   async getDefaultNativeConnection(): Promise<NativeDefault> {
-    return this.request('/api/connections/default-native');
+    return this.api.getDefaultNativeConnection();
   }
 
   async setDefaultNativeConnectionId(id: string | null): Promise<NativeDefault> {
-    return this.request('/api/connections/default-native', { method: 'PUT', body: JSON.stringify({ id }) });
+    return this.api.setDefaultNativeConnectionId(id);
   }
 
   /** Whether a Claude Code / Codex connection is signed in, and its plan usage with `usage`. */
   async getAgentStatus(id: string, options: { usage?: boolean } = {}): Promise<AgentStatusReport> {
-    return this.request(`/api/connections/${encodeURIComponent(id)}/agent${options.usage ? '?usage=1' : ''}`);
+    return this.api.getAgentStatus(id, options);
   }
 
   async startAgentLogin(id: string): Promise<AgentLogin> {
-    const r = await this.request<{ login: AgentLogin }>(`/api/connections/${encodeURIComponent(id)}/agent/login`, {
-      method: 'POST',
-      body: '{}',
-    });
-    return r.login;
+    return this.api.startAgentLogin(id);
   }
 
   async getAgentLogin(id: string, loginId: string): Promise<AgentLogin> {
-    const r = await this.request<{ login: AgentLogin }>(
-      `/api/connections/${encodeURIComponent(id)}/agent/login/${encodeURIComponent(loginId)}`,
-    );
-    return r.login;
+    return this.api.getAgentLogin(id, loginId);
   }
 
   async cancelAgentLogin(id: string, loginId: string): Promise<AgentLogin> {
-    const r = await this.request<{ login: AgentLogin }>(
-      `/api/connections/${encodeURIComponent(id)}/agent/login/${encodeURIComponent(loginId)}`,
-      { method: 'DELETE' },
-    );
-    return r.login;
+    return this.api.cancelAgentLogin(id, loginId);
   }
 
   // ---- MCP servers ----
@@ -893,36 +739,24 @@ export class ServerClient {
   }
 
   async getMcpServer(name: string): Promise<McpServerConfig> {
-    const r = await this.request<{ server: McpServerConfig }>(`/api/mcp-servers/${encodeURIComponent(name)}`);
-    return r.server;
+    return this.api.getMcpServer(name);
   }
 
   async saveMcpServer(config: McpServerConfig): Promise<McpServerConfig> {
-    const r = await this.request<{ server: McpServerConfig }>('/api/mcp-servers', {
-      method: 'POST',
-      body: JSON.stringify(config),
-    });
-    return r.server;
+    return this.api.saveMcpServer(config);
   }
 
-  async updateMcpServer(name: string, updates: Partial<McpServerConfig>): Promise<McpServerConfig> {
-    const r = await this.request<{ server: McpServerConfig }>(`/api/mcp-servers/${encodeURIComponent(name)}`, {
-      method: 'PUT',
-      body: JSON.stringify(updates),
-    });
-    return r.server;
+  /** Change some of a server's fields; `null` removes one. */
+  async updateMcpServer(name: string, updates: RecordUpdates<McpServerConfig>): Promise<McpServerConfig> {
+    return this.api.updateMcpServer(name, updates);
   }
 
   async deleteMcpServer(name: string): Promise<void> {
-    await this.request(`/api/mcp-servers/${encodeURIComponent(name)}`, { method: 'DELETE' });
+    await this.api.deleteMcpServer(name);
   }
 
   async duplicateMcpServer(name: string, newName?: string): Promise<McpServerConfig> {
-    const r = await this.request<{ server: McpServerConfig }>(
-      `/api/mcp-servers/${encodeURIComponent(name)}/duplicate`,
-      { method: 'POST', body: JSON.stringify(newName ? { newName } : {}) },
-    );
-    return r.server;
+    return this.api.duplicateMcpServer(name, newName);
   }
 
   /**
@@ -931,64 +765,50 @@ export class ServerClient {
    * error of the call.
    */
   async testMcpServer(config: McpServerConfig): Promise<{ ok: boolean; toolCount?: number; transport?: string; error?: string }> {
-    const res = await this.authenticatedFetch('/api/mcp-servers/test', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(config),
-    });
-    const body = (await res.json().catch(() => null)) as { ok?: boolean; toolCount?: number; transport?: string; error?: string } | null;
-    if (res.status === 502) return { ok: false, error: body?.error ?? 'could not connect' };
-    if (!res.ok) throw new ApiError(body?.error ?? `HTTP ${res.status}`, res.status, body);
-    return { ok: body?.ok ?? true, toolCount: body?.toolCount, transport: body?.transport };
+    try {
+      const result = await this.api.testMcpServer(config);
+      return { ok: result?.ok ?? true, toolCount: result?.toolCount, transport: result?.transport };
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 502) return { ok: false, error: errorMessage(err.body) ?? 'could not connect' };
+      throw err;
+    }
   }
 
   // ---- the server itself ----
 
   /** `/api/health` needs no credential: it is how a client finds out a server is there. */
-  async getHealth(): Promise<ServerHealth> {
+  async getHealth(signal?: AbortSignal): Promise<ServerHealth> {
     await this.target();
-    const res = await fetch(`${this.baseUrl}/api/health`);
+    const res = await fetch(`${this.baseUrl}/api/health`, { signal });
     const body = (await res.json().catch(() => null)) as ServerHealth | null;
     if (!res.ok || !body) throw new ApiError(`health check failed: HTTP ${res.status}`, res.status, body);
     return body;
   }
 
   async getRestartStatus(): Promise<RestartStatus> {
-    return this.request('/api/system/status');
+    return this.api.getRestartStatus();
   }
 
   /** Ask the server to restart itself; it answers before it goes. */
-  async restartServer(): Promise<RestartTicket> {
-    return this.request('/api/system/restart', { method: 'POST', body: '{}' });
+  async restartServer(): Promise<ServerRestart> {
+    return this.api.restartServer();
   }
 
   /** Each queued resource (the GPU, the NPU): who holds it, for how long, and who waits. */
   async getHardwareQueue(): Promise<HardwareQueueStatus[]> {
-    const r = await this.request<{ queues: HardwareQueueStatus[] }>('/api/hardware-queue');
-    return r.queues ?? [];
+    return this.api.getHardwareQueue();
   }
 }
 
-/** The bits of a workflow config the TUI needs to prompt for parameters. */
-export interface WorkflowConfigLike {
-  name?: string;
-  description?: string;
-  iterative?: boolean;
-  /** The workflow asks to be run in descriptive mode (per-call wfDescription). */
-  descriptiveModeDefault?: boolean;
-  inputParameters?: Array<{
-    name: string;
-    type: string;
-    description?: string;
-    required?: boolean;
-    defaultValue?: unknown;
-    enum?: (string | number)[];
-    label?: string;
-  }>;
-  defaultParams?: Record<string, unknown>;
+/** A JSON body goes out as JSON: the server parses only bodies that say so. */
+function withJsonContentType(init: RequestInit = {}): RequestInit {
+  if (typeof init.body !== 'string') return init;
+  const headers = new Headers(init.headers);
+  if (!headers.has('content-type')) headers.set('content-type', 'application/json');
+  return { ...init, headers: Object.fromEntries(headers.entries()) };
 }
 
-export type SessionSnapshotLike = SessionSnapshot;
+export type { StateGraphConfig };
 
 function sessionEventFromFrame(frame: SseFrame): ServerSessionEvent | undefined {
   if (!frame.data) return undefined;
@@ -1012,29 +832,13 @@ async function orNull<T>(pending: Promise<T>): Promise<T | null> {
   }
 }
 
-function isAbortError(error: unknown): boolean {
-  return error instanceof Error && error.name === 'AbortError';
+/** A status worth waiting out: a server error, a timeout, or a rate limit. */
+function isRetryableStatus(status: number): boolean {
+  return status >= 500 || status === 408 || status === 429;
 }
 
-function abortableDelay(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) return Promise.resolve();
-  return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener('abort', () => {
-      clearTimeout(timer);
-      resolve();
-    }, { once: true });
-  });
-}
-
-/**
- * Resolve where the server is and how to authenticate, from the environment.
- * Mirrors how the other clients resolve it so one exported env var works for
- * every surface.
- */
-export function resolveServer(overrides: { url?: string; apiKey?: string } = {}): ServerClientOptions {
-  const baseUrl =
-    overrides.url ?? process.env.SYNDATIS_SERVER_URL ?? 'http://127.0.0.1:4040';
-  const apiKey = overrides.apiKey ?? process.env.SYNDATIS_API_KEY ?? '';
-  return { baseUrl, apiKey };
+/** A dropped or refused connection (fetch throws a TypeError), or a server error worth waiting out. */
+export function isRetryableStreamError(error: unknown): boolean {
+  if (error instanceof ApiError) return isRetryableStatus(error.status);
+  return error instanceof TypeError;
 }

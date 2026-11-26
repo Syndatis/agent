@@ -1,13 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
-
-import { getSessionCompletions } from './api';
 import {
   emptyNotifications,
   notificationReducer,
   type CompletionNotice,
   type NotificationAction,
   type NotificationState,
-} from './completion-notifications';
+} from '@syndatis-agent/session-view';
+import { useEffect, useRef, useState } from 'react';
+
+import { getSessionCompletions } from './api';
 
 export const COMPLETION_POLL_MS = 5000;
 

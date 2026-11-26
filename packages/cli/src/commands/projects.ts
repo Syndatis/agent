@@ -29,7 +29,7 @@ import {
   type ServerClient,
   type Task,
 } from '../lib/server-client.js';
-import { clientFor, withServerOptions, type ServerOptions } from '../lib/server-command.js';
+import { clientFor, loading, runAction, withServerOptions, type ServerOptions } from '../lib/server-command.js';
 import { resolveProject, resolveTask } from '../lib/workspace-scope.js';
 
 export function createProjectsCommand(): Command {
@@ -55,10 +55,8 @@ function createProjectsListCommand(): Command {
       .description('List projects with their tasks')
       .option('-a, --archived', 'Include archived projects and tasks'),
   ).action(async (options: ServerOptions & { archived?: boolean }) => {
-    await run(async () => {
-      const spinner = ora('Loading projects...').start();
-      const projects = await clientFor(options).listProjects({ includeArchived: options.archived });
-      spinner.stop();
+    await runAction(async () => {
+      const projects = await loading('Loading projects...', () => clientFor(options).listProjects({ includeArchived: options.archived }));
 
       if (projects.length === 0) {
         console.log(chalk.yellow('No projects found.'));
@@ -111,7 +109,7 @@ function createProjectsAddCommand(): Command {
       .option('-d, --description <text>', 'What this body of work is')
       .option('--directory <path>', 'The directory a chat filed under it opens in by default'),
   ).action(async (name: string, options: ServerOptions & { description?: string; directory?: string }) => {
-    await run(async () => {
+    await runAction(async () => {
       const spinner = ora('Creating project...').start();
       try {
         const project = await clientFor(options).createProject({
@@ -146,7 +144,7 @@ function createProjectsTaskAddCommand(): Command {
       .argument('<name>', 'Task name — the subject the sessions share')
       .option('-d, --description <text>', 'What this task covers'),
   ).action(async (project: string, name: string, options: ServerOptions & { description?: string }) => {
-    await run(async () => {
+    await runAction(async () => {
       const client = clientFor(options);
       const target = await pickProject(client, project);
       const spinner = ora('Creating task...').start();
@@ -181,7 +179,7 @@ function createProjectsArchiveCommand(verb: 'archive' | 'unarchive'): Command {
       .argument('<project>', 'Project id or name')
       .argument('[task]', 'Task id or name — without it the project itself is the target'),
   ).action(async (project: string, task: string | undefined, options: ServerOptions) => {
-    await run(async () => {
+    await runAction(async () => {
       const client = clientFor(options);
       const target = await pickProject(client, project);
       const spinner = ora(`${archived ? 'Archiving' : 'Unarchiving'}...`).start();
@@ -217,7 +215,7 @@ function createProjectsDirCommand(): Command {
       .argument('[path]', 'The directory (relative to this shell\'s); without it, show the current one')
       .option('--clear', 'Unset it'),
   ).action(async (project: string, path: string | undefined, options: ServerOptions & { clear?: boolean }) => {
-    await run(async () => {
+    await runAction(async () => {
       const client = clientFor(options);
       const target = await pickProject(client, project);
       if (!path && !options.clear) {
@@ -247,11 +245,12 @@ function createProjectsDeleteCommand(): Command {
         'Skip the confirmation. The knowledge base is still asked about separately if it is unreachable.',
       ),
   ).action(async (project: string, task: string | undefined, options: ServerOptions & { yes?: boolean }) => {
-    await run(async () => {
+    await runAction(async () => {
       const client = clientFor(options);
-      const target = await pickProject(client, project);
-      const doomed = task ? pickTask(target, task) : target;
       const kind = task ? 'task' : 'project';
+      // A deletion that stopped after the registry step is still finished from
+      // the server's record, though the registry no longer names it.
+      const doomed = await pickDoomed(client, project, task);
       const movedTo = task ? `the project's Default task` : 'General / Default';
 
       if (!options.yes) {
@@ -279,16 +278,22 @@ function createProjectsDeleteCommand(): Command {
         task ? client.deleteTask(doomed.id, { force }) : client.deleteProject(doomed.id, { force });
 
       const spinner = ora(`Deleting ${kind}...`).start();
-      let result: ScopeDeletionResult;
+      let result: DeletionAnswer;
       try {
         result = await remove(false);
       } catch (error) {
         spinner.stop();
-        // 503 means the purge could not run and NOTHING was removed. Retrying
-        // with force=1 deletes the grouping and leaves its knowledge behind —
-        // a different decision from the one already answered above, so it gets
-        // its own question.
-        if (!(error instanceof ApiError) || error.status !== 503) throw error;
+        // A deletion that stopped part-way (500) names what is gone; the same
+        // command finishes it.
+        if (error instanceof ApiError && isPartialDeletion(error.body)) {
+          throw new Error(`${error.message}\nRun the same command again to finish the deletion.`);
+        }
+        // An unreachable knowledge base (503) means the purge could not run
+        // and nothing was removed. Retrying with force=1 deletes the grouping
+        // and leaves its knowledge behind: a different decision from the one
+        // already answered above, so it gets its own question. Any other
+        // store's refusal is reported as it is.
+        if (!(error instanceof ApiError) || error.status !== 503 || refusalReason(error.body) !== 'knowledge_unavailable') throw error;
         console.log(chalk.yellow(`\n${error.message}\n`));
         const { orphan } = await inquirer.prompt<{ orphan: boolean }>([
           {
@@ -317,13 +322,46 @@ function createProjectsDeleteCommand(): Command {
   });
 }
 
-function reportDeletion(kind: string, name: string, result: ScopeDeletionResult): void {
-  console.log(chalk.green(`\n✓ Deleted ${kind}: ${name}`));
-  console.log(`    Knowledge entries destroyed: ${chalk.yellow(String(result.knowledgeDeleted))}`);
-  console.log(
-    `    Sessions moved: ${chalk.yellow(String(result.sessionsReassigned))} → ` +
-      `${result.movedTo.projectId} / ${result.movedTo.taskId}\n`,
-  );
+/** A finished deletion, as the server answers it (the counts past api-client's type are optional). */
+type DeletionAnswer = ScopeDeletionResult & {
+  rulesDeleted?: number;
+  artifactsDeleted?: number;
+  todosDeleted?: number;
+  todosKept?: Array<{ list: string }>;
+  attempts?: number;
+  countsIncomplete?: boolean;
+  recordError?: string;
+};
+
+function isPartialDeletion(body: unknown): boolean {
+  return Boolean(body && typeof body === 'object' && (body as { partial?: unknown }).partial === true);
+}
+
+function refusalReason(body: unknown): string | undefined {
+  const reason = body && typeof body === 'object' ? (body as { reason?: unknown }).reason : undefined;
+  return typeof reason === 'string' ? reason : undefined;
+}
+
+export function deletionReport(kind: string, name: string, result: DeletionAnswer): string {
+  const count = (n: number | undefined) => chalk.yellow(String(n ?? 0));
+  const lines = [chalk.green(`\n✓ Deleted ${kind}: ${name}${result.attempts && result.attempts > 1 ? ` (finished on attempt ${result.attempts})` : ''}`)];
+  lines.push(`    Knowledge entries destroyed: ${count(result.knowledgeDeleted)}`);
+  if (result.rulesDeleted !== undefined) lines.push(`    Project rules deleted: ${count(result.rulesDeleted)}`);
+  if (result.artifactsDeleted !== undefined) lines.push(`    Artifacts deleted: ${count(result.artifactsDeleted)}`);
+  if (result.todosDeleted !== undefined) lines.push(`    TODO lists removed: ${count(result.todosDeleted)}`);
+  if (result.todosKept?.length) {
+    lines.push(`    TODO lists kept (a run that can still come back is bound into them): ${result.todosKept.map((k) => k.list).join(', ')}`);
+  }
+  lines.push(`    Sessions moved: ${count(result.sessionsReassigned)} → ${result.movedTo.projectId} / ${result.movedTo.taskId}`);
+  if (result.countsIncomplete) lines.push(chalk.dim('    An earlier attempt removed more than these counts show.'));
+  if (result.recordError) {
+    lines.push(chalk.yellow(`    The server could not update its record of the deletion (${result.recordError}); run the command once more to clear it.`));
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+function reportDeletion(kind: string, name: string, result: DeletionAnswer): void {
+  console.log(deletionReport(kind, name, result));
 }
 
 // ===============================================================================================
@@ -345,17 +383,22 @@ function pickTask(project: ProjectWithTasks, needle: string): Task {
   return resolveTask(project.tasks, needle, `project '${project.name}'`);
 }
 
-async function run(body: () => Promise<void>): Promise<void> {
+/**
+ * What `projects delete` deletes: a project or task the registry names, or
+ * else a deletion the server holds as pending (it stopped after the registry
+ * step), matched by id or name.
+ */
+export async function pickDoomed(client: ServerClient, project: string, task: string | undefined): Promise<{ id: string; name: string }> {
+  const projects = await client.listProjects({ includeArchived: true });
   try {
-    await body();
+    const target = resolveProject(projects, project);
+    return task ? pickTask(target, task) : target;
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.error(chalk.red(`\n❌ Error: ${message}\n`));
-    if (error instanceof ApiError && error.status === 401) {
-      console.error(
-        chalk.dim('  hint: export SYNDATIS_API_KEY=<an active key> (see ~/.synagent/api_keys.sqlite)\n'),
-      );
-    }
-    process.exit(1);
+    const pending = await client.listPendingDeletions().catch(() => []);
+    const kind = task ? 'task' : 'project';
+    const needle = (task ?? project).trim().toLowerCase();
+    const hits = pending.filter((d) => d.kind === kind && (d.id.toLowerCase() === needle || d.name.trim().toLowerCase() === needle));
+    if (hits.length === 1) return hits[0];
+    throw error;
   }
 }

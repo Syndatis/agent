@@ -1,18 +1,18 @@
 /**
  * Files attached to a chat message, read from disk and checked against the
  * limits the server enforces on `POST /api/agent-sessions/:id/messages`
- * (`validateAttachments` in the server's `sessionsRoutes.ts`): images and
- * audio only, 10 files, 8 MB each, 20 MB in all. Checking here first names
- * the file at fault before anything is sent.
+ * (session-view's `ATTACHMENT_LIMITS` and `ACCEPTED_ATTACHMENT_TYPES`):
+ * images and audio only, 10 files, 8 MB each, 20 MB in all. Checking here
+ * first names the file at fault before anything is sent.
  */
 import { readFile, stat } from 'node:fs/promises';
 import { basename, extname, resolve } from 'node:path';
 
-import type { SessionAttachment } from '@syndatis-agent/session-view';
+import { ACCEPTED_ATTACHMENT_TYPES, ATTACHMENT_LIMITS, type SessionAttachment } from '@syndatis-agent/session-view';
 
-export const MAX_ATTACHMENTS = 10;
-export const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
-export const MAX_ATTACHMENT_TOTAL_BYTES = 20 * 1024 * 1024;
+export const MAX_ATTACHMENTS = ATTACHMENT_LIMITS.files;
+export const MAX_ATTACHMENT_BYTES = ATTACHMENT_LIMITS.fileBytes;
+export const MAX_ATTACHMENT_TOTAL_BYTES = ATTACHMENT_LIMITS.totalBytes;
 
 /** File extension → the MIME type the server accepts for it. */
 const MIME_BY_EXTENSION: Record<string, string> = {
@@ -28,8 +28,10 @@ const MIME_BY_EXTENSION: Record<string, string> = {
   '.oga': 'audio/ogg',
 };
 
+/** The MIME type a file is sent as, when the server accepts that type. */
 export function attachmentMimeType(path: string): string | undefined {
-  return MIME_BY_EXTENSION[extname(path).toLowerCase()];
+  const mimeType = MIME_BY_EXTENSION[extname(path).toLowerCase()];
+  return mimeType && ACCEPTED_ATTACHMENT_TYPES.includes(mimeType) ? mimeType : undefined;
 }
 
 /** A file read for sending, with its size, so a list of them can be shown. */

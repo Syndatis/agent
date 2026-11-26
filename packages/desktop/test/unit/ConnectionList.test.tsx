@@ -38,8 +38,8 @@ describe('ConnectionList', () => {
   });
 
   it('pins a text connection as the native default, never a CLI one, and says what is used meanwhile', () => {
-    // sess_1000000000000_00000000: the star was on Claude Code, nothing was
-    // pinned, and every title went to the first text connection on disk.
+    // The star is on Claude Code and nothing is pinned, so titles go to the
+    // first text connection on disk: the line must say so.
     const connections = [
       { id: 'cc', name: 'Opus', provider: 'claude-code' },
       { id: 'mistral', name: 'Mistral', provider: 'mistral', model: 'large' },

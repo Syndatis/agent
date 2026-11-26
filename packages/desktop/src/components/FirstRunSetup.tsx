@@ -21,9 +21,7 @@ interface FirstRunSetupProps {
  * sign-in with the stored credentials fails. It verifies before it hands
  * off: the address must answer on `/api/health`, and the key must be
  * accepted by `POST /api/sessions`. A blank key is tried too, since a
- * server may not require one; when it does, that is said here rather than
- * by the app bouncing straight back to this screen with nothing to show —
- * which is what it used to do.
+ * server may not require one; when it does, this screen says so.
  */
 export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({ onComplete, defaultUrl, error: initialError }) => {
   const [url, setUrl] = useState<string>(defaultUrl ?? '');
@@ -42,7 +40,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({ onComplete, defaul
     try {
       new URL(trimmed);
     } catch {
-      setError('Please enter a full URL, e.g. http://192.168.0.10:4040');
+      setError('Please enter a full URL, e.g. http://192.0.2.10:4040');
       return;
     }
 
@@ -112,7 +110,7 @@ export const FirstRunSetup: React.FC<FirstRunSetupProps> = ({ onComplete, defaul
             type="url"
             value={url}
             onChange={(e) => setUrl(e.target.value)}
-            placeholder="http://192.168.0.10:4040"
+            placeholder="http://192.0.2.10:4040"
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}

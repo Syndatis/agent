@@ -1,10 +1,11 @@
 import type { ConnectionConfig } from '@syndatis-agent/core/types';
-import { isConnectionActive, isTextConnection } from '@syndatis-agent/core/types/connection';
+import { usableTextConnections } from '@syndatis-agent/core/types/connection';
 import type { ExecutionSettings, TaskExecutor, WorkStatus, WorkspaceActivity } from '@syndatis-agent/session-view';
+import { serverDate, serverTimeMs } from '@syndatis-agent/session-view';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
-  createAgentSession, createProject, createTask, getConnections, getWorkspaceOverview,
+  createAgentSession, createTask, getConnections, getWorkspaceOverview,
   sendSessionMessage, setProjectDirectory, updateWorkStatus,
   type Project, type Task, type WorkspaceOverviewData, type WorkspaceScope,
 } from '../lib/api';
@@ -54,7 +55,7 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
   useEffect(() => setTaskId(''), [projectId]);
   const [archived, setArchived] = useState(false);
   const [launching, setLaunching] = useState(false);
-  const [creating, setCreating] = useState<'task' | null>(null);
+  const [creatingTask, setCreatingTask] = useState(false);
   const [editing, setEditing] = useState<{ kind: 'projects' | 'tasks'; item: Project | Task }>();
   // Inline editor for the focused project's default directory.
   const [editingDir, setEditingDir] = useState(false);
@@ -90,7 +91,7 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
   // Most-recently-active task first; a task with no sessions sorts to the end.
   const lastActivity = (id: string) => (data?.sessions ?? [])
     .filter((s) => s.taskId === id)
-    .reduce((max, s) => Math.max(max, timeValue(s.updatedAt)), 0);
+    .reduce((max, s) => Math.max(max, serverTimeMs(s.updatedAt)), 0);
   const tasks = (project?.tasks.filter((t) => archived || !t.archived) ?? [])
     .slice()
     .sort((a, b) => lastActivity(b.id) - lastActivity(a.id) || a.name.localeCompare(b.name));
@@ -153,7 +154,7 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
             {hasChildren && <span className={styles.sessionSize} title={`${subtree} session${subtree === 1 ? '' : 's'} spawned from this one`}>{subtree}</span>}
             <Badge status={session.status} /><time>{formatTime(session.updatedAt)}</time>
           </div>
-          <p>{session.summary || (busy(session) ? 'Working — open the session for live activity.' : 'No assistant response recorded yet.')}</p>
+          <p>{plainSummary(session.summary) || (busy(session) ? 'Working — open the session for live activity.' : 'No assistant response recorded yet.')}</p>
           <small>{data?.projects.find((p) => p.id === session.projectId)?.name ?? session.projectId} / {data?.projects.flatMap((p) => p.tasks).find((t) => t.id === session.taskId)?.name ?? session.taskId}{session.projectDirectory ? ` · ${session.projectDirectory}` : ''}</small>
         </button>,
       ];
@@ -206,7 +207,7 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
         <small>Chats started for this project open here. Each session can still be repointed individually.</small>
       </section>}
       {project && <section>
-        <div className={styles.sectionHeading}><h3>Tasks</h3><div><button onClick={() => setTaskId('')} disabled={!taskId}>Show all sessions</button><button onClick={() => setCreating('task')}>+ New task</button></div></div>
+        <div className={styles.sectionHeading}><h3>Tasks</h3><div><button onClick={() => setTaskId('')} disabled={!taskId}>Show all sessions</button><button onClick={() => setCreatingTask(true)}>+ New task</button></div></div>
         <div className={styles.taskGrid}>{tasks.map((task) => {
           const activity = data?.sessions.filter((s) => s.taskId === task.id) ?? [];
           return <article key={task.id} className={`${styles.taskCard} ${taskId === task.id ? styles.selected : ''}`}>
@@ -238,7 +239,7 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
       <footer className={styles.refresh}>Refreshes every 5 seconds · {data ? `Updated ${formatTime(data.generatedAt)}` : 'Connecting…'} <button onClick={() => void refresh()}>Refresh now</button></footer>
     </main>
     {launching && <CodingLaunch projects={projects} projectId={projectId} taskId={taskId} onClose={() => setLaunching(false)} onCreated={(id) => { setLaunching(false); onOpenSession(id); }} />}
-    {creating && <CreateGrouping kind={creating} projectId={projectId} onClose={() => setCreating(null)} onCreated={async (id) => { setTaskId(id); setCreating(null); await refresh(); }} />}
+    {creatingTask && <CreateTask projectId={projectId} onClose={() => setCreatingTask(false)} onCreated={async (id) => { setTaskId(id); setCreatingTask(false); await refresh(); }} />}
     {editing && <StatusEditor key={editing.item.id} {...editing} onClose={() => setEditing(undefined)} onSaved={async () => { setEditing(undefined); await refresh(); }} />}
   </section>;
 }
@@ -269,14 +270,14 @@ function StatusEditor({ item, kind, onClose, onSaved }: { item: Project | Task; 
   </form></Modal>;
 }
 
-function CreateGrouping({ kind, projectId, onClose, onCreated }: { kind: 'project' | 'task'; projectId: string; onClose: () => void; onCreated: (id: string) => Promise<void> }) {
+function CreateTask({ projectId, onClose, onCreated }: { projectId: string; onClose: () => void; onCreated: (id: string) => Promise<void> }) {
   const [name, setName] = useState(''); const [description, setDescription] = useState(''); const [error, setError] = useState(''); const [saving, setSaving] = useState(false);
-  return <Modal title={`New ${kind}`} onClose={onClose}><form className={styles.form} onSubmit={async (e) => {
+  return <Modal title="New task" onClose={onClose}><form className={styles.form} onSubmit={async (e) => {
     e.preventDefault(); setSaving(true);
-    try { const result = kind === 'project' ? await createProject(name, description) : await createTask(projectId, name, description); await onCreated(result.id); }
+    try { const result = await createTask(projectId, name, description); await onCreated(result.id); }
     catch (err) { setError(message(err)); } finally { setSaving(false); }
   }}><label>Name<input required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} /></label><label>Description<textarea maxLength={500} value={description} onChange={(e) => setDescription(e.target.value)} /></label>
-    {error && <p role="alert">{error}</p>}<button className={styles.primary} disabled={saving}>Create {kind}</button></form></Modal>;
+    {error && <p role="alert">{error}</p>}<button className={styles.primary} disabled={saving}>Create task</button></form></Modal>;
 }
 
 function CodingLaunch({ projects, projectId: initialProject, taskId: initialTask, onClose, onCreated }: { projects: WorkspaceOverviewData['projects']; projectId: string; taskId: string; onClose: () => void; onCreated: (id: string) => void }) {
@@ -284,9 +285,9 @@ function CodingLaunch({ projects, projectId: initialProject, taskId: initialTask
   const [settings, setSettings] = useState<ExecutionSettings>({});
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [connectionId, setConnectionId] = useState('');
-  useEffect(() => { let alive = true; getConnections().then((rows) => { if (alive) setConnections(rows.filter((c) => isTextConnection(c) && isConnectionActive(c))); }).catch((err) => { if (alive) setError(message(err)); }); return () => { alive = false; }; }, []);
-  const [projectId, setProjectId] = useState(initialProject || 'general');
-  const [taskId, setTaskId] = useState(initialTask || `${initialProject || 'general'}:default`);
+  useEffect(() => { let alive = true; getConnections().then((rows) => { if (alive) setConnections(usableTextConnections(rows)); }).catch((err) => { if (alive) setError(message(err)); }); return () => { alive = false; }; }, []);
+  const [projectId, setProjectId] = useState(initialProject || GENERAL_PROJECT_ID);
+  const [taskId, setTaskId] = useState(initialTask || defaultTaskId(initialProject || GENERAL_PROJECT_ID));
   const [directory, setDirectory] = useState(''); const [prompt, setPrompt] = useState('');
   const [access, setAccess] = useState<'read-only' | 'workspace-write'>('read-only');
   const [error, setError] = useState(''); const [starting, setStarting] = useState(false);
@@ -307,7 +308,7 @@ function CodingLaunch({ projects, projectId: initialProject, taskId: initialTask
     <fieldset disabled={starting || !!createdId}>
     <ExecutionSelector executor={executor} onExecutorChange={setExecutor} settings={settings} onChange={setSettings} connections={connections} connectionId={connectionId} onConnectionChange={setConnectionId} />
     {executor !== 'syndatis' && <label>Access<select value={access} onChange={(e) => setAccess(e.target.value as typeof access)}><option value="read-only">Read only</option><option value="workspace-write">Allow workspace changes</option></select></label>}
-    <div className={styles.fields}><label>Project<select value={projectId} onChange={(e) => { setProjectId(e.target.value); setTaskId(`${e.target.value}:default`); }}>{projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+    <div className={styles.fields}><label>Project<select value={projectId} onChange={(e) => { setProjectId(e.target.value); setTaskId(defaultTaskId(e.target.value)); }}>{projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
     <label>Task<select value={taskId} onChange={(e) => setTaskId(e.target.value)}>{tasks.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></label></div>
     <label htmlFor="coding-directory">Working directory on server</label><DirectoryPicker id="coding-directory" value={directory} onChange={setDirectory} />
     </fieldset>
@@ -319,18 +320,19 @@ function CodingLaunch({ projects, projectId: initialProject, taskId: initialTask
   </form></Modal>;
 }
 
-function parseTime(value: string): Date {
-  return new Date(value.includes('T') ? value : value.replace(' ', 'T') + 'Z');
-}
-
-/** Milliseconds for sorting; 0 when the timestamp is missing or unparseable. */
-function timeValue(value: string | undefined): number {
-  if (!value) return 0;
-  const ms = parseTime(value).getTime();
-  return Number.isNaN(ms) ? 0 : ms;
+/**
+ * A response's opening lines as plain text: the list shows two lines of it, and
+ * markdown marks (`**`, backticks, `#`, link targets) read as noise there.
+ */
+function plainSummary(text: string | undefined): string {
+  if (!text) return '';
+  return text
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/(\*\*|`)/g, '');
 }
 
 function formatTime(value: string): string {
-  const date = parseTime(value);
+  const date = serverDate(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
 }

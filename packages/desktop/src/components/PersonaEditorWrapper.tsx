@@ -6,135 +6,109 @@
  */
 import type { PersonaConfig } from '@syndatis-agent/core/services/PersonaService';
 import type { ConnectionConfig } from '@syndatis-agent/core/types';
-import React, { lazy, useCallback, useEffect, useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 
+import { useEntityEditor } from '../hooks/useEntityEditor';
 import { deletePersona, duplicatePersona, getConnections, getPersonas, savePersona, updatePersona } from '../lib/api';
 
-const PersonaEditor = lazy(() => import('./PersonaEditor'));
+import ModalBackdrop from './ModalBackdrop';
+import PersonaEditor from './PersonaEditor';
+
 const SystemPromptGenerator = lazy(() => import('./SystemPromptGenerator'));
 
 export interface PersonaEditorWrapperProps {
   onClose: () => void;
-  onPromptReceived?: (prompt: string) => void;
+  /** Told whether the open form holds unsaved edits, so whatever closes the editor can ask first. */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
-const PersonaEditorWrapper: React.FC<PersonaEditorWrapperProps> = ({ onClose, onPromptReceived }) => {
-  const [personas, setPersonas] = useState<PersonaConfig[]>([]);
+const announce = () => window.dispatchEvent(new CustomEvent('personasUpdated'));
+
+const PersonaEditorWrapper: React.FC<PersonaEditorWrapperProps> = ({ onClose, onDirtyChange }) => {
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [showPromptGenerator, setShowPromptGenerator] = useState(false);
-  const [selectedMcpServersForGeneration, setSelectedMcpServersForGeneration] = useState<string[]>(
-    [],
-  );
+  /** The MCP servers the open generator describes; null while it is closed. */
+  const [generatorServers, setGeneratorServers] = useState<string[] | null>(null);
   const [generatedPrompt, setGeneratedPrompt] = useState<string | null>(null);
 
-  const loadData = useCallback(async () => {
-    setIsLoading(true);
-    setError(null);
-    try {
-      const [personaList, connectionList] = await Promise.all([getPersonas(), getConnections()]);
-      setPersonas(personaList);
+  const editor = useEntityEditor<PersonaConfig>({
+    noun: 'persona',
+    load: async () => {
+      const [personas, connectionList] = await Promise.all([getPersonas(), getConnections()]);
       setConnections(connectionList);
-    } catch (err) {
-      console.error('Error loading data:', err);
-      setError('Failed to load personas and connections');
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+      return personas.filter((p) => p && p.id);
+    },
+    create: savePersona,
+    update: updatePersona,
+    remove: deletePersona,
+    duplicate: duplicatePersona,
+    keyOf: (p) => p.id,
+    onChanged: announce,
+  });
 
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
-
-  const generatePersonaId = (name: string): string => {
-    if (!name || name.trim() === '') {
-      throw new Error('Persona name is required for ID generation');
-    }
-    const baseId = name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '');
-    const hash = Math.random().toString(36).substring(2, 8);
-    return `${baseId}-${hash}`;
-  };
-
-  const handleSavePersona = async (persona: PersonaConfig) => {
-    const personaToSave: PersonaConfig = { ...persona };
-    if (!personaToSave.id) {
-      personaToSave.id = generatePersonaId(persona.name || 'persona');
-    }
-
-    if (personas.find((p) => p.id === personaToSave.id)) {
-      await updatePersona(personaToSave.id, personaToSave);
-    } else {
-      await savePersona(personaToSave);
-    }
-
-    await loadData();
+  // A generated prompt belongs to the form it was made for.
+  const startCreate = () => {
     setGeneratedPrompt(null);
-    window.dispatchEvent(new CustomEvent('personasUpdated'));
+    editor.startCreate();
   };
-
-  const handleDeletePersona = async (personaId: string) => {
-    await deletePersona(personaId);
-    await loadData();
-    window.dispatchEvent(new CustomEvent('personasUpdated'));
+  const startEdit = (persona: PersonaConfig) => {
+    setGeneratedPrompt(null);
+    editor.startEdit(persona);
   };
-
-  const handleDuplicatePersona = async (personaId: string) => {
-    await duplicatePersona(personaId);
-    await loadData();
-    window.dispatchEvent(new CustomEvent('personasUpdated'));
+  const cancel = () => {
+    setGeneratedPrompt(null);
+    if (!editor.cancel()) onClose();
   };
-
-  const handleGeneratePrompt = (mcpServers: string[]) => {
-    setSelectedMcpServersForGeneration(mcpServers);
-    setShowPromptGenerator(true);
-  };
-
-  const handlePromptGenerated = (prompt: string) => {
-    setGeneratedPrompt(prompt);
-    setShowPromptGenerator(false);
+  // A new persona goes without an id: the server makes one from its name.
+  const save = async (persona: PersonaConfig) => {
+    await editor.save(persona);
+    setGeneratedPrompt(null);
   };
 
   return (
     <>
       <PersonaEditor
-        personas={personas}
+        mode={editor.mode}
+        persona={editor.current}
+        personas={editor.items}
         connections={connections}
-        onSavePersona={handleSavePersona}
-        onDeletePersona={handleDeletePersona}
-        onDuplicatePersona={handleDuplicatePersona}
-        onClose={onClose}
-        isLoading={isLoading}
-        error={error}
-        onGeneratePrompt={handleGeneratePrompt}
-        onPromptReceived={onPromptReceived}
+        isLoading={editor.loading && editor.items.length === 0}
+        isSaving={editor.saving}
+        error={editor.error}
+        onDismissError={() => editor.setError(null)}
+        onCreateNew={startCreate}
+        onEdit={startEdit}
+        onCancel={cancel}
+        onSave={save}
+        onDelete={editor.remove}
+        onDuplicate={editor.duplicate}
+        onGeneratePrompt={setGeneratorServers}
         generatedPrompt={generatedPrompt}
+        onDirtyChange={onDirtyChange}
       />
 
-      {showPromptGenerator && (
-        <div className="modal-backdrop" onClick={() => setShowPromptGenerator(false)}>
-          <div className="prompt-generator-modal" onClick={(e) => e.stopPropagation()}>
-            <SystemPromptGenerator
-              connections={connections}
-              selectedMcpServers={selectedMcpServersForGeneration}
-              onPromptGenerated={(prompt) => {
-                handlePromptGenerated(prompt);
-              }}
-              isLoading={isLoading}
-            />
+      {generatorServers && (
+        <ModalBackdrop onDismiss={() => setGeneratorServers(null)}>
+          <div className="prompt-generator-modal">
+            <Suspense fallback={null}>
+              <SystemPromptGenerator
+                connections={connections}
+                selectedMcpServers={generatorServers}
+                onPromptGenerated={(prompt) => {
+                  setGeneratedPrompt(prompt);
+                  setGeneratorServers(null);
+                }}
+              />
+            </Suspense>
             <button
               className="editor-close-button"
-              onClick={() => setShowPromptGenerator(false)}
+              onClick={() => setGeneratorServers(null)}
               title="Close"
+              aria-label="Close"
             >
               ×
             </button>
           </div>
-        </div>
+        </ModalBackdrop>
       )}
     </>
   );

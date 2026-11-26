@@ -6,14 +6,26 @@
 
 use std::path::PathBuf;
 
-/// `~/.synagent`, created if absent. Falls back to `./.synagent` when `HOME`
-/// is unset, matching what the Tauri desktop shell does for its handlers config.
+/// `~/.synagent`, created 0700 if absent (it holds the launch token and the
+/// API keys). Falls back to `./.synagent` when `HOME` is unset, matching what
+/// the Tauri desktop shell does for its handlers config.
 pub fn synagent_dir() -> PathBuf {
     let dir = std::env::var("HOME")
         .map(|home| PathBuf::from(home).join(".synagent"))
         .unwrap_or_else(|_| PathBuf::from(".synagent"));
-    let _ = std::fs::create_dir_all(&dir);
+    let _ = create_private_dir(&dir);
     dir
+}
+
+#[cfg(unix)]
+fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)
 }
 
 pub fn settings_file() -> PathBuf {
@@ -130,6 +142,20 @@ mod tests {
         std::fs::create_dir_all(&stray).expect("temp dir");
         assert!(!is_workspace(&stray));
         assert_eq!(ascend_to_workspace(&stray), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_synagent_directory_is_created_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target/test-scratch")
+            .join(format!("paths-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        create_private_dir(&dir).expect("created");
+        let mode = std::fs::metadata(&dir).expect("stat").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

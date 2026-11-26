@@ -15,4 +15,3 @@ export {
   substituteParams,
 } from "./provider.js";
 export * from "./ability.js";
-export * from "./subagent.js";

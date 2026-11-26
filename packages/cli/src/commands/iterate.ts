@@ -13,9 +13,9 @@ import chalk from 'chalk';
 import { Command } from 'commander';
 import inquirer from 'inquirer';
 
+import { defaultConnection } from '../lib/connection-picker.js';
+import { collectDeclaredInputs } from '../lib/prompts.js';
 import { WorkflowRunner } from '../lib/workflow-runner.js';
-
-import { collectDeclaredInputs, loadWorkflowForPrompts } from './run.js';
 
 export function createIterateCommand(): Command {
   const command = new Command('iterate')
@@ -26,21 +26,8 @@ export function createIterateCommand(): Command {
     .action(async (workflow: string, options: { projectFolder?: string; verbose?: boolean }) => {
       try {
         const runner = new WorkflowRunner();
-        const workflows = await runner.listWorkflows();
-        const info = workflows.find((w) => w.name === workflow || w.path === workflow);
-        if (!info && !workflow.endsWith('.json')) {
-          console.error(chalk.red('Workflow not found: ' + workflow));
-          console.log(chalk.yellow('Available workflows:'));
-          workflows.forEach((w) => console.log(chalk.yellow('  - ' + w.name)));
-          process.exit(1);
-        }
-        const workflowPath = workflow.endsWith('.json') ? workflow : info?.path || workflow;
-
-        const config = await loadWorkflowForPrompts(workflowPath);
-        if (!config) {
-          console.error(chalk.red('Could not load workflow config for: ' + workflow));
-          process.exit(1);
-        }
+        const resolved = await runner.resolveWorkflow(workflow);
+        const config = resolved.config;
         if (!config.iterative) {
           console.log(
             chalk.yellow(
@@ -55,7 +42,7 @@ export function createIterateCommand(): Command {
           ...(config.defaultParams ?? {}),
           ...(options.projectFolder ? { projectFolder: options.projectFolder } : {}),
         };
-        const collected = await collectDeclaredInputs(config, preset);
+        const collected = await collectDeclaredInputs(config, preset, () => ConnectionService.listConnections());
         const params: Record<string, unknown> = { ...preset };
         for (const [k, v] of Object.entries(collected)) {
           if (v !== undefined) params[k] = v;
@@ -63,8 +50,8 @@ export function createIterateCommand(): Command {
 
         // Offer to save these as defaults for next time (registry workflows
         // only — a bare .json path has no stable id to save under).
-        const isRegistryId = !workflowPath.includes('/') && !workflowPath.includes('\\') && !workflowPath.endsWith('.json');
-        if (isRegistryId) {
+        const workflowId = resolved.id;
+        if (workflowId) {
           const declaredNames = (config.inputParameters ?? []).map((p) => p.name);
           const toSave: Record<string, unknown> = {};
           for (const name of declaredNames) {
@@ -79,7 +66,7 @@ export function createIterateCommand(): Command {
               default: true,
             });
             if (save) {
-              await saveDefaults(workflowPath, toSave);
+              await saveDefaults(workflowId, toSave);
               console.log(chalk.green('✓ Saved defaults.\n'));
             }
           }
@@ -93,17 +80,12 @@ export function createIterateCommand(): Command {
           (typeof params.mainConnection === 'string' && params.mainConnection) ||
           (typeof params.connectionId === 'string' && params.connectionId) ||
           undefined;
-        let executor;
-        if (baseConnId) {
-          const conn = await ConnectionService.getConnection(baseConnId);
-          if (!conn) {
-            console.error(chalk.red(`Connection '${baseConnId}' not found.`));
-            process.exit(1);
-          }
-          executor = await ConnectionService.createExecutor(conn);
-        } else {
-          executor = await ConnectionService.createDefaultExecutor();
+        const connection = baseConnId ? await ConnectionService.getConnection(baseConnId) : await defaultConnection();
+        if (!connection) {
+          console.error(chalk.red(`Connection '${baseConnId}' not found.`));
+          process.exit(1);
         }
+        const executor = await ConnectionService.createExecutor(connection);
 
         console.log(chalk.cyan(`\n🏛  ${config.name} — iterative session. Answer the prompt below; Ctrl+C to exit.\n`));
 
@@ -111,8 +93,9 @@ export function createIterateCommand(): Command {
         // per-request REPL: the CLI human-input handler prompts for each
         // request, runs a full pass, then loops back for the next. Descriptive
         // mode defaults on for iterative workflows inside runWorkflow.
-        const result = await runner.runWorkflow(workflowPath, executor, params, undefined, {
+        const result = await runner.runWorkflow(resolved, executor, params, undefined, {
           descriptiveMode: true,
+          connection,
         });
 
         process.exit(result.success ? 0 : 1);

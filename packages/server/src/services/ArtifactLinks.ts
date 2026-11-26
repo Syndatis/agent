@@ -1,8 +1,7 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
-
 import type { ArtifactLinkOptions, ArtifactLinkProvider, ArtifactMeta } from '@syndatis-agent/core/services';
 
 import { resolvePublicBaseUrl } from './DeliverableLinks.js';
+import { encodeRelativeHref, signLinkToken, verifyLinkToken } from './link-tokens.js';
 
 /**
  * Links to artifacts (see core `services/artifacts.ts`).
@@ -19,25 +18,26 @@ import { resolvePublicBaseUrl } from './DeliverableLinks.js';
 
 export const ARTIFACTS_ROUTE = '/api/artifacts';
 
-export function artifactToken(secret: string, meta: Pick<ArtifactMeta, 'id' | 'createdAt'>): string {
-  return createHmac('sha256', secret).update(`artifacts:${meta.id}:${meta.createdAt}`).digest('base64url').slice(0, 32);
+type ArtifactIdentity = Pick<ArtifactMeta, 'id' | 'createdAt'>;
+
+const subjectOf = (meta: ArtifactIdentity): string => `${meta.id}:${meta.createdAt}`;
+
+export function artifactToken(secret: string, meta: ArtifactIdentity): string {
+  return signLinkToken(secret, 'artifacts', subjectOf(meta));
 }
 
-export function verifyArtifactToken(secret: string, meta: Pick<ArtifactMeta, 'id' | 'createdAt'>, token: string): boolean {
-  const expected = Buffer.from(artifactToken(secret, meta));
-  const presented = Buffer.from(token);
-  return expected.length === presented.length && timingSafeEqual(expected, presented);
+export function verifyArtifactToken(secret: string, meta: ArtifactIdentity, token: string): boolean {
+  return verifyLinkToken(secret, 'artifacts', subjectOf(meta), token);
 }
 
 /** The path every link of an artifact starts with; it ends in a slash. */
-export function artifactBaseHref(secret: string, meta: Pick<ArtifactMeta, 'id' | 'createdAt'>): string {
+export function artifactBaseHref(secret: string, meta: ArtifactIdentity): string {
   return `${ARTIFACTS_ROUTE}/${encodeURIComponent(meta.id)}/${artifactToken(secret, meta)}/`;
 }
 
 /** The path (no origin) of a link; `relative` is inside the artifact, `/`-separated, `''` for the artifact itself. */
-export function artifactHref(secret: string, meta: Pick<ArtifactMeta, 'id' | 'createdAt'>, relative = '', options: ArtifactLinkOptions = {}): string {
-  const segments = relative.split('/').filter(Boolean).map(encodeURIComponent);
-  const tail = segments.join('/') + (options.isDir && segments.length ? '/' : '');
+export function artifactHref(secret: string, meta: ArtifactIdentity, relative = '', options: ArtifactLinkOptions = {}): string {
+  const tail = encodeRelativeHref(relative, options.isDir);
   const query = options.query && Object.keys(options.query).length ? `?${new URLSearchParams(options.query).toString()}` : '';
   return `${artifactBaseHref(secret, meta)}${tail}${query}`;
 }

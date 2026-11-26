@@ -2,59 +2,24 @@
  * "Finished" notifications: a top-level session that completes or fails
  * while the editor is open gets a notification with an Open button.
  *
- * The bookkeeping is the desktop's (`lib/completion-notifications.ts`): the
+ * The bookkeeping is session-view's (`notifications.ts`), as on the desktop: the
  * first poll is a baseline (everything finished before it is read), a
  * session's finish is shown once, sessions a run spawned and upkeep runs are
  * never shown, and the session on screen is read as it finishes. Polled
  * every 15 s while connected; `syndatis.notifyOnCompletion` turns it off.
  */
+import {
+  emptyNotifications,
+  notificationReducer,
+  type CompletionNotice,
+  type NotificationState,
+} from '@syndatis-agent/session-view';
 import * as vscode from 'vscode';
 
-import type { CompletionNotice } from '../api/workspace-types';
-import { logInfo } from '../log';
+import { errorText, logInfo } from '../log';
 import type { ServerLink } from '../server-link';
 
-export const COMPLETION_POLL_MS = 15_000;
-
-export interface NotificationState {
-  baselineAt?: string;
-  read: Record<string, string>;
-  unread: Record<string, CompletionNotice>;
-}
-
-export const emptyNotifications = (): NotificationState => ({ read: {}, unread: {} });
-
-export type NotificationAction =
-  | { type: 'poll'; completions: CompletionNotice[]; generatedAt: string; openId?: string }
-  | { type: 'read'; id: string; at?: string }
-  | { type: 'read-all' };
-
-export function notificationReducer(state: NotificationState, action: NotificationAction): NotificationState {
-  const next = { ...state, read: { ...state.read }, unread: { ...state.unread } };
-  if (action.type === 'read' || action.type === 'read-all') {
-    for (const id of action.type === 'read' ? [action.id] : Object.keys(next.unread)) {
-      const at = action.type === 'read' ? action.at ?? next.unread[id]?.finishedAt : next.unread[id]?.finishedAt;
-      if (at && (!next.read[id] || at > next.read[id])) next.read[id] = at;
-      delete next.unread[id];
-    }
-    return next;
-  }
-  const baseline = !state.baselineAt;
-  next.baselineAt ??= action.generatedAt;
-  for (const row of action.completions) {
-    if (row.parentSessionId || row.maintenance || !Number.isFinite(Date.parse(row.finishedAt))) {
-      delete next.unread[row.id];
-      continue;
-    }
-    if (baseline || row.id === action.openId || row.finishedAt <= next.baselineAt!) {
-      if (!next.read[row.id] || row.finishedAt > next.read[row.id]) next.read[row.id] = row.finishedAt;
-      delete next.unread[row.id];
-    } else if (row.finishedAt > (next.read[row.id] ?? '') && row.finishedAt > (next.unread[row.id]?.finishedAt ?? '')) {
-      next.unread[row.id] = row;
-    }
-  }
-  return next;
-}
+const COMPLETION_POLL_MS = 15_000;
 
 /** What a poll made unread that was not unread before: what to announce. */
 export function newlyUnread(before: NotificationState, after: NotificationState): CompletionNotice[] {
@@ -124,7 +89,7 @@ export class CompletionNotifier implements vscode.Disposable {
       this.state = notificationReducer(this.state, { type: 'poll', ...result, openId: this.openId() });
       for (const row of newlyUnread(before, this.state)) void this.announce(row);
     } catch (err) {
-      logInfo(`Completion poll failed: ${err instanceof Error ? err.message : String(err)}`);
+      logInfo(`Completion poll failed: ${errorText(err)}`);
     } finally {
       this.polling = false;
       if (this.enabled() && this.link.current.status === 'connected' && !this.timer) this.schedule(COMPLETION_POLL_MS);

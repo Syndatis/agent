@@ -1,6 +1,7 @@
 {
   "name": "@syndatis-agent/desktop",
   "version": "0.0.1",
+  "private": true,
   "description": "Syndatis Agent desktop UI. Ships two first-class build targets: Tauri shell (`build`) and a standalone webapp served by @syndatis-agent/server (`build:web`, emits to ../server/public).",
   "type": "module",
   "scripts": {
@@ -47,7 +48,8 @@
     "rehype-prism-plus": "^2.0.2",
     "remark-breaks": "^4.0.0",
     "remark-gfm": "^4.0.1",
-    "tailwindcss": "^4.3.2"
+    "tailwindcss": "^4.3.2",
+    "@syndatis-agent/permissions": "workspace:*"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.11.4",
@@ -63,9 +65,6 @@
     "vitest": "^4.1.9"
   },
   "license": "MIT",
-  "publishConfig": {
-    "access": "public"
-  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/syndatis/agent.git",

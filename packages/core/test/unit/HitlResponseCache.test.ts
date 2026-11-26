@@ -92,12 +92,13 @@ describe('HitlResponseCache', () => {
     expect(entries[0].preview.startsWith('A much longer answer')).toBe(true);
   });
 
-  it('clear() wipes the cache for that exact key only', async () => {
-    await cache.record('wf', 's', { projectFolder: '/a' }, { option: 'p', params: { userInput: 'A' } });
-    await cache.record('wf', 's', { projectFolder: '/b' }, { option: 'p', params: { userInput: 'B' } });
-    await cache.clear('wf', 's', { projectFolder: '/a' });
-    expect(await cache.get('wf', 's', { projectFolder: '/a' })).toEqual([]);
-    expect(await cache.get('wf', 's', { projectFolder: '/b' })).toHaveLength(1);
+  it('two answers recorded at once are both kept', async () => {
+    await Promise.all([
+      cache.record('wf', 's', { projectFolder: '/a' }, { option: 'p', params: { userInput: 'A' } }),
+      cache.record('wf', 's', { projectFolder: '/a' }, { option: 'p', params: { userInput: 'B' } }),
+    ]);
+    const entries = await cache.get('wf', 's', { projectFolder: '/a' });
+    expect(entries.map((e) => e.params.userInput)).toEqual(['B', 'A']);
   });
 
   it('survives a malformed cache file and starts fresh', async () => {

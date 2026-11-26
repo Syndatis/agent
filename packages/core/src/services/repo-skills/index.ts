@@ -40,8 +40,9 @@ export function repoSkillStates(cwd: string | undefined | null): RepoSkillState[
   return skills.map((skill) => {
     let record: RepoSkillRecord | undefined;
     try { record = getRepoSkillRecord(skill.realDirectory); } catch { record = undefined; }
+    // A folder too large to hash whole cannot be shown to be the one approved.
     const status: RepoSkillStatus = !record ? 'unreviewed'
-      : record.hash !== skill.hash ? 'changed'
+      : record.hash !== skill.hash || (record.decision === 'approved' && !skill.complete) ? 'changed'
         : record.decision;
     return { skill, status, ...(record ? { record } : {}) };
   });

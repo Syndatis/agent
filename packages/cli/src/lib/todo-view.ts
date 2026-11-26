@@ -1,8 +1,7 @@
 /**
  * A TODO snapshot as text: the elements as an indented tree, each with its
- * status, owner, blockers (by title), flags and outcome. The same reading of
- * the snapshot as the desktop panel (`packages/desktop/src/lib/todo-tree.ts`,
- * `components/TodoPanel.tsx`):
+ * status, owner, blockers (by title), flags and outcome. The tree is
+ * session-view's (`todo-tree.ts`), as the desktop and VS Code panels draw it:
  *
  *  - elements are named by title, never by id;
  *  - a blocker is named by its title in the same snapshot, or as "an element
@@ -12,8 +11,6 @@
  *  - notes, details and done-when stay folded: each element says how many
  *    notes it has, and they are printed only when asked for (`notes`).
  */
-import chalk from 'chalk';
-
 import type {
   TodoElement,
   TodoFlags,
@@ -22,88 +19,21 @@ import type {
   TodoScopeKind,
   TodoSnapshot,
   TodoStatus,
-} from './wire-types.js';
+} from '@syndatis-agent/api-client';
+import {
+  buildTodoTree,
+  pathTo,
+  shortTime as localShortTime,
+  statusLabel,
+  type TodoTreeNode,
+} from '@syndatis-agent/session-view';
+import chalk from 'chalk';
 
-export interface TodoNode {
-  element: TodoElement;
-  flags: TodoFlags;
-  children: TodoNode[];
-  /** How many elements sit below this one, at any depth. */
-  descendants: number;
-  /** The titles of the open prerequisites this element waits for. */
-  blockedBy: string[];
-  /** Rejected, cancelled or finished. */
-  closed: boolean;
-}
+type TodoNode = TodoTreeNode<TodoElement, TodoFlags>;
 
-const CLOSED: ReadonlySet<TodoStatus> = new Set<TodoStatus>(['rejected', 'cancelled', 'finished']);
-
-export function isClosedStatus(status: TodoStatus): boolean {
-  return CLOSED.has(status);
-}
-
-/** `in_progress` → `in progress`. */
-export function statusLabel(status: TodoStatus): string {
-  return status.replace(/_/g, ' ');
-}
-
-function order(a: TodoElement, b: TodoElement): number {
-  return a.position - b.position || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
-}
-
-/** The tree of one snapshot; an element whose parent is not in it is a root. */
-export function buildTodoTree(snapshot: TodoSnapshot): TodoNode[] {
-  const titles = new Map(snapshot.elements.map((element) => [element.id, element.title]));
-  const byParent = new Map<string | null, TodoElement[]>();
-  for (const element of snapshot.elements) {
-    const parent =
-      element.parent !== null && titles.has(element.parent) && element.parent !== element.id ? element.parent : null;
-    const siblings = byParent.get(parent);
-    if (siblings) siblings.push(element);
-    else byParent.set(parent, [element]);
-  }
-  const seen = new Set<string>();
-  const build = (element: TodoElement): TodoNode => {
-    seen.add(element.id);
-    const children = (byParent.get(element.id) ?? [])
-      .filter((child) => !seen.has(child.id))
-      .sort(order)
-      .map(build);
-    const flags = snapshot.derived?.[element.id] ?? {};
-    const blockedBy = [...new Set((flags.blockers ?? []).map((id) => titles.get(id) ?? 'an element outside this list'))];
-    return {
-      element,
-      flags,
-      children,
-      descendants: children.reduce((sum, child) => sum + 1 + child.descendants, 0),
-      blockedBy,
-      closed: isClosedStatus(element.status),
-    };
-  };
-  return (byParent.get(null) ?? []).sort(order).map(build);
-}
-
-/** The ids on the way down to `target`, itself excluded. */
-export function pathTo(nodes: TodoNode[], target: string | null | undefined): string[] {
-  if (!target) return [];
-  const walk = (list: TodoNode[], trail: string[]): string[] | undefined => {
-    for (const node of list) {
-      if (node.element.id === target) return trail;
-      const found = walk(node.children, [...trail, node.element.id]);
-      if (found) return found;
-    }
-    return undefined;
-  };
-  return walk(nodes, []) ?? [];
-}
-
-/** `14:05` for today, `14 Nov, 14:05` otherwise; empty for a time that does not parse. */
+/** `14:05` for today, `14 Nov, 14:05` otherwise, in one fixed locale for the terminal; empty for a time that does not parse. */
 export function shortTime(iso: string, now: Date = new Date()): string {
-  const at = new Date(iso);
-  if (Number.isNaN(at.getTime())) return '';
-  const time = at.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-  if (at.toDateString() === now.toDateString()) return time;
-  return `${at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}, ${time}`;
+  return localShortTime(iso, now, 'en-GB');
 }
 
 /**

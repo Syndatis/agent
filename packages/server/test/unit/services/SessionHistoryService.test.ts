@@ -14,7 +14,7 @@ import { SessionHistoryService } from '../../../src/services/SessionHistoryServi
 import type { SessionManager } from '../../../src/sessions/SessionManager.js';
 
 const activities: WorkspaceActivity[] = [
-  { id: 'sess_code', kind: 'claude-code', title: 'Review PR 27773', projectId: 'llama-cpp', taskId: 'llama-cpp:glm-5-3', status: 'completed', updatedAt: '2026-09-29 12:10:00.000', createdAt: '2026-09-29 11:00:00.000', summary: 'No new critical bugs.', projectDirectory: '/home/dev/llama.cpp' },
+  { id: 'sess_code', kind: 'claude-code', title: 'Review the PR', projectId: 'proj-a', taskId: 'proj-a:task-1', status: 'completed', updatedAt: '2026-09-29 12:10:00.000', createdAt: '2026-09-29 11:00:00.000', summary: 'No new critical bugs.', projectDirectory: '/work/project' },
   { id: 'exec_1', kind: 'workflow', title: 'adversarial-review', projectId: 'general', taskId: 'general:default', status: 'completed', updatedAt: '2026-09-28T09:00:00.000Z', createdAt: '2026-09-28T08:00:00.000Z', summary: '' },
 ];
 
@@ -34,6 +34,9 @@ const codingLog = [
 
 let dir: string;
 let service: SessionHistoryService;
+let manager: SessionManager & { overview: { get: ReturnType<typeof vi.fn> } };
+let store: Record<'getHistory' | 'readEvents' | 'readEventTail' | 'readEventsOfTypes' | 'listSessionHeads', ReturnType<typeof vi.fn>>;
+let live: Array<Record<string, unknown>>;
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'session-history-'));
   mkdirSync(join(dir, 'exec_1'));
@@ -45,22 +48,34 @@ beforeEach(() => {
     { ts: '2026-09-28T08:20:00.000Z', emitter: 'adversarial-review__foreach_reviewAngles#0', type: 'agent_message', data: { content: 'Angle 0 settled.' } },
     { ts: '2026-09-28T09:00:00.000Z', emitter: 'adversarial-review', type: 'agent_response', data: { finalState: 'end' } },
   ].map((line) => JSON.stringify(line)).join('\n') + '\n');
-  const manager = {
-    overview: { get: async (projectId?: string) => ({ sessions: activities.filter((a) => !projectId || a.projectId === projectId) }) },
+  live = [];
+  manager = {
+    overview: { get: vi.fn(async (projectId?: string) => ({ sessions: activities.filter((a) => !projectId || a.projectId === projectId) })) },
+    listSessions: () => live,
     getSession: () => null,
-  } as unknown as SessionManager;
-  const store = {
-    getHistory: async () => ({ messages: [], agentConfig: null }),
+  } as unknown as typeof manager;
+  const log = (id: string) => (id === 'sess_code' ? codingLog : []);
+  store = {
+    getHistory: vi.fn(async () => ({ messages: [], agentConfig: null })),
     // Events are stored one by one (session_events).
-    readEvents: async (id: string) => (id === 'sess_code' ? codingLog : []),
-  } as unknown as ChatHistoryStore;
-  service = new SessionHistoryService(manager, store, dir);
+    readEvents: vi.fn(async (id: string, { afterSeq = 0 }: { afterSeq?: number } = {}) => log(id).filter((e) => e.seq > afterSeq)),
+    readEventTail: vi.fn(async (id: string, limit: number) => log(id).slice(-limit)),
+    readEventsOfTypes: vi.fn(async (id: string, types: string[]) => log(id).filter((e) => types.includes(e.event.type))),
+    listSessionHeads: vi.fn(async (ids: string[]) => (ids.includes('sess_code')
+      ? [{ id: 'sess_code', kind: 'claude-code', title: 'Review the PR', projectId: 'proj-a', taskId: 'proj-a:task-1', status: 'completed', updatedAt: '2026-09-29 12:10:00.000', createdAt: '2026-09-29 11:00:00.000' }]
+      : [])),
+  };
+  service = new SessionHistoryService(manager, store as unknown as ChatHistoryStore, dir);
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 test('a coding run reads as a timeline, its subagent\'s work filed under the subagent', async () => {
   const history = (await service.history('sess_code', { detail: 'steps' }))!;
-  expect(history.session).toMatchObject({ kind: 'claude-code', updatedAt: '2026-09-29T12:10:00.000Z', createdAt: '2026-09-29T11:00:00.000Z' });
+  expect(history.session).toMatchObject({
+    kind: 'claude-code', updatedAt: '2026-09-29T12:10:00.000Z', createdAt: '2026-09-29T11:00:00.000Z', summary: 'The review is in.',
+  });
+  // A stored chat is found by its head, not by building the whole overview.
+  expect(manager.overview.get).not.toHaveBeenCalled();
   expect(history.items.map((i) => `${i.who}|${i.kind}|${i.text}`)).toEqual([
     'user|message|Launch a reviewer',
     'agent|tool|Agent({"description":"Review the PR"}) → ok: Async agent launched',
@@ -99,10 +114,36 @@ test('a window by time, and the most recent items with a cursor to page back', a
 
 test('lists sessions by project, kind, time and text; an unknown id is null', async () => {
   expect((await service.list({})).map((s) => s.id)).toEqual(['sess_code', 'exec_1']);
-  expect((await service.list({ projectId: 'llama-cpp' })).map((s) => s.id)).toEqual(['sess_code']);
+  expect((await service.list({ projectId: 'proj-a' })).map((s) => s.id)).toEqual(['sess_code']);
   expect((await service.list({ kind: 'workflow' })).map((s) => s.id)).toEqual(['exec_1']);
   expect((await service.list({ since: '2026-09-29T00:00:00.000Z' })).map((s) => s.id)).toEqual(['sess_code']);
   expect((await service.list({ until: '2026-09-28T23:59:59.000Z' })).map((s) => s.id)).toEqual(['exec_1']);
   expect((await service.list({ text: 'critical' })).map((s) => s.id)).toEqual(['sess_code']);
   expect(await service.history('nope', {})).toBeNull();
+});
+
+test('a messages timeline reads only message events; a steps timeline only the newest stored events', async () => {
+  await service.history('sess_code', { detail: 'messages' });
+  expect(store.readEventsOfTypes).toHaveBeenCalledWith('sess_code', expect.arrayContaining(['message_user', 'message_assistant', 'subagent_message']));
+  expect(store.readEvents).not.toHaveBeenCalled();
+
+  // A long session: the steps before the window are named, not read.
+  store.readEventTail.mockResolvedValueOnce([{ seq: 30_000, event: { type: 'message_user', data: {} } }]);
+  store.readEvents.mockResolvedValueOnce([{ seq: 30_000, event: { type: 'message_user', data: { content: 'Latest ask' } } }]);
+  const history = (await service.history('sess_code', {}))!;
+  expect(store.readEvents).toHaveBeenLastCalledWith('sess_code', { afterSeq: 10_000 });
+  expect(history.items.map((i) => `${i.kind}|${i.text}`)).toEqual([
+    "notice|The steps before stored event #10001 are not read here; detail 'messages' reads the whole conversation.",
+    'message|Latest ask',
+  ]);
+});
+
+test('a workflow run started this boot is one session: read by its session id or its execution id', async () => {
+  live.push({ id: 'sess_wf', type: 'workflow', status: 'running', title: 'Review run', createdAt: '2026-09-28T08:00:00.000Z', updatedAt: '2026-09-28T09:00:00.000Z', metadata: { executionId: 'exec_1' } });
+  const bySession = (await service.history('sess_wf', {}))!;
+  expect(bySession.session).toMatchObject({ id: 'sess_wf', kind: 'workflow', status: 'running' });
+  expect(bySession.items.map((i) => i.text)).toContain('planAngles → reviewAngles (angles_ready)');
+  const byExecution = (await service.history('exec_1', {}))!;
+  expect(byExecution.session.id).toBe('sess_wf');
+  expect(byExecution.total).toBe(bySession.total);
 });

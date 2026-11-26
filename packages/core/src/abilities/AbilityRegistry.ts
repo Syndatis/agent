@@ -6,6 +6,7 @@
  */
 
 import type { Tool } from '../classes/LLMExecutor.js';
+import { toolMatchesAnyPattern } from '../lib/tool-patterns.js';
 import type {
   AbilityIdentifier,
   AbilityPattern,
@@ -110,14 +111,12 @@ export class AbilityRegistry {
       return entry.abilities;
     }
 
-    // If tool not directly registered, check ability entries.
-    // Matching mirrors MCPClientWrapper.toolMatchesAnyPattern so the
-    // fallback path treats `["*"]` and glob patterns the same way the
-    // primary registration path does.
+    // If tool not directly registered, check ability entries, with the
+    // same pattern rule the primary registration path (MCPClientWrapper) uses.
     const abilities: AbilityIdentifier[] = [];
     for (const [ability, entries] of this.abilityEntries) {
       for (const entry of entries) {
-        if (matchesPatternList(toolName, entry.toolNames)) {
+        if (toolMatchesAnyPattern(toolName, entry.toolNames)) {
           if (!abilities.includes(ability)) {
             abilities.push(ability);
           }
@@ -312,27 +311,3 @@ export function resetAbilityRegistry(): void {
   globalRegistry = null;
 }
 
-/**
- * Match a tool name against one of mcp.json's tool-name patterns.
- *
- * `*` is a wildcard matching any sequence (including empty); other
- * characters are matched literally. Used by the fallback ability-
- * lookup path here and by MCPClientWrapper's primary registration
- * path (which re-implements the same rule). Duplicated rather than
- * imported to avoid the registry depending on the wrapper.
- */
-function matchesPattern(toolName: string, pattern: string): boolean {
-  if (pattern === '*') return true;
-  if (!pattern.includes('*')) return pattern === toolName;
-  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
-  return new RegExp(`^${escaped}$`).test(toolName);
-}
-
-/**
- * Empty pattern list = "all tools" (legacy shorthand). Otherwise the
- * union of every pattern's match.
- */
-function matchesPatternList(toolName: string, patterns: string[]): boolean {
-  if (patterns.length === 0) return true;
-  return patterns.some((p) => matchesPattern(toolName, p));
-}

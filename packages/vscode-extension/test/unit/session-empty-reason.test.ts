@@ -9,7 +9,8 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { emptyReason, type FetchResult } from '../../src/views/sessions-tree';
+import type { FetchResult } from '../../src/views/fetch-result';
+import { emptyReason } from '../../src/views/sessions-tree';
 
 const ok = <T>(label: string, items: T[]): FetchResult<T> => ({ label, items });
 const bad = (label: string, error: string): FetchResult<never> => ({ label, items: [], error });

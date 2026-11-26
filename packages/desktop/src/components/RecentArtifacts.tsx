@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import { artifactUrl, deleteArtifact, listArtifacts, type ArtifactList, type ArtifactSummary } from '../lib/api';
 import { relativeTime } from '../lib/dashboard-format';
+import { errorText } from '../lib/error-text';
+import { formatBytes } from '../lib/format';
 import { externalLinkClick } from '../lib/open-external';
 
 import styles from './RecentDeliverables.module.css';
@@ -19,15 +21,7 @@ interface Props {
 
 const REFRESH_MS = 30_000;
 
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
 const SCOPE_ICON: Record<ArtifactSummary['scope'], string> = { global: '🌍', project: '🗂️', task: '🧩' };
-
-function size(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 function where(artifact: ArtifactSummary, projectName?: (id: string) => string): string {
   if (artifact.scope === 'global') return 'global';
@@ -60,7 +54,7 @@ export default function RecentArtifacts({ projectId, taskId, limit = 20, title =
       setError('');
       onCountChange?.(next.total ?? next.artifacts.length);
     } catch (err) {
-      if (alive.current && mine === seq.current) setError(`Could not load artifacts: ${message(err)}`);
+      if (alive.current && mine === seq.current) setError(`Could not load artifacts: ${errorText(err)}`);
     }
   }, [projectId, taskId, limit, onCountChange]);
 
@@ -89,7 +83,7 @@ export default function RecentArtifacts({ projectId, taskId, limit = 20, title =
       await deleteArtifact(artifact.id);
       await load();
     } catch (err) {
-      setError(message(err));
+      setError(errorText(err));
     }
   };
 
@@ -117,7 +111,7 @@ export default function RecentArtifacts({ projectId, taskId, limit = 20, title =
                   </a>
                   <span className={styles.meta}>
                     <time dateTime={artifact.modified} title={new Date(artifact.modified).toLocaleString()}>{relativeTime(artifact.modified)}</time>
-                    {' · '}{artifact.fileCount} {artifact.fileCount === 1 ? 'file' : 'files'}, {size(artifact.size)}
+                    {' · '}{artifact.fileCount} {artifact.fileCount === 1 ? 'file' : 'files'}, {formatBytes(artifact.size)}
                     {' · '}<span title={artifact.path}>{where(artifact, projectName)}</span>
                     {artifact.description && <>{' · '}{artifact.description}</>}
                   </span>

@@ -1,141 +1,58 @@
 import { WorkflowService } from '@syndatis-agent/core/services';
 import { Router } from 'express';
 
+import { badRequest } from '../server/http-error.js';
+
 import { requireAuth } from './auth.js';
+import { handle, mountRegistryRoutes, RegistryRefusal } from './registry-router.js';
+
+type WorkflowConfig = Parameters<typeof WorkflowService.saveWorkflow>[1];
+
+/** The `config` of a create or update body, validated; a refusal carries the issues. */
+function validConfig(body: Record<string, unknown>): WorkflowConfig {
+  const config = body.config;
+  if (!config || typeof config !== 'object') throw badRequest('config is required and must be an object.');
+  const validation = WorkflowService.validate(config as WorkflowConfig);
+  if (!validation.isValid) throw new RegistryRefusal(400, 'Invalid workflow configuration', { issues: validation.issues });
+  return config as WorkflowConfig;
+}
 
 /**
- * Workflow registry CRUD. Mounted at /api/workflows.
- *
- * Backed by WorkflowService (~/.synagent/workflows/<id>.json). Mirrors
- * the personasRoutes shape so the desktop client can rely on the same
- * patterns it already knows.
+ * Workflow registry CRUD. Mounted at /api/workflows. Backed by
+ * WorkflowService (~/.synagent/workflows/<id>.json); an entry goes out as
+ * `{ id, config }`.
  */
 export function createWorkflowsRouter(): Router {
   const router = Router();
   router.use(requireAuth);
 
-  router.get('/', async (_req, res, next) => {
-    try {
-      const workflows = await WorkflowService.listWorkflows();
-      res.status(200).json({ workflows });
-    } catch (err) {
-      next(err);
-    }
-  });
+  router.post('/validate', handle(async (req, res) => {
+    const { config } = req.body ?? {};
+    if (!config || typeof config !== 'object') throw badRequest('config is required and must be an object.');
+    res.status(200).json(WorkflowService.validate(config));
+  }));
 
-  router.post('/', async (req, res, next) => {
-    try {
-      const { id, config } = req.body ?? {};
-      if (!config || typeof config !== 'object') {
-        res.status(400).json({ error: 'config is required and must be an object.' });
-        return;
-      }
-      const validation = WorkflowService.validate(config);
-      if (!validation.isValid) {
-        res.status(400).json({ error: 'Invalid workflow configuration', issues: validation.issues });
-        return;
-      }
-      const finalId = await WorkflowService.saveWorkflow(typeof id === 'string' ? id : '', config);
-      res.status(201).json({ id: finalId, config });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.post('/import', async (req, res, next) => {
-    try {
-      const { json } = req.body ?? {};
-      if (!json || typeof json !== 'string') {
-        res.status(400).json({ error: 'Request body must be { json: string }.' });
-        return;
-      }
-      const result = await WorkflowService.importWorkflow(json);
-      res.status(201).json(result);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.post('/validate', async (req, res, next) => {
-    try {
-      const { config } = req.body ?? {};
-      if (!config || typeof config !== 'object') {
-        res.status(400).json({ error: 'config is required and must be an object.' });
-        return;
-      }
-      const result = WorkflowService.validate(config);
-      res.status(200).json(result);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.get('/:id', async (req, res, next) => {
-    try {
-      const config = await WorkflowService.getWorkflow(req.params.id);
-      if (!config) {
-        res.status(404).json({ error: `Workflow '${req.params.id}' not found.` });
-        return;
-      }
-      res.status(200).json({ id: req.params.id, config });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.put('/:id', async (req, res, next) => {
-    try {
-      const { config } = req.body ?? {};
-      if (!config || typeof config !== 'object') {
-        res.status(400).json({ error: 'config is required and must be an object.' });
-        return;
-      }
-      const validation = WorkflowService.validate(config);
-      if (!validation.isValid) {
-        res.status(400).json({ error: 'Invalid workflow configuration', issues: validation.issues });
-        return;
-      }
-      await WorkflowService.saveWorkflow(req.params.id, config);
-      res.status(200).json({ id: req.params.id, config });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.delete('/:id', async (req, res, next) => {
-    try {
-      const ok = await WorkflowService.deleteWorkflow(req.params.id);
-      if (!ok) {
-        res.status(404).json({ error: `Workflow '${req.params.id}' not found.` });
-        return;
-      }
-      res.status(204).end();
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.post('/:id/duplicate', async (req, res, next) => {
-    try {
-      const { newName } = req.body ?? {};
-      const result = await WorkflowService.duplicateWorkflow(req.params.id, newName);
-      if (!result) {
-        res.status(404).json({ error: `Workflow '${req.params.id}' not found.` });
-        return;
-      }
-      res.status(201).json(result);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.get('/:id/export', async (req, res, next) => {
-    try {
-      const json = await WorkflowService.exportWorkflow(req.params.id);
-      res.status(200).json({ json });
-    } catch (err) {
-      next(err);
-    }
+  mountRegistryRoutes(router, {
+    noun: 'Workflow',
+    list: async () => ({ workflows: await WorkflowService.listWorkflows() }),
+    create: async (body) => {
+      const config = validConfig(body);
+      const id = await WorkflowService.saveWorkflow(typeof body.id === 'string' ? body.id : '', config);
+      return { id, config };
+    },
+    get: async (id) => {
+      const config = await WorkflowService.getWorkflow(id);
+      return config ? { id, config } : null;
+    },
+    update: async (id, body) => {
+      const config = validConfig(body);
+      await WorkflowService.saveWorkflow(id, config);
+      return { id, config };
+    },
+    remove: (id) => WorkflowService.deleteWorkflow(id),
+    duplicate: (id, newName) => WorkflowService.duplicateWorkflow(id, newName as string | undefined),
+    importJson: (json) => WorkflowService.importWorkflow(json),
+    exportJson: (id) => WorkflowService.exportWorkflow(id),
   });
 
   return router;

@@ -61,6 +61,19 @@ describe('toolMatchesPattern', () => {
   });
 });
 
+describe('one syntax with the permission packs', () => {
+  test('"?" matches exactly one character', () => {
+    expect(toolMatchesPattern('fs_write', 'fs_?rite')).toBe(true);
+    expect(toolMatchesPattern('fs_rite', 'fs_?rite')).toBe(false);
+    expect(toolMatchesPattern('fs_wwrite', 'fs_?rite')).toBe(false);
+  });
+
+  test('a "*" backtracks across repeated segments', () => {
+    expect(toolMatchesPattern('a_b_a_b_c', '*a_b_c')).toBe(true);
+    expect(toolMatchesPattern('a_b_a_b_d', '*a_b_c')).toBe(false);
+  });
+});
+
 describe('toolMatchesAnyPattern', () => {
   test('empty pattern list = match anything (legacy shorthand)', () => {
     expect(toolMatchesAnyPattern('anything', [])).toBe(true);
@@ -106,5 +119,41 @@ describe('MCP transport validation', () => {
     expect(wrapper.getConnectionError('odd-server')).toBe("unsupported MCP transport 'carrier-pigeon'");
     expect(wrapper.getClients().size).toBe(0);
     await wrapper.close();
+  });
+});
+
+describe('MCP tools as executor tools', () => {
+  function build(tools: unknown[]) {
+    const wrapper = new MCPClientWrapper([]);
+    (wrapper as unknown as { buildToolMap(server: string, tools: unknown[], abilities: Record<string, string[]>): void })
+      .buildToolMap('srv', tools, {});
+    return wrapper.getToolsForServer('srv')!;
+  }
+
+  test('keep each parameter\'s whole schema', () => {
+    const [fill] = build([{
+      name: 'browser_fill_form',
+      inputSchema: {
+        type: 'object',
+        properties: { fields: { type: 'array', items: { type: 'object', properties: { ref: { type: 'string' } }, required: ['ref'] } } },
+        required: ['fields'],
+      },
+    }]);
+    expect(fill.parameters).toEqual([expect.objectContaining({
+      name: 'fields', type: 'array', required: true,
+      items: { type: 'object', properties: { ref: { type: 'string' } }, required: ['ref'] },
+    })]);
+  });
+
+  test('are read-only exactly when the server says so', () => {
+    const tools = build([
+      { name: 'read', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true } },
+      { name: 'read_and_destructive', inputSchema: { type: 'object' }, annotations: { readOnlyHint: true, destructiveHint: true } },
+      { name: 'write', inputSchema: { type: 'object' }, annotations: { readOnlyHint: false } },
+      { name: 'unknown', inputSchema: { type: 'object' } },
+    ]);
+    expect(Object.fromEntries(tools.map((t) => [t.name, t.readOnly === true]))).toEqual({
+      read: true, read_and_destructive: true, write: false, unknown: false,
+    });
   });
 });

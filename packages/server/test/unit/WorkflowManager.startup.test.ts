@@ -1,3 +1,4 @@
+import { McpService } from '@syndatis-agent/core/services';
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 const mcp = vi.hoisted(() => ({
@@ -27,7 +28,6 @@ describe('WorkflowManager startup failures', () => {
     const manager = new WorkflowManager({ provider: 'openai' });
     const internals = manager as unknown as {
       loadWorkflowConfig: (path: string) => Promise<unknown>;
-      selectMcpServersForAbilities: (abilities: Set<string>) => Promise<string[]>;
       createExecutor: () => Promise<never>;
       executions: Map<string, unknown>;
     };
@@ -36,7 +36,7 @@ describe('WorkflowManager startup failures', () => {
       initialState: 'work',
       states: [{ name: 'work', type: 'llm', abilities: ['file:read'], transitions: [] }],
     });
-    vi.spyOn(internals, 'selectMcpServersForAbilities').mockResolvedValue(['files']);
+    vi.spyOn(McpService, 'readServers').mockReturnValue([{ name: 'files' }]);
     vi.spyOn(internals, 'createExecutor').mockRejectedValue(new Error('connection configuration is invalid'));
 
     await expect(manager.startWorkflow('broken.json', {})).rejects.toThrow(
@@ -46,5 +46,27 @@ describe('WorkflowManager startup failures', () => {
     expect(mcp.initialize).toHaveBeenCalledOnce();
     expect(mcp.close).toHaveBeenCalledOnce();
     expect(internals.executions.size).toBe(0);
+  });
+});
+
+describe('WorkflowManager renaming and re-filing', () => {
+  test('a loaded run is re-filed in its row, its execution and its agent; a stored one in its row', async () => {
+    const manager = new WorkflowManager({ provider: 'openai' });
+    const store = { updateWorkflowStatus: vi.fn().mockResolvedValue(undefined) };
+    manager.setSessionStore(store as never);
+    const agent = { setWorkspaceScope: vi.fn() };
+    const execution: Record<string, unknown> = { executionId: 'exec_live', agent, workspaceScope: { projectId: 'general', taskId: 'general:default' } };
+    (manager as unknown as { executions: Map<string, unknown> }).executions.set('exec_live', execution);
+    const scope = { projectId: 'proj-a', taskId: 'proj-a:default' };
+
+    await manager.refileExecution('exec_live', scope);
+    expect(store.updateWorkflowStatus).toHaveBeenCalledWith('exec_live', scope);
+    expect(execution.workspaceScope).toEqual(scope);
+    expect(agent.setWorkspaceScope).toHaveBeenCalledWith(scope);
+
+    await manager.refileExecution('exec_stored', scope);
+    expect(store.updateWorkflowStatus).toHaveBeenCalledWith('exec_stored', scope);
+    await manager.renameExecution('exec_stored', 'Nightly review');
+    expect(store.updateWorkflowStatus).toHaveBeenCalledWith('exec_stored', { title: 'Nightly review' });
   });
 });

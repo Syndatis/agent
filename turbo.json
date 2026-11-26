@@ -1,6 +1,6 @@
 {
   "$schema": "https://turborepo.com/schema.json",
-  "globalPassThroughEnv": ["SYNDATIS_RUN_DOCKER_TESTS", "SYNDATIS_SKIP_LIVE_TESTS"],
+  "globalPassThroughEnv": ["SYNDATIS_RUN_DOCKER_TESTS", "SYNDATIS_SKIP_LIVE_TESTS", "SYNDATIS_LIVE_TESTS", "SYNDATIS_RUN_D1_TESTS", "SYNDATIS_D1_PYTHON", "SYNDATIS_D1_MODEL_DIR", "SYNDATIS_D1_PYTHONPATH"],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
@@ -16,7 +16,8 @@
         "dependsOn": ["^make"]
     },
     "test": {
-      "dependsOn": ["^build"]
+      "dependsOn": ["^build"],
+      "env": ["SYNDATIS_LIVE_TESTS"]
     },
     "test:unit": {
       "dependsOn": ["^build"]

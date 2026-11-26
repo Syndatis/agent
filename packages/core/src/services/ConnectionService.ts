@@ -1,6 +1,5 @@
-import * as crypto from 'crypto';
-
 import AnthropicLLMExecutor from '../classes/AnthropicLLMExecutor.js';
+import BaseLLMExecutor from '../classes/BaseLLMExecutor.js';
 import GeminiLLMExecutor from '../classes/GeminiLLMExecutor.js';
 import type { LLMExecutor } from '../classes/LLMExecutor.js';
 import MistralLLMExecutor from '../classes/MistralLLMExecutor.js';
@@ -12,8 +11,9 @@ import type {
   ConnectionModalities,
   RetryPolicy
 } from '../types/connection.js';
-import { ConnectionStatus, isAgentProvider, isConnectionActive, isLLMProvider, isTextConnection } from '../types/connection.js';
+import { isAgentProvider, isConnectionActive, isLLMProvider, isTextConnection, PROVIDER_DEFAULT_BASE_URLS } from '../types/connection.js';
 
+import { conflictError, invalidInput, notFoundError, withErrorContext } from './client-error.js';
 import {
   applyConnectionAdapters,
   collectAdapterHeaders,
@@ -22,12 +22,14 @@ import {
 } from './ConnectionAdapters.js';
 import { EnvService } from './EnvService.js';
 import { FileService } from './FileService.js';
+import { configId } from './ids.js';
+import { applyRecordUpdates, type RecordUpdates } from './merge-updates.js';
+import { isConfigId } from './secure-files.js';
+import { withTimeout } from './timeouts.js';
 
-/**
- * Service for managing connection configurations including speech processing providers
- * Provides high-level operations for connection CRUD operations and validation
- * Works with both general LLM connections and speech processing configurations (STT/TTS)
- */
+/** An update to a stored connection: a field left out is kept, a field set to null is removed. */
+export type ConnectionUpdates = RecordUpdates<ConnectionConfig>;
+
 /** A connection the user deactivated was asked to run something. */
 export class ConnectionInactiveError extends Error {
   constructor(readonly connection: Pick<ConnectionConfig, 'id' | 'name'>) {
@@ -39,6 +41,17 @@ export class ConnectionInactiveError extends Error {
     // The server answers it as a refusal with this reason, not as a fault.
     (this as { status?: number }).status = 409;
   }
+}
+
+/**
+ * The refusal for a session whose connection the user has deactivated, or
+ * undefined when it is active, unknown or unreadable: a chat on it is still
+ * opened, and only its turns refuse.
+ */
+export async function inactiveConnectionError(connectionId: string | undefined): Promise<ConnectionInactiveError | undefined> {
+  if (!connectionId) return undefined;
+  const connection = await ConnectionService.getConnection(connectionId).catch(() => null);
+  return connection && !isConnectionActive(connection) ? new ConnectionInactiveError(connection) : undefined;
 }
 
 export class AgentConnectionError extends Error {
@@ -82,6 +95,11 @@ export class ConnectionKindChangeError extends Error {
   }
 }
 
+/**
+ * Service for managing connection configurations including speech processing providers
+ * Provides high-level operations for connection CRUD operations and validation
+ * Works with both general LLM connections and speech processing configurations (STT/TTS)
+ */
 export class ConnectionService {
   /**
    * Default retry policy configuration
@@ -111,17 +129,19 @@ export class ConnectionService {
    * @throws Error if validation fails or configuration already exists
    */
   static async createConnection(config: ConnectionConfig): Promise<ConnectionConfig> {
+    // A client that sends a name but no id gets one made from the name.
+    if (!config.id?.trim() && config.name?.trim()) config = { ...config, id: this.generateConnectionId(config.name) };
     try {
       // Validate the connection configuration
       const validation = await this.validateConnection(config);
       if (!validation.isValid) {
-        throw new Error(`Connection validation failed: ${validation.errors.join(', ')}`);
+        throw invalidInput(`Connection validation failed: ${validation.errors.join(', ')}`);
       }
 
       // Check if connection ID already exists
       const existingConfig = await this.getConnection(config.id);
       if (existingConfig) {
-        throw new Error(`Connection with ID '${config.id}' already exists`);
+        throw conflictError(`Connection with ID '${config.id}' already exists`);
       }
 
       // Set default values if not provided
@@ -136,8 +156,7 @@ export class ConnectionService {
 
       return probedConfig;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to create connection '${config.id}': ${message}`);
+      throw withErrorContext(`Failed to create connection '${config.id}'`, error);
     }
   }
 
@@ -149,13 +168,12 @@ export class ConnectionService {
   static async getConnection(connectionId: string): Promise<ConnectionConfig | null> {
     try {
       if (!connectionId || connectionId.trim() === '') {
-        throw new Error('Connection ID cannot be empty');
+        throw invalidInput('Connection ID cannot be empty');
       }
 
       return await FileService.loadConnectionConfig(connectionId);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to get connection '${connectionId}': ${message}`);
+      throw withErrorContext(`Failed to get connection '${connectionId}'`, error);
     }
   }
 
@@ -164,42 +182,32 @@ export class ConnectionService {
    * @returns Promise resolving to an array of all connection and speech configurations
    */
   static async listConnections(): Promise<ConnectionConfig[]> {
-    try {
-      const connectionIds = await FileService.listConnectionFiles();
-      const connections: ConnectionConfig[] = [];
-
-      for (const connectionId of connectionIds) {
-        try {
-          const config = await FileService.loadConnectionConfig(connectionId);
-          if (config) {
-            connections.push(config);
-          }
-        } catch (error) {
-          console.warn(`Failed to load connection '${connectionId}':`, error);
-          // Continue with other connections even if one fails
-        }
+    const connections: ConnectionConfig[] = [];
+    for (const connectionId of await FileService.listConnectionFiles()) {
+      try {
+        const config = await FileService.loadConnectionConfig(connectionId);
+        if (config) connections.push(config);
+      } catch (error) {
+        // One unreadable file must not hide the other connections.
+        console.warn(`Failed to load connection '${connectionId}':`, error);
       }
-
-      return connections;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to list connections: ${message}`);
     }
+    return connections;
   }
 
   /**
    * Update an existing connection or speech configuration
    * @param connectionId - The unique identifier of the connection or speech configuration to update
-   * @param updates - Partial connection or speech configuration with the fields to update
+   * @param updates - Fields to change; a field left out is kept, a field set to null is removed
    * @returns Promise resolving to the updated connection or speech configuration or null if not found
    */
   static async updateConnection(
     connectionId: string,
-    updates: Partial<ConnectionConfig>
+    updates: ConnectionUpdates
   ): Promise<ConnectionConfig | null> {
     try {
       if (!connectionId || connectionId.trim() === '') {
-        throw new Error('Connection ID cannot be empty');
+        throw invalidInput('Connection ID cannot be empty');
       }
 
       // Get the existing connection
@@ -211,21 +219,18 @@ export class ConnectionService {
       // A chat, persona or workflow pinned to this connection was built for
       // its kind: a text connection turned into a CLI one (or back) leaves
       // every one of them unopenable.
-      if (updates.provider !== undefined && isAgentProvider(updates.provider) !== isAgentProvider(existingConfig.provider)) {
+      if (updates.provider != null && isAgentProvider(updates.provider) !== isAgentProvider(existingConfig.provider)) {
         throw new ConnectionKindChangeError();
       }
 
-      // Merge updates with existing configuration. An explicit null for the
-      // model or the effort unsets it ("CLI default", "Model default"): the
-      // merge alone can only replace a value, never remove one.
-      const mergedConfig = { ...existingConfig, ...updates };
+      // A field left out is kept and a field sent as null is removed (a
+      // cleared model or effort means "CLI default", "Model default"). The id
+      // is the one the file is saved under, whatever the body says.
+      const mergedConfig = { ...applyRecordUpdates(existingConfig, updates), id: connectionId };
       const sent = updates as Record<string, unknown>;
-      for (const key of ['model', 'reasoningEffort'] as const) {
-        if (sent[key] === null) delete mergedConfig[key];
-      }
       // An effort belongs to the model it was chosen for: a CLI connection
       // whose model changes without naming an effort drops the old one, which
-      // the new model may not take (every new chat on it was then refused).
+      // the new model may not take (and every new chat on it would be refused).
       if (isAgentProvider(mergedConfig.provider) && 'model' in sent && !('reasoningEffort' in sent)
         && (mergedConfig.model ?? undefined) !== (existingConfig.model ?? undefined)) {
         delete mergedConfig.reasoningEffort;
@@ -234,7 +239,7 @@ export class ConnectionService {
       // Validate the updated configuration
       const validation = await this.validateConnection(mergedConfig);
       if (!validation.isValid) {
-        throw new Error(`Connection validation failed: ${validation.errors.join(', ')}`);
+        throw invalidInput(`Connection validation failed: ${validation.errors.join(', ')}`);
       }
 
       // Re-probe modalities when something that could change the answer moved
@@ -247,16 +252,10 @@ export class ConnectionService {
       return updatedConfig;
     } catch (error) {
       if (error instanceof ConnectionKindChangeError) throw error;
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to update connection '${connectionId}': ${message}`);
+      throw withErrorContext(`Failed to update connection '${connectionId}'`, error);
     }
   }
 
-  /**
-   * Delete a connection or speech configuration by ID
-   * @param connectionId - The unique identifier of the connection or speech configuration to delete
-   * @returns Promise resolving to true if deleted, false if not found
-   */
   /**
    * Activate or deactivate a connection. Saved as is: no validation or
    * capability probe, which would call an endpoint that may be out of credit.
@@ -270,16 +269,20 @@ export class ConnectionService {
     return next;
   }
 
+  /**
+   * Delete a connection or speech configuration by ID
+   * @param connectionId - The unique identifier of the connection or speech configuration to delete
+   * @returns Promise resolving to true if deleted, false if not found
+   */
   static async deleteConnection(connectionId: string): Promise<boolean> {
     try {
       if (!connectionId || connectionId.trim() === '') {
-        throw new Error('Connection ID cannot be empty');
+        throw invalidInput('Connection ID cannot be empty');
       }
 
       return await FileService.deleteConnectionConfig(connectionId);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to delete connection '${connectionId}': ${message}`);
+      throw withErrorContext(`Failed to delete connection '${connectionId}'`, error);
     }
   }
 
@@ -318,8 +321,8 @@ export class ConnectionService {
       }
 
       // Validate connection ID format
-      if (connectionConfig.id && !/^[a-zA-Z0-9_-]+$/.test(connectionConfig.id)) {
-        errors.push('Connection ID must contain only alphanumeric characters, hyphens, and underscores');
+      if (connectionConfig.id && !isConfigId(connectionConfig.id)) {
+        errors.push('Connection ID must start with a letter or digit and contain only letters, digits, hyphens and underscores');
       }
 
       // Validate timeout if provided
@@ -376,30 +379,9 @@ export class ConnectionService {
    * @returns A unique connection ID based on the name
    */
   static generateConnectionId(name: string): string {
-    if (!name || name.trim() === '') {
-      throw new Error('Connection name is required for ID generation');
-    }
-
-    // Create a base ID from the name
-    const baseId = name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '');
-
-    // Add a short hash for uniqueness
-    const hash = crypto.createHash('md5')
-      .update(name + Date.now().toString())
-      .digest('hex')
-      .substring(0, 6);
-
-    return `${baseId}-${hash}`;
+    return configId(name, 'connection');
   }
 
-  /**
-   * Test connection or speech configuration viability (placeholder implementation)
-   * @param config - The connection or speech configuration to test
-   * @returns Promise resolving to test result with success status and error message if failed
-   */
   /**
    * Live end-to-end connection test: builds the executor exactly as a real
    * run would (same provider, base URL, model, and generation params) and
@@ -439,15 +421,10 @@ export class ConnectionService {
     const TIMEOUT_MS = 30000;
 
     try {
-      const response = await Promise.race([
-        executor.execute(TEST_PROMPT),
-        new Promise<never>((_, reject) =>
-          setTimeout(
-            () => reject(new Error(`No response within ${TIMEOUT_MS / 1000}s (endpoint unreachable or too slow)`)),
-            TIMEOUT_MS,
-          ),
-        ),
-      ]);
+      const response = await withTimeout(executor.execute(TEST_PROMPT), TIMEOUT_MS, {
+        message: `No response within ${TIMEOUT_MS / 1000}s (endpoint unreachable or too slow)`,
+        onTimeout: () => executor.interrupt('connection test timed out'),
+      });
 
       // A returned Response means the endpoint accepted the request and the
       // model produced a completion. Prefer visible content; fall back to
@@ -539,22 +516,15 @@ export class ConnectionService {
       };
     }
 
-    let executor: LLMExecutor;
-    try {
-      executor = await this.createExecutor(config);
-    } catch {
-      return { probedAt, source: 'probe' };
-    }
-
     const modalities: ConnectionModalities = { probedAt, source: 'probe' };
-    modalities.image = await this.probeOneModality(executor, {
+    modalities.image = await this.probeOneModality(config, {
       images: [{ data: this.TINY_PNG_BASE64, mimeType: 'image/png' }],
     });
     // Neither Anthropic's Messages API nor OpenAI's Responses API takes audio input.
     if (provider === 'anthropic' || config.wireApi === 'responses') {
       modalities.audio = false;
     } else {
-      modalities.audio = await this.probeOneModality(executor, {
+      modalities.audio = await this.probeOneModality(config, {
         audio: [{ data: this.tinyWavBase64(), mimeType: 'audio/wav' }],
       });
     }
@@ -565,22 +535,38 @@ export class ConnectionService {
    * One modality probe: send a trivial prompt carrying the content and read
    * the verdict off the outcome. `true` = accepted, `false` = refused with a
    * client error, `undefined` = unknown (endpoint trouble).
+   *
+   * Each probe gets an executor of its own, built without the stored verdict:
+   * with it, the modality gate would strip the very content being probed (and
+   * record "accepted"), and a shared executor would send the image of a
+   * refused image probe again with the audio probe.
    */
   private static async probeOneModality(
-    executor: LLMExecutor,
+    config: ConnectionConfig,
     attachments: { images?: Array<{ data: string; mimeType: string }>; audio?: Array<{ data: string; mimeType: string }> },
   ): Promise<boolean | undefined> {
     const PROBE_TIMEOUT_MS = 15000;
+    let executor: LLMExecutor;
     try {
-      const response = await Promise.race([
-        executor.execute('Reply with just: OK', attachments),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error(`modality probe timed out after ${PROBE_TIMEOUT_MS / 1000}s`)), PROBE_TIMEOUT_MS),
-        ),
-      ]);
+      executor = await this.createExecutor({ ...config, modalities: undefined });
+    } catch {
+      return undefined;
+    }
+    let timedOut = false;
+    try {
+      const response = await withTimeout(executor.execute('Reply with just: OK', attachments), PROBE_TIMEOUT_MS, {
+        message: `probe timed out after ${PROBE_TIMEOUT_MS / 1000}s`,
+        onTimeout: () => {
+          timedOut = true;
+          executor.interrupt('probe timed out');
+        },
+      });
       const reply = (response?.content ?? '').trim() || (response?.thinking ?? '').trim();
       return reply.length > 0;
     } catch (error) {
+      // A timeout says nothing about the content (the message-based checks
+      // below would read "modality" in it as a refusal).
+      if (timedOut) return undefined;
       const err = error as { status?: number; message?: string };
       if (typeof err.status === 'number' && err.status >= 400 && err.status < 500) {
         // The endpoint understood the request and refused the content.
@@ -608,8 +594,9 @@ export class ConnectionService {
     if (config.metadata?.skipCapabilityProbe === true) return config;
     if (process.env.SYNDATIS_SKIP_CAPABILITY_PROBE === '1') return config;
     // On update, re-probe only when something that could change the answer
-    // moved — otherwise a rename would re-run two network round trips.
-    if (existing?.modalities?.probedAt) {
+    // moved (or the verdict was cleared) — otherwise a rename would re-run
+    // two network round trips.
+    if (existing?.modalities?.probedAt && config.modalities) {
       const moved =
         existing.provider !== config.provider ||
         existing.model !== config.model ||
@@ -628,23 +615,6 @@ export class ConnectionService {
   // ===============================================================================================
   // UTILITY METHODS
   // ===============================================================================================
-
-  /**
-   * Filter connections and speech configurations by provider
-   * @param provider - The provider name to filter by
-   * @returns Promise resolving to an array of connections and speech configurations for the specified provider
-   */
-  static async getConnectionsByProvider(provider: string): Promise<ConnectionConfig[]> {
-    try {
-      const allConnections = await this.listConnections();
-      return allConnections.filter(connection =>
-        connection.provider.toLowerCase() === provider.toLowerCase()
-      );
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to get connections for provider '${provider}': ${message}`);
-    }
-  }
 
   /**
    * Create LLMExecutor instance for a specific connection
@@ -700,7 +670,7 @@ export class ConnectionService {
         case 'ollama':
           // Ollama speaks OpenAI-compatible on /v1.
           executor = new OpenAIExecutor(
-            connectionConfig.baseUrl || 'http://127.0.0.1:11434/v1',
+            connectionConfig.baseUrl || PROVIDER_DEFAULT_BASE_URLS.ollama,
             connectionConfig.apiKey || 'ollama',
             clientOptions,
           );
@@ -709,7 +679,7 @@ export class ConnectionService {
         case 'lmstudio':
           // LMStudio speaks OpenAI-compatible.
           executor = new OpenAIExecutor(
-            connectionConfig.baseUrl || 'http://127.0.0.1:1234/v1',
+            connectionConfig.baseUrl || PROVIDER_DEFAULT_BASE_URLS.lmstudio,
             connectionConfig.apiKey || 'lm-studio',
             clientOptions,
           );
@@ -731,11 +701,11 @@ export class ConnectionService {
           break;
 
         case 'openrouter':
-          executor = new OpenAIExecutor('https://openrouter.ai/api/v1', connectionConfig.apiKey, clientOptions);
+          executor = new OpenAIExecutor(PROVIDER_DEFAULT_BASE_URLS.openrouter, connectionConfig.apiKey, clientOptions);
           break;
 
         case 'chutes':
-          executor = new OpenAIExecutor('https://llm.chutes.ai/v1', connectionConfig.apiKey, clientOptions);
+          executor = new OpenAIExecutor(PROVIDER_DEFAULT_BASE_URLS.chutes, connectionConfig.apiKey, clientOptions);
           break;
 
         default:
@@ -747,22 +717,16 @@ export class ConnectionService {
         executor.setModel(connectionConfig.model);
       }
 
-      // Wire the connection's timeout into the streaming stall watchdog
-      // (OpenAI-family executors). NOT passed as the SDK request timeout —
-      // that would abort slow-but-legitimate local-model prefills; instead
-      // it bounds the gap between streamed chunks so a stalled stream or a
-      // wedged proxy (Lemonade StreamingProxy) aborts + retries instead of
-      // hanging the workflow forever.
+      // The connection's timeout bounds the gap between streamed chunks (the
+      // stall watchdog every executor has), not the whole request: that would
+      // abort a slow but legitimate local prefill. A stalled stream or a
+      // wedged proxy then aborts and retries instead of hanging the run.
       executor.setRetryPolicy?.(connectionConfig.retryPolicy ?? this.DEFAULT_RETRY_POLICY);
-      if (executor instanceof OpenAILLMExecutor) {
-        executor.setStreamStallTimeout(connectionConfig.timeout);
-      }
+      if (executor instanceof BaseLLMExecutor) executor.setStreamStallTimeout(connectionConfig.timeout);
 
-      // Apply a user-declared context window when present. Without
-      // this, `checkContextLimit` falls back to the hardcoded model
-      // name lookup and returns infinity for any model it doesn't
-      // recognise — which means local-llama / lmstudio / ollama runs
-      // never trip the proactive compaction trigger.
+      // Apply a user-declared context window when present. Without it the
+      // executor knows no window (unless its provider reports one), so
+      // `checkContextLimit` never trips the proactive compaction trigger.
       if (
         typeof connectionConfig.contextWindow === 'number' &&
         Number.isFinite(connectionConfig.contextWindow) &&
@@ -815,8 +779,7 @@ export class ConnectionService {
 
       return executor;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to create executor for connection '${connectionConfig.name}': ${message}`);
+      throw withErrorContext(`Failed to create executor for connection '${connectionConfig.name}'`, error);
     }
   }
 
@@ -830,6 +793,15 @@ export class ConnectionService {
    */
   static getDefaultConnectionId(): string | undefined {
     return EnvService.get('DEFAULT_CONNECTION_ID');
+  }
+
+  /**
+   * The starred default as the Connection Editor saved it: DEFAULT_CONNECTION_ID
+   * in ~/.synagent/.env only, without the process.env fallback (which
+   * `resolveDefaultNative` reports as the environment).
+   */
+  static getStarredConnectionId(): string | undefined {
+    return EnvService.readEnvFile().DEFAULT_CONNECTION_ID || undefined;
   }
 
   /**
@@ -889,7 +861,7 @@ export class ConnectionService {
     };
     const candidates: Array<[string | undefined, NativeDefaultSource]> = [
       [chosenId ?? undefined, 'native'],
-      [this.getDefaultConnectionId(), 'starred'],
+      [this.getStarredConnectionId(), 'starred'],
       [process.env.DEFAULT_CONNECTION_ID, 'environment'],
     ];
     const tried = new Set<string>();
@@ -924,33 +896,6 @@ export class ConnectionService {
   }
 
   /**
-   * Get connection summary information
-   * @param connectionId - The unique identifier of the connection
-   * @returns Promise resolving to connection summary or null if not found
-   */
-  static async getConnectionSummary(connectionId: string): Promise<{ id: string; name: string; provider: string; status: ConnectionStatus } | null> {
-    try {
-      const config = await this.getConnection(connectionId);
-      if (!config) {
-        return null;
-      }
-
-      // Determine status (placeholder - in real implementation this would check actual connection state)
-      const status = ConnectionStatus.INACTIVE;
-
-      return {
-        id: config.id,
-        name: config.name,
-        provider: config.provider,
-        status
-      };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to get connection summary for '${connectionId}': ${message}`);
-    }
-  }
-
-  /**
    * Export connection as JSON string
    * @param connectionId - The unique identifier of the connection to export
    * @returns Promise resolving to JSON string representation of the connection
@@ -959,13 +904,12 @@ export class ConnectionService {
     try {
       const config = await this.getConnection(connectionId);
       if (!config) {
-        throw new Error(`Connection '${connectionId}' not found`);
+        throw notFoundError(`Connection '${connectionId}' not found`);
       }
 
       return JSON.stringify(config, null, 2);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to export connection '${connectionId}': ${message}`);
+      throw withErrorContext(`Failed to export connection '${connectionId}'`, error);
     }
   }
 
@@ -977,20 +921,20 @@ export class ConnectionService {
   static async importConnection(connectionData: string): Promise<ConnectionConfig> {
     try {
       if (!connectionData || connectionData.trim() === '') {
-        throw new Error('Connection data cannot be empty');
+        throw invalidInput('Connection data cannot be empty');
       }
 
       let parsedConfig: unknown;
       try {
         parsedConfig = JSON.parse(connectionData);
-      } catch (_parseError) {
-        throw new Error('Invalid JSON format in connection data:' + JSON.stringify(_parseError));
+      } catch (parseError) {
+        throw invalidInput(`Invalid JSON format in connection data: ${parseError instanceof Error ? parseError.message : String(parseError)}`);
       }
 
       // Validate the parsed configuration
       const validation = await this.validateConnection(parsedConfig);
       if (!validation.isValid) {
-        throw new Error(`Invalid connection configuration: ${validation.errors.join(', ')}`);
+        throw invalidInput(`Invalid connection configuration: ${validation.errors.join(', ')}`);
       }
 
       const config = parsedConfig as ConnectionConfig;
@@ -1004,8 +948,7 @@ export class ConnectionService {
 
       return await this.createConnection(config);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to import connection: ${message}`);
+      throw withErrorContext(`Failed to import connection`, error);
     }
   }
 
@@ -1041,49 +984,7 @@ export class ConnectionService {
 
       return await this.createConnection(duplicatedConfig);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to duplicate connection '${connectionId}': ${message}`);
-    }
-  }
-
-  /**
-   * Migrate from legacy single-connection format
-   * @param legacyConfig - The legacy configuration object
-   * @returns Promise resolving to the migrated connection configuration
-   */
-  static async migrateLegacyConfig(legacyConfig: any): Promise<ConnectionConfig> {
-    try {
-      if (!legacyConfig || typeof legacyConfig !== 'object') {
-        throw new Error('Legacy configuration must be an object');
-      }
-
-      // Extract connection information from legacy format
-      const migratedConfig: ConnectionConfig = {
-        id: legacyConfig.connectionId || legacyConfig.id || this.generateConnectionId('migrated-connection'),
-        name: legacyConfig.connectionName || legacyConfig.name || 'Migrated Connection',
-        provider: legacyConfig.provider || 'unknown',
-        baseUrl: legacyConfig.baseUrl,
-        apiKey: legacyConfig.apiKey,
-        model: legacyConfig.model,
-        timeout: legacyConfig.timeout || this.DEFAULT_TIMEOUT,
-        retryPolicy: legacyConfig.retryPolicy || this.DEFAULT_RETRY_POLICY,
-        metadata: {
-          migrated: true,
-          migrationDate: new Date().toISOString(),
-          originalConfig: legacyConfig
-        }
-      };
-
-      // Validate the migrated configuration
-      const validation = await this.validateConnection(migratedConfig);
-      if (!validation.isValid) {
-        throw new Error(`Migration failed validation: ${validation.errors.join(', ')}`);
-      }
-
-      return migratedConfig;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to migrate legacy configuration: ${message}`);
+      throw withErrorContext(`Failed to duplicate connection '${connectionId}'`, error);
     }
   }
 

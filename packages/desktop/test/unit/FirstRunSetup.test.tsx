@@ -1,9 +1,8 @@
 /**
  * @vitest-environment jsdom
  *
- * The connect screen verifies before it hands off, and says what failed.
- * Seen on the Android app: the screen came straight back after Connect
- * with nothing on it, because the sign-in that followed failed silently.
+ * The connect screen verifies before it hands off, and says what failed,
+ * so a sign-in that fails after Connect never leaves the screen blank.
  */
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest'; // eslint-disable-line import-x/order -- deferred imports below follow vi.mock()
@@ -56,17 +55,17 @@ async function connect(url: string, key = '') {
 
 describe('FirstRunSetup', () => {
   it('shows the reason the app sent it back with, and the address it had', () => {
-    render(<FirstRunSetup defaultUrl="http://192.168.0.10:4040" error="The server rejected this API key." onComplete={() => {}} />);
+    render(<FirstRunSetup defaultUrl="http://192.0.2.10:4040" error="The server rejected this API key." onComplete={() => {}} />);
     expect(screen.getByTestId('first-run-error').textContent).toBe('The server rejected this API key.');
-    expect((screen.getByLabelText('Server URL') as HTMLInputElement).value).toBe('http://192.168.0.10:4040');
+    expect((screen.getByLabelText('Server URL') as HTMLInputElement).value).toBe('http://192.0.2.10:4040');
   });
 
   it('says when nothing answers at the address, and does not hand off', async () => {
     const done = vi.fn();
-    checkSpy.mockResolvedValue({ ok: false, reason: 'Could not reach http://10.0.0.5:4040: Failed to fetch' });
+    checkSpy.mockResolvedValue({ ok: false, reason: 'Could not reach http://192.0.2.10:4040: Failed to fetch' });
     render(<FirstRunSetup onComplete={done} />);
-    await connect('http://10.0.0.5:4040/');
-    expect(checkSpy).toHaveBeenCalledWith('http://10.0.0.5:4040');
+    await connect('http://192.0.2.10:4040/');
+    expect(checkSpy).toHaveBeenCalledWith('http://192.0.2.10:4040');
     expect(screen.getByTestId('first-run-error').textContent).toContain('Could not reach');
     expect(done).not.toHaveBeenCalled();
     expect(setUrlSpy).not.toHaveBeenCalled();
@@ -76,7 +75,7 @@ describe('FirstRunSetup', () => {
     const done = vi.fn();
     loginSpy.mockRejectedValue(new ApiError('API key is required.', 400));
     render(<FirstRunSetup onComplete={done} />);
-    await connect('http://10.0.0.5:4040');
+    await connect('http://192.0.2.10:4040');
     expect(screen.getByTestId('first-run-error').textContent).toContain('requires an API key');
     expect(done).not.toHaveBeenCalled();
   });
@@ -85,7 +84,7 @@ describe('FirstRunSetup', () => {
     const done = vi.fn();
     loginSpy.mockRejectedValue(new ApiError('Invalid API key.', 401));
     render(<FirstRunSetup onComplete={done} />);
-    await connect('http://10.0.0.5:4040', 'wrong');
+    await connect('http://192.0.2.10:4040', 'wrong');
     expect(screen.getByTestId('first-run-error').textContent).toBe('The server rejected this API key.');
     expect(done).not.toHaveBeenCalled();
     expect(localStorage.getItem('syndatis.apiKey')).toBeNull();
@@ -94,8 +93,8 @@ describe('FirstRunSetup', () => {
   it('stores the address and key and hands off once both are accepted', async () => {
     const done = vi.fn();
     render(<FirstRunSetup onComplete={done} />);
-    await connect('http://10.0.0.5:4040', 'good-key');
-    expect(setUrlSpy).toHaveBeenCalledWith('http://10.0.0.5:4040');
+    await connect('http://192.0.2.10:4040', 'good-key');
+    expect(setUrlSpy).toHaveBeenCalledWith('http://192.0.2.10:4040');
     expect(loginSpy).toHaveBeenCalledWith('good-key');
     expect(setKeySpy).toHaveBeenCalledWith('good-key');
     expect(localStorage.getItem('syndatis.apiKey')).toBe('good-key');
@@ -105,7 +104,7 @@ describe('FirstRunSetup', () => {
   it('accepts a server that needs no key', async () => {
     const done = vi.fn();
     render(<FirstRunSetup onComplete={done} />);
-    await connect('http://10.0.0.5:4040');
+    await connect('http://192.0.2.10:4040');
     expect(loginSpy).toHaveBeenCalledWith('');
     expect(done).toHaveBeenCalledTimes(1);
   });

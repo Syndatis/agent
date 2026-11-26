@@ -3,9 +3,14 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 
 import { FileService } from './FileService.js';
+import { readJsonFile, writeJsonFile } from './json-store.js';
+import { stableStringify } from './stable-json.js';
 
 const DEFAULT_LIMIT = 5;
 const MAX_PREVIEW_CHARS = 240;
+
+/** Recordings in progress per cache file, so two answers recorded at once both land. */
+const recordings = new Map<string, Promise<unknown>>();
 
 /**
  * One recalled answer to a HumanInTheLoop prompt — exactly what the user
@@ -44,8 +49,8 @@ interface CacheFilePayload {
  * is over `workflowName::stateName::sortedJSON(initialParams)` so two
  * runs of the same workflow with different input parameters keep
  * separate caches — a `define_goals` answer recorded against
- * `projectFolder=/home/dev/llama.cpp` does not leak into a run against
- * `projectFolder=/home/dev/llama.cpp.devel`.
+ * `projectFolder=/home/user/src/app` does not leak into a run against
+ * `projectFolder=/home/user/src/app-v2`.
  */
 export class HitlResponseCache {
   private readonly cacheDir: string;
@@ -82,7 +87,9 @@ export class HitlResponseCache {
    * Record a new response. Prepends to the entries list; trims to
    * `limit` (default 5). Idempotent on identical payloads — saving the
    * same params back-to-back collapses to a single entry whose timestamp
-   * is the latest write.
+   * is the latest write. Recordings of one file run one at a time and
+   * replace it atomically; a file that does not parse is started afresh
+   * (it only holds answers the user can give again).
    */
   async record(
     workflowName: string,
@@ -101,55 +108,43 @@ export class HitlResponseCache {
       preview: buildPreview(params),
     };
 
-    let payload: CacheFilePayload;
-    try {
-      const raw = await fs.readFile(filePath, 'utf-8');
-      payload = JSON.parse(raw) as CacheFilePayload;
-      if (!payload || !Array.isArray(payload.entries)) throw new Error('malformed cache file');
-    } catch {
-      payload = {
-        version: 1,
-        workflowName,
-        stateName,
-        initialParamsHash: this.keyFor(workflowName, stateName, initialParams),
-        initialParamsSummary: summariseParams(initialParams),
-        entries: [],
-      };
-    }
+    const run = (recordings.get(filePath) ?? Promise.resolve()).then(async () => {
+      const read = await readJsonFile(filePath);
+      const stored = read.state === 'ok' ? (read.value as CacheFilePayload | undefined) : undefined;
+      if (read.state === 'damaged') console.warn(`[HitlResponseCache] ${filePath} could not be read; starting it afresh:`, read.error);
+      const payload: CacheFilePayload = stored && Array.isArray(stored.entries)
+        ? stored
+        : {
+            version: 1,
+            workflowName,
+            stateName,
+            initialParamsHash: this.keyFor(workflowName, stateName, initialParams),
+            initialParamsSummary: summariseParams(initialParams),
+            entries: [],
+          };
 
-    // De-duplicate against the most-recent entry when the option +
-    // params land identically. Update its timestamp instead of growing
-    // the list.
-    const matchIndex = payload.entries.findIndex(
-      (e) => e.option === newEntry.option && stableStringify(e.params) === stableStringify(params),
-    );
-    if (matchIndex >= 0) {
-      payload.entries.splice(matchIndex, 1);
-    }
-    payload.entries.unshift(newEntry);
-    if (payload.entries.length > cap) {
-      payload.entries.length = cap;
-    }
+      // De-duplicate against the most-recent entry when the option +
+      // params land identically. Update its timestamp instead of growing
+      // the list.
+      const matchIndex = payload.entries.findIndex(
+        (e) => e.option === newEntry.option && stableStringify(e.params) === stableStringify(params),
+      );
+      if (matchIndex >= 0) {
+        payload.entries.splice(matchIndex, 1);
+      }
+      payload.entries.unshift(newEntry);
+      if (payload.entries.length > cap) {
+        payload.entries.length = cap;
+      }
 
-    await fs.mkdir(this.cacheDir, { recursive: true });
-    await fs.writeFile(filePath, JSON.stringify(payload, null, 2), 'utf-8');
-  }
-
-  /**
-   * Drop every cached entry for this exact key. Useful for tests and
-   * for a hypothetical "clear history" UI action.
-   */
-  async clear(
-    workflowName: string,
-    stateName: string,
-    initialParams: Record<string, unknown>,
-  ): Promise<void> {
-    const filePath = this.filePath(workflowName, stateName, initialParams);
-    try {
-      await fs.unlink(filePath);
-    } catch {
-      // already gone
-    }
+      await writeJsonFile(filePath, payload);
+    });
+    const settled = run.catch(() => undefined);
+    recordings.set(filePath, settled);
+    void settled.then(() => {
+      if (recordings.get(filePath) === settled) recordings.delete(filePath);
+    });
+    return run;
   }
 
   private keyFor(
@@ -171,18 +166,6 @@ export class HitlResponseCache {
   ): string {
     return path.join(this.cacheDir, `${this.keyFor(workflowName, stateName, initialParams)}.json`);
   }
-}
-
-/**
- * JSON.stringify with sorted keys at every level so hashing is stable
- * regardless of property order in the input object.
- */
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value);
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
-  const keys = Object.keys(value as Record<string, unknown>).sort();
-  const parts = keys.map((k) => `${JSON.stringify(k)}:${stableStringify((value as Record<string, unknown>)[k])}`);
-  return `{${parts.join(',')}}`;
 }
 
 /**

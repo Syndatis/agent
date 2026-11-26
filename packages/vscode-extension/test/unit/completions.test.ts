@@ -1,12 +1,8 @@
+import { emptyNotifications, notificationReducer } from '@syndatis-agent/session-view';
 import { describe, expect, it } from 'vitest';
 
-import type { CompletionNotice } from '../../src/api/workspace-types';
-import {
-  completionMessage,
-  emptyNotifications,
-  newlyUnread,
-  notificationReducer,
-} from '../../src/notifications/completions';
+import type { CompletionNotice } from '../../src/api/types';
+import { completionMessage, newlyUnread } from '../../src/notifications/completions';
 
 const row = (id: string, finishedAt: string, extra: Partial<CompletionNotice> = {}): CompletionNotice => ({
   id,

@@ -2,8 +2,8 @@ import { writeText } from '@tauri-apps/plugin-clipboard-manager';
 import { useCallback, useEffect, useState } from 'react';
 
 import * as api from './api';
-import { availableActions, formatDate, maskKey, stateDetail, stateLabel } from './format';
-import type { ApiKey, Settings, Status } from './types';
+import { availableActions, formatDate, stateDetail, stateLabel } from './format';
+import type { ApiKey, ApiKeyListing, Settings, Status } from './types';
 
 type Tab = 'keys' | 'settings';
 
@@ -108,7 +108,7 @@ export default function App() {
 }
 
 function KeysPanel({ onError }: { onError: (message: string | null) => void }) {
-  const [keys, setKeys] = useState<ApiKey[] | null>(null);
+  const [keys, setKeys] = useState<ApiKeyListing[] | null>(null);
   const [description, setDescription] = useState('');
   /** The one key we are allowed to show in full: the one just minted. */
   const [revealed, setRevealed] = useState<ApiKey | null>(null);
@@ -209,7 +209,7 @@ function KeysPanel({ onError }: { onError: (message: string | null) => void }) {
               <tr key={key.id} className={key.status === 'active' ? undefined : 'inactive'}>
                 <td>{key.description ?? <span className="muted">—</span>}</td>
                 <td>
-                  <code>{maskKey(key.key)}</code>
+                  <code>{key.hint}</code>
                 </td>
                 <td>{formatDate(key.creationDate)}</td>
                 <td>

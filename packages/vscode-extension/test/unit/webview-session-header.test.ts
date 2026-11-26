@@ -1,3 +1,4 @@
+import type { ChatGoal } from '@syndatis-agent/session-view';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -9,11 +10,16 @@ import {
 
 import { element, snapshot } from './todo-fixtures';
 
+/** A goal as the stream carries it, with the counters the header does not read. */
+function goal(text: string, state: ChatGoal['state'], extra: Partial<ChatGoal> = {}): ChatGoal {
+  return { text, state, setAt: 't0', updatedAt: 't0', reminders: 0, idleReminders: 0, failedTurns: 0, ...extra };
+}
+
 describe('headerFacts', () => {
   it('shows the goal on a top-level chat this server runs, preferring the stream’s goal', () => {
     const meta = { goal: { text: 'old', state: 'paused' } };
     expect(headerFacts({ sessionType: 'chat', status: 'idle', goal: undefined }, meta)).toMatchObject({ showGoal: true, goal: { text: 'old' } });
-    expect(headerFacts({ sessionType: 'chat', status: 'idle', goal: { text: 'new', state: 'on' } }, meta).goal?.text).toBe('new');
+    expect(headerFacts({ sessionType: 'chat', status: 'idle', goal: goal('new', 'on') }, meta).goal?.text).toBe('new');
     expect(headerFacts({ sessionType: 'chat', status: 'idle', goal: null }, meta).goal).toBeNull();
   });
 
@@ -33,8 +39,8 @@ describe('headerFacts', () => {
 describe('goalPillLabel', () => {
   it('reads the state, with on hold for a stopped chat', () => {
     expect(goalPillLabel(null)).toBe('Set goal');
-    expect(goalPillLabel({ text: 't', state: 'on' })).toBe('Goal · on');
-    expect(goalPillLabel({ text: 't', state: 'on', stoppedAt: 'x' })).toBe('Goal · on hold');
+    expect(goalPillLabel(goal('t', 'on'))).toBe('Goal · on');
+    expect(goalPillLabel(goal('t', 'on', { stoppedAt: 'x' }))).toBe('Goal · on hold');
   });
 });
 

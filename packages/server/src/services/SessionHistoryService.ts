@@ -19,26 +19,24 @@ import {
   type SessionHistoryProvider,
   type SessionListFilter,
   type SessionSummary,
-  type SessionTimelineItem,
 } from '@syndatis-agent/core/services';
 import type { WorkspaceActivity } from '@syndatis-agent/session-view';
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
 import type { SessionManager } from '../sessions/SessionManager.js';
 
-import type { ChatHistoryStore } from './ChatHistoryStore.js';
+import type { ChatHistoryStore, SessionHead } from './ChatHistoryStore.js';
+import { MESSAGE_EVENT_TYPES, fromBuffered, timeline, type RawEvent } from './event-lines.js';
+import { storedTimeIso } from './sqlite-time.js';
+import { executionIdOf, liveActivity } from './WorkspaceOverview.js';
 
-/** One event, whatever store it came from. */
-interface RawEvent {
-  at?: string;
-  type: string;
-  data: Record<string, unknown>;
-  emitter?: string;
-}
-
-const MESSAGE_CHARS = 1500;
-const ARG_CHARS = 160;
-const RESULT_CHARS = 200;
+/**
+ * A `steps` timeline reads at most this many of a session's newest stored
+ * events: the largest chats hold hundreds of thousands, nearly all of them
+ * tool calls, and parsing them all for the last few dozen items could take
+ * the server's heap. A `messages` timeline reads only message events, whole.
+ */
+const STEP_WINDOW_EVENTS = 20_000;
 
 export class SessionHistoryService implements SessionHistoryProvider {
   constructor(
@@ -61,38 +59,88 @@ export class SessionHistoryService implements SessionHistoryProvider {
   }
 
   async history(id: string, options: SessionHistoryOptions): Promise<SessionHistory | null> {
-    const found = (await this.manager.overview.get()).sessions.find((s) => s.id === id);
+    const found = await this.find(id);
     if (!found) return null;
-    const session = toSummary(found);
-    const items = timeline(await this.events(id, session.kind), options.detail ?? 'steps')
-      .filter((item) => (!options.since || !item.at || item.at >= options.since)
-        && (!options.until || !item.at || item.at <= options.until));
+    const session = toSummary(found.activity);
+    const detail = options.detail ?? 'steps';
+    const { events, cutAt } = await this.events(found.activity.id, found.activity.kind, detail, found.executionId);
+    const all = timeline(events, detail);
+    if (cutAt !== undefined) {
+      all.unshift({
+        who: 'agent', kind: 'notice',
+        text: `The steps before stored event #${cutAt + 1} are not read here; detail 'messages' reads the whole conversation.`,
+      });
+    }
+    if (!session.summary) {
+      const said = all.findLast((item) => item.kind === 'message' && item.who !== 'user');
+      if (said) session.summary = said.text.length > 400 ? `${said.text.slice(0, 400)}…` : said.text;
+    }
+    const items = all.filter((item) => (!options.since || !item.at || item.at >= options.since)
+      && (!options.until || !item.at || item.at <= options.until));
     const end = Math.min(options.before ?? items.length, items.length);
     const first = Math.max(0, end - Math.max(1, options.limit ?? 60));
     return { session, items: items.slice(first, end), first, total: items.length };
   }
 
-  private async events(id: string, kind: string): Promise<RawEvent[]> {
+  /**
+   * One session by id, without building the whole workspace overview: a
+   * loaded session (also by its run's execution id), else a stored chat,
+   * else a stored workflow run.
+   */
+  private async find(id: string): Promise<{ activity: WorkspaceActivity; executionId?: string } | undefined> {
+    const snapshots = this.manager.listSessions();
+    const live = snapshots.find((s) => s.id === id) ?? snapshots.find((s) => executionIdOf(s) === id);
+    if (live) {
+      const executionId = executionIdOf(live);
+      const [head] = !executionId && this.store ? await this.store.listSessionHeads([live.id]).catch(() => []) : [];
+      return {
+        activity: liveActivity(live, this.manager.getSession(live.id)?.lastAssistantText(), head ? headActivity(head) : undefined),
+        executionId,
+      };
+    }
+    const [head] = this.store ? await this.store.listSessionHeads([id]).catch(() => []) : [];
+    if (head) return { activity: headActivity(head) };
+    const stored = (await this.manager.overview.get()).sessions.find((s) => s.id === id);
+    return stored ? { activity: stored } : undefined;
+  }
+
+  private async events(
+    id: string,
+    kind: string,
+    detail: 'messages' | 'steps',
+    executionId?: string,
+  ): Promise<{ events: RawEvent[]; cutAt?: number }> {
+    // A workflow run's transcript is kept under its execution id.
+    if (kind === 'workflow' || !this.store) return { events: this.transcript(executionId ?? id) };
     const live = this.manager.getSession(id);
-    if (kind !== 'workflow' && this.store) {
-      // The whole history is in the store; a live session's memory holds only
-      // a recent tail, plus whatever it has not written yet.
-      const stored = await this.store.readEvents(id).catch(() => [] as BufferedEvent[]);
-      const storedThrough = stored.length ? stored[stored.length - 1].seq : 0;
-      const unwritten = live ? live.sseInstrumentation.exportLog().filter((b) => b.seq > storedThrough) : [];
-      const events = [...stored, ...unwritten].map(fromBuffered);
-      if (events.length) return events;
-      const history = await this.store.getHistory(id).catch(() => undefined);
-      // A row older than the event log still has its messages.
-      if (history?.messages.length) {
-        return history.messages.map((m) => ({
+    // The whole history is in the store; a live session's memory holds only
+    // a recent tail, plus whatever it has not written yet.
+    let stored: BufferedEvent[];
+    let cutAt: number | undefined;
+    if (detail === 'messages') {
+      stored = await this.store.readEventsOfTypes(id, MESSAGE_EVENT_TYPES).catch(() => [] as BufferedEvent[]);
+    } else {
+      const [last] = await this.store.readEventTail(id, 1).catch(() => [] as BufferedEvent[]);
+      const from = last ? Math.max(0, last.seq - STEP_WINDOW_EVENTS) : 0;
+      stored = await this.store.readEvents(id, { afterSeq: from }).catch(() => [] as BufferedEvent[]);
+      if (from > 0) cutAt = from;
+    }
+    const storedThrough = stored.length ? stored[stored.length - 1].seq : 0;
+    const unwritten = live ? live.sseInstrumentation.exportLog().filter((b) => b.seq > storedThrough) : [];
+    const events = [...stored, ...unwritten].map(fromBuffered);
+    if (events.length) return { events, cutAt };
+    const history = await this.store.getHistory(id).catch(() => undefined);
+    // A row older than the event log still has its messages.
+    if (history?.messages.length) {
+      return {
+        events: history.messages.map((m) => ({
           at: typeof m.timestamp === 'string' ? m.timestamp : undefined,
           type: m.role === 'user' ? 'message_user' : 'message_assistant',
           data: m,
-        }));
-      }
+        })),
+      };
     }
-    return this.transcript(id);
+    return { events: this.transcript(id) };
   }
 
   private transcript(id: string): RawEvent[] {
@@ -117,16 +165,6 @@ export class SessionHistoryService implements SessionHistoryProvider {
   }
 }
 
-function fromBuffered(entry: { event: { type: string; data: unknown; timestamp?: string; emitter?: string } }): RawEvent {
-  const data = (entry.event.data && typeof entry.event.data === 'object' ? entry.event.data : { value: entry.event.data }) as Record<string, unknown>;
-  return {
-    at: entry.event.timestamp ?? (typeof data.timestamp === 'string' ? data.timestamp : undefined),
-    type: entry.event.type,
-    data,
-    emitter: entry.event.emitter,
-  };
-}
-
 function toSummary(activity: WorkspaceActivity): SessionSummary {
   return {
     id: activity.id,
@@ -136,141 +174,25 @@ function toSummary(activity: WorkspaceActivity): SessionSummary {
     projectId: activity.projectId,
     taskId: activity.taskId,
     ...(activity.projectDirectory ? { projectDirectory: activity.projectDirectory } : {}),
-    ...(activity.createdAt ? { createdAt: iso(activity.createdAt) } : {}),
-    updatedAt: iso(activity.updatedAt),
+    ...(activity.createdAt ? { createdAt: storedTimeIso(activity.createdAt) } : {}),
+    updatedAt: storedTimeIso(activity.updatedAt),
     summary: activity.summary.length > 400 ? `${activity.summary.slice(0, 400)}…` : activity.summary,
   };
 }
 
-/** The stores write `2026-09-29 16:17:38.588` (UTC) as well as ISO. */
-function iso(value: string): string {
-  const parsed = Date.parse(value.includes('T') ? value : `${value.replace(' ', 'T')}Z`);
-  return Number.isNaN(parsed) ? value : new Date(parsed).toISOString();
-}
-
-function clip(value: unknown, max: number): string {
-  const text = typeof value === 'string' ? value : value === undefined ? '' : JSON.stringify(value);
-  const flat = text.replace(/\s+/g, ' ').trim();
-  return flat.length > max ? `${flat.slice(0, max)}…` : flat;
-}
-
-/** A tool call as one line: its narrated purpose when it has one, else its arguments. */
-function describeCall(name: string, args: unknown): string {
-  const record = args && typeof args === 'object' ? (args as Record<string, unknown>) : undefined;
-  if (typeof record?.wfDescription === 'string') return `${name}: ${clip(record.wfDescription, ARG_CHARS)}`;
-  // Codex relays an MCP call as its whole item: name the tool it called.
-  if (record?.type === 'mcp_tool_call' && typeof record.tool === 'string') return `${record.tool}(${clip(record.arguments ?? '', ARG_CHARS)})`;
-  if (typeof record?.description === 'string' && typeof record.command === 'string') {
-    return `${name}: ${clip(record.description, ARG_CHARS)} (${clip(record.command, 80)})`;
-  }
-  return `${name}(${clip(args ?? '', ARG_CHARS)})`;
-}
-
-/**
- * Events → what a reader wants: who said what, and (for `steps`) which tools
- * ran with what outcome, which states a workflow moved through, and what its
- * subagents did. A tool's result is folded into its call's line.
- */
-export function timeline(events: RawEvent[], detail: 'messages' | 'steps'): SessionTimelineItem[] {
-  const steps = detail === 'steps';
-  const items: SessionTimelineItem[] = [];
-  const calls = new Map<string, SessionTimelineItem>();
-  const runs = new Map<string, string>();
-  // A workflow's own agent speaks as its root emitter; anything else is nested.
-  const rootEmitter = events.find((e) => e.emitter && (e.type === 'agent_start' || e.type === 'agent_progress'))?.emitter;
-  const whoOf = (e: RawEvent) => (!e.emitter || e.emitter === rootEmitter || e.emitter === 'LLM Executor' ? 'agent' : e.emitter);
-  const runLabel = (d: Record<string, unknown>) =>
-    runs.get(String(d.runId ?? '')) ?? String(d.personaName ?? d.personaId ?? 'subagent');
-  const push = (item: SessionTimelineItem) => items.push(item);
-  const addCall = (e: RawEvent, who: string, id: unknown, name: unknown, args: unknown) => {
-    if (!steps) return;
-    const item: SessionTimelineItem = { at: e.at, who, kind: 'tool', text: describeCall(String(name ?? 'tool'), args) };
-    push(item);
-    if (id !== undefined) calls.set(String(id), item);
+/** A stored chat's head as an activity entry; stored as running but not loaded, a restart cut it off. */
+function headActivity(head: SessionHead): WorkspaceActivity {
+  return {
+    id: head.id,
+    kind: head.kind as WorkspaceActivity['kind'],
+    title: head.title,
+    projectId: head.projectId,
+    taskId: head.taskId,
+    status: head.status === 'running' || head.status === 'waiting-input' ? 'interrupted' : head.status,
+    updatedAt: head.updatedAt,
+    createdAt: head.createdAt,
+    summary: '',
+    ...(head.projectDirectory ? { projectDirectory: head.projectDirectory } : {}),
+    ...(head.parentSessionId ? { parentSessionId: head.parentSessionId } : {}),
   };
-  const addResult = (id: unknown, result: unknown, error: unknown) => {
-    const item = id !== undefined ? calls.get(String(id)) : undefined;
-    if (!item) return;
-    item.text += error !== undefined && error !== null && error !== ''
-      ? ` → error: ${clip(error, RESULT_CHARS)}`
-      : ` → ok${result !== undefined && result !== '' ? `: ${clip(result, RESULT_CHARS)}` : ''}`;
-  };
-
-  for (const e of events) {
-    const d = e.data;
-    switch (e.type) {
-      case 'message_user':
-        push({ at: e.at, who: 'user', kind: 'message', text: clip(d.content, MESSAGE_CHARS) });
-        break;
-      case 'message_assistant':
-      case 'agent_message':
-        if (clip(d.content, 1)) push({ at: e.at, who: whoOf(e), kind: 'message', text: clip(d.content, MESSAGE_CHARS) });
-        break;
-      case 'tool_call':
-        addCall(e, whoOf(e), d.id, d.name, d.arguments);
-        break;
-      case 'tool_call_requested':
-        addCall(e, whoOf(e), d.id, d.name, d.arguments);
-        break;
-      case 'tool_result':
-        addResult(d.id, d.result, d.error);
-        break;
-      case 'tool_call_finished': {
-        const call = (d.toolCall ?? {}) as Record<string, unknown>;
-        addResult(call.id ?? d.id, d.result ?? d.content, d.error);
-        break;
-      }
-      case 'subagent_started': {
-        const label = String(d.personaName ?? d.personaId ?? 'subagent');
-        if (d.runId !== undefined) runs.set(String(d.runId), label);
-        push({ at: e.at, who: label, kind: 'subagent', text: `started: ${clip(d.instruction, 300)}` });
-        break;
-      }
-      case 'subagent_message':
-        if (clip(d.content, 1)) push({ at: e.at, who: runLabel(d), kind: 'message', text: clip(d.content, MESSAGE_CHARS) });
-        break;
-      case 'subagent_tool_call':
-        addCall(e, runLabel(d), d.id, d.name, d.arguments);
-        break;
-      case 'subagent_tool_result':
-        addResult(d.id, d.result, d.error);
-        break;
-      case 'subagent_transition':
-        if (steps && d.to) push({ at: e.at, who: runLabel(d), kind: 'step', text: `→ ${String(d.to)}` });
-        break;
-      case 'subagent_finished':
-        push({ at: e.at, who: runLabel(d), kind: 'subagent', text: d.ok === true ? 'finished' : `failed: ${clip(d.error ?? 'unknown error', 300)}` });
-        break;
-      case 'agent_start':
-        if (steps) push({ at: e.at, who: whoOf(e), kind: 'step', text: `started${d.initialState ? ` in ${String(d.initialState)}` : ''}` });
-        break;
-      case 'agent_progress':
-        if (steps && d.toState) {
-          push({ at: e.at, who: whoOf(e), kind: 'step', text: `${String(d.fromState ?? '')} → ${String(d.toState)}${d.transition ? ` (${String(d.transition)})` : ''}` });
-        }
-        break;
-      case 'agent_response':
-        if (steps && d.finalState) push({ at: e.at, who: whoOf(e), kind: 'step', text: `finished at ${String(d.finalState)}` });
-        break;
-      case 'human_input_required':
-        push({ at: e.at, who: 'agent', kind: 'notice', text: `asked the user: ${clip(d.prompt, 300)}` });
-        break;
-      case 'error':
-      case 'workflow_failed':
-        push({ at: e.at, who: 'agent', kind: 'notice', text: `error: ${clip(d.error ?? d.message, 300)}` });
-        break;
-      case 'workflow_interrupted':
-        push({ at: e.at, who: 'agent', kind: 'notice', text: `interrupted${d.reason ? `: ${clip(d.reason, 200)}` : ''}` });
-        break;
-      case 'notice':
-        push({ at: e.at, who: 'agent', kind: 'notice', text: clip(d.message, 300) });
-        break;
-      case 'prompt_execution_error':
-        if (steps) push({ at: e.at, who: whoOf(e), kind: 'notice', text: clip(d.error ?? d.message, 300) });
-        break;
-      default:
-        break;
-    }
-  }
-  return items;
 }

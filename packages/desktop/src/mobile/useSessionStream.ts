@@ -10,9 +10,9 @@
 import {
   applyEvent,
   initialState,
+  mergeSnapshot,
   pushOptimisticUser,
   removeOptimisticUser,
-  seedFromSnapshot,
   type DeliveryMode,
   type SessionAttachment,
   type SessionEventLike,
@@ -33,24 +33,22 @@ import {
   subscribeSession,
   type SessionSnapshot,
 } from '../lib/api';
+import { splitAttachments } from '../lib/attachments';
 import { EarlierHistory, type EarlierPage } from '../lib/earlier-history';
-
-import { splitAttachments } from './attachments';
 
 /** How long the stream may go quiet before a replay without a marker is taken as done. */
 export const REPLAY_QUIET_MS = 1500;
 
 /**
- * While the history replays, the screen is redrawn at most this often. A
- * redraw per replayed event re-rendered the whole transcript hundreds of
- * times: 1.3 s of main thread for a long chat on a 4x-throttled CPU.
+ * While the history replays, the screen is redrawn at most this often: a
+ * redraw per replayed event re-renders the whole transcript hundreds of times.
  */
 export const REPLAY_RENDER_MS = 200;
 
 /**
- * A session opens at its last few turns, at most this many events: a Codex
- * chat replayed whole was 19,000 events and 10 MB even in outline, and the
- * phone took minutes to take it in. Earlier turns load a page at a time.
+ * A session opens at its last few turns, at most this many events: a long
+ * chat replayed whole can be tens of thousands of events, too many for a
+ * phone to take in quickly. Earlier turns load a page at a time.
  */
 export const REPLAY_WINDOW = { turns: 3, events: 800 } as const;
 export const EARLIER_PAGE = { turns: 10, events: 800 } as const;
@@ -125,10 +123,8 @@ export function useSessionStream(sessionId: string, options: SessionStreamOption
       .then((s) => {
         if (!alive) return;
         setSnapshot(s);
-        // Whatever the stream already reduced wins: it came from the same log.
-        if (stateRef.current!.entries.length === 0) {
-          stateRef.current = seedFromSnapshot(s as SessionSnapshotLike);
-        }
+        // What the stream already reduced wins: it came from the same log.
+        stateRef.current = mergeSnapshot(stateRef.current!, s as SessionSnapshotLike);
         bump();
       })
       .catch((err: unknown) => {
@@ -194,10 +190,10 @@ export function useSessionStream(sessionId: string, options: SessionStreamOption
         onEventRef.current?.(event as { type?: string; data?: unknown });
       },
       () => {
-        // EventSource reconnects by itself; a banner per attempt would only flicker.
+        // The stream reconnects by itself; a banner per attempt would only flicker.
       },
       // Finished subagent runs come closed, long results cut, and only the
-      // last few turns: a phone took minutes on a full replay.
+      // last few turns: a full replay is too slow on a phone.
       { outline: true, window: REPLAY_WINDOW.turns, windowEvents: REPLAY_WINDOW.events },
     )
       .then((u) => {

@@ -36,7 +36,7 @@ fn enable() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("could not locate this binary: {e}"))?;
     let dir = autostart_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let entry = desktop_entry(&exe.display().to_string());
+    let entry = desktop_entry(&exec_quoted(&exe.display().to_string()));
     std::fs::write(entry_path(), entry).map_err(|e| format!("{}: {e}", entry_path().display()))
 }
 
@@ -46,6 +46,27 @@ fn disable() -> Result<(), String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(format!("{}: {error}", entry_path().display())),
     }
+}
+
+/// The binary's path as one `Exec` argument. The desktop-entry spec splits
+/// `Exec` on spaces, so a path with one is quoted, with `"`, `` ` ``, `$` and
+/// `\` escaped inside the quotes. Then each backslash is doubled again,
+/// because `Exec` is a string value, whose own escapes are read first. A `%`
+/// starts a field code, so a literal one is written `%%`.
+fn exec_quoted(path: &str) -> String {
+    let plain = !path.is_empty() && path.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+,:@%".contains(c));
+    if plain {
+        return path.replace('%', "%%");
+    }
+    let mut quoted = String::from("\"");
+    for c in path.chars() {
+        if matches!(c, '"' | '`' | '$' | '\\') {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    quoted.push('"');
+    quoted.replace('\\', "\\\\").replace('%', "%%")
 }
 
 fn desktop_entry(exec: &str) -> String {
@@ -71,5 +92,19 @@ mod tests {
         assert!(entry.contains("Exec=/opt/syndatis/server-manager\n"));
         assert!(entry.contains("Type=Application\n"));
         assert!(entry.ends_with('\n'));
+    }
+
+    #[test]
+    fn a_plain_path_is_left_as_is() {
+        assert_eq!(exec_quoted("/opt/syndatis/server-manager"), "/opt/syndatis/server-manager");
+        assert_eq!(exec_quoted("/opt/100%/manager"), "/opt/100%%/manager");
+    }
+
+    #[test]
+    fn a_path_with_spaces_or_specials_is_quoted_per_the_spec() {
+        assert_eq!(exec_quoted("/home/user/My Projects/manager"), "\"/home/user/My Projects/manager\"");
+        // `$` escaped inside the quotes, then the backslash doubled for the string value.
+        assert_eq!(exec_quoted("/a b/$x"), "\"/a b/\\\\$x\"");
+        assert_eq!(exec_quoted("/a\"b"), "\"/a\\\\\"b\"");
     }
 }

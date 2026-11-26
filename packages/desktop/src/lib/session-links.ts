@@ -1,3 +1,11 @@
+/**
+ * A left click with no modifier: the app opens the link itself. Anything else
+ * (a middle click, ctrl or cmd for a new tab) is left to the browser.
+ */
+export function isPlainClick(event: { button: number; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean; altKey: boolean }): boolean {
+  return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+}
+
 export function isSessionId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,200}$/.test(value);
 }

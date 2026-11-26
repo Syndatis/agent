@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import type { Tool, ToolParameter } from '../../classes/LLMExecutor.js';
+import { parametersFromJsonSchema } from '../../lib/tool-schema.js';
 
 import { applyCommands, resolveElement, todoCommandSchema } from './commands.js';
 import { createGraphIndex, inSubtree } from './graph.js';
@@ -15,8 +16,7 @@ const listSchema = z.object({
 }).strict();
 
 function parameters(schema: z.ZodType): ToolParameter[] {
-    const json = z.toJSONSchema(schema, { io: 'input' }) as { properties: Record<string, Record<string, unknown>>; required?: string[] };
-    return Object.entries(json.properties).map(([name, value]) => ({ ...value, name, type: String(value.type ?? 'object'), required: json.required?.includes(name) ?? false }));
+    return parametersFromJsonSchema(z.toJSONSchema(schema, { io: 'input' }));
 }
 
 export function createTodoTools(store: TodoStore, scope: TodoScope, actor: TodoActor, options: { runningRunIds?: () => ReadonlySet<string> } = {}): Tool[] {

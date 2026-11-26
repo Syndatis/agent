@@ -53,12 +53,15 @@ const builtOn: string[] = [];
 vi.mock('../../src/classes/MCPClientWrapper.js', () => ({
   MCPClientWrapper: class {
     async initializeClients(): Promise<void> {}
-    getToolsForServer(): Tool[] {
-      return [];
+    getToolsForServer(server: string): Tool[] {
+      return mcpTools.get(server) ?? [];
     }
     async close(): Promise<void> {}
   },
 }));
+
+/** Tools each mocked MCP server offers. */
+const mcpTools = new Map<string, Tool[]>();
 
 vi.mock('../../src/plugins/NativePluginLoader.js', () => ({
   getNativePluginLoader: async () => ({
@@ -208,6 +211,7 @@ beforeEach(() => {
   personas.clear();
   prompts.clear();
   nativeTools.clear();
+  mcpTools.clear();
   workflows.clear();
   vi.resetModules();
 });
@@ -1095,12 +1099,14 @@ describe('listSpawnablePersonas', () => {
 
 describe('a read-only run', () => {
   const tool = (name: string): Tool => ({ name, description: name, parameters: [], executor: async () => 'ok' });
+  /** A tool marked read-only, as the plugins mark their reading tools. */
+  const reader = (name: string): Tool => ({ ...tool(name), readOnly: true });
 
   test('drops the tools that change the tree, keeps reading and knowledge writes, and says why', async () => {
-    nativeTools.set('file-system', [tool('fs_read'), tool('fs_search'), tool('fs_write'), tool('fs_edit')]);
+    nativeTools.set('file-system', [reader('fs_read'), reader('fs_search'), tool('fs_write'), tool('fs_edit')]);
     nativeTools.set('shell-exec', [tool('shell_exec')]);
-    nativeTools.set('knowledge-base', [tool('kb_query'), tool('kb_add')]);
-    nativeTools.set('project-notes', [tool('notes_read'), tool('notes_append'), tool('notes_set_section')]);
+    nativeTools.set('knowledge-base', [reader('kb_query'), tool('kb_add')]);
+    nativeTools.set('project-notes', [reader('notes_read'), tool('notes_append'), tool('notes_set_section')]);
     definePersona('p', { connectionId: 'c1', nativePlugins: ['file-system', 'shell-exec', 'knowledge-base', 'project-notes'] });
     let offered: string[] = [];
     currentExecutor = new FakeExecutor([
@@ -1152,6 +1158,58 @@ describe('a read-only run', () => {
     expect(offered).toContain('run_reader');
     expect(offered).not.toContain('run_writer');
     expect(offered).not.toContain('run_council');
+  });
+
+  test('also refuses workflows that write by wildcard, delegation, a command or a writing sub-workflow', async () => {
+    const one = (name: string, state: Record<string, unknown>) =>
+      workflows.set(name, { name, version: '1.0.0', initialState: 's', states: [{ name: 's', ...state }, { type: 'End', name: 'done' }] });
+    one('reader', { type: 'SimpleTask', abilities: ['file:read', 'internet:fetch'] });
+    one('wildcard', { type: 'SimpleTask', abilities: ['*'] });
+    one('skills', { type: 'SimpleTask', abilities: ['skill:*'] });
+    one('nested', { type: 'SimpleTask', abilities: ['skill:subagent'] });
+    one('notes', { type: 'SimpleTask', abilities: ['project:notes'] });
+    one('command', { type: 'Foreach', collectionProvider: { type: 'executable', command: 'git', args: ['checkout', '.'] } });
+    one('wrapper', { type: 'Subagent', workflowId: 'wildcard' });
+    one('wrapsReader', { type: 'Subagent', workflowId: 'reader' });
+    const ids = ['reader', 'wildcard', 'skills', 'nested', 'notes', 'command', 'wrapper', 'wrapsReader'];
+    definePersona('p', { connectionId: 'c1', workflows: ids.map((workflowId) => ({ workflowId })) });
+    let offered: string[] = [];
+    currentExecutor = new FakeExecutor([
+      async (tools) => {
+        offered = [...tools.keys()];
+        await tools.get('finalize')!.executor({ report: 'ok' });
+        return 'done';
+      },
+    ]);
+
+    const { runPersonaSubagent } = await importRunner();
+    await runPersonaSubagent({ personaId: 'p', instruction: 'go', readOnly: true });
+
+    expect(offered).toEqual(expect.arrayContaining(['run_reader', 'run_wrapsReader']));
+    for (const id of ['wildcard', 'skills', 'nested', 'notes', 'command', 'wrapper']) expect(offered).not.toContain(`run_${id}`);
+  });
+
+  test('gets the read-only copies of writing plugin tools, and only read-only MCP tools', async () => {
+    nativeTools.set('deliverables', [tool('deliverable_publish'), reader('deliverable_list')]);
+    nativeTools.set('disk-cleanup', [reader('disk_survey'), tool('disk_reclaim')]);
+    nativeTools.set('subagents', [tool('run_subagent'), tool('run_coding_agent')]);
+    mcpTools.set('browser', [reader('read_page'), tool('write_file')]);
+    definePersona('p', { connectionId: 'c1', nativePlugins: ['deliverables', 'disk-cleanup', 'subagents'], mcpServers: ['browser'] });
+    let offered: string[] = [];
+    currentExecutor = new FakeExecutor([
+      async (tools) => {
+        offered = [...tools.keys()];
+        await tools.get('finalize')!.executor({ report: 'ok' });
+        return 'done';
+      },
+    ]);
+
+    const { runPersonaSubagent } = await importRunner();
+    await runPersonaSubagent({ personaId: 'p', instruction: 'go', readOnly: true });
+
+    // run_coding_agent stays: its host refuses it workspace-write in a read-only run.
+    expect(offered).toEqual(expect.arrayContaining(['deliverable_list', 'disk_survey', 'read_page', 'run_coding_agent']));
+    for (const denied of ['deliverable_publish', 'disk_reclaim', 'write_file', 'run_subagent']) expect(offered).not.toContain(denied);
   });
 });
 

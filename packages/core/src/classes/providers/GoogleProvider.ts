@@ -18,6 +18,8 @@ import {
   WordInfo
 } from '../SpeechInterfaces.js';
 
+import { audioMimeType } from './audio-mime.js';
+
 /**
  * Google Cloud Speech-to-Text provider implementation
  * Uses the Google Cloud Speech-to-Text API for speech transcription
@@ -34,7 +36,7 @@ export class GoogleSpeechToText extends BaseSpeechToText {
     
     // Initialize the Google Cloud Speech client with API key and other configuration
     this.client = new speech.SpeechClient({
-      key: config.apiKey,
+      apiKey: config.apiKey,
       apiEndpoint: config.baseUrl
     });
   }
@@ -54,34 +56,7 @@ export class GoogleSpeechToText extends BaseSpeechToText {
    * @returns Transcription result
    */
   async transcribe(audioFilePath: string, options?: STTOptions): Promise<TranscriptionResult> {
-    try {
-      // Read the audio file
-      const audioBytes = fs.readFileSync(audioFilePath);
-      
-      // Prepare the audio configuration
-      const audio = {
-        content: audioBytes.toString('base64'),
-      };
-      
-      // Prepare the recognition configuration
-      const config = this.prepareRecognitionConfig(options);
-      
-      // Create the recognition request
-      const request = {
-        audio: audio,
-        config: config,
-      };
-      
-      // Perform the transcription with retry logic
-      const [response] = await this.withRetry(async () => {
-        return await this.client.recognize(request);
-      });
-      
-      // Map Google Cloud API response to TranscriptionResult format
-      return this.mapTranscriptionResult(response, options);
-    } catch (error) {
-      throw new Error(`Google Cloud transcription failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
+    return this.transcribeBuffer(await fs.promises.readFile(audioFilePath), audioMimeType(audioFilePath), options);
   }
   
   /**
@@ -98,8 +73,7 @@ export class GoogleSpeechToText extends BaseSpeechToText {
         content: audioBuffer.toString('base64'),
       };
       
-      // Prepare the recognition configuration
-      const config = this.prepareRecognitionConfig(options);
+      const config = { ...this.prepareRecognitionConfig(options), ...GoogleSpeechToText.encodingFor(mimeType, options) };
       
       // Create the recognition request
       const request = {
@@ -119,6 +93,20 @@ export class GoogleSpeechToText extends BaseSpeechToText {
     }
   }
   
+  /**
+   * How the audio is encoded, from its MIME type unless the options say. A
+   * WAV or FLAC file names its own encoding and rate in its header; Opus in
+   * Ogg or WebM needs its rate (48 kHz by default).
+   */
+  private static encodingFor(mimeType: string, options?: STTOptions): speechProtos.google.cloud.speech.v1.IRecognitionConfig {
+    if (options?.encoding) return {};
+    const type = mimeType.split(';')[0].trim().toLowerCase();
+    if (type.includes('wav') || type.includes('flac')) return { encoding: undefined, sampleRateHertz: options?.sampleRate };
+    if (type === 'audio/ogg' || type === 'audio/opus') return { encoding: 'OGG_OPUS', sampleRateHertz: options?.sampleRate ?? 48000 };
+    if (type === 'audio/webm') return { encoding: 'WEBM_OPUS', sampleRateHertz: options?.sampleRate ?? 48000 };
+    return {};
+  }
+
   /**
    * Prepare the recognition configuration based on options
    * @param options - Transcription options
@@ -220,7 +208,7 @@ export class GoogleTextToSpeech extends BaseTextToSpeech {
     
     // Initialize the Google Cloud Text-to-Speech client with API key and other configuration
     this.client = new textToSpeech.v1.TextToSpeechClient({
-      key: config.apiKey,
+      apiKey: config.apiKey,
       apiEndpoint: config.baseUrl
     });
   }

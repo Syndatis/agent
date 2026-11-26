@@ -1,7 +1,7 @@
-import BaseLLMExecutor from '../../src/classes/BaseLLMExecutor.js';
-import { LLMAgent } from '../../src/classes/LLMAgent.js';
-import type { LLMExecutor } from '../../src/classes/LLMExecutor.js';
-import { Instrumentation, InstrumentationEventType } from '../../src/lib/instrumentation.js';
+import BaseLLMExecutor from '../classes/BaseLLMExecutor.js';
+import { LLMAgent } from '../classes/LLMAgent.js';
+import type { LLMExecutor } from '../classes/LLMExecutor.js';
+import { Instrumentation, InstrumentationEventType } from '../lib/instrumentation.js';
 
 export default class DelegatingAgent extends LLMAgent {
   private innerExecutor: BaseLLMExecutor;

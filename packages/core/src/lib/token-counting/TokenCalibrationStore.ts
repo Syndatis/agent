@@ -6,17 +6,12 @@
  * Why this exists
  * ---------------
  * TikToken only ships encodings for OpenAI's tokenisers. Local /
- * non-OpenAI providers (llama.cpp, lmstudio, ollama, Syndatis, ...)
- * almost always use a different tokeniser (Llama, Qwen, Mistral, …),
- * and the resulting token count is typically 1.2× – 1.8× higher than
- * what TikToken estimates. Without correction:
- *
- *   - `checkContextLimit` says "we're at 75% of the budget";
- *   - the real request lands at 130% and the provider hard-rejects.
- *
- * That's exactly the failure the user kept hitting against the
- * Syndatis endpoint despite the proactive 75% compaction trigger —
- * our 75% was the real model's 115%.
+ * non-OpenAI providers (llama.cpp, lmstudio, ollama, ...) almost always
+ * use a different tokeniser (Llama, Qwen, Mistral, …), and the
+ * resulting token count is typically 1.2× – 1.8× higher than what
+ * TikToken estimates. Without correction `checkContextLimit` can say
+ * "we're at 75% of the budget" while the real request lands past the
+ * window and the provider refuses it.
  *
  * How it works
  * ------------
@@ -43,16 +38,16 @@
  *
  * Concurrency
  * -----------
- * Single-writer model: the persist call uses a write-then-rename
- * pattern so a crash mid-write can never leave a half-written file
- * the next session refuses to parse. No locking — the agent is
- * single-process per workspace.
+ * Persists go through `writeFileAtomic` (a temp file of its own, then a
+ * rename), so a crash mid-write never leaves a half-written file and two
+ * processes writing at once do not share a temp file. Last write wins.
  */
 
 import { promises as fs } from 'fs';
 import path from 'path';
 
 import { FileService } from '../../services/FileService.js';
+import { writeFileAtomic } from '../atomic-write.js';
 
 /** EMA smoothing factor for new samples (0..1). Higher → faster
  * convergence on the latest sample, lower → smoother but slower
@@ -88,11 +83,14 @@ interface PersistedShape {
 }
 
 /**
- * Where the persisted calibration lives. Resolved lazily so test
- * code can override via a constructor argument.
+ * Where the persisted calibration lives: `SYNDATIS_TOKEN_CALIBRATION_FILE`
+ * (the test configs point it at a temp path), else
+ * `~/.synagent/token-calibration.json`. Resolved lazily; a constructor
+ * argument overrides both.
  */
 function defaultCalibrationPath(): string {
-  return path.join(FileService.getSynagentDir(), 'token-calibration.json');
+  return process.env.SYNDATIS_TOKEN_CALIBRATION_FILE
+    || path.join(FileService.getSynagentDir(), 'token-calibration.json');
 }
 
 export class TokenCalibrationStore {
@@ -256,15 +254,12 @@ export class TokenCalibrationStore {
 
   private async persistNow(): Promise<void> {
     try {
-      const dir = path.dirname(this.storagePath);
-      await fs.mkdir(dir, { recursive: true });
+      await fs.mkdir(path.dirname(this.storagePath), { recursive: true });
       const shape: PersistedShape = {
         version: 1,
         models: Object.fromEntries(this.records.entries()),
       };
-      const tmp = `${this.storagePath}.${process.pid}.tmp`;
-      await fs.writeFile(tmp, JSON.stringify(shape, null, 2), 'utf-8');
-      await fs.rename(tmp, this.storagePath);
+      await writeFileAtomic(this.storagePath, JSON.stringify(shape, null, 2), { fsync: false });
     } catch (err) {
       // Persistence is best-effort — losing one update is annoying
       // but never fatal. Log at warn so we notice in dev without

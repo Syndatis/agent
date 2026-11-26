@@ -1,8 +1,9 @@
 import { describe, expect, test } from 'vitest';
 
-import { buildWorkflowEditorSystemPrompt, formatAbilityCatalogue } from '../../src/services/WorkflowEditorPrompt';
+import { buildWorkflowEditorSystemPrompt, danglingFixPrompt, formatAbilityCatalogue, runWithAutoValidation } from '../../src/services/WorkflowEditorPrompt';
 import {
   VIEW_FUNCTIONS,
+  addState,
   addTransition,
   buildGraphDot,
   buildGraphOutline,
@@ -15,6 +16,7 @@ import {
   setInputParameters,
   setOutputParameters,
   setWorkflowMetadata,
+  updateTransition,
 } from '../../src/services/WorkflowEditTools';
 import type { StateGraphConfig } from '../../src/types/state-machine';
 
@@ -448,5 +450,150 @@ describe('buildWorkflowEditorSystemPrompt', () => {
     expect(prompt).toContain('set_error_transition');
     // The corrected trusted-expression guidance must be present.
     expect(prompt).toContain('WITHOUT trusted');
+  });
+});
+
+describe('parameter types', () => {
+  test('a projectDirectory input is accepted, as the schema and the shipped workflows declare it', () => {
+    const r = setInputParameters(baseConfig(), {
+      parameters: [{ name: 'projectFolder', type: 'projectDirectory', required: true }],
+    });
+    expect(r.success).toBe(true);
+    expect(r.config.inputParameters).toEqual([{ name: 'projectFolder', type: 'projectDirectory', required: true }]);
+  });
+
+  test('an enum is kept, and a bad one refused', () => {
+    const r = setInputParameters(baseConfig(), {
+      parameters: [{ name: 'level', type: 'string', enum: ['low', 'high'] } as any],
+    });
+    expect(r.success).toBe(true);
+    expect(r.config.inputParameters?.[0].enum).toEqual(['low', 'high']);
+    expect(setInputParameters(baseConfig(), { parameters: [{ name: 'x', type: 'string', enum: [{}] } as any] }).success).toBe(false);
+  });
+});
+
+describe('setWorkflowMetadata takes only workflow-level fields', () => {
+  test('states and initialState are refused, and the draft stays editable', () => {
+    const r = setWorkflowMetadata(baseConfig(), { states: 'oops', initialState: 'nowhere' } as any);
+    expect(r.success).toBe(false);
+    expect(r.error).toMatch(/cannot set "states", "initialState"/);
+    expect(r.config.states).toHaveLength(3);
+    expect(addState(r.config, { state: { type: 'End', name: 'other', description: '' } as any }).success).toBe(true);
+  });
+
+  test('parameter arrays go through the same validation as set_input_parameters', () => {
+    const r = setWorkflowMetadata(baseConfig(), { inputParameters: [{ name: 'x', type: 'bogus' }] } as any);
+    expect(r.success).toBe(false);
+    expect(r.error).toMatch(/inputParameters: .*type must be one of/);
+  });
+
+  test('iterative workflow fields can be set', () => {
+    const r = setWorkflowMetadata(baseConfig(), { iterative: true, persistentMemory: { scope: 'workflow' } } as any);
+    expect(r.success).toBe(true);
+    expect(r.config.iterative).toBe(true);
+  });
+});
+
+describe('blank names and targets', () => {
+  test('a state cannot be renamed to a blank name', () => {
+    const r = updateState(baseConfig(), { name: 'middle', updates: { name: '  ' } as any });
+    expect(r.success).toBe(false);
+    expect(r.config.states.find((s) => s.name === 'middle')).toBeDefined();
+  });
+
+  test('update_transition refuses a blank target and a name another transition has', () => {
+    const c = baseConfig();
+    (c.states[0] as any).transitions.push({ name: 'skip', target: 'theEnd' });
+    const blank = updateTransition(c, { fromState: 'start', transitionName: 'go', updates: { target: '' } });
+    expect(blank.success).toBe(false);
+    expect(blank.error).toMatch(/cannot be blank/);
+    const dup = updateTransition(c, { fromState: 'start', transitionName: 'go', updates: { name: 'skip' } });
+    expect(dup.success).toBe(false);
+    expect(dup.error).toMatch(/already exists/);
+  });
+
+  test('add_transition on a HumanInTheLoop state takes the option target as `transition`', () => {
+    const c = baseConfig();
+    c.states.push({ type: 'HumanInTheLoop', name: 'ask', description: '', prompt: 'Go on?', options: [] } as any);
+    const r = addTransition(c, {
+      fromState: 'ask',
+      transition: { name: 'yes', label: 'Yes', transition: 'theEnd' } as any,
+    });
+    expect(r.success).toBe(true);
+    const ask = r.config.states.find((s) => s.name === 'ask') as any;
+    expect(ask.options).toEqual([expect.objectContaining({ name: 'yes', label: 'Yes', transition: 'theEnd' })]);
+  });
+});
+
+describe('editor prompt placeholders', () => {
+  test('a draft containing $$, $\' and a placeholder is shown as written', () => {
+    const c = baseConfig();
+    (c.states[0] as any).prompt = "kill $$ ; echo $' tail $& {{VALIDATION_ISSUES}}";
+    const prompt = buildWorkflowEditorSystemPrompt({
+      draft: c,
+      validation: { isValid: false, issues: ['one issue'] },
+      harnessCatalogue: '(none)',
+      reachabilityNote: 'ok',
+      abilityCatalogue: '- file:read',
+    });
+    expect(prompt).toContain(JSON.stringify("kill $$ ; echo $' tail $& {{VALIDATION_ISSUES}}"));
+    expect(prompt.match(/- one issue/g)).toHaveLength(1);
+  });
+});
+
+describe('update_state merges like the registry updates', () => {
+  test('a field set to null is removed, a field left out is kept', () => {
+    const c = baseConfig();
+    Object.assign(c.states[1], { errorTransition: 'theEnd', historyMode: 'retain' });
+    const r = updateState(c, { name: 'middle', updates: { errorTransition: null, prompt: 'changed' } as never });
+    expect(r.success).toBe(true);
+    const middle = r.config.states.find((s) => s.name === 'middle') as unknown as Record<string, unknown>;
+    expect(middle).not.toHaveProperty('errorTransition');
+    expect(middle).toMatchObject({ prompt: 'changed', historyMode: 'retain', transitions: [{ name: 'finish', target: 'theEnd' }] });
+  });
+
+  test('name and type cannot be removed', () => {
+    for (const key of ['name', 'type']) {
+      const r = updateState(baseConfig(), { name: 'middle', updates: { [key]: null } as never });
+      expect(r.success).toBe(false);
+      expect(r.error).toContain(`Cannot remove '${key}'`);
+    }
+  });
+});
+
+describe('runWithAutoValidation', () => {
+  const orphaned = (): StateGraphConfig => {
+    const c = baseConfig();
+    c.states.push({ type: 'SimpleTask', name: 'orphan', description: '', prompt: 'x', abilities: [], transitions: [{ name: 'f', target: 'theEnd' }] } as never);
+    return c;
+  };
+
+  test('sends a correction while states stay unreachable, and stops once they are wired', async () => {
+    let draft = orphaned();
+    const prompts: string[] = [];
+    const events: Array<{ dangling: string[]; stopping: boolean }> = [];
+    await runWithAutoValidation('build it', {
+      runTurn: async (prompt, round) => {
+        prompts.push(prompt);
+        // The first turn changes nothing useful; the second wires the orphan.
+        if (round === 0) draft = { ...draft, states: [...draft.states, { type: 'End', name: 'other', description: '' } as never] };
+        if (round === 1) draft = baseConfig();
+      },
+      getDraft: () => draft,
+      onDangling: (e) => events.push({ dangling: e.dangling, stopping: e.stopping }),
+    });
+    expect(prompts[0]).toBe('build it');
+    expect(prompts[1]).toBe(danglingFixPrompt('start', ['orphan', 'other']));
+    expect(prompts).toHaveLength(2);
+    expect(events).toEqual([{ dangling: ['orphan', 'other'], stopping: false }]);
+  });
+
+  test('stops when a turn leaves the same states unreachable', async () => {
+    const draft = orphaned();
+    let turns = 0;
+    const events: boolean[] = [];
+    await runWithAutoValidation('x', { runTurn: async () => { turns++; }, getDraft: () => draft, onDangling: (e) => events.push(e.stopping) });
+    expect(turns).toBe(2);
+    expect(events).toEqual([false, true]);
   });
 });

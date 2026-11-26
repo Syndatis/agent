@@ -33,6 +33,20 @@ pub fn probe(base_url: &str, timeout: Duration) -> Option<Health> {
     parse(&body)
 }
 
+/// Does the server at `base_url` accept `token` as its launch token? Asked of
+/// an authenticated route, so a yes means the server was started with that
+/// token: a replacement it handed over to, not a stranger on the port.
+pub fn token_accepted(base_url: &str, token: &str, timeout: Duration) -> bool {
+    if token.is_empty() {
+        return false;
+    }
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .build()
+        .into();
+    agent.get(&format!("{base_url}/api/system/status")).header("x-api-key", token).call().is_ok()
+}
+
 /// Split out from the transport so the "wrong thing on our port" case is
 /// testable without a socket.
 pub fn parse(body: &str) -> Option<Health> {
@@ -70,5 +84,11 @@ mod tests {
     fn probe_on_a_dead_port_is_none() {
         // Port 1 is privileged and unbound; the connection fails immediately.
         assert!(probe("http://127.0.0.1:1", Duration::from_millis(250)).is_none());
+    }
+
+    #[test]
+    fn no_token_is_accepted_on_a_dead_port_or_when_empty() {
+        assert!(!token_accepted("http://127.0.0.1:1", "deadbeef", Duration::from_millis(250)));
+        assert!(!token_accepted("http://127.0.0.1:1", "", Duration::from_millis(250)));
     }
 }

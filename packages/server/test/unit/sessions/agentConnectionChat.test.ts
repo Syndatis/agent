@@ -179,12 +179,15 @@ test.each(['open', 'restored'])('PUT /:id/goal starts a Codex goal (%s session)'
   app.use((req, _res, next) => { Object.assign(req, { session: { apiKey: 'test' } }); next(); });
   app.use('/api/agent-sessions', createSessionsRouter(manager));
 
+  // It starts work at once: a task paused on the dashboard is no longer paused.
+  const clearPause = vi.spyOn(manager.dashboard, 'clearPause').mockResolvedValue(undefined);
   const response = await request(app).put(`/api/agent-sessions/${id}/goal`)
     .send({ state: 'on', text: 'Ship the parser' }).expect(200);
   const goal = { agent: 'codex', state: 'on', text: 'Ship the parser' };
   expect(response.body.goal).toMatchObject(goal);
   expect((await store.getHistory(id)).goal).toMatchObject(goal);
   await vi.waitFor(() => expect(prompts).toEqual(['goal: Ship the parser']));
+  expect(clearPause).toHaveBeenCalledWith(id);
 });
 
 test('an unknown project or task and a directory that has gone answer 400, not a server error', async () => {

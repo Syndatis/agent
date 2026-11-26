@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 
+import { readSetting, writeSetting } from '../lib/local-setting';
+
 const STORAGE_KEY = 'syndatis.showReasoning';
 
 function read(): boolean {
-  if (typeof localStorage === 'undefined') return true;
-  const raw = localStorage.getItem(STORAGE_KEY);
-  if (raw == null) return true;
-  return raw !== 'false';
+  return readSetting(STORAGE_KEY) !== 'false';
 }
 
 /**
@@ -32,9 +31,7 @@ export function useShowReasoning(): [boolean, (value: boolean) => void] {
 
   const update = useCallback((value: boolean) => {
     setShow(value);
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(STORAGE_KEY, value ? 'true' : 'false');
-    }
+    writeSetting(STORAGE_KEY, value ? 'true' : 'false');
   }, []);
 
   return [show, update];

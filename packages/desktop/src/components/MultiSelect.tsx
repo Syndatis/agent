@@ -1,4 +1,6 @@
-import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useId, useRef, useState } from 'react';
+
+import { useDismissOnOutsidePointer } from '../hooks/useDismissOnOutsidePointer';
 
 import styles from './Select.module.css';
 
@@ -45,16 +47,7 @@ const MultiSelect: React.FC<MultiSelectProps> = ({
 
   const close = useCallback(() => setOpen(false), []);
 
-  useEffect(() => {
-    if (!open) return;
-    const onDocMouseDown = (e: MouseEvent) => {
-      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
-        close();
-      }
-    };
-    document.addEventListener('mousedown', onDocMouseDown);
-    return () => document.removeEventListener('mousedown', onDocMouseDown);
-  }, [open, close]);
+  useDismissOnOutsidePointer(wrapperRef, open, close);
 
   const toggle = (value: string) => {
     if (values.includes(value)) {

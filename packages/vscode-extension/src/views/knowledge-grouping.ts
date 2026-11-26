@@ -87,8 +87,12 @@ const GLOBAL_SCOPE = 'global';
 /** What an entry's subtype is when nobody chose one: core's DEFAULT_SUBTYPE. Not worth showing. */
 const DEFAULT_SUBTYPE = 'general';
 
-/** Types that are not claims (core's NON_CLAIM_TYPES): listed after the ones that are. */
-const NON_CLAIM_TYPES = new Set(['record', 'activity-log', 'guideline']);
+/**
+ * Types that are not claims, listed after the ones that are. A copy of core's
+ * `NON_CLAIM_TYPES` (`services/knowledge/taxonomy.ts`): the extension does not
+ * bundle core, so keep the two in step.
+ */
+const NON_CLAIM_TYPES = new Set(['record', 'activity-log', 'guideline', 'skill', 'skill-file']);
 
 const TYPE_ICONS: Record<string, string> = {
   library: 'library',

@@ -1,5 +1,7 @@
 import { Readable } from 'stream';
 
+import type { RetryPolicy } from '../types/connection.js';
+
 /**
  * Options for Speech-to-Text transcription
  */
@@ -318,35 +320,8 @@ export type AudioEncoding =
   | 'OGG_OPUS' 
   | 'SPEEX_WITH_HEADER_BYTE';
 
-/**
- * Retry policy configuration
- */
-export interface RetryPolicy {
-  /**
-   * Maximum number of retry attempts
-   */
-  maxRetries: number;
-  
-  /**
-   * Initial delay before first retry (in milliseconds)
-   */
-  initialDelay: number;
-  
-  /**
-   * Maximum delay between retries (in milliseconds)
-   */
-  maxDelay: number;
-  
-  /**
-   * Backoff multiplier for exponential backoff strategy
-   */
-  backoffMultiplier: number;
-  
-  /**
-   * Whether to use jitter in retry delays
-   */
-  useJitter?: boolean;
-}
+/** Retry policy configuration (the connection's own type). */
+export type { RetryPolicy };
 
 /**
  * Interface for Speech-to-Text providers

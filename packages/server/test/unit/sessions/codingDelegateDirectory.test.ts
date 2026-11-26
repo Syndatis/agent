@@ -6,21 +6,21 @@
 vi.mock('@syndatis-agent/core/services', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@syndatis-agent/core/services')>()),
   getWorkspaceRegistry: () => ({
-    getProject: (id: string) => ({ lemonade: { id, defaultDirectory: '/home/dev/lemonade' }, 'llama-cpp': { id } } as Record<string, unknown>)[id],
+    getProject: (id: string) => ({ 'project-a': { id, defaultDirectory: '/work/project-a' }, 'project-b': { id } } as Record<string, unknown>)[id],
   }),
 }));
 
 import { codingDelegateDirectory, codingDelegateLabel } from '../../../src/sessions/SessionManager.js';
 
 test('the directory the call asked for, then the chat\'s own, then the project default', () => {
-  const scope = { projectId: 'lemonade' };
+  const scope = { projectId: 'project-a' };
   expect(codingDelegateDirectory({ directory: '/w/tree', projectDirectory: '/chat', scope })).toBe('/w/tree');
   expect(codingDelegateDirectory({ projectDirectory: '/chat', scope })).toBe('/chat');
-  expect(codingDelegateDirectory({ scope })).toBe('/home/dev/lemonade');
+  expect(codingDelegateDirectory({ scope })).toBe('/work/project-a');
 });
 
 test('with none of them there is no directory, rather than the server\'s own', () => {
-  expect(codingDelegateDirectory({ scope: { projectId: 'llama-cpp' } })).toBeUndefined();
+  expect(codingDelegateDirectory({ scope: { projectId: 'project-b' } })).toBeUndefined();
   expect(codingDelegateDirectory({})).toBeUndefined();
 });
 

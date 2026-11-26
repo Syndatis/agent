@@ -1,145 +1,117 @@
-import type { Request } from 'express';
+import { ConnectionService } from '@syndatis-agent/core/services';
+import type { Request, Response } from 'express';
 import { Router } from 'express';
 
+import { badRequest, notFound } from '../server/http-error.js';
+import { isStoredKeyPlaceholder, storedKey } from '../services/connection-keys.js';
 import { ModelService } from '../services/ModelService.js';
 
 import { requireAuth } from './auth.js';
 
-function extractProviderApiKey(req: Request): string | undefined {
-  const header = req.header('x-provider-api-key');
-  if (typeof header === 'string' && header.trim() !== '') return header.trim();
-  return undefined;
-}
-
-function fail(res: import('express').Response, label: string, err: unknown): void {
-  // Provider errors frequently contain endpoint URLs, response bodies, or
-  // credentials. Keep detail in the server log and return a stable boundary.
-  console.warn(`[modelRoutes] Failed to fetch ${label} models:`, err instanceof Error ? err.message : String(err));
-  res.status(502).json({ error: `Failed to fetch ${label} models.` });
-}
-
-function baseUrlFrom(req: Request): { value?: string; error?: string } {
-  const raw = typeof req.query.baseUrl === 'string' ? req.query.baseUrl.trim() : '';
-  if (!raw) return {};
+function parseBaseUrl(raw: string): string {
   try {
     const parsed = new URL(raw);
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return { error: 'baseUrl must use http:// or https://.' };
-    }
-    if (parsed.username || parsed.password) {
-      return { error: 'baseUrl must not contain credentials.' };
-    }
-    return { value: raw };
-  } catch {
-    return { error: 'baseUrl must be a valid absolute URL.' };
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw badRequest('baseUrl must use http:// or https://.');
+    if (parsed.username || parsed.password) throw badRequest('baseUrl must not contain credentials.');
+    return raw;
+  } catch (err) {
+    if (err instanceof Error && 'status' in err) throw err;
+    throw badRequest('baseUrl must be a valid absolute URL.');
   }
 }
 
+const sameUrl = (a?: string, b?: string) => (a ?? '').replace(/\/+$/, '') === (b ?? '').replace(/\/+$/, '');
+
 /**
- * Model discovery endpoints (Phase 1a).
- *
- * Mounted under /api/models. Provider API keys are passed via the
- * `x-provider-api-key` request header so they never touch query strings
- * or session storage.
+ * The key and endpoint a discovery request names. The key comes in the
+ * `x-provider-api-key` header, where the placeholder a connection read
+ * gives out (`services/connection-keys.ts`) stands for that connection's
+ * saved key. With no header, `?connectionId=` uses the saved key, but only
+ * against that connection's own endpoint: a query string reaches the server
+ * from any page the browser opens, and must not send the key elsewhere.
+ */
+async function discovery(req: Request): Promise<{ apiKey?: string; baseUrl?: string }> {
+  const rawBaseUrl = typeof req.query.baseUrl === 'string' ? req.query.baseUrl.trim() : '';
+  const baseUrl = rawBaseUrl ? parseBaseUrl(rawBaseUrl) : undefined;
+  const header = req.header('x-provider-api-key')?.trim();
+  if (header) return { apiKey: isStoredKeyPlaceholder(header) ? await storedKey(header) : header, baseUrl };
+  const connectionId = typeof req.query.connectionId === 'string' ? req.query.connectionId.trim() : '';
+  if (!connectionId) return { baseUrl };
+  const connection = await ConnectionService.getConnection(connectionId).catch(() => null);
+  if (!connection) throw notFound(`Connection '${connectionId}' not found.`);
+  if (baseUrl && !sameUrl(baseUrl, connection.baseUrl)) {
+    throw badRequest("A connection's saved key is used only with its own baseUrl; send the key in x-provider-api-key for another endpoint.");
+  }
+  return { apiKey: connection.apiKey || undefined, baseUrl: connection.baseUrl || undefined };
+}
+
+function requireKey(apiKey: string | undefined): string {
+  if (!apiKey) throw badRequest('Missing x-provider-api-key header (or a connectionId whose key is saved).');
+  return apiKey;
+}
+
+/**
+ * Lists a provider's models. A provider's failure is a 502 with a fixed
+ * message: provider errors carry endpoint URLs, response bodies or keys, so
+ * the detail stays in the server log.
+ */
+async function answer(res: Response, label: string, list: () => Promise<Array<{ id: string }>>): Promise<void> {
+  let models: Array<{ id: string }>;
+  try {
+    models = await list();
+  } catch (err) {
+    console.warn(`[modelRoutes] Failed to fetch ${label} models:`, err instanceof Error ? err.message : String(err));
+    res.status(502).json({ error: `Failed to fetch ${label} models.` });
+    return;
+  }
+  res.status(200).json({ models });
+}
+
+/**
+ * Model discovery for the connection forms. Mounted under /api/models.
+ * Provider API keys travel in the `x-provider-api-key` header, never in a
+ * query string or the session.
  */
 export function createModelRouter(): Router {
   const router = Router();
+  router.use(requireAuth);
 
-  router.get('/lmstudio', requireAuth, async (req, res) => {
-    const parsed = baseUrlFrom(req);
-    if (parsed.error) { res.status(400).json({ error: parsed.error }); return; }
-    try {
-      const models = await ModelService.listLMStudioModels(parsed.value);
-      res.status(200).json({ models });
-    } catch (err) {
-      fail(res, 'LMStudio', err);
-    }
+  router.get('/lmstudio', async (req, res) => {
+    const { baseUrl } = await discovery(req);
+    await answer(res, 'LMStudio', () => ModelService.listLMStudioModels(baseUrl));
   });
 
-  router.get('/ollama', requireAuth, async (req, res) => {
-    const parsed = baseUrlFrom(req);
-    if (parsed.error) { res.status(400).json({ error: parsed.error }); return; }
-    try {
-      const models = await ModelService.listOllamaModels(parsed.value);
-      res.status(200).json({ models });
-    } catch (err) {
-      fail(res, 'Ollama', err);
-    }
+  router.get('/ollama', async (req, res) => {
+    const { baseUrl } = await discovery(req);
+    await answer(res, 'Ollama', () => ModelService.listOllamaModels(baseUrl));
   });
 
-  router.get('/openai', requireAuth, async (req, res) => {
-    const apiKey = extractProviderApiKey(req);
-    if (!apiKey) {
-      res.status(400).json({ error: 'Missing x-provider-api-key header.' });
-      return;
-    }
-    try {
-      const models = await ModelService.listOpenAIModels(apiKey);
-      res.status(200).json({ models });
-    } catch (err) {
-      fail(res, 'OpenAI', err);
-    }
+  router.get('/openai', async (req, res) => {
+    const apiKey = requireKey((await discovery(req)).apiKey);
+    await answer(res, 'OpenAI', () => ModelService.listOpenAIModels(apiKey));
   });
 
-  router.get('/anthropic', requireAuth, async (req, res) => {
-    const apiKey = extractProviderApiKey(req);
-    if (!apiKey) {
-      res.status(400).json({ error: 'Missing x-provider-api-key header.' });
-      return;
-    }
-    // Optional custom endpoint (Anthropic-compatible proxy / self-host).
-    const parsed = baseUrlFrom(req);
-    if (parsed.error) { res.status(400).json({ error: parsed.error }); return; }
-    try {
-      const models = await ModelService.listAnthropicModels(apiKey, parsed.value);
-      res.status(200).json({ models });
-    } catch (err) {
-      fail(res, 'Anthropic', err);
-    }
+  // An optional custom endpoint: an Anthropic-compatible proxy or self-host.
+  router.get('/anthropic', async (req, res) => {
+    const found = await discovery(req);
+    const apiKey = requireKey(found.apiKey);
+    await answer(res, 'Anthropic', () => ModelService.listAnthropicModels(apiKey, found.baseUrl));
   });
 
-  router.get('/mistral', requireAuth, async (req, res) => {
-    const apiKey = extractProviderApiKey(req);
-    if (!apiKey) {
-      res.status(400).json({ error: 'Missing x-provider-api-key header.' });
-      return;
-    }
-    try {
-      const models = await ModelService.listMistralModels(apiKey);
-      res.status(200).json({ models });
-    } catch (err) {
-      fail(res, 'Mistral', err);
-    }
+  router.get('/mistral', async (req, res) => {
+    const apiKey = requireKey((await discovery(req)).apiKey);
+    await answer(res, 'Mistral', () => ModelService.listMistralModels(apiKey));
   });
 
-  router.get('/gemini', requireAuth, async (req, res) => {
-    const apiKey = extractProviderApiKey(req);
-    if (!apiKey) {
-      res.status(400).json({ error: 'Missing x-provider-api-key header.' });
-      return;
-    }
-    try {
-      const models = await ModelService.listGeminiModels(apiKey);
-      res.status(200).json({ models });
-    } catch (err) {
-      fail(res, 'Gemini', err);
-    }
+  router.get('/gemini', async (req, res) => {
+    const apiKey = requireKey((await discovery(req)).apiKey);
+    await answer(res, 'Gemini', () => ModelService.listGeminiModels(apiKey));
   });
 
-  router.get('/openai-compatible', requireAuth, async (req, res) => {
-    const parsed = baseUrlFrom(req);
-    if (parsed.error) { res.status(400).json({ error: parsed.error }); return; }
-    if (!parsed.value) {
-      res.status(400).json({ error: 'Missing baseUrl query parameter.' });
-      return;
-    }
-    const apiKey = extractProviderApiKey(req);
-    try {
-      const models = await ModelService.listOpenAICompatibleModels(parsed.value, apiKey);
-      res.status(200).json({ models });
-    } catch (err) {
-      fail(res, 'OpenAI-compatible', err);
-    }
+  router.get('/openai-compatible', async (req, res) => {
+    const { apiKey, baseUrl } = await discovery(req);
+    if (!baseUrl) throw badRequest('Missing baseUrl query parameter.');
+    await answer(res, 'OpenAI-compatible', () => ModelService.listOpenAICompatibleModels(baseUrl, apiKey));
   });
 
   return router;

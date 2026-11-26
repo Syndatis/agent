@@ -17,7 +17,7 @@ import {
   groupKind,
   type OutlineNode,
 } from '../../src/components/outline';
-import { buildTree } from '../../src/components/TranscriptTree';
+import { buildTree } from '../../src/components/transcript-tree-model';
 
 const replay = (events: SessionEventLike[]): ViewState => events.reduce(applyEvent, initialState());
 

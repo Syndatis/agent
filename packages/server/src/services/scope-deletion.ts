@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { writeFileAtomicSync } from '@syndatis-agent/core/lib/atomic-write';
 import { FileService, type DeletionResult, type WorkspaceScope } from '@syndatis-agent/core/services';
 
 import type { DetachedList } from './TodoService.js';
@@ -42,9 +43,12 @@ import type { DetachedList } from './TodoService.js';
 export const DELETION_STEPS = ['knowledge', 'rules', 'artifacts', 'todos', 'registry', 'sessions'] as const;
 export type DeletionStep = typeof DELETION_STEPS[number];
 
-/** A store's refusal before anything was destroyed, with the HTTP status it answers. */
+/** Which store refused a deletion, for clients that act on it without reading the message. */
+export type DeletionRefusalReason = 'knowledge_unavailable' | 'rules_unwritable' | 'todos_unavailable' | 'journal_unwritable';
+
+/** A store's refusal before anything was destroyed, with the HTTP status it answers and which store refused. */
 export class DeletionRefused extends Error {
-  constructor(message: string, readonly status = 503) {
+  constructor(message: string, readonly reason: DeletionRefusalReason, readonly status = 503) {
     super(message);
   }
 }
@@ -128,9 +132,7 @@ export class ScopeDeletionJournal {
 
   private write(pending: Record<string, PendingDeletion>): void {
     mkdirSync(dirname(this.path), { recursive: true });
-    const temporary = `${this.path}.${process.pid}.tmp`;
-    writeFileSync(temporary, `${JSON.stringify({ version: 1, pending }, null, 2)}\n`, { mode: 0o600 });
-    renameSync(temporary, this.path);
+    writeFileAtomicSync(this.path, `${JSON.stringify({ version: 1, pending }, null, 2)}\n`, { mode: 0o600 });
   }
 
   get(kind: PendingDeletion['kind'], id: string): PendingDeletion | undefined {
@@ -210,7 +212,8 @@ export async function deleteScope(
   } catch (error) {
     throw new DeletionRefused(
       `The record of this deletion could not be written (${said(error)}), so it was not started. `
-      + `${earlier ? 'This attempt removed nothing' : 'Nothing was removed'} — retry when the record can be written.`);
+      + `${earlier ? 'This attempt removed nothing' : 'Nothing was removed'} — retry when the record can be written.`,
+      'journal_unwritable');
   }
 
   // From here something may be gone: a journal failure is kept beside the outcome, never thrown.

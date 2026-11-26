@@ -15,6 +15,17 @@ interface SessionRow {
 const DEFAULT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
+ * The callback for a write nobody waits on. Without one, node-sqlite3 emits
+ * the failure as an 'error' event on the statement, which nothing listens
+ * for, and the process exits.
+ */
+function logFailure(what: string): (error: Error | null) => void {
+  return (error) => {
+    if (error) console.warn(`[http-sessions] ${what} failed:`, error.message);
+  };
+}
+
+/**
  * Small persistent express-session store backed by the server's existing
  * sqlite3 dependency. Opening is lazy so importing the server in a unit test
  * does not create files under the caller's real configuration directory.
@@ -32,7 +43,7 @@ export class SQLiteSessionStore extends session.Store {
     const prepareDirectory = this.filename === ':memory:'
       ? Promise.resolve()
       : fs.mkdir(path.dirname(this.filename), { recursive: true, mode: 0o700 });
-    this.ready = prepareDirectory.then(() => new Promise<sqlite3.Database>((resolve, reject) => {
+    const opening = prepareDirectory.then(() => new Promise<sqlite3.Database>((resolve, reject) => {
       const db = new sqlite3.Database(this.filename, (openError) => {
         if (openError) {
           reject(openError);
@@ -44,7 +55,7 @@ export class SQLiteSessionStore extends session.Store {
           db.close(() => reject(error));
         };
         db.serialize(() => {
-          db.run('PRAGMA journal_mode = WAL');
+          db.run('PRAGMA journal_mode = WAL', logFailure('enabling WAL'));
           db.run(
             `CREATE TABLE IF NOT EXISTS http_sessions (
               sid TEXT PRIMARY KEY,
@@ -64,6 +75,11 @@ export class SQLiteSessionStore extends session.Store {
         });
       });
     }));
+    // A failed open is tried again on the next request rather than kept for good.
+    this.ready = opening.catch((error: unknown) => {
+      this.ready = undefined;
+      throw error;
+    });
     return this.ready;
   }
 
@@ -96,15 +112,17 @@ export class SQLiteSessionStore extends session.Store {
           if (error) return callback(error);
           if (!row) return callback(null, null);
           if (row.expires_at <= Date.now()) {
-            db.run('DELETE FROM http_sessions WHERE sid = ?', [sid]);
+            db.run('DELETE FROM http_sessions WHERE sid = ?', [sid], logFailure('removing an expired session'));
             return callback(null, null);
           }
+          let parsed: SessionData;
           try {
-            callback(null, JSON.parse(row.sess) as SessionData);
+            parsed = JSON.parse(row.sess) as SessionData;
           } catch (parseError) {
-            db.run('DELETE FROM http_sessions WHERE sid = ?', [sid]);
-            callback(parseError);
+            db.run('DELETE FROM http_sessions WHERE sid = ?', [sid], logFailure('removing an unreadable session'));
+            return callback(parseError);
           }
+          callback(null, parsed);
         },
       );
     }).catch(callback);
@@ -112,7 +130,7 @@ export class SQLiteSessionStore extends session.Store {
 
   set(sid: string, sess: SessionData, callback: StoreCallback = () => {}): void {
     void this.getDatabase().then((db) => {
-      db.run('DELETE FROM http_sessions WHERE expires_at <= ?', [Date.now()]);
+      db.run('DELETE FROM http_sessions WHERE expires_at <= ?', [Date.now()], logFailure('purging expired sessions'));
       db.run(
         `INSERT INTO http_sessions (sid, sess, expires_at) VALUES (?, ?, ?)
          ON CONFLICT(sid) DO UPDATE SET sess = excluded.sess, expires_at = excluded.expires_at`,
@@ -140,7 +158,8 @@ export class SQLiteSessionStore extends session.Store {
 
   async close(): Promise<void> {
     if (!this.ready) return;
-    const db = await this.ready;
+    const db = await this.ready.catch(() => undefined);
+    if (!db) return;
     await new Promise<void>((resolve, reject) => {
       db.close((error) => error ? reject(error) : resolve());
     });

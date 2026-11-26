@@ -7,9 +7,11 @@
  * through a remote editor's port proxy. An artifact can also have its link
  * copied, or be deleted.
  */
+import { relativeTime } from '@syndatis-agent/session-view';
 import * as vscode from 'vscode';
 
-import type { ArtifactScope, ArtifactSummary, RecentDeliverable } from '../api/workspace-types';
+import type { ArtifactScope, ArtifactSummary, RecentDeliverable } from '../api/types';
+import { showError } from '../log';
 import type { ServerLink } from '../server-link';
 
 import { pickSort, rememberedSort, rememberSort, sortDeliverables, sortRow } from './deliverable-sort';
@@ -32,7 +34,7 @@ export function artifactItems(artifacts: ArtifactSummary[], now: Date = new Date
       artifact.scope === 'global' ? 'global' : artifact.taskId ?? artifact.projectId,
       `${artifact.fileCount} ${artifact.fileCount === 1 ? 'file' : 'files'}`,
       formatSize(artifact.size),
-      `updated ${relativeTime(artifact.modified, now)}`,
+      `updated ${relativeTime(artifact.modified, now.getTime()) || 'at an unknown time'}`,
     ]
       .filter(Boolean)
       .join(' · '),
@@ -48,18 +50,6 @@ export function deliverableItems(entries: RecentDeliverable[]): Array<vscode.Qui
     detail: entry.directory,
     entry,
   }));
-}
-
-/** "just now", "5 min ago", "3 h ago", "2 days ago". */
-export function relativeTime(iso: string, now: Date = new Date()): string {
-  const ms = now.getTime() - Date.parse(iso);
-  if (!Number.isFinite(ms)) return 'at an unknown time';
-  const minutes = Math.round(ms / 60_000);
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 48) return `${hours} h ago`;
-  return `${Math.round(hours / 24)} days ago`;
 }
 
 export async function showArtifacts(link: ServerLink, filter: ArtifactFilter): Promise<void> {
@@ -155,9 +145,4 @@ export async function showRecentDeliverables(link: ServerLink, project?: { id: s
   } catch (err) {
     showError('list the deliverables', err);
   }
-}
-
-function showError(action: string, err: unknown): void {
-  const detail = err instanceof Error ? err.message : String(err);
-  vscode.window.showErrorMessage(`Syndatis: could not ${action} — ${detail}`);
 }

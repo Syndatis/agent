@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { describe, expect, test, vi } from 'vitest';
 
 import { runWithSubagentHost, type SubagentHost } from '../../src/lib/subagent-host.js';
+import { runWithToolPermissionGate } from '../../src/lib/tool-permissions.js';
 import { addGuideline } from '../../src/plugins/builtin/knowledge-base/guidelines.js';
 import { resetKnowledgeIndexCache } from '../../src/plugins/builtin/knowledge-base/index.js';
 import {
@@ -35,7 +36,6 @@ vi.mock('../../src/agents/workflow-spawn.js', () => ({
 }));
 vi.mock('../../src/agents/persona-subagent.js', () => ({
   runPersonaSubagent: vi.fn(),
-  workflowCanWrite: vi.fn(() => false),
 }));
 
 const { spawnWorkflowOnExecutor } = await import('../../src/agents/workflow-spawn.js');
@@ -116,10 +116,26 @@ describe('validateTermination', () => {
     expect(issues.some((i) => /no End state/.test(i))).toBe(true);
   });
 
-  test('an errorTransition counts as a path to the End', () => {
+  test('an errorTransition alone is no way out: on success the run stops in that state', () => {
     const config = valid();
     (config.states[0] as { transitions: unknown }).transitions = [];
     (config.states[0] as { errorTransition?: string }).errorTransition = 'end';
+    const issues = validateTermination(config);
+    expect(issues).toHaveLength(1);
+    expect(issues[0]).toMatch(/no outgoing transitions besides its errorTransition.*dead-ends there/);
+  });
+
+  test('a recovery state reached only through an errorTransition is fine when it leads to the End', () => {
+    const config = valid();
+    (config.states[0] as { errorTransition?: string }).errorTransition = 'recover';
+    config.states.push({
+      type: 'SimpleTask',
+      name: 'recover',
+      description: 'report the failure',
+      prompt: 'Report ${__error}.',
+      abilities: [],
+      transitions: [{ name: 'done', target: 'end' }],
+    } as never);
     expect(validateTermination(config)).toEqual([]);
   });
 });
@@ -166,6 +182,29 @@ describe('validateAdhocWorkflowDefinition', () => {
     const r = validateAdhocWorkflowDefinition(config);
     expect(r.ok).toBe(false);
     expect(r.issues.some((i) => /nowhere/.test(i))).toBe(true);
+  });
+
+  test('reports two transitions of one state with the same name', () => {
+    const config = valid();
+    (config.states[0] as { transitions: unknown }).transitions = [{ name: 'done', target: 'end' }, { name: 'done', target: 'end' }];
+    const r = validateAdhocWorkflowDefinition(config);
+    expect(r.ok).toBe(false);
+    expect(r.issues).toContain("State 'work' has two transitions named 'done'");
+  });
+
+  test('warns on an auto Decision whose every transition has a condition', () => {
+    const config = valid();
+    config.states.unshift({
+      type: 'Decision', name: 'route', description: '', mode: 'auto',
+      decisionProvider: { type: 'expression', expression: "'x'" },
+      transitions: [{ name: 'a', target: 'work', condition: "result === 'a'" }],
+    } as never);
+    config.initialState = 'route';
+    const r = validateAdhocWorkflowDefinition(config);
+    expect(r.ok).toBe(true);
+    expect(r.warnings.join(' ')).toMatch(/'route' \(auto Decision\) gives every transition a condition/);
+    (config.states[0] as { transitions: unknown[] }).transitions.push({ name: 'b', target: 'work' });
+    expect(validateAdhocWorkflowDefinition(config).warnings.join(' ')).not.toMatch(/gives every transition/);
   });
 
   test('warns (does not fail) on a HumanInTheLoop state', () => {
@@ -407,6 +446,78 @@ describe('createAdhocWorkflowTool', () => {
   });
 });
 
+describe('a definition that runs code on the host', () => {
+  /** valid(), with an auto Decision in front whose provider runs a command. */
+  function withCommand(): StateGraphConfig {
+    const config = valid();
+    config.initialState = 'probe';
+    config.states.unshift({
+      type: 'Decision', name: 'probe', description: 'check the tree', mode: 'auto',
+      decisionProvider: { type: 'executable', command: 'git', args: ['status'] },
+      transitions: [{ name: 'go', target: 'work' }],
+    } as never);
+    return config;
+  }
+  const shellTool = { name: 'shell_exec', parameters: [], executor: async () => '' };
+  const callerWithShell = { getTool: (name: string) => (name === 'shell_exec' ? shellTool : undefined) };
+  const noRepairs = { ok: true, persona: ADHOC_WORKFLOW_PERSONA_ID, report: 'Looks fine.', turns: 1 };
+  const run = async (definition: StateGraphConfig, executor: unknown) =>
+    JSON.parse((await createAdhocWorkflowTool({ executor: executor as never }).executor({ definition })) as string);
+
+  test('is refused for a caller that cannot run shell commands', async () => {
+    spawnMock.mockClear();
+    personaMock.mockClear();
+    const out = await run(withCommand(), {});
+    expect(out.ok).toBe(false);
+    expect(out.stage).toBe('static-validation');
+    expect(out.error).toMatch(/git status.*cannot run shell commands/);
+    expect(personaMock).not.toHaveBeenCalled();
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  test('cannot turn on trusted expressions for such a caller', async () => {
+    spawnMock.mockClear();
+    const out = await run({ ...valid(), allowTrustedExpressions: true }, {});
+    expect(out.ok).toBe(false);
+    expect(out.error).toMatch(/trusted JavaScript expressions/);
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  test('runs for a caller whose shell the permission settings allow', async () => {
+    spawnMock.mockClear();
+    personaMock.mockResolvedValue(noRepairs);
+    const seen: string[] = [];
+    const out = await runWithToolPermissionGate(async (call) => {
+      seen.push(String(call.arguments.command));
+      return { allowed: true };
+    }, () => run(withCommand(), callerWithShell));
+    expect(out.ok).toBe(true);
+    expect(seen).toEqual(['git status']);
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('is refused when the permission settings deny the command', async () => {
+    spawnMock.mockClear();
+    const out = await runWithToolPermissionGate(
+      async () => ({ allowed: false, reason: 'This pack blocks shell execution.' }),
+      () => run(withCommand(), callerWithShell),
+    );
+    expect(out.ok).toBe(false);
+    expect(out.error).toMatch(/refuse .*git status.*blocks shell execution/);
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  test('is refused when the validator\'s repair adds it', async () => {
+    spawnMock.mockClear();
+    personaMock.mockResolvedValue({ ...noRepairs, report: 'Fixed.\n```json\n' + JSON.stringify(withCommand()) + '\n```' });
+    const out = await run(valid(), {});
+    expect(out.ok).toBe(false);
+    expect(out.stage).toBe('persona-validation');
+    expect(out.error).toMatch(/repaired definition cannot run/);
+    expect(spawnMock).not.toHaveBeenCalled();
+  });
+});
+
 describe('the validator is briefed like any persona run', () => {
   function benchmarkWorkflow(): StateGraphConfig {
     const config = valid();
@@ -480,7 +591,7 @@ describe('the validator is briefed like any persona run', () => {
 });
 
 /**
- * The definition a chat sent on 2026-10-06 (strix-llama, "Decode
+ * A definition a chat once sent ("Decode
  * Optimization and Profiling Plan"), prompts cut. It got back a bare
  * "does not match StateGraphConfig schema" plus a dead end that was the
  * validator's own bug, and never learned what it had written wrong.

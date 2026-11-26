@@ -1,8 +1,8 @@
 /**
  * AgentSessionLauncher - small wizard for creating a new agent session.
  *
- * Surfaces a type picker (chat | workflow | task) and the minimum
- * parameters required by each flavour. Hands the caller back a
+ * Surfaces a type picker (chat | workflow | iterative workflow) and the
+ * minimum parameters required by each flavour. Hands the caller back a
  * sessionId via `onCreated` once the server confirms creation.
  *
  * Project/task and project DIRECTORY are two unrelated settings that this
@@ -34,8 +34,6 @@ import {
   getDefaultConnectionId,
   getMcpServers,
   getNativePlugins,
-  getPersona,
-  getPersonaPrompt,
   getPersonas,
   getProjectRoot,
   listProjects,
@@ -43,6 +41,7 @@ import {
   saveWorkflow,
   setProjectRoot,
 } from '../lib/api';
+import { coerceWorkflowParams, declaredWorkflowParams, isParamRequired, missingWorkflowParams } from '../lib/workflow-params';
 import {
   NEW_PROJECT_OPTION,
   NEW_TASK_OPTION,
@@ -174,6 +173,13 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
     config: StateGraphConfig;
     params: Record<string, unknown>;
   } | null>(null);
+  /** The configuration has loaded once: a reload (a connection edited) keeps what the user chose. */
+  const loadedOnce = useRef(false);
+
+  // The sidebar can ask a launcher that is already open for another mode.
+  useEffect(() => {
+    setMode(initialMode);
+  }, [initialMode]);
 
   useEffect(() => {
     let alive = true;
@@ -200,13 +206,20 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
         setNativePlugins(pl);
         setWorkflows(ws);
         setProjects(projs);
-        setScope(resolveScopeSelection(projs, initialScope ?? readRememberedScope()));
+        const reload = loadedOnce.current;
+        loadedOnce.current = true;
+        // The project and task the user picked survive a reload, if they still exist.
+        setScope((current) => resolveScopeSelection(projs, reload ? current : initialScope ?? readRememberedScope()));
         // The starred connection first; a starred Claude Code or Codex
-        // connection makes a new chat run that CLI.
-        const first = connectionId ? undefined : active.find((c) => c.id === starred) ?? active[0] ?? cs[0];
+        // connection makes a new chat run that CLI. After a reload the chosen
+        // connection stays, unless it was deactivated or removed meanwhile.
+        const keep = reload ? !connectionId || active.some((c) => c.id === connectionId) : !!connectionId;
+        const first = keep ? undefined : active.find((c) => c.id === starred) ?? active[0] ?? (reload ? undefined : cs[0]);
         if (first) {
           setConnectionId(first.id);
-          if (isAgentProvider(first.provider)) setExecutor(first.provider);
+          setExecutor(isAgentProvider(first.provider) ? first.provider : 'syndatis');
+        } else if (!keep) {
+          setConnectionId('');
         }
         const preset = first && isAgentProvider(first.provider) ? first.metadata?.directory : undefined;
         if (preset || root) setProjectDirectory((prev) => prev || preset || root || '');
@@ -281,6 +294,19 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
       else next.add(name);
       return next;
     });
+  };
+
+  /**
+   * Workflow and Iterative list different workflows: one picked under the
+   * other tab, with the values typed for it, does not carry over.
+   */
+  const chooseMode = (next: LauncherMode) => {
+    setMode(next);
+    if (next === 'chat' || !workflowId) return;
+    const picked = workflows.find((w) => w.id === workflowId);
+    if (picked && (picked.config.iterative === true) === (next === 'iterative')) return;
+    setWorkflowId('');
+    setWorkflowParamValues({});
   };
 
   const togglePlugin = (name: string) => {
@@ -377,85 +403,41 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
           throw new Error('Please choose a project directory for this chat');
         }
 
-        // A chat is configured from EITHER a persona OR hand-picked fields.
-        let resolvedPrompt: string | undefined;
-        let mcp: string[] | undefined;
-        let native: string[] | undefined;
-        let workflowSpecs: ReturnType<typeof buildWorkflowToolSpecs>;
-
-        if (chatConfigMode === 'persona') {
-          if (!personaId) throw new Error('Please select a persona (or switch to Custom)');
-          const persona = await getPersona(personaId);
-          resolvedPrompt =
-            persona.systemPrompt?.trim() ||
-            (await getPersonaPrompt(personaId).catch(() => '')) ||
-            undefined;
-          mcp = persona.mcpServers && persona.mcpServers.length > 0 ? persona.mcpServers : undefined;
-          native =
-            persona.nativePlugins && persona.nativePlugins.length > 0
-              ? persona.nativePlugins
-              : undefined;
-          workflowSpecs = persona.workflows ?? [];
-        } else {
-          resolvedPrompt = systemPrompt.trim() || undefined;
-          mcp = selectedMcpServers.size > 0 ? Array.from(selectedMcpServers) : undefined;
-          native = selectedPlugins.size > 0 ? Array.from(selectedPlugins) : undefined;
-          workflowSpecs = buildWorkflowToolSpecs(chatWorkflowIds, chatWorkflowPins, workflows);
-        }
-
-        params = {
-          type: 'chat',
+        const chat = {
+          type: 'chat' as const,
           ...settings,
           connectionId,
-          ...(chatConfigMode === 'persona' ? { personaId } : {}),
-          systemPrompt: resolvedPrompt,
           title: title.trim() || undefined,
           projectDirectory: projectDir,
           projectId: scope.projectId,
           taskId: scope.taskId,
-          mcpServers: mcp,
-          nativePlugins: native,
-          workflows: workflowSpecs.length > 0 ? workflowSpecs : undefined,
         };
-      } else if (mode === 'workflow' || mode === 'iterative') {
+        // A chat is configured from EITHER a persona OR hand-picked fields.
+        if (chatConfigMode === 'persona') {
+          if (!personaId) throw new Error('Please select a persona (or switch to Custom)');
+          // The server fills in the persona's prompt, MCP servers, plugins and workflows.
+          params = { ...chat, personaId };
+        } else {
+          const workflowSpecs = buildWorkflowToolSpecs(chatWorkflowIds, chatWorkflowPins, workflows);
+          params = {
+            ...chat,
+            systemPrompt: systemPrompt.trim() || undefined,
+            mcpServers: selectedMcpServers.size > 0 ? Array.from(selectedMcpServers) : undefined,
+            nativePlugins: selectedPlugins.size > 0 ? Array.from(selectedPlugins) : undefined,
+            workflows: workflowSpecs.length > 0 ? workflowSpecs : undefined,
+          };
+        }
+      } else {
         if (!workflowId) {
           throw new Error('Please select a workflow');
         }
         const selectedWorkflow = workflows.find((w) => w.id === workflowId);
-        const declared = selectedWorkflow?.config.inputParameters ?? [];
-        const parsedParams: Record<string, unknown> = {};
-        for (const decl of declared) {
-          const raw = (workflowParamValues[decl.name] ?? '').trim();
-          if (raw === '') {
-            if (decl.required) {
-              throw new Error(`Missing required workflow parameter: ${decl.label ?? decl.name}`);
-            }
-            if (decl.defaultValue !== undefined && decl.defaultValue !== null) {
-              parsedParams[decl.name] = decl.defaultValue;
-            }
-            continue;
-          }
-          if (decl.type === 'number') {
-            const num = Number(raw);
-            if (!Number.isFinite(num)) {
-              throw new Error(`Workflow parameter '${decl.name}' must be a number`);
-            }
-            parsedParams[decl.name] = num;
-          } else if (decl.type === 'boolean') {
-            parsedParams[decl.name] = raw === 'true';
-          } else if (decl.type === 'object' || decl.type === 'array') {
-            try {
-              const parsed = JSON.parse(raw);
-              parsedParams[decl.name] = parsed;
-            } catch (err) {
-              throw new Error(
-                `Workflow parameter '${decl.name}' must be valid JSON (${decl.type}): ${err instanceof Error ? err.message : String(err)}`,
-              );
-            }
-          } else {
-            parsedParams[decl.name] = raw;
-          }
+        const declared = declaredWorkflowParams(selectedWorkflow?.config);
+        const missing = missingWorkflowParams(declared, workflowParamValues);
+        if (missing.length > 0) {
+          throw new Error(`Missing required workflow parameter: ${missing[0].label ?? missing[0].name}`);
         }
+        const parsedParams = coerceWorkflowParams(declared, workflowParamValues);
         const isIterative = mode === 'iterative';
         params = {
           type: 'workflow',
@@ -474,8 +456,6 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
           ...(isIterative ? { iterative: true } : {}),
           ...(logToFile ? { logToFile: true } : {}),
         };
-      } else {
-        throw new Error('Task sessions are not yet supported.');
       }
       const sessionId = await createAgentSession(params);
       // Only after the server accepted it: remembering a scope that failed
@@ -532,8 +512,7 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
     onCreated(pd.sessionId);
   };
 
-  const typeOptionClass = (m: LauncherMode, disabled?: boolean) =>
-    `${styles.typeOption} ${mode === m ? styles.selected : ''} ${disabled ? styles.disabled : ''}`;
+  const typeOptionClass = (m: LauncherMode) => `${styles.typeOption} ${mode === m ? styles.selected : ''}`;
 
   // Post-creation prompt: offer to persist the first-run params as defaults.
   if (pendingDefaults) {
@@ -575,15 +554,15 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
 
       <ExecutionSelector executor={executor} onExecutorChange={chooseExecutor} settings={settings} onChange={setSettings} connections={connections} connectionId={connectionId} onConnectionChange={chooseConnection} disabled={busy} />
       {executor === 'syndatis' && <div className={styles.typeRow}>
-        <div className={typeOptionClass('chat')} onClick={() => setMode('chat')}>
+        <div className={typeOptionClass('chat')} onClick={() => chooseMode('chat')}>
           <span className={styles.typeLabel}>Chat</span>
           <span className={styles.typeHint}>Free-form conversation</span>
         </div>
-        <div className={typeOptionClass('workflow')} onClick={() => setMode('workflow')}>
+        <div className={typeOptionClass('workflow')} onClick={() => chooseMode('workflow')}>
           <span className={styles.typeLabel}>Workflow</span>
           <span className={styles.typeHint}>Run a state machine</span>
         </div>
-        <div className={typeOptionClass('iterative')} onClick={() => setMode('iterative')}>
+        <div className={typeOptionClass('iterative')} onClick={() => chooseMode('iterative')}>
           <span className={styles.typeLabel}>Iterative</span>
           <span className={styles.typeHint}>Chat-driven workflow with memory</span>
         </div>
@@ -860,8 +839,7 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
             </span>
           </div>
           {workflowId && (() => {
-            const selected = workflows.find((w) => w.id === workflowId);
-            const declared = selected?.config.inputParameters ?? [];
+            const declared = declaredWorkflowParams(workflows.find((w) => w.id === workflowId)?.config);
             if (declared.length === 0) {
               return (
                 <div className={styles.typeHint}>
@@ -877,7 +855,7 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
                 <div key={p.name} className={styles.field}>
                   <label className={styles.fieldLabel} htmlFor={`wf-param-${p.name}`}>
                     {p.label ?? p.name}
-                    {p.required ? ' *' : ''}
+                    {isParamRequired(p) ? ' *' : ''}
                   </label>
                   <WorkflowParamInput
                     id={`wf-param-${p.name}`}

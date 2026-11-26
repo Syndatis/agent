@@ -8,20 +8,11 @@ import type { Tool } from '../../../classes/LLMExecutor.js';
 import { searchInWorker } from '../../../lib/regex-search.js';
 import { getToolAbortSignal } from '../../../lib/tool-abort.js';
 import { getEffectiveWorkingDirectory } from '../../../lib/working-directory.js';
+import { READ_TOOL_MAX_BYTES } from '../../../services/LongOutputStore.js';
+import { resolveInsideRoot } from '../../../services/path-confinement.js';
 import type { NativePlugin } from '../../types.js';
 import { toolFailure as fail, toolSuccess as succeed } from '../tool-response.js';
 
-/**
- * Default full-file read cap. Files larger than this must be read in
- * line-range mode (`start_line`/`end_line`) — otherwise the tool
- * returns a refusal that names the line count so the LLM can ask for
- * a sensible window. 30K bytes ≈ 7.5K TikToken tokens ≈ 13K real
- * tokens on a Llama-class tokeniser (after the 1.8× calibration
- * ratio); a handful of those still fits inside a 130K window. Larger
- * single reads were the load-bearing reason workflow runs kept
- * overshooting the budget.
- */
-const DEFAULT_MAX_READ_BYTES = 30 * 1024; // 30 KB
 const MAX_LINE_RANGE_LINES = 5000;
 /** Lines read when only start_line is given. */
 const OPEN_RANGE_LINES = 400;
@@ -136,49 +127,47 @@ async function readCharWindow(
   return { totalChars: consumed, totalLines, start: first, end: Math.max(first, Math.min(to, consumed)), content: parts.join('') };
 }
 
-function resolvePath(p: string): string {
-  // Relative paths resolve against the agent's working directory for the
-  // current run (set by StateMachineAgent via runWithWorkingDirectory),
-  // NOT the server process cwd — otherwise a workflow auditing
-  // /some/project would read files from the server's own directory.
-  // Falls back to process.cwd() outside any agent run.
-  const configuredRoot = path.resolve(getEffectiveWorkingDirectory());
-  const root = fsSync.existsSync(configuredRoot)
-    ? fsSync.realpathSync(configuredRoot)
-    : configuredRoot;
-  const candidate = path.resolve(root, p);
-  const relative = path.relative(root, candidate);
-  if (relative.startsWith('..') || path.isAbsolute(relative)) {
-    throw new Error(`Path is outside the project working directory: ${p}`);
-  }
+/**
+ * `p` resolved against the run's working directory, or an error when it
+ * lies outside it, lexically or through a symlink. Every native tool that
+ * reads or copies a path the model names goes through this. Relative paths
+ * resolve against the run's working directory (set by StateMachineAgent via
+ * runWithWorkingDirectory), not the server's own cwd; outside any run that
+ * is process.cwd().
+ */
+function resolveInWorkingDirectory(p: string): string {
+  return resolveInsideRoot(getEffectiveWorkingDirectory(), p, {
+    outside: `Path is outside the project working directory: ${p}`,
+    symlink: `Path escapes the project working directory through a symlink: ${p}`,
+  });
+}
 
-  // Resolve the nearest existing ancestor as well. A lexical prefix check on
-  // its own can be escaped through a symlink inside the project.
-  let ancestor = candidate;
-  while (!fsSync.existsSync(ancestor)) {
-    const parent = path.dirname(ancestor);
-    if (parent === ancestor) break;
-    ancestor = parent;
+/**
+ * The `source` of a copy (deliverable_publish, artifact_write) resolved
+ * inside the working directory, as the file tools confine paths, or an
+ * error. A copy is served by a link, so it must not reach a file the run
+ * could not read. The source itself must not be a symlink.
+ */
+export async function resolveCopySource(source: string): Promise<string | { error: string }> {
+  let from: string;
+  try {
+    from = resolveInWorkingDirectory(source);
+  } catch (err) {
+    return { error: `\`source\` must be inside the working directory: ${err instanceof Error ? err.message : String(err)}` };
   }
-  if (fsSync.existsSync(ancestor)) {
-    const realAncestor = fsSync.realpathSync(ancestor);
-    const realRelative = path.relative(root, realAncestor);
-    if (realRelative.startsWith('..') || path.isAbsolute(realRelative)) {
-      throw new Error(`Path escapes the project working directory through a symlink: ${p}`);
-    }
-  }
-  return candidate;
+  const stat = await fs.lstat(from).catch(() => null);
+  if (!stat) return { error: `\`source\` "${source}" does not exist.` };
+  if (stat.isSymbolicLink()) return { error: `\`source\` "${source}" is a symlink; name the file or folder it points to.` };
+  return from;
 }
 
 /**
  * How many of a path's parent directories do not exist yet.
  *
  * A write that has to invent several nested directories is usually a mistyped
- * path, not a deliberate new tree. The motivating case wrote
- * `.devel/tools/llama.cpp/...` meaning `/home/dev/llama.cpp/...`: the
- * leading dot made it relative, so it resolved five levels deep INSIDE the
- * working directory, reported `ok: true`, and the agent then could not find the
- * file it had just "written" — and rewrote it another eleven times.
+ * path, not a deliberate new tree: `.work/project/src/a.ts` meant as
+ * `/work/project/src/a.ts` resolves deep inside the working directory, reports
+ * `ok: true`, and the agent then cannot find the file it has just written.
  */
 async function missingParentDepth(resolved: string): Promise<number> {
   let dir = path.dirname(resolved);
@@ -201,7 +190,7 @@ function createReadTool(): Tool {
     readOnly: true,
     description:
       `Read a file from disk. Three modes:\n` +
-      `  • Full-file: omit start_line/end_line. The whole file is returned but only up to ${DEFAULT_MAX_READ_BYTES} bytes; files larger than that fail with the total line count so you can ask for a window.\n` +
+      `  • Full-file: omit start_line/end_line. The whole file is returned but only up to ${READ_TOOL_MAX_BYTES} bytes; files larger than that fail with the total line count so you can ask for a window.\n` +
       `  • Line-range: pass start_line and end_line (1-indexed, inclusive). Always works regardless of file size — use this for big files. start_line alone reads ${OPEN_RANGE_LINES} lines from there; end_line alone reads from line 1. A result that stops before the end names next_start_line.\n` +
       `  • Character window: pass start_char (and max_chars, at most ${MAX_CHAR_WINDOW}) for characters of the whole file, or with start_line = end_line for characters of that ONE line — the way to read a line too long to return whole (a minified file, a one-line JSON value). Offsets count UTF-16 units, as String#slice and fs_search's column do; the result names total_chars (or line_chars) and next_start_char. Continue at next_start_char; boundaries keep emoji whole (a one-unit window may return two units).\n` +
       `To find content within a file use fs_search; to find files by name use fs_glob. Reading a 50K-line file end-to-end is almost never the right tool.`,
@@ -237,7 +226,7 @@ function createReadTool(): Tool {
       {
         name: 'max_bytes',
         type: 'number',
-        description: `Cap for the full-file mode (default ${DEFAULT_MAX_READ_BYTES}). Ignored in line-range mode.`,
+        description: `Cap for the full-file mode (default ${READ_TOOL_MAX_BYTES}). Ignored in line-range mode.`,
         required: false,
       },
       {
@@ -258,13 +247,13 @@ function createReadTool(): Tool {
         : undefined;
       const maxBytes =
         typeof args.max_bytes === 'number' && args.max_bytes > 0
-          ? Math.min(args.max_bytes, DEFAULT_MAX_READ_BYTES)
-          : DEFAULT_MAX_READ_BYTES;
+          ? Math.min(args.max_bytes, READ_TOOL_MAX_BYTES)
+          : READ_TOOL_MAX_BYTES;
       const encoding = (typeof args.encoding === 'string' ? args.encoding : 'utf-8') as BufferEncoding;
       const charWindow = args.start_char !== undefined || args.max_chars !== undefined;
 
       try {
-        const resolved = resolvePath(target);
+        const resolved = resolveInWorkingDirectory(target);
         const stat = await fs.stat(resolved);
         if (!stat.isFile()) return fail(`Not a regular file: ${resolved}`);
 
@@ -321,8 +310,8 @@ function createReadTool(): Tool {
 
         // Line-range mode wins when *either* bound is set so a single
         // misspelled param still lands the LLM in the safer code path. A
-        // missing bound is filled in: refusing start_line alone left one model
-        // re-sending it 1,463 times (sess_1000000000000_00000000).
+        // missing bound is filled in: a model refused for sending start_line
+        // alone tends to send the same call again and again.
         if (startLine !== undefined || endLine !== undefined) {
           const first = startLine ?? 1;
           const last = endLine ?? first + OPEN_RANGE_LINES - 1;
@@ -402,9 +391,8 @@ const kilobytes = (bytes: number) => `${(bytes / 1024).toFixed(1)} KB`;
 
 /**
  * Why a write that would shrink an existing file to under half its size is
- * refused, or null when it is not. On 2026-11-06 a chat rewrote a 1,966-line
- * component as 257 lines after reading its first 50, and the web app stopped
- * loading.
+ * refused, or null when it is not: a whole-file rewrite from a partial read
+ * silently deletes everything that was not read.
  */
 async function shrinkRefusal(resolved: string, content: string): Promise<{ error: string; existingLines: number; newLines: number } | null> {
   let existing: fsSync.Stats;
@@ -461,7 +449,7 @@ function createWriteTool(): Tool {
       const content = typeof args.content === 'string' ? args.content : String(args.content ?? '');
       const createDirs = args.create_dirs === true;
       try {
-        const resolved = resolvePath(target);
+        const resolved = resolveInWorkingDirectory(target);
         if (args.allow_shrink !== true) {
           const refusal = await shrinkRefusal(resolved, content);
           if (refusal) {
@@ -539,7 +527,7 @@ function createEditTool(): Tool {
       const replaceAll = args.replace_all === true;
       if (oldString.length === 0) return fail('"old_string" must be a non-empty string');
       try {
-        const resolved = resolvePath(target);
+        const resolved = resolveInWorkingDirectory(target);
         const original = await fs.readFile(resolved, 'utf-8');
         let replaced = original;
         let count = 0;
@@ -715,7 +703,7 @@ function createSearchTool(): Tool {
       }
 
       try {
-        const resolved = resolvePath(target);
+        const resolved = resolveInWorkingDirectory(target);
         const stat = await fs.stat(resolved);
         if (!stat.isFile()) return fail(`Not a regular file: ${resolved}`);
         const text = await fs.readFile(resolved, 'utf-8');
@@ -833,7 +821,7 @@ function createGlobTool(): Tool {
       if (path.isAbsolute(pattern) || pattern.split(/[\\/]+/).includes('..')) {
         return fail('Glob patterns must stay inside the project working directory.');
       }
-      const cwd = typeof args.cwd === 'string' && args.cwd.length > 0 ? resolvePath(args.cwd) : resolvePath('.');
+      const cwd = typeof args.cwd === 'string' && args.cwd.length > 0 ? resolveInWorkingDirectory(args.cwd) : resolveInWorkingDirectory('.');
       const maxResults =
         typeof args.max_results === 'number' && args.max_results > 0
           ? Math.min(args.max_results, 10000)

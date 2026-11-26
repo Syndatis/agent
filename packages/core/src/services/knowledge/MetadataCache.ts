@@ -3,11 +3,10 @@
  * (type, subtype, topic, scope, status, last write), so the topic index and
  * the scope summary are answered without asking the engine.
  *
- * Before it, each of those questions fetched every row whole: 36 MB of JSON
- * over stdio and 10–16 s of engine time during which every other agent's call
- * waited, and the prompt's topic index asked again once a minute per scope
- * (analysis of 2026-10-24, F1). The same fetch killed the engine on
- * 2026-10-23, when the MCP SDK's 10 MiB stdio cap met a 33.8 MiB answer.
+ * Without it, each of those questions would fetch every row whole: tens of
+ * megabytes of JSON over stdio on a large base, during which the engine
+ * answers no other agent, and an answer that size can exceed the MCP SDK's
+ * stdio message cap and take the engine down.
  *
  * It sits between the knowledge base and its store, so every upsert and
  * delete the base makes passes through it; the base's mutators know nothing
@@ -29,7 +28,7 @@ import type {
 export type { EntryMetadata };
 
 /** The properties a metadata row is made of: what an engine that can project is asked for. */
-export const METADATA_COLUMNS = ['type', 'subtype', 'topic', 'scope', 'scope_id', 'status', 'updated_at'];
+const METADATA_COLUMNS = ['type', 'subtype', 'topic', 'scope', 'scope_id', 'status', 'updated_at'];
 
 /** A write as the cache sees it: the row's new metadata, or none for a delete. */
 type Change = { id: string; row?: EntryMetadata };
@@ -48,11 +47,16 @@ export class MetadataCachingStore implements KnowledgeStore {
   /** Bumped by every invalidation, so a read started before one is not installed after it. */
   private generation = 0;
 
+  /** Present when the inner store can list them. */
+  readonly listRelationTypes?: () => Promise<string[]>;
+
   constructor(
     private readonly inner: KnowledgeStore,
     private readonly typeName: string,
     private readonly toMetadata: (obj: StoreObject) => EntryMetadata,
-  ) {}
+  ) {
+    if (inner.listRelationTypes) this.listRelationTypes = () => inner.listRelationTypes!();
+  }
 
   /** Every row's metadata, read from the engine the first time and kept current after. */
   async metadata(): Promise<ReadonlyMap<string, EntryMetadata>> {
@@ -179,8 +183,8 @@ export class MetadataCachingStore implements KnowledgeStore {
     return this.inner.findRelations(query);
   }
 
-  findSimilar(embeddingName: string, queryText: string, limit: number, filterCondition?: string): Promise<StoreObject[]> {
-    return this.inner.findSimilar(embeddingName, queryText, limit, filterCondition);
+  findSimilar(embeddingName: string, queryText: string, limit: number): Promise<StoreObject[]> {
+    return this.inner.findSimilar(embeddingName, queryText, limit);
   }
 }
 

@@ -5,18 +5,13 @@
  * The server answers the request, then goes; a new boot is told apart from
  * the old one by its `bootId` on the unauthenticated `/api/health`.
  */
+import { waitForNewBoot } from '@syndatis-agent/api-client';
 import * as vscode from 'vscode';
 
-import type { ServerHealth } from '../api/workspace-types';
+import { showError } from '../log';
 import type { ServerLink } from '../server-link';
 
 const RESTART_TIMEOUT_MS = 90_000;
-const HEALTH_POLL_MS = 1_000;
-
-/** Whether `health` comes from a boot other than `previousBootId`. */
-export function isNewBoot(previousBootId: string, health: ServerHealth | undefined): boolean {
-  return health?.status === 'ok' && !!health.bootId && health.bootId !== previousBootId;
-}
 
 export async function restartServer(link: ServerLink, onBack: () => void): Promise<void> {
   const client = await link.requireClient();
@@ -36,21 +31,15 @@ export async function restartServer(link: ServerLink, onBack: () => void): Promi
   try {
     ({ bootId } = await client.restartServer());
   } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
-    vscode.window.showErrorMessage(`Syndatis: could not restart the server — ${detail}`);
+    showError('restart the server', err);
     return;
   }
   const back = await vscode.window.withProgress(
     { location: vscode.ProgressLocation.Notification, title: 'Restarting the Syndatis server…' },
-    async () => {
-      const deadline = Date.now() + RESTART_TIMEOUT_MS;
-      while (Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, HEALTH_POLL_MS));
-        const health = await client.getServerHealth().catch(() => undefined);
-        if (isNewBoot(bootId, health)) return true;
-      }
-      return false;
-    },
+    () => waitForNewBoot((signal) => client.getServerHealth(signal), bootId, { timeoutMs: RESTART_TIMEOUT_MS }).then(
+      () => true,
+      () => false,
+    ),
   );
   if (!back) {
     vscode.window.showErrorMessage('Syndatis: no new server boot answered within 90 s. Check the server before retrying.');

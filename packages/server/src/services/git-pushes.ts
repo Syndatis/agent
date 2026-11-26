@@ -123,7 +123,7 @@ export async function readPushes(repo: string, since: number, now = Date.now()):
   return pushes;
 }
 
-/** Forget what was read (tests). */
+/** Forget what was read. @internal For tests only. */
 export function resetGitPushCache(): void {
   commonDirs.clear();
   pushCache.clear();

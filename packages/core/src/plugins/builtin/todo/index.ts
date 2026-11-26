@@ -13,8 +13,8 @@
 import { createHostedTodoTools } from '../../../services/todo/host.js';
 import type { NativePlugin } from '../../types.js';
 
-export const TODO_READ_ABILITY = 'todo:read';
-export const TODO_WRITE_ABILITY = 'todo:write';
+const TODO_READ_ABILITY = 'todo:read';
+const TODO_WRITE_ABILITY = 'todo:write';
 /** The ability of the plugin these tools replace; an alias until the next release. */
 export const LEGACY_TASK_LIST_ABILITY = 'project:tasks';
 

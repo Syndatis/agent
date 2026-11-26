@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import { listProjectFiles, type ProjectFileEntry } from '../lib/api';
 
 import styles from './DirectoryPicker.module.css';
+import ModalBackdrop from './ModalBackdrop';
 
 export interface DirectoryPickerProps {
   value: string;
@@ -76,19 +77,25 @@ const BrowseModal: React.FC<BrowseModalProps> = ({ initialPath, onSelect, onCanc
   const [entries, setEntries] = useState<ProjectFileEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // Only the latest listing is shown: an earlier one answering last would
+  // leave the header on one folder and "Select" picking another.
+  const latestRequest = useRef(0);
 
   const load = useCallback(async (path?: string) => {
+    const request = ++latestRequest.current;
     setLoading(true);
     setError(null);
     try {
       const res = await listProjectFiles(path);
+      if (request !== latestRequest.current) return;
       setCwd(res.path);
       setParent(res.parent);
       setEntries(res.entries);
     } catch (err) {
+      if (request !== latestRequest.current) return;
       setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (request === latestRequest.current) setLoading(false);
     }
   }, []);
 
@@ -99,8 +106,8 @@ const BrowseModal: React.FC<BrowseModalProps> = ({ initialPath, onSelect, onCanc
   const dirs = entries.filter((e) => e.type === 'dir');
 
   return (
-    <div className={styles.backdrop} onClick={onCancel}>
-      <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
+    <ModalBackdrop className={styles.backdrop} onDismiss={onCancel}>
+      <div className={styles.modal}>
         <div className={styles.modalHeader}>
           <span className={styles.modalTitle}>Select a directory</span>
           <code className={styles.cwd} title={cwd}>{cwd || '…'}</code>
@@ -111,6 +118,7 @@ const BrowseModal: React.FC<BrowseModalProps> = ({ initialPath, onSelect, onCanc
             <button
               type="button"
               className={styles.entry}
+              disabled={loading}
               onClick={() => void load(parent)}
             >
               <span className={styles.icon}>⬆</span>
@@ -142,14 +150,14 @@ const BrowseModal: React.FC<BrowseModalProps> = ({ initialPath, onSelect, onCanc
           <button
             type="button"
             className={styles.selectBtn}
-            disabled={!cwd}
+            disabled={!cwd || loading}
             onClick={() => onSelect(cwd)}
           >
             Select this folder
           </button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 };
 

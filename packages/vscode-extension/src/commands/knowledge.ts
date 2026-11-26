@@ -19,7 +19,7 @@ import {
   type KnowledgeScope,
   type ProjectWithTasks,
 } from '../api/types';
-import { logInfo } from '../log';
+import { errorText, logInfo, showError as showActionError } from '../log';
 import { KnowledgePanel } from '../panels/knowledge-panel';
 import type { ServerLink } from '../server-link';
 import { entryDescription, topicPath } from '../views/knowledge-grouping';
@@ -377,11 +377,9 @@ async function askReason(prompt: string, placeHolder: string): Promise<string | 
 function showError(action: string, err: unknown): void {
   // A 503 is the engine being unreachable rather than the request being wrong,
   // and the server's own message names the engine and the install hint.
-  const unavailable = err instanceof ApiError && err.status === 503;
-  const detail = err instanceof Error ? err.message : String(err);
-  vscode.window.showErrorMessage(
-    unavailable
-      ? `Syndatis: the knowledge base is not available — ${detail}`
-      : `Syndatis: could not ${action} — ${detail}`,
-  );
+  if (err instanceof ApiError && err.status === 503) {
+    vscode.window.showErrorMessage(`Syndatis: the knowledge base is not available — ${errorText(err)}`);
+    return;
+  }
+  showActionError(action, err);
 }

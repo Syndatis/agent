@@ -1,9 +1,18 @@
 import * as fs from 'fs';
-import * as fsPromises from 'fs/promises';
 import * as path from 'path';
+
+import { writeFileAtomic, writeFileAtomicSync } from '../lib/atomic-write.js';
 
 const FILE_STEM = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const EXTENSION = /^[A-Za-z0-9]+$/;
+
+/** Ids of connections and personas: what a registry file name allows, without dots. */
+const CONFIG_ID = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
+/** Whether `id` can name a connection or persona (and so its registry file). */
+export function isConfigId(id: string): boolean {
+  return CONFIG_ID.test(id);
+}
 
 /** Resolve a registry id to one direct child file, rejecting traversal and nested paths. */
 export function resolveRegistryFile(
@@ -40,27 +49,14 @@ export function ensurePrivateDirectory(directory: string): string {
   return directory;
 }
 
-/** Write a private UTF-8 file and repair permissions when it already existed. */
+/**
+ * Write a private (0600) UTF-8 file atomically: a crash or a full disk
+ * leaves the previous file whole, never an empty or half-written one.
+ */
 export async function writePrivateFile(file: string, content: string): Promise<void> {
-  await fsPromises.writeFile(file, content, { encoding: 'utf-8', mode: 0o600 });
-  if (process.platform !== 'win32') {
-    try {
-      await fsPromises.chmod(file, 0o600);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== 'EROFS' && code !== 'EPERM') throw error;
-    }
-  }
+  await writeFileAtomic(file, content, { mode: 0o600 });
 }
 
 export function writePrivateFileSync(file: string, content: string): void {
-  fs.writeFileSync(file, content, { encoding: 'utf-8', mode: 0o600 });
-  if (process.platform !== 'win32') {
-    try {
-      fs.chmodSync(file, 0o600);
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== 'EROFS' && code !== 'EPERM') throw error;
-    }
-  }
+  writeFileAtomicSync(file, content, { mode: 0o600 });
 }

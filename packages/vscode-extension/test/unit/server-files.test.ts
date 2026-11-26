@@ -7,7 +7,7 @@ describe('isLoopbackServer', () => {
     expect(isLoopbackServer('http://127.0.0.1:4040')).toBe(true);
     expect(isLoopbackServer('http://localhost:4040')).toBe(true);
     expect(isLoopbackServer('http://[::1]:4040')).toBe(true);
-    expect(isLoopbackServer('http://192.168.1.5:4040')).toBe(false);
+    expect(isLoopbackServer('http://10.0.0.5:4040')).toBe(false);
     expect(isLoopbackServer('not a url')).toBe(false);
   });
 });

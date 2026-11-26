@@ -16,7 +16,6 @@ log.push({ seq: 301, event: { type: 'message_user', data: { content: 'please fix
 
 function host(session: Partial<Session>): ReflectionHost {
   return {
-    getSession: () => session as Session,
     getOrResumeSession: async () => session as Session,
     listSessions: () => [{ id: 'child', type: 'chat', status: 'running', title: 'Delegate', createdAt: '', updatedAt: '', metadata: { parentSessionId: 'target' } } as never],
     readStoredEvents: async (_id, { afterSeq = 0, beforeSeq = Infinity, limit = 2000 }) => log.filter((e) => e.seq > afterSeq && e.seq < beforeSeq).slice(0, limit),
@@ -75,6 +74,13 @@ describe('reflection tools', () => {
     expect(await call(tools, 'reflect_nudge', { message: 'Stop editing the generated file.', mode: 'steer' }))
       .toMatchObject({ delivery: 'steered into the running turn' });
     expect(sent).toEqual([['Stop editing the generated file.', { delivery: 'steer', from: 'reflection' }]]);
+  });
+
+  it('nudge: a task paused on the dashboard is no longer paused once a nudge starts it', async () => {
+    const clearPause = vi.fn().mockResolvedValue(undefined);
+    const tools = createReflectionTools({ ...host(fakeSession('idle')), dashboard: { clearPause } }, 'target');
+    expect(await call(tools, 'reflect_nudge', { message: 'Carry on with the parser.' })).toMatchObject({ delivery: 'started a turn' });
+    expect(clearPause).toHaveBeenCalledWith('target');
   });
 
   it('describes events compactly and cuts long text', () => {

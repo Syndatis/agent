@@ -1,14 +1,6 @@
-import type { ExecutorModelCatalog } from '@syndatis-agent/session-view';
+import { agentName, effortLabel, type ExecutorModelCatalog } from '@syndatis-agent/session-view';
 
-/** The CLI behind an agent connection, as the user knows it. */
-export function agentName(provider: string | undefined): string {
-  return provider === 'claude-code' ? 'Claude Code' : provider === 'codex' ? 'Codex' : provider ?? '';
-}
-
-/** An effort level as the pickers name it. */
-export function effortLabel(effort: string): string {
-  return effort === 'xhigh' ? 'Extra high' : effort.charAt(0).toUpperCase() + effort.slice(1);
-}
+export { agentName, effortLabel };
 
 /** A model's name from the CLI's catalogue, else its id. */
 export function modelLabel(catalog: ExecutorModelCatalog | null | undefined, model: string | undefined): string | undefined {

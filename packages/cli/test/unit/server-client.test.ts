@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { ServerClient, type ServerSessionEvent } from '../../src/lib/server-client';
+import { ApiError, ServerClient, isRetryableStreamError, type ServerSessionEvent } from '../../src/lib/server-client';
 
 function jsonResponse(body: unknown, status = 200, headers?: HeadersInit): Response {
   return new Response(JSON.stringify(body), {
@@ -112,7 +112,7 @@ describe('ServerClient transport', () => {
     await client.listProjects({ includeArchived: true });
     await client.createSession({
       type: 'chat',
-      projectDirectory: '/devel/checkout',
+      projectDirectory: '/work/checkout',
       projectId: 'my-rpg-engine',
       taskId: 'my-rpg-engine:combat',
     });
@@ -120,7 +120,7 @@ describe('ServerClient transport', () => {
     expect(urls).toContain('http://agent.test/api/projects?includeArchived=1');
     expect(JSON.parse(bodies[1]!)).toEqual({
       type: 'chat',
-      projectDirectory: '/devel/checkout',
+      projectDirectory: '/work/checkout',
       projectId: 'my-rpg-engine',
       taskId: 'my-rpg-engine:combat',
     });
@@ -143,5 +143,38 @@ describe('ServerClient transport', () => {
 
     await expect(collecting).resolves.toBeUndefined();
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives up on a stream when the key is refused, rather than retrying it for ever', async () => {
+    let logins = 0;
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+      if (String(input).endsWith('/api/sessions')) {
+        logins++;
+        return jsonResponse({ error: 'Invalid API key.' }, 401);
+      }
+      return new Response('nope', { status: 401 });
+    }));
+    const client = new ServerClient({ baseUrl: 'http://agent.test', apiKey: 'revoked' });
+    const reading = (async () => {
+      for await (const _event of client.streamSession('run')) { /* nothing arrives */ }
+    })();
+    await expect(reading).rejects.toMatchObject({ status: 401 });
+    expect(logins).toBe(1);
+  });
+
+  it('gives up when no server can be found, and retries only what can recover', async () => {
+    const client = new ServerClient(async () => {
+      throw new Error('no Syndatis server answers at http://127.0.0.1:4040, and starting one was turned off.');
+    });
+    const reading = (async () => {
+      for await (const _event of client.streamSession('run')) { /* nothing arrives */ }
+    })();
+    await expect(reading).rejects.toThrow('starting one was turned off');
+
+    expect(isRetryableStreamError(new TypeError('fetch failed'))).toBe(true);
+    expect(isRetryableStreamError(new ApiError('bad gateway', 502))).toBe(true);
+    expect(isRetryableStreamError(new ApiError('login failed', 401))).toBe(false);
+    expect(isRetryableStreamError(new ApiError('gone', 404))).toBe(false);
+    expect(isRetryableStreamError(new Error('the server is not built'))).toBe(false);
   });
 });

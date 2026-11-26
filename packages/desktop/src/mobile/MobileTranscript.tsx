@@ -13,9 +13,9 @@
  */
 import {
   describeToolCall,
+  groupLabel,
   isGroupVisible,
-  projectRun,
-  stepMeter,
+  todoCallList,
   visibleEntries,
   type Entry,
   type GroupPath,
@@ -25,9 +25,11 @@ import {
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { MessageTextBlock } from '../components/Message';
-import { buildTree } from '../components/TranscriptTree';
-import { getRunEvents, getSessionEvent } from '../lib/api';
-import { errorText } from '../lib/error-text';
+import { TodoTitlesContext } from '../components/todoTitles';
+import { anyStreaming, buildTree, groupTally, nodeKey, type TreeNode as Node } from '../components/transcript-tree-model';
+import { useRunSteps } from '../hooks/useRunSteps';
+import { useWholeToolPayload } from '../hooks/useWholeToolPayload';
+import { prettyJson } from '../lib/format';
 
 import styles from './mobile.module.css';
 
@@ -101,20 +103,15 @@ export const EntryRow: React.FC<{ entry: Entry; options: TranscriptOptions }> = 
 
 /**
  * A subagent run the outline replay left closed, loaded and projected on its
- * own when opened: replaying every run's steps on open took minutes here.
+ * own when opened, so a session with long runs opens without replaying them.
  */
 const CollapsedRun: React.FC<{ entry: Extract<Entry, { kind: 'collapsed' }>; options: TranscriptOptions }> = ({ entry, options }) => {
   const [open, setOpen] = useState(false);
-  const [run, setRun] = useState<{ state: ViewState; omitted: number } | null>(null);
-  const [error, setError] = useState('');
+  const { run, loading, error, load } = useRunSteps(options.sessionId, entry);
   const [openKeys, setOpenKeys] = useState<Set<string>>(new Set());
   const toggle = () => {
+    if (!open) load();
     setOpen((o) => !o);
-    if (run || !options.sessionId) return;
-    setError('');
-    getRunEvents(options.sessionId, entry.runId, entry.fromSeq, entry.toSeq)
-      .then(({ events, omitted }) => setRun({ state: projectRun(events as Parameters<typeof projectRun>[0]), omitted }))
-      .catch((err: unknown) => setError(errorText(err)));
   };
   const tree = run ? buildTree(run.state, visibleEntries(run.state)) : [];
   return (
@@ -122,7 +119,7 @@ const CollapsedRun: React.FC<{ entry: Extract<Entry, { kind: 'collapsed' }>; opt
       <button type="button" className={styles.pill} onClick={toggle} aria-expanded={open}>
         {open ? 'Hide this run’s steps' : 'Show this run’s steps'}
       </button>
-      {open && !run && !error && <div className={styles.line}>Loading…</div>}
+      {open && !run && loading && <div className={styles.line}>Loading…</div>}
       {open && error && <div className={`${styles.line} ${styles.lineError}`}>{error}</div>}
       {open && run && (
         <div className={styles.details}>
@@ -223,20 +220,14 @@ const AssistantRow: React.FC<{ entry: Extract<Entry, { kind: 'assistant' }>; opt
 const ToolRow: React.FC<{ call: ToolCallEntry; options: TranscriptOptions }> = ({ call, options }) => {
   const [open, setOpen] = useState(false);
   // The replay sent a preview of a long result or argument; the whole of it is one request away.
-  const [whole, setWhole] = useState<{ args?: unknown; result?: unknown } | null>(null);
-  const loadWhole = () => {
-    if (!options.sessionId || !call.truncated) return;
-    getSessionEvent(options.sessionId, call.truncated.seq)
-      .then(({ event }) => {
-        const data = (event.data ?? {}) as { arguments?: unknown; result?: unknown };
-        setWhole(event.type.endsWith('tool_call') ? { args: data.arguments } : { result: data.result });
-      })
-      .catch(() => setWhole(null));
-  };
+  const { whole, loading, error, canLoad, load: loadWhole } = useWholeToolPayload(options.sessionId, call);
   const args = whole?.args ?? call.args;
   const body = call.error ?? whole?.result ?? call.result;
-  // What the agent said it was doing (or what the call touches), not the raw name.
-  const label = describeToolCall(call.name, call.args);
+  // What the agent said it was doing (or what the call touches), not the raw
+  // name. A TODO call is labelled from its result, its elements by title.
+  const todoTitleOf = React.useContext(TodoTitlesContext);
+  const todoList = todoCallList(call.args);
+  const label = describeToolCall(call.name, call.args, { result: call.result ?? call.error, titleOf: (id) => todoTitleOf(id, todoList) });
   return (
     <div className={styles.tool}>
       <button type="button" className={styles.toolHead} onClick={() => setOpen((o) => !o)} aria-expanded={open}>
@@ -251,25 +242,20 @@ const ToolRow: React.FC<{ call: ToolCallEntry; options: TranscriptOptions }> = (
         <>
           {args !== undefined && <pre className={styles.pre}>{whole?.args !== undefined ? stringify(args) : clip(stringify(args))}</pre>}
           {body !== undefined && <pre className={styles.pre}>{whole?.result !== undefined ? stringify(body) : clip(stringify(body))}</pre>}
-          {call.truncated && !whole && options.sessionId && (
-            <button type="button" className={styles.pill} onClick={loadWhole}>
-              Show all {call.truncated.length.toLocaleString()} characters
+          {call.truncated && canLoad && (
+            <button type="button" className={styles.pill} onClick={loadWhole} disabled={loading}>
+              {loading ? 'Loading…' : `Show all ${call.truncated.length.toLocaleString()} characters`}
             </button>
           )}
+          {error && <div className={`${styles.line} ${styles.lineError}`} role="alert">Could not load the rest: {error}</div>}
         </>
       )}
     </div>
   );
 };
 
-function stringify(value: unknown): string {
-  if (typeof value === 'string') return value;
-  try {
-    return JSON.stringify(value, null, 1);
-  } catch {
-    return String(value);
-  }
-}
+/** Narrow indentation: a phone has little width to spare. */
+const stringify = (value: unknown): string => prettyJson(value, { indent: 1 });
 
 const CLIP = 4000;
 function clip(s: string): string {
@@ -436,7 +422,7 @@ const DelegationCard: React.FC<{
   item: Extract<ChatItem, { kind: 'delegation' }>;
   onOpen: (key: string) => void;
 }> = ({ state, item, onOpen }) => {
-  const label = state.groupLabels[item.key] ?? deriveLabel(item.key);
+  const label = groupLabel(state, item.key);
   const active = item.entries.some((e) => e.kind === 'assistant' && e.streaming);
   const failed = item.entries.some((e) => e.kind === 'notice' && e.level === 'error');
   const steps = new Set(
@@ -461,14 +447,7 @@ const DelegationCard: React.FC<{
   );
 };
 
-function deriveLabel(key: string): string {
-  const slash = key.lastIndexOf('/');
-  return slash === -1 ? key : key.slice(slash + 1);
-}
-
 // ---- the Steps tab: the whole tree as an accordion -----------------
-
-type Node = ReturnType<typeof buildTree>[number];
 
 export const StepsTree: React.FC<{
   state: ViewState;
@@ -499,14 +478,9 @@ const TreeNode: React.FC<{
 }> = ({ node, state, options, open, onToggle }) => {
   if (node.kind === 'entry') return <EntryRow entry={node.entry} options={options} />;
   const isOpen = open.has(node.key);
-  const label = state.groupLabels[node.key] ?? deriveLabel(node.key);
-  const meter = stepMeter(state, node.key);
-  const active = hasStreaming(node);
-  const tally = meter
-    ? meter.total !== undefined
-      ? `${meter.completed} / ${meter.total}`
-      : `×${meter.completed}`
-    : String(countLeaves(node));
+  const label = groupLabel(state, node.key);
+  const active = anyStreaming(node);
+  const tally = groupTally(state, node);
   return (
     <div className={styles.node} data-testid="m-node" data-key={node.key}>
       <button
@@ -534,20 +508,6 @@ const TreeNode: React.FC<{
     </div>
   );
 };
-
-function hasStreaming(node: Node): boolean {
-  if (node.kind === 'entry') return node.entry.kind === 'assistant' && node.entry.streaming;
-  return node.children.some(hasStreaming);
-}
-
-function countLeaves(node: Node): number {
-  if (node.kind === 'entry') return 1;
-  return node.children.reduce((n, c) => n + countLeaves(c), 0);
-}
-
-function nodeKey(node: Node): string {
-  return node.kind === 'group' ? `g:${node.key}` : `e:${node.entry.id}`;
-}
 
 /** Top-level delegation count, for the Steps tab's badge. */
 export function delegationCount(state: ViewState): number {

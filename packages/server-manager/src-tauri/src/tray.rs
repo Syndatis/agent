@@ -1,5 +1,6 @@
 //! The tray icon, its menu, and the poller that keeps both current.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -145,6 +146,30 @@ pub fn refresh<R: Runtime>(app: &AppHandle<R>) {
     let status = state.supervisor.status(&state.settings());
     apply(app, &status);
     let _ = app.emit("server-manager://status", &status);
+    if state.supervisor.restart_requested() {
+        resume_restart(app);
+    }
+}
+
+/// The server exited asking to be started again: do it off this thread, as
+/// a menu action would be, since a start can take a minute.
+fn resume_restart<R: Runtime>(app: &AppHandle<R>) {
+    static RESUMING: AtomicBool = AtomicBool::new(false);
+    if RESUMING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let state = app.state::<ManagerState>();
+        let result = state.supervisor.resume_requested_restart(&state.settings());
+        RESUMING.store(false, Ordering::SeqCst);
+        if let Some(result) = result {
+            if let Err(error) = result {
+                let _ = app.emit("server-manager://error", error);
+            }
+            refresh(&app);
+        }
+    });
 }
 
 fn apply<R: Runtime>(app: &AppHandle<R>, status: &Status) {

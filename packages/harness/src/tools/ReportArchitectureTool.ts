@@ -7,6 +7,7 @@
 import type { Tool } from '@syndatis-agent/core/classes/LLMExecutor';
 
 import { detectArchitecture } from '../lib/architecture-detector.js';
+import { harnessDirectory } from '../lib/working-directory.js';
 import type { ArchitectureReport } from '../types/index.js';
 
 /**
@@ -27,16 +28,16 @@ export function createReportArchitectureTool(): Tool {
       {
         name: 'directory',
         type: 'string',
-        description: 'Path to the directory to analyze. Defaults to current directory if not provided.',
+        description: 'Path to the directory to analyze, absolute or relative to the run\'s working directory. Defaults to the working directory.',
         required: false,
       },
     ],
     executor: async (params: Record<string, unknown>): Promise<string> => {
       try {
-        const { directory = process.cwd() } = params as { directory?: string };
+        const { directory } = params as { directory?: string };
 
         // Detect architecture
-        const report = detectArchitecture(directory);
+        const report = detectArchitecture(harnessDirectory(directory));
 
         // Return as JSON
         return JSON.stringify(report, null, 2);

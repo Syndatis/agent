@@ -35,7 +35,7 @@ function bounded(value: string, field: string, cap: number): void {
   }
 }
 
-export function skillFilePath(value: string): string {
+function skillFilePath(value: string): string {
   if (typeof value !== 'string' || !value || value.length > SKILL_LIMITS.path ||
       /[\\:\x00-\x1f\x7f]/.test(value) || value.startsWith('/') ||
       value.split('/').some((p) => !p || p === '.' || p === '..' || p.trim() !== p)) {
@@ -78,7 +78,7 @@ export function validateSkill(input: SkillInput): void {
     ...input.keywords, ...files.flatMap((f) => [f.path, f.text]));
 }
 
-export function toSkill(entry: KnowledgeEntry): Skill {
+function toSkill(entry: KnowledgeEntry): Skill {
   if (entry.type !== SKILL_TYPE || entry.status !== 'active') throw new Error('Skill is not current.');
   return { ...skillMetadata(entry.tags), id: entry.id, name: entry.title, body: entry.content,
     scope: entry.scope, scopeId: entry.scopeId, version: entry.version, evidence: entry.evidence };
@@ -102,7 +102,7 @@ export async function listSkills(kb: KnowledgeBase, visibleTo?: ScopeVisibility)
   return result.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
 
-export function fileHash(text: string): string { return createHash('sha256').update(text, 'utf8').digest('hex'); }
+function fileHash(text: string): string { return createHash('sha256').update(text, 'utf8').digest('hex'); }
 
 export async function readSkillFiles(kb: KnowledgeBase, skill: Skill, visibleTo?: ScopeVisibility): Promise<SkillFile[]> {
   const current = await readSkill(kb, skill.id, visibleTo);

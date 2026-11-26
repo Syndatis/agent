@@ -3,8 +3,8 @@ import { applyReasoningEffort, reasoningEfforts } from '@syndatis-agent/core/lib
 import type { ExecutionSettings } from '@syndatis-agent/session-view';
 
 export function executionSettings(input: ExecutionSettings): ExecutionSettings {
-  // A saved config may hold null for "none chosen": a chat moved to another
-  // connection without a model was saved so, and every resume of it failed here.
+  // A saved config may hold null for "none chosen" (a chat moved to another
+  // connection without naming a model is saved that way).
   const model = (input.model as unknown) === null ? undefined : input.model;
   const effort = (input.effort as unknown) === null ? undefined : input.effort;
   if (model !== undefined && (typeof model !== 'string' || !model.trim() || model.length > 200)) throw new Error('Model must be a non-empty identifier of at most 200 characters.');

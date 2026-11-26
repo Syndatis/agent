@@ -6,6 +6,8 @@ import type { TodoService } from '../services/TodoService.js';
 export interface HealthPayload {
   status: 'ok';
   bootId: string;
+  /** The boot this server replaced when it restarted itself, so a client that knew that one follows it. */
+  previousBootId?: string;
   pid: number;
   startedAt: string;
   uptimeSeconds: number;

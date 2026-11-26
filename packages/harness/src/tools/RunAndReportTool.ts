@@ -28,13 +28,13 @@ export function createRunAndReportTool(): Tool {
       {
         name: 'command',
         type: 'string',
-        description: 'Command to execute (e.g., "npm test", "python script.py", "ls -la").',
+        description: 'Command to execute through /bin/sh (e.g., "npm test", "python script.py", "ls -la"). In a workflow, ${param} placeholders are substituted into it without quoting; pass untrusted values in args.',
         required: true,
       },
       {
         name: 'args',
         type: 'array',
-        description: 'Array of arguments to pass to the command.',
+        description: 'Array of arguments to pass to the command, each as one literal argument (no shell expansion).',
         required: false,
         items: {
           type: 'string'
@@ -43,7 +43,7 @@ export function createRunAndReportTool(): Tool {
       {
         name: 'directory',
         type: 'string',
-        description: 'Working directory for the command. Defaults to current directory.',
+        description: 'Working directory for the command, absolute or relative to the run\'s working directory. Defaults to the working directory.',
         required: false,
       },
       {

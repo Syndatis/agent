@@ -7,9 +7,9 @@ import { requireAuth } from './auth.js';
 
 /**
  * Read-only view of the shared hardware queue: per resource, who holds it,
- * since when, and who waits — each named by its session's title. A chat sat
- * silent for an hour behind a GPU grant, and "who holds the GPU" could only be
- * asked through an agent's own tool call. Mounted at /api/hardware-queue.
+ * since when, and who waits — each named by its session's title — so the
+ * user can see what a waiting session waits on without asking an agent.
+ * Mounted at /api/hardware-queue.
  */
 export function createHardwareQueueRouter(sessions: SessionManager): Router {
   const router = Router();

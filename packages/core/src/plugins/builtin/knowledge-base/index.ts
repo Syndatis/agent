@@ -21,10 +21,8 @@
  * subagent that has this plugin — see {@link appendKnowledgeContext}.
  */
 import type { Tool } from '../../../classes/LLMExecutor.js';
-import { getSubagentHost } from '../../../lib/subagent-host.js';
-import { getEffectiveWorkingDirectory } from '../../../lib/working-directory.js';
 import {
-  checkClaimContent,
+  checkClaimFields,
   configureKnowledgeBase,
   getKnowledgeBase,
   getKnowledgeConfig,
@@ -35,6 +33,7 @@ import {
   resolveAgentType,
   resolveKnowledgeConfig,
   resolveReadType,
+  scopeLabel,
   type ConflictCandidates,
   type KnowledgeBase,
   type KnowledgeConfidence,
@@ -42,13 +41,15 @@ import {
   type KnowledgeHistory,
   type KnowledgeScope,
   type KnowledgeTopic,
-  type ScopeVisibility,
 } from '../../../services/knowledge/index.js';
-import { GENERAL_PROJECT_ID, getWorkspaceRegistry, getWorkspaceScope, type WorkspaceScope } from '../../../services/workspace/index.js';
+import { GENERAL_PROJECT_ID, getWorkspaceRegistry, type WorkspaceScope } from '../../../services/workspace/index.js';
 import type { NativePlugin } from '../../types.js';
+import { flag, intArg, list, str } from '../tool-args.js';
+import { compactFailure as fail, compactSuccess as ok } from '../tool-response.js';
 
 import { ACTIVITY_READ_TOOLS, ACTIVITY_WRITE_TOOLS, makeActivityTools } from './activity.js';
 import { GUIDELINE_READ_TOOLS, GUIDELINE_WRITE_TOOLS, makeGuidelineTools } from './guidelines.js';
+import { callDirectory, sessionScope, sessionVisibility, visibleToSession, withKnowledgeBase, writerOrigin } from './kb-tool.js';
 import { SKILL_READ_TOOLS, SKILL_WRITE_TOOLS, makeSkillTools } from './skills.js';
 import { checkGlobalFields } from './write-policy.js';
 
@@ -58,7 +59,7 @@ export const KNOWLEDGE_READ_ABILITY = 'knowledge:read';
 export const KNOWLEDGE_WRITE_ABILITY = 'knowledge:write';
 export const KNOWLEDGE_CURATE_ABILITY = 'knowledge:curate';
 
-export const KNOWLEDGE_PLUGIN_NAME = 'knowledge-base';
+const KNOWLEDGE_PLUGIN_NAME = 'knowledge-base';
 
 /** Topics kb_topics lists on one page of an area. */
 const TOPICS_PAGE = 100;
@@ -67,11 +68,9 @@ const HERE_SHOWN = 40;
 /** Characters of the topic index appended to a system prompt. */
 const INDEX_PROMPT_CAP = 1_500;
 /**
- * kb_query's answer: a handful of brief hits, read in full with kb_get. Hits
- * were 600-character excerpts with evidence and tags, eight by default and up
- * to fifty: a median answer of 10.7 KB, 28.7 MB in two weeks, and in 55% of
- * queries the agent fetched the entries it relied on with kb_get anyway
- * (analysis of 2026-10-24, F3).
+ * kb_query's answer: a handful of brief hits, read in full with kb_get. Long
+ * excerpts made every answer large, and agents fetched the entries they
+ * relied on with kb_get anyway.
  */
 const QUERY_LIMIT = 6;
 const QUERY_MAX = 12;
@@ -89,13 +88,16 @@ const GET_MAX = 10;
 
 // ---- prompt --------------------------------------------------------------------
 
-// Short on purpose. Query-first was obeyed in 363 of 376 sessions; what went
-// wrong was writing: half the new claims sat next to a near-identical older
-// one, a third carried a date, campaigns filed one entry per step
-// (kb-analysis 2026-10-24, F4). So most of the words are about writing.
-export const KNOWLEDGE_PROTOCOL = `## Knowledge base
+/** How both protocols open; a prompt holding it already carries one. */
+const KNOWLEDGE_PROTOCOL_MARKER = '## Knowledge base\n\nA shared base of what agents have verified.';
 
-A shared base of what agents have verified. Every other agent reads what you write.
+/** `a, b or c`. */
+const TYPE_CHOICES = `${KNOWLEDGE_TYPES.slice(0, -1).join(', ')} or ${KNOWLEDGE_TYPES[KNOWLEDGE_TYPES.length - 1]}`;
+
+// Short on purpose, and mostly about writing: agents already query first;
+// what goes wrong is what they write (near-duplicates, dated claims, one
+// entry per step of a campaign).
+export const KNOWLEDGE_PROTOCOL = `${KNOWLEDGE_PROTOCOL_MARKER} Every other agent reads what you write.
 
 **Reading.** Start with one or two \`kb_query\` questions about the task's subject (\`limit\` 6 or less), then \`kb_get\` the one to three hits you need (\`ids\` takes several). Filter by \`type\` or \`topic\` only with keys \`kb_topics\` showed you. A hit's excerpt is a locator, not the claim: read it before relying on it. An unavailable base or keyword fallback is not an empty semantic search. UNRESOLVED CONFLICT: verify before relying on either side.
 
@@ -105,7 +107,7 @@ A shared base of what agents have verified. Every other agent reads what you wri
 - A campaign gets one entry, written when it ends.
 - A close match on file: \`kb_update\` it with the reason. A refused \`kb_add\` names the duplicate (\`duplicateOf\`): update that one.
 - \`evidence\` is a pointer (file + symbol, checked line, command, URL or report path), not a transcript. Recheck old anchors against the current source; a version qualifier is a limit, not proof that the claim still holds.
-- \`type\`: library, tool, api, hardware, convention, project, dataset or record; \`topic\` names the subject.
+- \`type\`: ${TYPE_CHOICES}; \`topic\` names the subject.
 
 Good: "CMake: multi-config generators (Ninja Multi-Config, Visual Studio) ignore CMAKE_BUILD_TYPE; pass --config when building."
 Bad: "Run 3 at a1b2c3d, 2026-10-23: tile 64 was 3% slower, reverted, trying 128 next." (a record, and one step of a campaign)
@@ -121,11 +123,24 @@ Bad: "Run 3 at a1b2c3d, 2026-10-23: tile 64 was 3% slower, reverted, trying 128 
  * ad-hoc workflow validator): told how to write with no tool to do it, a
  * model spends turns on calls it cannot make.
  */
-export const KNOWLEDGE_READ_PROTOCOL = `## Knowledge base
-
-A shared base of what agents have verified. This run reads it and does not write to it.
+const KNOWLEDGE_READ_PROTOCOL = `${KNOWLEDGE_PROTOCOL_MARKER} This run reads it and does not write to it.
 
 **Reading.** Before re-deriving how a library, a tool or this platform behaves, ask one or two \`kb_query\` questions (\`limit\` 6 or less), then \`kb_get\` the one to three hits you need (\`ids\` takes several). Filter by \`type\` or \`topic\` only with keys \`kb_topics\` showed you. No hits: nothing relevant is on file. An entry is a claim to check against what is in front of you, not proof. UNRESOLVED CONFLICT: verify before relying on either side.`;
+
+/**
+ * The full protocol without the paragraphs about tools the agent lacks, when
+ * its tools are known: a model told to call a tool it does not have spends
+ * turns on calls that fail.
+ */
+function knowledgeProtocol(tools?: readonly string[]): string {
+  if (!tools) return KNOWLEDGE_PROTOCOL;
+  const has = new Set(tools);
+  return KNOWLEDGE_PROTOCOL.split('\n\n').filter((paragraph) => {
+    if (paragraph.startsWith('**Activity log.**')) return has.has('activity_log');
+    if (paragraph.startsWith('**Guidelines**')) return has.has('guideline_add');
+    return true;
+  }).join('\n\n');
+}
 
 /**
  * Whether the base answered when the index was last loaded; unknown before
@@ -135,7 +150,7 @@ let indexAvailable: boolean | undefined;
 let indexLoad: Promise<boolean> | null = null;
 
 /** A topic as agents see it: by type and topic, whatever subtype its entries were filed under. */
-export interface AgentTopic {
+interface AgentTopic {
   path: string;
   type: string;
   entries: number;
@@ -144,7 +159,7 @@ export interface AgentTopic {
   conflicts: number;
 }
 
-export function agentTopics(topics: KnowledgeTopic[]): AgentTopic[] {
+function agentTopics(topics: KnowledgeTopic[]): AgentTopic[] {
   const merged = new Map<string, AgentTopic>();
   for (const t of topics) {
     const path = `${t.type}/${t.topic}`;
@@ -176,7 +191,7 @@ export function renderTopicIndex(topics: KnowledgeTopic[], cap: number = INDEX_P
 }
 
 /** Topics grouped into areas, one per type, largest first. */
-export function topicAreas(topics: KnowledgeTopic[]): Array<{ area: string; topics: number; entries: number }> {
+function topicAreas(topics: KnowledgeTopic[]): Array<{ area: string; topics: number; entries: number }> {
   const areas = new Map<string, { area: string; topics: number; entries: number }>();
   for (const t of agentTopics(topics)) {
     const a = areas.get(t.type) ?? { area: t.type, topics: 0, entries: 0 };
@@ -189,9 +204,8 @@ export function topicAreas(topics: KnowledgeTopic[]): Array<{ area: string; topi
 
 /**
  * Read what is on file into memory, once. The base's own writes keep it
- * current from then on, so the index is never fetched again on a timer: it
- * was, once a minute per scope, each time the whole base (analysis of
- * 2026-10-24, F1). Resolves to whether the base is available.
+ * current from then on, so the index is never fetched again on a timer
+ * (each fetch reads the whole base). Resolves to whether the base is available.
  */
 export function loadKnowledgeIndex(): Promise<boolean> {
   if (indexLoad) return indexLoad;
@@ -220,6 +234,26 @@ export interface KnowledgeScopeContext {
   taskName?: string;
 }
 
+/**
+ * `scope` with its project and task named, for the knowledge-base section:
+ * an agent choosing 'project' scope has to know which project that is. Ids
+ * alone when the registry cannot be read.
+ */
+export function describeKnowledgeScope(scope: WorkspaceScope | undefined): KnowledgeScopeContext | undefined {
+  if (!scope) return undefined;
+  try {
+    const registry = getWorkspaceRegistry();
+    return {
+      projectId: scope.projectId,
+      projectName: registry.getProject(scope.projectId)?.name,
+      taskId: scope.taskId,
+      taskName: registry.getTask(scope.taskId)?.name,
+    };
+  } catch {
+    return { projectId: scope.projectId, taskId: scope.taskId };
+  }
+}
+
 export interface KnowledgeContextPrompt {
   prompt: string;
   hasKnowledge: boolean;
@@ -230,18 +264,22 @@ export interface KnowledgeContextPrompt {
  * system prompt. Synchronous — prompt composition is — so the index is
  * rendered from what is in memory; the first prompt starts the one read that
  * puts it there and goes without. Nothing is appended while the base is
- * switched off or known to be unavailable. `readOnly` appends only the
- * reading half of the protocol.
+ * switched off or known to be unavailable, and none to a prompt that already
+ * carries it. `readOnly` appends only the reading half of the protocol;
+ * `tools` (the agent's tool names) leaves out the paragraphs about tools it
+ * does not have.
  */
 export function appendKnowledgeContext(
   basePrompt: string,
   where?: KnowledgeScopeContext,
-  options: { readOnly?: boolean; skills?: string; protocol?: boolean } = {},
+  options: { readOnly?: boolean; skills?: string; protocol?: boolean; tools?: readonly string[] } = {},
 ): KnowledgeContextPrompt {
   if (options.skills !== undefined) basePrompt = basePrompt.replace(/\n\n<knowledge-skills>[\s\S]*?<\/knowledge-skills>/g, '');
   if (!getKnowledgeConfig().enabled) return { prompt: basePrompt, hasKnowledge: false };
   const skills = getKnowledgeConfig().skillsEnabled && options.skills ? `\n\n<knowledge-skills>\n${options.skills}\n</knowledge-skills>` : '';
   if (options.protocol === false) return { prompt: basePrompt + skills, hasKnowledge: !!skills };
+  // A workflow or delegate run on a chat's executor inherits the chat's prompt, protocol included.
+  if (basePrompt.includes(KNOWLEDGE_PROTOCOL_MARKER)) return { prompt: basePrompt + skills, hasKnowledge: true };
   const visible = where?.projectId ? { projectId: where.projectId, taskId: where.taskId } : undefined;
   const topics = indexAvailable === false ? undefined : getKnowledgeBase()?.cachedTopics({ visibleTo: visible });
   if (!topics) void loadKnowledgeIndex().catch(() => undefined);
@@ -255,46 +293,18 @@ export function appendKnowledgeContext(
       `${where.taskName ? `, task **${where.taskName}**` : ''}. ` +
       "'project' and 'task' scope mean those."
     : '';
-  const protocol = options.readOnly ? KNOWLEDGE_READ_PROTOCOL : KNOWLEDGE_PROTOCOL;
+  const protocol = options.readOnly ? KNOWLEDGE_READ_PROTOCOL : knowledgeProtocol(options.tools);
   return { prompt: `${basePrompt}\n\n${protocol}${placement}${index}${skills}`, hasKnowledge: true };
 }
 
 // ---- tools --------------------------------------------------------------------
 
-function ok(payload: Record<string, unknown>): string {
-  return JSON.stringify({ ok: true, ...payload });
-}
-
-function fail(error: string, extra: Record<string, unknown> = {}): string {
-  return JSON.stringify({ ok: false, error, ...extra });
-}
-
 /**
- * A write's answer: what was written and where, never the entry itself. The
- * writer has just sent it; echoing it back cost 3 MB of answers in two weeks
- * (analysis of 2026-10-24).
+ * A write's answer: what was written and where, never the entry itself: the
+ * writer has just sent it.
  */
 function ack(entry: KnowledgeEntry, extra: Record<string, unknown> = {}): string {
   return ok({ id: entry.id, path: entryPath(entry), ...extra });
-}
-
-function count(v: unknown, fallback: number, max: number): number {
-  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN;
-  return Number.isFinite(n) && n >= 1 ? Math.min(Math.floor(n), max) : fallback;
-}
-
-function flag(v: unknown): boolean {
-  return v === true || (typeof v === 'string' && v.trim().toLowerCase() === 'true');
-}
-
-function str(v: unknown): string | undefined {
-  return typeof v === 'string' && v.trim() ? v.trim() : undefined;
-}
-
-function list(v: unknown): string[] | undefined {
-  if (Array.isArray(v)) return v.filter((x): x is string => typeof x === 'string');
-  if (typeof v === 'string' && v.trim()) return v.split(',').map((s) => s.trim()).filter(Boolean);
-  return undefined;
 }
 
 function confidence(v: unknown): KnowledgeConfidence | undefined {
@@ -302,50 +312,11 @@ function confidence(v: unknown): KnowledgeConfidence | undefined {
   return s === 'verified' || s === 'likely' || s === 'unverified' ? s : undefined;
 }
 
-/** Who is writing: the persona running this tool, or the chat itself. */
-function origin(): string {
-  try {
-    return getSubagentHost()?.selfPersonaId ?? 'chat';
-  } catch {
-    return 'chat';
-  }
-}
-
-/** Provenance: the directory this ran in. NOT the entry's scope. */
-function workingDirectory(): string | undefined {
-  try {
-    return getEffectiveWorkingDirectory() || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-/** The project and task this session is filed under, or undefined outside one. */
-function sessionScope(): WorkspaceScope | undefined {
-  try {
-    return getWorkspaceScope();
-  } catch {
-    return undefined;
-  }
-}
-
-/** What the caller may read: global, plus this session's project and task. */
-function visibleTo(): ScopeVisibility | undefined {
-  const scope = sessionScope();
-  return scope ? { projectId: scope.projectId, taskId: scope.taskId } : undefined;
-}
-
-function entryIsVisible(entry: KnowledgeEntry): boolean {
-  const scope = visibleTo();
-  return entry.scope === 'global'
-    || (entry.scope === 'project' && entry.scopeId === scope?.projectId)
-    || (entry.scope === 'task' && entry.scopeId === scope?.taskId);
-}
 
 async function requireVisibleEntries(kb: KnowledgeBase, ids: string[]): Promise<void> {
   for (const id of ids) {
     const entry = await kb.get(id);
-    if (!entry || !entryIsVisible(entry)) throw new Error('Knowledge entry is unavailable in this session scope.');
+    if (!entry || !visibleToSession(entry)) throw new Error('Knowledge entry is unavailable in this session scope.');
   }
 }
 
@@ -365,10 +336,10 @@ async function refuseSkillCuration(kb: KnowledgeBase, ids: string[]): Promise<vo
 function namedProject(value: unknown): string {
   const asked = str(value)?.trim();
   if (!asked) throw new Error('`project` is empty; name a project by its id or name.');
-  const projects = getWorkspaceRegistry().listProjects({ includeArchived: true });
-  const hit = projects.find((p) => p.id === asked)
-    ?? projects.find((p) => p.name.toLowerCase() === asked.toLowerCase());
+  const registry = getWorkspaceRegistry();
+  const hit = registry.findProject(asked);
   if (!hit) {
+    const projects = registry.listProjects({ includeArchived: true });
     const known = projects.filter((p) => p.id !== GENERAL_PROJECT_ID).map((p) => `${p.id} (${p.name})`);
     throw new Error(`No project '${asked}'. Known projects: ${known.slice(0, 25).join(', ') || 'none'}.`);
   }
@@ -445,10 +416,6 @@ export function entryPath(e: Pick<KnowledgeEntry, 'type' | 'topic'>): string {
   return `${e.type}/${e.topic}`;
 }
 
-function scopeLabel(e: Pick<KnowledgeEntry, 'scope' | 'scopeId'>): string {
-  return e.scopeId ? `${e.scope}:${e.scopeId}` : e.scope;
-}
-
 /**
  * - `brief` (a kb_query hit): what to decide on, and the id to read it by —
  *   no evidence, no tags, a one-line excerpt.
@@ -460,7 +427,7 @@ export function summariseEntry(e: KnowledgeEntry, full: boolean | 'brief'): Reco
     id: e.id,
     path: entryPath(e),
     title: e.title,
-    scope: scopeLabel(e),
+    scope: scopeLabel(e, ':'),
     confidence: e.confidence,
   };
   if (e.relevance !== undefined) {
@@ -528,13 +495,13 @@ type EntryRead = { entry: Record<string, unknown>; relations: Awaited<ReturnType
 /** One entry in full with the history links the reader may follow, or null when it may not read it. */
 async function readEntry(kb: KnowledgeBase, id: string): Promise<EntryRead | null> {
   const entry = await kb.get(id);
-  if (!entry || !entryIsVisible(entry)) return null;
+  if (!entry || !visibleToSession(entry)) return null;
   const relations = await kb.relationsOf(id);
   for (const key of ['supersededBy', 'supersedes', 'conflictsWith'] as const) {
     const visible: string[] = [];
     for (const relatedId of relations[key]) {
       const related = await kb.get(relatedId);
-      if (related && entryIsVisible(related)) visible.push(relatedId);
+      if (related && visibleToSession(related)) visible.push(relatedId);
     }
     relations[key] = visible;
   }
@@ -588,7 +555,7 @@ async function readWithHistory(kb: KnowledgeBase, ids: string[], multiple: boole
       unavailable.push(id);
       continue;
     }
-    const history = await kb.history(id, { visibleTo: visibleTo() });
+    const history = await kb.history(id, { visibleTo: sessionVisibility() });
     const entry = summariseEntry((await kb.get(id))!, true);
     const relations: EntryRead['relations'] = { supersededBy: [], supersedes: [], conflictsWith: [] };
     for (const edge of history.edges) {
@@ -704,19 +671,12 @@ function relaxedNote(type: string | undefined, topic: string | undefined): strin
 }
 
 function makeTools(originOverride?: string): Tool[] {
-  const withBase = (run: (kb: KnowledgeBase, args: Record<string, unknown>) => Promise<string>) =>
-    async (args: Record<string, unknown>): Promise<string> => {
-      const { kb, error } = await openKnowledgeBase();
-      if (!kb) return fail(error ?? 'Knowledge base unavailable.');
-      try {
-        return await run(kb, args);
-      } catch (err) {
-        return fail(err instanceof Error ? err.message : String(err));
-      }
-    };
+  const withBase = withKnowledgeBase;
+  const origin = () => writerOrigin(originOverride);
 
   const kbQuery: Tool = {
     name: 'kb_query',
+    readOnly: true,
     description:
       'Look up what the shared knowledge base holds about a subject BEFORE relying on how a library, tool, API or ' +
       'project behaves. Ask a free-text question, filter by type/topic (exact, case-insensitive), or both. Returns ' +
@@ -745,22 +705,22 @@ function makeTools(originOverride?: string): Tool[] {
     executor: withBase(async (kb, args) => {
       const question = str(args.question);
       const scope = readScope(args.scope);
-      const filters = { type: resolveReadType(str(args.type)), topic: str(args.topic), scope, visibleTo: visibleTo() };
+      const filters = { type: resolveReadType(str(args.type)), topic: str(args.topic), scope, visibleTo: sessionVisibility() };
       // Neither a question nor a filter: the reader's own knowledge, never a slice of the whole global pool.
       const ownOnly = !question && !filters.type && !filters.topic && scope !== 'global';
       // A named topic is what the reader asked for; the question only ranks it.
       const floor = getKnowledgeConfig().minRelevance;
       const minRelevance = question && !filters.topic ? floor : undefined;
-      const limit = count(args.limit, QUERY_LIMIT, QUERY_MAX);
+      const limit = intArg(args.limit, QUERY_LIMIT, QUERY_MAX);
       const mode = flag(args.full) ? false : 'brief';
       const found = await kb.query({ ...filters, text: question, minRelevance, ownOnly, limit });
       let entries = minRelevance === undefined ? found : nearTheBest(found);
 
       // A filter that leaves a question with nothing is asked once more
-      // without it: question + filter came back empty for 21% of queries,
-      // against 6% unfiltered, and an empty answer reads as "nothing on file"
-      // (week to 2026-11-01). Hits without a relevance came from word
-      // overlap, with no floor to hold them to, and are not offered.
+      // without it: a filtered question comes back empty far more often than
+      // an unfiltered one, and an empty answer reads as "nothing on file".
+      // Hits without a relevance came from word overlap, with no floor to
+      // hold them to, and are not offered.
       let relaxed: string | undefined;
       if (question && entries.length === 0 && (filters.type || filters.topic)) {
         const wider = await tryQuery(kb, { scope, visibleTo: filters.visibleTo, text: question, minRelevance: floor, limit });
@@ -772,9 +732,8 @@ function makeTools(originOverride?: string): Tool[] {
       }
 
       // Records are not claims, so they stay out of `entries`, but a question
-      // shows the closest few apart: 46% of the week's new entries were
-      // records, hidden from every untyped question and still refusing writes.
-      // They are matched to the question alone, held to the floor even when a
+      // shows the closest few apart: much of what is filed is records, and an
+      // untyped question would otherwise never see them. They are matched to the question alone, held to the floor even when a
       // topic was named: the measurement asked about may be filed under the
       // campaign's topic, not the reader's. Asked for by type, they are the
       // entries already.
@@ -814,6 +773,7 @@ function makeTools(originOverride?: string): Tool[] {
 
   const kbGet: Tool = {
     name: 'kb_get',
+    readOnly: true,
     description:
       'Read knowledge entries in full: the claim, its evidence, tags and provenance, with the history links (what ' +
       'superseded it, what it superseded, what it holds in conflict). This is how to read the hits kb_query ' +
@@ -842,6 +802,7 @@ function makeTools(originOverride?: string): Tool[] {
 
   const kbTopics: Tool = {
     name: 'kb_topics',
+    readOnly: true,
     description:
       "See what the knowledge base has on file. Without arguments: this project's and task's topics, and every area " +
       `(type) with its size. With a type (or a scope): that area's topics, largest first, ${TOPICS_PAGE} to a page.`,
@@ -853,11 +814,11 @@ function makeTools(originOverride?: string): Tool[] {
     executor: withBase(async (kb, args) => {
       const type = resolveReadType(str(args.type));
       const scope = readScope(args.scope);
-      const topics = await kb.topics({ type, scope, visibleTo: visibleTo() });
+      const topics = await kb.topics({ type, scope, visibleTo: sessionVisibility() });
       if (type || scope) {
         const rows = agentTopics(topics).sort((a, b) => b.entries - a.entries || a.path.localeCompare(b.path));
         const pages = Math.max(1, Math.ceil(rows.length / TOPICS_PAGE));
-        const page = count(args.page, 1, pages);
+        const page = intArg(args.page, 1, pages);
         return ok({
           ...(type ? { area: type } : {}),
           count: rows.length,
@@ -930,11 +891,11 @@ function makeTools(originOverride?: string): Tool[] {
           evidence: str(args.evidence),
           confidence: confidence(args.confidence),
           tags: list(args.tags),
-          origin: originOverride ?? origin(),
-          workingDirectory: workingDirectory(),
+          origin: origin(),
+          workingDirectory: callDirectory(),
         },
         {
-          visibleTo: visibleTo(),
+          visibleTo: sessionVisibility(),
           ...(distinctFrom?.length ? { distinctFrom: { ids: distinctFrom, difference: str(args.difference) } } : {}),
         },
       );
@@ -950,7 +911,7 @@ function makeTools(originOverride?: string): Tool[] {
       }
       const { entry, related, hints } = result;
       return ack(entry, {
-        scope: scopeLabel(entry),
+        scope: scopeLabel(entry, ':'),
         ...(related.length ? { related: related.map(({ id, title, relevance }) => ({ id, title, relevance })) } : {}),
         ...(hints.length ? { hint: hints.join(' ') } : {}),
       });
@@ -1014,10 +975,10 @@ function makeTools(originOverride?: string): Tool[] {
           ...refile,
         },
         str(args.reason) ?? '',
-        originOverride ?? origin(),
-        { visibleTo: visibleTo() },
+        origin(),
+        { visibleTo: sessionVisibility() },
       );
-      return ack(entry, { scope: scopeLabel(entry), supersedes: id, ...(hints.length ? { hint: hints.join(' ') } : {}) });
+      return ack(entry, { scope: scopeLabel(entry, ':'), supersedes: id, ...(hints.length ? { hint: hints.join(' ') } : {}) });
     }),
   };
 
@@ -1032,6 +993,10 @@ function makeTools(originOverride?: string): Tool[] {
       const id = str(args.id);
       if (!id) return fail('`id` is required.');
       await requireVisibleEntries(kb, [id]);
+      // A skill's file is part of the skill: retired alone, it leaves the skill listed but unusable.
+      if ((await kb.get(id))?.type === 'skill-file') {
+        return fail('That entry is a file of a skill. Retire the skill itself, or skill_update it without this file.');
+      }
       const entry = await kb.retire(id, str(args.reason) ?? '');
       return ack(entry, { status: entry.status });
     }),
@@ -1039,6 +1004,7 @@ function makeTools(originOverride?: string): Tool[] {
 
   const kbFindConflicts: Tool = {
     name: 'kb_find_conflicts',
+    readOnly: true,
     description:
       'Survey the base for consolidation work: every type/topic with more than one current entry (they may ' +
       'agree, overlap, or contradict — read them), plus pairs of entries that read alike although filed under ' +
@@ -1049,7 +1015,7 @@ function makeTools(originOverride?: string): Tool[] {
         type: resolveReadType(str(args.type)),
         topic: str(args.topic),
         scope: readScope(args.scope),
-        visibleTo: visibleTo(),
+        visibleTo: sessionVisibility(),
       });
       return ok(summariseCandidates(candidates));
     }),
@@ -1071,7 +1037,7 @@ function makeTools(originOverride?: string): Tool[] {
       if (!winnerId) return fail('`winner_id` is required.');
       await requireVisibleEntries(kb, [winnerId, ...loserIds]);
       await refuseSkillCuration(kb, [winnerId, ...loserIds]);
-      const entry = await kb.resolve({ winnerId, loserIds, reason: str(args.reason) ?? '', origin: originOverride ?? origin() });
+      const entry = await kb.resolve({ winnerId, loserIds, reason: str(args.reason) ?? '', origin: origin() });
       return ack(entry, { superseded: loserIds.filter((l) => l !== winnerId) });
     }),
   };
@@ -1094,8 +1060,8 @@ function makeTools(originOverride?: string): Tool[] {
       await requireVisibleEntries(kb, ids);
       await refuseSkillCuration(kb, ids);
       const sources = await Promise.all(ids.map((id) => kb.get(id)));
-      checkClaimContent(str(args.content) ?? '');
-      checkGlobalFields(sources[0]?.scope, str(args.title), str(args.content), str(args.reason), str(args.conflict_note),
+      checkClaimFields({ title: str(args.title), content: str(args.content) ?? '', evidence: str(args.evidence) });
+      checkGlobalFields(sources[0]?.scope, str(args.title), str(args.content), str(args.reason),
         str(args.evidence) ?? sources.map((e) => e?.evidence ?? '').join('\n'),
         ...sources.map((e) => e?.tags.join(',')), sources[0]?.topic);
       const entry = await kb.merge({
@@ -1105,7 +1071,7 @@ function makeTools(originOverride?: string): Tool[] {
         evidence: str(args.evidence),
         confidence: confidence(args.confidence),
         reason: str(args.reason) ?? '',
-        origin: originOverride ?? origin(),
+        origin: origin(),
       });
       return ack(entry, { superseded: [...new Set(ids)] });
     }),
@@ -1128,8 +1094,8 @@ function makeTools(originOverride?: string): Tool[] {
       await requireVisibleEntries(kb, ids);
       await refuseSkillCuration(kb, ids);
       const sources = await Promise.all(ids.map((id) => kb.get(id)));
-      checkClaimContent(str(args.content) ?? '');
-      checkGlobalFields(sources[0]?.scope, str(args.title), str(args.content), str(args.reason), str(args.conflict_note),
+      checkClaimFields({ title: str(args.title), content: str(args.content) ?? '' });
+      checkGlobalFields(sources[0]?.scope, str(args.title), str(args.content), str(args.conflict_note),
         sources.map((e) => e?.evidence ?? '').join('\n'),
         ...sources.map((e) => e?.tags.join(',')), sources[0]?.topic);
       const entry = await kb.flagConflict({
@@ -1137,7 +1103,7 @@ function makeTools(originOverride?: string): Tool[] {
         title: str(args.title) ?? '',
         content: str(args.content) ?? '',
         conflictNote: str(args.conflict_note) ?? '',
-        origin: originOverride ?? origin(),
+        origin: origin(),
       });
       return ack(entry, { status: entry.status, superseded: [...new Set(ids)] });
     }),
@@ -1145,10 +1111,11 @@ function makeTools(originOverride?: string): Tool[] {
 
   const kbPendingConflicts: Tool = {
     name: 'kb_pending_conflicts',
+    readOnly: true,
     description: 'List every unresolved conflict entry — what the user still owes a decision on.',
     parameters: [],
     executor: withBase(async (kb) => {
-      const entries = await kb.pendingConflicts({ visibleTo: visibleTo() });
+      const entries = await kb.pendingConflicts({ visibleTo: sessionVisibility() });
       return ok({ count: entries.length, entries: entries.map((e) => summariseEntry(e, true)) });
     }),
   };
@@ -1157,7 +1124,7 @@ function makeTools(originOverride?: string): Tool[] {
     kbQuery, kbGet, kbTopics,
     kbAdd, kbUpdate, kbRetire,
     kbFindConflicts, kbResolve, kbMerge, kbFlagConflict, kbPendingConflicts,
-    ...makeActivityTools(originOverride, origin),
+    ...makeActivityTools(originOverride),
     ...makeGuidelineTools(originOverride),
     ...makeSkillTools(originOverride),
   ];

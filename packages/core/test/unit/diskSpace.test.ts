@@ -195,6 +195,18 @@ describe('settings and disks', () => {
     expect(await loadDiskConfig(file)).toMatchObject({ thresholdPercent: 8, kinds: ['scratch-logs'] });
   });
 
+  test('an API write never replaces a settings file that does not parse; overlapping writes keep both changes', async () => {
+    const file = path.join(work, 'disk.json');
+    await fs.writeFile(file, '{ "paths": ["/data/a"], ');
+    expect(await loadDiskConfig(file)).toMatchObject({ paths: [] });
+    await expect(saveDiskConfig({ thresholdPercent: 8 }, file)).rejects.toThrow(/disk\.json is not valid JSON/);
+    expect(await fs.readFile(file, 'utf8')).toBe('{ "paths": ["/data/a"], ');
+
+    await fs.rm(file);
+    await Promise.all([saveDiskConfig({ thresholdPercent: 8 }, file), saveDiskConfig({ checkMinutes: 9 }, file)]);
+    expect(await loadDiskConfig(file)).toMatchObject({ thresholdPercent: 8, checkMinutes: 9 });
+  });
+
   test('paths on one disk are measured as one', async () => {
     const disks = await measureDisks([work, home, path.join(base, 'missing')]);
     expect(disks).toHaveLength(1);

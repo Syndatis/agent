@@ -17,9 +17,9 @@
  *   stopping one stops the pass.
  * - Two sweeps never overlap, here or in another server sharing ~/.synagent.
  */
+import { sleep } from '@syndatis-agent/core/lib/backoff';
 import { loadPluginConfig } from '@syndatis-agent/core/plugins';
 import {
-  ConnectionService,
   GENERAL_PROJECT_ID,
   WorkflowService,
   defaultTaskId,
@@ -43,6 +43,8 @@ import {
   type WeeklyRecord,
   type WeeklyRun,
 } from '@syndatis-agent/core/services/knowledge/consolidation';
+
+import { maintenanceRunStatus, resolveMaintenanceConnection, type MaintenanceConnection, type MaintenanceSessions } from './maintenance-runs.js';
 
 export const CONSOLIDATION_WORKFLOW_ID = 'knowledge-consolidator';
 
@@ -76,7 +78,7 @@ export interface ConsolidationRuns {
   status(sessionId: string): string;
   /** An installed copy from before the cluster input would survey the whole base instead. */
   workflowTakesClusters(): Promise<boolean>;
-  resolveConnection(configured?: string): Promise<{ id: string; error?: undefined } | { id?: undefined; error: string }>;
+  resolveConnection(configured?: string): Promise<MaintenanceConnection>;
 }
 
 export type SweepOutcome =
@@ -361,9 +363,8 @@ export class KnowledgeConsolidation {
           record.skipped = `"${run.title}" was stopped, so the runs after it were not started.`;
           break;
         }
-        // Two failures in a row is the connection, not the clusters: the first
-        // weekly pass (2026-10-25) started all 25 of its runs against a gateway
-        // that answered every one "429 usage limit exceeded".
+        // Two failures in a row is the connection, not the clusters (a gateway
+        // out of credit fails every run): the rest wait for the next pass.
         const [previous] = record.runs.slice(-2, -1);
         if (run.status === 'error' && previous?.status === 'error' && record.runs.length < readers.length) {
           record.skipped =
@@ -392,7 +393,8 @@ export class KnowledgeConsolidation {
       const status = this.runs.status(sessionId);
       if (status !== 'running' && status !== 'waiting-input') return status;
       if (signal.aborted) return status;
-      await sleep(this.pollMs, signal);
+      // An abort ends the wait early; the next pass sees it and returns.
+      await sleep(this.pollMs, signal).catch(() => undefined);
       if (this.now().getTime() - renewed >= LOCK_RENEW_MS) {
         this.store.tryLock('weekly', this.now());
         renewed = this.now().getTime();
@@ -476,17 +478,7 @@ export async function createKnowledgeConsolidation(manager: Parameters<typeof se
 }
 
 /** The pass's runs as workflow sessions of this server. */
-export function sessionManagerRuns(manager: {
-  createWorkflowSession(params: {
-    workflowId: string;
-    projectId: string;
-    taskId: string;
-    title: string;
-    connectionId: string;
-    params: Record<string, unknown>;
-  }): Promise<string>;
-  getSession(id: string): { getSnapshot(): { status: string } } | null;
-}): ConsolidationRuns {
+export function sessionManagerRuns(manager: MaintenanceSessions): ConsolidationRuns {
   return {
     start: (run) => manager.createWorkflowSession({
       workflowId: CONSOLIDATION_WORKFLOW_ID,
@@ -500,34 +492,15 @@ export function sessionManagerRuns(manager: {
         ...(run.projectDirectory ? { projectFolder: run.projectDirectory } : {}),
       },
     }),
-    status: (id) => manager.getSession(id)?.getSnapshot().status ?? 'gone',
+    status: (id) => maintenanceRunStatus(manager, id),
     workflowTakesClusters: async () => {
       const workflow = await WorkflowService.getWorkflow(CONSOLIDATION_WORKFLOW_ID);
       return !!workflow?.inputParameters?.some((p) => p.name === 'clusters');
     },
-    resolveConnection: async (configured) => {
-      const id = configured ?? (await ConnectionService.getDefaultExecutorConnectionId());
-      if (!id) {
-        return { error: 'No connection to run it on: set consolidation.connectionId in ~/.synagent/plugins/knowledge-base.json, or star a default connection.' };
-      }
-      const connection = await ConnectionService.getConnection(id);
-      if (!connection) return { error: `The connection '${id}' does not exist.` };
-      // Skipped rather than started 25 runs that would each fail on it.
-      if (connection.active === false) return { error: `The connection '${connection.name || id}' is deactivated.` };
-      return { id };
-    },
+    // Refused up front (missing, deactivated, a CLI) rather than starting runs that would each fail on it.
+    resolveConnection: (configured) => resolveMaintenanceConnection(configured, {
+      setting: 'consolidation.connectionId in ~/.synagent/plugins/knowledge-base.json',
+      workflow: 'the consolidation workflow',
+    }),
   };
-}
-
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(done, ms);
-    timer.unref?.();
-    signal.addEventListener('abort', done, { once: true });
-    function done() {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', done);
-      resolve();
-    }
-  });
 }

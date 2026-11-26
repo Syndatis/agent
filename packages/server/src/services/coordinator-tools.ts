@@ -140,6 +140,8 @@ export function createCoordinatorTools(manager: SessionManager): Tool[] {
       if (!session) throw new Error('Session not found.');
       const refusal = session.messageRefusal();
       if (refusal) throw new Error(refusal);
+      // Written to again, a paused task is no longer paused.
+      void manager.dashboard?.clearPause(session.id);
       void session.sendMessage(required(input, 'prompt')).catch((error) => console.warn(`[coordinator] ${session.id}:`, error));
       return { sessionId: session.id, status: 'accepted' };
     }, true),

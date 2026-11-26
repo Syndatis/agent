@@ -4,17 +4,15 @@ import { TikTokenService } from '../../src/lib/token-counting/TikTokenService.js
 
 /**
  * Regression: js-tiktoken's bytePairMerge is quadratic in the length of a
- * single regex piece. A giant delimiter-free run (data URI / minified JS
- * inside fetched web content) made countTokens spin the server's event
- * loop at 100% CPU for over an hour — the process stopped accepting
- * connections entirely. countTokens must stay bounded on ANY input.
+ * single regex piece, so a giant delimiter-free run (data URI / minified JS
+ * inside fetched web content) can block the event loop for hours.
+ * countTokens must stay bounded on ANY input.
  */
 /**
  * CPU milliseconds this process has spent since `start`. The bounds below are
- * on CPU, not wall-clock time: a full-suite run on a machine at load average
- * 62–72 took 17.3 s of wall clock for the 2M blob, against ~2 s idle, and
- * failed a 10 s wall-clock bound that a real regression (hours) would blow
- * through either way.
+ * on CPU, not wall-clock time: on a heavily loaded machine the 2M blob can
+ * take many times its idle wall-clock time, while a real regression (hours)
+ * blows through a CPU bound either way.
  */
 function cpuMsSince(start: NodeJS.CpuUsage): number {
   const { user, system } = process.cpuUsage(start);

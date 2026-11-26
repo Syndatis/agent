@@ -22,3 +22,6 @@ ureq = "3"
 tauri-plugin-speech = { path = "plugins/speech" }
 tauri-plugin-http = "2"
 tauri-plugin-android-shell = { path = "plugins/android-shell" }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

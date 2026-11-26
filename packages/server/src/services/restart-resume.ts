@@ -13,7 +13,7 @@ export interface RestartBatch {
  * The tasks a shutdown recorded: every restart pause carrying the batch's
  * `pausedAt`, which recordRestart stores before any pause. Its `ids` are
  * written last, so a shutdown cut short leaves them empty while the pauses
- * it saved are there (2026-11-05: one task saved, none resumed).
+ * it saved are there; matching on `pausedAt` still finds those.
  */
 export function qualifyingRestartPauses(
   batch: RestartBatch | null,

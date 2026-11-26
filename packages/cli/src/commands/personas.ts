@@ -9,6 +9,7 @@
 
 import { readFile, writeFile } from 'node:fs/promises';
 
+import type { RecordUpdates } from '@syndatis-agent/api-client';
 import type { PersonaConfig } from '@syndatis-agent/core/services/PersonaService';
 import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import chalk from 'chalk';
@@ -16,8 +17,7 @@ import { Command } from 'commander';
 import inquirer from 'inquirer';
 import ora from 'ora';
 
-import { configId } from '../lib/config-ids.js';
-import { clientFor, print, runAction, withServerOptions, type ServerOptions } from '../lib/server-command.js';
+import { clientFor, loading, print, runAction, withServerOptions, type ServerOptions } from '../lib/server-command.js';
 
 export function createPersonasCommand(): Command {
   const command = new Command('personas')
@@ -45,15 +45,13 @@ function createPersonasListCommand(): Command {
     .description('List all personas')
     .option('-v, --verbose', 'Show detailed information including connections')
   ).action(async (options) => {
-    const client = clientFor(options);
-    try {
-      const spinner = ora('Loading personas...').start();
-      const [personas, connectionList] = await Promise.all([
-        client.listPersonaConfigs(),
-        client.listConnectionConfigs().catch((): ConnectionConfig[] => []),
-      ]);
+    await runAction(async () => {
+      const client = clientFor(options);
+      const [personas, connectionList] = await loading('Loading personas...', () => Promise.all([
+        client.listPersonas(),
+        client.listConnections().catch((): ConnectionConfig[] => []),
+      ]));
       const connectionsById = new Map(connectionList.map((c): [string, ConnectionConfig] => [c.id, c]));
-      spinner.stop();
 
       if (personas.length === 0) {
         console.log(chalk.yellow('No personas found.'));
@@ -96,10 +94,7 @@ function createPersonasListCommand(): Command {
         }
         console.log('');
       }
-    } catch (error) {
-      console.error(chalk.red(`Error: ${error instanceof Error ? error.message : String(error)}`));
-      process.exit(1);
-    }
+    });
   });
 }
 
@@ -111,29 +106,28 @@ function createPersonasAddCommand(): Command {
   return withServerOptions(
     new Command('add')
     .description('Add a new persona')
-    .option('-i, --interactive', 'Use interactive prompts (default)', true)
+    .option('-i, --interactive', 'Ask for every field, with the flags given as defaults')
+    .option('--non-interactive', 'Do not prompt for missing fields (fail fast)')
     .option('--name <name>', 'Persona name')
     .option('--description <desc>', 'Persona description')
     .option('--connection-id <id>', 'Connection ID to use')
     .option('--system-prompt <prompt>', 'System prompt text')
     .option('--prompt-file <file>', 'Path to prompt file')
   ).action(async (options) => {
-    const client = clientFor(options);
-    try {
-      // Get available connections for selection
-      const connections = await client.listConnectionConfigs();
-
-      if (options.interactive || !options.name || !options.connectionId) {
-        // Interactive mode
+    await runAction(async () => {
+      const client = clientFor(options);
+      // Prompts run when asked for, or when a required flag is missing; the
+      // flags given are their defaults, never overwritten unasked.
+      const missing = !options.name || !options.connectionId;
+      if (options.interactive || (missing && !options.nonInteractive)) {
+        const connections = await client.listConnections();
         const connectionChoices = connections.map(conn => ({
           name: `${conn.name} (${conn.provider})`,
           value: conn.id
         }));
 
         if (connectionChoices.length === 0) {
-          console.error(chalk.red('No connections available. Create a connection first with:'));
-          console.log(chalk.cyan('  syndatis-cli connections add\n'));
-          process.exit(1);
+          throw new Error('No connections available. Create a connection first with: syndatis-cli connections add');
         }
 
         const answers = await inquirer.prompt([
@@ -141,38 +135,43 @@ function createPersonasAddCommand(): Command {
             type: 'input',
             name: 'name',
             message: 'Persona name:',
+            default: options.name,
             validate: (input: string) => input.trim().length > 0 || 'Name is required'
           },
           {
             type: 'input',
             name: 'description',
-            message: 'Description (optional):'
+            message: 'Description (optional):',
+            default: options.description
           },
           {
             type: 'select',
             name: 'connectionId',
             message: 'Select a connection:',
-            choices: connectionChoices
+            choices: connectionChoices,
+            default: options.connectionId
           },
           {
             type: 'input',
             name: 'systemPrompt',
-            message: 'System prompt (leave empty to use prompt file):'
+            message: 'System prompt (leave empty to use prompt file):',
+            default: options.systemPrompt
           },
           {
             type: 'confirm',
             name: 'usePromptFile',
             message: 'Would you like to use a prompt file instead?',
-            default: false,
+            default: Boolean(options.promptFile),
             when: (answers: any) => !answers.systemPrompt
           },
           {
             type: 'input',
             name: 'promptFile',
             message: 'Prompt file path (relative to ~/.synagent/prompts/):',
+            default: options.promptFile,
             when: (answers: any) => answers.usePromptFile
           }
-        ] as any);
+        ]);
 
         options.name = answers.name;
         options.description = answers.description || undefined;
@@ -181,14 +180,8 @@ function createPersonasAddCommand(): Command {
         options.promptFile = answers.promptFile || undefined;
       }
 
-      // Validate required fields
-      if (!options.name) {
-        throw new Error('Persona name is required');
-      }
-
-      if (!options.connectionId && !options.provider) {
-        throw new Error('Either connection ID or provider is required');
-      }
+      if (!options.name) throw new Error('Persona name is required (--name)');
+      if (!options.connectionId) throw new Error('A connection is required (--connection-id)');
 
       // Verify connection exists if provided
       if (options.connectionId) {
@@ -198,9 +191,10 @@ function createPersonasAddCommand(): Command {
         }
       }
 
-      // The server saves a systemPrompt to the persona's prompt file.
+      // The server saves a systemPrompt to the persona's prompt file, and
+      // makes the id from the name.
       const personaConfig: PersonaConfig = await client.createPersona({
-        id: configId(options.name),
+        id: '',
         name: options.name,
         description: options.description,
         connectionId: options.connectionId,
@@ -212,10 +206,7 @@ function createPersonasAddCommand(): Command {
       console.log(chalk.cyan('Next steps:'));
       console.log(`  • Use "syndatis-cli personas show ${personaConfig.id}" to view details`);
       console.log(`  • Use "syndatis-cli session --persona ${personaConfig.id}" to start chatting\n`);
-    } catch (error) {
-      console.error(chalk.red(`\n❌ Error: ${error instanceof Error ? error.message : String(error)}\n`));
-      process.exit(1);
-    }
+    });
   });
 }
 
@@ -229,19 +220,14 @@ function createPersonasEditCommand(): Command {
     .description('Edit a persona')
     .argument('<id>', 'Persona ID')
   ).action(async (id, options) => {
-    const client = clientFor(options);
-    try {
-      const spinner = ora(`Loading persona '${id}'...`).start();
-      const existing = await client.findPersona(id);
-      spinner.stop();
+    await runAction(async () => {
+      const client = clientFor(options);
+      const existing = await loading(`Loading persona '${id}'...`, () => client.findPersona(id));
 
-      if (!existing) {
-        console.error(chalk.red(`Persona not found: ${id}`));
-        process.exit(1);
-      }
+      if (!existing) throw new Error(`Persona not found: ${id}`);
 
       // Get connections for selection
-      const connections = await client.listConnectionConfigs();
+      const connections = await client.listConnections();
       const connectionChoices = connections.map(conn => ({
         name: `${conn.name} (${conn.provider})`,
         value: conn.id
@@ -293,14 +279,14 @@ function createPersonasEditCommand(): Command {
           message: 'Prompt file path (relative to ~/.synagent/prompts/):',
           when: (answers: any) => answers.usePromptFile
         }
-      ] as any);
+      ]);
 
-      // Emptied fields go as '' (no connection: the server default); a field
-      // left out of the JSON would keep its old value.
-      const updates: Partial<PersonaConfig> = {
+      // An emptied field goes as null, which the server removes (no connection:
+      // the server default); a field left out of the JSON keeps its old value.
+      const updates: RecordUpdates<PersonaConfig> = {
         name: answers.name,
-        description: answers.description || '',
-        connectionId: answers.connectionId || ''
+        description: answers.description || null,
+        connectionId: answers.connectionId || null
       };
 
       // Handle prompt updates
@@ -320,10 +306,7 @@ function createPersonasEditCommand(): Command {
         updateSpinner.fail('Failed to update persona');
         throw error;
       }
-    } catch (error) {
-      console.error(chalk.red(`\n❌ Error: ${error instanceof Error ? error.message : String(error)}\n`));
-      process.exit(1);
-    }
+    });
   });
 }
 
@@ -338,16 +321,11 @@ function createPersonasDeleteCommand(): Command {
     .argument('<id>', 'Persona ID')
     .option('-f, --force', 'Skip confirmation')
   ).action(async (id, options) => {
-    const client = clientFor(options);
-    try {
-      const spinner = ora(`Checking persona '${id}'...`).start();
-      const existing = await client.findPersona(id);
-      spinner.stop();
+    await runAction(async () => {
+      const client = clientFor(options);
+      const existing = await loading(`Checking persona '${id}'...`, () => client.findPersona(id));
 
-      if (!existing) {
-        console.error(chalk.red(`Persona not found: ${id}`));
-        process.exit(1);
-      }
+      if (!existing) throw new Error(`Persona not found: ${id}`);
 
       if (!options.force) {
         const { confirm } = await inquirer.prompt([
@@ -357,7 +335,7 @@ function createPersonasDeleteCommand(): Command {
             message: `Are you sure you want to delete persona '${existing.name}' (${id})?`,
             default: false
           }
-        ] as any);
+        ]);
 
         if (!confirm) {
           console.log(chalk.yellow('Cancelled.'));
@@ -372,16 +350,13 @@ function createPersonasDeleteCommand(): Command {
           deleteSpinner.succeed(chalk.green(`Persona deleted: ${existing.name}`));
         } else {
           deleteSpinner.fail('Persona not found');
-          process.exit(1);
+          process.exitCode = 1;
         }
       } catch (error: any) {
         deleteSpinner.fail('Failed to delete persona');
         throw error;
       }
-    } catch (error) {
-      console.error(chalk.red(`\n❌ Error: ${error instanceof Error ? error.message : String(error)}\n`));
-      process.exit(1);
-    }
+    });
   });
 }
 
@@ -396,16 +371,11 @@ function createPersonasDuplicateCommand(): Command {
     .argument('<id>', 'Persona ID')
     .option('-n, --name <name>', 'Name for the duplicated persona')
   ).action(async (id, options) => {
-    const client = clientFor(options);
-    try {
-      const spinner = ora(`Loading persona '${id}'...`).start();
-      const source = await client.findPersona(id);
-      spinner.stop();
+    await runAction(async () => {
+      const client = clientFor(options);
+      const source = await loading(`Loading persona '${id}'...`, () => client.findPersona(id));
 
-      if (!source) {
-        console.error(chalk.red(`Persona not found: ${id}`));
-        process.exit(1);
-      }
+      if (!source) throw new Error(`Persona not found: ${id}`);
 
       const name = options.name || `${source.name} (Copy)`;
 
@@ -417,10 +387,7 @@ function createPersonasDuplicateCommand(): Command {
         duplicateSpinner.fail('Failed to duplicate persona');
         throw error;
       }
-    } catch (error) {
-      console.error(chalk.red(`\n❌ Error: ${error instanceof Error ? error.message : String(error)}\n`));
-      process.exit(1);
-    }
+    });
   });
 }
 
@@ -434,16 +401,11 @@ function createPersonasShowCommand(): Command {
     .description('Show persona details')
     .argument('<id>', 'Persona ID')
   ).action(async (id, options) => {
-    const client = clientFor(options);
-    try {
-      const spinner = ora(`Loading persona '${id}'...`).start();
-      const persona = await client.findPersona(id);
-      spinner.stop();
+    await runAction(async () => {
+      const client = clientFor(options);
+      const persona = await loading(`Loading persona '${id}'...`, () => client.findPersona(id));
 
-      if (!persona) {
-        console.error(chalk.red(`Persona not found: ${id}`));
-        process.exit(1);
-      }
+      if (!persona) throw new Error(`Persona not found: ${id}`);
 
       console.log(chalk.cyan(`\n👤 Persona Details\n`));
       console.log(chalk.bold(`ID:          ${persona.id}`));
@@ -506,10 +468,7 @@ function createPersonasShowCommand(): Command {
       }
 
       console.log('');
-    } catch (error) {
-      console.error(chalk.red(`\n❌ Error: ${error instanceof Error ? error.message : String(error)}\n`));
-      process.exit(1);
-    }
+    });
   });
 }
 

@@ -15,8 +15,8 @@
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 
+import { writeFileAtomic } from '@syndatis-agent/core/lib/atomic-write';
 import {
-  ConnectionService,
   FileService,
   GENERAL_PROJECT_ID,
   defaultTaskId,
@@ -26,7 +26,10 @@ import {
   type DiskConfig,
   type DiskUsage,
 } from '@syndatis-agent/core/services';
-import { isAgentProvider } from '@syndatis-agent/core/types/connection';
+
+import { conflict, notFound } from '../server/http-error.js';
+
+import { maintenanceRunStatus, resolveMaintenanceConnection, type MaintenanceSessions } from './maintenance-runs.js';
 
 export const DISK_CLEANUP_WORKFLOW_ID = 'disk-cleanup';
 
@@ -75,6 +78,14 @@ export interface DiskWatchOptions {
   scheduled?: boolean;
 }
 
+/** The disks as last measured. */
+interface DiskMeasurement {
+  checkedAt: string;
+  config: DiskConfig;
+  disks: DiskReading[];
+  error?: string;
+}
+
 const round = (value: number) => Math.round(value * 10) / 10;
 const gigabytes = (bytes: number) => round(bytes / 1e9);
 
@@ -89,8 +100,9 @@ export class DiskWatch {
   private timer?: NodeJS.Timeout;
   private stopped = false;
   private checking?: Promise<DiskStatus>;
-  private reading?: { checkedAt: string; config: DiskConfig; disks: DiskReading[]; error?: string };
+  private reading?: DiskMeasurement;
   private history?: DiskCleanupRun[];
+  private starting: Promise<unknown> = Promise.resolve();
 
   constructor(options: DiskWatchOptions) {
     this.runs = options.runs;
@@ -130,7 +142,8 @@ export class DiskWatch {
     return this.checking;
   }
 
-  private async measureAndAct(): Promise<DiskStatus> {
+  /** Measure the disks and keep the reading; starts nothing. */
+  private async read(): Promise<DiskMeasurement> {
     const config = await this.loadConfig();
     let disks: DiskReading[] = [];
     let error: string | undefined;
@@ -141,13 +154,21 @@ export class DiskWatch {
       error = err instanceof Error ? err.message : String(err);
     }
     this.reading = { checkedAt: new Date(this.now()).toISOString(), config, disks, ...(error ? { error } : {}) };
+    return this.reading;
+  }
+
+  private async measureAndAct(): Promise<DiskStatus> {
+    const { config, disks } = await this.read();
     const low = disks.filter((disk) => disk.low).sort((a, b) => a.freePercent - b.freePercent);
     for (const disk of low) {
       console.warn(`[disk] ${disk.mount} is low: ${gigabytes(disk.freeBytes)} GB free (${round(disk.freePercent)}%, threshold ${config.thresholdPercent}%).`);
     }
-    if (low.length > 0 && !(await this.cleanupInFlight())) {
-      const due = await this.dueFor(low, config);
-      if (due) await this.startCleanup(due, config, 'auto');
+    if (low.length > 0) {
+      await this.exclusive(async () => {
+        if (await this.cleanupInFlight()) return;
+        const due = await this.dueFor(low, config);
+        if (due) await this.startCleanup(due, config, 'auto');
+      });
     }
     return this.status();
   }
@@ -156,14 +177,25 @@ export class DiskWatch {
    * Start a cleanup now: of `device`, else of the disk with the least free
    * space. It does not wait for the disk to be low, nor for the cooldown.
    */
-  async cleanupNow(device?: string): Promise<DiskCleanupRun> {
-    if (await this.cleanupInFlight()) throw new Error('A disk cleanup is already running.');
-    await this.check();
-    const config = this.reading!.config;
-    const disks = this.reading!.disks;
-    const disk = device ? disks.find((d) => d.device === device) : [...disks].sort((a, b) => a.freePercent - b.freePercent)[0];
-    if (!disk) throw new Error(device ? `No watched disk '${device}'.` : 'No watched disk.');
-    return this.startCleanup(disk, config, 'manual');
+  cleanupNow(device?: string): Promise<DiskCleanupRun> {
+    return this.exclusive(async () => {
+      if (await this.cleanupInFlight()) throw conflict('A disk cleanup is already running.');
+      const { config, disks } = await this.read();
+      const disk = device ? disks.find((d) => d.device === device) : [...disks].sort((a, b) => a.freePercent - b.freePercent)[0];
+      if (!disk) throw notFound(device ? `No watched disk '${device}'.` : 'No watched disk.');
+      return this.startCleanup(disk, config, 'manual');
+    });
+  }
+
+  /**
+   * Runs `task` after every start decision before it: deciding whether a
+   * cleanup is running and starting one happen together, so a check and a
+   * "Clean up now" (or two of either) never both start one.
+   */
+  private exclusive<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.starting.then(task, task);
+    this.starting = run.catch(() => undefined);
+    return run;
   }
 
   async status(): Promise<DiskStatus> {
@@ -245,11 +277,9 @@ export class DiskWatch {
   private async record(run: DiskCleanupRun): Promise<void> {
     const history = [run, ...(await this.loadHistory())].slice(0, KEEP_RUNS);
     this.history = history;
-    const temp = `${this.stateFile}.${process.pid}.tmp`;
     try {
       await fs.mkdir(path.dirname(this.stateFile), { recursive: true });
-      await fs.writeFile(temp, `${JSON.stringify({ cleanups: history }, null, 2)}\n`);
-      await fs.rename(temp, this.stateFile);
+      await writeFileAtomic(this.stateFile, `${JSON.stringify({ cleanups: history }, null, 2)}\n`);
     } catch (err) {
       // A full disk is exactly when this can fail; the run still goes on.
       console.warn('[disk] Could not save the cleanup record:', err);
@@ -258,17 +288,7 @@ export class DiskWatch {
 }
 
 /** Cleanups as maintenance workflow sessions of this server, filed under General. */
-export function sessionManagerDiskRuns(manager: {
-  createWorkflowSession(params: {
-    workflowId: string;
-    projectId: string;
-    taskId: string;
-    title: string;
-    connectionId: string;
-    params: Record<string, unknown>;
-  }): Promise<string>;
-  getSession(id: string): { getSnapshot(): { status: string } } | null;
-}): DiskCleanupRuns {
+export function sessionManagerDiskRuns(manager: MaintenanceSessions): DiskCleanupRuns {
   return {
     start: (run) => manager.createWorkflowSession({
       workflowId: DISK_CLEANUP_WORKFLOW_ID,
@@ -278,16 +298,10 @@ export function sessionManagerDiskRuns(manager: {
       connectionId: run.connectionId,
       params: { disk: JSON.stringify(run.disk), mainConnection: run.connectionId },
     }),
-    status: (id) => manager.getSession(id)?.getSnapshot().status ?? 'gone',
-    resolveConnection: async (configured) => {
-      const id = configured ?? (await ConnectionService.getDefaultExecutorConnectionId());
-      if (!id) return { error: 'No connection to run it on: set connectionId in ~/.synagent/disk.json, or star a default connection.' };
-      const connection = await ConnectionService.getConnection(id);
-      if (!connection) return { error: `The connection '${id}' does not exist.` };
-      if (connection.active === false) return { error: `The connection '${connection.name || id}' is deactivated.` };
-      // A cleanup is a workflow: a CLI connection cannot run one.
-      if (isAgentProvider(connection.provider)) return { error: `The connection '${connection.name || id}' runs a CLI and cannot run the cleanup workflow: pick a text connection.` };
-      return { id };
-    },
+    status: (id) => maintenanceRunStatus(manager, id),
+    resolveConnection: (configured) => resolveMaintenanceConnection(configured, {
+      setting: 'connectionId in ~/.synagent/disk.json',
+      workflow: 'the cleanup workflow',
+    }),
   };
 }

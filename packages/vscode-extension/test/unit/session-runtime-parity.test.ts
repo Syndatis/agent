@@ -9,6 +9,7 @@ import * as vscode from 'vscode';
 
 import { SessionRuntime } from '../../src/panels/session-runtime';
 
+import { fakeLink } from './fake-link';
 import { element, snapshot } from './todo-fixtures';
 
 function harness() {
@@ -23,7 +24,7 @@ function harness() {
     sendMessage: vi.fn().mockResolvedValue(undefined),
     cancelQueuedMessage: vi.fn().mockRejectedValueOnce(new Error('That message is no longer waiting')).mockResolvedValue(undefined),
   };
-  const link = { client, current: { status: 'connected' } } as any;
+  const link = fakeLink(client) as any;
   const posted: any[] = [];
   let receive: ((msg: unknown) => Promise<void> | void) | undefined;
   const webview = {
@@ -52,7 +53,7 @@ describe('SessionRuntime parity', () => {
   it('subscribes with the outline replay', async () => {
     const h = harness();
     await h.settle();
-    expect(h.client.subscribeSession).toHaveBeenCalledWith('s1', expect.any(Function), expect.any(Function), { outline: true });
+    expect(h.client.subscribeSession).toHaveBeenCalledWith('s1', expect.any(Function), expect.any(Function), { outline: true, onGone: expect.any(Function) });
     h.runtime.dispose();
   });
 

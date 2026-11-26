@@ -23,6 +23,15 @@ describe('toRows', () => {
     // A chat predating the registry files under General / Default.
     expect(rows[2]).toMatchObject({ title: 'Chat', projectId: 'general', taskId: 'general:default' });
   });
+
+  it('files a workflow run under its own project and task', () => {
+    const rows = toRows([], [
+      { executionId: 'w1', workflowPath: 'research.json', status: 'completed', startTime: '2026-09-21T08:00:00Z', projectId: 'rpg', taskId: 'rpg:combat' },
+      { executionId: 'w2', workflowPath: 'old.json', status: 'completed', startTime: '2026-09-20T08:00:00Z', projectId: null, taskId: null },
+    ]);
+    expect(rows[0]).toMatchObject({ projectId: 'rpg', taskId: 'rpg:combat' });
+    expect(rows[1]).toMatchObject({ projectId: 'general', taskId: 'general:default' });
+  });
 });
 
 describe('groupRows', () => {

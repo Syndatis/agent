@@ -49,3 +49,13 @@ export async function selectConnection(
 export async function selectExecutor(options: ConnectionPickerOptions = {}): Promise<LLMExecutor> {
   return ConnectionService.createExecutor(await selectConnection(options));
 }
+
+/** The default native connection (what workflows run on when none is named), or why there is none. */
+export async function defaultConnection(): Promise<ConnectionConfig> {
+  const id = await ConnectionService.getDefaultExecutorConnectionId();
+  const connection = id ? await ConnectionService.getConnection(id) : null;
+  if (!connection) {
+    throw new Error('No active text connection is configured. Add one for workflows, personas and one-shot requests.');
+  }
+  return connection;
+}

@@ -26,10 +26,10 @@ describe('coding agents in nested runs', () => {
     const orchestrator = childHost(topLevel(calls), 'orchestrator', ['coder-plus-plus']);
     const coder = childHost(orchestrator, 'coder-plus-plus', []);
     expect(coder.depth).toBe(2);
-    await runWithWorkingDirectory('/home/dev/llama.cpp.glm53-fixes', () =>
+    await runWithWorkingDirectory('/work/repo-worktree', () =>
       coder.runCodingAgent!({ provider: 'codex', instruction: 'bench it' }));
-    await coder.runCodingAgent!({ provider: 'codex', instruction: 'elsewhere', directory: '/home/dev/lemonade' });
-    expect(calls.map((c) => c.directory)).toEqual(['/home/dev/llama.cpp.glm53-fixes', '/home/dev/lemonade']);
+    await coder.runCodingAgent!({ provider: 'codex', instruction: 'elsewhere', directory: '/work/other-repo' });
+    expect(calls.map((c) => c.directory)).toEqual(['/work/repo-worktree', '/work/other-repo']);
     expect((await coder.codingModels!('codex')).models[0].id).toBe('gpt-6-astra');
   });
 

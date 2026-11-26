@@ -1,5 +1,5 @@
 import type { Instrumentation } from '../lib/instrumentation.js';
-import { ContextCondensationResult, ContextLimitCheck, TokenTrackingStatus } from '../lib/token-counting/types.js';
+import { ContextCondensationResult, ContextLimitCheck } from '../lib/token-counting/types.js';
 import type { ConnectionModalities, RetryPolicy } from '../types/connection.js';
 import { TokenUsage } from '../types/tokenUsage.js';
 
@@ -9,6 +9,12 @@ export type ToolParameter = {
     description?: string;
     required: boolean;
     longForm?: boolean; // For CLI tools, indicates if the param is like --param or -p
+    /**
+     * An object-valued parameter's own JSON-schema `required` list: the
+     * `required` key says whether this parameter is required. Sent back as
+     * `required` (lib/tool-schema).
+     */
+    requiredProperties?: string[];
     [key: string]: any; // Allow additional JSON Schema properties (items, properties, additionalProperties, etc.)
 };
 
@@ -172,20 +178,7 @@ export type ToolMessage = {
     images?: MessageImage[]
 }
 
-export type AgentRequestMessage = {
-    role: "agentrequest";
-    command: string;
-    instruction: string;
-    content: string; // Formatted: /command instruction
-};
-
-export type AgentResultMessage = {
-    role: "agentresult";
-    command: string;
-    content: string; // Result from agent execution
-};
-
-export type Message = NormalMessage | ToolCallMessage | ToolMessage | AgentRequestMessage | AgentResultMessage;
+export type Message = NormalMessage | ToolCallMessage | ToolMessage;
 
 export type LLMParams = {
     model?: string,
@@ -205,6 +198,12 @@ export type ToolCall = {
     id?: string;
     name: string;
     arguments: Record<string, unknown>;
+    /**
+     * An opaque signature the provider attached to the call, to be sent back
+     * with it (Gemini's `thoughtSignature`: a thinking model's tool loop is
+     * refused without it). Other providers ignore it.
+     */
+    signature?: string;
 }
 
 export type ToolFilterResponse = {
@@ -254,6 +253,13 @@ export type StreamingChunk = {
     delta: string;
     reasoning_delta?: string;
     finishReason?: string | null;
+    /**
+     * The request streaming into this handler failed after part of its reply
+     * had been passed on, and is being sent again (a stalled or broken stream,
+     * or an empty reply retried): drop the deltas received since the last
+     * tool round began, or since the turn began. Carries no text.
+     */
+    reset?: boolean;
 };
 
 export type AutoToolRoundState = {
@@ -309,7 +315,6 @@ export interface LLMExecutor {
     setAutoPerformTool(perform: boolean): void;
     getAutoPerformTool?(): boolean;
     setAutoToolRoundLimit?(limit: number | null): void;
-    getAutoToolRoundCount?(): number;
     getAutoToolRoundState?(): AutoToolRoundState;
     restoreAutoToolRoundState?(state: AutoToolRoundState): void;
     setToolUseFilter(filter: (toolCall: ToolCall) => ToolFilterResponse): void;
@@ -320,12 +325,10 @@ export interface LLMExecutor {
     getSystemPrompt(): string | null;
     setSystemPrompt(prompt: string): void;
     setStructuredOutput(schema: Record<string, unknown>): void;
-    setThinking(parameters: { hasThinking: boolean, thoughtTag: string }): void;
     addMessage(message: Message): void;
     getMessages(): Message[];
     clearMessages(): void;
     execute(prompt: string, attachments?: MessageAttachments): Promise<Response>;
-    registerToolResponse(tool_call_id: string, toolResponse: string): Promise<Response>;
     setAlternateToolProvider(provider: AlternateToolProvider): void;
     setInstrumentation(instrumentation: Instrumentation | null): void;
     getInstrumentation?(): Instrumentation | null;
@@ -392,8 +395,6 @@ export interface LLMExecutor {
     clearFiles(): void;
     // Real-time token monitoring methods
     getCurrentTokenUsage(): TokenUsage | null;
-    getTokenUsagePercentage(): number;
-    estimatePromptTokens(prompt: string): Promise<number>;
     estimateTokensForMessages(messages: Message[]): Promise<number>;
     
     // Context management methods
@@ -439,7 +440,6 @@ export interface LLMExecutor {
     
     // Configuration methods
     setTokenTrackingEnabled(enabled: boolean): void;
-    getTokenTrackingStatus(): TokenTrackingStatus;
 
     // Tool response control
     setToolResponseLimit(tokens: number): void;

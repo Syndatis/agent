@@ -47,7 +47,7 @@ import {
   type WorkspaceCommandDeps,
 } from './commands/workspace';
 import { DiskWatch, editDiskSettings, showDiskSpace, startCleanup } from './disk/disk-watch';
-import { initLog, logError, logInfo } from './log';
+import { initLog, logError, logInfo, showError } from './log';
 import { CompletionNotifier } from './notifications/completions';
 import { FormPanel, type FormKind } from './panels/form-panel';
 import { KnowledgePanel } from './panels/knowledge-panel';
@@ -176,6 +176,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   register('syndatis.configureServer', () => link.configure());
   register('syndatis.setApiKey', () => link.setApiKey());
+  register('syndatis.clearApiKey', () => link.clearApiKey());
   register('syndatis.refresh', refreshAll);
 
   // ---- sessions ----
@@ -302,17 +303,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
   register('syndatis.openSession', async (arg: SessionItem | string) => {
     const sessionId = sessionIdOf(arg);
-    // Session rows carry `arguments`, so Theia rewrites their click command to
-    // `theia_safe_cmd_<n>` and re-dispatches here. If a resume click reports
-    // "no active handlers" for that id, this line never appears — which tells
-    // us the failure is in Theia's safe-command indirection, not in us.
-    logInfo(`openSession invoked (arg=${typeof arg}, sessionId=${sessionId ?? 'none'}).`);
+    logInfo(`Opening session ${sessionId ?? '(none given)'}.`);
     if (!sessionId) return;
     if (!(await link.requireClient())) return;
     const where = vscode.workspace
       .getConfiguration('syndatis')
       .get<'sidebar' | 'editor'>('openSessionsIn', 'sidebar');
     if (where === 'editor') {
+      // One live surface per session, as in Open in Editor below.
+      if (sessionView.sessionId === sessionId) sessionView.clear();
       await SessionPanel.show(link, context.extensionUri, sessionId);
       return;
     }
@@ -346,11 +345,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     await SessionPanel.show(link, context.extensionUri, sessionId);
   });
 
-  register('syndatis.interruptSession', async (item: SessionItem) => {
-    const client = link.client;
-    if (!client || !item?.snapshot) return;
+  // From a running row, or from the palette: then the session on screen.
+  register('syndatis.interruptSession', async (item?: SessionItem) => {
+    const sessionId = item?.snapshot?.id ?? currentSessionId();
+    if (!sessionId) {
+      vscode.window.showInformationMessage('Open a session first: this stops the session on screen.');
+      return;
+    }
+    const client = await link.requireClient();
+    if (!client) return;
     try {
-      await client.interruptSession(item.snapshot.id, 'Interrupted from the editor');
+      await client.interruptSession(sessionId, 'Interrupted from the editor');
       sessions.refresh();
     } catch (err) {
       showError('interrupt the session', err);
@@ -370,7 +375,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     });
     if (title === undefined || title.trim() === current) return;
     try {
-      await client.renameChat(item.snapshot.id, title.trim());
+      await client.setChatTitle(item.snapshot.id, title.trim());
       sessions.refresh();
     } catch (err) {
       showError('rename the session', err);
@@ -605,9 +610,4 @@ async function confirm(message: string, action: string): Promise<boolean> {
     action,
   );
   return pick === action;
-}
-
-function showError(action: string, err: unknown): void {
-  const detail = err instanceof Error ? err.message : String(err);
-  vscode.window.showErrorMessage(`Syndatis: could not ${action} — ${detail}`);
 }

@@ -6,20 +6,26 @@
  * what the desktop's session bar offers: goal, connection, model, working
  * directory, title, files, deliverables, artifacts, compaction, deletion.
  */
-import { goalAgentOf, type ChatGoal, type DeliveryMode, type HumanInputOption, type HumanInputRequest, type QueuedMessage, type SessionAttachment } from '@syndatis-agent/session-view';
+import { goalAgentOf, goalStateLabel, isCodingProvider, todoTitlesByList, type ChatGoal, type DeliveryMode, type HumanInputOption, type HumanInputRequest, type QueuedMessage, type SessionAttachment } from '@syndatis-agent/session-view';
+import { todoCallFinished } from '@syndatis-agent/session-view';
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import ConnectionSwitcher, { type SwitchedConnection } from '../components/ConnectionSwitcher';
 import GoalControl from '../components/GoalControl';
+import { useApprovalSession, useAskedByApprovalDialog } from '../components/PermissionApprovals';
 import ProjectDashboardLink from '../components/ProjectDashboardLink';
 import RecentArtifacts from '../components/RecentArtifacts';
 import { ReflectControl, ReflectionBanner, ReflectionMark, reflectionTargetOf } from '../components/Reflection';
 import TodoPanel from '../components/TodoPanel';
+import { TodoTitlesContext } from '../components/todoTitles';
 import { useTodoList } from '../hooks/useTodoList';
-import type { SpeechBackend } from '../lib/speech';
-import { todoCallFinished } from '../lib/todo-events';
+import { listProjects, type ProjectWithTasks } from '../lib/api';
+import { ATTACHMENT_LIMITS, attachmentsProblem, readAttachment } from '../lib/attachments';
+import { errorText } from '../lib/error-text';
+import { appendDictation, type SpeechBackend } from '../lib/speech';
+import { coerceWorkflowParams } from '../lib/workflow-params';
+import { scopeLabel } from '../lib/workspace-scope';
 
-import { ATTACHMENT_LIMITS, attachmentsProblem, readAttachment } from './attachments';
 import { AttachIcon, BackIcon } from './icons';
 import { MicButton } from './MicButton';
 import styles from './mobile.module.css';
@@ -64,15 +70,22 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
   onOpenSession,
   dashboardChat,
 }) => {
+  useApprovalSession(sessionId);
   // The TODO list this session works in; a finished TODO call is the earliest sign it moved.
   const todo = useTodoList(sessionId, !dashboardChat);
   const pendingTodoCalls = useRef(new Set<string>());
   const refreshTodoSoon = todo.refreshSoon;
+  // Tool rows name TODO elements by title, from the lists loaded here.
+  const todoTitleOf = useMemo(
+    () => todoTitlesByList([todo.state.snapshot, todo.state.wider], todo.state.snapshot?.list),
+    [todo.state.snapshot, todo.state.wider],
+  );
   const onEvent = useCallback((event: { type?: string; data?: unknown }) => {
     if (todoCallFinished(pendingTodoCalls.current, event)) refreshTodoSoon();
   }, [refreshTodoSoon]);
   const stream = useSessionStream(sessionId, { onEvent });
   const { state } = stream;
+  const askedByApprovalDialog = useAskedByApprovalDialog(sessionId, state.awaitingInput);
   // What the Info tab changed, until a reload of the session brings it.
   const [renamed, setRenamed] = useState<string>();
   const [movedDir, setMovedDir] = useState<string>();
@@ -173,7 +186,7 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
             {state.status}
             {state.currentState ? ` · ${state.currentState}` : ''}
             {state.usage?.totalTokens != null ? ` · ${fmtTokens(state.usage.totalTokens)} tok` : ''}
-            {!dashboardChat && goal ? ` · goal ${goal.state === 'on' && goal.stoppedAt ? 'on hold' : goal.state}` : ''}
+            {!dashboardChat && goal ? ` · goal ${goalStateLabel(goal)}` : ''}
           </span>
           {stream.snapshot && onOpenProject && <ProjectDashboardLink session={stream.snapshot} onOpenProject={onOpenProject} />}
         </div>
@@ -229,15 +242,17 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
             {stream.loading ? (
               <div className={styles.empty}>Loading…</div>
             ) : (
-              <ChatList
-                key={sessionId}
-                state={state}
-                options={options}
-                onOpenDelegation={openDelegation}
-                // Not while the window replays: the half-drawn chat leaves the top
-                // in view, which loaded the page before the window on every open.
-                earlier={{ available: state.earlierBefore !== undefined && !stream.replaying, ...stream.earlier, load: () => void stream.loadEarlier() }}
-              />
+              <TodoTitlesContext.Provider value={todoTitleOf}>
+                <ChatList
+                  key={sessionId}
+                  state={state}
+                  options={options}
+                  onOpenDelegation={openDelegation}
+                  // Not while the window replays: the half-drawn chat leaves the top
+                  // in view, which loaded the page before the window on every open.
+                  earlier={{ available: state.earlierBefore !== undefined && !stream.replaying, ...stream.earlier, load: () => void stream.loadEarlier() }}
+                />
+              </TodoTitlesContext.Provider>
             )}
           </div>
           {stream.replaying && !stream.loading && (
@@ -250,7 +265,9 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
       )}
       {tab === 'steps' && (
         <div className={styles.scroll} role={dashboardChat ? undefined : 'tabpanel'}>
-          <StepsTree state={state} options={options} open={open} onToggle={toggle} />
+          <TodoTitlesContext.Provider value={todoTitleOf}>
+            <StepsTree state={state} options={options} open={open} onToggle={toggle} />
+          </TodoTitlesContext.Provider>
         </div>
       )}
       {tab === 'todo' && (
@@ -275,7 +292,7 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
         </div>
       )}
 
-      {state.awaitingInput && <Question request={state.awaitingInput} onAnswer={stream.answer} />}
+      {state.awaitingInput && !askedByApprovalDialog && <Question request={state.awaitingInput} onAnswer={stream.answer} />}
 
       {tab === 'chat' && takesWhileBusy && state.queued.length > 0 && (
         <QueuedStrip queued={state.queued} onCancel={stream.cancelQueued} />
@@ -341,7 +358,7 @@ const Composer: React.FC<{
   const [attachError, setAttachError] = useState<string | null>(null);
   const [reading, setReading] = useState(0);
   const [attachMenu, setAttachMenu] = useState(false);
-  const shown = interim ? `${draft}${draft && !draft.endsWith(' ') ? ' ' : ''}${interim}` : draft;
+  const shown = interim ? appendDictation(draft, interim) : draft;
   const canSend = !!draft.trim() || attachments.length > 0;
   // Busy, but taking messages. A steer is for the running turn only, and a
   // message with files waits for the turn to end whatever the switch says.
@@ -410,7 +427,7 @@ const Composer: React.FC<{
 
   const onResult = useCallback((text: string) => {
     setInterim('');
-    setDraft((d) => (d && !d.endsWith(' ') ? `${d} ${text}` : `${d}${text}`));
+    setDraft((d) => appendDictation(d, text));
   }, []);
 
   const picked = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -583,7 +600,18 @@ const Question: React.FC<{
   const [free, setFree] = useState('');
   const [chosen, setChosen] = useState<HumanInputOption | null>(null);
   const [params, setParams] = useState<Record<string, string>>({});
+  const [invalid, setInvalid] = useState('');
   const options = request.options ?? [];
+
+  // Typed text as the values the run asked for (numbers, flags, JSON).
+  const submit = (option: HumanInputOption) => {
+    try {
+      setInvalid('');
+      void onAnswer(option.name, coerceWorkflowParams(option.requiredParams ?? [], params));
+    } catch (err) {
+      setInvalid(errorText(err));
+    }
+  };
 
   const pick = (o: HumanInputOption) => {
     if (o.requiredParams?.length) {
@@ -611,13 +639,14 @@ const Question: React.FC<{
             />
           ))}
           <div className={styles.options}>
-            <button type="button" className={styles.option} onClick={() => void onAnswer(chosen.name, params)}>
+            <button type="button" className={styles.option} onClick={() => submit(chosen)}>
               Submit
             </button>
             <button type="button" className={styles.secondary} onClick={() => setChosen(null)}>
               Back
             </button>
           </div>
+          {invalid && <div className={styles.hint} role="alert">{invalid}</div>}
         </>
       ) : options.length > 0 ? (
         <div className={styles.options}>
@@ -665,7 +694,7 @@ const InfoPanel: React.FC<{
   // What the user just set, until the stream reports the change itself.
   const [setGoal, setSetGoal] = useState<ChatGoal | null | undefined>(undefined);
   useEffect(() => setSetGoal(undefined), [state.goal]);
-  const goal = (setGoal !== undefined ? setGoal : state.goal !== undefined ? state.goal : (meta.goal as ChatGoal | undefined) ?? null) as ChatGoal | null;
+  const goal = setGoal !== undefined ? setGoal : state.goal !== undefined ? state.goal : (meta.goal as ChatGoal | undefined) ?? null;
   // A native chat runs on a connection it can be moved off, also mid-turn.
   const switchable = snapshot?.type === 'chat' && !meta.externalProvider;
   const [switching, setSwitching] = useState(false);
@@ -674,10 +703,15 @@ const InfoPanel: React.FC<{
   const model = movedTo ? movedTo.model : str(meta.model);
   const busy = state.status === 'running' || state.status === 'waiting-input';
   // A chat on Claude Code or Codex: its model and effort change, not its connection.
-  const agentProvider = snapshot?.type === 'chat' && (meta.externalProvider === 'claude-code' || meta.externalProvider === 'codex')
-    ? (meta.externalProvider as 'claude-code' | 'codex')
-    : undefined;
+  const agentProvider = snapshot?.type === 'chat' && isCodingProvider(meta.externalProvider) ? meta.externalProvider : undefined;
   const projectId = str(meta.projectId) ?? 'general';
+  // Names for "Filed under": the registry, read once (ids stand in until it answers).
+  const [projects, setProjects] = useState<ProjectWithTasks[]>([]);
+  useEffect(() => {
+    let live = true;
+    listProjects(true).then((list) => { if (live) setProjects(list); }).catch(() => {});
+    return () => { live = false; };
+  }, []);
   return (
     <>
       {goalable && snapshot && (
@@ -712,7 +746,7 @@ const InfoPanel: React.FC<{
           <>
             <dt>Filed under</dt>
             <dd>
-              {str(meta.projectId) ?? 'general'} / {str(meta.taskId) ?? 'default'}
+              {scopeLabel(projects, { projectId: str(meta.projectId), taskId: str(meta.taskId) })}
             </dd>
           </>
         )}

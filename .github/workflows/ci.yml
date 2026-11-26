@@ -14,9 +14,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # No `version:` here on purpose. pnpm/action-setup errors out when the
-      # version is given both here and in package.json's `packageManager`,
-      # which is what broke the first CI run. `packageManager` stays the
-      # single source of truth (it also pins the integrity hash).
+      # version is given both here and in package.json's `packageManager`.
+      # `packageManager` stays the single source of truth (it also pins the
+      # integrity hash).
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -28,7 +28,12 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @syndatis-agent/server exec node -e "require('sqlite3')"
       - run: pnpm audit:prod
+      # The customer and asset name patterns are confidential, so they come
+      # from a repository secret (a JSON array of regex sources). Without it
+      # the disclosure scan checks nothing and says so in a warning.
       - run: pnpm check:boundaries
+        env:
+          SYNDATIS_BOUNDARY_PATTERNS: ${{ secrets.SYNDATIS_BOUNDARY_PATTERNS }}
       - run: pnpm check-types
       - run: pnpm lint
       - run: pnpm build

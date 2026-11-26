@@ -65,10 +65,10 @@ describe('a question', () => {
   });
 
   it('that nothing on file answers gets nothing, and is told the closest', async () => {
-    await inLlama(() => run('kb_add', claim('trellis', 'trellis.cpp image to 3D', 'trellis.cpp turns an image into a GLB mesh with counties of triangles.')));
+    await inLlama(() => run('kb_add', claim('meshgen', 'meshgen image to 3D', 'meshgen turns an image into a GLB mesh with counties of triangles.')));
     const none = await inVoter(() => run('kb_query', { question: 'US counties early vote statistics by state' }));
     expect(none.count).toBe(0);
-    expect(none.note).toMatch(/^Nothing on file is relevant to that question \(the closest, "trellis\.cpp image to 3D", has relevance 0\.\d+\)/);
+    expect(none.note).toMatch(/^Nothing on file is relevant to that question \(the closest, "meshgen image to 3D", has relevance 0\.\d+\)/);
     const nothing = await inVoter(() => run('kb_query', { question: 'sourdough bread' }));
     expect(nothing.note).toMatch(/^Nothing on file matches that question/);
   });
@@ -92,10 +92,10 @@ describe('a question', () => {
   });
 
   it('without a floor (guidelines, the owner) still returns the nearest', async () => {
-    await inLlama(() => run('kb_add', claim('trellis', 'trellis.cpp image to 3D', 'trellis.cpp turns an image into a mesh of counties and triangles.')));
+    await inLlama(() => run('kb_add', claim('meshgen', 'meshgen image to 3D', 'meshgen turns an image into a mesh of counties and triangles.')));
     const kb = getKnowledgeBase()!;
     const nearest = await kb.query({ text: 'US counties early vote', visibleTo: voter });
-    expect(nearest.map((e) => e.title)).toEqual(['trellis.cpp image to 3D']);
+    expect(nearest.map((e) => e.title)).toEqual(['meshgen image to 3D']);
     expect(nearest[0].relevance).toBeLessThan(0.74);
   });
 });
@@ -180,19 +180,26 @@ describe('filing', () => {
   });
 
   it('a global entry may not name this machine or session', async () => {
-    const refused = await inVoter(() => run('kb_add', { ...claim('ggml', 'Build', 'Build in /home/dev/llama.cpp with -DGGML_HIP=ON.'), scope: 'global' }));
-    expect(refused).toMatchObject({ ok: false, error: expect.stringMatching(/names '\/devel\/tools\/llama\.cpp'/) });
-    expect((await inVoter(() => run('kb_add', { ...claim('ggml', 'Build', 'Build in /home/dev/llama.cpp.'), scope: 'project' }))).ok).toBe(true);
+    const refused = await inVoter(() => run('kb_add', { ...claim('ggml', 'Build', 'Build in /home/user/src/llama.cpp with -DGGML_HIP=ON.'), scope: 'global' }));
+    expect(refused).toMatchObject({ ok: false, error: expect.stringMatching(/names '\/home\/user\/src\/llama\.cpp'/) });
+    expect((await inVoter(() => run('kb_add', { ...claim('ggml', 'Build', 'Build in /home/user/src/llama.cpp.'), scope: 'project' }))).ok).toBe(true);
     const local = await inVoter(() => run('kb_add', { ...claim('ggml', 'Local build', 'Built in ~/src/x.'), scope: 'project' }));
     const refiled = await inVoter(() => run('kb_update', { id: local.id, reason: 'broader', scope: 'global' }));
     expect(refiled).toMatchObject({ ok: false });
   });
 
   it('knows local detail from a general claim', () => {
-    expect(localDetail('Ran it in sess_1000000000000_00000000.')).toBe('sess_1000000000000_00000000');
-    expect(localDetail('Served on 192.0.2.20:2222.')).toBe('192.0.2.20');
+    expect(localDetail('Ran it in sess_1000000000000_deadbeef.')).toBe('sess_1000000000000_deadbeef');
+    expect(localDetail('Served on 192.168.1.50:8080.')).toBe('192.168.1.50');
     expect(localDetail('ROCm lives in /opt/rocm/lib; headers in /usr/include.')).toBeUndefined();
     expect(localDetail('Version 10.0.1.2 of the driver.')).toBeUndefined();
     expect(localDetail('See `/home/x/notes.md`.')).toBe('/home/x/notes.md');
+    expect(localDetail('The box at 172.20.3.4 runs it.')).toBe('172.20.3.4');
+    expect(localDetail('Point it at http://10.0.0.5:8080/v1.')).toBe('10.0.0.5');
+    expect(localDetail('Listens on 10.1.2.3:9000.')).toBe('10.1.2.3');
+    expect(localDetail('Reach it as gpu-box.local or nas.lan.')).toBe('gpu-box.local');
+    expect(localDetail('Put personal rules in CLAUDE.local.md and settings.local.json.')).toBeUndefined();
+    expect(localDetail('llama-server listens on localhost:8080 (127.0.0.1) by default.')).toBeUndefined();
+    expect(localDetail('Docker uses 172.15.0.1 rarely; 172.32.0.1 is public.')).toBeUndefined();
   });
 });

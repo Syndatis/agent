@@ -39,7 +39,7 @@ const reflectSpy = vi.fn(async (_id: string) => 'refl-1');
 const earlierSpy = vi.fn(async (..._args: unknown[]): Promise<{ events: Array<{ seq: number; event: { type: string; data: unknown } }>; fromSeq: number; more: boolean }> => ({ events: [], fromSeq: 1, more: false }));
 const deleteSpy = vi.fn(async (..._args: unknown[]) => undefined);
 const switchConnectionSpy = vi.fn(async (..._args: unknown[]): Promise<{ ok: true; connectionId: string; model?: string; effort?: string; continued: boolean }> => ({ ok: true, connectionId: 'cc', model: 'haiku', effort: 'low', continued: false }));
-const getSpy = vi.fn((..._args: unknown[]) => undefined);
+const getSpy = vi.fn((..._args: unknown[]): unknown => undefined);
 const workflowProjectSpy = vi.fn(async (_executionId: string) => 'general');
 let pushEvent: ((e: { type: string; data: unknown; timestamp?: string; seq?: number }) => void) | null = null;
 const runEventsSpy = vi.fn(async (..._args: unknown[]) => ({ events: [] as unknown[], omitted: 0 }));
@@ -89,6 +89,7 @@ vi.mock('../../src/lib/api', () => ({
     models: [{ id: 'fable', name: 'Fable', efforts: ['low', 'high'] }, { id: 'haiku', name: 'Haiku', efforts: ['low'] }],
   }),
   switchSessionConnection: (...args: unknown[]) => switchConnectionSpy(...args),
+  getConnections: async () => [],
   getRunEvents: (...args: unknown[]) => runEventsSpy(...args),
   getSessionEvent: (...args: unknown[]) => sessionEventSpy(...args),
   // The TODO panel beside the session: an empty list and a stream that says nothing
@@ -135,6 +136,7 @@ afterEach(() => {
   cancelQueuedSpy.mockClear();
   earlierSpy.mockClear();
   provideSpy.mockClear();
+  getSpy.mockReset();
   deliverablesSpy.mockClear();
   artifactUrlSpy.mockClear();
   projectFilesSpy.mockClear();
@@ -678,6 +680,36 @@ describe('AgentSessionView', () => {
     expect(screen.getAllByTitle(/^Remove f/)).toHaveLength(10);
   });
 
+  it('counts files still being read, and refuses a type or size the server would refuse', async () => {
+    const view = render(
+      <AgentSessionView
+        sessionId="sess-cap2"
+        session={{
+          id: 'sess-cap2', type: 'chat', status: 'idle',
+          createdAt: '2026-04-17T00:00:00.000Z', updatedAt: '2026-04-17T00:00:00.000Z', title: 'Cap chat', messages: [],
+        }}
+      />,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const fileInput = view.container.querySelector('input[type="file"]') as HTMLInputElement;
+    const pngs = (from: number) => Array.from({ length: 6 }, (_, i) => new File([new Uint8Array([i])], `f${from + i}.png`, { type: 'image/png' }));
+    const huge = new File([new Uint8Array([1])], 'huge.png', { type: 'image/png' });
+    Object.defineProperty(huge, 'size', { value: 9 * 1024 * 1024 });
+    const heic = new File([new Uint8Array([1])], 'photo.heic', { type: 'image/heic' });
+    await act(async () => {
+      // Two drops before either has been read.
+      fireEvent.change(fileInput, { target: { files: pngs(0) } });
+      fireEvent.change(fileInput, { target: { files: [...pngs(6), huge, heic] } });
+      for (let i = 0; i < 20 && screen.queryAllByTitle(/^Remove f/).length < 10; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+    });
+    expect(screen.getAllByTitle(/^Remove f/)).toHaveLength(10);
+    const error = screen.getByText(/Up to 10 files per message\./).textContent ?? '';
+    expect(error).toContain('huge.png is larger than 8 MB.');
+    expect(error).toContain('photo.heic: image/heic is not accepted.');
+  });
+
   it('settles the optimistic echo against the server message_user event without doubling', async () => {
     // The trap the shared reducer guards: the echo carries the SAME
     // attachments the server event will, so settlement matches on content
@@ -975,6 +1007,67 @@ describe('AgentSessionView', () => {
     expect(screen.getByText('Approve')).toBeTruthy();
     expect(screen.getByText('Reject')).toBeTruthy();
   });
+
+  it("sends a question's parameters as their types, and says which one is missing or cannot be read", async () => {
+    render(<AgentSessionView sessionId="sess-p" session={{
+      id: 'sess-p', type: 'workflow', status: 'waiting-input',
+      createdAt: '2026-11-26T00:00:00.000Z', updatedAt: '2026-11-26T00:00:00.000Z', title: 'Params', messages: [],
+    }} />);
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => {
+      pushEvent!({ type: 'human_input_required', data: {
+        prompt: 'How many rounds?',
+        options: [{ name: 'go', label: 'Go', requiredParams: [
+          { name: 'rounds', label: 'Rounds', type: 'number', required: true },
+          { name: 'angles', label: 'Angles', type: 'array' },
+        ] }],
+      } });
+    });
+    fireEvent.click(screen.getByText('Go'));
+    fireEvent.click(screen.getByText('Submit'));
+    expect(screen.getByRole('alert').textContent).toBe('Fill in Rounds.');
+    fireEvent.change(screen.getByLabelText('Rounds'), { target: { value: '3' } });
+    fireEvent.change(screen.getByLabelText('Angles'), { target: { value: '[' } });
+    fireEvent.click(screen.getByText('Submit'));
+    expect(screen.getByRole('alert').textContent).toMatch(/^Workflow parameter 'Angles' must be valid JSON \(array\)/);
+    expect(provideSpy).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Angles'), { target: { value: '["cost"]' } });
+    await act(async () => { fireEvent.click(screen.getByText('Submit')); });
+    expect(provideSpy).toHaveBeenCalledWith('sess-p', 'go', { rounds: 3, angles: ['cost'] });
+  });
+
+  it('shows the next question when it arrives before the answer request returns', async () => {
+    render(
+      <AgentSessionView
+        sessionId="sess-cc"
+        session={{
+          id: 'sess-cc', type: 'chat', status: 'running',
+          createdAt: '2026-11-26T00:00:00.000Z', updatedAt: '2026-11-26T00:00:00.000Z',
+          title: 'Several questions', messages: [],
+        }}
+      />,
+    );
+    await act(async () => { await Promise.resolve(); });
+    const question = (prompt: string) => ({
+      type: 'human_input_required',
+      data: { executionId: 'sess-cc', prompt, options: [{ name: 'o0', label: 'Yes' }, { name: 'o1', label: 'No' }] },
+    });
+    await act(async () => { pushEvent!(question('First question?')); });
+    expect(screen.getAllByText('First question?').length).toBeGreaterThan(0);
+
+    // The server settles the first answer and asks the second question on the
+    // stream before the POST that carried the answer has returned.
+    provideSpy.mockImplementationOnce(async () => {
+      pushEvent!({ type: 'human_input_received', data: {} });
+      pushEvent!(question('Second question?'));
+      return undefined;
+    });
+    await act(async () => { fireEvent.click(screen.getAllByText('Yes')[0]); });
+
+    expect(provideSpy).toHaveBeenCalledWith('sess-cc', 'o0', undefined);
+    expect(screen.getAllByText('Second question?').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Yes').length).toBeGreaterThan(0);
+  });
 });
 
 describe('AgentSessionView: messages to a busy chat', () => {
@@ -1085,17 +1178,24 @@ describe('AgentSessionView: opened at a window', () => {
   };
   const user = (seq: number, content: string) => ({ type: 'message_user', data: { content }, timestamp: `2026-11-24T10:${String(seq).padStart(2, '0')}:00.000Z`, seq });
   const texts = () => screen.getAllByTestId(/^msg-(user|assistant)$/).map((n) => n.textContent?.trim());
+  /** The server's order: the window marker, the replayed turns, then the end of the replay. */
+  const replayAtWindow = async (...events: Array<Record<string, unknown>>) => {
+    const { subscribeSession } = await import('../../src/lib/api');
+    vi.mocked(subscribeSession).mockImplementationOnce(async (_id, onEvent) => {
+      pushEvent = onEvent as typeof pushEvent;
+      for (const event of [{ type: 'replay_window', data: { fromSeq: 40 } }, ...events, { type: 'replay_complete', data: {} }]) {
+        onEvent(event as never);
+      }
+      return () => { pushEvent = null; };
+    });
+  };
 
   it('loads the turns before the window on request, keeping order and a live event that came meanwhile', async () => {
     let resolvePage: (page: Awaited<ReturnType<typeof earlierSpy>>) => void = () => {};
     earlierSpy.mockImplementationOnce(() => new Promise((resolve) => { resolvePage = resolve; }));
+    await replayAtWindow(user(40, 'latest question'), { type: 'message_assistant', data: { content: 'latest answer' }, seq: 41 });
     render(<AgentSessionView sessionId="sess-w" session={chat} />);
     await act(async () => { await Promise.resolve(); });
-    await act(async () => {
-      pushEvent!({ type: 'replay_window', data: { fromSeq: 40 } });
-      pushEvent!(user(40, 'latest question'));
-      pushEvent!({ type: 'message_assistant', data: { content: 'latest answer' }, seq: 41 });
-    });
     expect(texts()).toEqual(['latest question', 'latest answer']);
 
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Earlier messages not loaded — Load earlier' })); });
@@ -1120,9 +1220,9 @@ describe('AgentSessionView: opened at a window', () => {
 
   it('says why the earlier turns could not be loaded, and retries', async () => {
     earlierSpy.mockRejectedValueOnce(new Error('HTTP 502'));
+    await replayAtWindow(user(40, 'latest question'));
     render(<AgentSessionView sessionId="sess-w" session={chat} />);
     await act(async () => { await Promise.resolve(); });
-    await act(async () => { pushEvent!({ type: 'replay_window', data: { fromSeq: 40 } }); pushEvent!(user(40, 'latest question')); });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Earlier messages not loaded — Load earlier' })); });
     expect(within(screen.getByTestId('load-earlier')).getByRole('alert').textContent).toBe('Could not load earlier messages: HTTP 502');
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry' })); });
@@ -1172,5 +1272,135 @@ describe('AgentSessionView: reflection', () => {
     expect(screen.queryByTestId('reflect-button')).toBeNull();
     fireEvent.click(screen.getByRole('link', { name: 'Parser refactor' }));
     expect(open).toHaveBeenCalledWith('target');
+  });
+});
+
+describe("AgentSessionView: the session's state comes from the shared model", () => {
+  const chat = (over: Record<string, unknown> = {}) => ({
+    id: 'sess-s', type: 'chat' as const, status: 'idle' as const,
+    createdAt: '2026-11-26T00:00:00.000Z', updatedAt: '2026-11-26T00:00:00.000Z', title: 'State', messages: [],
+    ...over,
+  });
+  const push = async (...events: Array<{ type: string; data: unknown; seq?: number }>) => {
+    await act(async () => { for (const event of events) pushEvent!(event); });
+  };
+  const badge = () => screen.getByText(/^(idle|running|waiting-input|completed|interrupted|error)$/);
+
+  it('a Claude Code run that fails or is stopped reads as failed or stopped, not completed', async () => {
+    render(<AgentSessionView sessionId="sess-s" session={chat({ status: 'running', metadata: { externalProvider: 'claude-code' } })} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(badge().textContent).toBe('running');
+    await push({ type: 'error', data: { error: 'The CLI exited' } }, { type: 'done', data: { status: 'error' } });
+    expect(badge().textContent).toBe('error');
+    await push({ type: 'session_status', data: { status: 'running' } }, { type: 'done', data: { status: 'interrupted' } });
+    expect(badge().textContent).toBe('interrupted');
+  });
+
+  it('a native chat is running from its first token, so a move offers to carry the turn over', async () => {
+    render(<AgentSessionView sessionId="sess-s" session={chat({ metadata: { connectionId: 'a' } })} />);
+    await act(async () => { await Promise.resolve(); });
+    await push({ type: 'message_user', data: { content: 'go' } }, { type: 'token', data: { delta: 'Work' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Change Connection' }));
+    expect(await screen.findByText('Its running turn is stopped, and it carries on on the new connection.')).toBeTruthy();
+    await push({ type: 'message_assistant', data: { content: 'Working' } }, { type: 'done', data: { status: 'idle' } });
+    expect(screen.queryByText('Its running turn is stopped, and it carries on on the new connection.')).toBeNull();
+  });
+
+  it("looks up the chat's deliverables again at the end of every turn", async () => {
+    render(<AgentSessionView sessionId="sess-s" session={chat({ metadata: { projectDirectory: '/work/project' } })} />);
+    await screen.findByRole('button', { name: 'Deliverables (2)' });
+    const calls = deliverablesSpy.mock.calls.length;
+    for (const turn of [1, 2]) {
+      await push({ type: 'message_user', data: { content: `turn ${turn}` } }, { type: 'token', data: { delta: 'ok' } });
+      await push({ type: 'message_assistant', data: { content: 'ok' } }, { type: 'done', data: { status: 'idle' } });
+      await waitFor(() => expect(deliverablesSpy).toHaveBeenCalledTimes(calls + turn));
+    }
+  });
+
+  it('drops a question the replayed log left open when the server says nobody is waiting', async () => {
+    render(<AgentSessionView sessionId="sess-s" session={chat()} />);
+    await act(async () => { await Promise.resolve(); });
+    await push({ type: 'human_input_required', data: { prompt: 'Run the tests?', options: [{ name: 'yes', label: 'Yes' }] } });
+    expect(screen.getByText('Run the tests?')).toBeTruthy();
+    expect(screen.queryByTestId('chat-input')).toBeNull();
+    await push({ type: 'replay_complete', data: { status: 'idle' } });
+    expect(screen.queryByText('Run the tests?')).toBeNull();
+    expect(screen.getByTestId('chat-input')).toBeTruthy();
+  });
+
+  it("takes the goal the end of the replay reports, over the snapshot's", async () => {
+    render(<AgentSessionView sessionId="sess-s" session={chat()} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByRole('button', { name: /Set goal/ })).toBeTruthy();
+    await push({ type: 'replay_complete', data: { status: 'idle', goal: { text: 'Ship it', state: 'paused', setAt: '', updatedAt: '', reminders: 0, idleReminders: 0 } } });
+    expect(screen.getByRole('button', { name: /Goal · paused/ })).toBeTruthy();
+  });
+
+  it('shows the token count the shared model holds, in the header and the inspector', async () => {
+    render(<AgentSessionView sessionId="sess-s" session={chat({ type: 'workflow', status: 'running' })} />);
+    await act(async () => { await Promise.resolve(); });
+    await push({ type: 'token_usage_updated', data: { usage: { inputTokens: 70, outputTokens: 10, totalTokens: 80 }, maxContextSize: 100 } });
+    expect(screen.getAllByText('80 / 100 tk (80%)')).toHaveLength(2);
+    await push({ type: 'token_usage_updated', data: { kind: 'calibration_sample', usage: { totalTokens: 5 } } });
+    expect(screen.getAllByText('80 / 100 tk (80%)')).toHaveLength(2);
+  });
+
+  it("a finished workflow's output is offered from the stream, and from the snapshot of one that had finished", async () => {
+    const payload = JSON.stringify({ __output: { report: 'ready' }, __successMessage: 'Report written.' });
+    render(<AgentSessionView sessionId="sess-s" session={chat({ type: 'workflow', status: 'running' })} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByText('Report written.')).toBeNull();
+    await push({ type: 'workflow_completed', data: { result: { content: payload } } });
+    expect(screen.getByText('Report written.')).toBeTruthy();
+    expect(badge().textContent).toBe('completed');
+    cleanup();
+
+    render(<AgentSessionView sessionId="sess-s" session={chat({ type: 'workflow', status: 'completed', result: { content: payload } })} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.getByText('Report written.')).toBeTruthy();
+  });
+
+  it('follows a streamed answer down while the reader is at the bottom', async () => {
+    render(<AgentSessionView sessionId="sess-s" session={chat()} />);
+    await act(async () => { await Promise.resolve(); });
+    const transcript = screen.getByTestId('transcript');
+    let height = 500;
+    let top = 0;
+    Object.defineProperty(transcript, 'scrollHeight', { configurable: true, get: () => height });
+    Object.defineProperty(transcript, 'clientHeight', { configurable: true, get: () => 400 });
+    Object.defineProperty(transcript, 'scrollTop', { configurable: true, get: () => top, set: (value: number) => { top = value; } });
+    await push({ type: 'message_user', data: { content: 'long answer please' } }, { type: 'token', data: { delta: 'First line. ' } });
+    expect(top).toBe(500);
+    // The same bubble grows: no entry is added, and the view still follows it.
+    height = 900;
+    await push({ type: 'token', data: { delta: 'Many more lines. ' } });
+    expect(top).toBe(900);
+  });
+
+  it('says why a session could not be opened instead of calling it missing', async () => {
+    getSpy.mockImplementation(() => Promise.reject(new Error('401 Unauthorized')));
+    render(<AgentSessionView sessionId="sess-s" />);
+    expect((await screen.findByRole('alert')).textContent).toBe('401 Unauthorized');
+    expect(screen.queryByText('Session not found.')).toBeNull();
+  });
+
+  it('opened without a snapshot, as the app opens it: the replay lands first and the late snapshot does not undo it', async () => {
+    const { subscribeSession } = await import('../../src/lib/api');
+    let resolveSnapshot: (s: unknown) => void = () => {};
+    getSpy.mockImplementation(() => new Promise((resolve) => { resolveSnapshot = resolve; }));
+    vi.mocked(subscribeSession).mockImplementationOnce(async (_id, onEvent) => {
+      pushEvent = onEvent as typeof pushEvent;
+      onEvent({ type: 'message_user', data: { content: 'Earlier question' }, seq: 1 } as never);
+      onEvent({ type: 'token', data: { delta: 'Still answering' }, seq: 2 } as never);
+      onEvent({ type: 'replay_complete', data: { status: 'running' } } as never);
+      return () => { pushEvent = null; };
+    });
+    render(<AgentSessionView sessionId="sess-s" />);
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { resolveSnapshot(chat({ status: 'idle' })); });
+    expect(await screen.findByText('Earlier question')).toBeTruthy();
+    expect(screen.getByText(/Still answering/)).toBeTruthy();
+    // The replay said the turn is still going; the snapshot fetched before it ended does not unlock the composer.
+    expect(screen.getByTestId('stop-button')).toBeTruthy();
   });
 });

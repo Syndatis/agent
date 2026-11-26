@@ -50,7 +50,7 @@ vi.mock('../../src/lib/api', async (importOriginal) => ({
 }));
 
 // Imported after vi.mock above so the shell picks up the mocks.
-import { getDashboard, listProjects, type ProjectWithTasks } from '../../src/lib/api';
+import { getDashboard, getProjectOverview, listProjects, type ProjectWithTasks } from '../../src/lib/api';
 import { noSpeech } from '../../src/lib/speech';
 import { notificationStorageKey } from '../../src/lib/useCompletionNotifications';
 import { MobileApp } from '../../src/mobile/MobileApp';
@@ -118,7 +118,7 @@ describe('MobileApp', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Settings/ }));
     const manage = await screen.findByTestId('m-manage');
     expect(Array.from(manage.querySelectorAll('button')).map((b) => b.firstChild?.textContent)).toEqual([
-      'Connections', 'Personas', 'MCP servers', 'Workflow editor', 'Disk space', 'Self-improvement',
+      'Permission settings', 'Connections', 'Personas', 'MCP servers', 'Workflow editor', 'Disk space', 'Self-improvement',
     ]);
     fireEvent.click(screen.getByRole('button', { name: /^Connections/ }));
     expect(await screen.findByTestId('m-manage-connections')).toBeTruthy();
@@ -132,6 +132,9 @@ describe('MobileApp', () => {
     const rpg = { id: 'rpg', name: 'RPG engine', archived: false, builtin: false, createdAt: '', updatedAt: '', defaultDirectory: '/home/me/rpg', tasks: [task('default', 'Default'), task('combat', 'Combat')] };
     const archived = { ...rpg, id: 'old', name: 'Old thing', archived: true };
     vi.mocked(listProjects).mockResolvedValue([general, rpg, archived] as ProjectWithTasks[]);
+    const overview = vi.mocked(getProjectOverview).getMockImplementation()!;
+    // The project page reads the projects from the overview it loads anyway.
+    vi.mocked(getProjectOverview).mockImplementation(async (...args) => ({ ...(await overview(...args)), projects: [general, rpg, archived] as ProjectWithTasks[] }));
     try {
       render(<MobileApp detectSpeech={async () => noSpeech} />);
       fireEvent.click(screen.getByRole('button', { name: /^Projects/ }));
@@ -167,6 +170,7 @@ describe('MobileApp', () => {
       expect(await screen.findByTestId('mobile-projects')).toBeTruthy();
     } finally {
       vi.mocked(listProjects).mockResolvedValue([]);
+      vi.mocked(getProjectOverview).mockImplementation(overview);
     }
   });
 });

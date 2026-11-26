@@ -9,16 +9,15 @@
  * a session reads as lost history, so the fallbacks here are load-bearing and
  * need to be testable without an extension host.
  */
+import { GENERAL_PROJECT_ID, defaultTaskId } from '@syndatis-agent/session-view';
+
 import type { Project, ProjectWithTasks, Task } from '../api/types';
 
-/** Mirrors the server's built-in ids; see core's WorkspaceRegistry. */
-export const GENERAL_PROJECT_ID = 'general';
+export { GENERAL_PROJECT_ID, defaultTaskId };
+
+/** The server's built-in names; the ids come from session-view (core's WorkspaceRegistry). */
 const GENERAL_PROJECT_NAME = 'General';
 const DEFAULT_TASK_NAME = 'Default';
-
-export function defaultTaskId(projectId: string): string {
-  return `${projectId}:default`;
-}
 
 /** What the grouping needs of a session; the caller keeps the rest. */
 export interface ScopedSession {

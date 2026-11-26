@@ -2,30 +2,27 @@
   "name": "@syndatis-agent/testbench",
   "type": "module",
   "version": "1.0.0",
+  "private": true,
   "description": "Testing and benchmarking harness for Syndatis Agent workflows",
   "scripts": {
     "build": "tsc",
     "check-types": "tsc --noEmit",
     "lint": "eslint -c ../../eslint.config.cjs src",
-    "test": "pnpm build && node -e \"Promise.all([import('./dist/verifyNonTool.js'), import('./dist/verifyTool.js')])\"",
+    "test": "pnpm build && node dist/runAll.js",
+    "test:live": "pnpm build && node dist/runAll.js --live",
     "nontool": "pnpm build && node dist/verifyNonTool.js",
     "tool": "pnpm build && node dist/verifyTool.js",
     "clean": "rm -rf dist tsconfig.tsbuildinfo"
   },
   "dependencies": {
-    "@syndatis-agent/core": "workspace:*",
-    "tsconfig-paths": "^4.2.0"
+    "@syndatis-agent/core": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^26.1.0",
     "eslint": "^10.6.0",
-    "ts-node": "^10.9.2",
     "typescript": "^6.0.3"
   },
   "license": "MIT",
-  "publishConfig": {
-    "access": "public"
-  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/syndatis/agent.git",

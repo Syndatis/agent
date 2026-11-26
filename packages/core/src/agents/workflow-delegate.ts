@@ -210,11 +210,20 @@ export function createDelegateTools(
           error: `workflow '${workflow}' is not in this workflow's delegate catalogue. Allowed: ${allowedIds.join(', ') || '(none)'}.`,
         });
       }
-      const inputsRaw = args.inputs;
-      const inputs: Record<string, unknown> =
-        inputsRaw && typeof inputsRaw === 'object' && !Array.isArray(inputsRaw)
-          ? (inputsRaw as Record<string, unknown>)
-          : {};
+      // Models often send the object as a JSON string; read it rather than
+      // run the delegate with no inputs at all.
+      let inputsRaw = args.inputs;
+      if (typeof inputsRaw === 'string' && inputsRaw.trim()) {
+        try {
+          inputsRaw = JSON.parse(inputsRaw);
+        } catch {
+          return JSON.stringify({ ok: false, error: '`inputs` must be an object (or a JSON object string).' });
+        }
+      }
+      if (inputsRaw !== undefined && inputsRaw !== null && inputsRaw !== '' && (typeof inputsRaw !== 'object' || Array.isArray(inputsRaw))) {
+        return JSON.stringify({ ok: false, error: '`inputs` must be an object keyed by the delegate\'s input parameter names.' });
+      }
+      const inputs: Record<string, unknown> = (inputsRaw as Record<string, unknown> | undefined | null) || {};
       try {
         const result = await context.spawn(workflow, inputs);
         return JSON.stringify(result);

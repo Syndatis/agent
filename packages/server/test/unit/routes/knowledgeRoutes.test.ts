@@ -9,6 +9,7 @@ import request from 'supertest';
 import type { Mock } from 'vitest';
 
 import { createKnowledgeRouter, type KnowledgeRouterOptions } from '../../../src/routes/knowledgeRoutes.js';
+import { errorHandler } from '../../../src/server/errorHandler.js';
 import type { SweepOutcome, WeeklyOutcome } from '../../../src/services/KnowledgeConsolidation.js';
 
 /**
@@ -30,6 +31,8 @@ const kb = {
   add: vi.fn(),
 };
 const openKnowledgeBase = vi.fn();
+/** A refusal as the knowledge base throws one: its status on the error. */
+const refusal = (status: number, message: string) => Object.assign(new Error(message), { status });
 
 vi.mock('@syndatis-agent/core/services', async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>();
@@ -62,6 +65,7 @@ function buildApp(authenticated = true, options: KnowledgeRouterOptions = {}): e
   };
   app.use(stubSession);
   app.use('/api/knowledge', createKnowledgeRouter(options));
+  app.use(errorHandler);
   return app;
 }
 
@@ -223,9 +227,21 @@ describe('knowledgeRoutes', () => {
     });
 
     test('a superseded entry answers 409, not 500', async () => {
-      kb.update.mockRejectedValue(new Error('Entry e1 is superseded by e2; update the current version instead.'));
+      kb.update.mockRejectedValue(refusal(409, 'Entry e1 is superseded by e2; update the current version instead.'));
       const res = await request(buildApp()).patch('/api/knowledge/entries/e1').send({ reason: 'fix' });
       expect(res.status).toBe(409);
+    });
+
+    test("the base's own refusals are the caller's mistake, its failures are not", async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      kb.update.mockRejectedValueOnce(refusal(400, 'content is required.'));
+      const missing = await request(buildApp()).patch('/api/knowledge/entries/e1').send({ reason: 'fix' });
+      expect([missing.status, missing.body.error]).toEqual([400, 'content is required.']);
+      kb.update.mockRejectedValueOnce(refusal(404, "No knowledge entry 'e9'."));
+      expect((await request(buildApp()).patch('/api/knowledge/entries/e9').send({ reason: 'fix' })).status).toBe(404);
+      kb.update.mockRejectedValueOnce(new Error('engine connection reset'));
+      const broken = await request(buildApp()).patch('/api/knowledge/entries/e1').send({ reason: 'fix' });
+      expect([broken.status, broken.body.error]).toEqual([500, 'An internal server error occurred.']);
     });
   });
 

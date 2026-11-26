@@ -54,118 +54,30 @@
   white-space: nowrap;
 }
 
-.generatorToggle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 12px;
-  color: var(--text-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: var(--radius-md);
-  cursor: pointer;
-  transition: all 0.2s;
-  flex-shrink: 0;
-}
-
-.generatorToggle svg {
-  width: 16px;
-  height: 16px;
-}
-
-.generatorToggle:hover {
-  @apply text-[var(--text-primary)];
-  @apply bg-[var(--bg-primary)];
-}
-
-.generatorToggle.active {
-  @apply bg-[var(--primary)];
-  @apply text-[var(--text-primary)];
-  border-color: var(--primary);
-}
-
-.toggleText {
-  font-size: var(--fs-sm);
-  font-weight: 600;
-}
-
-.errorBanner {
-  background-color: var(--error-bg);
-  border: 1px solid var(--error-border);
-  color: var(--error-text);
-  padding: 8px 12px;
-  border-radius: var(--radius-md);
-  margin: 8px 16px 0;
-}
-
 .content {
   flex: 1;
   min-height: 0;
   overflow: hidden;
 }
 
-.editorContent {
-  height: 100%;
-  display: flex;
-}
-
-/* Form section layouts */
 .formSection {
   height: 100%;
   overflow-y: auto;
 }
 
-.formFull {
-  width: 100%;
-}
-
-.formWithGenerator {
-  width: 50%;
-  border-right: 1px solid var(--border-color);
-}
-
-/* The generator pads itself. */
-.generatorSection {
-  width: 50%;
-  padding: 0;
-  overflow-y: auto;
-}
-
-/* Responsive adjustments */
-@media (max-width: 1200px) {
-  .editorContent {
-    flex-direction: column;
-  }
-
-  .formWithGenerator {
-    width: 100%;
-    border-right: none;
-    border-bottom: 1px solid var(--border-color);
-  }
-
-  .generatorSection {
-    width: 100%;
-  }
-}
-
-/* Custom scrollbar for sections */
-.formSection::-webkit-scrollbar,
-.generatorSection::-webkit-scrollbar {
+.formSection::-webkit-scrollbar {
   width: 8px;
 }
 
-.formSection::-webkit-scrollbar-track,
-.generatorSection::-webkit-scrollbar-track {
+.formSection::-webkit-scrollbar-track {
   background-color: #1f2937;
 }
 
-.formSection::-webkit-scrollbar-thumb,
-.generatorSection::-webkit-scrollbar-thumb {
+.formSection::-webkit-scrollbar-thumb {
   @apply bg-[var(--bg-secondary)];
   @apply rounded;
 }
 
-.formSection::-webkit-scrollbar-thumb:hover,
-.generatorSection::-webkit-scrollbar-thumb:hover {
+.formSection::-webkit-scrollbar-thumb:hover {
   @apply bg-[var(--bg-primary)];
 }

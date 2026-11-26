@@ -13,7 +13,7 @@ import * as vscode from 'vscode';
 
 import type { SyndatisClient } from '../api/client';
 import { ApiError, type ProjectWithTasks, type Task, type WorkspaceScope } from '../api/types';
-import { logInfo } from '../log';
+import { logInfo, showError } from '../log';
 import type { ServerLink } from '../server-link';
 import { GENERAL_PROJECT_ID, defaultTaskId } from '../views/session-grouping';
 import { ProjectItem, SessionItem, TaskItem } from '../views/sessions-tree';
@@ -99,12 +99,8 @@ export async function setProjectDirectory({ link, refresh }: WorkspaceCommandDep
 }
 
 /**
- * New task, from a project row, a task row (a sibling), or from nowhere.
- *
- * "From nowhere" is the command palette, and it used to return silently
- * because the handler wanted a row it had not been given — the command was
- * listed and did nothing. Asking which project is the obvious answer, and it
- * is also what makes the palette a usable way in.
+ * New task, from a project row, a task row (a sibling), or from the command
+ * palette, where no row is given and the user is asked which project.
  */
 export async function createTask(
   { link, refresh }: WorkspaceCommandDeps,
@@ -202,14 +198,27 @@ export async function setArchived(
 // ---- deleting --------------------------------------------------------------
 
 /**
+ * Whether a refused deletion can be forced: the knowledge base could not be
+ * reached (refused up front, or its purge was the step that failed with
+ * nothing removed yet). `force=1` skips the knowledge base and nothing else,
+ * so a 503 from the rules file or the TODO store is not offered it.
+ */
+export function knowledgeBlocksDeletion(err: unknown): boolean {
+  if (!(err instanceof ApiError) || err.status !== 503) return false;
+  const body = (err.body ?? {}) as { error?: unknown; deletion?: { failed?: { step?: unknown } } };
+  if (body.deletion?.failed?.step === 'knowledge') return true;
+  return typeof body.error === 'string' && body.error.startsWith('The knowledge base is unavailable');
+}
+
+/**
  * Delete a project or task after a modal confirmation that spells out what
  * goes and what stays.
  *
- * A 503 means the knowledge base could not be reached, so its entries would
- * outlive the scope and be inherited by the next project of the same name.
- * The server refuses rather than deleting quietly, and the only way past it
- * is a SECOND confirmation naming that consequence — forcing silently would
- * make the server's caution pointless.
+ * When the knowledge base cannot be reached its entries would outlive the
+ * scope and be inherited by the next project of the same name. The server
+ * refuses rather than deleting quietly, and the only way past it is a SECOND
+ * confirmation naming that consequence — forcing silently would make the
+ * server's caution pointless.
  */
 export async function remove(
   { link, refresh }: WorkspaceCommandDeps,
@@ -241,15 +250,15 @@ export async function remove(
 
   const del = (force: boolean) =>
     scope.kind === 'project'
-      ? client.deleteProject(scope.id, force)
-      : client.deleteTask(scope.id, force);
+      ? client.deleteProject(scope.id, { force })
+      : client.deleteTask(scope.id, { force });
 
   try {
     report(scope.kind, scope.name, await del(false));
     refresh();
     return;
   } catch (err) {
-    if (!(err instanceof ApiError) || err.status !== 503) {
+    if (!(err instanceof ApiError) || !knowledgeBlocksDeletion(err)) {
       showError(`delete the ${scope.kind}`, err);
       return;
     }
@@ -298,7 +307,7 @@ export async function moveSession(
  *
  * Returns undefined when the user escapes either step.
  */
-export async function pickScope(
+async function pickScope(
   client: SyndatisClient,
   opts: { title: string; current?: Partial<WorkspaceScope> } = { title: 'Project' },
 ): Promise<WorkspaceScope | undefined> {
@@ -525,9 +534,4 @@ async function run(action: string, refresh: () => void, work: () => Promise<unkn
   } catch (err) {
     showError(action, err);
   }
-}
-
-function showError(action: string, err: unknown): void {
-  const detail = err instanceof Error ? err.message : String(err);
-  vscode.window.showErrorMessage(`Syndatis: could not ${action} — ${detail}`);
 }

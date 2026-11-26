@@ -6,12 +6,12 @@
  *   artifacts files <id>                              what one holds
  *   artifacts delete <id> [-y]                        delete it and everything in it
  */
+import type { ArtifactScope } from '@syndatis-agent/api-client';
 import chalk from 'chalk';
 import { Command } from 'commander';
 
 import { clientFor, confirmed, print, runAction, withServerOptions, type ServerOptions } from '../lib/server-command.js';
 import { formatArtifactFiles, formatArtifacts } from '../lib/views.js';
-import type { ArtifactScope } from '../lib/wire-types.js';
 
 interface ListOptions extends ServerOptions {
   scope?: string;

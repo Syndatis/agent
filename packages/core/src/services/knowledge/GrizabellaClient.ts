@@ -9,12 +9,16 @@
  * initialize handshake gets its own long timeout. Connection is lazy: nothing
  * is spawned until the first call.
  */
+import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 
 import { childProcessOf, reapChild, withParentDeathSignal } from '../../lib/child-reaper.js';
 import { MCP_STDIO_MAX_MESSAGE_BYTES } from '../../lib/mcp-transport.js';
 
+import { processIsAlive, releaseLockFile, takeLockFile, type LockHolder } from './lock-file.js';
 import type {
   KnowledgeStore,
   RelationQuery,
@@ -47,9 +51,9 @@ export interface GrizabellaClientOptions {
 const DEFAULT_STARTUP_TIMEOUT_MS = 10 * 60_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 5 * 60_000;
 /**
- * Twice the bound for other MCP servers: the engine answers a query with
- * every entry, ~34 MiB at ~500 entries (2026-10-23), and the base grows.
- * The SDK's own 10 MiB cap killed it on every start after the 1.32 upgrade.
+ * Twice the bound for other MCP servers: an engine that cannot project
+ * columns answers a listing with every entry whole, tens of megabytes on a
+ * large base, and the SDK's own 10 MiB default would kill the connection.
  */
 const DEFAULT_MAX_MESSAGE_BYTES = 2 * MCP_STDIO_MAX_MESSAGE_BYTES;
 
@@ -64,6 +68,10 @@ export class GrizabellaClient implements KnowledgeStore {
   private transport: StdioClientTransport | null = null;
   private connecting: Promise<Client> | null = null;
   private connections = 0;
+  /** Bumped by `close()`, so a spawn still starting when it ran stops its engine instead of installing it. */
+  private generation = 0;
+  /** This client's claim on the database's engine lock while it has an engine running. */
+  private lockToken: string | null = null;
 
   constructor(private readonly options: GrizabellaClientOptions) {}
 
@@ -71,13 +79,39 @@ export class GrizabellaClient implements KnowledgeStore {
   async connect(): Promise<Client> {
     if (this.client) return this.client;
     if (this.connecting) return this.connecting;
-    this.connecting = this.spawn().finally(() => {
+    this.connecting = this.spawn(this.generation).finally(() => {
       this.connecting = null;
     });
     return this.connecting;
   }
 
-  private async spawn(): Promise<Client> {
+  private async spawn(generation: number): Promise<Client> {
+    // Two engines on one database corrupt it, and a second process (a
+    // desktop sidecar beside the shared server, a CLI run) would start one.
+    const lockFile = engineLockPath(this.options.dbPath);
+    const token = randomUUID();
+    acquireEngineLock(lockFile, token);
+    let started = false;
+    try {
+      const { client, transport } = await this.start();
+      if (generation !== this.generation) {
+        // close() ran while the engine was starting: nobody would own it.
+        await this.stopEngine(client, transport);
+        throw new Error('The knowledge base was closed while its engine was starting.');
+      }
+      this.client = client;
+      this.transport = transport;
+      this.lockToken = token;
+      this.connections += 1;
+      started = true;
+      return client;
+    } finally {
+      if (!started) releaseEngineLock(lockFile, token);
+    }
+  }
+
+  /** Launch the engine and complete the MCP handshake. */
+  private async start(): Promise<{ client: Client; transport: StdioClientTransport }> {
     const args = [
       ...(this.options.args ?? []),
       '--db-path',
@@ -113,16 +147,40 @@ export class GrizabellaClient implements KnowledgeStore {
         timeout: this.options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS,
       });
     } catch (err) {
-      try { await transport.close(); } catch { /* already gone */ }
+      // A handshake that timed out leaves an engine that may still finish
+      // starting and open the database: reap it, not just its pipes.
+      await this.stopEngine(client, transport);
       throw new Error(
         `Could not start the Grizabella MCP server (\`${this.options.command}\`): ` +
         `${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    this.client = client;
-    this.transport = transport;
-    this.connections += 1;
-    return client;
+    return { client, transport };
+  }
+
+  /** Close a client and make sure its engine process is gone. */
+  private async stopEngine(client: Client, transport: StdioClientTransport | null): Promise<void> {
+    // Grab the child BEFORE closing: the SDK clears its own handle on exit.
+    const child = childProcessOf(transport);
+    try { await client.close(); } catch { /* best effort */ }
+    try { await transport?.close(); } catch { /* already gone */ }
+    // Closing the pipes is not enough — grizabella-mcp keeps running on EOF.
+    await reapChild(child);
+  }
+
+  /** Stop this client's engine if `client` is still the current one, and give up the lock. */
+  private async drop(client: Client): Promise<void> {
+    if (this.client !== client) return;
+    const transport = this.transport;
+    const token = this.lockToken;
+    this.client = null;
+    this.transport = null;
+    this.lockToken = null;
+    try {
+      await this.stopEngine(client, transport);
+    } finally {
+      if (token) releaseEngineLock(engineLockPath(this.options.dbPath), token);
+    }
   }
 
   /** Whether `find_objects` takes `properties`; false once an older engine refused it. */
@@ -132,18 +190,12 @@ export class GrizabellaClient implements KnowledgeStore {
     return this.connections;
   }
 
+  /** Stop the engine, including one still starting (it is stopped once its handshake ends). */
   async close(): Promise<void> {
-    const client = this.client;
-    const transport = this.transport;
-    this.client = null;
-    this.transport = null;
-    // Grab the child BEFORE closing: the SDK clears its own handle on exit.
-    const child = childProcessOf(transport);
-    if (client) {
-      try { await client.close(); } catch { /* best effort */ }
-    }
-    // Closing the pipes is not enough — grizabella-mcp keeps running on EOF.
-    await reapChild(child);
+    this.generation += 1;
+    const connecting = this.connecting;
+    if (this.client) await this.drop(this.client);
+    if (connecting) await connecting.catch(() => undefined);
   }
 
   /** Call one server tool and return its payload as plain JSON. */
@@ -158,8 +210,9 @@ export class GrizabellaClient implements KnowledgeStore {
       )) as ToolResult;
     } catch (err) {
       // A dead server (crashed, killed) must not poison every later call:
-      // drop the client so the next call respawns.
-      if (isTransportFailure(err)) await this.close();
+      // drop the client so the next call respawns. Only this one: another
+      // call may already have replaced it.
+      if (isTransportFailure(err)) await this.drop(client);
       throw err;
     }
     if (result.isError) {
@@ -175,6 +228,11 @@ export class GrizabellaClient implements KnowledgeStore {
 
   async createObjectType(def: StoreObjectTypeDef): Promise<void> {
     await this.call('create_object_type', { object_type_def: def });
+  }
+
+  async listRelationTypes(): Promise<string[]> {
+    const defs = await this.call<Array<{ name: string }> | null>('list_relation_types', {});
+    return (defs ?? []).map((d) => d.name);
   }
 
   async createRelationType(def: StoreRelationTypeDef): Promise<void> {
@@ -203,9 +261,8 @@ export class GrizabellaClient implements KnowledgeStore {
 
   /**
    * Every object of a type, cut down to `columns`. Grizabella 0.8.1 returns
-   * only those (2 MB in 0.5 s at 6,000 entries, against 36 MB in 55 s for
-   * whole rows, 2026-10-24); an older engine refuses the argument, and its
-   * rows cross the pipe whole and are cut here.
+   * only those, a small fraction of the whole rows; an older engine refuses
+   * the argument, and its rows cross the pipe whole and are cut here.
    */
   async listMetadata(typeName: string, columns: string[]): Promise<StoreObject[]> {
     if (this.projects) {
@@ -247,18 +304,12 @@ export class GrizabellaClient implements KnowledgeStore {
     return query.limit !== undefined ? relations.slice(0, query.limit) : relations;
   }
 
-  async findSimilar(
-    embeddingName: string,
-    queryText: string,
-    limit: number,
-    filterCondition?: string,
-  ): Promise<StoreObject[]> {
+  async findSimilar(embeddingName: string, queryText: string, limit: number): Promise<StoreObject[]> {
     const args: Record<string, unknown> = {
       embedding_definition_name: embeddingName,
       query_text: queryText,
       limit,
     };
-    if (filterCondition) args.filter_condition = filterCondition;
     return (await this.call<StoreObject[] | null>('find_similar_by_embedding', { args })) ?? [];
   }
 }
@@ -297,6 +348,40 @@ function textOf(result: ToolResult): string {
 function isTransportFailure(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err);
   return /not connected|closed|EPIPE|ECONNRESET|transport/i.test(message);
+}
+
+/** `<db>.engine.lock`, beside the database folder: who runs the engine on it. */
+export function engineLockPath(dbPath: string): string {
+  const resolved = path.resolve(dbPath);
+  return path.join(path.dirname(resolved), `${path.basename(resolved)}.engine.lock`);
+}
+
+interface EngineLockHolder extends LockHolder {
+  token: string;
+  at: string;
+}
+
+/**
+ * Take the database's engine lock, or throw naming the process that holds
+ * it. A lock whose process is gone, or one an earlier client of this process
+ * left, is taken over.
+ */
+function acquireEngineLock(file: string, token: string): void {
+  const result = takeLockFile<EngineLockHolder>(
+    file,
+    { pid: process.pid, token, at: new Date().toISOString() },
+    (held) => !processIsAlive(held.pid),
+  );
+  if (result.taken) return;
+  throw new Error(
+    `Another process (pid ${result.holder?.pid ?? 'unknown'}) runs the knowledge engine on this database, and two ` +
+    `engines on one database corrupt it. If that process is not a Syndatis server, delete ${file}.`,
+  );
+}
+
+/** Give the lock up, if it is still the one `token` took. */
+function releaseEngineLock(file: string, token: string): void {
+  releaseLockFile<EngineLockHolder>(file, (held) => held.token === token);
 }
 
 function filterEnv(env: NodeJS.ProcessEnv): Record<string, string> {

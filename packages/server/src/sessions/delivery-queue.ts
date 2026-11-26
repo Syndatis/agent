@@ -35,7 +35,7 @@ export interface PendingDelivery extends QueuedMessage {
 }
 
 /** Why a message left the queue without being delivered. */
-export type UnqueueReason = 'cancelled' | 'stopped' | 'failed';
+type UnqueueReason = 'cancelled' | 'stopped' | 'failed';
 
 export class DeliveryQueue {
   private items: PendingDelivery[] = [];
@@ -110,6 +110,18 @@ export class DeliveryQueue {
     const { files: _files, ...shown } = item;
     this.emit({ type: 'message_queued', data: shown as unknown as Record<string, unknown> });
   }
+}
+
+/** How a reflection chat's message is introduced to the agent; the transcript keeps the text as sent. */
+export const REFLECTION_NOTE = '[A note from a reflection chat the user opened on this conversation]';
+
+/** What a delivered message's transcript record says of where it came from: its queue entry, and a reflection's origin. */
+export function deliveryMarks(delivered: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!delivered) return {};
+  return {
+    ...(delivered.queueId ? { queueId: delivered.queueId, delivery: delivered.delivery } : {}),
+    ...(delivered.from ? { from: delivered.from } : {}),
+  };
 }
 
 /** The transcript record of a message delivered from the queue. */

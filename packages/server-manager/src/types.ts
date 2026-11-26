@@ -24,7 +24,10 @@ export interface Status {
   message: string | null;
   logFile: string;
   canStart: boolean;
-  /** Ours only because a previous manager died without reaping it. */
+  /**
+   * Ours, but not this app's child: a previous manager died without reaping
+   * it, or our server restarted itself into a detached replacement.
+   */
   reclaimed: boolean;
 }
 
@@ -37,9 +40,19 @@ export interface Settings {
   autostart: boolean;
 }
 
+/** A key just minted: the one time its full value is handed out. */
 export interface ApiKey {
   id: number;
   key: string;
+  creationDate: string;
+  description: string | null;
+  status: string;
+}
+
+/** A key as the listing has it: `hint` is its first and last characters. */
+export interface ApiKeyListing {
+  id: number;
+  hint: string;
   creationDate: string;
   description: string | null;
   status: string;

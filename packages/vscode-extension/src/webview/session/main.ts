@@ -16,6 +16,7 @@ import {
   stepMeter,
   initialState,
   pushOptimisticUser,
+  removeOptimisticUser,
   seedFromSnapshot,
   visibleEntries,
   type Entry,
@@ -26,11 +27,13 @@ import {
   type ToolCallEntry,
   type ViewState,
   sessionKindLabel,
+  todoCallList,
+  todoTitlesByList,
   type DeliveryMode,
+  type TodoSyncState,
 } from '@syndatis-agent/session-view';
 
-import type { TodoSyncState } from '../../todo/todo-sync';
-import { todoCallList, todoTitlesByList } from '../../todo/todo-tree';
+import { goalStateLabel, reflectionTargetOf } from '../../session-capabilities';
 import { escapeHtml, renderMarkdown } from '../markdown';
 import { getVsCodeApi } from '../vscode-api';
 
@@ -38,8 +41,8 @@ import { composerFacts, deliveryBadgesHtml, queuedStripHtml, steerToggleTitle } 
 import { openDisclosures, restoreDisclosures, toggleDisclosure } from './disclosures';
 import { revealGroup, setAllCollapsed, setGroupCollapsed, setSubtreeCollapsed } from './groups';
 import { OUTLINE_ROOT_KEY, buildOutlineTree, outlineHtml, outlineKeys, type OutlineNode } from './outline';
-import { reflectionBannerHtml, reflectionTargetOf, reflectionsLabel } from './reflection';
-import { runBodyHtml } from './run-view';
+import { reflectionBannerHtml, reflectionsLabel } from './reflection';
+import { groupLabel, runBodyHtml } from './run-view';
 import {
   goalPillLabel,
   headerFacts,
@@ -61,6 +64,8 @@ const rendered = new Map<string, string>();
 const groupBoxes = new Map<string, HTMLElement>();
 /** Group keys the user collapsed; persists across renders. */
 const collapsedGroups = new Set<string>();
+/** Last HTML written into each box header, so an unchanged header is left alone. */
+const renderedHeaders = new WeakMap<HTMLElement, string>();
 let frame: number | undefined;
 
 /**
@@ -311,8 +316,16 @@ window.addEventListener('message', (event: MessageEvent) => {
       scheduleRender();
       return;
     }
+    case 'sent': {
+      // Accepted: nothing to give back any more.
+      pendingSends.delete(String(msg.sendId ?? ''));
+      return;
+    }
     case 'action-failed': {
       state.sending = false;
+      if (msg.action === 'send') restoreFailedSend(String(msg.sendId ?? ''));
+      // A failed answer: the question is still open, so the form comes back.
+      if (msg.action === 'input' && !state.awaitingInput && lastAnswered) state.awaitingInput = lastAnswered;
       scheduleRender();
       return;
     }
@@ -705,6 +718,16 @@ els.attachmentChips.addEventListener('click', (e: MouseEvent) => {
   }
 });
 
+/** A message sent and not yet accepted: what to put back in the composer if the send fails. */
+interface PendingSend {
+  content: string;
+  attachments: SessionAttachment[];
+  /** The echoed transcript entry, when the message was echoed. */
+  entryId?: string;
+}
+const pendingSends = new Map<string, PendingSend>();
+let sendCounter = 0;
+
 function submitMessage(): void {
   const content = els.input.value.trim();
   const facts = composerFacts(state, deliveryMode, pendingAttachments.length > 0);
@@ -716,6 +739,8 @@ function submitMessage(): void {
   pendingAttachments = [];
   attachNote = undefined;
   renderAttachmentChips();
+  const sendId = `send-${++sendCounter}`;
+  const pending: PendingSend = { content, attachments };
   if (facts.steerable) {
     // A busy chat holds the message (the strip above shows it) until it is
     // delivered: no echo. Steering is for one message; the next is queued.
@@ -723,11 +748,30 @@ function submitMessage(): void {
   } else {
     const images = attachments.filter((a) => a.mimeType.startsWith('image/'));
     const audio = attachments.filter((a) => a.mimeType.startsWith('audio/'));
-    pushOptimisticUser(state, content, { images, audio });
+    pending.entryId = pushOptimisticUser(state, content, { images, audio });
   }
+  pendingSends.set(sendId, pending);
   // A chat that turned busy before this pane heard of it queues the message rather than refusing it.
-  vscode.postMessage({ type: 'send', content, attachments, ...(facts.delivery ? { delivery: facts.delivery } : {}) });
+  vscode.postMessage({ type: 'send', sendId, content, attachments, ...(facts.delivery ? { delivery: facts.delivery } : {}) });
   scheduleRender();
+}
+
+/**
+ * The server refused a message: take its echo out of the transcript and put
+ * its text and files back in the composer, ahead of anything typed since.
+ */
+function restoreFailedSend(sendId: string): void {
+  const pending = pendingSends.get(sendId);
+  if (!pending) return;
+  pendingSends.delete(sendId);
+  if (pending.entryId) removeOptimisticUser(state, pending.entryId);
+  const typed = els.input.value;
+  els.input.value = typed.trim() ? `${pending.content}\n${typed}` : pending.content;
+  autoGrow();
+  if (pending.attachments.length) {
+    pendingAttachments = [...pending.attachments, ...pendingAttachments].slice(0, MAX_ATTACHMENTS);
+    renderAttachmentChips();
+  }
 }
 
 function autoGrow(): void {
@@ -771,7 +815,7 @@ function renderOutline(): void {
   lastOutline = buildOutlineTree(
     els.transcript,
     {
-      labelOf: (key) => state.groupLabels[key] ?? deriveGroupLabel(key),
+      labelOf: (key) => groupLabel(state, key),
       tallyOf: (box) => box.querySelector(':scope > .group-header .group-meter, :scope > .group-header .group-count')?.textContent ?? '',
     },
     {
@@ -837,7 +881,8 @@ function renderHeader(): void {
   if (facts.showGoal) {
     const label = goalPillLabel(facts.goal);
     if (els.goal.textContent !== label) els.goal.textContent = label;
-    els.goal.dataset.state = facts.goal ? (facts.goal.state === 'on' && facts.goal.stoppedAt ? 'held' : facts.goal.state) : 'none';
+    const goalState = facts.goal ? goalStateLabel(facts.goal) : 'none';
+    els.goal.dataset.state = goalState === 'on hold' ? 'held' : goalState;
     els.goal.title = facts.goal
       ? `${facts.goal.text}${facts.goal.outcome ? `\n\n${facts.goal.outcome}` : ''}`
       : 'Give this chat a goal it keeps working toward';
@@ -1028,7 +1073,7 @@ function refreshGroupHeaders(): void {
     const body = box.querySelector('.group-body') as HTMLElement;
     const count = body.querySelectorAll(':scope > .entry, :scope > .group').length;
     const collapsed = box.classList.contains('collapsed');
-    const label = state.groupLabels[key] ?? deriveGroupLabel(key);
+    const label = groupLabel(state, key);
     // A looped state carries an X-of-Y meter instead of a bare child count, so a
     // 49-source sweep reads as "12 / 49" on one box rather than 49 boxes.
     const meter = stepMeter(state, key);
@@ -1037,7 +1082,7 @@ function refreshGroupHeaders(): void {
           meter.total !== undefined ? `${meter.completed} / ${meter.total}` : `×${meter.completed}`
         }</span>`
       : `<span class="group-count">${count}</span>`;
-    header.innerHTML =
+    const html =
       `<span class="group-caret">${collapsed ? '▸' : '▾'}</span>` +
       `<span class="group-label">${escapeHtml(label)}</span>` +
       tally +
@@ -1045,13 +1090,11 @@ function refreshGroupHeaders(): void {
       `<button class="group-tool" data-act="collapse" title="Collapse this box and everything inside it">⊟</button>` +
       `<button class="group-tool" data-act="expand" title="Expand this box and everything inside it">⊞</button>` +
       `</span>`;
+    // Rewriting every header each frame would replace a button under the pointer mid-click.
+    if (renderedHeaders.get(header) === html) continue;
+    renderedHeaders.set(header, html);
+    header.innerHTML = html;
   }
-}
-
-/** Fallback label for a group key with no registered display name. */
-function deriveGroupLabel(key: string): string {
-  const slash = key.lastIndexOf('/');
-  return slash === -1 ? key : key.slice(slash + 1);
 }
 
 /**
@@ -1261,6 +1304,9 @@ function stringifyArgs(args: unknown): string {
   return Object.keys(rest).length === 0 ? '' : stringify(rest);
 }
 
+/** The question last answered from the form, put back if the answer fails. */
+let lastAnswered: ViewState['awaitingInput'];
+
 function renderHumanInput(): void {
   const request = state.awaitingInput;
   // Iterative workflows answer their HumanInTheLoop through the composer,
@@ -1268,6 +1314,8 @@ function renderHumanInput(): void {
   if (!request || state.iterative) {
     els.humanInput.setAttribute('hidden', '');
     els.humanInput.innerHTML = '';
+    // The same question asked again (a review loop) must draw the form again.
+    delete els.humanInput.dataset.key;
     return;
   }
 
@@ -1331,6 +1379,7 @@ function renderHumanInput(): void {
         option: option.name,
         params: fields.length > 0 ? payload : undefined,
       });
+      lastAnswered = request;
       state.awaitingInput = undefined;
       state.sending = true;
       scheduleRender();

@@ -5,8 +5,8 @@ import OpenAILLMExecutor from '../../src/classes/OpenAILLMExecutor.js';
 /**
  * Streaming stall watchdog (OpenAILLMExecutor.doExecPromptStreaming).
  *
- * Regression tests for the two observed silent workflow hangs (StepFun
- * remote stall; Lemonade StreamingProxy wedge): an SSE stream that goes
+ * Regression tests for silent workflow hangs (a remote stall, a proxy that
+ * stops forwarding): an SSE stream that goes
  * quiet mid-body blocked `for await` forever because nothing in the HTTP
  * stack times out an in-flight streamed response. The watchdog must abort
  * a quiet stream, surface a loud [STREAM_STALL] error (after retries),
@@ -90,7 +90,7 @@ describe('OpenAILLMExecutor streaming stall watchdog', () => {
     // run in milliseconds. Instance fields, so per-test overrides work.
     (executor as any).streamStallTimeoutMs = 150;
     (executor as any).streamFirstChunkTimeoutMs = 300;
-    (executor as any).MAX_RETRIES = 0;
+    executor.setRetryPolicy({ maxRetries: 0, initialDelay: 0, maxDelay: 0, backoffMultiplier: 1, useJitter: false });
   });
 
   it('aborts a stream that goes quiet mid-body and raises [STREAM_STALL]', async () => {
@@ -124,8 +124,7 @@ describe('OpenAILLMExecutor streaming stall watchdog', () => {
   });
 
   it('retries a stalled attempt and succeeds on the next one', async () => {
-    (executor as any).MAX_RETRIES = 1;
-    (executor as any).INITIAL_RETRY_DELAY = 1;
+    executor.setRetryPolicy({ maxRetries: 1, initialDelay: 1, maxDelay: 1, backoffMultiplier: 1, useJitter: false });
 
     let attempt = 0;
     (executor as any).openai = {
@@ -168,9 +167,8 @@ describe('OpenAILLMExecutor streaming stall watchdog', () => {
       // Trip the executor's own abort signal (what requestInterrupt does).
       setTimeout(() => (executor as any).abortController?.abort(), 50);
 
-      // Observed live before the fix: with the SDK ending the iterator, an
-      // interrupt fell out of the loop as a completed turn — a blank
-      // assistant message and status idle instead of the stop the user asked for.
+      // With the SDK ending the iterator, an interrupt must not read as a
+      // completed (blank) turn.
       await expect(pending).rejects.toThrow(/abort/i);
       await expect(pending).rejects.not.toThrow(/\[STREAM_STALL\]/);
     },
@@ -195,8 +193,7 @@ describe('OpenAILLMExecutor streaming stall watchdog', () => {
     // yields nothing for comments, the first-chunk watchdog fires, the SDK
     // swallows the abort and ends the iterator — and the executor reported a
     // completed, empty turn. It must be the loud, retryable stall instead.
-    (executor as any).MAX_RETRIES = 1;
-    (executor as any).INITIAL_RETRY_DELAY = 1;
+    executor.setRetryPolicy({ maxRetries: 1, initialDelay: 1, maxDelay: 1, backoffMultiplier: 1, useJitter: false });
     const errors: string[] = [];
     executor.setInstrumentation({
       emit: (e: any) => { if (e.type === 'prompt_execution_error') errors.push(String(e.data)); },
@@ -241,7 +238,7 @@ describe('OpenAILLMExecutor first-chunk allowance', () => {
   const remote = OpenAILLMExecutor.REMOTE_FIRST_CHUNK_FLOOR_MS;
 
   it('gives a local model ten minutes of prefill before the first token', () => {
-    for (const url of ['http://localhost:1234/v1', 'http://127.0.0.1:8080/v1', 'http://192.0.2.10:8080/v1', 'http://strixhalo:2345/v1']) {
+    for (const url of ['http://localhost:1234/v1', 'http://127.0.0.1:8080/v1', 'http://192.168.0.10:8080/v1', 'http://gpu-box:2345/v1']) {
       const executor = new OpenAILLMExecutor(url, 'k');
       expect(executor.getStreamStallWindows().firstChunkMs, url).toBe(local);
       executor.setStreamStallTimeout(12_000);

@@ -14,6 +14,8 @@ let run: CodingRun;
 beforeEach(() => {
   mkdirSync(SCRATCH, { recursive: true });
   dir = mkdtempSync(join(SCRATCH, 'todo-displacement-'));
+  // A checkout of its own: the guidance a run is given stops here, not at the repository holding the scratch folder.
+  mkdirSync(join(dir, '.git'));
   run = { provider: 'codex', projectDirectory: dir, access: 'read-only', prompt: 'Do the work.' };
 });
 afterEach(() => { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
@@ -75,12 +77,10 @@ describe('Codex', () => {
     const watch = new CodexPlanWatch();
     expect(watch.observe({ id: 'item_1', type: 'command_execution', command: 'ls' })).toBe(false);
     expect(watch.observe({ id: 'item_2', type: 'agent_message', text: 'todo_list' })).toBe(false);
-    expect(watch.seen).toBe(false);
     expect(watch.notice()).toBeUndefined();
     // As captured from codex-cli 0.169 with the plan tool on.
     expect(watch.observe({ id: 'item_3', type: 'todo_list', items: [{ text: 'Read the probe', completed: false }, { text: 'Record the probe', completed: false }] })).toBe(true);
     expect(watch.observe({ id: 'item_3', type: 'todo_list', items: [{ text: 'Read the probe', completed: true }, { text: 'Record\nthe probe', completed: false }] })).toBe(true);
-    expect(watch.seen).toBe(true);
     expect(watch.notice()).toBe([
       'Codex kept a plan of its own (update_plan) in this run, so the TODO did not supersede it. Its last state, which is not in the TODO:',
       '[x] Read the probe', '[ ] Record the probe',
@@ -135,7 +135,9 @@ describe('Codex', () => {
       await runCodingAgent({ ...run, todo }, (e) => events.push(e as never), async () => false, new AbortController().signal);
       const { input, developer } = started(events);
       // The developer channel: the fixed protocol and the line about update_plan, nothing that changes between inputs.
-      expect(developer).toBe(`## TODO\n${protocol}\n${CODEX_TODO_LINE}`);
+      expect(developer).toContain(`## TODO\n${protocol}\n${CODEX_TODO_LINE}`);
+      expect(developer).toContain('call skill_list');
+      expect(input).not.toContain('call skill_list');
       expect(developer).not.toContain(other);
       expect(developer).not.toContain('<todo-digest>');
       // The input: the knowledge instructions and the assignment, and no word of the protocol.

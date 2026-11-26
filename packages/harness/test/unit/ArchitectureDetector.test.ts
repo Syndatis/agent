@@ -2,7 +2,7 @@
  * Tests for Architecture Detector
  */
 
-import { writeFileSync, mkdirSync, rmSync } from 'fs';
+import { writeFileSync, mkdirSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -12,25 +12,14 @@ import { detectArchitecture, getBuildCommand, getLintCommand } from '../../src/l
 
 
 describe('Architecture Detector', () => {
-  const tempDir = join(tmpdir(), 'harness-test-arch');
-  
+  let tempDir: string;
+
   beforeEach(() => {
-    // Clean up and create temp directory
-    try {
-      rmSync(tempDir, { recursive: true, force: true });
-    } catch {
-      // Ignore if directory doesn't exist
-    }
-    mkdirSync(tempDir, { recursive: true });
+    tempDir = mkdtempSync(join(tmpdir(), 'harness-test-arch-'));
   });
 
   afterEach(() => {
-    // Clean up temp directory
-    try {
-      rmSync(tempDir, { recursive: true, force: true });
-    } catch {
-      // Ignore cleanup errors
-    }
+    rmSync(tempDir, { recursive: true, force: true });
   });
 
   describe('JavaScript/TypeScript Detection', () => {
@@ -68,6 +57,27 @@ describe('Architecture Detector', () => {
       expect(result.buildSystem).toBe('pnpm');
     });
 
+    it('should detect TypeScript from tsconfig.json alone, with no build system', () => {
+      writeFileSync(join(tempDir, 'tsconfig.json'), JSON.stringify({ compilerOptions: {} }));
+
+      const result = detectArchitecture(tempDir);
+
+      expect(result.isProject).toBe(true);
+      expect(result.language).toBe('typescript');
+      expect(result.buildSystem).toBeNull();
+    });
+
+    it('should prefer turbo over npm in a turbo repository', () => {
+      writeFileSync(join(tempDir, 'package.json'), JSON.stringify({ name: 'mono' }));
+      writeFileSync(join(tempDir, 'turbo.json'), '{}');
+
+      const result = detectArchitecture(tempDir);
+
+      expect(result.buildSystem).toBe('turbo');
+      expect(getBuildCommand(result.buildSystem)).toBe('turbo run build');
+      expect(getLintCommand(result.language, result.buildSystem)).toBe('turbo run lint');
+    });
+
     it('should detect bun project', () => {
       writeFileSync(join(tempDir, 'package.json'), JSON.stringify({ name: 'test' }));
       writeFileSync(join(tempDir, 'bun.lockb'), '');
@@ -99,6 +109,20 @@ describe('Architecture Detector', () => {
       expect(result.language).toBe('python');
     });
 
+    it('should detect a src-layout Python project as Python, not TypeScript', () => {
+      writeFileSync(join(tempDir, 'pyproject.toml'), '[project]\nname = "pkg"');
+      writeFileSync(join(tempDir, 'uv.lock'), '');
+      mkdirSync(join(tempDir, 'src', 'pkg'), { recursive: true });
+      mkdirSync(join(tempDir, 'tests'));
+
+      const result = detectArchitecture(tempDir);
+
+      expect(result.language).toBe('python');
+      expect(result.buildSystem).toBe('uv');
+      expect(getBuildCommand(result.buildSystem)).toBe('uv sync && uv build');
+      expect(getLintCommand(result.language, result.buildSystem)).toBe('uv run ruff check .');
+    });
+
     it('should detect Python project with requirements.txt', () => {
       writeFileSync(join(tempDir, 'requirements.txt'), 'numpy==1.21.0');
 
@@ -118,6 +142,26 @@ describe('Architecture Detector', () => {
       expect(result.isProject).toBe(true);
       expect(result.language).toBe('cpp');
       expect(result.buildSystem).toBe('cmake');
+    });
+
+    it('should detect a CMake project with a src directory as C++', () => {
+      writeFileSync(join(tempDir, 'CMakeLists.txt'), 'cmake_minimum_required(3.10)');
+      mkdirSync(join(tempDir, 'src'));
+
+      const result = detectArchitecture(tempDir);
+
+      expect(result.language).toBe('cpp');
+      expect(result.buildSystem).toBe('cmake');
+      expect(getLintCommand(result.language, result.buildSystem)).toBeNull();
+    });
+
+    it('should match *.vcxproj by suffix only', () => {
+      writeFileSync(join(tempDir, 'app.vcxproj'), '<Project/>');
+      expect(detectArchitecture(tempDir)).toMatchObject({ language: 'cpp', buildSystem: 'vcproj' });
+
+      rmSync(join(tempDir, 'app.vcxproj'));
+      writeFileSync(join(tempDir, 'notes.vcxproj.txt'), '');
+      expect(detectArchitecture(tempDir)).toMatchObject({ isProject: false, buildSystem: null });
     });
 
     it('should detect Makefile project', () => {
@@ -152,6 +196,26 @@ describe('Architecture Detector', () => {
     });
   });
 
+  describe('Directory layouts', () => {
+    it('should detect Java from src/main/java when no build file is present', () => {
+      mkdirSync(join(tempDir, 'src', 'main', 'java'), { recursive: true });
+
+      const result = detectArchitecture(tempDir);
+
+      expect(result.language).toBe('java');
+      expect(result.details.detectedBy).toEqual(['src/main/java']);
+    });
+
+    it('should not guess a language from a bare src directory', () => {
+      mkdirSync(join(tempDir, 'src'));
+
+      const result = detectArchitecture(tempDir);
+
+      expect(result.isProject).toBe(false);
+      expect(result.language).toBeNull();
+    });
+  });
+
   describe('Non-existent directory', () => {
     it('should return false for non-existent directory', () => {
       const result = detectArchitecture('/non/existent/path');
@@ -179,6 +243,11 @@ describe('Architecture Detector', () => {
       expect(getLintCommand('typescript', 'npm')).toBe('npm run lint');
       expect(getLintCommand('javascript', 'pnpm')).toBe('pnpm run lint');
       expect(getLintCommand('typescript', null)).toBe('eslint .');
+    });
+
+    it('should return correct lint commands for Java', () => {
+      expect(getLintCommand('java', 'gradle')).toBe('gradle checkstyleMain');
+      expect(getLintCommand('java', 'maven')).toBe('mvn checkstyle:check');
     });
 
     it('should return correct lint commands for Python', () => {

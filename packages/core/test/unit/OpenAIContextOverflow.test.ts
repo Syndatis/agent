@@ -6,7 +6,7 @@ import OpenAILLMExecutor from '../../src/classes/OpenAILLMExecutor.js';
  * Reactive context-overflow compaction (OpenAILLMExecutor).
  *
  * A provider that rejects the payload with "maximum context length is N
- * tokens" (OpenAI wording; llama.cpp/Lemonade proxy the same shape) must
+ * tokens" (OpenAI wording; llama.cpp and proxies send the same shape) must
  * trigger an automatic history compaction and a resubmission with the
  * rebuilt, smaller payload — not surface the 400 to the user. Regression
  * for the resumed-chat case: restoring full tool history on resume made
@@ -43,7 +43,7 @@ describe('OpenAILLMExecutor context-overflow auto-compaction', () => {
 
   beforeEach(() => {
     executor = new OpenAILLMExecutor('http://127.0.0.1:1/v1', 'test-key');
-    (executor as any).MAX_RETRIES = 0;
+    executor.setRetryPolicy({ maxRetries: 0, initialDelay: 0, maxDelay: 0, backoffMultiplier: 1, useJitter: false });
     (executor as any).streamStallTimeoutMs = 60_000;
     (executor as any).streamFirstChunkTimeoutMs = 60_000;
     (executor as any).messages = [

@@ -60,7 +60,8 @@ class RetryableCreateDocument {
  * Mock executor that simulates OpenAILLMExecutor's handleToolCalls behavior:
  * - Processes tool calls in a loop (like the real executor)
  * - Catches tool errors and registers as [TOOL_ERROR] tool responses
- * - Re-prompts LLM after tool execution
+ * - Re-prompts LLM after tool execution, unless a result ended the turn
+ *   (a transition tool does), in which case the next state gets the next turn
  *
  * Uses a pre-programmed sequence of responses for deterministic testing.
  */
@@ -98,6 +99,7 @@ class BacktrackingMockExecutor extends BaseLLMExecutor {
         }
         this.messages.push({ role: 'tool', content: toolResp, tool_call_id: toolCall.id ?? 'missing-id' });
       }
+      if (this.consumeTurnEnd()) return response;
       // Re-prompt LLM with tool responses
       response = this.getNextResponse();
     }
@@ -204,14 +206,12 @@ describe('Workflow Backtracking: Tool Error → Retry → Success', () => {
     it('should recover from one tool failure: create fails → request_info → create succeeds', async () => {
       const createTool = new RetryableCreateDocument(1); // fails 1 time, then succeeds
 
-      // Response sequence:
+      // Response sequence (a transition ends the turn):
       // Call 1: LLM calls createDocument → tool fails with 400
       // Call 2: LLM sees [TOOL_ERROR], calls request_info with error details → transitions to gather_info
       // Call 3: LLM in gather_info calls create_document transition → transitions to create
-      // Call 4: while-loop sentinel (no more tool calls in this iteration)
-      // Call 5: LLM calls createDocument → tool succeeds
-      // Call 6: LLM calls done → transitions to action_complete
-      // Call 7: while-loop sentinel (no more tool calls in this iteration)
+      // Call 4: LLM calls createDocument → tool succeeds
+      // Call 5: LLM calls done → transitions to action_complete
       const executor = new BacktrackingMockExecutor([
         {
           content: 'I will create the travel request now.',
@@ -245,8 +245,6 @@ describe('Workflow Backtracking: Tool Error → Retry → Success', () => {
             arguments: { userTripDescription: 'Warsaw to Krakow, March 23-27' },
           }],
         },
-        // Sentinel: while-loop checks for more tool calls after create_document transition
-        { content: 'Proceeding to create state.' },
         // In create state, LLM calls createDocument (should succeed now)
         {
           content: 'Creating with correct data.',
@@ -270,8 +268,6 @@ describe('Workflow Backtracking: Tool Error → Retry → Success', () => {
             arguments: { actionResult: 'Travel Request TR-001 created successfully' },
           }],
         },
-        // Sentinel: while-loop checks for more tool calls after done transition
-        { content: 'Complete.' },
       ]);
 
       const states = [
@@ -288,8 +284,8 @@ describe('Workflow Backtracking: Tool Error → Retry → Success', () => {
       expect(agent.getCurrentState()).toBe('action_complete');
       // createDocument was called twice (once failed, once succeeded)
       expect(createTool.getCallCount()).toBe(2);
-      // Total LLM API calls: 7 (includes while-loop sentinel calls and gather_info LLM call)
-      expect(executor.getCallCount()).toBe(7);
+      // Total LLM API calls: 5 (one per response above)
+      expect(executor.getCallCount()).toBe(5);
       // Final result contains success message
       const stateParams = agent.getStateParameters();
       expect(String(stateParams.get('actionResult'))).toContain('TR-001');
@@ -300,20 +296,15 @@ describe('Workflow Backtracking: Tool Error → Retry → Success', () => {
     it('should recover from two tool failures: create fails → gather_info → create fails → gather_info → create succeeds', async () => {
       const createTool = new RetryableCreateDocument(2); // fails 2 times, then succeeds
 
-      // Response sequence for double retry:
+      // Response sequence for double retry (a transition ends the turn):
       // Call 1: createDocument → fail #1
       // Call 2: request_info → gather_info
-      // Call 3: sentinel (while-loop check after gather_info transition)
-      // Call 4: create_document → create state (gather_info LLM)
-      // Call 5: sentinel (while-loop check after create_document transition)
-      // Call 6: createDocument → fail #2
-      // Call 7: request_info → gather_info
-      // Call 8: sentinel (while-loop check after gather_info transition)
-      // Call 9: create_document → create state (gather_info LLM)
-      // Call 10: sentinel (while-loop check after create_document transition)
-      // Call 11: createDocument → success
-      // Call 12: done → action_complete
-      // Call 13: sentinel (while-loop check after done transition)
+      // Call 3: create_document → create state (gather_info LLM)
+      // Call 4: createDocument → fail #2
+      // Call 5: request_info → gather_info
+      // Call 6: create_document → create state (gather_info LLM)
+      // Call 7: createDocument → success
+      // Call 8: done → action_complete
       const executor = new BacktrackingMockExecutor([
         {
           content: 'Creating.',
@@ -332,7 +323,6 @@ describe('Workflow Backtracking: Tool Error → Retry → Success', () => {
             },
           }],
         },
-        { content: 'Sentinel after first gather_info transition.' },
         {
           content: 'Trying again.',
           tool_calls: [{
@@ -340,7 +330,6 @@ describe('Workflow Backtracking: Tool Error → Retry → Success', () => {
             arguments: { userTripDescription: 'Warsaw to Krakow, March 23-27' },
           }],
         },
-        { content: 'Sentinel after create_document transition.' },
         {
           content: 'Creating again.',
           tool_calls: [{
@@ -358,7 +347,6 @@ describe('Workflow Backtracking: Tool Error → Retry → Success', () => {
             },
           }],
         },
-        { content: 'Sentinel after second gather_info transition.' },
         {
           content: 'Trying with complete data.',
           tool_calls: [{
@@ -366,7 +354,6 @@ describe('Workflow Backtracking: Tool Error → Retry → Success', () => {
             arguments: { userTripDescription: 'Warsaw to Krakow, March 23-27, 2000 PLN' },
           }],
         },
-        { content: 'Sentinel after create_document transition.' },
         {
           content: 'Creating with all fields.',
           tool_calls: [{
@@ -384,7 +371,6 @@ describe('Workflow Backtracking: Tool Error → Retry → Success', () => {
             arguments: { actionResult: 'Travel Request TR-001 created successfully' },
           }],
         },
-        { content: 'Sentinel after done transition.' },
       ]);
 
       const states = [
@@ -399,8 +385,8 @@ describe('Workflow Backtracking: Tool Error → Retry → Success', () => {
       expect(agent.getCurrentState()).toBe('action_complete');
       // createDocument was called 3 times (2 failures + 1 success)
       expect(createTool.getCallCount()).toBe(3);
-      // 13 LLM API calls (includes gather_info LLM calls and while-loop sentinels)
-      expect(executor.getCallCount()).toBe(13);
+      // 8 LLM API calls, one per response above
+      expect(executor.getCallCount()).toBe(8);
     });
   });
 
@@ -491,7 +477,6 @@ describe('Workflow Backtracking: Tool Error → Retry → Success', () => {
             arguments: { userTripDescription: 'Corrected data' },
           }],
         },
-        { content: 'Sentinel after create_document transition.' },
         {
           content: 'Creating with corrected data.',
           tool_calls: [{
@@ -509,7 +494,6 @@ describe('Workflow Backtracking: Tool Error → Retry → Success', () => {
             arguments: { actionResult: 'Success' },
           }],
         },
-        { content: 'Sentinel after done transition.' },
       ]);
 
       const states = [

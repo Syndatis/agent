@@ -11,24 +11,22 @@
  * Three layers run here, cheapest first:
  *
  *  1. `WorkflowService.validate` — the shape linter (names, types,
- *     HumanInTheLoop options, an End state somewhere).
+ *     HumanInTheLoop options, an End state somewhere), what each state type
+ *     needs field by field (`checkStateFields`, on the definition as
+ *     written), and edges to states that do not exist.
  *  2. `findDanglingStates` — reachability from `initialState` (the factory
  *     throws on unreachable states; better to report than crash).
- *  3. `validateTermination` — the check NOTHING else in the codebase does:
- *     every state must have a path to an End state, and no non-End state
- *     may be a dead end. Without it, a graph whose only reachable states
- *     form a cycle passes every existing check and runs until
- *     `maxIterations` kills it.
- *  4. `checkStateFields` — what each state type needs, named field by
- *     field. A transition written `{to: "done"}` is no edge at all, so
- *     without this the model was told its graph dead-ends and never why.
+ *  3. `validateTermination` — every state must have a path to an End state
+ *     through edges that are not error edges, and no non-End state may be a
+ *     dead end. Without it, a graph whose only reachable states form a
+ *     cycle passes every other check and runs until `maxIterations` kills it.
  *
  * The result is a static over-approximation: a `Decision` in `manual`
  * mode or an LLM-chosen transition is "reachable" in the graph sense but
  * not guaranteed at runtime. `maxIterations` remains the real backstop.
  */
 
-import { isStateType, type StateGraphConfig } from '../types/state-machine.js';
+import { isStateType, type StateConfig, type StateGraphConfig } from '../types/state-machine.js';
 
 import { buildWorkflowFormatReference } from './WorkflowEditorPrompt.js';
 import {
@@ -53,7 +51,9 @@ export interface AdhocWorkflowValidation {
 
 /**
  * States from which no End state is reachable, plus non-End states with no
- * outgoing edges at all. Both are non-terminating paths.
+ * outgoing edges at all. Both are non-terminating paths. Error edges do not
+ * count: a state whose only exit is its errorTransition stops the run there
+ * when it succeeds, without reaching an End state.
  */
 export function validateTermination(config: StateGraphConfig): string[] {
   const issues: string[] = [];
@@ -63,14 +63,14 @@ export function validateTermination(config: StateGraphConfig): string[] {
     issues.push('The workflow has no End state, so it can never terminate cleanly.');
     return issues;
   }
+  const exits = (s: StateConfig) => getOutgoingEdges(s).filter((edge) => edge.source !== 'errorTransition');
 
   // Reverse adjacency over the canonical edge extractor (transitions, HITL
-  // options, Foreach repeat/finish, Operation/Subagent targetState,
-  // errorTransition), skipping targets that do not exist — dangling refs
-  // are reported by the other layers.
+  // options, Foreach repeat/finish, targetState), skipping targets that do
+  // not exist — dangling refs are reported by the other layers.
   const reverse = new Map<string, string[]>();
   for (const s of config.states) {
-    for (const edge of getOutgoingEdges(s)) {
+    for (const edge of exits(s)) {
       if (!byName.has(edge.target)) continue;
       const list = reverse.get(edge.target) ?? [];
       list.push(s.name);
@@ -92,169 +92,16 @@ export function validateTermination(config: StateGraphConfig): string[] {
 
   for (const s of config.states) {
     if (s.type === 'End') continue;
-    const edges = getOutgoingEdges(s);
-    if (edges.length === 0) {
+    if (exits(s).length === 0) {
+      const onlyError = getOutgoingEdges(s).length > 0;
       issues.push(
-        `State '${s.name}' (${s.type}) has no outgoing transitions and is not an End state — the workflow dead-ends there.`,
+        `State '${s.name}' (${s.type}) has no outgoing transitions${onlyError ? ' besides its errorTransition' : ''} ` +
+          'and is not an End state — the workflow dead-ends there.',
       );
     } else if (!canReachEnd.has(s.name)) {
       issues.push(
         `State '${s.name}' (${s.type}) has no path to any End state — the workflow cannot terminate through it.`,
       );
-    }
-  }
-  return issues;
-}
-
-const isText = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
-
-/** Where a model that wrote a transition's target under another name put it. */
-const TARGET_ALIASES = ['to', 'targetState', 'state', 'next', 'transition'];
-
-function checkTransitions(where: string, transitions: unknown): string[] {
-  if (transitions === undefined) return [];
-  if (!Array.isArray(transitions)) return [`${where}: "transitions" must be a list of {name, target}.`];
-  const issues: string[] = [];
-  transitions.forEach((t, i) => {
-    const label = `${where} transition #${i + 1}`;
-    if (!t || typeof t !== 'object') {
-      issues.push(`${label} is not an object — a transition is {name, target, description?, condition?}.`);
-      return;
-    }
-    const r = t as Record<string, unknown>;
-    if (!isText(r.target)) {
-      const alias = TARGET_ALIASES.find((k) => isText(r[k]));
-      issues.push(
-        `${label} has no "target"` +
-          (alias ? ` (it says "${alias}": ${JSON.stringify(r[alias])} — the field is "target")` : '') +
-          '. A transition is {name, target, description?, condition?}.',
-      );
-    }
-    if (!isText(r.name)) issues.push(`${label} has no "name" — the model takes a transition by calling it by name.`);
-  });
-  return issues;
-}
-
-function checkAbilities(where: string, abilities: unknown): string[] {
-  if (abilities === undefined) return [];
-  if (!Array.isArray(abilities) || abilities.some((a) => typeof a !== 'string')) {
-    return [`${where}: "abilities" is a list of strings such as "file:read".`];
-  }
-  const toolNames = (abilities as string[]).filter((a) => a !== '*' && !a.includes(':'));
-  if (toolNames.length === 0) return [];
-  return [
-    `${where} lists ${toolNames.map((a) => `"${a}"`).join(', ')} as abilities; those look like tool names. ` +
-      'Abilities are namespace:action — file:read, file:search, shell:exec, internet:fetch… (the ' +
-      '"showWorkflowDocs" action lists the ones available here).',
-  ];
-}
-
-function checkParallelAgents(where: string, agents: unknown): string[] {
-  const shape = '{label, prompt, outputKey, abilities?, connectionId?}';
-  if (!Array.isArray(agents) || agents.length === 0) {
-    return [`${where} has no "agents" — a list of ${shape}.`];
-  }
-  const issues: string[] = [];
-  const personas: number[] = [];
-  const keys = new Map<string, number>();
-  agents.forEach((a, i) => {
-    const label = `${where} agent #${i + 1}`;
-    if (!a || typeof a !== 'object') {
-      issues.push(`${label} is not an object — an agent is ${shape}.`);
-      return;
-    }
-    const r = a as Record<string, unknown>;
-    if ((isText(r.persona) || isText(r.instruction)) && !isText(r.prompt)) {
-      personas.push(i + 1);
-      return;
-    }
-    for (const field of ['label', 'prompt', 'outputKey']) {
-      if (!isText(r[field])) issues.push(`${label} has no "${field}" — an agent is ${shape}.`);
-    }
-    if (isText(r.outputKey)) {
-      const first = keys.get(r.outputKey);
-      if (first !== undefined) {
-        issues.push(`${label} writes outputKey "${r.outputKey}" like agent #${first}; one would overwrite the other.`);
-      } else {
-        keys.set(r.outputKey, i + 1);
-      }
-    }
-    issues.push(...checkAbilities(label, r.abilities));
-  });
-  if (personas.length > 0) {
-    issues.unshift(
-      `${where} agent${personas.length > 1 ? 's' : ''} #${personas.join(', #')} name a persona and an instruction, ` +
-        `but these agents are not personas: each is ${shape} and does its prompt with those abilities. ` +
-        'To run personas side by side, call run_subagents instead.',
-    );
-  }
-  return issues;
-}
-
-/**
- * What each state needs that the graph checks cannot see, named field by
- * field. Runs on the definition AS WRITTEN: normalisation backfills empty
- * defaults (an empty Foreach collection, a blank targetState), which would
- * turn a missing field into a silent no-op.
- */
-export function checkStateFields(config: StateGraphConfig): string[] {
-  const issues: string[] = [];
-  for (const state of config.states) {
-    if (!state || typeof state !== 'object' || !isText(state.name)) continue;
-    const s = state as unknown as Record<string, unknown>;
-    const where = `State '${state.name}' (${String(s.type)})`;
-    const need = (field: string, what: string) => {
-      if (!isText(s[field])) issues.push(`${where} has no "${field}" — ${what}.`);
-    };
-    issues.push(...checkTransitions(where, s.transitions));
-    issues.push(...checkAbilities(where, s.abilities));
-    switch (state.type) {
-      case 'SimpleTask':
-        need('prompt', 'what the model does in this state');
-        break;
-      case 'Decision':
-        if (s.mode !== undefined && s.mode !== 'auto' && s.mode !== 'manual') {
-          issues.push(`${where}: "mode" is "auto" (decisionProvider + conditions) or "manual" (decisionPrompt).`);
-        }
-        break;
-      case 'Foreach':
-        if (!s.collectionProvider || typeof s.collectionProvider !== 'object') {
-          issues.push(`${where} has no "collectionProvider" — the provider that returns the list to iterate.`);
-        }
-        need('iteratorParam', 'the param each item is bound to');
-        need('repeatTransition', 'the worker state run for each item');
-        need('finishTransition', 'the state to go to when the list is done');
-        break;
-      case 'Operation':
-        need('prompt', 'what the model does in this state');
-        need('requiredTransition', 'the tool name the model must call to finish');
-        if (!Array.isArray(s.requiredParams)) {
-          issues.push(`${where} has no "requiredParams" — a list of {name, type, description, required}.`);
-        }
-        need('targetState', 'the state to go to once it is called');
-        break;
-      case 'Subagent':
-        need('workflowId', 'the registry workflow to run');
-        need('targetState', 'the state to go to when it finishes');
-        break;
-      case 'ParallelSubagents':
-        issues.push(...checkParallelAgents(where, s.agents));
-        need('targetState', 'the state to go to once every agent has reported');
-        break;
-      case 'End':
-        if (
-          s.outputParams !== undefined &&
-          !(Array.isArray(s.outputParams) && s.outputParams.every((p) => typeof p === 'string'))
-        ) {
-          issues.push(
-            `${where}: "outputParams" is a list of parameter names such as ["report"], not ` +
-              `${Array.isArray(s.outputParams) ? 'a list of non-strings' : s.outputParams && typeof s.outputParams === 'object' ? 'a map' : `a ${typeof s.outputParams}`}. ` +
-              'Name the params the run should return; set them earlier (an outputKey, parameterMappings).',
-          );
-        }
-        break;
-      default:
-        break;
     }
   }
   return issues;
@@ -315,12 +162,9 @@ const OTHER_TYPES_FIELDS = [
 
 /**
  * A state with a prompt and transitions, no "type" and nothing of another
- * type's, is a SimpleTask, and runs as one, with a warning. DeepSeek V4.1
- * Flash (through OpenCode Go) writes long-context ad-hoc definitions with
- * every key in alphabetical order and leaves out exactly `"type":
- * "SimpleTask"` (2 of 3 replays of a chat's history; 13 of 13 in its
- * sessions) while keeping every other state's type; told so, its retries
- * kept the same shape. Anything less certain is refused, by name.
+ * type's, is a SimpleTask, and runs as one, with a warning: some models
+ * leave out exactly `"type": "SimpleTask"` in long definitions and keep
+ * doing so when told. Anything less certain is refused, by name.
  */
 function inferSimpleTasks(raw: StateGraphConfig, warnings: string[]): StateGraphConfig {
   let changed = false;
@@ -335,30 +179,34 @@ function inferSimpleTasks(raw: StateGraphConfig, warnings: string[]): StateGraph
   return changed ? { ...raw, states } : raw;
 }
 
+/**
+ * Auto Decisions that can be left with nowhere to go: every transition has a
+ * condition and there is no errorTransition, so a value none of them matches
+ * fails the run.
+ */
+export function conditionalDeadEnds(config: StateGraphConfig): string[] {
+  const warnings: string[] = [];
+  for (const s of config.states) {
+    if (s.type !== 'Decision' || s.mode !== 'auto' || s.errorTransition) continue;
+    const transitions = s.transitions ?? [];
+    if (transitions.length > 0 && transitions.every((t) => typeof t.condition === 'string' && t.condition.trim())) {
+      warnings.push(
+        `State '${s.name}' (auto Decision) gives every transition a condition and has no errorTransition: ` +
+        'a value none of them matches fails the run. Add a transition without a condition as the default, or an errorTransition.',
+      );
+    }
+  }
+  return warnings;
+}
+
 function checkDefinition(raw: StateGraphConfig, warnings: string[]): AdhocWorkflowValidation {
   // Backfill the fields the strict guard requires (a model-written state
   // routinely omits `description`), then lint.
   const config = normalizeStateGraphConfig(raw);
 
-  const issues: string[] = [];
-  const v = WorkflowService.validate(config);
-  issues.push(...v.issues);
-
-  // Dangling edge targets. Nothing between here and the factory's throwing
-  // constructor checks them, and a throw is a poor way for a model to learn
-  // it misspelled a state name.
-  const known = new Set(config.states.map((s) => s.name));
-  for (const s of config.states) {
-    for (const edge of getOutgoingEdges(s)) {
-      if (!known.has(edge.target)) {
-        issues.push(
-          `State '${s.name}' has a ${edge.source} edge to '${edge.target}', which is not a state in this workflow.`,
-        );
-      }
-    }
-  }
-
-  issues.push(...checkStateFields(raw));
+  // Shape, each state's fields (on the definition as written) and edges
+  // to states that do not exist.
+  const issues: string[] = [...WorkflowService.validate(config, { asWritten: raw }).issues];
 
   // A state's edges live in fields its type decides; with a type missing,
   // reachability and termination would only report the consequences.
@@ -371,6 +219,8 @@ function checkDefinition(raw: StateGraphConfig, warnings: string[]): AdhocWorkfl
 
     issues.push(...validateTermination(config));
   }
+
+  warnings.push(...conditionalDeadEnds(config));
 
   if (containsHumanInTheLoop(config)) {
     warnings.push(
@@ -430,9 +280,8 @@ function objectSpans(text: string): string[] {
 /**
  * Pull the final definition out of the validator persona's report: the
  * LAST ```json fenced block, or else the last bare JSON object with a
- * `states` array. Returns null when there is neither. The bare form is not
- * hypothetical: StepFun answered "FINAL DEFINITION:" and the JSON unfenced
- * on three runs in a row, and a definition it had found sound was refused.
+ * `states` array. Returns null when there is neither. Models do answer with
+ * the JSON unfenced, so the bare form counts too.
  */
 export function extractDefinitionFromReport(report: string): StateGraphConfig | null {
   if (!report) return null;
@@ -465,9 +314,9 @@ export function buildValidatorInstruction(
   /** The guidelines and knowledge that fit this definition (`withGuidelines`), placed before the contract. */
   briefing?: string,
 ): string {
-  // The reference comes FIRST and the output contract LAST. With ~25K chars
-  // of reference after the contract, the persona wrote a long review and no
-  // json block, and the tool refused a definition it had found correct.
+  // The reference comes FIRST and the output contract LAST: with a long
+  // reference after the contract, a model tends to write a long review and
+  // no json block.
   const parts: string[] = [];
   if (formatDocs) {
     parts.push('The workflow format reference (authoritative — it is generated from this deployment):');
@@ -595,8 +444,7 @@ function listOr(lines: string[], none: string): string {
  * `showWorkflowDocs` action: how an ad-hoc run behaves, the connections and
  * workflows a definition may name here, a worked example, and the workflow
  * format reference the editor works from (with this deployment's abilities
- * and harness nodes). A model that wrote run_subagents' persona shape into a
- * ParallelSubagents state had nothing but a one-line list of state types.
+ * and harness nodes), so a model writes each state type's real shape.
  */
 export function buildAdhocWorkflowDocs(ctx: AdhocDocsContext = {}): string {
   const connections = listOr(

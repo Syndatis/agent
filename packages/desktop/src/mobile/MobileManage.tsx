@@ -5,11 +5,14 @@
  * desktop component itself, whose grids fold to one column on a narrow
  * screen, so the phone and the desktop never drift apart.
  */
-import React, { Suspense, lazy } from 'react';
+import React, { Suspense, lazy, useCallback } from 'react';
+
+import { useDiscardGuard } from '../hooks/useDiscardGuard';
 
 import { BackIcon } from './icons';
 import styles from './mobile.module.css';
 
+const PermissionSettings = lazy(() => import('../components/PermissionSettings'));
 const ConnectionEditor = lazy(() => import('../components/ConnectionEditor'));
 const PersonaEditorWrapper = lazy(() => import('../components/PersonaEditorWrapper'));
 const MCPServerEditor = lazy(() => import('../components/MCPServerEditor'));
@@ -17,9 +20,10 @@ const WorkflowEditor = lazy(() => import('../components/WorkflowEditor'));
 const DiskSpacePanel = lazy(() => import('../components/DiskSpacePanel'));
 const SelfImprovementForm = lazy(() => import('../components/SelfImprovementForm'));
 
-export type ManageKind = 'connections' | 'personas' | 'mcp' | 'workflows' | 'disk' | 'self-improvement';
+export type ManageKind = 'permissions' | 'connections' | 'personas' | 'mcp' | 'workflows' | 'disk' | 'self-improvement';
 
 export const MANAGE_ENTRIES: ReadonlyArray<{ id: ManageKind; label: string; note: string }> = [
+  { id: 'permissions', label: 'Permission settings', note: 'Native tool rules, decision review and risk thresholds' },
   { id: 'connections', label: 'Connections', note: 'Models and coding agents; defaults, activation, tests' },
   { id: 'personas', label: 'Personas', note: 'Agents with their prompts, tools and connection' },
   { id: 'mcp', label: 'MCP servers', note: 'Tool servers and the abilities they provide' },
@@ -34,19 +38,25 @@ export const MobileManage: React.FC<{
   onOpenSession: (id: string) => void;
 }> = ({ what, onClose, onOpenSession }) => {
   const title = MANAGE_ENTRIES.find((entry) => entry.id === what)?.label ?? 'Manage';
+  // A form with unsaved edits asks before Back throws them away.
+  const { setDirty, confirmDiscard } = useDiscardGuard('Leave and discard your unsaved changes?');
+  const back = useCallback(() => {
+    if (confirmDiscard()) onClose();
+  }, [confirmDiscard, onClose]);
   return (
     <div className={styles.screen} data-testid={`m-manage-${what}`}>
       <header className={styles.topBar}>
-        <button type="button" className={styles.iconButton} onClick={onClose} aria-label="Back">
+        <button type="button" className={styles.iconButton} onClick={back} aria-label="Back">
           <BackIcon />
         </button>
         <div className={styles.topTitle}>{title}</div>
       </header>
       <div className={styles.manageBody}>
         <Suspense fallback={<div className={styles.empty}>Loading…</div>}>
-          {what === 'connections' && <ConnectionEditor onClose={onClose} initialMode="list" />}
-          {what === 'personas' && <PersonaEditorWrapper onClose={onClose} />}
-          {what === 'mcp' && <MCPServerEditor onClose={onClose} initialMode="list" />}
+          {what === 'permissions' && <PermissionSettings onClose={onClose} />}
+          {what === 'connections' && <ConnectionEditor onClose={onClose} initialMode="list" onDirtyChange={setDirty} />}
+          {what === 'personas' && <PersonaEditorWrapper onClose={onClose} onDirtyChange={setDirty} />}
+          {what === 'mcp' && <MCPServerEditor onClose={onClose} initialMode="list" onDirtyChange={setDirty} />}
           {what === 'workflows' && <WorkflowEditor onClose={onClose} />}
           {what === 'disk' && <DiskSpacePanel onClose={onClose} onOpenSession={onOpenSession} />}
           {what === 'self-improvement' && <SelfImprovementForm onClose={onClose} onCreated={onOpenSession} />}

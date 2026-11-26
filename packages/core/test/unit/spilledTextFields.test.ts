@@ -2,10 +2,9 @@
  * A spilled tool result's long text values are saved again as plain text with
  * their real line breaks, so they page with ordinary line-range reads.
  *
- * Seen in session sess_1000000000000_00000000: a Codex report of 150 KB came
- * back from run_coding_agent, was spilled as pretty-printed JSON — where the
- * report is ONE line — and every line-range read of that line was spilled
- * again the same way. The chat could only ever see its first 45,000 chars.
+ * Pretty-printed JSON keeps a long string on ONE line, so without this a
+ * long report (from run_coding_agent, say) could only be read as that one
+ * line, which was spilled again, and the agent saw only its first part.
  */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';

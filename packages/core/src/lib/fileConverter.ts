@@ -1,13 +1,12 @@
-import { exec } from 'node:child_process';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
-import util from 'node:util';
 
 // Import and configure pdfjs-dist
 import pdf2md from '@opendocsg/pdf2md';
 
-const execAsync = util.promisify(exec);
+import { runCommand } from './run-command.js';
+import { withTempDir } from './temp-dir.js';
+
 // pdf2md is CommonJS at runtime but ships an ESM-style default declaration.
 // Node's default import is the callable module.exports value; NodeNext's type
 // interpretation sees the CJS namespace, so normalize that packaging mismatch
@@ -22,71 +21,47 @@ function sanitizeFilename(name: string): string {
 export async function convertToMarkdown(fileName: string, content: string | Buffer, markdown?: boolean): Promise<string> {
     // Convert string content to Buffer
     const fileBuffer = typeof content === 'string' ? Buffer.from(content) : content;
-    try {
-        // Check for empty file
-        if (fileBuffer.length === 0) {
-            throw new Error('File is empty (0 bytes)');
-        }
-        
-        const fileExt = fileName.split('.').pop()?.toLowerCase() || '';
-        
-        // For text-based files, convert buffer to string
-        const textExtensions = ['txt', 'md', 'markdown', 'js', 'jsx', 'ts', 'tsx', 'html', 'css', 'scss', 'json', 'yaml', 'yml', 'xml', 'csv'];
-        if (textExtensions.includes(fileExt) && !markdown) {
-            return fileBuffer.toString('utf-8');
-        }
-        
-        // Handle PDF files separately with pdf2md using buffer directly
-        if (fileExt === 'pdf') {
-            return await convertPdfToMarkdown(fileBuffer);
-        }
-        
-        // For other formats, use temp files and pandoc
-        const safeFileName = sanitizeFilename(fileName);
-        let tempInputPath: string | undefined;
-        let tempOutputPath: string | undefined;
-        
-        try {
-            tempInputPath = path.join(os.tmpdir(), safeFileName);
-            await fs.writeFile(tempInputPath, fileBuffer);
-            
-            // Create temp output file
-            tempOutputPath = path.join(os.tmpdir(), `${path.basename(safeFileName, path.extname(safeFileName))}.${markdown ? 'md' : 'txt'}`);
-            
-            // Convert using pandoc for other formats
-            const command = `pandoc -t ${markdown ? 'gfm-raw_html' : 'plain'} "${tempInputPath}" -o "${tempOutputPath}"`;
-            const { stderr } = await execAsync(command);
-            
-            if (stderr) {
-                throw new Error(`Pandoc conversion failed: ${stderr}`);
-            }
-            
-            const content = await fs.readFile(tempOutputPath, 'utf-8');
-            return content;
-        } catch (error: unknown) {
-            // If pandoc fails, try reading as plain text
-            if (fileBuffer.length > 0 && fileBuffer.toString('utf-8').trim() !== '') {
-                return fileBuffer.toString('utf-8');
-            }
-            throw error;
-        } finally {
-            // Clean up temp files
-            try {
-                if (tempInputPath) {
-                    await fs.unlink(tempInputPath);
-                }
-            } catch {
-                // Ignore cleanup errors to avoid masking the original error
-            }
-            try {
-                if (tempOutputPath) {
-                    await fs.unlink(tempOutputPath);
-                }
-            } catch {
-                // Ignore cleanup errors to avoid masking the original error
-            }
-        }
-    } catch (error: unknown) {
-        throw error;
+    // Check for empty file
+    if (fileBuffer.length === 0) {
+        throw new Error('File is empty (0 bytes)');
     }
+    
+    const fileExt = fileName.split('.').pop()?.toLowerCase() || '';
+    
+    // For text-based files, convert buffer to string
+    const textExtensions = ['txt', 'md', 'markdown', 'js', 'jsx', 'ts', 'tsx', 'html', 'css', 'scss', 'json', 'yaml', 'yml', 'xml', 'csv'];
+    if (textExtensions.includes(fileExt) && !markdown) {
+        return fileBuffer.toString('utf-8');
+    }
+    
+    // Handle PDF files separately with pdf2md using buffer directly
+    if (fileExt === 'pdf') {
+        return await convertPdfToMarkdown(fileBuffer);
+    }
+    
+    // Other formats go through pandoc, in a directory of this call's own.
+    const safeFileName = sanitizeFilename(fileName);
+    return await withTempDir('convert', async (dir) => {
+        const tempInputPath = path.join(dir, safeFileName);
+        const tempOutputPath = path.join(dir, `${path.basename(safeFileName, path.extname(safeFileName))}.out.${markdown ? 'md' : 'txt'}`);
+        await fs.writeFile(tempInputPath, fileBuffer);
+        const result = await runCommand({
+            command: 'pandoc',
+            args: ['-t', markdown ? 'gfm-raw_html' : 'plain', tempInputPath, '-o', tempOutputPath],
+            timeoutMs: 120_000,
+        });
+        // A warning on stderr is not a failure; the exit code says.
+        if (result.exitCode === 0) return await fs.readFile(tempOutputPath, 'utf-8');
+        const why = result.spawnError ?? (result.stderr.text.trim() || `exit code ${result.exitCode ?? result.signal}`);
+        // Without pandoc, text that is valid UTF-8 can still be read as it is; binary data cannot.
+        if (looksLikeText(fileBuffer)) return fileBuffer.toString('utf-8');
+        throw new Error(`Could not convert ${fileName} (pandoc: ${why})`);
+    });
+}
+
+/** UTF-8 text without control characters other than whitespace. */
+function looksLikeText(buffer: Buffer): boolean {
+    const text = buffer.toString('utf-8');
+    if (!text.trim() || text.includes('\uFFFD')) return false;
+    return !/[\u0000-\u0008\u000E-\u001F]/.test(text);
 }

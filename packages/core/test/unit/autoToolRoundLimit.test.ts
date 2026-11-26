@@ -53,7 +53,7 @@ describe('automatic tool round budget', () => {
 
     expect(result.autoToolRoundLimitReached).toBe(true);
     expect(result.content).toMatch(/Stopped after 4 automatic tool round/);
-    expect(executor.getAutoToolRoundCount()).toBe(4);
+    expect(executor.getAutoToolRoundState().count).toBe(4);
     expect(executor.toolExecutions).toBe(4);
     expect(executor.providerResponses).toBe(5);
     expect(executor.getMessages().at(-1)).toMatchObject({

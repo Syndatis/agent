@@ -1,8 +1,7 @@
 /**
  * Starting a Claude Code or Codex session with a request the caller has to
- * fix answers 400 and says what is wrong. A phone that sent a mistyped
- * directory (`/home/dev/syndatis-agenr`) used to get a bare 500, "An
- * internal server error occurred.", from `realpath`'s ENOENT.
+ * fix answers 400 and says what is wrong, rather than a bare 500 from
+ * `realpath`'s ENOENT on a mistyped directory.
  */
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -60,8 +59,8 @@ test('a directory that is not there answers 400 naming the path', async () => {
 test('a relative path, a file, a path through a file and a missing directory are refused with what is wrong', async () => {
   const file = join(dir, 'notes.txt');
   writeFileSync(file, 'x');
-  expect((await post({ projectDirectory: 'devel/project' }).expect(400)).body.error)
-    .toBe('The working directory must be an absolute path on the server, not devel/project.');
+  expect((await post({ projectDirectory: 'work/project' }).expect(400)).body.error)
+    .toBe('The working directory must be an absolute path on the server, not work/project.');
   expect((await post({ projectDirectory: file }).expect(400)).body.error).toBe(`${file} on the server is a file, not a directory.`);
   expect((await post({ projectDirectory: join(file, 'sub') }).expect(400)).body.error)
     .toBe(`No directory ${join(file, 'sub')} on the server: part of the path is a file.`);

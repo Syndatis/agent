@@ -4,6 +4,7 @@ import { ConnectionConfig, isConnectionActive, isTextConnection } from '@syndati
 import type { StateGraphConfig } from '@syndatis-agent/core/types/state-machine';
 import React, { useState, useEffect } from 'react';
 
+import { useReportDirty } from '../hooks/useDiscardGuard';
 import {
   type NativePluginManifest,
   getMcpServers,
@@ -11,7 +12,9 @@ import {
   getPersonaPrompt,
   listWorkflows,
 } from '../lib/api';
+import { sameValue } from '../lib/same-value';
 
+import { DelimitedInput, formatCommaList, parseCommaList } from './DelimitedInput';
 import McpServerConfirmation from './McpServerConfirmation';
 import MultiSelect from './MultiSelect';
 import styles from './PersonaForm.module.css';
@@ -29,9 +32,11 @@ export interface PersonaFormProps {
   onSave: (config: PersonaConfig) => Promise<void>;
   onCancel: () => void;
   onGeneratePrompt?: (mcpServers: string[]) => void;
-  onPromptReceived?: (prompt: string) => void;
+  /** A prompt the generator made; it replaces the prompt in the form when it changes. */
   generatedPrompt?: string | null;
   isLoading?: boolean;
+  /** Told whether the form holds edits that are not saved, and false once it closes. */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 interface FormErrors {
@@ -45,9 +50,9 @@ const PersonaForm: React.FC<PersonaFormProps> = ({
   onSave,
   onCancel,
   onGeneratePrompt,
-  onPromptReceived: _onPromptReceived,
   generatedPrompt,
   isLoading = false,
+  onDirtyChange,
 }) => {
   const [formData, setFormData] = useState<Partial<PersonaConfig>>({
     id: '',
@@ -74,6 +79,12 @@ const PersonaForm: React.FC<PersonaFormProps> = ({
   // Persona's attached workflow tools: selected ids + pinned param values.
   const [workflowIds, setWorkflowIds] = useState<Set<string>>(new Set());
   const [workflowPins, setWorkflowPins] = useState<WorkflowPins>({});
+  /** What the form opened with (its prompt read from file included), to tell an edit from an untouched form. */
+  const [baseline, setBaseline] = useState<{ form: Partial<PersonaConfig>; ids: Set<string>; pins: WorkflowPins } | null>(null);
+  useReportDirty(
+    baseline !== null && !sameValue(baseline, { form: formData, ids: workflowIds, pins: workflowPins }),
+    onDirtyChange,
+  );
 
   useEffect(() => {
     const loadMcpServers = async () => {
@@ -104,19 +115,21 @@ const PersonaForm: React.FC<PersonaFormProps> = ({
         const seeded = pinsFromSpecs(persona.workflows);
         setWorkflowIds(seeded.ids);
         setWorkflowPins(seeded.pins);
+        setBaseline({ form: persona, ids: seeded.ids, pins: seeded.pins });
 
         if (persona.promptFile && !persona.systemPrompt && persona.id) {
           try {
             const prompt = await getPersonaPrompt(persona.id);
             if (prompt) {
               setFormData((prev) => ({ ...prev, systemPrompt: prompt }));
+              setBaseline((prev) => (prev ? { ...prev, form: { ...prev.form, systemPrompt: prompt } } : prev));
             }
           } catch (error) {
             console.error('Error loading prompt from file:', error);
           }
         }
       } else {
-        setFormData({
+        const blank: Partial<PersonaConfig> = {
           id: '',
           name: '',
           description: '',
@@ -129,9 +142,11 @@ const PersonaForm: React.FC<PersonaFormProps> = ({
           allowedFileTypes: [],
           connectionId: '',
           metadata: {},
-        });
+        };
+        setFormData(blank);
         setWorkflowIds(new Set());
         setWorkflowPins({});
+        setBaseline({ form: blank, ids: new Set(), pins: {} });
       }
       setErrors({});
     };
@@ -154,11 +169,6 @@ const PersonaForm: React.FC<PersonaFormProps> = ({
     if (errors[field]) {
       setErrors((prev) => ({ ...prev, [field]: '' }));
     }
-  };
-
-  const handleFileTypesChange = (value: string) => {
-    const fileTypes = value.split(',').map((type) => type.trim()).filter(Boolean);
-    setFormData((prev) => ({ ...prev, allowedFileTypes: fileTypes }));
   };
 
   const handleMcpServersChange = (selectedServers: string[]) => {
@@ -195,6 +205,9 @@ const PersonaForm: React.FC<PersonaFormProps> = ({
 
     try {
       const workflows = buildWorkflowToolSpecs(workflowIds, workflowPins, availableWorkflows);
+      // On an edit a cleared field goes out as null, which the server reads as
+      // "remove it"; a key left out would keep the stored value.
+      const unset = (persona ? null : undefined) as undefined;
       const config: PersonaConfig = {
         id: formData.id || '',
         name: formData.name || '',
@@ -203,7 +216,7 @@ const PersonaForm: React.FC<PersonaFormProps> = ({
         nativePlugins: formData.nativePlugins || [],
         workflows,
         systemPrompt: formData.systemPrompt || undefined,
-        toolHandler: formData.toolHandler || undefined,
+        toolHandler: formData.toolHandler || unset,
         fileSizeLimit: formData.fileSizeLimit || 10 * 1024 * 1024,
         allowedFileTypes: formData.allowedFileTypes || [],
         connectionId: formData.connectionId || undefined,
@@ -490,11 +503,12 @@ const PersonaForm: React.FC<PersonaFormProps> = ({
             <label htmlFor="allowedFileTypes" className={styles.label}>
               Allowed File Types
             </label>
-            <input
-              type="text"
+            <DelimitedInput
               id="allowedFileTypes"
-              value={formData.allowedFileTypes?.join(', ') || ''}
-              onChange={(e) => handleFileTypesChange(e.target.value)}
+              value={formData.allowedFileTypes ?? []}
+              parse={parseCommaList}
+              format={formatCommaList}
+              onChange={(allowedFileTypes) => setFormData((prev) => ({ ...prev, allowedFileTypes }))}
               className={styles.input}
               placeholder="Enter file extensions (comma-separated, e.g., .txt, .pdf, .docx)"
               disabled={isLoading}

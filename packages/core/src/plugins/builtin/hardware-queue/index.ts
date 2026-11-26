@@ -1,21 +1,37 @@
 import type { Tool } from '../../../classes/LLMExecutor.js';
 import { getSessionContext } from '../../../lib/session-context.js';
+import { getToolAbortSignal } from '../../../lib/tool-abort.js';
 import {
   getHardwareQueueProvider,
+  type HardwareGrant,
   type HardwareQueueStatus,
 } from '../../../services/hardware-queue.js';
 import type { NativePlugin } from '../../types.js';
+import { compactFailure as fail } from '../tool-response.js';
 
 /** Ability a workflow state declares to get the queue tools. */
-export const HARDWARE_QUEUE_ABILITY = 'hardware:queue';
+const HARDWARE_QUEUE_ABILITY = 'hardware:queue';
 
 /** Default wait budget for an acquire, in seconds. */
 const DEFAULT_TIMEOUT_SECONDS = 900;
 const MAX_TIMEOUT_SECONDS = 86_400;
 
-function fail(message: string, extra: Record<string, unknown> = {}): string {
-  return JSON.stringify({ ok: false, error: message, ...extra });
+/**
+ * Statuses with other sessions' grant ids left out: only the session that
+ * took a grant may release it, so no other session needs its id.
+ */
+function withOwnGrantIds(statuses: HardwareQueueStatus[], sessionId: string): VisibleQueueStatus[] {
+  return statuses.map((status) => ({
+    ...status,
+    holders: status.holders.map((grant) => {
+      if (grant.sessionId === sessionId) return grant;
+      const { id: _id, ...rest } = grant;
+      return rest;
+    }),
+  }));
 }
+
+type VisibleQueueStatus = Omit<HardwareQueueStatus, 'holders'> & { holders: Array<Omit<HardwareGrant, 'id'> & { id?: string }> };
 
 /** The tool's name, wherever it is offered. */
 export const HARDWARE_QUEUE_TOOL_NAME = 'hardware_queue';
@@ -37,9 +53,9 @@ export interface HardwareQueueToolOptions {
  * status reports queue depth without waiting.
  *
  * Offered to every chat, to persona subagents that may run commands, and to
- * Claude Code / Codex delegates through the knowledge bridge: two sessions
- * benchmarking on one GPU each measured the other. A grant is released when
- * the turn or run that took it ends, so a forgotten release cannot pin it.
+ * Claude Code / Codex delegates through the knowledge bridge, so that two
+ * sessions never measure on one GPU at once. A grant is released when the
+ * turn or run that took it ends, so a forgotten release cannot pin it.
  */
 export function createHardwareQueueTool(options: HardwareQueueToolOptions = {}): Tool {
   const maxWait = Math.max(1, Math.min(MAX_TIMEOUT_SECONDS, options.maxWaitSeconds ?? MAX_TIMEOUT_SECONDS));
@@ -124,11 +140,12 @@ export function createHardwareQueueTool(options: HardwareQueueToolOptions = {}):
             slots,
             timeoutMs: timeoutSeconds * 1000,
             label: args.label ? String(args.label) : undefined,
+            signal: getToolAbortSignal(),
           });
           return JSON.stringify({
             ok: true,
             grant,
-            queue: queue.status(resource)[0],
+            queue: withOwnGrantIds(queue.status(resource), sessionId)[0],
           });
         } catch (err) {
           if (err instanceof Error && err.name === 'HardwareQueueTimeoutError') {
@@ -138,7 +155,7 @@ export function createHardwareQueueTool(options: HardwareQueueToolOptions = {}):
               error: err.message,
               stillQueued: true,
               position: timeout.position,
-              queue: queue.status(resource)[0],
+              queue: withOwnGrantIds(queue.status(resource), sessionId)[0],
             });
           }
           throw err;
@@ -148,6 +165,10 @@ export function createHardwareQueueTool(options: HardwareQueueToolOptions = {}):
       if (action === 'release') {
         const grantId = String(args.grant ?? '').trim();
         if (grantId) {
+          const grant = queue.getGrant(grantId);
+          if (grant && grant.sessionId !== sessionId) {
+            return fail(`Grant '${grantId}' belongs to another session; only the session that acquired it can release it.`, { released: 0 });
+          }
           const ok = queue.release(grantId);
           return JSON.stringify({ ok, released: ok ? 1 : 0, ...(ok ? {} : { error: `No active grant '${grantId}'.` }) });
         }
@@ -160,7 +181,7 @@ export function createHardwareQueueTool(options: HardwareQueueToolOptions = {}):
       }
 
       if (action === 'status') {
-        const statuses: HardwareQueueStatus[] = queue.status(resource || undefined);
+        const statuses = withOwnGrantIds(queue.status(resource || undefined), sessionId);
         return JSON.stringify({ ok: true, sessionId, queues: statuses });
       }
 

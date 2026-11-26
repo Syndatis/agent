@@ -12,10 +12,14 @@ import {
   applyEvent,
   concurrentSubagentRuns,
   dismissNotice,
+  goalStateLabel,
+  groupLabel,
+  isCodingProvider,
   pushOptimisticUser,
   removeOptimisticUser,
   seedFromSnapshot,
   visibleEntries,
+  wholePayloadOf,
   type Entry,
   type SessionEventLike,
   type SessionSnapshotLike,
@@ -423,6 +427,13 @@ describe('human input', () => {
     expect(state.awaitingInput?.options[0].name).toBe('ask');
   });
 
+  it('carries what kind of request it is', () => {
+    const state = replay(seedFromSnapshot(snapshot()), [
+      { type: 'human_input_required', data: { prompt: 'fs_write', options: [], executionId: 's1', kind: 'tool-permission' } },
+    ]);
+    expect(state.awaitingInput?.kind).toBe('tool-permission');
+  });
+
   it('clears the request once the answer is accepted', () => {
     let state = replay(seedFromSnapshot(snapshot({ type: 'workflow' })), [
       { type: 'human_input_required', data: { prompt: 'p', options: [], executionId: 'e' } },
@@ -476,6 +487,21 @@ describe('telemetry', () => {
       data: { kind: 'calibration_sample', usage: { totalTokens: 9 } },
     });
     expect(state.usage?.totalTokens).toBe(1234);
+  });
+
+  it('names the model and when the count was taken', () => {
+    const state = applyEvent(seedFromSnapshot(snapshot()), {
+      type: 'token_usage_updated',
+      timestamp: '2026-01-01T00:00:05.000Z',
+      data: { usage: { totalTokens: 10, model: 'model-a' } },
+    });
+    expect(state.usage).toMatchObject({ model: 'model-a', updatedAt: '2026-01-01T00:00:05.000Z' });
+    const stamped = applyEvent(state, {
+      type: 'token_usage_updated',
+      data: { usage: { totalTokens: 11, timestamp: '2026-01-01T00:00:09.000Z' } },
+    });
+    expect(stamped.usage?.updatedAt).toBe('2026-01-01T00:00:09.000Z');
+    expect(stamped.usage?.model).toBeUndefined();
   });
 
   it('leaves unknown event types alone', () => {
@@ -899,5 +925,29 @@ describe('errors in the flow', () => {
       { type: 'error', data: { error: 'boom' } },
     ]);
     expect((notices(state).at(-1) as Extract<Entry, { kind: 'notice' }>).path).toBeUndefined();
+  });
+});
+
+describe('helpers for renderers', () => {
+  it('titles a box from its registered label, else the last segment of its key', () => {
+    const state = seedFromSnapshot(snapshot());
+    state.groupLabels['coder'] = 'Coder';
+    expect(groupLabel(state, 'coder')).toBe('Coder');
+    expect(groupLabel(state, 'coder/primary')).toBe('primary');
+    expect(groupLabel(state, 'plain')).toBe('plain');
+  });
+
+  it('reads a cut call or result whole from its stored event', () => {
+    expect(wholePayloadOf({ type: 'tool_call', data: { arguments: { path: 'a' } } })).toEqual({ args: { path: 'a' } });
+    expect(wholePayloadOf({ type: 'subagent_tool_call', data: { arguments: 'x' } })).toEqual({ args: 'x' });
+    expect(wholePayloadOf({ type: 'tool_call_requested', data: { toolCall: { arguments: { q: 1 } } } })).toEqual({ args: { q: 1 } });
+    expect(wholePayloadOf({ type: 'subagent_tool_result', data: { result: 'long' } })).toEqual({ result: 'long' });
+  });
+
+  it('words a held goal and recognises the coding CLIs', () => {
+    expect(goalStateLabel({ state: 'on', stoppedAt: 't' })).toBe('on hold');
+    expect(goalStateLabel({ state: 'paused' })).toBe('paused');
+    expect(isCodingProvider('codex')).toBe(true);
+    expect(isCodingProvider('openai')).toBe(false);
   });
 });

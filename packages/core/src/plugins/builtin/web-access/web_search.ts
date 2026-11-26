@@ -1,15 +1,16 @@
 import type { Tool } from '../../../classes/LLMExecutor.js';
 
 import type { WebAccessConfig } from './config.js';
+import { fetchText, type FetchedText } from './http.js';
 import { clampInt } from './number-utils.js';
 
-export interface SearchResultItem {
+interface SearchResultItem {
   title?: string;
   url: string;
   snippet?: string;
 }
 
-export interface WebSearchResponse {
+interface WebSearchResponse {
   query: string;
   provider: string;
   results: SearchResultItem[];
@@ -101,13 +102,13 @@ async function runProvider(
 async function searchExa(query: string, numResults: number, cfg: WebAccessConfig): Promise<SearchResultItem[]> {
   // With an API key: hit the regular Exa REST endpoint.
   if (cfg.exaApiKey) {
-    const res = await fetchWithTimeout('https://api.exa.ai/search', cfg.searchTimeoutMs!, {
+    const res = await fetchText('https://api.exa.ai/search', cfg.searchTimeoutMs!, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-api-key': cfg.exaApiKey },
       body: JSON.stringify({ query, numResults, type: 'auto' }),
     });
-    if (!res.ok) throw new Error(`Exa returned HTTP ${res.status}: ${await safeText(res)}`);
-    const json = (await res.json()) as {
+    if (!res.ok) throw new Error(`Exa returned HTTP ${res.status}: ${errorText(res)}`);
+    const json = JSON.parse(res.body) as {
       results?: Array<{ title?: string; url?: string; text?: string; snippet?: string }>;
     };
     return (json.results ?? [])
@@ -140,7 +141,7 @@ async function callExaMcp(
   args: Record<string, unknown>,
   timeoutMs: number,
 ): Promise<string> {
-  const res = await fetchWithTimeout('https://mcp.exa.ai/mcp', timeoutMs, {
+  const res = await fetchText('https://mcp.exa.ai/mcp', timeoutMs, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -153,8 +154,8 @@ async function callExaMcp(
       params: { name: toolName, arguments: args },
     }),
   });
-  if (!res.ok) throw new Error(`Exa MCP returned HTTP ${res.status}: ${await safeText(res)}`);
-  const body = await res.text();
+  if (!res.ok) throw new Error(`Exa MCP returned HTTP ${res.status}: ${errorText(res)}`);
+  const body = res.body;
 
   type Rpc = {
     result?: { content?: Array<{ type?: string; text?: string }>; isError?: boolean };
@@ -231,7 +232,7 @@ function parseExaMcpText(text: string): Array<{ title: string; url: string; cont
 
 async function searchPerplexity(query: string, numResults: number, cfg: WebAccessConfig): Promise<SearchResultItem[]> {
   if (!cfg.perplexityApiKey) throw new Error('Perplexity API key not configured.');
-  const res = await fetchWithTimeout('https://api.perplexity.ai/chat/completions', cfg.searchTimeoutMs!, {
+  const res = await fetchText('https://api.perplexity.ai/chat/completions', cfg.searchTimeoutMs!, {
     method: 'POST',
     headers: { 'content-type': 'application/json', authorization: `Bearer ${cfg.perplexityApiKey}` },
     body: JSON.stringify({
@@ -240,8 +241,8 @@ async function searchPerplexity(query: string, numResults: number, cfg: WebAcces
       return_citations: true,
     }),
   });
-  if (!res.ok) throw new Error(`Perplexity returned HTTP ${res.status}: ${await safeText(res)}`);
-  const json = (await res.json()) as {
+  if (!res.ok) throw new Error(`Perplexity returned HTTP ${res.status}: ${errorText(res)}`);
+  const json = JSON.parse(res.body) as {
     choices?: Array<{ message?: { content?: string } }>;
     citations?: string[];
     search_results?: Array<{ title?: string; url?: string; snippet?: string }>;
@@ -262,35 +263,17 @@ async function searchPerplexity(query: string, numResults: number, cfg: WebAcces
 async function searchJina(query: string, numResults: number, cfg: WebAccessConfig): Promise<SearchResultItem[]> {
   const headers: Record<string, string> = { accept: 'application/json' };
   if (cfg.jinaApiKey) headers.authorization = `Bearer ${cfg.jinaApiKey}`;
-  const res = await fetchWithTimeout(
-    `https://s.jina.ai/${encodeURIComponent(query)}`,
-    cfg.searchTimeoutMs!,
-    { headers },
-  );
-  if (!res.ok) throw new Error(`Jina returned HTTP ${res.status}: ${await safeText(res)}`);
-  const json = (await res.json()) as { data?: Array<{ title?: string; url?: string; description?: string; content?: string }> };
+  const res = await fetchText(`https://s.jina.ai/${encodeURIComponent(query)}`, cfg.searchTimeoutMs!, { headers });
+  if (!res.ok) throw new Error(`Jina returned HTTP ${res.status}: ${errorText(res)}`);
+  const json = JSON.parse(res.body) as { data?: Array<{ title?: string; url?: string; description?: string; content?: string }> };
   return (json.data ?? [])
     .filter((r): r is { url: string } & typeof r => typeof r.url === 'string')
     .slice(0, numResults)
     .map(r => ({ title: r.title, url: r.url, snippet: r.description ?? truncate(r.content, 280) }));
 }
 
-async function fetchWithTimeout(url: string, timeoutMs: number, init: RequestInit): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, { ...init, signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function safeText(res: Response): Promise<string> {
-  try {
-    return truncate(await res.text(), 200) ?? '';
-  } catch {
-    return '';
-  }
+function errorText(res: FetchedText): string {
+  return truncate(res.body, 200) ?? '';
 }
 
 function truncate(s: string | undefined, max: number): string | undefined {

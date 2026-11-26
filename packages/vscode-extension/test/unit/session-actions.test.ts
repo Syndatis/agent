@@ -3,20 +3,17 @@
  * connection moves only off a CLI, model/effort only on one, resume only on a
  * workflow run that stopped short; and what a model change sends.
  */
+import { goalMoves } from '@syndatis-agent/session-view';
 import { describe, expect, it } from 'vitest';
 
 import type { SessionSnapshot } from '../../src/api/types';
 import {
   agentSettingsChange,
   effortsFor,
-  goalAgent,
-  goalMoves,
-  goalStateLabel,
   sessionActionItems,
-  sessionCapabilities,
-  sessionFacts,
   sessionIdOf,
 } from '../../src/commands/session-actions';
+import { goalStateLabel, isCodingProvider, sessionCapabilities, sessionFacts } from '../../src/session-capabilities';
 
 function snap(overrides: Partial<SessionSnapshot> = {}, metadata: Record<string, unknown> = {}): SessionSnapshot {
   return { id: 's1', type: 'chat', status: 'idle', createdAt: '', updatedAt: '', title: 'Chat', metadata, ...overrides };
@@ -62,6 +59,16 @@ describe('sessionActionItems', () => {
     expect(workflow).not.toContain('syndatis.openDeliverable');
   });
 
+  it('offers rename and move on chats and workflow runs, a generated title on a chat only', () => {
+    const chat = commandsOf(snap());
+    for (const command of ['syndatis.renameSession', 'syndatis.generateSessionTitle', 'syndatis.session.move']) expect(chat).toContain(command);
+    const workflow = commandsOf(snap({ type: 'workflow', status: 'completed' }));
+    expect(workflow).toContain('syndatis.renameSession');
+    expect(workflow).toContain('syndatis.session.move');
+    expect(workflow).not.toContain('syndatis.generateSessionTitle');
+    expect(workflow).toContain('syndatis.deleteSession');
+  });
+
   it('describes the goal in force', () => {
     const facts = sessionFacts(snap({}, { goal: { text: 'Ship it', state: 'on' } }));
     const goal = sessionActionItems(facts).find((i) => i.command === 'syndatis.session.goal');
@@ -78,9 +85,15 @@ describe('goals', () => {
   });
 
   it("offers a CLI chat only what its /goal can do", () => {
-    expect(goalMoves({ state: 'on' }, goalAgent({ external: 'claude-code' }))).toEqual(['edit', 'off']);
-    expect(goalMoves({ state: 'on' }, goalAgent({ external: 'codex' }))).toEqual(['edit', 'paused', 'realized', 'off']);
-    expect(goalAgent({ external: undefined })).toBeUndefined();
+    expect(goalMoves({ state: 'on' }, 'claude-code')).toEqual(['edit', 'off']);
+    expect(goalMoves({ state: 'on' }, 'codex')).toEqual(['edit', 'paused', 'realized', 'off']);
+  });
+
+  it('tells a CLI provider from any other', () => {
+    expect(isCodingProvider('claude-code')).toBe(true);
+    expect(isCodingProvider('codex')).toBe(true);
+    expect(isCodingProvider('openai')).toBe(false);
+    expect(isCodingProvider(undefined)).toBe(false);
   });
 
   it('reads a goal whose chat was stopped as on hold', () => {

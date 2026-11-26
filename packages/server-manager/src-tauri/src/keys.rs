@@ -10,16 +10,40 @@ use serde::Serialize;
 
 use crate::paths;
 
+/// A key as `create` returns it: the one time the full value is handed out.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiKey {
     pub id: i64,
-    /// Shown only as a prefix in the UI; `create` is the one time the full
-    /// value is handed out.
     pub key: String,
     pub creation_date: String,
     pub description: Option<String>,
     pub status: String,
+}
+
+/// A key as `list` returns it: its first and last characters, enough to tell
+/// rows apart and to match one against a client's configuration, so a
+/// listing never carries a working credential.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiKeyListing {
+    pub id: i64,
+    pub hint: String,
+    pub creation_date: String,
+    pub description: Option<String>,
+    pub status: String,
+}
+
+/// `a1b2c3d4…9f0e`. A value too short to keep 12 characters of hidden is
+/// shown as `…` alone.
+pub fn hint(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    if chars.len() < 24 {
+        return "…".into();
+    }
+    let head: String = chars[..8].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}…{tail}")
 }
 
 fn open() -> Result<Connection, String> {
@@ -54,19 +78,19 @@ fn restrict(path: &std::path::Path) {
 #[cfg(not(unix))]
 fn restrict(_path: &std::path::Path) {}
 
-pub fn list() -> Result<Vec<ApiKey>, String> {
+pub fn list() -> Result<Vec<ApiKeyListing>, String> {
     list_in(&open()?)
 }
 
-fn list_in(connection: &Connection) -> Result<Vec<ApiKey>, String> {
+fn list_in(connection: &Connection) -> Result<Vec<ApiKeyListing>, String> {
     let mut statement = connection
         .prepare("SELECT id, key, creation_date, description, status FROM api_keys ORDER BY id DESC")
         .map_err(|e| e.to_string())?;
     let rows = statement
         .query_map([], |row| {
-            Ok(ApiKey {
+            Ok(ApiKeyListing {
                 id: row.get(0)?,
-                key: row.get(1)?,
+                hint: hint(&row.get::<_, String>(1)?),
                 creation_date: row.get(2)?,
                 description: row.get(3)?,
                 status: row.get(4)?,
@@ -77,7 +101,7 @@ fn list_in(connection: &Connection) -> Result<Vec<ApiKey>, String> {
 }
 
 /// Mint a key and return its full value. This is the only moment the caller
-/// sees it in full; afterwards `list` is the only reader and the UI masks it.
+/// sees it in full; `list` gives out only a hint of it.
 pub fn create(description: Option<String>) -> Result<ApiKey, String> {
     create_in(&open()?, description)
 }
@@ -223,7 +247,25 @@ mod tests {
 
         let listed = list_in(&db).expect("listed");
         assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0], created);
+        assert_eq!(listed[0].id, created.id);
+        assert_eq!(listed[0].hint, hint(&created.key));
+        assert_eq!(listed[0].description, created.description);
+    }
+
+    #[test]
+    fn a_listing_never_carries_the_whole_key() {
+        let db = scratch_db();
+        let created = create_in(&db, None).expect("created");
+        let listed = list_in(&db).expect("listed");
+        assert!(!serde_json::to_string(&listed).expect("serializes").contains(&created.key));
+        assert_eq!(listed[0].hint, format!("{}…{}", &created.key[..8], &created.key[60..]));
+    }
+
+    #[test]
+    fn a_short_value_is_hidden_entirely() {
+        assert_eq!(hint("short"), "…");
+        assert_eq!(hint(&"a".repeat(23)), "…");
+        assert_eq!(hint(&format!("{}beef", "a".repeat(60))), "aaaaaaaa…beef");
     }
 
     #[test]
@@ -245,7 +287,7 @@ mod tests {
         let listed = list_in(&db).expect("listed");
         assert_eq!(listed.len(), 1, "revoke must not delete the row");
         assert_eq!(listed[0].status, "revoked");
-        assert_eq!(listed[0].key, key.key);
+        assert_eq!(listed[0].id, key.id);
     }
 
     #[test]

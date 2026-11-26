@@ -47,6 +47,11 @@ export class WorkflowProgressNarrator {
     this.arm();
   }
 
+  /** True once stopped: a stopped narrator never speaks again, so a resumed run needs a new one. */
+  get isStopped(): boolean {
+    return this.stopped;
+  }
+
   stop(): void {
     this.stopped = true;
     if (this.timer) {
@@ -136,11 +141,7 @@ export class WorkflowProgressNarrator {
       const text = await this.generate(executor, snapshot);
       if (text && !this.stopped) {
         this.lastSummary = text;
-        // MUST be emitToAll, not the keyed emitToClient: the per-execution
-        // SSE client is registered under the *session* id, not the execution
-        // id, so a keyed emit would be silently dropped. emitToAll targets
-        // whoever is subscribed to this execution's isolated stream — i.e.
-        // exactly this session. (Same reasoning as human_input_required.)
+        // Broadcast, not keyed: the run's viewers register under the session id.
         this.sse.emitToAll({
           type: 'progress_narration',
           data: { content: text, timestamp: new Date().toISOString() },
@@ -180,13 +181,21 @@ export class WorkflowProgressNarrator {
       `${activity}\n\n` +
       'Write the next progress update (1-2 sentences, naming the agent and what it is doing now).';
 
-    const response = await Promise.race([
-      executor.execute(prompt),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('narration timed out')), WorkflowProgressNarrator.GENERATION_TIMEOUT_MS),
-      ),
-    ]);
-    return ((response?.content ?? '').trim() || (response?.thinking ?? '').trim());
+    // A request that runs past the timeout is stopped, so it does not go on
+    // generating (and costing) after its answer has been given up on.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        try { executor.interrupt?.('narration timed out'); } catch { /* best effort */ }
+        reject(new Error('narration timed out'));
+      }, WorkflowProgressNarrator.GENERATION_TIMEOUT_MS);
+    });
+    try {
+      const response = await Promise.race([executor.execute(prompt), timeout]);
+      return ((response?.content ?? '').trim() || (response?.thinking ?? '').trim());
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 

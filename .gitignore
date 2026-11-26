@@ -139,7 +139,7 @@ TESTING_MEMORY.md
 # separate private repo. Enforced for npm by `private: true` + check:publish.
 packages/syndatis/
 
-# Ad-hoc developer scratch scripts (Syndatis BPM / Smartsheet probes, SDK
+# Ad-hoc developer scratch scripts (integration probes, SDK
 # spikes). Unreferenced by any package or build; kept on disk for local use
 # but excluded from the public repository.
 test_helpers/
@@ -153,3 +153,16 @@ scripts/boundary-patterns.local.json
 # this checkout as its --project-folder: captured tool output, subagent
 # reports, iteration memory. Reproducible working data, not source.
 .synagent/
+
+# The maintainer's full internal guide for agents. Claude Code and the
+# harness's project guidance load it next to CLAUDE.md; it stays local.
+CLAUDE.local.md
+
+# Editor and agent-tool folders: each contributor's own.
+.idea/
+.agent/
+.hintrc
+.vscode/launch.json
+
+# Instrumentation logs written by test runs.
+packages/*/log/

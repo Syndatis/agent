@@ -14,7 +14,7 @@ import { defaultConnectionModel } from './model.js';
 type Provider = 'claude-code' | 'codex';
 type Access = 'read-only' | 'workspace-write';
 
-export interface CodingAgentStart {
+interface CodingAgentStart {
   provider: Provider;
   instruction: string;
   access: Access;
@@ -28,7 +28,7 @@ export interface CodingAgentStart {
   notes?: string[];
 }
 
-export type CodingAgentState =
+type CodingAgentState =
   | { state: 'running'; provider: Provider; access?: Access; elapsedMs?: number; lastMessage?: string }
   | { state: 'finished'; provider: Provider; access?: Access; status: string;
     result: { ok: boolean; report?: string; error?: string; sessionId?: string; model?: string; effort?: string } }
@@ -54,13 +54,12 @@ export function setCodingDelegator(value: CodingDelegator | undefined): void {
  * Claude Code bounds an MCP call by the server's `timeout` (unbounded
  * without one), Codex by `tool_timeout_sec`.
  */
-export const CODING_AGENT_WAIT_MAX_SECONDS = 600;
+const CODING_AGENT_WAIT_MAX_SECONDS = 600;
 export const CODING_AGENT_CALL_TIMEOUT_MS = (CODING_AGENT_WAIT_MAX_SECONDS + 60) * 1000;
 
-export const CODING_AGENT_START_TOOL_NAME = 'coding_agent_start';
-export const CODING_AGENT_WAIT_TOOL_NAME = 'coding_agent_wait';
-export const CODING_AGENT_STOP_TOOL_NAME = 'coding_agent_stop';
-export const CODING_AGENT_TOOL_NAMES = [CODING_AGENT_START_TOOL_NAME, CODING_AGENT_WAIT_TOOL_NAME, CODING_AGENT_STOP_TOOL_NAME, 'list_coding_models'] as const;
+const CODING_AGENT_START_TOOL_NAME = 'coding_agent_start';
+const CODING_AGENT_WAIT_TOOL_NAME = 'coding_agent_wait';
+const CODING_AGENT_STOP_TOOL_NAME = 'coding_agent_stop';
 
 /** The lines of the run's instructions that point at the tools. */
 export function codingAgentInstructions(provider: string, readOnly: boolean): string {

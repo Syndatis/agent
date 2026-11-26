@@ -90,6 +90,7 @@ vi.mock('../../src/lib/api', () => ({
   listReflections: vi.fn(async () => []),
   getEarlierEvents: (...args: unknown[]) => earlierSpy(...args),
   reflectOnSession: (id: string) => reflectSpy(id),
+  listProjects: vi.fn(async () => []),
 }));
 
 /* eslint-disable import-x/order -- deferred until after vi.mock() above */

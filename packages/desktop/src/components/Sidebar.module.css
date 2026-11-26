@@ -45,14 +45,14 @@
 .newChatBtn {
   flex: 1 1 auto;
   min-width: 0;
-  height: 30px;
+  height: 32px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   padding: 0 10px;
-  background-color: var(--primary);
-  color: #ffffff;
+  background-color: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
   border: none;
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-sm);
@@ -64,7 +64,7 @@
 }
 
 .newChatBtn:hover {
-  background-color: var(--primary-dark);
+  background-color: var(--btn-primary-bg-hover);
 }
 
 .newChatBtn:active {
@@ -161,9 +161,9 @@
   max-width: 196px;
   margin: 0;
   padding: 8px 10px;
-  border: 1px solid var(--border-color, #888);
+  border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
-  background: var(--bg-secondary, #242831);
+  background: var(--bg-secondary);
   box-shadow: var(--shadow-md);
   overflow-wrap: anywhere;
 }
@@ -201,12 +201,12 @@
   gap: 8px;
   width: 100%;
   min-width: 0;
-  height: 28px;
+  height: 30px;
   padding: 0 8px;
   background: transparent;
   border: none;
   border-radius: var(--radius-sm);
-  color: #e4ebef;
+  color: var(--text-sidebar);
   cursor: pointer;
   font-family: inherit;
   font-size: var(--fs-base);
@@ -217,7 +217,7 @@
 .navRow svg {
   flex: 0 0 auto;
   font-size: 18px;
-  color: #8fa1ab;
+  color: var(--text-sidebar-muted);
   transition: color 0.15s ease;
 }
 
@@ -444,7 +444,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: #6f828d;
+  color: #8fa1ab;
 }
 
 .historySubtitle + .historyScope::before {
@@ -592,7 +592,7 @@
 .projectArchived {
   flex: 0 0 auto;
   font-size: var(--fs-xs);
-  color: #6f828d;
+  color: #8fa1ab;
   font-style: italic;
 }
 

@@ -4,11 +4,9 @@ import type { Tool } from '../../src/classes/LLMExecutor.js';
 import MistralLLMExecutor from '../../src/classes/MistralLLMExecutor.js';
 
 /**
- * What the Mistral executor sends and how it reads the answer. Every request
- * a chat made carried our parameter LIST as `function.parameters`, which the
- * SDK refuses before sending ("expected record, received array"): the
- * connection failed on every turn (2026-11-05). The rest was found replaying
- * chats against the live API (.claude/mistral-probe).
+ * What the Mistral executor sends and how it reads the answer. Tools must go
+ * as a JSON-schema object: the SDK refuses a parameter list before sending
+ * ("expected record, received array").
  */
 
 const readFile: Tool = {
@@ -237,12 +235,20 @@ describe('Mistral streaming', () => {
     expect(exec.getCurrentTokenUsage()).toMatchObject({ inputTokens: 120, outputTokens: 30, totalTokens: 150 });
   });
 
-  it('turns arguments that are not JSON into an empty call, so the tool says what is missing', async () => {
-    const stream = vi.fn(async () => chunks(
-      { choices: [{ delta: { toolCalls: [{ id: 'ccccccccc', index: 0, function: { name: 'read_file', arguments: '{"path": "a.t' } }] }, finishReason: 'tool_calls' }] },
-    ));
-    const response = await executor(client({ stream })).executeStreaming('Read', () => {});
-    expect(response.tool_calls).toEqual([{ id: 'ccccccccc', name: 'read_file', arguments: {} }]);
+  it('does not run a call whose arguments are not JSON, and tells the model why', async () => {
+    const stream = vi.fn()
+      .mockResolvedValueOnce(chunks(
+        { choices: [{ delta: { toolCalls: [{ id: 'ccccccccc', index: 0, function: { name: 'read_file', arguments: '{"path": "a.t' } }] }, finishReason: 'tool_calls' }] },
+      ))
+      .mockResolvedValueOnce(chunks({ choices: [{ delta: { content: 'Sorry.' } }] }));
+    const exec = executor(client({ stream }));
+    const tool = vi.fn(async () => 'contents');
+    exec.addTool({ ...readFile, executor: tool });
+    exec.setAutoPerformTool(true);
+    await exec.executeStreaming('Read', () => {});
+    expect(tool).not.toHaveBeenCalled();
+    const result = exec.getMessages().find((m) => m.role === 'tool');
+    expect(result?.content).toMatch(/^\[TOOL_ERROR\] read_file failed: the arguments for `read_file` were not a valid JSON object/);
   });
 
   it('stops a stream in flight when interrupted, with the reason', async () => {

@@ -24,20 +24,6 @@ export interface TokenService {
   countTokensForMessages(messages: Message[], model: string): Promise<number>;
   
   /**
-   * Check if the tokenizer supports a specific model
-   * @param model The model to check
-   * @returns True if the model is supported
-   */
-  supportsModel(model: string): boolean;
-  
-  /**
-   * Get the maximum context size for a model
-   * @param model The model to get context size for
-   * @returns Maximum context size in tokens, or null if unknown
-   */
-  getMaxContextSize(model: string): number | null;
-  
-  /**
    * Get the overhead tokens for a specific message role
    * @param role The message role
    * @returns Number of overhead tokens

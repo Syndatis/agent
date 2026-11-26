@@ -67,14 +67,14 @@ describe('projectSessionRows', () => {
     expect(rows[3]).toMatchObject({ status: 'completed' });
   });
 
-  it('survives a parent loop and names an untitled session by its kind', () => {
+  it('keeps both sessions of a parent loop and names an untitled session by its kind', () => {
     const rows = projectSessionRows([
       session('x', { parentSessionId: 'y', title: '' }),
       session('y', { parentSessionId: 'x', kind: 'workflow' }),
       session('z', { title: '  ', kind: 'claude-code' }),
     ]);
-    expect(rows.map((r) => r.id)).toEqual(['z']);
-    expect(rows[0].title).toBe('Claude Code');
+    expect(rows.map((r) => r.id)).toEqual(['x', 'y', 'z']);
+    expect(rows.map((r) => r.title)).toEqual(['Chat', 'y', 'Claude Code']);
   });
 });
 
@@ -103,7 +103,7 @@ describe('taskSections', () => {
 
 describe('shortPath', () => {
   it('keeps the last two parts of a long path', () => {
-    expect(shortPath('/home/dev/syndatis-agent')).toBe('…/tools/syndatis-agent');
+    expect(shortPath('/work/tools/project')).toBe('…/tools/project');
     expect(shortPath('/home/me')).toBe('/home/me');
   });
 });

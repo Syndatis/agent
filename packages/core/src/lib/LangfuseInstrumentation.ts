@@ -102,20 +102,16 @@ export class LangfuseInstrumentation implements Instrumentation {
     private activeObservation: {
         observation: ObservationLike;
         parent: LangfuseInstrumentation['activeObservation'];
-        updatePromise?: Promise<void>;
     } | null = null;
     private sessionId: string | null = null;
     private readonly isEnabled: () => boolean;
     private readonly startRootObservation: NonNullable<LangfuseInstrumentationOptions['startObservation']>;
     private readonly flush: () => unknown;
     /**
-     * One-shot warning suppressor. The old code logged
-     * "OpenTelemetry is not properly initialized" on every single event
-     * (state transitions, tool calls, prompt deltas), which absolutely
-     * flooded the server log whenever Langfuse wasn't configured — the
-     * default state for most installs. Log once per instance, then
-     * silently no-op. Set SYNDATIS_DEBUG_LANGFUSE=1 to restore the
-     * per-event noise when actually debugging.
+     * "OpenTelemetry is not properly initialized" is logged once per
+     * instance, then events are dropped silently: without Langfuse
+     * configured (most installs) it would otherwise be logged for every
+     * event. SYNDATIS_DEBUG_LANGFUSE=1 logs it every time.
      */
     private warnedAboutUninitialized = false;
 
@@ -169,46 +165,25 @@ export class LangfuseInstrumentation implements Instrumentation {
                 this.handleToolCallFinished(event);
                 break;
             default:
-                console.warn(`Unhandled instrumentation event type: ${event.type}`);
+                // Not traced: usage, streaming progress, notices and the like.
+                break;
         }
     }
 
+    /** A new observation: a child of the active one, or a root when there is none. */
+    private startChild(name: string, event: InstrumentationEvent, asType: string): ObservationLike {
+        const attributes = { input: event.data, metadata: { eventType: event.type, emitter: event.emitter } };
+        return this.activeObservation
+            ? this.activeObservation.observation.startObservation(name, attributes, { asType })
+            : this.startRootObservation(name, attributes, { asType });
+    }
+
     private handleAgentStart(event: InstrumentationEvent): void {
-        let observation;
-        const baseOptions: any = { asType: 'agent' };
-
-        if (this.activeObservation) {
-            observation = this.activeObservation.observation.startObservation(
-                `agent-${event.emitter || 'unknown'}`,
-                {
-                    input: event.data,
-                    metadata: {
-                        eventType: InstrumentationEventType.AgentStart,
-                        emitter: event.emitter
-                    }
-                },
-                baseOptions
-            );
-        } else {
-            observation = this.startRootObservation(
-                `agent-${event.emitter || 'unknown'}`,
-                {
-                    input: event.data,
-                    metadata: {
-                        eventType: InstrumentationEventType.AgentStart,
-                        emitter: event.emitter
-                    }
-                },
-                baseOptions
-            );
-        }
-
+        const observation = this.startChild(`agent-${event.emitter || 'unknown'}`, event, 'agent');
         if (this.sessionId && !this.activeObservation) {
             observation.updateOtelSpanAttributes({ 'session.id': this.sessionId });
-            this.activeObservation = { observation, parent: this.activeObservation, updatePromise: undefined };
-        } else {
-            this.activeObservation = { observation, parent: this.activeObservation };
         }
+        this.activeObservation = { observation, parent: this.activeObservation };
     }
 
     private handleAgentProgress(event: InstrumentationEvent): void {
@@ -245,20 +220,8 @@ export class LangfuseInstrumentation implements Instrumentation {
             }
         });
 
-        const promises: Promise<void>[] = [outputPromise];
-        if (activeObs.updatePromise) {
-            promises.push(activeObs.updatePromise);
-            activeObs.updatePromise = undefined;
-        }
-
-        Promise.allSettled(promises).then(results => {
-            results.forEach((result) => {
-                if (result.status === 'rejected') {
-                    // Silently ignore errors to prevent disrupting the main flow
-                }
-            });
-            finishObservation();
-        });
+        // A failed update must not keep the observation open.
+        void Promise.allSettled([outputPromise]).then(finishObservation);
     }
 
     private handleAgentReset(event: InstrumentationEvent): void {
@@ -274,33 +237,7 @@ export class LangfuseInstrumentation implements Instrumentation {
     }
 
     private handlePromptExecutionStarted(event: InstrumentationEvent): void {
-        let observation;
-        if (this.activeObservation) {
-            observation = this.activeObservation.observation.startObservation(
-                `prompt-execution-${event.emitter || 'unknown'}`,
-                {
-                    input: event.data,
-                    metadata: {
-                        eventType: InstrumentationEventType.PromptExecutionStarted,
-                        emitter: event.emitter
-                    }
-                },
-                { asType: 'generation' }
-            );
-        } else {
-            observation = this.startRootObservation(
-                `prompt-execution-${event.emitter || 'unknown'}`,
-                {
-                    input: event.data,
-                    metadata: {
-                        eventType: InstrumentationEventType.PromptExecutionStarted,
-                        emitter: event.emitter
-                    }
-                },
-                { asType: 'generation' }
-            );
-        }
-
+        const observation = this.startChild(`prompt-execution-${event.emitter || 'unknown'}`, event, 'generation');
         this.activeObservation = { observation, parent: this.activeObservation };
     }
 
@@ -322,33 +259,7 @@ export class LangfuseInstrumentation implements Instrumentation {
     }
 
     private handleToolCallRequested(event: InstrumentationEvent): void {
-        let observation;
-        if (this.activeObservation) {
-            observation = this.activeObservation.observation.startObservation(
-                `tool-call-${event.emitter || 'unknown'}`,
-                {
-                    input: event.data,
-                    metadata: {
-                        eventType: InstrumentationEventType.ToolCallRequested,
-                        emitter: event.emitter
-                    }
-                },
-                { asType: 'tool' }
-            );
-        } else {
-            observation = startObservation(
-                `tool-call-${event.emitter || 'unknown'}`,
-                {
-                    input: event.data,
-                    metadata: {
-                        eventType: InstrumentationEventType.ToolCallRequested,
-                        emitter: event.emitter
-                    }
-                },
-                { asType: 'tool' }
-            );
-        }
-
+        const observation = this.startChild(`tool-call-${event.emitter || 'unknown'}`, event, 'tool');
         this.activeObservation = { observation, parent: this.activeObservation };
     }
 

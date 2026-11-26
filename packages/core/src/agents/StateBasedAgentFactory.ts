@@ -8,11 +8,12 @@
 import type { Tool, LLMExecutor, Response } from '../classes/LLMExecutor.js';
 import { HistoryManager } from '../history/HistoryManager.js';
 import { Instrumentation, InstrumentationEventType } from '../lib/instrumentation.js';
+import { getToolAbortSignal } from '../lib/tool-abort.js';
 import { ProviderExecutorFactory } from '../providers/ProviderExecutor.js';
-import { HitlResponseCache } from '../services/HitlResponseCache.js';
+import { HitlResponseCache, type HitlCachedEntry } from '../services/HitlResponseCache.js';
+import { getOutgoingEdges, normalizeHumanOption } from '../services/workflow-graph.js';
 import type { WorkspaceScope } from '../services/workspace/index.js';
 import type { ConnectionConfig } from '../types/connection.js';
-import { substituteParams } from '../types/provider.js';
 import type { Provider, ProviderContext } from '../types/provider.js';
 import type {
   StateGraphConfig,
@@ -31,7 +32,8 @@ import type {
 } from '../types/state-machine.js';
 
 
-import StateMachineAgent, { evaluateParameterMapping } from './StateMachineAgent.js';
+import { resolveStateConnection } from './state-connections.js';
+import StateMachineAgent from './StateMachineAgent.js';
 import type {
   AgentState,
   StateTransition,
@@ -43,6 +45,12 @@ import type {
   DelegateContext,
   DelegateSpawnResult,
 } from './workflow-delegate.js';
+import {
+  evaluateParameterMapping,
+  evaluateValueExpression,
+  substituteExpressions,
+  type ExpressionOptions,
+} from './workflow-expressions.js';
 import { substituteMemoryRefs, type WorkflowMemory } from './workflow-memory.js';
 import { captureExecutorState, restoreExecutorState, spawnWorkflowOnExecutor } from './workflow-spawn.js';
 
@@ -105,22 +113,12 @@ export interface CreateAgentOptions {
   autoToolRoundLimit?: number | null;
 }
 
+/** Recently submitted answer to a HumanInTheLoop prompt, surfaced to the UI as a "recent responses" picker. */
+export type HitlCachedResponse = HitlCachedEntry;
+
 /**
  * Handler for human input in HumanInTheLoop states.
  */
-/**
- * Recently submitted answer to a HumanInTheLoop prompt, surfaced to the
- * UI as a "recent responses" picker. The same shape as
- * `HitlCachedEntry` from `HitlResponseCache` — duplicated here to keep
- * StateBasedAgentFactory dependency-free.
- */
-export interface HitlCachedResponse {
-  timestamp: string;
-  option: string;
-  params: Record<string, unknown>;
-  preview: string;
-}
-
 export interface HumanInputHandler {
   /**
    * Request input from human.
@@ -208,6 +206,7 @@ export class StateBasedAgentFactory {
     if (options.descriptiveMode) {
       agent.setDescriptiveMode(true);
     }
+    agent.setTrustedExpressions(config.allowTrustedExpressions === true);
 
     if (options.persistentMemoryKey) {
       agent.setPersistentMemoryKey(options.persistentMemoryKey);
@@ -249,7 +248,7 @@ export class StateBasedAgentFactory {
     // current options so child agents inherit the parent's executor,
     // working directory, etc.
     if (config.delegates && config.delegates.length > 0) {
-      agent.setDelegateBootstrap(() => this.buildDelegateContext(config, options));
+      agent.setDelegateBootstrap(() => this.buildDelegateContext(config, options, agent));
     }
 
     return agent;
@@ -270,6 +269,7 @@ export class StateBasedAgentFactory {
   private async buildDelegateContext(
     config: StateGraphConfig,
     options: CreateAgentOptions,
+    agent: StateMachineAgent,
   ): Promise<DelegateContext | null> {
     const ids = config.delegates ?? [];
     if (ids.length === 0) return null;
@@ -310,7 +310,11 @@ export class StateBasedAgentFactory {
       // (type 'auto') avoids that by transitioning immediately after the
       // child; the delegate *tool* keeps the parent in the same state,
       // so the bookkeeping has to happen around the spawn itself.
-      return spawnWorkflowOnExecutor(options.executor, childConfig, inputs, {
+      //
+      // The child runs on the executor of the state that delegates (its own
+      // connection's, when it names one) and is registered with the parent,
+      // so stopping the parent stops it.
+      return spawnWorkflowOnExecutor(agent.getExecutor(), childConfig, inputs, {
         tools: options.tools ?? [],
         instrumentation: options.instrumentation,
         humanInputHandler: this.humanInputHandler ?? undefined,
@@ -319,6 +323,10 @@ export class StateBasedAgentFactory {
         workspaceScope: options.workspaceScope,
         // A delegated sub-workflow's parallel loops need a width too.
         defaultConnection: options.defaultConnection,
+        registerChild: (child) => {
+          agent.registerInterruptChild(child);
+          return () => agent.unregisterInterruptChild(child);
+        },
       });
     };
 
@@ -335,7 +343,7 @@ export class StateBasedAgentFactory {
     return (state: AgentState, params: Map<string, unknown>) => {
       // Check if state has a custom prompt
       if (state.prompt) {
-        return substituteParams(state.prompt, params as Map<string, unknown>);
+        return substituteExpressions(state.prompt, params, this.expressionOptions());
       }
 
       // Generate a default prompt based on state type
@@ -374,22 +382,15 @@ export class StateBasedAgentFactory {
    * Create a SimpleTask state.
    * LLM performs a task with specific abilities and transitions.
    */
- private createSimpleTaskState(config: SimpleTaskStateConfig): AgentState {
-     const transitions = this.createTransitions(config.transitions);
-
-     return {
-       name: config.name,
-       description: config.description,
-       type: 'llm',
-       tools: [], // Tools are filtered dynamically via ability system
-       transitions,
-       prompt: config.prompt,
-       entryActions: [this.createHistoryAction(config.historyMode)],
-       errorRecoveryTransition: config.errorTransition,
-       abilities: config.abilities,
-       connectionId: config.connectionId,
-     };
-   }
+  private createSimpleTaskState(config: SimpleTaskStateConfig): AgentState {
+    return this.baseState(config, {
+      type: 'llm',
+      transitions: this.createTransitions(config.transitions),
+      prompt: config.prompt,
+      abilities: config.abilities,
+      connectionId: config.connectionId,
+    });
+  }
 
   /**
    * Create a Foreach state.
@@ -405,13 +406,34 @@ export class StateBasedAgentFactory {
     config: ForeachStateConfig,
     params: Map<string, unknown>,
   ): Promise<ConnectionConfig | null> {
-    if (config.connectionId) {
-      const { ConnectionService } = await import('../services/ConnectionService.js');
-      const id = substituteParams(config.connectionId, params).trim();
-      if (!id || id.includes('${')) return null;
-      return ((await ConnectionService.getConnection(id)) as ConnectionConfig | null) ?? null;
-    }
+    if (config.connectionId) return (await resolveStateConnection(config.connectionId, params)).connection;
     return this.parentOptions?.defaultConnection ?? null;
+  }
+
+  /**
+   * The narrowest `maxParallel` among the connections the worker states
+   * name themselves (`${mainConnection}` and the like): every element runs
+   * them at once, so the loop is no wider than the narrowest of them. An
+   * unset `maxParallel` counts as 1. Infinity when no worker state names a
+   * connection of its own.
+   */
+  private async workerConnectionWidth(worker: StateGraphConfig, params: Map<string, unknown>): Promise<number> {
+    const refs = new Set<string>();
+    for (const state of worker.states) {
+      const own = (state as { connectionId?: unknown }).connectionId;
+      if (typeof own === 'string' && own.trim()) refs.add(own);
+      if (state.type === 'ParallelSubagents') {
+        for (const agent of state.agents ?? []) if (agent.connectionId?.trim()) refs.add(agent.connectionId);
+      }
+    }
+    let width = Number.POSITIVE_INFINITY;
+    for (const ref of refs) {
+      const { connection } = await resolveStateConnection(ref, params);
+      if (!connection) continue;
+      const own = typeof connection.maxParallel === 'number' && Number.isFinite(connection.maxParallel) ? connection.maxParallel : 1;
+      width = Math.min(width, own);
+    }
+    return width;
   }
 
   /**
@@ -440,27 +462,22 @@ export class StateBasedAgentFactory {
           `Foreach state '${config.name}': worker subgraph references unknown state '${name}'.`,
         );
       }
-      const copy: any = JSON.parse(JSON.stringify(original));
+      const copy = JSON.parse(JSON.stringify(original)) as StateConfig;
 
-      // Rewire any edge pointing back at the gateway to the synthetic
-      // End; enqueue everything else for the BFS.
-      const retarget = (holder: any, key: string) => {
-        const target = holder[key];
-        if (typeof target !== 'string') return;
-        if (target === config.name) holder[key] = endName;
-        else queue.push(target);
-      };
-      if (Array.isArray(copy.transitions)) {
-        for (const tr of copy.transitions) {
-          if (tr) retarget(tr, 'target');
+      // Enqueue every state an edge leads to, except the gateway, then
+      // rewire the edges that point back at the gateway to the synthetic End.
+      for (const edge of getOutgoingEdges(copy)) {
+        if (edge.target !== config.name) queue.push(edge.target);
+      }
+      if (copy.type === 'HumanInTheLoop') {
+        for (const option of copy.options ?? []) {
+          const target = normalizeHumanOption(option).transition;
+          if (target && target !== config.name) queue.push(target);
         }
       }
-      retarget(copy, 'targetState'); // Operation / Subagent states
-      retarget(copy, 'repeatTransition'); // a nested Foreach inside the worker
-      retarget(copy, 'finishTransition');
-      retarget(copy, 'errorTransition');
+      retargetEdges(copy, config.name, endName);
 
-      states.push(copy as StateConfig);
+      states.push(copy);
     }
 
     states.push({
@@ -552,6 +569,9 @@ export class StateBasedAgentFactory {
         });
       };
 
+      const failuresKey = `__foreach_${config.name}_failures`;
+      // A Foreach entered again must not show the previous pass's failures.
+      params.delete(failuresKey);
       const conn = await this.resolveForeachConnection(config, params);
       const connWidth =
         typeof conn?.maxParallel === 'number' && Number.isFinite(conn.maxParallel)
@@ -561,17 +581,19 @@ export class StateBasedAgentFactory {
         typeof config.maxParallel === 'number' && config.maxParallel > 0
           ? config.maxParallel
           : Number.POSITIVE_INFINITY;
-      const width = Math.floor(Math.min(connWidth, stateCap));
+      const workerGraph = this.extractWorkerSubgraph(config);
+      const workerCap = await this.workerConnectionWidth(workerGraph, params);
+      const width = Math.floor(Math.min(connWidth, stateCap, workerCap));
       if (!conn || width <= 1) {
         emitInfo(
           `Foreach '${config.name}': parallel requested but effective width is ${Math.max(width, 1)} ` +
-            `(connection ${conn ? `'${conn.id}' maxParallel=${conn.maxParallel ?? 'unset'}` : 'unresolved'}) — running sequentially.`,
+            `(connection ${conn ? `'${conn.id}' maxParallel=${conn.maxParallel ?? 'unset'}` : 'unresolved'}` +
+            `${Number.isFinite(workerCap) ? `, worker connections allow ${workerCap}` : ''}) — running sequentially.`,
         );
         return false;
       }
 
       const { ConnectionService } = await import('../services/ConnectionService.js');
-      const workerGraph = this.extractWorkerSubgraph(config);
       const sharedMemory = parentAgent.getWorkflowMemory();
 
       // Snapshot parent params once so every child sees identical inputs
@@ -651,10 +673,16 @@ export class StateBasedAgentFactory {
       await Promise.all(Array.from({ length: Math.min(width, collection.length) }, () => worker()));
       failures.sort((a, b) => a.index - b.index);
 
+      if (collection.length > 0 && failures.length === collection.length) {
+        // Nothing to hand on: a state failure, as in ParallelSubagents.
+        throw new Error(
+          `Foreach '${config.name}': every element failed — ${failures.map((f) => `#${f.index}: ${f.error}`).join('; ')}`,
+        );
+      }
       if (failures.length > 0) {
         // Leave an audit trail; downstream states see the missing
         // per-element memory keys and handle the gaps themselves.
-        params.set(`__foreach_${config.name}_failures`, JSON.stringify(failures));
+        params.set(failuresKey, JSON.stringify(failures));
         emitInfo(
           `Foreach '${config.name}': ${failures.length}/${collection.length} element(s) failed; results for the rest are in workflow memory.`,
         );
@@ -734,18 +762,13 @@ export class StateBasedAgentFactory {
       }
     };
 
-    return {
-      name: config.name,
-      description: config.description,
+    return this.baseState(config, {
       type: 'auto', // Foreach is automatic
-      tools: [],
       transitions: [
         { target: config.repeatTransition, visibleToLLM: false },
         { target: config.finishTransition, visibleToLLM: false },
       ],
-      entryActions: [this.createHistoryAction(config.historyMode), entryAction],
-      errorRecoveryTransition: config.errorTransition,
-    };
+    }, entryAction);
   }
 
   /**
@@ -783,57 +806,24 @@ export class StateBasedAgentFactory {
       }
     };
 
-    // Create condition functions for each transition
-    const transitions = config.transitions.map((t) => {
-      const transition: StateTransition = {
-        name: t.name,
-        description: t.description,
-        target: t.target,
-        visibleToLLM: false,
-        parameterMapping: t.parameterMappings,
-      };
-
-      if (t.condition) {
-        transition.condition = this.createConditionFunction(t.condition);
-      }
-
-      if (t.record) {
-        transition.record = t.record;
-      }
-
-      return transition;
-    });
-
-    return {
-      name: config.name,
-      description: config.description,
+    return this.baseState(config, {
       type: 'auto',
-      tools: [],
-      transitions,
-      entryActions: [this.createHistoryAction(config.historyMode), entryAction],
-      errorRecoveryTransition: config.errorTransition,
-    };
+      transitions: this.createTransitions(config.transitions, false),
+    }, entryAction);
   }
 
   /**
    * Create a manual decision state where LLM chooses.
    */
-private createManualDecisionState(config: DecisionStateConfig): AgentState {
-     const transitions = this.createTransitions(config.transitions);
-
-     return {
-       name: config.name,
-       description: config.description,
-       type: 'llm',
-       tools: [],
-       transitions,
-       prompt: config.decisionPrompt ?? config.description,
-       entryActions: [this.createHistoryAction(config.historyMode)],
-       errorRecoveryTransition: config.errorTransition,
-       abilities: config.abilities,
-       connectionId: config.connectionId,
-     };
-   }
+  private createManualDecisionState(config: DecisionStateConfig): AgentState {
+    return this.baseState(config, {
+      type: 'llm',
+      transitions: this.createTransitions(config.transitions),
+      prompt: config.decisionPrompt ?? config.description,
+      abilities: config.abilities,
+      connectionId: config.connectionId,
+    });
+  }
 
   /**
    * Create a HumanInTheLoop state.
@@ -861,13 +851,13 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
       // every form prompt that referenced workflow memory rendered
       // raw `$memory(...)` text, which is meaningless to the user.
       const memory = agent.getWorkflowMemory();
-      const resolvePrompt = (text: string) =>
-        substituteMemoryRefs(substituteParams(text, params as Map<string, unknown>), memory);
+      const resolvePrompt = async (text: string) =>
+        substituteMemoryRefs(await substituteExpressions(text, params, this.expressionOptions(memory)), memory);
 
       // Send notifications if configured
       if (config.notifications && this.humanInputHandler.notify) {
         for (const channel of config.notifications) {
-          await this.humanInputHandler.notify(channel, resolvePrompt(config.prompt));
+          await this.humanInputHandler.notify(channel, await resolvePrompt(config.prompt));
         }
       }
 
@@ -875,20 +865,8 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
       // `name` is always present even if the source workflow only
       // had `label`/`target`.
       let normalizedOptions = config.options.map((opt) => {
-        const loose = opt as unknown as Record<string, unknown>;
-        const target =
-          typeof opt.transition === 'string' && opt.transition.length > 0
-            ? opt.transition
-            : typeof loose.target === 'string'
-              ? (loose.target as string)
-              : '';
-        const name =
-          typeof opt.name === 'string' && opt.name.length > 0
-            ? opt.name
-            : typeof opt.label === 'string'
-              ? opt.label
-              : target || 'option';
-        return { ...opt, name, transition: target };
+        const { transition, name } = normalizeHumanOption(opt);
+        return { ...opt, name: name || transition || 'option', transition };
       });
 
       // Free-text shortcut: when every option lands at the same target
@@ -953,7 +931,7 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
       }
 
       const response = await this.humanInputHandler.requestInput(
-        resolvePrompt(config.prompt),
+        await resolvePrompt(config.prompt),
         normalizedOptions.map((opt) => ({
           name: opt.name,
           label: opt.label,
@@ -993,16 +971,9 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
       // across state transitions with history: "clear".
       //
       // Multi-line `text` params (the typical form-mode `userInput`) are
-      // delivered verbatim — collapsing them to 300 chars made the next
-      // state's LLM lose every detail the user typed past the first
-      // sentence. Short scalar params still inline next to the option
+      // delivered verbatim, so the next state's LLM sees every detail the
+      // user typed. Short scalar params still inline next to the option
       // label so the message stays a single readable block.
-      const hasMultiLineText = (selectedOption.requiredParams ?? []).some(
-        (rp) =>
-          rp.type === 'text' &&
-          typeof response.params?.[rp.name] === 'string' &&
-          (response.params[rp.name] as string).length > 0,
-      );
       const inlineEntries: string[] = [];
       const blockEntries: string[] = [];
       for (const [k, v] of Object.entries(response.params ?? {})) {
@@ -1020,7 +991,6 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
       const userInputText = blockEntries.length > 0
         ? `Selected: ${selectedOption.label}${inlinePart}\n\n${blockEntries.join('\n\n')}`
         : `Selected: ${selectedOption.label}${inlinePart}`;
-      void hasMultiLineText;
       // During inline resolution we are mid-tool-loop: the executor's last
       // message is the assistant `tool_call` whose result has not been
       // recorded yet. Injecting a `user` message here would land between the
@@ -1056,7 +1026,8 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
         const decisionValue = params.get('__decisionValue');
         const lastValue = params.get('result');
         for (const [target, expression] of Object.entries(selectedOption.parameterMappings)) {
-          params.set(target, evaluateParameterMapping(expression, params, decisionValue, lastValue));
+          params.set(target, await evaluateParameterMapping(
+            expression, params, decisionValue, lastValue, this.expressionOptions(memory)));
         }
       }
 
@@ -1071,19 +1042,9 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
     // CLI paths) would otherwise wire transitions with target=undefined
     // and fail validation with a misleading message.
     const transitions: StateTransition[] = config.options.map((opt) => {
-      const loose = opt as unknown as Record<string, unknown>;
-      const target =
-        typeof opt.transition === 'string' && opt.transition.length > 0
-          ? opt.transition
-          : typeof loose.target === 'string'
-            ? (loose.target as string)
-            : '';
-      const name =
-        typeof opt.name === 'string' && opt.name.length > 0
-          ? opt.name
-          : typeof opt.label === 'string'
-            ? opt.label
-            : target || 'option';
+      const normalized = normalizeHumanOption(opt);
+      const target = normalized.transition;
+      const name = normalized.name || target || 'option';
       const transition: StateTransition = {
         name,
         description: opt.description ?? opt.label,
@@ -1099,20 +1060,15 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
       return transition;
     });
 
-    return {
-      name: config.name,
-      description: config.description,
+    return this.baseState(config, {
       type: 'auto', // Auto because transitions are handled by entry action
-      tools: [],
       transitions,
-      entryActions: [this.createHistoryAction(config.historyMode), entryAction],
-      errorRecoveryTransition: config.errorTransition,
       // A HumanInTheLoop state advances ONLY on an explicit human
       // selection. This flag makes processTransitions refuse to
       // auto-advance it (which would otherwise fire the first option and
       // hand control to the next state's LLM if the input request failed).
       humanGated: true,
-    };
+    }, entryAction);
   }
 
   /**
@@ -1150,12 +1106,19 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
             return JSON.stringify({ success: false, error: `Missing required parameter: ${param.name}` });
           }
 
-          // Run validation expression if provided
+          // Run validation expression if provided: `value` (and `result`)
+          // is the argument, `params` the live state parameters.
           if (param.validation && args[param.name] !== undefined) {
-            const isValid = await this.evaluateExpression(param.validation, {
-              value: args[param.name],
-              params: new Map(),
-            });
+            let isValid: unknown;
+            try {
+              isValid = await evaluateValueExpression(
+                param.validation, args[param.name], liveStateParams ?? new Map(), this.expressionOptions());
+            } catch (err) {
+              return JSON.stringify({
+                success: false,
+                error: `Validation of parameter ${param.name} could not run: ${err instanceof Error ? err.message : String(err)}`,
+              });
+            }
             if (!isValid) {
               return JSON.stringify({ success: false, error: `Validation failed for parameter: ${param.name}` });
             }
@@ -1178,11 +1141,9 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
 
         // The work is committed and the state is over, so the turn is too —
         // exactly like a transition tool. Without `endsTurn` the executor
-        // asked the model for a follow-up in a finished state: one wasted
-        // round trip per Operation visit (33 min across two weeks of
-        // sessions), and models kept working there — the skeptic made 55
-        // more tool calls after submitting its rebuttal. A failed call above
-        // leaves the turn open so the model can fix its arguments.
+        // would ask the model for a follow-up in a finished state, and models
+        // keep working there. A failed call above leaves the turn open so the
+        // model can fix its arguments.
         return { content: JSON.stringify({ success: true, nextState: config.targetState }), endsTurn: true };
       },
     };
@@ -1194,9 +1155,7 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
       params.delete('__operationComplete');
     };
 
-    return {
-      name: config.name,
-      description: config.description,
+    return this.baseState(config, {
       type: 'semi-auto', // Semi-auto: LLM works, transition fires once tool is called
       tools: [operationTool],
       transitions: [
@@ -1207,11 +1166,9 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
         },
       ],
       prompt: config.prompt,
-      entryActions: [this.createHistoryAction(config.historyMode), captureParams],
-      errorRecoveryTransition: config.errorTransition,
       abilities: config.abilities,
       connectionId: config.connectionId,
-    };
+    }, captureParams);
   }
 
   /**
@@ -1238,19 +1195,22 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
         const decisionValue = params.get('__decisionValue');
         const lastValue = params.get('result');
         for (const [target, expression] of Object.entries(config.inputMappings)) {
-          childParams[target] = evaluateParameterMapping(expression, params, decisionValue, lastValue);
+          childParams[target] = await evaluateParameterMapping(
+            expression, params, decisionValue, lastValue, this.expressionOptions(parentAgent.getWorkflowMemory()));
         }
       }
 
-      // Resolve the executor: explicit connectionId wins, otherwise the
-      // child inherits the parent's executor instance.
+      // Resolve the executor: explicit connectionId (an id or a `${param}`
+      // reference) wins, otherwise the child inherits the parent's executor.
       let childExecutor: LLMExecutor;
       if (config.connectionId) {
-        const { ConnectionService } = await import('../services/ConnectionService.js');
-        const conn = await ConnectionService.getConnection(config.connectionId);
+        const { connection: conn, unresolved } = await resolveStateConnection(config.connectionId, params);
         if (!conn) {
-          throw new Error(`Connection '${config.connectionId}' not found for subagent state`);
+          throw new Error(unresolved
+            ? `Subagent state '${config.name}' has an unresolved connectionId '${config.connectionId}'`
+            : `Connection '${config.connectionId}' not found for subagent state`);
         }
+        const { ConnectionService } = await import('../services/ConnectionService.js');
         childExecutor = await ConnectionService.createExecutor(conn);
       } else if (parentOptions?.executor) {
         childExecutor = parentOptions.executor;
@@ -1294,15 +1254,10 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
       params.set('nextState', config.targetState);
     };
 
-    return {
-      name: config.name,
-      description: config.description,
+    return this.baseState(config, {
       type: 'auto',
-      tools: [],
       transitions: [{ target: config.targetState, visibleToLLM: false }],
-      entryActions: [this.createHistoryAction(config.historyMode), entryAction],
-      errorRecoveryTransition: config.errorTransition,
-    };
+    }, entryAction);
   }
 
   /**
@@ -1435,8 +1390,8 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
         }
         return runOn(spec, await ConnectionService.createExecutor(fallback), snapshot, parentAgent);
       }
-      const connId = substituteParams(spec.connectionId, params).trim();
-      if (!connId || connId.includes('${')) {
+      const { id: connId, connection: conn, unresolved } = await resolveStateConnection(spec.connectionId, params);
+      if (unresolved) {
         // Optional participant whose connection wasn't supplied: skip it
         // instead of failing the whole state, but still populate its
         // outputKey so downstream `${outputKey}` references resolve.
@@ -1451,7 +1406,6 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
           `ParallelSubagents state '${config.name}': agent '${spec.label}' has an unresolved connectionId '${spec.connectionId}'.`,
         );
       }
-      const conn = await ConnectionService.getConnection(connId);
       if (!conn) {
         throw new Error(
           `ParallelSubagents state '${config.name}': connection '${connId}' (agent '${spec.label}') not found.`,
@@ -1473,10 +1427,9 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
       const snapshot = Object.fromEntries(params);
       // allSettled, NOT all: one child failing must not abandon its
       // still-running siblings. Promise.all rejects at the FIRST failure,
-      // which orphaned the surviving children mid-run (they kept working,
-      // unawaited, into a state the parent had already left) and dropped
-      // every finding — a council run lost its primary explorer's entire
-      // exploration to a transient connection error on the secondary.
+      // which would orphan the surviving children mid-run (they keep working,
+      // unawaited, into a state the parent has already left) and drop every
+      // finding, one transient connection error costing all the others.
       const settled = await Promise.allSettled(
         config.agents.map((spec) => runAgent(spec, params, snapshot, parentAgent)),
       );
@@ -1508,15 +1461,10 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
       params.set('nextState', config.targetState);
     };
 
-    return {
-      name: config.name,
-      description: config.description,
+    return this.baseState(config, {
       type: 'auto',
-      tools: [],
       transitions: [{ target: config.targetState, visibleToLLM: false }],
-      entryActions: [this.createHistoryAction(config.historyMode), entryAction],
-      errorRecoveryTransition: config.errorTransition,
-    };
+    }, entryAction);
   }
 
   /**
@@ -1525,7 +1473,7 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
    */
   private createEndState(config: EndStateConfig): AgentState {
     // Entry action to prepare output
-    const entryAction: EntryActionFunction = async (params, _agent) => {
+    const entryAction: EntryActionFunction = async (params, agent) => {
       // Collect output parameters
       if (config.outputParams) {
         const output: Record<string, unknown> = {};
@@ -1541,31 +1489,49 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
       if (config.successMessage) {
         params.set(
           '__successMessage',
-          substituteParams(config.successMessage, params as Map<string, unknown>)
+          await substituteExpressions(config.successMessage, params, this.expressionOptions(agent.getWorkflowMemory())),
         );
       }
     };
 
+    return this.baseState(config, {
+      type: 'auto',
+      transitions: [], // No transitions - terminal state
+    }, entryAction);
+  }
+
+  /**
+   * The fields every state shares — name, description, error transition and
+   * the history action that runs first on entry — plus the state's own.
+   */
+  private baseState(
+    config: StateConfig,
+    state: Pick<AgentState, 'type'> & Partial<Omit<AgentState, 'name' | 'description' | 'entryActions'>>,
+    entryAction?: EntryActionFunction,
+  ): AgentState {
     return {
       name: config.name,
       description: config.description,
-      type: 'auto',
       tools: [],
-      transitions: [], // No transitions - terminal state
-      entryActions: [this.createHistoryAction(config.historyMode), entryAction],
+      transitions: [],
+      errorRecoveryTransition: config.errorTransition,
+      ...state,
+      entryActions: [this.createHistoryAction(config.historyMode), ...(entryAction ? [entryAction] : [])],
     };
   }
 
   /**
-   * Create StateTransition objects from TransitionConfig array.
+   * Create StateTransition objects from TransitionConfig array. An auto
+   * Decision's transitions are never offered to the model (`visible` false);
+   * otherwise each one is unless it sets `llmVisible: false`.
    */
-  private createTransitions(configs: TransitionConfig[]): StateTransition[] {
+  private createTransitions(configs: TransitionConfig[], visible?: boolean): StateTransition[] {
     return configs.map((config) => {
       const transition: StateTransition = {
         name: config.name,
         description: config.description,
         target: config.target,
-        visibleToLLM: config.llmVisible ?? true,
+        visibleToLLM: visible ?? config.llmVisible ?? true,
         parameterMapping: config.parameterMappings,
       };
 
@@ -1593,18 +1559,23 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
     };
   }
 
+  /** How mappings, validations and `${...}` expressions of this workflow are evaluated. */
+  private expressionOptions(memory?: WorkflowMemory): ExpressionOptions {
+    return { trusted: this.config.allowTrustedExpressions === true, memory };
+  }
+
   /**
    * Evaluate a JavaScript expression in a sandboxed context.
    */
   private async evaluateExpression(
     expression: string,
-    context: { params?: Map<string, unknown>; agent?: StateMachineAgent; value?: unknown; result?: unknown }
+    context: { params?: Map<string, unknown>; agent?: StateMachineAgent; result?: unknown }
   ): Promise<unknown> {
     // Use the expression provider executor for sandboxed evaluation
     const provider: Provider = {
       type: 'expression',
       expression,
-      trusted: this.config.allowTrustedExpressions ?? false,
+      trusted: this.config.allowTrustedExpressions === true,
     };
 
     const providerContext = this.createProviderContext(
@@ -1634,10 +1605,14 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
     result?: unknown,
     agent?: StateMachineAgent,
   ): ProviderContext {
+    // Stopping the run reaches a provider's command or request, and so does
+    // stopping the tool call it runs under (a transition tool's condition).
+    const signals = [agent?.getAbortSignal(), getToolAbortSignal()].filter((s): s is AbortSignal => s !== undefined);
     return {
       params,
-      allowTrusted: this.config.allowTrustedExpressions ?? false,
+      allowTrusted: this.config.allowTrustedExpressions === true,
       workingDirectory: this.workingDirectory,
+      ...(signals.length ? { abortSignal: signals.length === 1 ? signals[0] : AbortSignal.any(signals) } : {}),
       result,
       memory: agent ? agent.getWorkflowMemory() : undefined,
     };
@@ -1668,7 +1643,23 @@ private createManualDecisionState(config: DecisionStateConfig): AgentState {
 }
 
 /**
- * Legacy type exports for backward compatibility.
- * @deprecated Use StateGraphConfig from types/state-machine.ts
+ * Point every edge of `state` that leads to `from` at `to` instead: its
+ * transitions, HumanInTheLoop options, Foreach repeat/finish edges, single
+ * `targetState` and error transition.
  */
-export type { StateGraphConfig as StateMachineConfiguration };
+function retargetEdges(state: StateConfig, from: string, to: string): void {
+  const swap = (value: unknown) => (value === from ? to : value);
+  const loose = state as unknown as Record<string, unknown>;
+  if (Array.isArray(loose.transitions)) {
+    for (const t of loose.transitions as Array<Record<string, unknown> | null>) if (t) t.target = swap(t.target);
+  }
+  if (state.type === 'HumanInTheLoop') {
+    for (const option of (state.options ?? []) as unknown as Array<Record<string, unknown>>) {
+      if (option.transition !== undefined) option.transition = swap(option.transition);
+      if (option.target !== undefined) option.target = swap(option.target);
+    }
+  }
+  for (const key of ['repeatTransition', 'finishTransition', 'targetState', 'errorTransition']) {
+    if (loose[key] !== undefined) loose[key] = swap(loose[key]);
+  }
+}

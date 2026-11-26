@@ -10,7 +10,7 @@ vi.mock('../../src/lib/api', () => ({
   getExecutorModels: async () => ({ models: [{ id: 'chosen', name: 'Chosen', efforts: ['high'] }], efforts: ['high'] }),
   startSelfImprovement: vi.fn(async () => ({ sessionId: 'run' })),
 }));
-import SelfImprovementForm, { improvementFormError } from '../../src/components/SelfImprovementForm';
+import SelfImprovementForm, { defaultImprovementProject, improvementFormError } from '../../src/components/SelfImprovementForm';
 import { startSelfImprovement } from '../../src/lib/api';
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
@@ -48,4 +48,13 @@ test('displays resolver errors returned by the server', async () => {
   fireEvent.change(screen.getByLabelText('Native connection'), { target: { value: 'native' } });
   fireEvent.click(screen.getByRole('button', { name: 'Start self-improvement' }));
   expect(await screen.findByRole('alert')).toHaveProperty('textContent', "model does not take effort 'tiny'");
+});
+
+test('files the run under the project tied to the repository, else General', () => {
+  const project = (id: string, defaultDirectory?: string) =>
+    ({ id, name: id, defaultDirectory, archived: false, builtin: false, createdAt: '', updatedAt: '', tasks: [] });
+  const registry = [project('general'), project('other', '/elsewhere'), project('mine', '/work/agent/')];
+  expect(defaultImprovementProject(registry, '/work/agent')?.id).toBe('mine');
+  expect(defaultImprovementProject(registry, '/work/unknown')?.id).toBe('general');
+  expect(defaultImprovementProject([project('solo')], '/work/agent')?.id).toBe('solo');
 });

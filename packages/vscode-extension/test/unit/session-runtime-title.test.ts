@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { SessionRuntime } from '../../src/panels/session-runtime';
 
+import { fakeLink } from './fake-link';
+
 /**
  * A chat is titled after its first turn, by an event on its stream. A
  * session opened in its own window before that kept the generic tab title
@@ -25,7 +27,7 @@ function harness(snapshot: Record<string, unknown>) {
     postMessage: vi.fn(() => Promise.resolve(true)),
     onDidReceiveMessage: vi.fn(() => ({ dispose: vi.fn() })),
   } as any;
-  const runtime = new SessionRuntime({ client } as any, { path: '/ext' } as any, 's1');
+  const runtime = new SessionRuntime(fakeLink(client) as any, { path: '/ext' } as any, 's1');
   const titles: string[] = [];
   runtime.onDidChangeTitle((t) => titles.push(t));
   runtime.bind(webview);

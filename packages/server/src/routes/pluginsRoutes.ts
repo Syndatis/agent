@@ -15,13 +15,9 @@ export function createPluginsRouter(): Router {
   const router = Router();
   router.use(requireAuth);
 
-  router.get('/', async (_req, res, next) => {
-    try {
-      const loader = await getNativePluginLoader();
-      res.status(200).json({ plugins: loader.listPlugins() });
-    } catch (err) {
-      next(err);
-    }
+  router.get('/', async (_req, res) => {
+    const loader = await getNativePluginLoader();
+    res.status(200).json({ plugins: loader.listPlugins() });
   });
 
   return router;

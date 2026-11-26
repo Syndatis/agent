@@ -1,19 +1,16 @@
 /**
  * The delegation tree of a session as a pure, testable model — which agent ran
  * which workflow, which state, which iteration — read off the SAME folded tree
- * the transcript renders (`buildTree`), so the outline is always in the order
+ * the transcript renders (`buildTree`, in `transcript-tree-model.ts`), so the outline is always in the order
  * the transcript shows and a grouping fix lands in both at once.
  *
  * The desktop twin of the VS Code plugin's `src/webview/session/outline.ts`.
  * That one walks the rendered DOM boxes; this one walks the model directly,
  * because the desktop renders through React and has the `ViewState` to hand.
  */
-import { stepMeter, type Entry, type ViewState } from '@syndatis-agent/session-view';
+import { groupLabel, type Entry, type ViewState } from '@syndatis-agent/session-view';
 
-import { buildTree } from './TranscriptTree';
-
-/** A node of the folded transcript tree (group box or leaf entry). */
-type TreeNode = ReturnType<typeof buildTree>[number];
+import { anyStreaming, buildTree, groupTally, type TreeNode } from './transcript-tree-model';
 
 /** Key of the row standing for the main agent — the session itself. */
 export const OUTLINE_ROOT_KEY = '$root';
@@ -107,41 +104,17 @@ export function countNodes(nodes: OutlineNode[]): number {
   return n;
 }
 
-/** Last `/`-separated segment of a key, the fallback label for an unlabelled group. */
-function lastSegment(key: string): string {
-  const slash = key.lastIndexOf('/');
-  return slash === -1 ? key : key.slice(slash + 1);
-}
-
-/** Leaf entries anywhere beneath a tree node — the plain child tally. */
-function countLeaves(node: TreeNode): number {
-  if (node.kind === 'entry') return 1;
-  return node.children.reduce((n, c) => n + countLeaves(c), 0);
-}
-
-/** Whether any assistant entry beneath a node is still streaming. */
-function anyStreaming(node: TreeNode): boolean {
-  if (node.kind === 'entry') return node.entry.kind === 'assistant' && node.entry.streaming === true;
-  return node.children.some(anyStreaming);
-}
-
 /** Fold the folded transcript's group nodes into outline rows (entries are not rows). */
 function toOutlineNodes(state: ViewState, nodes: TreeNode[]): OutlineNode[] {
   const out: OutlineNode[] = [];
   for (const node of nodes) {
     if (node.kind !== 'group') continue; // leaf entries have no outline row
     const key = node.key;
-    const meter = stepMeter(state, key);
-    const tally = meter
-      ? meter.total !== undefined
-        ? `${meter.completed} / ${meter.total}`
-        : `×${meter.completed}`
-      : String(countLeaves(node));
     out.push({
       key,
-      label: state.groupLabels[key] ?? lastSegment(key),
+      label: groupLabel(state, key),
       kind: groupKind(state, key),
-      tally,
+      tally: groupTally(state, node),
       active: anyStreaming(node),
       children: toOutlineNodes(state, node.children),
     });

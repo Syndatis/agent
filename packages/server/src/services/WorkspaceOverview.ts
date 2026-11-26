@@ -2,9 +2,41 @@ import { getWorkspaceRegistry } from '@syndatis-agent/core/services';
 import type { WorkspaceActivity } from '@syndatis-agent/session-view';
 
 import type { SessionManager } from '../sessions/SessionManager.js';
+import type { SessionSnapshot } from '../sessions/types.js';
 
 import type { ChatHistoryStore } from './ChatHistoryStore.js';
 import type { SessionStore } from './SessionStore.js';
+import { storedTimeMs } from './sqlite-time.js';
+
+/** A live workflow session's execution id (a run started this boot has a session id of its own). */
+export function executionIdOf(snapshot: Pick<SessionSnapshot, 'type' | 'metadata'>): string | undefined {
+  const id = snapshot.type === 'workflow' ? snapshot.metadata?.executionId : undefined;
+  return typeof id === 'string' && id ? id : undefined;
+}
+
+/**
+ * A loaded session as an activity entry. What its head does not carry (a
+ * workflow session's scope, title and parent) comes from its stored row,
+ * `previous`, when there is one.
+ */
+export function liveActivity(session: SessionSnapshot, lastText: string | undefined, previous?: WorkspaceActivity): WorkspaceActivity {
+  const meta = session.metadata ?? {};
+  const scope = getWorkspaceRegistry().resolveScope({
+    projectId: String(meta.projectId ?? previous?.projectId ?? 'general'),
+    taskId: String(meta.taskId ?? previous?.taskId ?? ''),
+  });
+  return {
+    id: session.id,
+    kind: meta.externalProvider === 'codex' || meta.externalProvider === 'claude-code' ? meta.externalProvider
+      : meta.coordinator ? 'coordinator' : session.type,
+    title: session.title ?? previous?.title ?? session.id,
+    ...scope, status: session.status, updatedAt: session.updatedAt,
+    createdAt: previous?.createdAt ?? session.createdAt,
+    summary: session.error ?? lastText?.slice(0, 1200) ?? previous?.summary ?? '',
+    projectDirectory: typeof meta.projectDirectory === 'string' ? meta.projectDirectory : previous?.projectDirectory,
+    parentSessionId: typeof meta.parentSessionId === 'string' ? meta.parentSessionId : previous?.parentSessionId,
+  };
+}
 
 export class WorkspaceOverview {
   constructor(private manager: SessionManager, private history?: ChatHistoryStore, private workflows?: SessionStore) {}
@@ -33,33 +65,20 @@ export class WorkspaceOverview {
       parentSessionId: workflow.parentSessionId ?? undefined,
     });
     for (const session of this.manager.listSessions()) {
-      const meta = session.metadata ?? {};
-      const previous = activities.get(session.id);
-      const scope = registry.resolveScope({ projectId: String(meta.projectId ?? previous?.projectId ?? 'general'), taskId: String(meta.taskId ?? previous?.taskId ?? '') });
-      const last = this.manager.getSession(session.id)?.lastAssistantText();
-      activities.set(session.id, {
-        id: session.id,
-        kind: meta.externalProvider === 'codex' || meta.externalProvider === 'claude-code' ? meta.externalProvider
-          : meta.coordinator ? 'coordinator' : session.type,
-        title: session.title ?? previous?.title ?? session.id,
-        ...scope, status: session.status, updatedAt: session.updatedAt,
-        createdAt: previous?.createdAt ?? session.createdAt,
-        summary: session.error ?? last?.slice(0, 1200) ?? previous?.summary ?? '',
-        projectDirectory: typeof meta.projectDirectory === 'string' ? meta.projectDirectory : previous?.projectDirectory,
-        parentSessionId: typeof meta.parentSessionId === 'string' ? meta.parentSessionId : previous?.parentSessionId,
-      });
+      // The live session and the run's stored row are one entry, under the session's id.
+      const executionId = executionIdOf(session);
+      const stored = executionId && executionId !== session.id ? activities.get(executionId) : undefined;
+      if (stored) activities.delete(executionId!);
+      const previous = activities.get(session.id) ?? stored;
+      activities.set(session.id, liveActivity(session, this.manager.getSession(session.id)?.lastAssistantText(), previous));
     }
     return {
       generatedAt: new Date().toISOString(), projects,
       sessions: [...activities.values()]
         .filter((session) => (!projectId || session.projectId === projectId) && (!taskId || session.taskId === taskId))
-        .sort((a, b) => timestamp(b.updatedAt) - timestamp(a.updatedAt)),
+        .sort((a, b) => storedTimeMs(b.updatedAt) - storedTimeMs(a.updatedAt)),
       historyLimits: { chats: 2000, workflows: 200 },
       historyMayBeTruncated: chats.length >= 2000 || workflows.length >= 200,
     };
   }
-}
-
-function timestamp(value: string): number {
-  return Date.parse(value.includes('T') ? value : value.replace(' ', 'T') + 'Z') || 0;
 }

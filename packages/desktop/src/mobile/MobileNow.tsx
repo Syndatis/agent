@@ -6,17 +6,18 @@
  * published for the user (deliverables and artifacts); then the timeline of
  * the day, by project. A disk running low is said at the top.
  */
-import type { DashboardTask, TaskStatusReport } from '@syndatis-agent/session-view';
+import { goalStateLabel, type DashboardTask, type TaskStatusReport } from '@syndatis-agent/session-view';
 import React, { useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import DashboardTimeline from '../components/DashboardTimeline';
 import { diskAlert, useDiskStatus } from '../components/DiskSpaceAlert';
+import { PendingPermissionNotices } from '../components/PermissionApprovals';
 import RecentArtifacts from '../components/RecentArtifacts';
 import RecentDeliverables from '../components/RecentDeliverables';
 import { KIND_LABELS, plainSummary, relativeTime, STATE_LABELS, taskLabel } from '../lib/dashboard-format';
-import type { SpeechBackend } from '../lib/speech';
+import { appendDictation, type SpeechBackend } from '../lib/speech';
 import type { CompletionNotifications } from '../lib/useCompletionNotifications';
 import type { DashboardState } from '../lib/useDashboard';
 
@@ -24,6 +25,7 @@ import { PauseIcon, PlayIcon, PlusIcon, RefreshIcon, SparkIcon } from './icons';
 import { MicButton } from './MicButton';
 import styles from './now.module.css';
 import { Sheet } from './Sheet';
+import { useBackClose } from './useBackClose';
 
 export interface MobileNowProps {
   dashboard: DashboardState;
@@ -43,13 +45,14 @@ export const FINISHED_SHOWN = 3;
 /** Bring a section into view (a link would add a history entry, and Android's back would walk them). */
 const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
-const GOAL_LABEL = (goal: NonNullable<DashboardTask['goal']>) => (goal.state === 'on' && goal.stoppedAt ? 'on hold' : goal.state);
-
 export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, onNew, speech, speechLanguage, completions, onOpenDisk }) => {
   const { data, error, hours, setHours, refresh, busy, actionError, reports } = dashboard;
   const disk = diskAlert(useDiskStatus());
   const [reportFor, setReportFor] = useState<DashboardTask | null>(null);
   const [noteFor, setNoteFor] = useState<DashboardTask | null>(null);
+  // Android's back closes a sheet, not the app.
+  const closeReport = useBackClose(reportFor !== null, () => setReportFor(null));
+  const closeNote = useBackClose(noteFor !== null, () => setNoteFor(null));
   const [note, setNote] = useState('');
   const [interim, setInterim] = useState('');
   const [allFinished, setAllFinished] = useState(false);
@@ -68,7 +71,7 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
   const resumeWithNote = async () => {
     if (!noteFor) return;
     if (await dashboard.resume(noteFor.id, note.trim() || undefined)) {
-      setNoteFor(null);
+      closeNote();
       setNote('');
     }
   };
@@ -91,7 +94,7 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
             <span className={styles.chip}>{where.project}{where.task ? ` · ${where.task}` : ''}</span>
             {task.goal && (
               <span className={`${styles.chip} ${styles.chipGoal}`} data-state={task.goal.stoppedAt && task.goal.state === 'on' ? 'held' : task.goal.state} title={task.goal.text}>
-                Goal · {GOAL_LABEL(task.goal)}
+                Goal · {goalStateLabel(task.goal)}
               </span>
             )}
           </div>
@@ -159,6 +162,7 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
       </header>
 
       <div className={styles.body}>
+        <PendingPermissionNotices onOpen={onOpenSession} />
         {error && (
           <div className={styles.alert} role="alert">
             {error}
@@ -244,7 +248,7 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
       </div>
 
       {reportFor && (
-        <Sheet title={`Status · ${reportFor.title}`} onClose={() => setReportFor(null)}>
+        <Sheet title={`Status · ${reportFor.title}`} onClose={closeReport}>
           {asking && !report ? (
             <div className={styles.thinking}><span className={styles.spin} />Reading its recent work…</div>
           ) : report ? (
@@ -262,12 +266,12 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
       )}
 
       {noteFor && (
-        <Sheet title={`Resume · ${noteFor.title}`} onClose={() => setNoteFor(null)}>
+        <Sheet title={`Resume · ${noteFor.title}`} onClose={closeNote}>
           <p className={styles.sheetMeta}>It is told when it stopped and where what ran under it stood; your note goes with that.</p>
           <textarea
             className={styles.sheetText}
             aria-label="Note for the task"
-            value={interim ? `${note}${note && !note.endsWith(' ') ? ' ' : ''}${interim}` : note}
+            value={interim ? appendDictation(note, interim) : note}
             onChange={(e) => setNote(e.target.value)}
             placeholder="Anything it should know or do differently…"
           />
@@ -277,7 +281,7 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
                 backend={speech}
                 language={speechLanguage}
                 onInterim={setInterim}
-                onResult={(text) => setNote((prev) => `${prev}${prev && !prev.endsWith(' ') ? ' ' : ''}${text}`)}
+                onResult={(text) => setNote((prev) => appendDictation(prev, text))}
               />
             )}
             <button type="button" className={`${styles.btn} ${styles.btnBrand}`} onClick={() => void resumeWithNote()} disabled={busy[noteFor.id] === 'resume'}>

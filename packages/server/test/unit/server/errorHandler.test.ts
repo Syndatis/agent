@@ -16,7 +16,7 @@ describe('the last error handler', () => {
   });
 
   test('says the disk is full instead of "an internal server error occurred"', async () => {
-    // A full root disk reached the user as a bare internal error (2026-11-09).
+    // A full disk is the user's to fix, so it is named rather than reported as an internal error.
     const sqlite = Object.assign(new Error('SQLITE_FULL: database or disk is full'), { code: 'SQLITE_FULL' });
     const response = await request(appThrowing(sqlite)).get('/x');
     expect(response.status).toBe(507);

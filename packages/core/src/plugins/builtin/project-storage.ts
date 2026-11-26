@@ -1,7 +1,7 @@
-import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+import { writeFileAtomicSync } from '../../lib/atomic-write.js';
 import { getExplicitWorkingDirectory } from '../../lib/working-directory.js';
 
 export function requireProjectCwd(pluginName: string): string {
@@ -18,15 +18,5 @@ export function requireProjectCwd(pluginName: string): string {
 export function atomicWriteProjectFile(cwd: string, relativePath: string, content: string): void {
   const target = path.join(cwd, relativePath);
   fs.mkdirSync(path.dirname(target), { recursive: true });
-  const temporary = `${target}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    fs.writeFileSync(temporary, content, 'utf8');
-    fs.renameSync(temporary, target);
-  } finally {
-    try {
-      fs.unlinkSync(temporary);
-    } catch {
-      // A successful rename removes the temporary path; failures are best-effort cleanup.
-    }
-  }
+  writeFileAtomicSync(target, content);
 }

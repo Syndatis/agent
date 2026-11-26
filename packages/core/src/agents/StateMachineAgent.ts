@@ -2,15 +2,15 @@ import { getAbilityRegistry , AbilityRegistry } from '../abilities/AbilityRegist
 import { LLMAgent } from '../classes/LLMAgent.js';
 import { LLMExecutor, Response, StreamingChunk, Tool } from '../classes/LLMExecutor.js';
 import { Instrumentation, InstrumentationEventType } from '../lib/instrumentation.js';
+import { isConnectionFailureMessage } from '../lib/provider-errors.js';
 import { runWithWorkingDirectory } from '../lib/working-directory.js';
-import { appendKnowledgeContext, type KnowledgeScopeContext } from '../plugins/builtin/knowledge-base/index.js';
+import { appendKnowledgeContext, describeKnowledgeScope, type KnowledgeScopeContext } from '../plugins/builtin/knowledge-base/index.js';
 import { runWithSkillContext, SkillContext } from '../plugins/builtin/knowledge-base/skills-context.js';
 import { PROJECT_GUIDANCE_MARKER, renderProjectGuidance } from '../plugins/builtin/project-notes/index.js';
 import { ConnectionService } from '../services/ConnectionService.js';
 import { appendRules } from '../services/rules.js';
 import { WorkflowMemoryStore } from '../services/WorkflowMemoryStore.js';
 import {
-  getWorkspaceRegistry,
   getWorkspaceScope,
   runWithWorkspaceScope,
   type WorkspaceScope,
@@ -18,82 +18,27 @@ import {
 import { substituteParams } from '../types/provider.js';
 
 import { wrapToolForDescriptive } from './descriptive-tool.js';
-import { createFileStructuredTools } from './file-structured-tools.js';
+import {
+    createFileStructuredTools,
+    FILE_STRUCTURED_ABILITY,
+    FILE_STRUCTURED_READ_ABILITY,
+    FILE_STRUCTURED_WRITE_ABILITY,
+} from './file-structured-tools.js';
+import { connectionRefId, resolveStateConnection } from './state-connections.js';
 import {
     createDelegateTools,
+    DELEGATE_ABILITY,
     type DelegateContext,
 } from './workflow-delegate.js';
-import { WorkflowMemory, createMemoryTools, findMissingMemoryRefs, substituteMemoryRefs } from './workflow-memory.js';
-
-/**
- * Evaluate a parameterMapping expression against the current
- * state. Supports three forms transparently:
- *
- *   1. **Template-literal**: `"${result.runId}"` — evaluated by
- *      wrapping in backticks. `${...}` placeholders resolve against
- *      `params`, `result` (= the prior auto-decision's
- *      `__decisionValue`), and `value` (= the most recent
- *      `result` stateParam from an LLM response).
- *   2. **Bare JS expression**: `"params.get('iterationCount') + 1"`
- *      or `"result.runId"` — evaluated as a `return <expr>;` body
- *      with the same three names in scope.
- *   3. **Literal fallback**: if neither parses or evaluates without
- *      throwing, the verbatim expression string is returned. This
- *      preserves user-typed prose so a broken expression doesn't
- *      wipe state silently.
- *
- * The dual template/bare semantics are deliberate. Existing
- * workflows mix both forms — `verify_build`'s failure mapping uses
- * the template form (`"Build error: ${result.stderr || ...}"`)
- * while `check_iteration_limit` uses bare JS
- * (`"parseInt(params.get('iterationCount') || '0') + 1"`). The
- * evaluator tries bare JS first, then template, then literal.
- *
- * Exported for unit tests; the runtime path goes through
- * `StateMachineAgent.processTransitions` /
- * `StateBasedAgentFactory.createTransitions`.
- */
-export function evaluateParameterMapping(
-    expression: string,
-    params: Map<string, unknown>,
-    result: unknown,
-    value: unknown,
-): unknown {
-    // Form 1: bare JS expression (e.g. `result.runId`,
-    // `params.get('iterationCount') + 1`). Try this first because
-    // pure expressions like `result.runId` should NOT be coerced to
-    // strings by a template-literal wrapper.
-    try {
-        return new Function(
-            'params', 'result', 'value',
-            `return (${expression});`,
-        )(params, result, value);
-    } catch {
-        // fall through
-    }
-
-    // Form 2: template-literal — wrap in backticks and evaluate so
-    // `${result.stderr || ...}`-style placeholders interpolate. The
-    // value contains literal characters (newlines, quotes,
-    // backticks); escape backticks and `${` sequences that aren't
-    // part of an intended placeholder before wrapping. We escape ONLY
-    // bare backticks; the existing `${...}` placeholders we
-    // intentionally pass through so they evaluate.
-    try {
-        const escaped = expression.replace(/`/g, '\\`');
-        return new Function(
-            'params', 'result', 'value',
-            `return \`${escaped}\`;`,
-        )(params, result, value);
-    } catch {
-        // fall through
-    }
-
-    // Form 3: neither parse-and-evaluates → keep the verbatim text so
-    // an obviously-broken expression is still inspectable in
-    // stateParams rather than silently dropped.
-    return expression;
-}
+import { evaluateParameterMapping, substituteExpressions, type ExpressionOptions } from './workflow-expressions.js';
+import {
+    WorkflowMemory,
+    createMemoryTools,
+    findMissingMemoryRefs,
+    MEMORY_ABILITY_REMOVE,
+    MEMORY_ABILITY_WRITE,
+    substituteMemoryRefs,
+} from './workflow-memory.js';
 
 /**
  * Thrown by the StateMachineAgent loop when `requestInterrupt` has
@@ -134,9 +79,8 @@ export class WorkflowConnectionError extends Error {
 
 /**
  * Automatic tool rounds one state visit may use before the run is stopped
- * with {@link AutoToolRoundLimitError}. A backstop, not a working budget: the
- * heaviest legitimate state visit on record used 93 calls, while the runaway
- * this guards against made 253 calls in one state before a human stopped it.
+ * with {@link AutoToolRoundLimitError}. A backstop against a state that will
+ * not stop, set well above what a legitimate state visit needs.
  */
 export const DEFAULT_STATE_TOOL_ROUND_LIMIT = 150;
 
@@ -241,6 +185,27 @@ export interface AgentState {
   humanGated?: boolean;
 }
 
+/** Abilities the agent wires itself, not through the ability registry. */
+const BUILT_IN_ABILITIES = new Set([
+    MEMORY_ABILITY_WRITE, MEMORY_ABILITY_REMOVE, DELEGATE_ABILITY,
+    FILE_STRUCTURED_ABILITY, FILE_STRUCTURED_READ_ABILITY, FILE_STRUCTURED_WRITE_ABILITY,
+]);
+
+/**
+ * The tool name a transition is offered under: its `name`, else
+ * `transition_to_<target>`. A name an earlier transition of the same state
+ * already took gets the transition's index (`transition_<i>_to_<target>`,
+ * `<name>_<i>`), so no transition is dropped as a duplicate tool.
+ */
+export function transitionToolName(state: AgentState, transition: StateTransition): string {
+    const all = state.transitions ?? [];
+    const base = (t: StateTransition) => t.name ?? `transition_to_${t.target}`;
+    const index = all.indexOf(transition);
+    const name = base(transition);
+    if (index <= 0 || !all.slice(0, index).some((t) => base(t) === name)) return name;
+    return transition.name ? `${transition.name}_${index}` : `transition_${index}_to_${transition.target}`;
+}
+
 export default class StateMachineAgent extends LLMAgent {
     private states: Map<string, AgentState>;
     private stateParams: Map<string, any>;
@@ -253,7 +218,6 @@ export default class StateMachineAgent extends LLMAgent {
     // State management
     private currentState: string;
     private previousState: string | null = null;
-    private consecutiveSameStateTransitions: number = 0;
     private abortOnError: boolean | undefined;
 
     // Track which state the LLM was last invoked in, so that re-invocations
@@ -307,8 +271,8 @@ export default class StateMachineAgent extends LLMAgent {
      * so the knowledge tools in any state read and write the right scope.
      */
     private workspaceScope: WorkspaceScope | undefined;
-    /** The knowledge-base section is appended once per run, not per turn. */
-    private knowledgeContextApplied = false;
+    /** Executors that already carry the knowledge-base protocol — one per state connection. */
+    private readonly knowledgeApplied = new WeakSet<LLMExecutor>();
     /** Executors that already carry the user's rules — one per state connection. */
     private readonly rulesApplied = new WeakSet<LLMExecutor>();
 
@@ -322,13 +286,20 @@ export default class StateMachineAgent extends LLMAgent {
     // config, so the same workflow can run with or without it.
     private descriptiveMode: boolean = false;
     /**
-     * Fail a transition when the target state's prompt reads a memory key
-     * nothing has written (see {@link MissingMemoryReferenceError}). On by
-     * default; a workflow that genuinely treats a key as optional can turn it
-     * off, but the no-arg `$memory()` dump is usually the better way to express
-     * "include whatever is there".
+     * The workflow's `allowTrustedExpressions`: whether parameter mappings and
+     * `${...}` expressions in prompts run with full access instead of in the
+     * expression sandbox. The factory sets it; off otherwise.
      */
-    private strictMemoryRefs: boolean = true;
+    private trustedExpressions: boolean = false;
+    /**
+     * Bumped by every transition. Each tool registered for a state remembers
+     * the value it was registered under, and refuses once it changed: a call
+     * later in the same batch as a transition belongs to a state the workflow
+     * has already left.
+     */
+    private transitionEpoch: number = 0;
+    /** Abilities already reported as providing no tool (see noticeUnresolvedAbilities). */
+    private readonly unresolvedAbilities = new Set<string>();
 
     // Per-state connection override (see AgentState.connectionId).
     // `stateExecutors` caches one executor per resolved connection id so a
@@ -421,6 +392,8 @@ export default class StateMachineAgent extends LLMAgent {
      // blocks recognise and rethrow without retry/condensation.
      private interrupted: boolean = false;
      private interruptReason: string | null = null;
+     /** Aborted by `requestInterrupt`, replaced by `clearInterrupt`: work outside an LLM call (providers) listens to it. */
+     private runAbort = new AbortController();
 
      /**
       * Child agents spawned by the current state (e.g. the concurrent
@@ -456,9 +429,7 @@ export default class StateMachineAgent extends LLMAgent {
         autoToolRoundLimit?: number | null,
     ) {
         if (!executor) {
-            throw new Error(
-                'StateMachineAgent requires an LLMExecutor. Pass one explicitly or use StateMachineAgent.createWithDefaultExecutor(...) which resolves DEFAULT_CONNECTION_ID.',
-            );
+            throw new Error('StateMachineAgent requires an LLMExecutor.');
         }
         super(executor, name);
         // Stamp the executor with this agent's name so every tool /
@@ -481,36 +452,6 @@ export default class StateMachineAgent extends LLMAgent {
         this.globalPromptGenerator = globalPromptGenerator;
 
         this.setInstrumentation(instrumentation || null);
-    }
-
-    /**
-     * Async convenience factory: resolves the executor referenced by
-     * DEFAULT_CONNECTION_ID (from ~/.synagent/.env) and constructs the
-     * agent. Throws if DEFAULT_CONNECTION_ID is unset or its target
-     * connection is missing.
-     */
-    static async createWithDefaultExecutor(
-        states: AgentState[],
-        initialState: string,
-        maxIterations = 100,
-        tools: Tool[] = [],
-        name = 'StateMachineAgent',
-        globalPromptGenerator?: (state: AgentState, params: Map<string, any>) => Promise<string> | string,
-        instrumentation?: Instrumentation,
-        abortOnError: boolean = false,
-    ): Promise<StateMachineAgent> {
-        const executor = await ConnectionService.createDefaultExecutor();
-        return new StateMachineAgent(
-            states,
-            initialState,
-            maxIterations,
-            tools,
-            executor,
-            name,
-            globalPromptGenerator,
-            instrumentation,
-            abortOnError,
-        );
     }
 
     // Public accessors
@@ -615,21 +556,18 @@ export default class StateMachineAgent extends LLMAgent {
      * doc). Takes effect on the *next* `registerStateTools` call, so
      * callers typically flip this before `execute()` runs.
      */
-    /** See {@link strictMemoryRefs}. */
-    public setStrictMemoryRefs(enabled: boolean): void {
-        this.strictMemoryRefs = enabled;
-    }
-
-    public isStrictMemoryRefs(): boolean {
-        return this.strictMemoryRefs;
-    }
-
     public setDescriptiveMode(enabled: boolean): void {
         this.descriptiveMode = enabled;
     }
 
-    public isDescriptiveMode(): boolean {
-        return this.descriptiveMode;
+    /** See {@link trustedExpressions}. */
+    public setTrustedExpressions(enabled: boolean): void {
+        this.trustedExpressions = enabled;
+    }
+
+    /** How this run evaluates mappings and prompt expressions. */
+    private expressionOptions(): ExpressionOptions {
+        return { trusted: this.trustedExpressions, memory: this.workflowMemory };
     }
 
     /**
@@ -691,8 +629,8 @@ export default class StateMachineAgent extends LLMAgent {
             this.activeExecutor = null;
             return;
         }
-        const resolvedId = substituteParams(state.connectionId, this.stateParams).trim();
-        if (!resolvedId || resolvedId.includes('${')) {
+        const resolvedId = connectionRefId(state.connectionId, this.stateParams);
+        if (!resolvedId) {
             // Unresolved template (param not supplied) → default executor.
             this.activeExecutor = null;
             return;
@@ -700,7 +638,7 @@ export default class StateMachineAgent extends LLMAgent {
         let executor = this.stateExecutors.get(resolvedId);
         if (!executor) {
             try {
-                const conn = await ConnectionService.getConnection(resolvedId);
+                const { connection: conn } = await resolveStateConnection(resolvedId, this.stateParams);
                 if (!conn) {
                     this.activeExecutor = null;
                     return;
@@ -756,10 +694,6 @@ export default class StateMachineAgent extends LLMAgent {
         this.states.set(state.name, state);
     }
 
-    public setGlobalPromptGenerator(generator: (state: AgentState, params: Map<string, any>) => Promise<string> | string) {
-        this.globalPromptGenerator = generator;
-    }
-
     /**
      * Install an async loader that produces the {@link DelegateContext}
      * — the pre-loaded catalogue plus a `spawn` closure that runs a
@@ -789,15 +723,6 @@ export default class StateMachineAgent extends LLMAgent {
         this.workspaceScope = scope;
     }
 
-    /**
-     * Give a workflow that carries the knowledge tools the protocol for using
-     * them, and tell it which project and task it is in.
-     *
-     * Without this a state could declare `knowledge:read`, receive every kb_*
-     * tool, and never be told they exist or what scope its writes would take —
-     * the tools were reachable and unused. Chats and persona subagents get the
-     * same section through their own prompt composition.
-     */
     /**
      * The user's standing rules (`services/rules.ts`) on the executor this
      * turn runs on, once each: a state on its own connection has an executor
@@ -832,14 +757,24 @@ export default class StateMachineAgent extends LLMAgent {
         if (text) executor.setSystemPrompt(current ? `${current}\n\n${text}` : text);
     }
 
+    /**
+     * Give a workflow that carries the knowledge tools the protocol for using
+     * them, and tell it which project and task it is in.
+     *
+     * Without this a state could declare `knowledge:read`, receive every kb_*
+     * tool, and never be told they exist or what scope its writes would take —
+     * the tools were reachable and unused. Chats and persona subagents get the
+     * same section through their own prompt composition. Applied once per
+     * executor that has the tools: a state on its own connection has its own.
+     */
     private ensureKnowledgeContext(): void {
-        if (this.knowledgeContextApplied) return;
-        this.knowledgeContextApplied = true;
         try {
             const executor = this.getExecutor();
+            if (this.knowledgeApplied.has(executor)) return;
             if (!executor.listTools().some((t) => t.name === 'kb_query')) return;
             const base = executor.getSystemPrompt() ?? '';
             executor.setSystemPrompt(appendKnowledgeContext(base, this.describeScope()).prompt);
+            this.knowledgeApplied.add(executor);
         } catch {
             // A prompt section is not worth failing a run over.
         }
@@ -847,19 +782,7 @@ export default class StateMachineAgent extends LLMAgent {
 
     /** This run's project and task, named, for the knowledge-base section. */
     private describeScope(): KnowledgeScopeContext | undefined {
-        const scope = this.workspaceScope ?? getWorkspaceScope();
-        if (!scope) return undefined;
-        try {
-            const registry = getWorkspaceRegistry();
-            return {
-                projectId: scope.projectId,
-                projectName: registry.getProject(scope.projectId)?.name,
-                taskId: scope.taskId,
-                taskName: registry.getTask(scope.taskId)?.name,
-            };
-        } catch {
-            return { projectId: scope.projectId, taskId: scope.taskId };
-        }
+        return describeKnowledgeScope(this.workspaceScope ?? getWorkspaceScope());
     }
 
     public validateStateConfiguration() {
@@ -955,12 +878,13 @@ export default class StateMachineAgent extends LLMAgent {
          const addedToolNames = new Set<string>();
 
          // Single entry point: every tool registration goes through here
-         // so descriptive-mode wrapping applies uniformly (ability tools,
-         // memory tools, state-specific tools, and transitions all flow
-         // through this path).
+         // so descriptive-mode wrapping and the stale-state guard apply
+         // uniformly (ability tools, memory tools, state-specific tools, and
+         // transitions all flow through this path).
          const registerTool = (tool: Tool) => {
              if (addedToolNames.has(tool.name)) return;
-             const finalTool = this.descriptiveMode ? wrapToolForDescriptive(tool) : tool;
+             const guarded = this.guardAgainstStaleState(tool, currentStateObj.name);
+             const finalTool = this.descriptiveMode ? wrapToolForDescriptive(guarded) : guarded;
              executor.addTool(finalTool);
              addedToolNames.add(tool.name);
          };
@@ -1023,6 +947,8 @@ export default class StateMachineAgent extends LLMAgent {
                  currentStateObj.abilities,
              );
              structuredTools.forEach(registerTool);
+
+             this.noticeUnresolvedAbilities(currentStateObj.abilities, (ability) => registry.getToolsForAbility(ability).length > 0);
          }
 
          // Add state-specific tools (e.g., operation tool)
@@ -1048,6 +974,7 @@ export default class StateMachineAgent extends LLMAgent {
            .filter(x => x !== null);
 
          const transitionTools = visibleTransitions.map(t => {
+            const toolName = transitionToolName(currentStateObj, t);
             // Extract parameter names from parameterMappings so the LLM can pass them
             const toolParams: Array<{name: string; type: string; description: string; required: boolean}> = [];
             if (t.parameterMapping) {
@@ -1061,26 +988,30 @@ export default class StateMachineAgent extends LLMAgent {
                 }
             }
             return {
-                name: t.name ?? `transition_to_${t.target}`,
+                name: toolName,
                 description: t.description ?? `Transition to the ${t.target} state.`,
                 parameters: toolParams,
                 executor: async (args: Record<string, unknown>) => {
+                    const currentStateObj = this.states.get(this.currentState);
+                    if (!currentStateObj) throw new Error(`Current state '${this.currentState}' not found`);
+                    // The transition this tool was built for, not the first
+                    // one with the same target: two named transitions to one
+                    // state carry different mappings and handlers.
+                    if (!(currentStateObj.transitions ?? []).includes(t)) {
+                        throw new Error(`Transition '${toolName}' does not belong to the current state '${this.currentState}'`);
+                    }
                     // Store LLM-provided arguments in stateParams before transition
                     for (const [key, value] of Object.entries(args)) {
                         if (value !== undefined && value !== null && value !== '') {
                             this.stateParams.set(key, value);
                         }
                     }
-                    const currentStateObj = this.states.get(this.currentState);
-                    if (!currentStateObj) throw new Error(`Current state '${this.currentState}' not found`);
-                    const transition = (currentStateObj.transitions ?? []).find(tr => tr.target === t.target);
-                    if (!transition) throw new Error(`Transition to '${t.target}' not found in current state '${this.currentState}'`);
                     // Refuse, rather than enter a state whose prompt would
                     // render `*not available*` for its central input. The
                     // model stays here, where it can still write the key.
-                    const refusal = this.memoryRefusalForTransition(t.target, t.name ?? `transition_to_${t.target}`);
+                    const refusal = this.memoryRefusalForTransition(t.target, toolName);
                     if (refusal) return refusal;
-                    const ret = await this.handleTransition(currentStateObj, transition);
+                    const ret = await this.handleTransition(currentStateObj, t);
 
                     // If this transition entered a HumanInTheLoop (human-gated)
                     // state, resolve the human interaction inline — before this
@@ -1127,9 +1058,8 @@ export default class StateMachineAgent extends LLMAgent {
                     // The state has changed, so this turn is over: the new
                     // state owns the next prompt, the history mode and the
                     // tool set. Without this the executor would ask the model
-                    // for a follow-up and an eager model would keep working —
-                    // a whole workflow was once run inside its first state's
-                    // turn, no later state ever seeing its own prompt.
+                    // for a follow-up, and an eager model would carry on with
+                    // later states' work inside this state's turn.
                     return { content: ret === undefined ? `Transitioned to ${t.target}` : ret, endsTurn: true };
                 }
             };
@@ -1138,6 +1068,48 @@ export default class StateMachineAgent extends LLMAgent {
          // Add transition tools (avoid duplicates)
          transitionTools.forEach(registerTool);
      }
+
+    /**
+     * Say once per run which of a state's abilities gave it no tool: one that
+     * a plugin or an MCP server in `~/.synagent/mcp.json` must provide and
+     * nothing here does (`internet:browse` with no browser server, say). The
+     * state still runs, without those tools.
+     */
+    private noticeUnresolvedAbilities(abilities: string[], resolves: (ability: string) => boolean): void {
+        const missing = abilities.filter((ability) =>
+            !BUILT_IN_ABILITIES.has(ability) && !this.unresolvedAbilities.has(ability) && !resolves(ability));
+        if (missing.length === 0) return;
+        for (const ability of missing) this.unresolvedAbilities.add(ability);
+        this.instrumentation?.emit({
+            type: InstrumentationEventType.ExecutorNotice,
+            data: {
+                kind: 'ability_unresolved',
+                message: `No tool provides ${missing.map((a) => `'${a}'`).join(', ')} (state '${this.currentState}'). ` +
+                    'Configure a plugin or MCP server that declares it, or the state runs without it.',
+            },
+            emitter: this.name,
+        });
+    }
+
+    /**
+     * Wrap a tool registered for `stateName` so that, once a transition has
+     * fired, it answers instead of running. The executor answers a whole tool
+     * batch before the turn ends, so the calls after a transition in that batch
+     * would otherwise run, in the state the workflow just left, or not at all.
+     */
+    private guardAgainstStaleState(tool: Tool, stateName: string): Tool {
+        const epoch = this.transitionEpoch;
+        return {
+            ...tool,
+            executor: async (args: Record<string, unknown>) => {
+                if (this.transitionEpoch !== epoch) {
+                    return `Not run: the workflow left state '${stateName}' for '${this.currentState}' earlier in this ` +
+                        `batch of tool calls. Call '${tool.name}' again in the new state if it is still needed there.`;
+                }
+                return tool.executor(args);
+            },
+        };
+    }
 
     private readonly skills = new SkillContext();
 
@@ -1246,9 +1218,16 @@ export default class StateMachineAgent extends LLMAgent {
                  // `next` edge) leaves the name unchanged yet must
                  // re-run entry actions to advance the iterator.
                  if (this.pendingEntryActions) {
+                     // Judge this state's entry actions by their own outcome:
+                     // the error that sent the run here (an error transition)
+                     // must not fail the state that is meant to handle it.
+                     const priorError = this._error;
+                     this._error = null;
                      await this.executeActions(currentStateObj.entryActions);
                      this.pendingEntryActions = false;
-                     if (this._error && !currentStateObj.humanGated) {
+                     const entryError = this._error;
+                     this._error = entryError ?? priorError;
+                     if (entryError && !currentStateObj.humanGated) {
                          this.stateParams.set('__error', this._error);
                          if (currentStateObj.errorRecoveryTransition) {
                              await this.handleTransition(currentStateObj, {
@@ -1273,31 +1252,44 @@ export default class StateMachineAgent extends LLMAgent {
                  }
 
                  // Handle auto states
-                  if (currentStateObj.type === 'auto') {
-                      const transitionMade = await this.processTransitions(currentStateObj);
-                      if (!transitionMade) {
-                          break;
-                      }
-                      continue; // Continue to the next iteration to process the new state
-                  }
+                 if (currentStateObj.type === 'auto') {
+                     const transitionMade = await this.processTransitions(currentStateObj);
+                     if (transitionMade) continue; // Process the new state on the next iteration
+                     if (this.isTerminalState(this.currentState)) break;
+                     // An auto state that cannot move is a dead end, not a
+                     // finished run: it has no output and the caller would
+                     // read it as a success.
+                     const decided = this.stateParams.get('__decisionValue');
+                     const message = `State '${currentStateObj.name}' (auto) has no transition whose condition holds` +
+                         (decided === undefined ? '.' : ` (decision value: ${JSON.stringify(decided)}).`);
+                     if (currentStateObj.errorRecoveryTransition) {
+                         this._error = message;
+                         this.stateParams.set('__error', message);
+                         await this.handleTransition(currentStateObj, {
+                             target: currentStateObj.errorRecoveryTransition,
+                             errorTransition: true,
+                         });
+                         continue;
+                     }
+                     throw new Error(message);
+                 }
                  await this.registerStateTools(); // Need to possibly hide some transitions based on conditions
 
                  // Handle llm and semi-auto states
                  await this.invokeLLM(currentStateObj);
-                  const transitionMade = await this.processTransitions(currentStateObj);
-
-                  if (transitionMade && this.isTerminalState(this.currentState)) {
-                       break;
-                   }
-                   if (!transitionMade && this.isTerminalState(this.currentState)) {
-                       break;
-                   }
+                 await this.processTransitions(currentStateObj);
+                 if (this.isTerminalState(this.currentState)) {
+                     await this.enterTerminalState();
+                     break;
+                 }
              }
-             if (this.iterationCount >= this.maxIterations && !this.isTerminalState(this.currentState)) {
-                  throw new Error(
-                      `Workflow exceeded maxIterations (${this.maxIterations}) in state '${this.currentState}'.`,
-                  );
-              }
+             if (this.isTerminalState(this.currentState)) {
+                 await this.enterTerminalState();
+             } else if (this.iterationCount >= this.maxIterations) {
+                 throw new Error(
+                     `Workflow exceeded maxIterations (${this.maxIterations}) in state '${this.currentState}'.`,
+                 );
+             }
 
              finalState = this.currentState;
              iterations = this.iterationCount;
@@ -1336,48 +1328,20 @@ export default class StateMachineAgent extends LLMAgent {
          return { content: resultContent };
      }
     
-  /**
-     * Detect whether an error message indicates a transient connection /
-     * network failure (as opposed to a logic error or context overflow).
-     * Mirrors the executors' own retryable-error heuristic — by the time
-     * such an error reaches the agent loop the executor has already
-     * exhausted its internal retries, so the link is genuinely down and
-     * the run should pause resumably rather than retry further.
-     *
-     * Static so callers (and tests) can classify a message without an
-     * instance; deliberately does NOT match context-overflow strings
-     * (those are handled separately and must keep their own recovery).
+    /**
+     * Run the entry actions of the terminal state the run stopped in, if a
+     * transition into it has not had them run yet. An End state collects its
+     * `outputParams` into `__output` and renders `__successMessage` there; a
+     * model turn that ends in a transition into it breaks out of the loop
+     * before the next iteration would run them.
      */
-    public static isConnectionError(errorMessage: string): boolean {
-        if (!errorMessage) return false;
-        const m = errorMessage.toLowerCase();
-        // Context overflow is NOT a connection error — never steal it.
-        if (m.includes('context') && (m.includes('exceed') || m.includes('length'))) return false;
-        const codes = [
-            'econnrefused', 'econnreset', 'etimedout', 'enotfound', 'eai_again',
-            'econnaborted', 'epipe', 'enetunreach', 'ehostunreach', 'enetdown',
-        ];
-        if (codes.some((c) => m.includes(c))) return true;
-        const phrases = [
-            'fetch failed', 'socket hang up', 'network error', 'network request failed',
-            'connection error', 'connection refused', 'connection reset', 'connection closed',
-            'connection terminated', 'unable to connect', 'failed to connect',
-            'connection timed out', 'request timed out', 'no response received from llm',
-        ];
-        if (phrases.some((p) => m.includes(p))) return true;
-        // undici raises `TypeError: terminated` (the `.message` is the bare
-        // word — the socket/TLS/fetch detail lives only in the stack) when
-        // the HTTPS connection to the LLM endpoint is dropped mid-request.
-        // A bare "terminated" is that network drop, so treat it as one — it
-        // must pause the run resumably, not leak through as a generic error
-        // that later trips a downstream node's errorTransition.
-        if (m.trim() === 'terminated') return true;
-        // Otherwise `terminated` is too broad; require a connection/socket/
-        // stream hint so we don't misclassify unrelated errors.
-        if (m.includes('terminated') && (m.includes('socket') || m.includes('connection') || m.includes('stream') || m.includes('other side'))) {
-            return true;
-        }
-        return false;
+    private async enterTerminalState(): Promise<void> {
+        if (!this.pendingEntryActions) return;
+        const state = this.states.get(this.currentState);
+        if (!state) return;
+        await this.ensureActiveExecutor(state);
+        await this.executeActions(state.entryActions);
+        this.pendingEntryActions = false;
     }
 
     /**
@@ -1722,16 +1686,12 @@ export default class StateMachineAgent extends LLMAgent {
               // The conversation history already contains the original prompt,
               // all tool calls/results, and the LLM's previous responses.
               //
-              // NAME the transition tools explicitly: weak models routinely
-              // "answer" with the transition name as plain text (e.g. a bare
-              // "**continue**"), which advances nothing — a run was observed
-              // looping screenshot → text-"continue" → re-prompt for two
-              // hours. The generic "call a transition tool" wording did not
-              // break that loop; an explicit tool list + "text does nothing"
-              // does.
-              const transitionToolNames = (currentStateObj.transitions ?? [])
-                  .filter(t => t.visibleToLLM !== false && t.name)
-                  .map(t => `'${t.name}'`);
+              // NAME the exit tools explicitly: weak models routinely "answer"
+              // with the transition name as plain text (e.g. a bare
+              // "**continue**"), which advances nothing, and a generic "call a
+              // transition tool" does not break that loop; an explicit tool
+              // list plus "text does nothing" does.
+              const transitionToolNames = this.exitToolNames(currentStateObj).map(name => `'${name}'`);
               const transitionHint = transitionToolNames.length > 0
                   ? ` The ONLY way to advance the workflow is to CALL one of these transition TOOLS: ` +
                     `${transitionToolNames.join(', ')}. Writing a transition name as plain text does NOTHING — ` +
@@ -1894,7 +1854,7 @@ export default class StateMachineAgent extends LLMAgent {
              // would end as a hard 'error'), and don't try context
              // condensation. Resume continues from the saved snapshot once
              // the link is back.
-             if (error instanceof WorkflowConnectionError || StateMachineAgent.isConnectionError(errorMessage)) {
+             if (error instanceof WorkflowConnectionError || isConnectionFailureMessage(errorMessage)) {
                  throw error instanceof WorkflowConnectionError ? error : new WorkflowConnectionError(errorMessage);
              }
 
@@ -1903,6 +1863,10 @@ export default class StateMachineAgent extends LLMAgent {
              // Handle context overflow: attempt to condense and allow retry
              if (this.isContextOverflowError(errorMessage)) {
                  const condensed = await this.attemptContextCondensation(prompt, errorMessage);
+                 // The attempt dropped the prompt that failed. On the state's
+                 // first turn that was its instructions, so the retry must
+                 // send them again, not a bare "continue".
+                 if (!isReInvocation) this.lastLLMInvocationState = null;
                  if (condensed) {
                      // Recovered overflow — this isn't a "real" error
                      // that should burn the MAX_CONSECUTIVE_ERRORS
@@ -2041,13 +2005,11 @@ export default class StateMachineAgent extends LLMAgent {
             /<\s*tool_call|<\s*function\s*=|<\/\s*function\s*>|<\|\s*tool|"name"\s*:\s*"[^"]+"\s*,\s*"(?:arguments|parameters)"/i
                 .test(haystack);
 
-        const transitionHints = (currentStateObj.transitions ?? [])
-            .filter(t =>
-                currentStateObj.type === 'semi-auto'
-                    ? t.visibleToLLM === true
-                    : t.visibleToLLM !== false,
-            )
-            .map(t => `  - ${t.name ?? `transition_to_${t.target}`}: ${t.description ?? `move on to the ${t.target} step`}`);
+        const transitionHints = [
+            ...currentStateObj.tools.map(t => `  - ${t.name}: ${t.description ?? 'finish this step'}`),
+            ...this.visibleTransitions(currentStateObj)
+                .map(t => `  - ${transitionToolName(currentStateObj, t)}: ${t.description ?? `move on to the ${t.target} step`}`),
+        ];
 
         const lines: string[] = [];
         lines.push(
@@ -2086,6 +2048,24 @@ export default class StateMachineAgent extends LLMAgent {
 
         lines.push('', 'Do not repeat your previous message verbatim.');
         return lines.join('\n');
+    }
+
+    /** Transitions the model may call in `state` (conditions aside). */
+    private visibleTransitions(state: AgentState): StateTransition[] {
+        if (state.type === 'auto') return [];
+        return (state.transitions ?? []).filter(t =>
+            state.type === 'semi-auto' ? t.visibleToLLM === true : t.visibleToLLM !== false);
+    }
+
+    /**
+     * The tools that move the workflow on from `state`: its own tools (an
+     * Operation state's submit tool) and its LLM-visible transitions.
+     */
+    private exitToolNames(state: AgentState): string[] {
+        return [
+            ...state.tools.map(t => t.name),
+            ...this.visibleTransitions(state).map(t => transitionToolName(state, t)),
+        ];
     }
 
     /**
@@ -2184,7 +2164,11 @@ export default class StateMachineAgent extends LLMAgent {
         try {
             const parsedContent = JSON.parse(result.content);
             if (typeof parsedContent === 'object' && parsedContent !== null) {
+                // A JSON reply fills in parameters, never the control ones
+                // (`nextState`, `__operationComplete`, `__error`, …): those
+                // are set by the runtime and its tools, after their checks.
                 Object.entries(parsedContent).forEach(([key, value]) => {
+                    if (key === 'nextState' || key.startsWith('__')) return;
                     this.stateParams.set(key, value);
                 });
             }
@@ -2296,7 +2280,8 @@ export default class StateMachineAgent extends LLMAgent {
         const decisionValue = this.stateParams.get('__decisionValue');
         const lastValue = this.stateParams.get('result');
         for (const [target, expression] of Object.entries(transition.parameterMapping || {})) {
-            newParams.set(target, evaluateParameterMapping(expression, this.stateParams, decisionValue, lastValue));
+            newParams.set(target, await evaluateParameterMapping(
+                expression, this.stateParams, decisionValue, lastValue, this.expressionOptions()));
         }
         this.stateParams = newParams;
 
@@ -2309,6 +2294,7 @@ export default class StateMachineAgent extends LLMAgent {
         }
         this.previousState = this.currentState;
         this.currentState = toState;
+        this.transitionEpoch++;
         this.lastLLMInvocationState = null; // Reset so the new state gets its full prompt
         this.consecutiveErrors = 0; // Reset error count on state transition
         // Only a real state change resets the stuck-recovery machinery:
@@ -2361,8 +2347,9 @@ export default class StateMachineAgent extends LLMAgent {
             },
             emitter: this.name,
         });
-
-        await this.registerStateTools();
+        // The new state's tools are registered by the main loop before its
+        // first turn. Registering them here, mid-batch, would hand the rest
+        // of the batch the new state's tools before it has shown its prompt.
     }
 
     private async executeActions(
@@ -2403,7 +2390,7 @@ export default class StateMachineAgent extends LLMAgent {
         // verbatim, not re-evaluated as JS expressions.
         const withMemory = (s: string) => {
             const missing = findMissingMemoryRefs(s, this.workflowMemory);
-            if (missing.length > 0 && this.strictMemoryRefs) {
+            if (missing.length > 0) {
                 throw new MissingMemoryReferenceError(
                     currentState.name,
                     missing,
@@ -2422,7 +2409,7 @@ export default class StateMachineAgent extends LLMAgent {
             return withMemory(String(this.stateParams.get('prompt')));
         }
         if (currentState.prompt) {
-            return withMemory(substituteParams(currentState.prompt, this.stateParams));
+            return withMemory(await substituteExpressions(currentState.prompt, this.stateParams, this.expressionOptions()));
         }
         return `You are in state '${this.currentState}'. What do you want to do?`;
     }
@@ -2437,7 +2424,6 @@ export default class StateMachineAgent extends LLMAgent {
      * known until it runs, and the prompt-time check still covers it.
      */
     private memoryRefusalForTransition(targetName: string, toolName: string): string | null {
-        if (!this.strictMemoryRefs) return null;
         const target = this.states.get(targetName);
         if (!target || target.promptGenerator || !target.prompt) return null;
         let template = target.prompt;
@@ -2547,6 +2533,7 @@ export default class StateMachineAgent extends LLMAgent {
     public requestInterrupt(reason?: string): void {
         this.interrupted = true;
         this.interruptReason = reason ?? this.interruptReason ?? 'Interrupted by user';
+        if (!this.runAbort.signal.aborted) this.runAbort.abort(this.interruptReason);
         try {
             this.getExecutor().interrupt(this.interruptReason);
         } catch {
@@ -2592,6 +2579,11 @@ export default class StateMachineAgent extends LLMAgent {
         return this.interrupted;
     }
 
+    /** The run's abort signal: aborted when the run is interrupted. */
+    public getAbortSignal(): AbortSignal {
+        return this.runAbort.signal;
+    }
+
     public getInterruptReason(): string | null {
         return this.interruptReason;
     }
@@ -2606,6 +2598,7 @@ export default class StateMachineAgent extends LLMAgent {
     public clearInterrupt(): void {
         this.interrupted = false;
         this.interruptReason = null;
+        if (this.runAbort.signal.aborted) this.runAbort = new AbortController();
         try {
             const exec = this.getExecutor() as unknown as { clearInterrupt?: () => void };
             if (typeof exec.clearInterrupt === 'function') {
@@ -2630,7 +2623,6 @@ export default class StateMachineAgent extends LLMAgent {
             stateParams: Array.from(this.stateParams.entries()),
             iterationCount: this.iterationCount,
             previousState: this.previousState,
-            consecutiveSameStateTransitions: this.consecutiveSameStateTransitions,
             error: this._error,
             workflowMemory: this.workflowMemory.toObject(),
             descriptiveMode: this.descriptiveMode,
@@ -2647,7 +2639,6 @@ export default class StateMachineAgent extends LLMAgent {
         this.stateParams = new Map(data.stateParams);
         this.iterationCount = data.iterationCount ?? 0;
         this.previousState = data.previousState ?? null;
-        this.consecutiveSameStateTransitions = data.consecutiveSameStateTransitions ?? 0;
         this._error = data.error ?? null;
         this.workflowMemory = new WorkflowMemory();
         if (data.workflowMemory && typeof data.workflowMemory === 'object') {

@@ -18,7 +18,7 @@ import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import type { OutlineFilter } from './replay-outline.js';
 
 /** How long new events wait before they are written (they are batched). */
-export const JOURNAL_FLUSH_MS = 500;
+const JOURNAL_FLUSH_MS = 500;
 
 /**
  * What a session with a journal keeps in memory: the newest events, at most

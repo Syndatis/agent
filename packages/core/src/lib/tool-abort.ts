@@ -2,10 +2,8 @@
  * The abort signal of the tool call now running.
  *
  * `BaseLLMExecutor.executeTool` gives every call its own signal and aborts it
- * when the executor is interrupted. Interrupting used to stop only the model
- * request: a tool already running was awaited to the end, so a `shell_exec`
- * benchmark loop a subagent had started kept launching processes on the GPU
- * long after the chat read idle.
+ * when the executor is interrupted, so stopping a chat also stops a command
+ * it is running, not only its model request.
  *
  * Published through an AsyncLocalStorage rather than a second executor
  * argument, like the call description: the wrappers between the executor and

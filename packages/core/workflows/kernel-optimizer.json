@@ -1,6 +1,6 @@
 {
   "name": "kernel-optimizer",
-  "description": "Iteratively optimize ONE GPU kernel (or ggml op) on a ROCm box (Strix Halo / gfx1151 by default): baseline with a FOCUSED profile, brainstorm candidates, implement ONE change, verify correctness by class (bit-exact / NMSE / KLD-perplexity) plus determinism, measure an expedient A/B against a MEASURED noise floor, and run the full-model PPL/KLD gate ONLY on acceptance. Escalates hard work to external coding agents (Opus max / Fable high / Astra high) with native-persona fallbacks. Records durable findings to the shared knowledge base.\n\nREQUIRES: for the MCP profiling path, a rocprof-studio server entry in ~/.synagent/mcp.json declaring abilities `profiler:read` (capture_open/capture_query/capture_analyze/workspace/wave_*/source_*), `profiler:tune` (tuning_open/tuning_status/tuning_action/tuning_close) and `profiler:profile` (profile_start/profile_trigger/profile_status/profile_stop/profile_run). Without it the workflow falls back to the rocprofv3 CLI via shell. ALWAYS take the hardware_queue 'gpu' grant before any timed run and release it right after. Query the shared knowledge base (topics: tool/profiling/rocprof-studio, api/mcp/rocprof-studio, library/gpu/*, library/ml/ggml, convention/benchmark/gfx1151, tool/ml/test-backend-ops, tool/ml/llama-perplexity) before relying on how anything behaves.",
+  "description": "Iteratively optimize ONE GPU kernel (or ggml op) on a ROCm GPU (the target GPU is an input, or discovered at run time): baseline with a FOCUSED profile, brainstorm candidates, implement ONE change, verify correctness by class (bit-exact / NMSE / KLD-perplexity) plus determinism, measure an expedient A/B against a MEASURED noise floor, and run the full-model PPL/KLD gate ONLY on acceptance. Escalates hard work to external coding agents (Claude Code / Codex, on the models given as inputs or their own defaults) with native-persona fallbacks. Records durable findings to the shared knowledge base.\n\nOPTIONAL: a profiler MCP server configured in ~/.synagent/mcp.json that declares the `profiler:read` (capture and analysis tools), `profiler:profile` (profiling-session tools) and `profiler:tune` (kernel replay/tuning tools) abilities; it is used when configured. Without one those abilities give no tools and the workflow uses the rocprofv3 CLI via shell. ALWAYS take the hardware_queue 'gpu' grant before any timed run and release it right after. Query the shared knowledge base (topics such as library/gpu/*, library/ml/ggml, convention/benchmark/<your GPU>, tool/ml/test-backend-ops, tool/ml/llama-perplexity) before relying on how anything behaves.",
   "version": "1.0.0",
   "initialState": "recon",
   "descriptiveModeDefault": true,
@@ -12,10 +12,8 @@
     "kernel",
     "optimization",
     "profiling",
-    "rocprof-studio",
     "rocm",
     "hip",
-    "gfx1151",
     "iterative"
   ],
   "inputParameters": [
@@ -33,6 +31,14 @@
       "description": "What to optimize and the target: the kernel/op name (or 'find the hottest kernel for <workload>'), plus the metric that matters (dispatch time, tokens/s, bytes/token ...). One kernel per run.",
       "required": true,
       "multiline": true
+    },
+    {
+      "name": "targetGpu",
+      "type": "string",
+      "label": "Target GPU (optional)",
+      "description": "The GPU or architecture to optimize for (a product name, or the gfx target `rocminfo` reports). Leave empty to have the lead discover it at run time (rocminfo, rocm-smi or hipconfig) and record it in the plan.",
+      "required": false,
+      "defaultValue": ""
     },
     {
       "name": "benchmarkCommand",
@@ -108,25 +114,25 @@
       "name": "advisorModel",
       "type": "string",
       "label": "Advisor (hard analysis)",
-      "description": "External coding agent for HARD analysis, as provider:model:effort. Default claude-code:opus:max.",
+      "description": "External coding agent for HARD read-only analysis, as provider:model:effort (any part may be left out, e.g. `claude-code` alone). Leave empty to use the coding agent's own default model; `list_coding_models` lists the choices.",
       "required": false,
-      "defaultValue": "claude-code:opus:max"
+      "defaultValue": ""
     },
     {
       "name": "implementerModel",
       "type": "string",
       "label": "Implementer (hard change)",
-      "description": "External coding agent for a hard implementation, as provider:model:effort, run with workspace-write. Default codex:gpt-6-astra:high.",
+      "description": "External coding agent for a hard implementation, run with workspace-write, as provider:model:effort (any part may be left out, e.g. `codex` alone). Leave empty to use the coding agent's own default model; `list_coding_models` lists the choices.",
       "required": false,
-      "defaultValue": "codex:gpt-6-astra:high"
+      "defaultValue": ""
     },
     {
       "name": "verifierModel",
       "type": "string",
       "label": "Verifier (independent check)",
-      "description": "External coding agent that independently re-derives the result, as provider:model:effort, run read-only. Default claude-code:fable:high.",
+      "description": "External coding agent that independently re-derives the result, run read-only, as provider:model:effort (any part may be left out). Leave empty to use the coding agent's own default model; `list_coding_models` lists the choices.",
       "required": false,
-      "defaultValue": "claude-code:fable:high"
+      "defaultValue": ""
     }
   ],
   "outputParameters": [
@@ -153,12 +159,12 @@
         "shell:exec",
         "memory:write"
       ],
-      "prompt": "You are the LEAD of a kernel-optimizer campaign on a ROCm box (Strix Halo / gfx1151 unless the goal says otherwise). You optimize ONE kernel per run, expediently.\n\nProject directory: ${projectFolder}\nGoal: ${goal}\nFocused benchmark command: ${benchmarkCommand}\nRequested correctness class: ${correctnessMode}\n\nSTEP 1 - KNOWLEDGE BASE FIRST. Before reading code or the web, query the shared knowledge base and USE what it returns: one or two `kb_query` questions about your goal (the kernel, this box, how it is profiled and benchmarked), then `kb_get` the hits you need. Many optimization lessons for this exact box are already on file (operator gains often do NOT transfer to the model; memory/context configuration beats many kernel changes; a busy iGPU poisons timing; >RAM MoE decode can be disk-bound).\n\nSTEP 2 - STUDY THE TARGET. Locate the kernel: read the goal, search the tree for the named kernel/op, read its source with the structural tools (show_structure, find_symbol, symbol_contents). Identify: the file and function, the quant/format involved, the build system, and how `benchmarkCommand` exercises ONLY this target. If the goal is 'find the hottest kernel', use a focused trace (or the KB) to name ONE target.\n\nSTEP 3 - CLASSIFY THE CHANGE. Decide the correctness class and record it:\n - bit-exact: the change must leave the arithmetic identical (a refactor, a better launcher, a tiling that preserves order); require a byte-identical output comparison.\n - nmse: reordered/reduced-precision but numerically equivalent; require an NMSE <= ${nmseTolerance} operator gate.\n - kld: different arithmetic by design (fusion, bf16 intermediates, approximation); require the full-model KL-divergence / perplexity gate at ACCEPTANCE only.\n\nSTEP 4 - PRE-FLIGHT. Before ANY timed run: acquire the GPU (hardware_queue resource 'gpu'), and check the box (rocm-smi / the GPU lock) for a foreign client - a busy iGPU costs ~45-50% and Vulkan clients are invisible to KFD. Note the environment flags the project's stack needs.\n\nSTEP 5 - RECORD THE PLAN in workflow memory with `memory_set('plan', <JSON>)`: {target, file, function, metric, correctnessClass, benchmarkCommand, noiseFloorHint}. This is run state, not a KB claim.\n\nCall the `next` transition when the target, metric and correctness class are fixed.",
+      "prompt": "You are the LEAD of a kernel-optimizer campaign on a ROCm GPU. You optimize ONE kernel per run, expediently.\n\nProject directory: ${projectFolder}\nGoal: ${goal}\nTarget GPU: ${targetGpu || '(not given - discover it in STEP 1)'}\nFocused benchmark command: ${benchmarkCommand}\nRequested correctness class: ${correctnessMode}\n\nSTEP 1 - IDENTIFY THE TARGET GPU. Use the target GPU above if given; otherwise discover it now: `rocminfo` names the gfx target and the compute units, `rocm-smi --showproductname` the product, `hipconfig --version` the HIP/ROCm version. Note whether it is an integrated GPU sharing system memory or a discrete one with its own VRAM: that sets the memory ceiling and how much another client on the machine disturbs timing.\n\nSTEP 2 - KNOWLEDGE BASE FIRST. Before reading code or the web, query the shared knowledge base and USE what it returns: one or two `kb_query` questions about your goal (the kernel, the target GPU, how it is profiled and benchmarked), then `kb_get` the hits you need. Lessons from earlier campaigns may be on file (operator gains often do NOT transfer to the model; memory/context configuration beats many kernel changes; a GPU shared with another client poisons timing; MoE decode of a model larger than RAM can be disk-bound). Look up the GPU's peak DRAM bandwidth and compute ceilings (the KB, or the vendor's spec for that product) for the bottleneck classification later, and note the source.\n\nSTEP 3 - STUDY THE TARGET. Locate the kernel: read the goal, search the tree for the named kernel/op, read its source with the structural tools (show_structure, find_symbol, symbol_contents). Identify: the file and function, the quant/format involved, the build system, and how `benchmarkCommand` exercises ONLY this target. If the goal is 'find the hottest kernel', use a focused trace (or the KB) to name ONE target.\n\nSTEP 4 - CLASSIFY THE CHANGE. Decide the correctness class and record it:\n - bit-exact: the change must leave the arithmetic identical (a refactor, a better launcher, a tiling that preserves order); require a byte-identical output comparison.\n - nmse: reordered/reduced-precision but numerically equivalent; require an NMSE <= ${nmseTolerance} operator gate.\n - kld: different arithmetic by design (fusion, bf16 intermediates, approximation); require the full-model KL-divergence / perplexity gate at ACCEPTANCE only.\n\nSTEP 5 - PRE-FLIGHT. Every timed run later takes the GPU first (hardware_queue resource 'gpu'). Check the machine now (`rocm-smi --showpids`, or the lock the site uses) for another client on the GPU: one can cost a large share of throughput, and a Vulkan client does not show in ROCm's process list. Note the environment flags the project's stack needs.\n\nSTEP 6 - RECORD THE PLAN in workflow memory with `memory_set('plan', <JSON>)`: {gpu: {name, arch, integrated, peakBandwidthGBs, peakComputeTflops, ceilingsSource}, target, file, function, metric, correctnessClass, benchmarkCommand, envFlags, noiseFloorHint}. This is run state, not a KB claim.\n\nCall the `next` transition when the target GPU, target, metric and correctness class are fixed.",
       "transitions": [
         {
           "name": "next",
           "target": "baseline",
-          "description": "Target, metric and correctness class are fixed.",
+          "description": "Target GPU, target, metric and correctness class are fixed.",
           "parameterMappings": {
             "iteration": "0"
           }
@@ -179,15 +185,16 @@
         "file:read",
         "file:write",
         "knowledge:read",
-        "memory:write"
+        "memory:write",
+        "hardware:queue"
       ],
-      "prompt": "Establish the BASELINE, expediently. Do NOT run the full model here (except once, to save the KLD reference when the correctness class is 'kld' - see STEP 5).\n\nProject: ${projectFolder}\nFocused benchmark: ${benchmarkCommand}\n\nSTEP 1 - TIME IT. Run the focused benchmark several times. DISCARD THE FIRST RUN (GPU clocks ramp 608 MHz -> ~2890 MHz between processes). Take the min (and the spread) as the baseline; the run-to-run noise floor on this box is ~5-7% for full-model work and ~3% for a single process, so a delta under the measured spread is not a delta. Interleave arms (ABBA) rather than running one block then the other.\n\nSTEP 2 - TRACE ONLY THE TARGET. Produce a focused rocprofv3 kernel trace, not a whole-workload one:\n  `rocprofv3 --kernel-trace --output-format csv -d <dir> -o trace -- <benchmarkCommand>`\n  and narrow it with `--kernel-include-regex '<name>'` (regex selects the NAME; it still captures the first occurrence) and `--kernel-iteration-range <n>` when you need a later occurrence. Add counters only when they answer a question (one derived counter per pass runs clean; only ONE of FETCH_SIZE/WRITE_SIZE/GL2C_HIT_sum/GL2C_MISS_sum can be collected per pass on gfx1151).\n\nSTEP 3 - IMPORT AND ANALYZE. If the rocprof-studio MCP tools are available (capture_open, capture_query, ...), use them: `capture_open(path)` -> `capture_query(captureId, dataset='dispatches')` to find the dispatch -> `capture_query(dataset='kernels')` / `capture_analyze(analysis='kernels'|'occupancy'|'hotspots'|'hardware')`. Remember the rocprof-studio dispatchId is the COMPOSITE string ':Process:Agent:Queue:Dispatch', not the CSV Dispatch_Id. Then `tuning_open(captureId, dispatchId)`, which arms the replay harness for this exact dispatch. Import gotchas: the per-file cap defaults to 256 MiB (ROCPROF_MAX_FILE_MIB raises it), a >2M-record import needs loadWaveStates:false, a ROCPD DB with >64 MiB host text must be exported to a dispatch CSV first, and a kernel-only dispatch CSV cannot give waves (activity is null; timeline OOMs). Close captures and DELETE the MCP session when done.\nIf the MCP tools are NOT available (no profiler abilities configured), do the same analysis with the rocprofv3 CLI + SQL over the CSVs, and say so.\n\nSTEP 4 - CLASSIFY THE BOTTLENECK and record the evidence:\n - memory/DRAM-bandwidth-bound: compare achieved DRAM GB/s to the ~256 GB/s LPDDR5X ceiling (the roofline's HBM ceiling is 0 here - use the memory chart). Near the ceiling = hopeless.\n - latency/occupancy/LDS-residency-bound: MeanOccupancyPerCU (median of values in (0,32]; it glitches), LDS-limited blocks/WGP, the 192-VGPR cap, wavefront size 32 (HIP) / 64 (Vulkan).\n - compute-bound: rare for quantized kernels; do NOT trust VALU FLOPs for dp4a/sudot4 kernels. Compute ceiling ~55 TFLOP/s BF16 WMMA.\n - launch-bound: ~1673 kernels/token at ~10 us inside HIP graphs; per-launch/fence overhead, not kernel cost.\nThe method that works is DIAGNOSTIC ARMS on a real-routing replay: remove one cost at a time (a deliberately-wrong variant) and re-measure. A synthetic repeated-op bench can INVERT the bottleneck - do not tune from one.\n\nSTEP 5 - KLD REFERENCE (only if correctnessClass is 'kld' and a perplexity command is set): run the full-model gate ONCE on the UNCHANGED baseline and save its logits (`--save-all-logits <ref>`), so every later gate is PAIRED against it.\n\nSTEP 6 - SUBMIT the baseline as run PARAMETERS (later states and the parallel explorers read them from there): call `submit_baseline` with baselineReport (a JSON string: target, file, function, metric, the baseline value and its spread, gpuBusy, the bottleneck class and its evidence, tracePath, refLogitsPath), baselineUs (number, the baseline value of the metric), noiseFloorPct (number, the measured noise floor in percent), bottleneckClass (string) and dispatchId (string, the composite rocprof-studio dispatch id or an empty string).\n\nAlways release the GPU grant when the timed runs stop.",
+      "prompt": "Establish the BASELINE, expediently. Do NOT run the full model here (except once, to save the KLD reference when the correctness class is 'kld' - see STEP 5).\n\nProject: ${projectFolder}\nFocused benchmark: ${benchmarkCommand}\nPlan (target GPU included): $memory('plan')\n\nSTEP 1 - TIME IT. Take the GPU first (hardware_queue resource 'gpu'). Run the focused benchmark several times. DISCARD THE FIRST RUN and any other warm-up runs (GPU clocks ramp up from idle between processes, so early runs read slow). Take the min (and the spread) as the baseline. MEASURE the noise floor on this GPU as the spread between repeated runs of the unchanged code (full-model work is usually noisier than one focused process): a delta under the measured spread is not a delta. Interleave arms (ABBA) rather than running one block then the other.\n\nSTEP 2 - TRACE ONLY THE TARGET. Produce a focused rocprofv3 kernel trace, not a whole-workload one:\n  `rocprofv3 --kernel-trace --output-format csv -d <dir> -o trace -- <benchmarkCommand>`\n  and narrow it with `--kernel-include-regex '<name>'` (regex selects the NAME; it still captures the first occurrence) and `--kernel-iteration-range <n>` when you need a later occurrence. Add counters only when they answer a question, one derived counter per pass; some GPUs collect only one of FETCH_SIZE / WRITE_SIZE / GL2C_HIT_sum / GL2C_MISS_sum per pass, so split a pass that fails or reads zero.\n\nSTEP 3 - IMPORT AND ANALYZE. If a profiler MCP server is configured (the `profiler:*` abilities then give you tools such as capture_open, capture_query, capture_analyze, tuning_open), use it: open the trace, find the target dispatch, and read its kernel, occupancy, hotspot and hardware analyses; if it offers a replay/tuning harness, arm it for this exact dispatch. Check the server's own documentation for how it identifies a dispatch and for its import limits, and close captures and sessions when done.\nIf no profiler server is configured (no such tools), do the same analysis with the rocprofv3 CLI + SQL over the CSVs, and say so.\n\nSTEP 4 - CLASSIFY THE BOTTLENECK and record the evidence. Take the target GPU's ceilings from the plan (the KB or the vendor spec; measure them where you can):\n - memory/DRAM-bandwidth-bound: compare achieved DRAM GB/s to the GPU's peak memory bandwidth. Near the ceiling = hopeless.\n - latency/occupancy/LDS-residency-bound: occupancy per CU (the median of sane samples; single samples glitch), LDS-limited blocks per CU/WGP, the VGPR budget per wave, the wavefront size (32 or 64, by architecture and API).\n - compute-bound: rare for quantized kernels; do NOT trust VALU FLOPs for dp4a/sudot4 kernels. Compare to the GPU's peak for the data type and the instruction path used (matrix cores such as WMMA/MFMA, or plain VALU).\n - launch-bound: many short kernels per token (count them in the trace); per-launch/fence overhead, not kernel cost.\nThe method that works is DIAGNOSTIC ARMS on a real-routing replay: remove one cost at a time (a deliberately-wrong variant) and re-measure. A synthetic repeated-op bench can INVERT the bottleneck - do not tune from one.\n\nSTEP 5 - KLD REFERENCE (only if correctnessClass is 'kld' and a perplexity command is set): run the full-model gate ONCE on the UNCHANGED baseline and save its logits (`--save-all-logits <ref>`), so every later gate is PAIRED against it.\n\nSTEP 6 - SUBMIT the baseline as run PARAMETERS (later states and the parallel explorers read them from there): call `submit_baseline` with baselineReport (a JSON string: gpu (name, architecture, and the ceilings used with their source), target, file, function, metric, the baseline value and its spread, gpuBusy, the bottleneck class and its evidence, tracePath, refLogitsPath), baselineUs (number, the baseline value of the metric), noiseFloorPct (number, the measured noise floor in percent), bottleneckClass (string) and dispatchId (string, the profiler server's id for the target dispatch, or an empty string).\n\nAlways release the GPU grant when the timed runs stop.",
       "requiredTransition": "submit_baseline",
       "requiredParams": [
         {
           "name": "baselineReport",
           "type": "string",
-          "description": "JSON: target, file/function, metric, baseline value + spread, gpuBusy, bottleneck class + evidence, trace path, reference-logits path.",
+          "description": "JSON: target GPU (name, architecture, ceilings used and their source), target, file/function, metric, baseline value + spread, gpuBusy, bottleneck class + evidence, trace path, reference-logits path.",
           "required": true
         },
         {
@@ -211,7 +218,7 @@
         {
           "name": "dispatchId",
           "type": "string",
-          "description": "The composite rocprof-studio dispatch id, or an empty string.",
+          "description": "The profiler server's id for the target dispatch, or an empty string.",
           "required": true
         },
         {
@@ -239,7 +246,7 @@
             "file:structured_read"
           ],
           "outputKey": "hypothesesPrimary",
-          "prompt": "Propose optimization approaches for ONE kernel, read-only. Project: ${projectFolder}. Goal: ${goal}.\n\nBaseline facts submitted by the baseline state:\n${baselineReport}\n\nAsk the knowledge base first (one or two `kb_query` questions) what has already been measured on this box for this kind of kernel. Then read the target kernel source.\n\nReturn a RANKED list of candidate approaches (3-6). For each: the exact change, the mechanism (why it should help given the bottleneck class), the expected size of the win, the risk, and how it would be verified (bit-exact / NMSE / KLD). Prefer approaches that have worked here before (chunking a sequential recurrent kernel, occupancy-aware tile selection, LDS residency, wave placement, fixing a pathological launcher shape, register-resident tables) and name the known dead ends to avoid (v_permlanex16 fragment dedup, int8 as a speed lever, hipBLASLt, cross-op activation caching).\n\nCall `report` with your ranked list."
+          "prompt": "Propose optimization approaches for ONE kernel, read-only. Project: ${projectFolder}. Goal: ${goal}.\n\nBaseline facts submitted by the baseline state:\n${baselineReport}\n\nAsk the knowledge base first (one or two `kb_query` questions) what has already been measured on this GPU (or its architecture) for this kind of kernel. Then read the target kernel source.\n\nReturn a RANKED list of candidate approaches (3-6). For each: the exact change, the mechanism (why it should help given the bottleneck class), the expected size of the win, the risk, and how it would be verified (bit-exact / NMSE / KLD). Prefer approaches the knowledge base records as having worked on this GPU or architecture, and name the dead ends it records so they are not tried again. Levers that often pay off: chunking a sequential recurrent kernel, occupancy-aware tile selection, LDS residency, wave placement, fixing a pathological launcher shape, register-resident tables.\n\nCall `report` with your ranked list."
         },
         {
           "label": "council",
@@ -262,7 +269,7 @@
     {
       "type": "SimpleTask",
       "name": "propose",
-      "description": "Pick ONE hypothesis for this iteration, escalating a hard call to the strongest advisor.",
+      "description": "Pick ONE hypothesis for this iteration, escalating a hard call to an advisor coding agent.",
       "connectionId": "${mainConnection}",
       "historyMode": "clear",
       "abilities": [
@@ -273,7 +280,7 @@
         "memory:write",
         "skill:subagent"
       ],
-      "prompt": "Choose the ONE change to make this iteration (iteration ${iteration} of ${maxIterations}).\n\nBaseline: ${baselineReport}\nPrimary hypotheses:\n${hypothesesPrimary}\n\nIndependent hypotheses (may be empty):\n${hypothesesCouncil}\n\nReconcile them into one ranked shortlist, then pick the single most promising change. Prefer a change on the true bottleneck, on ONE kernel, whose correctness class you can check cheaply. Reject (for now) any candidate whose expected win is below the noise floor you measured.\n\nIF THE CALL IS HARD - a deep kernel rewrite, an unknown ISA/occupancy trade-off, or the two lists disagree on the mechanism - DELEGATE a read-only analysis to the strongest advisor before deciding:\n - Call `run_coding_agent` with provider/model/effort from '${advisorModel}' (format provider:model:effort, default claude-code:opus:max), access read-only, title 'kernel-optimizer advisor'. Put in the instruction: the target file/function, the goal, the baseline facts above, the two hypothesis lists, and exactly what you want back (a concrete code-level plan with the expected mechanism and risk). Name the KB topics it should consult.\n - If `run_coding_agent` reports that coding agents are unavailable in this session (a standalone workflow run has no coding host; only a chat-hosted run does), fall back to `run_subagent` with persona 'coder-plus-plus' (or 'reviewer') and the same instruction.\n\nRecord the decision with `memory_set('hypothesis', <JSON>)`: {change, mechanism, expectedWinPct, correctnessClass, howVerified}. Then call `next`.",
+      "prompt": "Choose the ONE change to make this iteration (iteration ${iteration} of ${maxIterations}).\n\nBaseline: ${baselineReport}\nPrimary hypotheses:\n${hypothesesPrimary}\n\nIndependent hypotheses (may be empty):\n${hypothesesCouncil}\n\nReconcile them into one ranked shortlist, then pick the single most promising change. Prefer a change on the true bottleneck, on ONE kernel, whose correctness class you can check cheaply. Reject (for now) any candidate whose expected win is below the noise floor you measured.\n\nIF THE CALL IS HARD - a deep kernel rewrite, an unknown ISA/occupancy trade-off, or the two lists disagree on the mechanism - DELEGATE a read-only analysis to an advisor before deciding:\n - Call `run_coding_agent`, access read-only, title 'kernel-optimizer advisor'. The advisor setting is ${advisorModel || '(empty)'}, as provider:model:effort: pass the provider, `model` and `effort` it names and omit any part it leaves empty (an empty model or effort runs the coding agent's own default; with no provider named, pick one that `list_coding_models` lists). Put in the instruction: the target file/function, the goal, the baseline facts above, the two hypothesis lists, and exactly what you want back (a concrete code-level plan with the expected mechanism and risk). Name the KB topics it should consult.\n - If `run_coding_agent` reports that coding agents are unavailable in this session (a standalone workflow run has no coding host; only a chat-hosted run does), fall back to `run_subagent` with persona 'coder-plus-plus' (or 'reviewer') and the same instruction.\n\nRecord the decision with `memory_set('hypothesis', <JSON>)`: {change, mechanism, expectedWinPct, correctnessClass, howVerified}. Then call `next`.",
       "transitions": [
         {
           "name": "next",
@@ -296,9 +303,10 @@
         "file:structured_write",
         "shell:exec",
         "memory:write",
-        "skill:subagent"
+        "skill:subagent",
+        "hardware:queue"
       ],
-      "prompt": "Implement the ONE chosen change (iteration ${iteration}).\n\nChosen hypothesis: $memory('hypothesis')\nProject: ${projectFolder}\nTarget: $memory('plan')\n\nSTEP 1 - MAKE IT REAL. Edit the target source in the worktree (work on a branch/worktree so reverting is `git checkout -- <file>`). Rebuild ONLY what is needed (usually just libggml-hip / the one object), not the whole tree.\n\nSTEP 2 - QUICK A/B before the full loop. Two cheap options:\n - tuning-replay: `tuning_action(id, request={op:'search'})` returns the selected function's code and byte span; `tuning_action(id, request={op:'run', variant:true, code:<new fn text>})` RECOMPILES the real .cu from disk and substitutes ONLY that function. ALWAYS run the null-recompile control first to get this loop's noise floor. CAUTION: because headers/dirs come from disk and only the selected function is substituted, an edit in a header, a macro or another function is SILENTLY IGNORED - keep the experiment inside the one function.\n - .so-swap: rebuild libggml-hip, then run the focused benchmark with LD_LIBRARY_PATH pointing at the new lib, interleaved with the old (see the next state).\n\nSTEP 3 - IF THE CHANGE IS HARD OR LARGE, delegate the implementation to the implementer coding agent: `run_coding_agent` with provider/model/effort from '${implementerModel}' (default codex:gpt-6-astra:high), access 'workspace-write', directory ${projectFolder}, instructing it to make the edit, build, and report the exact diff. If coding agents are unavailable, do it yourself. This is a heavyweight path - use it only when the change genuinely needs it.\n\nSTEP 4 - SAVE THE EVIDENCE: write `ITERATION_${iteration}_CHANGE.md` in the project folder with the hypothesis, the diff (verbatim), and the build result. Record `memory_set('change', <JSON>)` with {file, diffSummary, buildOk}. Then call `next`.",
+      "prompt": "Implement the ONE chosen change (iteration ${iteration}).\n\nChosen hypothesis: $memory('hypothesis')\nProject: ${projectFolder}\nTarget: $memory('plan')\n\nSTEP 1 - MAKE IT REAL. Edit the target source in the worktree (work on a branch/worktree so reverting is `git checkout -- <file>`). Rebuild ONLY what is needed (usually just the library that holds the kernel, e.g. libggml-hip, or the one object), not the whole tree.\n\nSTEP 2 - QUICK A/B before the full loop (take the hardware_queue 'gpu' grant for the timed runs and release it after). Two cheap options:\n - replay harness: if the profiler server offers one (tools such as tuning_open / tuning_action), recompile and re-time only the changed function on the captured dispatch. ALWAYS run a null control first (recompile the unchanged code) to get this loop's noise floor. Check the server's own documentation for what it substitutes: if it swaps in only the selected function, an edit in a header, a macro or another function is SILENTLY IGNORED - keep the experiment inside the one function.\n - .so-swap: rebuild the library, then run the focused benchmark with LD_LIBRARY_PATH pointing at the new lib, interleaved with the old (see the next state).\n\nSTEP 3 - IF THE CHANGE IS HARD OR LARGE, delegate the implementation to the implementer coding agent: `run_coding_agent` with access 'workspace-write', directory ${projectFolder}, instructing it to make the edit, build, and report the exact diff. The implementer setting is ${implementerModel || '(empty)'}, as provider:model:effort: pass the provider, `model` and `effort` it names and omit any part it leaves empty (an empty model or effort runs the coding agent's own default; with no provider named, pick one that `list_coding_models` lists). If coding agents are unavailable, do it yourself. This is a heavyweight path - use it only when the change genuinely needs it.\n\nSTEP 4 - SAVE THE EVIDENCE: write `ITERATION_${iteration}_CHANGE.md` in the project folder with the hypothesis, the diff (verbatim), and the build result. Record `memory_set('change', <JSON>)` with {file, diffSummary, buildOk}. Then call `next`.",
       "transitions": [
         {
           "name": "next",
@@ -317,9 +325,10 @@
         "file:search",
         "shell:exec",
         "knowledge:read",
-        "memory:write"
+        "memory:write",
+        "hardware:queue"
       ],
-      "prompt": "Verify the change is CORRECT for its class before you spend anything on performance.\n\nIteration ${iteration}. Correctness class: ${correctnessMode} (nmse tolerance ${nmseTolerance}).\nChange: $memory('change')\n\nRun the appropriate gate and prove it with the actual output - not by reasoning:\n - bit-exact: compare the complete FP32 output against the baseline, byte-for-byte, with the SAME mapped libraries. A rounded comparison or a metric is NOT bit-exact. (test-backend-ops `test` / `llama-debug --save-logits` / a ctypes logit capture are the tools; an NMSE <= 1e-6 check is NOT byte identity.)\n - nmse: run `test-backend-ops test` for the op (TOLERANCE / NMSE) and require NMSE <= ${nmseTolerance}. The generic evaluator prints ERR only when the error EXCEEDS tolerance - capture a passing NMSE yourself rather than inferring it from silence.\n - kld: at this stage check the FOCUSED case; the full-model KL/perplexity gate is run only at acceptance.\n\nALSO CHECK DETERMINISM: run the case twice (same process, or a fixed-input harness) and require the same result. Reordered reductions, atomics and split-k can be nondeterministic; HIP_LAUNCH_BLOCKING=1 does not make inputs or results deterministic across processes.\n\nIf the change failed, that is a valid, useful outcome - report it honestly. Do NOT measure performance of a failing change.\n\nCall `submit_verification` with: correctnessVerdict ('pass'|'fail'), correctnessKind (the class you actually tested), determinismOk (boolean), and evidence (the exact commands and their key output).",
+      "prompt": "Verify the change is CORRECT for its class before you spend anything on performance.\n\nIteration ${iteration}. Correctness class: ${correctnessMode} (nmse tolerance ${nmseTolerance}).\nChange: $memory('change')\n\nRun the appropriate gate and prove it with the actual output - not by reasoning (take the hardware_queue 'gpu' grant for runs on the GPU and release it when they end):\n - bit-exact: compare the complete FP32 output against the baseline, byte-for-byte, with the SAME mapped libraries. A rounded comparison or a metric is NOT bit-exact. (test-backend-ops `test` / `llama-debug --save-logits` / a ctypes logit capture are the tools; an NMSE <= 1e-6 check is NOT byte identity.)\n - nmse: run `test-backend-ops test` for the op (TOLERANCE / NMSE) and require NMSE <= ${nmseTolerance}. The generic evaluator prints ERR only when the error EXCEEDS tolerance - capture a passing NMSE yourself rather than inferring it from silence.\n - kld: at this stage check the FOCUSED case; the full-model KL/perplexity gate is run only at acceptance.\n\nALSO CHECK DETERMINISM: run the case twice (same process, or a fixed-input harness) and require the same result. Reordered reductions, atomics and split-k can be nondeterministic; HIP_LAUNCH_BLOCKING=1 does not make inputs or results deterministic across processes.\n\nIf the change failed, that is a valid, useful outcome - report it honestly. Do NOT measure performance of a failing change.\n\nCall `submit_verification` with: correctnessVerdict ('pass'|'fail'), correctnessKind (the class you actually tested), determinismOk (boolean), and evidence (the exact commands and their key output).",
       "requiredTransition": "submit_verification",
       "requiredParams": [
         {
@@ -382,9 +391,10 @@
         "shell:exec",
         "file:read",
         "file:write",
-        "memory:write"
+        "memory:write",
+        "hardware:queue"
       ],
-      "prompt": "Measure the change (iteration ${iteration}) against the baseline, expediently and honestly.\n\nBaseline: ${baselineReport}\nFocused benchmark: ${benchmarkCommand}\nProject: ${projectFolder}\n\nSTEP 1 - PRE-FLIGHT: take the hardware_queue 'gpu' grant; check for a foreign GPU client (a busy iGPU costs ~45-50%, Vulkan clients are invisible to KFD). Use the box's required env flags.\n\nSTEP 2 - PROVE THE CHANGE IS LOADED. This is the failure that makes every number worthless: verify the mapped library in the LIVE process (`grep -E 'libggml-hip|libllama' /proc/<pid>/maps`) and that the soname symlink exists (`ls -l <dir>/libggml-hip.so.0`); `ldd` alone is not sufficient. Have the harness assert a property the modified kernel must satisfy (a mode/echo check), not merely that the path was taken.\n\nSTEP 3 - MEASURE, interleaved: run the OLD and NEW arms alternately (ABBA), discard the first run of the sequence, and take the min (and spread) per arm. Report the delta as a percentage. Also measure this loop's own NOISE FLOOR with a null control (e.g. the null-recompile in tuning-replay, or the spread between two identical arms) - the delta is real only if it exceeds that floor.\n\nSTEP 4 - Optionally re-profile the new arm the same focused way to see whether the bottleneck MOVED (a win that only moves work around, or an isolated win that will not transfer, is the common trap here).\n\nSTEP 5 - Write `ITERATION_${iteration}_RESULTS.md` with the numbers, the load-verification, the noise floor and the re-profile. Then call `submit_measurement` with deltaPct (number, positive = faster; the change's percentage change in the benchmark's metric), noiseFloorPct (number), determinismOk (boolean), hardCase (boolean - true if the result is surprising, contradictory, or the target needs a deeper/escalated approach), and evidence (the commands + raw numbers + the load-verification).\n\nRelease the GPU grant when done.",
+      "prompt": "Measure the change (iteration ${iteration}) against the baseline, expediently and honestly.\n\nBaseline: ${baselineReport}\nFocused benchmark: ${benchmarkCommand}\nProject: ${projectFolder}\nPlan: $memory('plan')\n\nSTEP 1 - PRE-FLIGHT: take the hardware_queue 'gpu' grant; check for another client on the GPU (`rocm-smi --showpids`; a Vulkan client does not show there): a shared GPU can lose a large share of its throughput. Use the environment flags the plan records.\n\nSTEP 2 - PROVE THE CHANGE IS LOADED. This is the failure that makes every number worthless: verify the mapped library in the LIVE process (`grep -E 'libggml-hip|libllama' /proc/<pid>/maps`) and that the soname symlink exists (`ls -l <dir>/libggml-hip.so.0`); `ldd` alone is not sufficient. Have the harness assert a property the modified kernel must satisfy (a mode/echo check), not merely that the path was taken.\n\nSTEP 3 - MEASURE, interleaved: run the OLD and NEW arms alternately (ABBA), discard the first run of the sequence, and take the min (and spread) per arm. Report the delta as a percentage. Also measure this loop's own NOISE FLOOR with a null control (e.g. an unchanged recompile in the profiler's replay harness, or the spread between two identical arms) - the delta is real only if it exceeds that floor.\n\nSTEP 4 - Optionally re-profile the new arm the same focused way to see whether the bottleneck MOVED (a win that only moves work around, or an isolated win that will not transfer, is the common trap here).\n\nSTEP 5 - Write `ITERATION_${iteration}_RESULTS.md` with the numbers, the load-verification, the noise floor and the re-profile. Then call `submit_measurement` with deltaPct (number, positive = faster; the change's percentage change in the benchmark's metric), noiseFloorPct (number), determinismOk (boolean), hardCase (boolean - true if the result is surprising, contradictory, or the target needs a deeper/escalated approach), and evidence (the commands + raw numbers + the load-verification).\n\nRelease the GPU grant when done.",
       "requiredTransition": "submit_measurement",
       "requiredParams": [
         {
@@ -423,7 +433,7 @@
     {
       "type": "Decision",
       "name": "perf_gate",
-      "description": "Apply the numeric rule: accept above noise+threshold, revert a regression or a sub-floor change, escalate a hard case, otherwise iterate.",
+      "description": "Apply the numeric rule: accept above noise+threshold, revert a regression or a sub-floor change, escalate a hard case, otherwise iterate. A missing or unreadable measurement is reverted as inconclusive.",
       "mode": "auto",
       "transitions": [
         {
@@ -441,14 +451,22 @@
         {
           "name": "escalate",
           "target": "escalate",
-          "description": "A hard case - bring in the strongest advisor.",
+          "description": "A hard case - bring in an advisor coding agent.",
           "condition": "params.get('hardCase') === true"
         },
         {
           "name": "iterate",
           "target": "check_iteration",
           "description": "A real but sub-threshold win - keep it and try another change.",
-          "condition": "params.get('deltaPct') > 0 && params.get('deltaPct') < (params.get('acceptThresholdPct') || 1)"
+          "condition": "params.get('deltaPct') > 0 && params.get('deltaPct') < (params.get('acceptThresholdPct') || 1)",
+          "parameterMappings": {
+            "iteration": "parseInt(params.get('iteration') || '0') + 1"
+          }
+        },
+        {
+          "name": "inconclusive",
+          "target": "revert",
+          "description": "No usable measurement (deltaPct or noiseFloorPct missing or not a number) - treat the iteration as inconclusive and revert."
         }
       ]
     },
@@ -465,7 +483,7 @@
         "memory:write",
         "knowledge:read"
       ],
-      "prompt": "Revert iteration ${iteration}'s change and record why.\n\nChosen hypothesis: $memory('hypothesis')\nCorrectness verdict: ${correctnessVerdict} (kind ${correctnessKind})\nPerf delta: ${deltaPct || 'n/a'}% vs a noise floor of ${noiseFloorPct || 'n/a'}%\nEvidence from verify: ${evidence}\n\n1. Revert the target file to its committed state (`git checkout -- <file>`, or drop the temporary worktree). Leave the tree clean.\n2. Write `DEADEND_${iteration}.md` in the project folder: what was tried, the SPECIFIC reason it failed (incorrect / nondeterministic / build failure / no measurable improvement / slower), the numbers, and what to try instead.\n3. If (and only if) the failure is a durable, reusable fact about this box or library - not a transient of this run - add it to the outcome below as `durable: <the fact, the version, the evidence>`. The report records it in the knowledge base, once for the whole campaign; the next campaign should not rediscover it.\n\nRecord `memory_set('lastOutcome_${iteration}', 'reverted | <reason>[ | durable: <fact>]')` and call `next`.",
+      "prompt": "Revert iteration ${iteration}'s change and record why.\n\nChosen hypothesis: $memory('hypothesis')\nCorrectness verdict: ${correctnessVerdict} (kind ${correctnessKind})\nPerf delta: ${deltaPct || 'n/a'}% vs a noise floor of ${noiseFloorPct || 'n/a'}%\nEvidence from verify: ${evidence}\n\n1. Revert the target file to its committed state (`git checkout -- <file>`, or drop the temporary worktree). Leave the tree clean.\n2. Write `DEADEND_${iteration}.md` in the project folder: what was tried, the SPECIFIC reason it failed (incorrect / nondeterministic / build failure / no usable measurement / no measurable improvement / slower), the numbers, and what to try instead.\n3. If (and only if) the failure is a durable, reusable fact about this GPU, its architecture or the library - not a transient of this run - add it to the outcome below as `durable: <the fact, the version, the evidence>`. The report records it in the knowledge base, once for the whole campaign; the next campaign should not rediscover it.\n\nRecord `memory_set('lastOutcome_${iteration}', 'reverted | <reason>[ | durable: <fact>]')` and call `next`.",
       "transitions": [
         {
           "name": "next",
@@ -480,7 +498,7 @@
     {
       "type": "SimpleTask",
       "name": "escalate",
-      "description": "Bring in the strongest advisor for a hard or stuck iteration, then resume with its plan.",
+      "description": "Bring in an advisor coding agent for a hard or stuck iteration, then resume with its plan.",
       "connectionId": "${mainConnection}",
       "historyMode": "clear",
       "abilities": [
@@ -492,7 +510,7 @@
         "memory:write",
         "skill:subagent"
       ],
-      "prompt": "This iteration is a HARD case (or the loop is stuck). Bring in the strongest help.\n\nGoal: ${goal}. Project: ${projectFolder}. Iteration ${iteration}.\nBaseline: ${baselineReport}\nChosen hypothesis: $memory('hypothesis')\nPerf result: delta ${deltaPct || 'n/a'}% vs noise floor ${noiseFloorPct || 'n/a'}%; evidence: ${evidence}\n\n1. ADVISOR (deep plan): delegate a read-only, code-level analysis to the strongest advisor: `run_coding_agent` with provider/model/effort from '${advisorModel}' (default claude-code:opus:max), access read-only. Give it the target file/function, the baseline facts, the change already tried, the numbers, and ask for a concrete plan: the mechanism, the exact edit, the expected win, the risk, and how to verify it. Name the KB topics to consult (`library/ml/ggml`, `library/gpu/*`, `convention/benchmark/gfx1151`, `tool/profiling/rocprof-studio`).\n2. VERIFIER (independent read): if a second opinion is warranted, delegate to `run_coding_agent` with '${verifierModel}' (default claude-code:fable:high), read-only, asking it to independently re-derive the bottleneck and to try to REFUTE the advisor's plan. If a councilConnection is configured you may instead use `run_subagent` with 'reviewer' (its adversarial-review workflow) for the same purpose.\n3. FALLBACK: if coding agents are unavailable in this session, use `run_subagent` with 'coder-plus-plus' / 'reviewer' for both roles.\n\nReconcile the advice into ONE concrete plan and record it with `memory_set('hypothesis', <JSON>)`. Then choose:\n - `new_hypothesis`: you have a new hypothesis - go back to propose.\n - `direct_patch`: the advisor gave an exact patch - go straight to implement (it will still be correctness-verified).",
+      "prompt": "This iteration is a HARD case (or the loop is stuck). Bring in outside help.\n\nGoal: ${goal}. Project: ${projectFolder}. Iteration ${iteration}.\nBaseline: ${baselineReport}\nChosen hypothesis: $memory('hypothesis')\nPerf result: delta ${deltaPct || 'n/a'}% vs noise floor ${noiseFloorPct || 'n/a'}%; evidence: ${evidence}\n\n1. ADVISOR (deep plan): delegate a read-only, code-level analysis to the advisor: `run_coding_agent`, access read-only. The advisor setting is ${advisorModel || '(empty)'}, as provider:model:effort: pass the provider, `model` and `effort` it names and omit any part it leaves empty (an empty model or effort runs the coding agent's own default; with no provider named, pick one that `list_coding_models` lists). Give it the target file/function, the baseline facts, the change already tried, the numbers, and ask for a concrete plan: the mechanism, the exact edit, the expected win, the risk, and how to verify it. Name the KB topics to consult (`library/ml/ggml`, `library/gpu/*`, `convention/benchmark/<the target GPU>`).\n2. VERIFIER (independent read): if a second opinion is warranted, delegate to `run_coding_agent`, read-only, with the verifier setting, ${verifierModel || '(empty)'}, read the same way, asking it to independently re-derive the bottleneck and to try to REFUTE the advisor's plan. If a councilConnection is configured you may instead use `run_subagent` with 'reviewer' (its adversarial-review workflow) for the same purpose.\n3. FALLBACK: if coding agents are unavailable in this session, use `run_subagent` with 'coder-plus-plus' / 'reviewer' for both roles.\n\nReconcile the advice into ONE concrete plan and record it with `memory_set('hypothesis', <JSON>)`. Then choose:\n - `new_hypothesis`: you have a new hypothesis - go back to propose.\n - `direct_patch`: the advisor gave an exact patch - go straight to implement (it will still be correctness-verified).",
       "transitions": [
         {
           "name": "new_hypothesis",
@@ -527,8 +545,7 @@
         {
           "name": "limit_reached",
           "target": "report",
-          "description": "The iteration cap is reached - report.",
-          "condition": "parseInt(params.get('iteration') || '0') >= parseInt(params.get('maxIterations') || '5')"
+          "description": "The iteration cap is reached (or the count cannot be read) - report."
         }
       ]
     },
@@ -544,9 +561,10 @@
         "file:write",
         "knowledge:read",
         "knowledge:write",
-        "memory:write"
+        "memory:write",
+        "hardware:queue"
       ],
-      "prompt": "RUN THE ACCEPTANCE GATE - the only full-model run in the loop. A correct microbenchmark win is NOT acceptance; operator gains frequently do not transfer to the model, and a microbenchmark can mislead.\n\nPerplexity command (may be empty): ${perplexityCommand}\nKLD threshold: ${kldThreshold}%\nBaseline reference logits path (from the baseline state; empty if the KLD gate is skipped): ${refLogitsPath || '(none)'}\nWinning change: $memory('change')\n\n1. Take the GPU grant and check for a foreign client.\n2. Run the full-model gate PAIRED against the baseline reference saved at the start: `${perplexityCommand} --kl-divergence --kl-divergence-base <refLogitsPath>` (the reference is lossy - clipped at max-16 and scaled to uint16 - so a displayed mean KL of 0 does not certify byte identity; read mean/max, not just the rounded number). Run the SAME mode (HIP vs Vulkan), context, batch and corpus as the baseline; state the denominator.\n3. Repeat once to check same-mode repeatability.\n4. Decide: PASS if the KLD increase is <= ${kldThreshold} AND repeatability holds AND the microbenchmark win survives; otherwise the change does NOT pass acceptance even if it is faster in isolation. Write `GATE_RESULTS.md`.\n5. Put in `GATE_RESULTS.md` what the gate established: the change, the box/version, the measured in-model and isolated effect, and the correctness evidence. The report records it in the knowledge base.\n\nCall `next` with the gate verdict.",
+      "prompt": "RUN THE ACCEPTANCE GATE - the only full-model run in the loop. A correct microbenchmark win is NOT acceptance; operator gains frequently do not transfer to the model, and a microbenchmark can mislead.\n\nPerplexity command (may be empty): ${perplexityCommand}\nKLD threshold: ${kldThreshold}%\nBaseline reference logits path (from the baseline state; empty if the KLD gate is skipped): ${refLogitsPath || '(none)'}\nWinning change: $memory('change')\n\n1. Take the hardware_queue 'gpu' grant and check for another client on the GPU; release the grant when the runs end.\n2. Run the full-model gate PAIRED against the baseline reference saved at the start: `${perplexityCommand} --kl-divergence --kl-divergence-base <refLogitsPath>` (the reference is lossy - clipped at max-16 and scaled to uint16 - so a displayed mean KL of 0 does not certify byte identity; read mean/max, not just the rounded number). Run the SAME mode (HIP vs Vulkan), context, batch and corpus as the baseline; state the denominator.\n3. Repeat once to check same-mode repeatability.\n4. Decide: PASS if the KLD increase is <= ${kldThreshold} AND repeatability holds AND the microbenchmark win survives; otherwise the change does NOT pass acceptance even if it is faster in isolation. Write `GATE_RESULTS.md`.\n5. Put in `GATE_RESULTS.md` what the gate established: the change, the GPU and software versions, the measured in-model and isolated effect, and the correctness evidence. The report records it in the knowledge base.\n\nCall `next` with the gate verdict.",
       "transitions": [
         {
           "name": "next",
@@ -565,7 +583,7 @@
         "knowledge:write",
         "file:read"
       ],
-      "prompt": "The campaign is complete. Everything recorded during it:\n$memory()\n\nWrite the final report:\n1. TARGET & BASELINE - the kernel/op, the metric, the baseline numbers, and the bottleneck classification with its evidence.\n2. PER ITERATION - each change: hypothesis, correctness verdict and evidence, the measured delta vs its noise floor, and whether it was kept or reverted.\n3. RESULT - the final accepted change (or that none passed), with the isolated and in-model numbers, the gated KLD/perplexity if run, and the load-verification (the mapped library).\n4. KNOWLEDGE - record the campaign now, once: one `kb_add` for its durable result (the change, the box/version, the in-model and isolated effect, the correctness evidence; or why nothing passed), one for each `durable:` dead end above, and `kb_update` for anything the campaign disproved (a close match on file is updated, not added beside). List the entry titles here.\n5. WHAT REMAINS - untried approaches, open questions, and the next most promising direction.\n\nSubmit it with `submit_report`.",
+      "prompt": "The campaign is complete. Everything recorded during it:\n$memory()\n\nWrite the final report:\n1. TARGET & BASELINE - the target GPU, the kernel/op, the metric, the baseline numbers, and the bottleneck classification with its evidence.\n2. PER ITERATION - each change: hypothesis, correctness verdict and evidence, the measured delta vs its noise floor, and whether it was kept or reverted.\n3. RESULT - the final accepted change (or that none passed), with the isolated and in-model numbers, the gated KLD/perplexity if run, and the load-verification (the mapped library).\n4. KNOWLEDGE - record the campaign now, once: one `kb_add` for its durable result (the change, the GPU and versions, the in-model and isolated effect, the correctness evidence; or why nothing passed), one for each `durable:` dead end above, and `kb_update` for anything the campaign disproved (a close match on file is updated, not added beside). List the entry titles here.\n5. WHAT REMAINS - untried approaches, open questions, and the next most promising direction.\n\nSubmit it with `submit_report`.",
       "requiredTransition": "submit_report",
       "requiredParams": [
         {

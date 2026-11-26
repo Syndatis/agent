@@ -9,22 +9,29 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 10px;
-  background-color: var(--bg-secondary);
+  min-height: var(--control-h);
+  box-sizing: border-box;
+  padding: 5px 10px;
+  background-color: var(--bg-primary);
   border: 1px solid var(--border-color);
   color: var(--text-primary);
-  border-radius: 4px;
-  font-size: 13px;
+  border-radius: var(--control-radius);
+  font-size: var(--fs-base);
   font-family: inherit;
   text-align: left;
   cursor: pointer;
   user-select: none;
 }
 
+.trigger:hover:not(:disabled) {
+  border-color: var(--border-hover);
+}
+
 .trigger:focus,
 .triggerOpen {
   outline: none;
   border-color: var(--primary);
+  box-shadow: var(--focus-ring);
 }
 
 .trigger:disabled {
@@ -64,14 +71,15 @@
   overflow-y: auto;
   background-color: var(--bg-primary);
   border: 1px solid var(--border-color);
-  border-radius: 4px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-  padding: 4px 0;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  padding: 4px;
 }
 
 .option {
   padding: 6px 10px;
-  font-size: 13px;
+  border-radius: var(--radius-xs);
+  font-size: var(--fs-base);
   color: var(--text-primary);
   cursor: pointer;
   white-space: nowrap;
@@ -81,12 +89,13 @@
 
 .option:hover,
 .optionActive {
-  background-color: var(--bg-secondary);
+  background-color: var(--bg-hover);
 }
 
 .optionSelected {
-  color: #ebf8ff;
-  background-color: var(--secondary-light);
+  color: var(--primary-dark);
+  background-color: var(--primary-light);
+  font-weight: 600;
 }
 
 .optionEmpty {

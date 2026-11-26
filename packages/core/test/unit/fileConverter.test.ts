@@ -46,3 +46,17 @@ describe('fileConverter', () => {
         expect(result).toBe(content);
     });
 });
+describe('fileConverter without pandoc', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it('refuses binary content rather than returning it as text, and keeps text', async () => {
+        const runCommand = await import('../../src/lib/run-command');
+        const empty = { text: '', truncated: false, length: 0 };
+        vi.spyOn(runCommand, 'runCommand').mockResolvedValue({
+            exitCode: null, signal: null, stdout: empty, stderr: empty, stoppedBy: null, elapsedMs: 0, spawnError: 'spawn pandoc ENOENT',
+        });
+        const zipLike = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0x06, 0x00, 0x08, 0x00, 0x00, 0x00, 0x21, 0x00]);
+        await expect(convertToText('report.docx', zipLike)).rejects.toThrow(/Could not convert report\.docx \(pandoc: spawn pandoc ENOENT\)/);
+        await expect(convertToText('notes.rtf', 'plain words')).resolves.toBe('plain words');
+    });
+});

@@ -10,9 +10,9 @@
 }
 
 .card {
-  background-color: var(--bg-secondary, var(--bg-secondary));
-  border: 1px solid var(--border-color, var(--border-color));
-  border-radius: 8px;
+  background-color: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
   padding: 28px;
   width: 100%;
   max-width: 440px;
@@ -21,14 +21,14 @@
 
 .title {
   margin: 0 0 8px 0;
-  color: var(--text-primary, #ffffff);
+  color: var(--text-primary);
   font-size: 1.25rem;
   font-weight: 600;
 }
 
 .subtitle {
   margin: 0 0 20px 0;
-  color: var(--text-secondary, var(--text-secondary));
+  color: var(--text-secondary);
   font-size: 0.875rem;
   line-height: 1.4;
 }
@@ -40,7 +40,7 @@
 .formGroup label {
   display: block;
   margin-bottom: 6px;
-  color: var(--text-secondary, var(--text-secondary));
+  color: var(--text-secondary);
   font-weight: 500;
   font-size: 0.8125rem;
 }
@@ -48,10 +48,10 @@
 .input {
   width: 100%;
   padding: 10px 12px;
-  border: 1px solid var(--border-color, var(--border-color));
-  border-radius: 6px;
-  background-color: var(--bg-primary, var(--bg-primary));
-  color: var(--text-primary, #ffffff);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
   font-size: 0.875rem;
   box-sizing: border-box;
 }
@@ -63,7 +63,7 @@
 
 .error {
   padding: 10px 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   margin-bottom: 16px;
   font-size: 0.8125rem;
   background-color: rgba(248, 113, 113, 0.1);
@@ -81,9 +81,9 @@
 .primary {
   padding: 8px 16px;
   background-color: var(--primary-hover);
-  color: white;
+  color: var(--on-primary);
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   font-size: 0.875rem;
   font-weight: 500;
   cursor: pointer;

@@ -1,36 +1,71 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync, watch, type FSWatcher } from 'node:fs';
 import { connect } from 'node:net';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import { bootIdentity } from '../server/boot.js';
+import { workspaceRoot } from '../server/paths.js';
 
-export type RestartMethod = { method: 'systemd'; unit: string } | { method: 'reexec' };
+export type RestartMethod = { method: 'systemd'; unit: string } | { method: 'reexec' } | { method: 'supervisor' };
 export interface CommandResult { exitCode: number; output: string }
 
 export class RestartError extends Error {
   constructor(message: string, public status = 500, public result?: CommandResult) { super(message); }
 }
 
+let systemdInvocation: string | undefined;
+let supervisedRestart: string | undefined;
+
+/**
+ * Takes systemd's INVOCATION_ID out of this process's environment at boot.
+ * Every process a unit starts inherits it, and the cgroup too, so a scratch
+ * server an agent starts from this one (or from an editor's terminal) would
+ * otherwise take that unit for its own and restart it.
+ */
+export function adoptSystemdInvocation(env: NodeJS.ProcessEnv = process.env): void {
+  if (env.INVOCATION_ID) systemdInvocation = env.INVOCATION_ID;
+  delete env.INVOCATION_ID;
+}
+
+/**
+ * Takes `SYNDATIS_RESTART_SUPERVISED` out of the environment at boot, for the
+ * same reason: a server started from this one's shell has no supervisor, and
+ * exiting for one would leave it down.
+ */
+export function adoptRestartSupervisor(env: NodeJS.ProcessEnv = process.env): void {
+  if (env.SYNDATIS_RESTART_SUPERVISED) supervisedRestart = env.SYNDATIS_RESTART_SUPERVISED;
+  delete env.SYNDATIS_RESTART_SUPERVISED;
+}
+
+/** The exit code that asks a supervisor (the tray manager, the CLI) to start this server again. */
+export const SUPERVISED_RESTART_EXIT_CODE = 75;
+
+/**
+ * How to restart: by exiting for the supervisor that started this server
+ * (`SYNDATIS_RESTART_SUPERVISED=1`), through the systemd unit it runs as, or
+ * by re-executing itself. The unit is used only when systemd started this
+ * process (`INVOCATION_ID` as taken at boot) and not from an interactive
+ * terminal (`TERM` set): a server started from a shell inside another unit,
+ * such as an editor's, lives in that unit's cgroup and inherits its id.
+ */
 export function selectRestartMethod(env: NodeJS.ProcessEnv, cgroup: string): RestartMethod {
+  if (env.SYNDATIS_RESTART_SUPERVISED === '1') return { method: 'supervisor' };
   if (env.SYNDATIS_RESTART_METHOD === 'reexec') return { method: 'reexec' };
+  if (!env.INVOCATION_ID || env.TERM) return { method: 'reexec' };
   const unit = cgroup.split('/').findLast((part) =>
     /^[a-zA-Z0-9_.@\\:-]+\.service$/.test(part.trim()) && !part.startsWith('user@'),
   )?.trim();
   if (unit) return { method: 'systemd', unit };
-  if (env.INVOCATION_ID) throw new RestartError('Cannot identify the systemd user unit from /proc/self/cgroup; restart refused.');
-  return { method: 'reexec' };
+  throw new RestartError('Cannot identify the systemd user unit from /proc/self/cgroup; restart refused.');
 }
 
-export function workspaceRoot(start = process.cwd()): string {
-  let current = start;
-  while (!existsSync(join(current, 'pnpm-workspace.yaml'))) {
-    const parent = dirname(current);
-    if (parent === current) throw new RestartError('Cannot find the workspace for the mandatory restart checks.');
-    current = parent;
+function restartWorkspace(): string {
+  try {
+    return workspaceRoot();
+  } catch {
+    throw new RestartError('Cannot find the workspace for the mandatory restart checks.');
   }
-  return current;
 }
 
 export function runCommand(command: string, args: string[], cwd: string): Promise<CommandResult> {
@@ -81,8 +116,11 @@ function childMessage(child: ChildProcess, expected: string, timeoutMs: number):
 }
 
 export async function awaitRestartHandoff(port: number, host: string): Promise<void> {
-  if (!process.env.SYNDATIS_RESTART_HANDOFF) return;
+  const replaced = process.env.SYNDATIS_RESTART_HANDOFF;
+  if (!replaced) return;
   delete process.env.SYNDATIS_RESTART_HANDOFF;
+  // Health names the boot this one replaced, so a client that knew the old one can follow it.
+  bootIdentity.previousBootId = replaced;
   if (!process.send) throw new Error('Replacement requires a parent handoff channel.');
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Restart handoff expired.')), 120_000);
@@ -112,11 +150,27 @@ export async function awaitRestartHandoff(port: number, host: string): Promise<v
   throw new Error('Old listener did not release the port.');
 }
 
+export interface RestartDeps {
+  /** The checks a restart must pass first (default: {@link verifyReload} through pnpm in the workspace). */
+  verify: (buildCore: boolean) => Promise<void>;
+  /** Ends the process (default: `process.exit`). */
+  exit: (code: number) => void;
+}
+
 export class ServerRestart {
   private pending = false;
   private watchers: FSWatcher[] = [];
   private debounce?: NodeJS.Timeout;
-  constructor(private readonly shutdown: () => Promise<void>) {}
+  private readonly deps: RestartDeps;
+  constructor(private readonly shutdown: () => Promise<void>, deps: Partial<RestartDeps> = {}) {
+    this.deps = {
+      verify: deps.verify ?? ((buildCore) => {
+        const root = restartWorkspace();
+        return verifyReload(buildCore, !process.argv[1]?.endsWith('.ts'), (args) => runCommand('pnpm', args, root));
+      }),
+      exit: deps.exit ?? ((code) => process.exit(code)),
+    };
+  }
 
   status() { return { ...bootIdentity, pending: this.pending }; }
 
@@ -125,14 +179,15 @@ export class ServerRestart {
     this.pending = true;
     let child: ChildProcess | undefined;
     try {
-      const root = workspaceRoot();
-      await verifyReload(buildCore, !process.argv[1]?.endsWith('.ts'), (args) => runCommand('pnpm', args, root));
+      await this.deps.verify(buildCore);
       let cgroup = '';
       try { cgroup = readFileSync('/proc/self/cgroup', 'utf8').trim(); } catch { /* non-Linux */ }
-      const method = selectRestartMethod(process.env, cgroup);
+      const method = selectRestartMethod({ ...process.env, INVOCATION_ID: systemdInvocation, SYNDATIS_RESTART_SUPERVISED: supervisedRestart }, cgroup);
+      if (method.method === 'supervisor') return this.supervised();
+      const root = restartWorkspace();
       const scheduledAt = new Date(Date.now() + 3000).toISOString();
       if (method.method === 'systemd') {
-        // A timer's default accuracy is a minute: without the property it fired 31 s late.
+        // A timer's default accuracy is a minute; the restart should come within the 3 s it promises.
         const result = await runCommand('systemd-run', [
           '--user', '--on-active=3', '--timer-property=AccuracySec=100ms',
           '--unit=syndatis-restart-' + bootIdentity.bootId, '--collect',
@@ -153,7 +208,9 @@ export class ServerRestart {
         detached: true,
         stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
       });
-      await childMessage(child, 'ready', 30_000);
+      await childMessage(child, 'ready', 30_000).catch((err: Error) => {
+        throw new RestartError('The replacement server did not start: ' + err.message);
+      });
       const replacement = child;
       let committed = false;
       let cancelled = false;
@@ -182,11 +239,11 @@ export class ServerRestart {
               await listening;
               replacement.disconnect();
               replacement.unref();
-              process.exit(0);
+              this.deps.exit(0);
             })().catch((err) => {
               console.error('[restart] handoff failed:', err);
               replacement.kill();
-              process.exit(1);
+              this.deps.exit(1);
             });
           }, 250);
         },
@@ -198,9 +255,35 @@ export class ServerRestart {
     }
   }
 
+  /**
+   * A supervisor started this server and starts it again, with the same
+   * token, when it exits with {@link SUPERVISED_RESTART_EXIT_CODE}: nothing
+   * is spawned here. The exit comes after a clean shutdown, or after a
+   * failed one, which a fresh start mends better than a half-closed server.
+   */
+  private supervised() {
+    let committed = false;
+    return {
+      scheduledAt: new Date(Date.now() + 250).toISOString(), method: 'supervisor', bootId: bootIdentity.bootId,
+      cancel: () => { if (!committed) this.pending = false; },
+      commit: () => {
+        if (committed || !this.pending) return;
+        committed = true;
+        setTimeout(() => {
+          void (async () => {
+            this.stopWatching();
+            await this.shutdown();
+          })().catch((err) => {
+            console.error('[restart] shutdown before a supervised restart failed:', err);
+          }).finally(() => this.deps.exit(SUPERVISED_RESTART_EXIT_CODE));
+        }, 250);
+      },
+    };
+  }
+
   startWatching(): void {
     if (process.env.SYNDATIS_HOT_RELOAD !== '1') return;
-    const root = workspaceRoot();
+    const root = restartWorkspace();
     const paths = [join(root, 'packages/core/dist')];
     if (process.argv[1]?.endsWith('.ts')) paths.push(join(root, 'packages/server/src'));
     for (const directory of paths) {

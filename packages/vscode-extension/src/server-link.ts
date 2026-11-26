@@ -14,26 +14,23 @@ import * as vscode from 'vscode';
 
 import { SyndatisClient } from './api/client';
 import { ApiError } from './api/types';
-import { logError, logInfo } from './log';
+import { errorText, logError, logInfo } from './log';
 
 const SECRET_API_KEY = 'syndatis.apiKey';
 /**
- * Fallback sources for the API key, tried (in order) only when SecretStorage
- * has none. They exist because Theia's SecretStorage is RAM-only when the OS
- * keyring is unavailable or contested (e.g. gnome-keyring vs KDE ksecretd both
- * claiming org.freedesktop.secrets) — a backend restart would otherwise drop
- * the credential and empty every view until the user re-enters it.
+ * Other sources for the API key, after SecretStorage. Some hosts keep
+ * SecretStorage in memory only (no OS keyring, or one that cannot be
+ * reached), so a key stored there is gone after a backend restart; these
+ * survive it. They are also tried when the server rejects the stored key.
  */
 const ENV_API_KEY = 'SYNDATIS_API_KEY';
 const KEY_FILE_SETTING = 'apiKeyFile';
 
 /**
  * How long to wait on SecretStorage before falling through to the other key
- * sources. Theia's SecretStorage is an RPC to a backend keyring bridge, and it
- * can wedge outright — never resolving, never rejecting. Observed: `activate()`
- * hung here indefinitely, so the extension never connected and the session list
- * stayed empty forever. A working lookup answers in single-digit milliseconds,
- * so this bound only ever fires on the broken path.
+ * sources. On some hosts SecretStorage is an RPC to a keyring bridge that can
+ * hang without ever answering, which would hold up the link (and activation)
+ * for good. A working lookup answers in milliseconds.
  */
 const SECRET_LOOKUP_TIMEOUT_MS = 2_000;
 
@@ -42,18 +39,27 @@ const SECRET_LOOKUP_TIMEOUT_MS = 2_000;
  * one unresponsive credential source from taking the whole link down with it.
  */
 function withTimeout<T>(promise: Thenable<T>, ms: number, what: string): Promise<T | undefined> {
-  return Promise.race([
-    Promise.resolve(promise).catch((err) => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => {
+      logError(`${what} lookup did not answer within ${ms}ms — falling back to other sources`);
+      resolve(undefined);
+    }, ms);
+  });
+  const lookup = Promise.resolve(promise).then(
+    (value) => value,
+    (err: unknown) => {
       logError(`${what} lookup failed`, err);
       return undefined;
-    }),
-    new Promise<undefined>((resolve) =>
-      setTimeout(() => {
-        logError(`${what} lookup did not answer within ${ms}ms — falling back to other sources`);
-        resolve(undefined);
-      }, ms),
-    ),
-  ]);
+    },
+  );
+  return Promise.race([lookup, timeout]).finally(() => clearTimeout(timer));
+}
+
+/** An API key and where it came from, for the log. */
+interface KeySource {
+  key: string;
+  source: string;
 }
 
 /** Auto-reconnect backoff while the server is unreachable. */
@@ -73,6 +79,8 @@ export class ServerLink implements vscode.Disposable {
   private state: LinkState = { status: 'unconfigured', reason: 'not initialised' };
   /** In-flight connect, so concurrent callers dedupe onto one attempt. */
   private inflight: Promise<LinkState> | undefined;
+  /** The settings or the stored key changed since the attempt under way read them. */
+  private dirty = false;
   /** Whether a connect has ever been kicked off (gates lazy auto-connect). */
   private attempted = false;
   private readonly statusBar: vscode.StatusBarItem;
@@ -92,13 +100,13 @@ export class ServerLink implements vscode.Disposable {
           e.affectsConfiguration('syndatis.serverUrl') ||
           e.affectsConfiguration(`syndatis.${KEY_FILE_SETTING}`)
         ) {
-          void this.connect();
+          this.reconnectForChange();
         }
       }),
     );
     this.disposables.push(
       context.secrets.onDidChange((e) => {
-        if (e.key === SECRET_API_KEY) void this.connect();
+        if (e.key === SECRET_API_KEY) this.reconnectForChange();
       }),
     );
   }
@@ -146,23 +154,20 @@ export class ServerLink implements vscode.Disposable {
   }
 
   /**
-   * Resolve the API key. SecretStorage wins (what the user typed via the UI);
-   * otherwise fall back to the `SYNDATIS_API_KEY` env var, then to a file named
-   * by the `syndatis.apiKeyFile` setting. The fallbacks make the credential
-   * survive a backend restart when SecretStorage is RAM-only.
+   * Every API key on hand, in the order they are tried: SecretStorage (what
+   * the user typed via the UI), the `SYNDATIS_API_KEY` env var, then a file
+   * named by the `syndatis.apiKeyFile` setting. A key the server rejects
+   * gives way to the next one.
    */
-  private async resolveApiKey(): Promise<{ key: string; source: string }> {
-    const stored = (
-      await withTimeout(
-        this.context.secrets.get(SECRET_API_KEY),
-        SECRET_LOOKUP_TIMEOUT_MS,
-        'SecretStorage',
-      )
-    )?.trim();
-    if (stored) return { key: stored, source: 'SecretStorage' };
+  private async resolveApiKeys(): Promise<KeySource[]> {
+    const found: KeySource[] = [];
+    const add = (key: string | undefined, source: string): void => {
+      const trimmed = key?.trim();
+      if (trimmed && !found.some((k) => k.key === trimmed)) found.push({ key: trimmed, source });
+    };
 
-    const fromEnv = process.env[ENV_API_KEY]?.trim();
-    if (fromEnv) return { key: fromEnv, source: `$${ENV_API_KEY}` };
+    add(await withTimeout(this.context.secrets.get(SECRET_API_KEY), SECRET_LOOKUP_TIMEOUT_MS, 'SecretStorage'), 'SecretStorage');
+    add(process.env[ENV_API_KEY], `$${ENV_API_KEY}`);
 
     const keyFile = (
       vscode.workspace.getConfiguration('syndatis').get<string>(KEY_FILE_SETTING) ?? ''
@@ -172,27 +177,40 @@ export class ServerLink implements vscode.Disposable {
         ? path.join(os.homedir(), keyFile.slice(1))
         : keyFile;
       try {
-        const fromFile = (await fs.promises.readFile(resolved, 'utf8')).trim();
-        if (fromFile) return { key: fromFile, source: `file ${keyFile}` };
+        add(await fs.promises.readFile(resolved, 'utf8'), `file ${keyFile}`);
       } catch (err) {
         logError(`Could not read syndatis.${KEY_FILE_SETTING} (${resolved})`, err);
       }
     }
-    return { key: '', source: 'none' };
+    return found;
   }
 
   /**
    * (Re)establish the link and broadcast the outcome. Deduplicated so that
    * activation and a view's first render share one attempt instead of racing
-   * two logins.
+   * two logins. A settings change during the attempt runs it once more, so
+   * the link never settles on values that were already replaced.
    */
   connect(): Promise<LinkState> {
     if (this.inflight) return this.inflight;
     this.attempted = true;
-    this.inflight = this.doConnect().finally(() => {
+    this.inflight = (async () => {
+      let state: LinkState;
+      do {
+        this.dirty = false;
+        state = await this.doConnect();
+      } while (this.dirty);
+      return state;
+    })().finally(() => {
       this.inflight = undefined;
     });
     return this.inflight;
+  }
+
+  /** The server URL, the key file or the stored key changed: connect with the new values. */
+  private reconnectForChange(): void {
+    this.dirty = true;
+    void this.connect();
   }
 
   /**
@@ -219,43 +237,49 @@ export class ServerLink implements vscode.Disposable {
   /** (Re)establish the link and broadcast the outcome. */
   private async doConnect(): Promise<LinkState> {
     const baseUrl = this.serverUrl;
-    const { key: apiKey, source } = await this.resolveApiKey();
+    const keys = await this.resolveApiKeys();
 
     if (!baseUrl) {
       return this.setState({ status: 'unconfigured', reason: 'no server URL set' });
     }
-    if (!apiKey) {
+    if (keys.length === 0) {
       return this.setState({
         status: 'unconfigured',
         reason: `no API key (set one via the status bar, or ${ENV_API_KEY} / syndatis.${KEY_FILE_SETTING})`,
       });
     }
-    if (source !== 'SecretStorage') logInfo(`Using API key from ${source}.`);
 
-    const client = new SyndatisClient({
-      baseUrl,
-      apiKey,
-      onConnectionLost: () => this.noteConnectionLost(),
-    });
     this.setState({ status: 'connecting' });
-    try {
-      await client.ping();
-      return this.setState({ status: 'connected', client });
-    } catch (err) {
-      // Only a rejected login means the key itself is wrong. A 401 further in
-      // means the credential was accepted but the session isn't carrying —
-      // calling that "invalid API key" sends you hunting for the wrong thing.
-      const message =
-        err instanceof ApiError && err.status === 401
+    let failed: LinkState | undefined;
+    for (const [index, { key, source }] of keys.entries()) {
+      if (source !== 'SecretStorage') logInfo(`Using API key from ${source}.`);
+      const client = new SyndatisClient({
+        baseUrl,
+        apiKey: key,
+        onConnectionLost: () => this.noteConnectionLost(),
+      });
+      try {
+        await client.ping();
+        return this.setState({ status: 'connected', client });
+      } catch (err) {
+        const rejected = err instanceof ApiError && err.status === 401;
+        // Only a rejected login means the key itself is wrong. A 401 further in
+        // means the credential was accepted but the session isn't carrying —
+        // calling that "invalid API key" sends you hunting for the wrong thing.
+        const message = rejected
           ? err.body && typeof err.body === 'object' && 'error' in err.body
             ? String((err.body as { error: unknown }).error)
             : 'rejected by the server (401)'
-          : err instanceof Error
-            ? err.message
-            : String(err);
-      logError(`Connection to ${baseUrl} failed`, err);
-      return this.setState({ status: 'error', message, client });
+          : errorText(err);
+        logError(`Connection to ${baseUrl} with the key from ${source} failed`, err);
+        failed ??= { status: 'error', message, client };
+        const next = keys[index + 1];
+        // A server that cannot be reached will not take the next key either.
+        if (!rejected || !next) break;
+        logInfo(`The key from ${source} was rejected; trying the key from ${next.source}.`);
+      }
     }
+    return this.setState(failed!);
   }
 
   /** Guided setup: server URL, then API key, then a live probe. */
@@ -287,8 +311,7 @@ export class ServerLink implements vscode.Disposable {
 
     // Only prompt for a key if none is resolvable yet (SecretStorage, the
     // SYNDATIS_API_KEY env var, or the apiKeyFile setting).
-    const { key: existing } = await this.resolveApiKey();
-    if (!existing) {
+    if ((await this.resolveApiKeys()).length === 0) {
       const stored = await this.promptForApiKey();
       if (!stored) return;
     }
@@ -317,6 +340,22 @@ export class ServerLink implements vscode.Disposable {
     if (key === undefined) return false;
     await this.context.secrets.store(SECRET_API_KEY, key.trim());
     return true;
+  }
+
+  /**
+   * Remove the key stored in SecretStorage, so the link falls back to
+   * `SYNDATIS_API_KEY` or `syndatis.apiKeyFile`. The secret's change event
+   * reconnects.
+   */
+  async clearApiKey(): Promise<void> {
+    const pick = await vscode.window.showWarningMessage(
+      'Remove the Syndatis API key stored in this editor?',
+      { modal: true, detail: `The link then uses ${ENV_API_KEY} or syndatis.${KEY_FILE_SETTING}, if either is set.` },
+      'Remove',
+    );
+    if (pick !== 'Remove') return;
+    await this.context.secrets.delete(SECRET_API_KEY);
+    vscode.window.showInformationMessage('Removed the stored Syndatis API key.');
   }
 
   async setApiKey(): Promise<void> {

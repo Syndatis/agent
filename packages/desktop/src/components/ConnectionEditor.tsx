@@ -1,7 +1,7 @@
 import { ConnectionConfig } from '@syndatis-agent/core/types/connection';
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useCallback } from 'react';
 
-
+import { useEntityEditor, type EditorMode } from '../hooks/useEntityEditor';
 import {
   deleteConnection,
   duplicateConnection,
@@ -23,154 +23,65 @@ import ConnectionList from './ConnectionList';
 
 export interface ConnectionEditorProps {
   onClose?: () => void;
-  initialMode?: 'list' | 'create' | 'edit';
-  initialConnection?: ConnectionConfig | null;
-  className?: string;
+  /** 'list', or 'create' to open on a new item's form. */
+  initialMode?: Exclude<EditorMode, 'edit'>;
+  /** Told whether the open form holds unsaved edits, so whatever closes the editor can ask first. */
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
-type EditorMode = 'list' | 'create' | 'edit';
-
-interface ConnectionEditorState {
-  mode: EditorMode;
-  currentConnection: ConnectionConfig | null;
-  connections: ConnectionConfig[];
-  isLoading: boolean;
-  error: string | null;
-}
+const errorText = (err: unknown, fallback: string): string => (err instanceof Error ? err.message : fallback);
 
 const ConnectionEditor: React.FC<ConnectionEditorProps> = ({
   onClose,
   initialMode = 'list',
-  initialConnection = null,
-  className = '',
+  onDirtyChange,
 }) => {
-  const [state, setState] = useState<ConnectionEditorState>({
-    mode: initialMode,
-    currentConnection: initialConnection,
-    connections: [],
-    isLoading: false,
-    error: null,
-  });
   const [defaultId, setDefaultId] = useState<string | null>(null);
   const [nativeDefault, setNativeDefault] = useState<NativeDefault | null>(null);
 
-  const refreshNativeDefault = useCallback(async () => {
-    // A server without the route (older build) leaves the line out.
-    setNativeDefault(await getDefaultNativeConnection().catch(() => null));
-  }, []);
-
-  const loadConnections = useCallback(async () => {
-    setState((prev) => ({ ...prev, isLoading: true, error: null }));
-    try {
+  const editor = useEntityEditor<ConnectionConfig>({
+    noun: 'connection',
+    load: async () => {
       const [connections, def, native] = await Promise.all([
         getConnections(),
         getDefaultConnectionId(),
+        // A server without the route (older build) leaves the line out.
         getDefaultNativeConnection().catch(() => null),
       ]);
       setDefaultId(def);
       setNativeDefault(native);
-      setState((prev) => ({ ...prev, connections, isLoading: false }));
-    } catch (err) {
-      setState((prev) => ({
-        ...prev,
-        error: err instanceof Error ? err.message : 'Failed to load connections',
-        isLoading: false,
-      }));
-    }
+      return connections;
+    },
+    create: saveConnection,
+    update: updateConnection,
+    remove: deleteConnection,
+    duplicate: duplicateConnection,
+    keyOf: (c) => c.id,
+    initialMode,
+  });
+  const { setError } = editor;
+
+  const refreshNativeDefault = useCallback(async () => {
+    setNativeDefault(await getDefaultNativeConnection().catch(() => null));
   }, []);
 
-  useEffect(() => {
-    loadConnections();
-  }, [loadConnections]);
-
-  const handleCreateConnection = () => {
-    setState((prev) => ({ ...prev, mode: 'create', currentConnection: null, error: null }));
-  };
-
-  const handleEditConnection = (connection: ConnectionConfig) => {
-    setState((prev) => ({ ...prev, mode: 'edit', currentConnection: connection, error: null }));
-  };
-
-  const handleSaveConnection = async (config: ConnectionConfig) => {
-    setState((prev) => ({ ...prev, isLoading: true, error: null }));
-    try {
-      const existing = state.connections.find((c) => c.id === config.id);
-      if (existing) {
-        await updateConnection(config.id, config);
-      } else {
-        await saveConnection(config);
-      }
-      await loadConnections();
-      setState((prev) => ({ ...prev, mode: 'list', currentConnection: null, isLoading: false }));
-    } catch (err) {
-      setState((prev) => ({
-        ...prev,
-        error: err instanceof Error ? err.message : 'Failed to save connection',
-        isLoading: false,
-      }));
-    }
-  };
-
-  const handleDeleteConnection = async (connectionId: string) => {
-    setState((prev) => ({ ...prev, isLoading: true, error: null }));
-    try {
-      await deleteConnection(connectionId);
-      await loadConnections();
-      setState((prev) => ({ ...prev, isLoading: false }));
-    } catch (err) {
-      setState((prev) => ({
-        ...prev,
-        error: err instanceof Error ? err.message : 'Failed to delete connection',
-        isLoading: false,
-      }));
-    }
-  };
-
-  const handleDuplicateConnection = async (connectionId: string) => {
-    setState((prev) => ({ ...prev, isLoading: true, error: null }));
-    try {
-      await duplicateConnection(connectionId);
-      await loadConnections();
-      setState((prev) => ({ ...prev, isLoading: false }));
-    } catch (err) {
-      setState((prev) => ({
-        ...prev,
-        error: err instanceof Error ? err.message : 'Failed to duplicate connection',
-        isLoading: false,
-      }));
-    }
-  };
-
   const handleSetActive = async (connectionId: string, active: boolean) => {
-    setState((prev) => ({ ...prev, error: null }));
-    try {
-      await setConnectionActive(connectionId, active);
-      await loadConnections();
-    } catch (err) {
-      setState((prev) => ({
-        ...prev,
-        error: err instanceof Error ? err.message : `Failed to ${active ? 'activate' : 'deactivate'} the connection`,
-      }));
-    }
+    await editor.act(
+      () => setConnectionActive(connectionId, active),
+      `Failed to ${active ? 'activate' : 'deactivate'} the connection`,
+    );
   };
 
   const handleTestConnection = async (config: ConnectionConfig) => {
     try {
       return await testConnection(config);
     } catch (err) {
-      return {
-        success: false,
-        error: err instanceof Error ? err.message : 'Test failed',
-      };
+      return { success: false, error: errorText(err, 'Test failed') };
     }
   };
 
   const handleCancel = () => {
-    if (state.mode === 'list') {
-      onClose?.();
-    } else {
-      setState((prev) => ({ ...prev, mode: 'list', currentConnection: null, error: null }));
-    }
+    if (!editor.cancel()) onClose?.();
   };
 
   const handleSetDefault = useCallback(async (id: string | null) => {
@@ -180,64 +91,55 @@ const ConnectionEditor: React.FC<ConnectionEditorProps> = ({
     try {
       const applied = await setDefaultConnectionId(id);
       setDefaultId(applied);
+      setError(null);
       // The star is the native default's fallback when it is a text connection.
       void refreshNativeDefault();
     } catch (err) {
       setDefaultId(prev);
-      setState((s) => ({
-        ...s,
-        error: err instanceof Error ? err.message : 'Failed to set default connection',
-      }));
+      setError(errorText(err, 'Failed to set default connection'));
     }
-  }, [defaultId, refreshNativeDefault]);
+  }, [defaultId, refreshNativeDefault, setError]);
 
   const handleSetNativeDefault = useCallback(async (id: string | null) => {
     try {
       setNativeDefault(await setDefaultNativeConnectionId(id));
+      setError(null);
     } catch (err) {
-      setState((s) => ({
-        ...s,
-        error: err instanceof Error ? err.message : 'Failed to set the default native connection',
-      }));
+      setError(errorText(err, 'Failed to set the default native connection'));
     }
-  }, []);
+  }, [setError]);
 
-  const renderContent = () => {
-    switch (state.mode) {
-      case 'create':
-      case 'edit':
-        return (
-          <ConnectionForm
-            connection={state.currentConnection}
-            onSave={handleSaveConnection}
-            onCancel={handleCancel}
-            onTest={handleTestConnection}
-            isLoading={state.isLoading}
-          />
-        );
-      case 'list':
-      default:
-        return (
-          <ConnectionList
-            connections={state.connections}
-            onEdit={handleEditConnection}
-            onDelete={handleDeleteConnection}
-            onDuplicate={handleDuplicateConnection}
-            onTest={handleTestConnection}
-            onCreateNew={handleCreateConnection}
-            isLoading={state.isLoading}
-            error={state.error}
-            defaultConnectionId={defaultId}
-            onSetDefault={handleSetDefault}
-            nativeDefault={nativeDefault}
-            onSetNativeDefault={handleSetNativeDefault}
-            onSetActive={handleSetActive}
-          />
-        );
-    }
-  };
-
-  return <div className={`${styles.container} ${className}`}>{renderContent()}</div>;
+  return (
+    <div className={styles.container}>
+      {editor.mode === 'list' ? (
+        <ConnectionList
+          connections={editor.items}
+          onEdit={editor.startEdit}
+          onDelete={editor.remove}
+          onDuplicate={editor.duplicate}
+          onTest={handleTestConnection}
+          onCreateNew={editor.startCreate}
+          isLoading={editor.loading && editor.items.length === 0}
+          error={editor.error}
+          onDismissError={() => setError(null)}
+          defaultConnectionId={defaultId}
+          onSetDefault={handleSetDefault}
+          nativeDefault={nativeDefault}
+          onSetNativeDefault={handleSetNativeDefault}
+          onSetActive={handleSetActive}
+        />
+      ) : (
+        <ConnectionForm
+          connection={editor.current}
+          onSave={editor.save}
+          onCancel={handleCancel}
+          onTest={handleTestConnection}
+          isLoading={editor.saving}
+          onDirtyChange={onDirtyChange}
+        />
+      )}
+    </div>
+  );
 };
 
 export default ConnectionEditor;

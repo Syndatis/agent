@@ -9,19 +9,20 @@ import {
 import type { NativePlugin } from '../../types.js';
 
 /** Abilities a workflow state declares to get the tools. */
-export const DISK_SURVEY_ABILITY = 'disk:survey';
-export const DISK_RECLAIM_ABILITY = 'disk:reclaim';
+const DISK_SURVEY_ABILITY = 'disk:survey';
+const DISK_RECLAIM_ABILITY = 'disk:reclaim';
 
-export const DISK_STATUS_TOOL_NAME = 'disk_status';
-export const DISK_SURVEY_TOOL_NAME = 'disk_survey';
-export const DISK_RECLAIM_TOOL_NAME = 'disk_reclaim';
-export const DISK_INSPECT_TOOL_NAME = 'disk_inspect';
+const DISK_STATUS_TOOL_NAME = 'disk_status';
+const DISK_SURVEY_TOOL_NAME = 'disk_survey';
+const DISK_RECLAIM_TOOL_NAME = 'disk_reclaim';
+const DISK_INSPECT_TOOL_NAME = 'disk_inspect';
 
 const gigabytes = (bytes: number) => Math.round((bytes / 1e9) * 10) / 10;
 
 function createDiskTools(): Tool[] {
   const status: Tool = {
     name: DISK_STATUS_TOOL_NAME,
+    readOnly: true,
     description:
       'The disks the harness stores data on: for each, its mount, the watched paths on it, size, free space ' +
       'and whether it is below the low-space threshold. Also the cleanup settings: which kinds may be removed ' +
@@ -50,6 +51,7 @@ function createDiskTools(): Tool[] {
 
   const survey: Tool = {
     name: DISK_SURVEY_TOOL_NAME,
+    readOnly: true,
     description:
       'List what could be removed to free space, largest first: build trees (gitignored build/dist/target ' +
       'folders in checkouts), scratch and spilled logs, and agent artifacts in working directories. Only ' +
@@ -79,6 +81,7 @@ function createDiskTools(): Tool[] {
 
   const inspect: Tool = {
     name: DISK_INSPECT_TOOL_NAME,
+    readOnly: true,
     description:
       'Look inside a candidate folder anywhere under the watched storage roots. Read-only metadata: ' +
       'name, path, type, allocated bytes of the entry itself and its modification time (`newest`). ' +

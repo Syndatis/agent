@@ -62,11 +62,12 @@ export class GoalDriver {
   /** Remind it now, if it is still the moment. True when a reminder was sent. */
   async fire(id: string): Promise<boolean> {
     if (this.stopped) return false;
+    // Checked first, so a paused task that left memory is not loaded back.
+    if (await this.sessions.isTaskPaused(id)) return false;
     const session = await this.sessions.getOrResumeSession(id);
     if (!(session instanceof ChatSession) && !(session instanceof CodingSession)) return false;
     const goal = session.goal;
     if (goal?.state !== 'on' || goal.stoppedAt || !session.isQuiescent()) return false;
-    if (await this.sessions.isTaskPaused(id)) return false;
     if (this.runningUnder(id)) {
       this.schedule(id, goal, CHILDREN_RECHECK_MS);
       return false;
@@ -111,6 +112,7 @@ export class GoalDriver {
       if (this.timers.has(id)) continue;
       const live = this.sessions.getSession(id);
       if (live && BUSY.has(live.status)) continue;
+      if (await this.sessions.isTaskPaused(id)) continue;
       this.schedule(id, goal);
     }
   }

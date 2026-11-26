@@ -1,9 +1,8 @@
 /**
- * Consolidation that runs without being asked. In two weeks of October 2026
- * agents wrote 3,265 entries, 54% of the claims among them had an older live
- * neighbour at relevance 0.85 or above, and the base reported no conflict:
- * the `knowledge-consolidator` workflow had never run, and nothing else
- * looked.
+ * Consolidation that runs without being asked. Agents file near-duplicates
+ * far faster than anyone reviews them, and a consolidator that only runs
+ * when someone starts it never runs: the base then reports no conflict
+ * while half its new claims have an older neighbour saying nearly the same.
  *
  * Two stages, so a model only ever looks at a short list:
  *
@@ -26,16 +25,19 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { isClaim, type KnowledgeBase } from './KnowledgeBase.js';
+import { writeFileAtomicSync } from '../../lib/atomic-write.js';
+
+import { configString as str, integerIn as int } from './config-values.js';
+import { isClaim, scopeLabel, type KnowledgeBase } from './KnowledgeBase.js';
+import { processIsAlive, releaseLockFile, takeLockFile } from './lock-file.js';
 import type { EntryMetadata, KnowledgeEntry, KnowledgeScope } from './types.js';
 
 /**
  * Two claims at least this close are the same claim, or the same campaign
  * told twice. In `kb_query`'s units (1 − distance / 607, roughly the cosine
- * similarity): the October 2026 duplicate probe counted 43 of 80 new claims
- * with an older neighbour at 0.85 or above, 14 at 0.92 or above.
+ * similarity); kb_add's duplicate probe names neighbours from the same 0.85.
  */
-export const DEFAULT_DUPLICATE_RELEVANCE = 0.85;
+const DEFAULT_DUPLICATE_RELEVANCE = 0.85;
 /** Neighbours a probe keeps. */
 const NEIGHBOURS_PER_PROBE = 8;
 /** Entries one cluster holds at most: what one consolidation decision can weigh. */
@@ -87,9 +89,6 @@ export function resolveConsolidationConfig(
 ): ConsolidationConfig {
   const raw = pluginConfig.consolidation;
   const c = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-  const int = (v: unknown, min: number, max: number): number | undefined =>
-    typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max ? v : undefined;
-  const str = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
   const threshold = typeof c.threshold === 'number' && c.threshold > 0 && c.threshold < 1 ? c.threshold : DEFAULT_DUPLICATE_RELEVANCE;
   return {
     nightly: c.nightly !== false,
@@ -134,13 +133,14 @@ export interface ClusterMember {
 
 /**
  * Claims connected by near-duplicate pairs, all visible to one reader: global
- * entries plus at most one project's or one task's. That reader is where a
- * consolidation run must stand to read and merge them.
+ * entries plus at most one project's, with at most one of that project's
+ * tasks. That reader is where a consolidation run must stand to read and
+ * merge them.
  */
 export interface DuplicateCluster {
   /** Derived from the members, so it changes when they do. */
   id: string;
-  /** The one non-global scope among the members, or global. */
+  /** The narrowest scope among the members (the task, when one is among them), or global. */
   scope: KnowledgeScope;
   scopeId?: string;
   members: ClusterMember[];
@@ -214,8 +214,10 @@ export function emptyConsolidationState(dbPath?: string): ConsolidationState {
 
 /**
  * The state file. Reads and writes are synchronous, so a read-modify-write
- * (`update`) cannot interleave with another in this process; across processes
- * the locks in the file keep two sweeps apart.
+ * (`update`) cannot interleave with another in this process. Across
+ * processes, a lock file per kind (`<state>.<kind>.lock`, created
+ * exclusively) keeps two sweeps or two weekly passes apart; the state's
+ * `locks` record who holds each, for a person reading it.
  */
 export class ConsolidationStateStore {
   constructor(
@@ -249,9 +251,11 @@ export class ConsolidationStateStore {
 
   save(state: ConsolidationState): void {
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
-    const tmp = `${this.filePath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify({ ...state, version: STATE_VERSION, dbPath: this.dbPath ?? state.dbPath }, null, 1)}\n`, { mode: 0o600 });
-    fs.renameSync(tmp, this.filePath);
+    writeFileAtomicSync(
+      this.filePath,
+      `${JSON.stringify({ ...state, version: STATE_VERSION, dbPath: this.dbPath ?? state.dbPath }, null, 1)}\n`,
+      { mode: 0o600 },
+    );
   }
 
   update<T>(mutate: (state: ConsolidationState) => T): T {
@@ -266,30 +270,43 @@ export class ConsolidationStateStore {
    * holds it; a lock left by a dead or long-gone process is taken over.
    */
   tryLock(kind: 'sweep' | 'weekly', now: Date = new Date()): boolean {
-    return this.update((state) => {
+    if (!this.takeLockFile(kind, now)) return false;
+    const taken = this.update((state) => {
+      // A holder recorded only in the state (an older server) still counts.
       const held = state.locks?.[kind];
       if (held && held.pid !== process.pid && lockIsLive(held, now)) return false;
       state.locks = { ...state.locks, [kind]: { pid: process.pid, at: now.toISOString() } };
       return true;
     });
+    if (!taken) this.releaseLockFile(kind);
+    return taken;
   }
 
   unlock(kind: 'sweep' | 'weekly'): void {
     this.update((state) => {
       if (state.locks?.[kind]?.pid === process.pid) delete state.locks[kind];
     });
+    this.releaseLockFile(kind);
+  }
+
+  private lockFile(kind: 'sweep' | 'weekly'): string {
+    return `${this.filePath}.${kind}.lock`;
+  }
+
+  /** Create the lock file exclusively, taking over one whose holder is gone (ours counts as taken). */
+  private takeLockFile(kind: 'sweep' | 'weekly', now: Date): boolean {
+    const holder: ConsolidationLock = { pid: process.pid, at: now.toISOString() };
+    return takeLockFile(this.lockFile(kind), holder, (held) => !lockIsLive(held, now)).taken;
+  }
+
+  private releaseLockFile(kind: 'sweep' | 'weekly'): void {
+    releaseLockFile<ConsolidationLock>(this.lockFile(kind), (held) => held.pid === process.pid);
   }
 }
 
 function lockIsLive(lock: ConsolidationLock, now: Date): boolean {
-  if (now.getTime() - Date.parse(lock.at) > LOCK_STALE_MS) return false;
-  try {
-    process.kill(lock.pid, 0);
-    return true;
-  } catch (err) {
-    // EPERM: it exists, it is just not ours to signal.
-    return (err as NodeJS.ErrnoException).code === 'EPERM';
-  }
+  if (!(now.getTime() - Date.parse(lock.at) <= LOCK_STALE_MS)) return false;
+  return processIsAlive(lock.pid);
 }
 
 // ---- the sweep -----------------------------------------------------------------------
@@ -448,7 +465,8 @@ export function markClustersReviewed(state: ConsolidationState, clusterIds: stri
 /**
  * Join pairs into clusters, strongest first. A pair that would put two
  * different projects' or tasks' entries into one cluster is left out of it:
- * no reader sees both, so no run could consolidate them.
+ * no reader sees both, so no run could consolidate them. A project's entry
+ * and one of its own tasks' can share one: a session in that task sees both.
  */
 export function clusterPairs(pairs: DuplicatePair[], meta: Map<string, EntryMetadata>): DuplicateCluster[] {
   const linked = new Set(pairs.map((p) => pairKey(p.a.id, p.b.id)));
@@ -458,19 +476,16 @@ export function clusterPairs(pairs: DuplicatePair[], meta: Map<string, EntryMeta
     if (!c) clusterOf.set(id, (c = new Set([id])));
     return c;
   };
-  const homeOfCluster = (c: Set<string>): string => {
-    for (const id of c) {
-      const h = homeOf(meta.get(id)!);
-      if (h) return h;
-    }
-    return '';
+  /** The narrowest reader that sees every member; homes join as they are compatible. */
+  const homeOfCluster = (c: Set<string>): Home => {
+    let home: Home = GLOBAL_HOME;
+    for (const id of c) home = joinHomes(home, homeOf(meta.get(id)!)) ?? home;
+    return home;
   };
 
   // Complete linkage: two clusters join only when every member reads alike
-  // to every member of the other. Joined through any one pair, the first
-  // sweep of the live base (2026-10-24) chained 201 entries about PR111's
-  // operator suites, the llama.cpp server and Lemonade's backends into one
-  // "duplicate".
+  // to every member of the other. Joined through any one pair, a sweep
+  // chains hundreds of loosely related entries into one "duplicate".
   const accepted: DuplicatePair[] = [];
   const ordered = pairs
     .filter((p) => meta.has(p.a.id) && meta.has(p.b.id))
@@ -480,9 +495,7 @@ export function clusterPairs(pairs: DuplicatePair[], meta: Map<string, EntryMeta
     const b = clusterFor(p.b.id);
     if (a !== b) {
       if (a.size + b.size > MAX_CLUSTER_SIZE) continue;
-      const ha = homeOfCluster(a);
-      const hb = homeOfCluster(b);
-      if (ha && hb && ha !== hb) continue;
+      if (!joinHomes(homeOfCluster(a), homeOfCluster(b))) continue;
       if (![...a].every((x) => [...b].every((y) => linked.has(pairKey(x, y))))) continue;
       for (const id of b) {
         a.add(id);
@@ -509,7 +522,8 @@ export function clusterPairs(pairs: DuplicatePair[], meta: Map<string, EntryMeta
       const m = meta.get(id)!;
       return { id, path: `${m.type}/${m.topic}`, title: titles.get(id) ?? '', scope: m.scope, scopeId: m.scopeId, updatedAt: m.updatedAt };
     });
-    const local = members.find((m) => m.scope !== 'global');
+    // Where a run must stand to see them all: a task when one is among them.
+    const local = members.find((m) => m.scope === 'task') ?? members.find((m) => m.scope === 'project');
     clusters.push({
       id: `dup-${createHash('sha1').update(ids.join('|')).digest('hex').slice(0, 12)}`,
       scope: local?.scope ?? 'global',
@@ -537,7 +551,7 @@ function byPriority(x: DuplicateCluster, y: DuplicateCluster): number {
 export function clustersForRun(clusters: DuplicateCluster[]): string {
   return JSON.stringify(clusters.map((c) => ({
     cluster: c.id,
-    scope: c.scopeId ? `${c.scope} ${c.scopeId}` : c.scope,
+    scope: scopeLabel(c),
     relevance: c.strongest,
     entries: c.members.map((m) => ({
       id: m.id,
@@ -548,14 +562,41 @@ export function clustersForRun(clusters: DuplicateCluster[]): string {
   })));
 }
 
-/** Two entries some reader can see together: the same scope, or one of them global. */
-export function seenTogether(a: Pick<KnowledgeEntry, 'scope' | 'scopeId'>, b: Pick<KnowledgeEntry, 'scope' | 'scopeId'>): boolean {
-  return a.scope === 'global' || b.scope === 'global' || (a.scope === b.scope && (a.scopeId ?? '') === (b.scopeId ?? ''));
+/**
+ * The narrowest reader that sees an entry: anyone for a global entry, a
+ * project's sessions (its tasks included) for a project's, one task's for a
+ * task's. A task id is `<projectId>:<slug>`, so its project is known.
+ */
+interface Home {
+  project?: string;
+  task?: string;
 }
 
-/** '' for global; otherwise the scope it belongs to. */
-function homeOf(m: Pick<EntryMetadata, 'scope' | 'scopeId'>): string {
-  return m.scope === 'global' ? '' : `${m.scope}:${m.scopeId ?? ''}`;
+const GLOBAL_HOME: Home = {};
+
+function homeOf(m: Pick<EntryMetadata, 'scope' | 'scopeId'>): Home {
+  const id = m.scopeId ?? '';
+  if (m.scope === 'project') return { project: id };
+  if (m.scope === 'task') {
+    const cut = id.indexOf(':');
+    return cut > 0 ? { project: id.slice(0, cut), task: id } : { task: id };
+  }
+  return GLOBAL_HOME;
+}
+
+/** The home of a reader who sees both, or undefined when no reader does (two projects, two tasks). */
+function joinHomes(a: Home, b: Home): Home | undefined {
+  if (a.project !== undefined && b.project !== undefined && a.project !== b.project) return undefined;
+  if (a.task !== undefined && b.task !== undefined && a.task !== b.task) return undefined;
+  // A task with no known project cannot sit with a project's entry.
+  if ((a.task !== undefined && a.project === undefined && b.project !== undefined) ||
+      (b.task !== undefined && b.project === undefined && a.project !== undefined)) return undefined;
+  return { project: a.project ?? b.project, task: a.task ?? b.task };
+}
+
+/** Two entries some reader can see together: one of them global, the same scope, or a project and one of its tasks. */
+function seenTogether(a: Pick<KnowledgeEntry, 'scope' | 'scopeId'>, b: Pick<KnowledgeEntry, 'scope' | 'scopeId'>): boolean {
+  return joinHomes(homeOf(a), homeOf(b)) !== undefined;
 }
 
 function pairKey(x: string, y: string): string {

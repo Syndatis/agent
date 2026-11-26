@@ -7,7 +7,6 @@ export * from "./fileConverter.js";
 export * from "./FileInstrumentation.js";
 export * from "./instrumentation.js";
 export * from "./ToolCallEventCorrelator.js";
-export * from "./mcp_extra_ipc.js";
 export * from "./LangfuseInstrumentation.js";
 export * from "./working-directory.js";
 export * from "./history-repair.js";

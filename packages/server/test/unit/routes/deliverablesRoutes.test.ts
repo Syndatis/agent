@@ -16,6 +16,8 @@ function managerFor(root: string) {
   const sessions: Record<string, { getSnapshot: () => unknown }> = {
     'chat-1': { getSnapshot: () => ({ id: 'chat-1', type: 'chat', metadata: { projectDirectory: root } }) },
     'wf-1': { getSnapshot: () => ({ id: 'wf-1', type: 'workflow', metadata: { parentSessionId: 'chat-1' } }) },
+    // A child chat whose own working directory has since been removed.
+    'child-1': { getSnapshot: () => ({ id: 'child-1', type: 'chat', metadata: { projectDirectory: path.join(root, 'removed-worktree'), parentSessionId: 'chat-1' } }) },
   };
   return {
     getSession: (id: string) => sessions[id] ?? null,
@@ -75,6 +77,29 @@ describe('deliverables links and routes', () => {
   test('a workflow run links through the chat that holds the directory', async () => {
     const link = await linker.link('wf-1', path.join(folder, 'report.html'));
     expect(link?.sessionId).toBe('chat-1');
+  });
+
+  test('a session whose directory is gone is passed over for its parent', async () => {
+    const link = await linker.link('child-1', path.join(folder, 'report.html'));
+    expect(link?.sessionId).toBe('chat-1');
+    const list = await request(buildApp(linker)).get('/api/deliverables').query({ sessionId: 'child-1' });
+    expect(list.status).toBe(404);
+    expect(list.body.error).toMatch(/no longer exists/);
+  });
+
+  test('a link minted before the token code was shared still opens', async () => {
+    // HMAC-SHA256 of "deliverables:chat-1" under SECRET, cut to 32 base64url characters.
+    const legacy = 'ML-wXMQz4n4VxMd46WBfArckcnUz05dZ';
+    expect(deliverableToken(SECRET, 'chat-1')).toBe(legacy);
+    expect(linker.verify('chat-1', legacy)).toBe(true);
+    expect((await request(buildApp(linker, false)).get(`/api/deliverables/chat-1/${legacy}/report.html`)).status).toBe(200);
+  });
+
+  test('a file whose name starts with two dots is served', async () => {
+    await fs.writeFile(path.join(folder, '..draft.md'), '# Draft\n');
+    const res = await request(buildApp(linker, false)).get(linker.href('chat-1', '..draft.md'));
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('<h1>Draft</h1>');
   });
 
   test('no link for a file outside the deliverables folder', async () => {

@@ -29,7 +29,7 @@ beforeEach(() => {
   registry = new WorkspaceRegistry(join(dir, 'workspace.json'));
   registry.ensureDefaults();
   registry.createProject({ name: 'llama.cpp' });
-  registry.createProject({ name: 'MMB Kernels' });
+  registry.createProject({ name: 'Demo Kernels' });
   setWorkspaceRegistry(registry);
 });
 afterEach(() => {
@@ -54,7 +54,7 @@ describe('the store', () => {
     expect(modified.created).toBe(false);
     expect(store.list({ scope: 'global' }).map((r) => r.text)).toEqual(['Never put scripts in /tmp.']);
     expect(store.list({ scope: 'project', projectId: 'llama-cpp' })).toHaveLength(1);
-    expect(store.list({ scope: 'project', projectId: 'mmb-kernels' })).toEqual([]);
+    expect(store.list({ scope: 'project', projectId: 'demo-kernels' })).toEqual([]);
 
     expect(store.remove({ scope: 'global' }, rule.id)?.id).toBe(rule.id);
     expect(store.list({ scope: 'global' })).toEqual([]);
@@ -82,6 +82,18 @@ describe('the store', () => {
     expect(readFileSync(file, 'utf8')).toBe('{ not json');
   });
 
+  test('a project id that names an Object.prototype member is an ordinary project', () => {
+    const store = getRulesStore();
+    expect(store.list({ scope: 'project', projectId: 'constructor' })).toEqual([]);
+    store.set({ scope: 'global' }, { text: 'Global one.' });
+    store.set({ scope: 'project', projectId: 'constructor' }, { text: 'Build it.' });
+    expect(store.list({ scope: 'project', projectId: 'constructor' }).map((r) => r.id)).toEqual(['build-it']);
+    expect(store.list({ scope: 'project', projectId: 'toString' })).toEqual([]);
+    expect(renderRules('constructor', store)).toContain('Global one.');
+    expect(store.removeProject('hasOwnProperty')).toBe(0);
+    expect(store.removeProject('constructor')).toBe(1);
+  });
+
   test("a deleted project's rules go with it", () => {
     const store = getRulesStore();
     store.set({ scope: 'project', projectId: 'llama-cpp' }, { text: 'A.' });
@@ -98,7 +110,7 @@ describe('the prompt block', () => {
     const store = getRulesStore();
     store.set({ scope: 'global' }, { id: 'tmp', text: 'No scripts in /tmp.' });
     store.set({ scope: 'project', projectId: 'llama-cpp' }, { id: 'hip', text: 'Build with HIP.\nAnd Vulkan.' });
-    store.set({ scope: 'project', projectId: 'mmb-kernels' }, { id: 'other', text: 'Not here.' });
+    store.set({ scope: 'project', projectId: 'demo-kernels' }, { id: 'other', text: 'Not here.' });
     const block = renderRules('llama-cpp');
     expect(block).toContain(
       '<user-rules>\nGlobal rules (every session):\n- [tmp] No scripts in /tmp.\n\n' +
@@ -145,11 +157,11 @@ describe('the tools', () => {
     const added = await runWithWorkspaceScope(inLlama, () => call('project_rule_set', { text: 'Never push to master.' }));
     expect(added).toMatchObject({ ok: true, project: { id: 'llama-cpp', name: 'llama.cpp' }, added: { id: 'never-push-to-master' } });
 
-    expect(await call('project_rule_set', { project: 'MMB Kernels', text: 'Queue the GPU.' })).toMatchObject({
-      ok: true, project: { id: 'mmb-kernels' },
+    expect(await call('project_rule_set', { project: 'Demo Kernels', text: 'Queue the GPU.' })).toMatchObject({
+      ok: true, project: { id: 'demo-kernels' },
     });
     const listed = await runWithWorkspaceScope(inLlama, () => call('project_rules_list'));
-    expect(listed).toMatchObject({ project: { id: 'llama-cpp' }, rules: [{ id: 'never-push-to-master' }], otherProjectsWithRules: ['mmb-kernels'] });
+    expect(listed).toMatchObject({ project: { id: 'llama-cpp' }, rules: [{ id: 'never-push-to-master' }], otherProjectsWithRules: ['demo-kernels'] });
 
     expect(await call('project_rules_list')).toMatchObject({ ok: false, error: expect.stringContaining('not filed under a project') });
     expect((await call('project_rule_set', { project: 'nope', text: 'x' })).error).toMatch(/No project 'nope'\. Projects: .*llama-cpp \(llama\.cpp\)/);

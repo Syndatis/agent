@@ -8,9 +8,10 @@ import { describe, expect, it } from 'vitest';
 
 import {
   CLAIM_CONTENT_LIMIT,
+  CLAIM_EVIDENCE_LIMIT,
+  CLAIM_TITLE_LIMIT,
   checkClaimContent,
-  classifyRecord,
-  filingArea,
+  checkClaimFields,
   recordHint,
   resolveAgentType,
   resolveReadType,
@@ -58,6 +59,14 @@ describe('the size of an entry', () => {
       /4,001 characters; an entry holds at most 4,000 \(aim for 1,500 or less\)\. Split it into separate claims.*file and cite its path/,
     );
   });
+
+  it('caps the title and the evidence too, so neither carries what the content cap keeps out', () => {
+    expect(() => checkClaimFields({ title: 't'.repeat(CLAIM_TITLE_LIMIT), evidence: 'e'.repeat(CLAIM_EVIDENCE_LIMIT) })).not.toThrow();
+    expect(() => checkClaimFields({ title: 't'.repeat(CLAIM_TITLE_LIMIT + 1) })).toThrow(/`title` is 201 characters; a title holds at most 200/);
+    expect(() => checkClaimFields({ evidence: 'e'.repeat(30_000) })).toThrow(/`evidence` is 30,000 characters; evidence holds at most 2,000/);
+    expect(() => checkClaimFields({ content: 'x'.repeat(CLAIM_CONTENT_LIMIT + 1) })).toThrow(/`content` is 4,001/);
+    expect(() => checkClaimFields({})).not.toThrow();
+  });
 });
 
 describe('records', () => {
@@ -68,47 +77,24 @@ describe('records', () => {
     expect(recordHint('Trial 3 of the MTP width sweep', 'Width 3 wins.')).toMatch(/'Trial'/);
     expect(recordHint('ggml_permute truncates 64-bit strides', 'ne and nb are int[4], so a 2 GiB stride wraps.')).toBeUndefined();
   });
-
-  it('the migration re-types only what it is sure of', () => {
-    const at = (title: string, content = 'Notes.', scope = 'project') => classifyRecord({ title, content, scope });
-    // A log line, wherever it is filed.
-    expect(at('2026-10-23 XDNA host watch: 40 intervals', 'Watched.', 'global')).toBe('record');
-    // A dated title with a run word, a verdict with a commit, a measurement with a run word.
-    expect(at('Widening survey (2026-10-10): only GEMV widens')).toBe('record');
-    expect(at('6aa81b88e nextn hammer B gives PASS 0/8', 'Run on 2026-10-20.')).toBe('record');
-    expect(at('MTP depth sweep: width1 11.23 t/s, width2 10.61', 'On 2026-10-12.')).toBe('record');
-    // The same about something public is left for a person.
-    expect(at('MTP depth sweep: width1 11.23 t/s, width2 10.61', 'On 2026-10-12.', 'global')).toBe('borderline');
-    // A date that dates a fact, or one signal alone: borderline.
-    expect(at('States inherited the calling chat (fixed 2026-10-23)')).toBe('borderline');
-    expect(at('Campaign f73d16aa is not a three-commit delta', 'Checked 2026-10-22.')).toBe('borderline');
-    // A claim that merely mentions a date, or carries none: not a record.
-    expect(at('rocBLAS trsm_batched is not capture-safe', 'Seen 2026-10-02 on ROCm 7.15.')).toBeUndefined();
-    expect(at('Q8_0 matvec PASS on gfx1151', 'No date here.')).toBeUndefined();
-  });
 });
 
 describe('topics', () => {
   const known = [
-    { topic: 'strix-llama.cpp', count: 27 },
+    { topic: 'rocm-llama.cpp', count: 27 },
     { topic: 'llama.cpp', count: 90 },
     { topic: 'ggml', count: 32 },
   ];
 
   it('a new one close to an existing one is pointed at it', () => {
-    expect(similarTopics('strix-llama-cpp', known)).toEqual([{ topic: 'strix-llama.cpp', count: 27 }]);
-    expect(similarTopics('strix-llama', known)).toEqual([{ topic: 'strix-llama.cpp', count: 27 }]);
+    expect(similarTopics('rocm-llama-cpp', known)).toEqual([{ topic: 'rocm-llama.cpp', count: 27 }]);
+    expect(similarTopics('rocm-llama', known)).toEqual([{ topic: 'rocm-llama.cpp', count: 27 }]);
     expect(similarTopics('lama.cpp', known)).toEqual([{ topic: 'llama.cpp', count: 90 }]);
   });
 
   it('an existing one, or an unrelated one, is not', () => {
     expect(similarTopics('ggml', known)).toEqual([]);
-    expect(similarTopics('trellis.cpp', known)).toEqual([]);
+    expect(similarTopics('whisper.cpp', known)).toEqual([]);
     expect(similarTopics('gguf', known)).toEqual([]);
-  });
-
-  it('an area reads as the type unless its subtype still says something', () => {
-    expect(filingArea('library', 'general')).toBe('library');
-    expect(filingArea('activity-log', 'strix-llama')).toBe('activity-log/strix-llama');
   });
 });

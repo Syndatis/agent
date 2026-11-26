@@ -7,9 +7,10 @@
  */
 import * as vscode from 'vscode';
 
-import type { ConnectionConfig, McpServerConfig, PersonaConfig } from '../api/types';
+import { ALL_PROVIDERS, type ConnectionConfig, type McpServerConfig, type PersonaConfig } from '../api/types';
 import { logError } from '../log';
 import type { ServerLink } from '../server-link';
+import { isCodingProvider } from '../session-capabilities';
 
 export class ConfigItem<T> extends vscode.TreeItem {
   constructor(
@@ -32,8 +33,7 @@ interface RenderExtra {
 type Renderer<T> = (value: T, extra: RenderExtra) => ConfigItem<T>;
 
 /** Providers that answer a one-shot request: neither a CLI nor speech. Mirrors core's isTextConnection. */
-const TEXT_PROVIDERS = new Set(['openai', 'lmstudio', 'ollama', 'mistral', 'gemini', 'anthropic', 'openrouter', 'openai-compatible', 'chutes']);
-export const isTextProvider = (provider: string | undefined): boolean => !!provider && TEXT_PROVIDERS.has(provider);
+export const isTextProvider = (provider: string | undefined): boolean => (ALL_PROVIDERS as readonly string[]).includes(provider ?? '');
 
 export class ConfigTreeProvider<T>
   implements vscode.TreeDataProvider<ConfigItem<T>>, vscode.Disposable
@@ -137,7 +137,7 @@ export function createConnectionsTree(link: ServerLink): ConfigTreeProvider<Conn
         active ? 'active' : 'inactive',
         text ? (isNative ? 'native' : 'notnative') : undefined,
         // Claude Code / Codex: their sign-in and usage are on the menu.
-        conn.provider === 'claude-code' || conn.provider === 'codex' ? 'agent' : undefined,
+        isCodingProvider(conn.provider) ? 'agent' : undefined,
       ].filter(Boolean).join(' ');
       item.command = {
         command: 'syndatis.connection.edit',

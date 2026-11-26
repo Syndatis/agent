@@ -7,7 +7,7 @@ import {
   type ReviewOption,
 } from '@syndatis-agent/core/services/repo-skills/index';
 
-export type AskUser = (prompt: string, options: ReviewOption[]) => Promise<string | null>;
+type AskUser = (prompt: string, options: ReviewOption[]) => Promise<string | null>;
 
 /**
  * Puts a repository's unreviewed skills to the user before a session's turn:

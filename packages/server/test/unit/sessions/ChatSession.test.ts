@@ -142,6 +142,41 @@ describe('ChatSession', () => {
     expect(types.indexOf('message_assistant')).toBeGreaterThan(types.lastIndexOf('token'));
   });
 
+  test('a retried stream drops what the failed attempt streamed, and says so live only', async () => {
+    let instrumentation: any;
+    let duringRetry: string | undefined;
+    const sse = new SSEStreamInstrumentation();
+    const delivered: any[] = [];
+    sse.setOnEventCallback((e) => delivered.push(e));
+    const executor = fakeExecutor({
+      setInstrumentation: vi.fn((value) => { instrumentation = value; }),
+      executeStreaming: vi.fn().mockImplementation(async (_p: string, h: any) => {
+        h({ delta: 'before ' });
+        instrumentation.emit({ type: 'tool_call_requested', data: { id: 't1', name: 'read', arguments: {} } });
+        instrumentation.emit({ type: 'tool_call_finished', data: { toolCall: { id: 't1', name: 'read' }, result: 'x' } });
+        h({ delta: 'broken', reasoning_delta: 'hmm' });
+        h({ delta: '', reset: true });
+        duringRetry = session.lastAssistantText();
+        h({ delta: 'after' });
+        return { content: 'before after' };
+      }),
+    });
+    const session = new ChatSession('s-reset', executor, sse);
+
+    await session.sendMessage('q');
+
+    expect(duringRetry).toBe('before ');
+    const reset = delivered.find((e: any) => e.type === 'stream_reset');
+    expect(reset?.data).toEqual({ ephemeral: true });
+    expect(isEphemeralEvent(reset)).toBe(true);
+    const assistant = session.recentMessages(Infinity).find((m) => m.role === 'assistant')!;
+    expect(assistant.segments).toEqual([
+      { kind: 'text', text: 'before ' },
+      { kind: 'tools', ids: [expect.any(String)] },
+      { kind: 'text', text: 'after' },
+    ]);
+  });
+
   test('sendMessage emits message_user / message_assistant / done events', async () => {
     const executor = fakeExecutor();
     const sse = new SSEStreamInstrumentation();
@@ -245,6 +280,29 @@ describe('ChatSession', () => {
       .recentMessages(Infinity)
       .filter((m) => m.role === 'assistant');
     expect(assistants.at(-1)?.content).toBe('answer to the follow-up');
+  });
+
+  test('a stopped turn ends marked stopped, so it is not counted as finished; the next turn is not', async () => {
+    let abortInFlight: ((e: Error) => void) | undefined;
+    let calls = 0;
+    const executor = fakeExecutor({
+      executeStreaming: vi.fn().mockImplementation(async () => {
+        calls += 1;
+        if (calls === 1) return new Promise((_res, rej) => { abortInFlight = rej; });
+        return { content: 'fine' };
+      }),
+      interrupt: vi.fn(() => abortInFlight?.(new Error('Execution interrupted by user'))),
+    });
+    const sse = new SSEStreamInstrumentation();
+    const session = new ChatSession('s-pause', executor, sse);
+    const turn = session.sendMessage('long task');
+    await new Promise((r) => setTimeout(r, 0));
+    session.interrupt('Paused from the dashboard.');
+    await expect(turn).rejects.toThrow(/interrupted/);
+    await session.sendMessage('carry on');
+    const ends = sse.getRecentEvents(50).filter((e: any) => e.type === 'turn_ended' || e.type === 'done').map((e: any) => e.data);
+    expect(ends[0]).toMatchObject({ stopped: true });
+    expect(ends.at(-1)).not.toHaveProperty('stopped');
   });
 
   test('provideInput is a no-op on chat sessions (returns false)', () => {
@@ -623,8 +681,8 @@ describe('ChatSession — token badge & on-demand compaction', () => {
   });
 
   test('compactNow saves the compacted history at once, not at the next turn', async () => {
-    // A 1.5M-token chat took five minutes of summary calls to compact; held
-    // only in memory, a restart before its next turn would have undone it.
+    // A long chat's compaction can take minutes of summary calls; held only
+    // in memory, a restart before its next turn would undo it.
     const store = { write: vi.fn().mockResolvedValue(undefined), appendEvents: vi.fn().mockResolvedValue(undefined) } as any;
     const compacted = [{ role: 'user', content: '[Compacted conversation history — summary]' }];
     const executor = fakeExecutor();
@@ -689,6 +747,27 @@ describe('ChatSession — token badge & on-demand compaction', () => {
       expect.objectContaining({ level: 'info', ephemeral: true, message: expect.stringMatching(/^Nothing to compact/) }),
       expect.objectContaining({ level: 'error', ephemeral: true, message: expect.stringMatching(/a turn is in flight/) }),
     ]);
+  });
+
+  test('compactNow refuses while a stopped turn is still unwinding', async () => {
+    // Stop sets the chat idle at once; the turn goes on appending its interrupted results.
+    let finish!: () => void;
+    const executor = fakeExecutor({
+      executeStreaming: vi.fn(() => new Promise<{ content: string }>((resolve) => { finish = () => resolve({ content: '' }); })),
+    });
+    (executor as any).getMaxContextSize = vi.fn(() => null);
+    (executor as any).condenseContextIfNeeded = vi.fn().mockResolvedValue({ condensingApplied: true });
+    (executor as any).estimateTokensForMessages = vi.fn().mockResolvedValue(60_000);
+    const session = new ChatSession('s1', executor, new SSEStreamInstrumentation());
+    const turn = session.sendMessage('go');
+    await vi.waitFor(() => expect(executor.executeStreaming).toHaveBeenCalled());
+    session.interrupt('stop');
+    expect(session.status).toBe('idle');
+    expect(await session.compactNow()).toEqual({ ok: false, message: expect.stringMatching(/a turn is in flight/) });
+    expect((executor as any).condenseContextIfNeeded).not.toHaveBeenCalled();
+    finish();
+    await turn;
+    expect((await session.compactNow()).ok).toBe(true);
   });
 
   test('executor ContextCondensed relays as a structured context_compacted event', () => {

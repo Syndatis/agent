@@ -107,12 +107,11 @@ export interface ConnectionConfig {
   /** Connection timeout in milliseconds */
   timeout?: number;
   /**
-   * Effective context window for this connection, in tokens. Overrides
-   * the hardcoded `TikTokenService.MODEL_CONTEXT_SIZES` lookup when set
-   * — useful for local providers (llama.cpp, lmstudio, ollama) whose
-   * model id won't match any built-in name and whose true window
-   * depends on how the server was launched (`-c <n>`). Leave unset to
-   * let the model-name lookup decide.
+   * Effective context window for this connection, in tokens. Without it
+   * the executor knows a window only when its provider reports one, and
+   * nothing compacts ahead of an overflow. Set it for local providers
+   * (llama.cpp, lmstudio, ollama), whose window depends on how the server
+   * was launched (`-c <n>`).
    */
   contextWindow?: number;
   /**
@@ -200,3 +199,21 @@ export function isAgentProvider(provider: Provider | string | undefined): provid
 export function isTextConnection(connection: Pick<ConnectionConfig, 'provider'> | null | undefined): boolean {
   return !!connection && isLLMProvider(connection.provider) && !isAgentProvider(connection.provider);
 }
+
+/** The connections a workflow, persona or one-shot picker offers: text connections that are active. */
+export function usableTextConnections<T extends Pick<ConnectionConfig, 'provider' | 'active'>>(connections: readonly T[]): T[] {
+  return connections.filter((c) => isTextConnection(c) && isConnectionActive(c));
+}
+
+/**
+ * Where an OpenAI-compatible provider listens when a connection names no
+ * base URL. Each ends in `/v1`: the OpenAI SDK appends `/chat/completions`
+ * to what it is given.
+ */
+export const PROVIDER_DEFAULT_BASE_URLS = {
+  lmstudio: 'http://127.0.0.1:1234/v1',
+  ollama: 'http://127.0.0.1:11434/v1',
+  openrouter: 'https://openrouter.ai/api/v1',
+  chutes: 'https://llm.chutes.ai/v1',
+  openai: 'https://api.openai.com/v1',
+} as const satisfies Partial<Record<Provider, string>>;

@@ -10,28 +10,18 @@ import { getSessionContext } from '../../../lib/session-context.js';
 import { getRulesStore, MAX_RULE_CHARS, type Rule, type RuleTarget } from '../../../services/rules.js';
 import { getWorkspaceRegistry, getWorkspaceScope } from '../../../services/workspace/index.js';
 import type { NativePlugin } from '../../types.js';
+import { str } from '../tool-args.js';
+import { compactFailure as fail, compactSuccess as ok } from '../tool-response.js';
 
-export const RULES_READ_ABILITY = 'rules:read';
-export const RULES_WRITE_ABILITY = 'rules:write';
+const RULES_READ_ABILITY = 'rules:read';
+const RULES_WRITE_ABILITY = 'rules:write';
 
-export const RULE_TOOL_NAMES = {
+const RULE_TOOL_NAMES = {
   setGlobal: 'global_rule_set',
   listGlobal: 'global_rules_list',
   setProject: 'project_rule_set',
   listProject: 'project_rules_list',
 } as const;
-
-function ok(payload: Record<string, unknown>): string {
-  return JSON.stringify({ ok: true, ...payload });
-}
-
-function fail(error: string, extra: Record<string, unknown> = {}): string {
-  return JSON.stringify({ ok: false, error, ...extra });
-}
-
-function str(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
-}
 
 function shown(rule: Rule): Record<string, unknown> {
   return { id: rule.id, text: rule.text, updatedAt: rule.updatedAt };
@@ -51,11 +41,10 @@ function resolveProject(value: unknown): { id: string; name: string } | { error:
       ? { id: project.id, name: project.name }
       : { error: 'This session is not filed under a project; name one with `project`.' };
   }
+  const project = registry.findProject(named);
+  if (project) return { id: project.id, name: project.name };
   const all = registry.listProjects({ includeArchived: true });
-  const project = all.find((p) => p.id === named) ?? all.find((p) => p.name.toLowerCase() === named.toLowerCase());
-  return project
-    ? { id: project.id, name: project.name }
-    : { error: `No project '${named}'. Projects: ${all.map((p) => `${p.id} (${p.name})`).join(', ')}.` };
+  return { error: `No project '${named}'. Projects: ${all.map((p) => `${p.id} (${p.name})`).join(', ')}.` };
 }
 
 /** Add, modify or remove one rule; the shared body of both set tools. */
@@ -104,6 +93,7 @@ export function createRulesTools(options: { write?: boolean } = {}): Tool[] {
   const read: Tool[] = [
     {
       name: RULE_TOOL_NAMES.listGlobal,
+      readOnly: true,
       description: 'List the user\'s GLOBAL rules — the ones every session follows — with their ids.',
       parameters: [],
       executor: async (): Promise<string> => {
@@ -116,6 +106,7 @@ export function createRulesTools(options: { write?: boolean } = {}): Tool[] {
     },
     {
       name: RULE_TOOL_NAMES.listProject,
+      readOnly: true,
       description:
         'List a project\'s rules — the ones every session filed under that project follows — with their ids. ' +
         'Defaults to this session\'s project.',

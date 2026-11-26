@@ -3,7 +3,8 @@ import { ConnectionService } from '@syndatis-agent/core/services';
 import { COORDINATOR_PROMPT } from '../../../src/services/coordinator-tools.js';
 import { ChatSession } from '../../../src/sessions/ChatSession.js';
 import { SelfImprovementSession } from '../../../src/sessions/SelfImprovementSession.js';
-import { SessionManager } from '../../../src/sessions/SessionManager.js';
+import { endedMidTurn, SessionManager } from '../../../src/sessions/SessionManager.js';
+import { WorkflowSession } from '../../../src/sessions/WorkflowSession.js';
 
 vi.mock('@syndatis-agent/core/services', () => ({
   ConnectionService: {
@@ -16,6 +17,8 @@ vi.mock('@syndatis-agent/core/services', () => ({
       super(`The connection '${c.name || c.id}' is deactivated.`);
     }
   },
+  inactiveConnectionError: async () => undefined,
+  McpService: { readServers: () => [] },
   // A resumed or created chat resolves its project/task through the registry;
   // the tests care about the history, not the grouping, so it answers with the
   // defaults the real one would hand out for an unfiled session.
@@ -329,6 +332,45 @@ describe('SessionManager', () => {
       const sm = new SessionManager(fakeWorkflowManager());
       expect(await sm.deleteSession('nope')).toBe(false);
     });
+
+    test('deleteSession of an id no store has reports false, though the workflow DELETE ran', async () => {
+      const wm = fakeWorkflowManager();
+      wm.deleteExecution = vi.fn(async (id: string) => id === 'exec_known');
+      const store = { deleteChat: vi.fn().mockResolvedValue(0) } as any;
+      const sm = new SessionManager(wm, store);
+      expect(await sm.deleteSession('exec_unknown')).toBe(false);
+      expect(await sm.deleteSession('exec_known')).toBe(true);
+      expect(wm.deleteExecution).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('resumeWorkflowSession', () => {
+    test("a revived run keeps its stored title and the chat that launched it", async () => {
+      const wm = fakeWorkflowManager();
+      wm.hydrateExecutionFromRow = vi.fn().mockResolvedValue({ executionId: 'exec_1', workflowPath: 'wf.json', status: 'completed', sseInstrumentation: {}, workflowConfig: {} });
+      const sessionStore = { getWorkflow: vi.fn().mockResolvedValue({ executionId: 'exec_1', title: 'Review the parser', parentSessionId: 'sess_parent' }) } as any;
+      const sm = new SessionManager(wm, undefined, sessionStore);
+      const session = await sm.getOrResumeSession('exec_1');
+      expect(session).toBeInstanceOf(WorkflowSession);
+      const snapshot = session!.getSnapshot();
+      expect(snapshot.title).toBe('Review the parser');
+      expect(snapshot.metadata).toMatchObject({ parentSessionId: 'sess_parent' });
+    });
+  });
+
+  describe('endedMidTurn', () => {
+    const log = (...types: string[]) => types.map((type, i) => ({ seq: i + 1, event: { type, data: {} } }));
+    test('a chat at rest stays at rest after idle-time events', () => {
+      expect(endedMidTurn(log('message_user', 'message_assistant', 'done', 'goal_updated'))).toBe(false);
+      expect(endedMidTurn(log('message_user', 'done', 'progress', 'context_compacted', 'token_usage_updated'))).toBe(false);
+      expect(endedMidTurn(log('message_user', 'turn_ended', 'progress', 'title_updated'))).toBe(false);
+      expect(endedMidTurn(log('goal_updated', 'progress'))).toBe(false);
+    });
+    test('a user message after the last rest, or a tail cut off inside one long turn, is mid-turn', () => {
+      expect(endedMidTurn(log('message_user', 'done', 'message_user', 'progress'))).toBe(true);
+      expect(endedMidTurn(log('done', 'message_user', 'tool_call', 'notice'))).toBe(true);
+      expect(endedMidTurn(log('subagent_tool_call', 'subagent_tool_result'))).toBe(true);
+    });
   });
 
   describe('resumeChatSession — executor history seeding', () => {
@@ -633,6 +675,23 @@ describe('SessionManager', () => {
         expect.objectContaining({ role: 'user', content: 'old question' }),
         expect.objectContaining({ role: 'assistant', content: 'old answer' }),
       ]);
+    });
+
+    test('a child chat is still its parent\'s after a resume', async () => {
+      MockedConn.getConnection.mockResolvedValue({ id: 'c', provider: 'openai', model: 'm' });
+      MockedConn.createExecutor.mockResolvedValue(fakeExecutor());
+      const store = { ...eventStore(),
+        getHistory: vi.fn().mockResolvedValue({
+          agentConfig: { connectionId: 'c', parentSessionId: 'sess_parent' },
+          messages: [{ role: 'user', content: 'q' }, { role: 'assistant', content: 'a' }],
+        }),
+        write: vi.fn().mockResolvedValue(undefined),
+      } as any;
+      const sm = new SessionManager(fakeWorkflowManager(), store);
+      const chat = await sm.getOrResumeSession('sess_child') as ChatSession;
+      expect(chat.getHead().metadata).toMatchObject({ parentSessionId: 'sess_parent' });
+      await expect(chat.setGoal({ state: 'on', text: 'Ship it' })).rejects.toThrow('Only a top-level chat');
+      expect(chat.replayState()).not.toHaveProperty('goal');
     });
 
     test('caps oversized persisted tool results on resume', async () => {

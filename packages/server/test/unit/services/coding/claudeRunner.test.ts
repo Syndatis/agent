@@ -323,6 +323,40 @@ test('a due wakeup is set off with a tick, so Claude Code fires its own copy, on
   }
 });
 
+test('a recurring wakeup is set off once per slot: the turn it starts does not arm the same slot again', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  vi.setSystemTime(new Date(2026, 0, 5, 11, 59, 30));
+  try {
+    const input = new CodingInput();
+    input.push('Watch the queue');
+    const emit = vi.fn();
+    const every5 = [{ id: 'c1', schedule: '*/5 * * * *', recurring: true, prompt: 'Check the queue.' }];
+    const lastTurnEnd = () => emit.mock.calls.filter(([e]) => e.type === 'coding_turn_end').at(-1)![0].data.background;
+    scripted([
+      async ({ input: cli }) => { await cli.next(); },
+      stop([], every5),
+      ok,
+      async ({ input: cli }) => {
+        expect(lastTurnEnd()).toEqual(['scheduled wakeup at 12:00']);
+        vi.advanceTimersByTime(32_000); // 12:00:02: the 12:00 slot is set off
+        expect((await cli.next()).value).toMatchObject({ shouldQuery: false });
+      },
+      { type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'Queue checked.' }] } },
+      () => { vi.advanceTimersByTime(38_000); }, // the wakeup's turn ends at 12:00:40
+      stop([], every5),
+      ok,
+      () => {
+        // Searched from a minute back, 12:00 would match again and be set off a second time.
+        expect(lastTurnEnd()).toEqual(['scheduled wakeup at 12:05']);
+        input.close();
+      },
+    ]);
+    await runCodingAgent({ provider: 'claude-code', projectDirectory: '/tmp', prompt: 'Watch the queue', input }, emit, async () => false, new AbortController().signal);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('if no turn follows the ticks, the wakeup\'s prompt is sent', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {

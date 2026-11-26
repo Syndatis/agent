@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
+import { readSetting, writeSetting } from '../lib/local-setting';
+
 /**
  * The paths of archived task lists whose note the user dismissed, as a JSON
  * array. A key of its own: the panel's two preferences (open, hidden) stay
@@ -11,11 +13,8 @@ export const TODO_LEGACY_HINT_STORAGE_KEY = 'syndatis.todoPanel.legacyHintDismis
 const MAX_DISMISSED = 200;
 
 function read(): string[] {
-  // Node 22 has a localStorage global whose methods are undefined unless it
-  // was started with --localstorage-file, so probe the method (tests, SSR).
-  if (typeof localStorage === 'undefined' || typeof localStorage.getItem !== 'function') return [];
   try {
-    const stored: unknown = JSON.parse(localStorage.getItem(TODO_LEGACY_HINT_STORAGE_KEY) ?? '[]');
+    const stored: unknown = JSON.parse(readSetting(TODO_LEGACY_HINT_STORAGE_KEY) ?? '[]');
     return Array.isArray(stored) ? stored.filter((path): path is string => typeof path === 'string') : [];
   } catch {
     return [];
@@ -47,13 +46,8 @@ export function useTodoLegacyHint(path: string | undefined): { visible: boolean;
     // Read again: another window may have dismissed a different path since.
     const next = [...read().filter((other) => other !== path), path].slice(-MAX_DISMISSED);
     setDismissed(next);
-    if (typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function') {
-      try {
-        localStorage.setItem(TODO_LEGACY_HINT_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        /* a full store keeps the dismissal for this window only */
-      }
-    }
+    // A full store keeps the dismissal for this window only.
+    writeSetting(TODO_LEGACY_HINT_STORAGE_KEY, JSON.stringify(next));
   }, [path]);
 
   return { visible: !!path && !dismissed.includes(path), dismiss };

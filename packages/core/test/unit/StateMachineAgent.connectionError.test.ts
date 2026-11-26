@@ -1,7 +1,8 @@
 import { StateBasedAgentFactory } from '../../src/agents/StateBasedAgentFactory';
-import StateMachineAgent, { WorkflowConnectionError } from '../../src/agents/StateMachineAgent';
+import { WorkflowConnectionError } from '../../src/agents/StateMachineAgent';
 import BaseLLMExecutor from '../../src/classes/BaseLLMExecutor';
 import { Response } from '../../src/classes/LLMExecutor';
+import { isConnectionFailureMessage } from '../../src/lib/provider-errors';
 import type { StateGraphConfig } from '../../src/types/state-machine';
 
 /**
@@ -69,7 +70,7 @@ function buildConfig(): StateGraphConfig {
 }
 
 describe('StateMachineAgent — connection errors are resumable, not hard failures', () => {
-  test('isConnectionError classifies network failures but not logic/overflow errors', () => {
+  test('isConnectionFailureMessage classifies network failures but not logic/overflow errors', () => {
     for (const msg of [
       'fetch failed',
       'request to http://localhost:8080 failed, reason: connect ECONNREFUSED 127.0.0.1:8080',
@@ -79,12 +80,10 @@ describe('StateMachineAgent — connection errors are resumable, not hard failur
       'getaddrinfo ENOTFOUND syndatis.local',
       'No response received from LLM after retries',
       'terminated (other side closed)',
-      // undici raises `TypeError: terminated` (bare message) when the TLS
-      // socket to the LLM endpoint drops mid-request — the real cause of a
-      // 312-post run aborting. The socket detail is only in the stack.
+      // undici's bare `TypeError: terminated` when the connection drops mid-request.
       'terminated',
     ]) {
-      expect(StateMachineAgent.isConnectionError(msg)).toBe(true);
+      expect(isConnectionFailureMessage(msg)).toBe(true);
     }
     for (const msg of [
       'Max consecutive errors (3) reached in state X. Last error: invalid tool call',
@@ -93,7 +92,7 @@ describe('StateMachineAgent — connection errors are resumable, not hard failur
       'Prompt exceeds the available context size (4096 tokens)',
       '',
     ]) {
-      expect(StateMachineAgent.isConnectionError(msg)).toBe(false);
+      expect(isConnectionFailureMessage(msg)).toBe(false);
     }
   });
 

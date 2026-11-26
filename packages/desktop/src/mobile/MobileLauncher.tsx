@@ -19,8 +19,6 @@ import {
   createAgentSession,
   getConnections,
   getDefaultConnectionId,
-  getPersona,
-  getPersonaPrompt,
   getPersonas,
   getRecentChats,
   listProjects,
@@ -33,6 +31,8 @@ import {
   type WorkspaceScope,
 } from '../lib/api';
 import { errorText } from '../lib/error-text';
+import { readSetting, removeSetting, writeSetting } from '../lib/local-setting';
+import { coerceWorkflowParams, declaredWorkflowParams, isParamRequired, missingWorkflowParams, type WorkflowParameter } from '../lib/workflow-params';
 import {
   defaultTaskId,
   readRememberedScope,
@@ -50,20 +50,12 @@ import projectsCss from './projects.module.css';
 const DIR_KEY = 'syndatis.mobile.projectDir';
 
 export function readRememberedDirectory(): string {
-  try {
-    return localStorage.getItem(DIR_KEY) ?? '';
-  } catch {
-    return '';
-  }
+  return readSetting(DIR_KEY) ?? '';
 }
 
 function rememberDirectory(directory: string | null): void {
-  try {
-    if (directory) localStorage.setItem(DIR_KEY, directory);
-    else localStorage.removeItem(DIR_KEY);
-  } catch {
-    // remembered only when storage allows
-  }
+  if (directory) writeSetting(DIR_KEY, directory);
+  else removeSetting(DIR_KEY);
 }
 
 /** Working data of a run (scratch worktrees, the dashboard chat's folder): no place to start a session. */
@@ -101,22 +93,14 @@ export function refusesDirectory(err: unknown, directory: string): boolean {
   return !!directory && err instanceof ApiError && err.status === 400 && err.message.includes(directory);
 }
 
-export interface WorkflowParam {
-  name: string;
-  label?: string;
-  type?: string;
-  required?: boolean;
-  default?: unknown;
-}
-
 const PERSONA_KEY = 'syndatis.mobile.personaId';
 /** Personas that run inside the system (the ad-hoc workflow validator), never a chat's default. */
 const INTERNAL_PERSONAS = new Set(['adhoc-workflow-runner']);
 
 /**
  * The persona a new chat starts on: the last one the user started a chat
- * with, else the Orchestrator, else the first that is not internal. It used
- * to be the first in the list, which is the ad-hoc workflow validator.
+ * with, else the Orchestrator, else the first that is not internal (the
+ * first in the list is the ad-hoc workflow validator).
  */
 export function defaultPersonaId(personas: Array<{ id: string }>, remembered?: string | null): string {
   const ids = personas.map((p) => p.id);
@@ -126,27 +110,7 @@ export function defaultPersonaId(personas: Array<{ id: string }>, remembered?: s
 }
 
 function rememberedPersona(): string | null {
-  try { return localStorage.getItem(PERSONA_KEY); } catch { return null; }
-}
-
-export function workflowParams(entry: WorkflowRegistryEntry | undefined): WorkflowParam[] {
-  const raw = (entry?.config as { requiredParams?: WorkflowParam[] } | undefined)?.requiredParams;
-  return Array.isArray(raw) ? raw : [];
-}
-
-/** Typed-in values as the workflow expects them; blanks fall to the workflow's defaults. */
-export function coerceParams(params: WorkflowParam[], typed: Record<string, string>): Record<string, unknown> {
-  const values: Record<string, unknown> = {};
-  for (const p of params) {
-    const v = (typed[p.name] ?? '').trim();
-    if (!v) continue;
-    values[p.name] = p.type === 'number' ? Number(v) : p.type === 'boolean' ? v === 'true' : v;
-  }
-  return values;
-}
-
-export function missingParams(params: WorkflowParam[], typed: Record<string, string>): WorkflowParam[] {
-  return params.filter((p) => p.required !== false && p.default === undefined && !(typed[p.name] ?? '').trim());
+  return readSetting(PERSONA_KEY);
 }
 
 export const MobileLauncher: React.FC<{
@@ -217,7 +181,7 @@ export const MobileLauncher: React.FC<{
   const project = projects.find((p) => p.id === projectId);
   const tasks = useMemo(() => visibleTasks(project), [project]);
   const workflow = workflows.find((w) => w.id === workflowId);
-  const wfParams = useMemo(() => workflowParams(workflow), [workflow]);
+  const wfParams = useMemo(() => declaredWorkflowParams(workflow?.config), [workflow]);
   const suggestions = useMemo(
     () => directorySuggestions({ projectId, projects, recent, refused }),
     [projectId, projects, recent, refused],
@@ -251,33 +215,30 @@ export const MobileLauncher: React.FC<{
         if (!personaId) throw new Error('Pick a persona.');
         if (!dir) throw new Error('Enter the project directory on the server.');
         sentDirectory = dir;
-        const persona = await getPersona(personaId);
-        const prompt =
-          persona.systemPrompt?.trim() || (await getPersonaPrompt(personaId).catch(() => '')) || undefined;
+        // The server fills in the persona's prompt, MCP servers, plugins and workflows.
         id = await createAgentSession({
           type: 'chat',
           ...execution,
           connectionId,
           personaId,
-          systemPrompt: prompt,
           title: title.trim() || undefined,
           projectDirectory: dir,
           projectId,
           taskId,
-          mcpServers: persona.mcpServers?.length ? persona.mcpServers : undefined,
-          nativePlugins: persona.nativePlugins?.length ? persona.nativePlugins : undefined,
-          workflows: persona.workflows?.length ? persona.workflows : undefined,
         });
-        try { localStorage.setItem(PERSONA_KEY, personaId); } catch { /* remembered only when storage allows */ }
+        writeSetting(PERSONA_KEY, personaId);
       } else {
         if (!workflowId) throw new Error('Pick a workflow.');
-        const missing = missingParams(wfParams, params);
+        // A working-directory parameter left blank takes the directory above.
+        const typed = withDirectory(wfParams, params, dir);
+        const missing = missingWorkflowParams(wfParams, typed);
         if (missing.length) throw new Error(`Fill in: ${missing.map((p) => p.label ?? p.name).join(', ')}`);
+        const values = coerceWorkflowParams(wfParams, typed);
         id = await createAgentSession({
           type: 'workflow',
           ...execution,
           workflowId,
-          params: coerceParams(wfParams, params),
+          params: values,
           title: title.trim() || undefined,
           connectionId: connectionId || undefined,
           projectId,
@@ -423,18 +384,14 @@ export const MobileLauncher: React.FC<{
                 </select>
               </label>
               {wfParams.map((p) => (
-                <label key={p.name} className={styles.field}>
-                  <span className={styles.label}>
-                    {p.label ?? p.name}
-                    {p.required === false || p.default !== undefined ? '' : ' *'}
-                  </span>
-                  <input
-                    className={styles.input}
-                    value={params[p.name] ?? ''}
-                    placeholder={p.default !== undefined ? String(p.default) : ''}
-                    onChange={(e) => setParams((prev) => ({ ...prev, [p.name]: e.target.value }))}
-                  />
-                </label>
+                <WorkflowParamField
+                  key={p.name}
+                  param={p}
+                  value={params[p.name] ?? ''}
+                  directory={directory.trim()}
+                  connections={connections}
+                  onChange={(value) => setParams((prev) => ({ ...prev, [p.name]: value }))}
+                />
               ))}
             </>
           )}
@@ -455,6 +412,59 @@ export const MobileLauncher: React.FC<{
         </div>
       </div>
     </div>
+  );
+};
+
+/** The typed values, a blank working-directory parameter filled with `directory`. */
+export function withDirectory(declared: WorkflowParameter[], typed: Record<string, string>, directory: string): Record<string, string> {
+  if (!directory) return typed;
+  const filled = { ...typed };
+  for (const param of declared) {
+    if (param.type === 'projectDirectory' && !(filled[param.name] ?? '').trim()) filled[param.name] = directory;
+  }
+  return filled;
+}
+
+/** One declared parameter: a list for a fixed set of values, a box for the rest. */
+const WorkflowParamField: React.FC<{
+  param: WorkflowParameter;
+  value: string;
+  directory: string;
+  connections: ConnectionConfig[];
+  onChange: (value: string) => void;
+}> = ({ param, value, directory, connections, onChange }) => {
+  const label = `${param.label ?? param.name}${isParamRequired(param) ? ' *' : ''}`;
+  const fallback = param.defaultValue !== undefined && param.defaultValue !== null
+    ? (typeof param.defaultValue === 'string' ? param.defaultValue : JSON.stringify(param.defaultValue))
+    : '';
+  const choices: Array<{ value: string; label: string }> | undefined = param.enum?.length
+    ? param.enum.map((v) => ({ value: String(v), label: String(v) }))
+    : param.type === 'boolean'
+      ? [{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }]
+      : param.type === 'connection'
+        ? connections.map((c) => ({ value: c.id, label: c.name || c.id }))
+        : undefined;
+  return (
+    <label className={styles.field}>
+      <span className={styles.label}>{label}</span>
+      {choices ? (
+        <select className={styles.select} value={value} onChange={(e) => onChange(e.target.value)}>
+          <option value="">{fallback ? `Default (${fallback})` : '—'}</option>
+          {choices.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+        </select>
+      ) : param.multiline ? (
+        <textarea className={styles.input} value={value} placeholder={param.placeholder ?? fallback} onChange={(e) => onChange(e.target.value)} />
+      ) : (
+        <input
+          className={styles.input}
+          value={value}
+          inputMode={param.type === 'number' ? 'decimal' : undefined}
+          placeholder={param.placeholder ?? (param.type === 'projectDirectory' && directory ? directory : fallback)}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      )}
+      {param.description && <span className={styles.hint}>{param.description}</span>}
+    </label>
   );
 };
 

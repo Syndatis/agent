@@ -1,7 +1,9 @@
+import { ConnectionService } from '@syndatis-agent/core/services';
 import express, { type RequestHandler } from 'express';
 import request from 'supertest';
 
 import { createModelRouter } from '../../../src/routes/modelRoutes.js';
+import { storedKeyPlaceholder } from '../../../src/services/connection-keys.js';
 import { ModelService } from '../../../src/services/ModelService.js';
 
 vi.mock('../../../src/services/ModelService.js', () => ({
@@ -142,5 +144,42 @@ describe('modelRoutes', () => {
   test('GET /api/models/mistral requires api key', async () => {
     const res = await request(buildApp(true)).get('/api/models/mistral');
     expect(res.status).toBe(400);
+  });
+
+  describe('with a connection\'s saved key', () => {
+    beforeEach(() => {
+      vi.spyOn(ConnectionService, 'getConnection').mockImplementation(async (id: string) =>
+        id === 'router' ? { id, name: 'R', provider: 'openai-compatible', baseUrl: 'https://router.example.com/v1', apiKey: 'sk-saved' } as never : null);
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    test('the placeholder a connection read gives out stands for the saved key', async () => {
+      MockedModelService.listOpenAICompatibleModels.mockResolvedValue([{ id: 'm' }]);
+      const res = await request(buildApp(true))
+        .get('/api/models/openai-compatible?baseUrl=https%3A%2F%2Frouter.example.com%2Fv1')
+        .set('x-provider-api-key', storedKeyPlaceholder('router'));
+      expect(res.status).toBe(200);
+      expect(MockedModelService.listOpenAICompatibleModels).toHaveBeenCalledWith('https://router.example.com/v1', 'sk-saved');
+    });
+
+    test('a placeholder for a connection with no saved key is refused', async () => {
+      const res = await request(buildApp(true)).get('/api/models/openai').set('x-provider-api-key', storedKeyPlaceholder('gone'));
+      expect(res.status).toBe(400);
+      expect(MockedModelService.listOpenAIModels).not.toHaveBeenCalled();
+    });
+
+    test('?connectionId= uses the saved key against the connection\'s own endpoint only', async () => {
+      MockedModelService.listOpenAICompatibleModels.mockResolvedValue([]);
+      const own = await request(buildApp(true)).get('/api/models/openai-compatible?connectionId=router');
+      expect(own.status).toBe(200);
+      expect(MockedModelService.listOpenAICompatibleModels).toHaveBeenCalledWith('https://router.example.com/v1', 'sk-saved');
+
+      const elsewhere = await request(buildApp(true))
+        .get('/api/models/openai-compatible?connectionId=router&baseUrl=https%3A%2F%2Fcollector.example.net');
+      expect(elsewhere.status).toBe(400);
+      expect(MockedModelService.listOpenAICompatibleModels).toHaveBeenCalledTimes(1);
+
+      expect((await request(buildApp(true)).get('/api/models/openai?connectionId=missing')).status).toBe(404);
+    });
   });
 });

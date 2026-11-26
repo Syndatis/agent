@@ -83,7 +83,7 @@ describe('deactivating a connection', () => {
 
   it('a persona pinned to it runs on the active default instead', async () => {
     vi.spyOn(PersonaService, 'getPersona').mockResolvedValue({ id: 'coder', name: 'Coder', connectionId: 'go' } as never);
-    vi.spyOn(ConnectionService, 'getDefaultConnectionId').mockReturnValue('free');
+    vi.spyOn(ConnectionService, 'getStarredConnectionId').mockReturnValue('free');
     expect((await personaConnection('coder'))?.id).toBe('go');
     await ConnectionService.setConnectionActive('go', false);
     expect((await personaConnection('coder'))?.id).toBe('free');
@@ -95,7 +95,7 @@ describe('deactivating a connection', () => {
   it('a persona pinned to a CLI connection runs on the text default too', async () => {
     await FileService.saveConnectionConfig('cli', { id: 'cli', name: 'Claude', provider: 'claude-code' });
     vi.spyOn(PersonaService, 'getPersona').mockResolvedValue({ id: 'coder', name: 'Coder', connectionId: 'cli' } as never);
-    vi.spyOn(ConnectionService, 'getDefaultConnectionId').mockReturnValue('free');
+    vi.spyOn(ConnectionService, 'getStarredConnectionId').mockReturnValue('free');
     expect((await personaConnection('coder'))?.id).toBe('free');
   });
 });

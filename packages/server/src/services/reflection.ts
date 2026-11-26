@@ -18,16 +18,19 @@ import { isDeliveryMode } from '../sessions/delivery-queue.js';
 import type { Session } from '../sessions/Session.js';
 import type { SessionSnapshot } from '../sessions/types.js';
 
+import { flatText } from './event-lines.js';
+
 export interface ReflectionTarget { id: string; title: string }
 
 /** What the reflection tools need of the session manager. */
 export interface ReflectionHost {
-  getSession(id: string): Session | null;
   getOrResumeSession(id: string): Promise<Session | null>;
   listSessions(): SessionSnapshot[];
   readStoredEvents(id: string, options: { afterSeq?: number; beforeSeq?: number; limit?: number }): Promise<BufferedEvent[]>;
   readStoredTail(id: string, limit: number): Promise<BufferedEvent[]>;
   readStoredEvent(id: string, seq: number): Promise<BufferedEvent | null>;
+  /** The dashboard, whose pause on a task a nudge lifts: the task is working again. */
+  readonly dashboard?: { clearPause(id: string): Promise<void> };
 }
 
 export function reflectionPrompt(target: ReflectionTarget): string {
@@ -52,8 +55,7 @@ export function describeEvent(entry: BufferedEvent, max = 600): string {
   const event = entry.event as { type?: string; data?: unknown; timestamp?: string };
   const data = (event.data && typeof event.data === 'object' ? event.data : {}) as Record<string, unknown>;
   const clip = (value: unknown, n = max) => {
-    const text = typeof value === 'string' ? value : value === undefined ? '' : JSON.stringify(value);
-    const flat = text.replace(/\s+/g, ' ').trim();
+    const flat = flatText(value);
     return flat.length > n ? `${flat.slice(0, n)}… (${flat.length} chars; read it whole with seq)` : flat;
   };
   const time = typeof event.timestamp === 'string' ? ` ${event.timestamp.slice(11, 19)}` : '';
@@ -78,7 +80,7 @@ export function describeEvent(entry: BufferedEvent, max = 600): string {
 const NOISE = new Set(['token', 'reasoning_token', 'session_status', 'usage_update', 'token_usage', 'heartbeat', 'subagent_token', 'subagent_reasoning_token']);
 
 async function target(host: ReflectionHost, id: string): Promise<Session> {
-  const session = host.getSession(id) ?? await host.getOrResumeSession(id);
+  const session = await host.getOrResumeSession(id);
   if (!session) throw new Error(`The session this chat reflects on (${id}) no longer exists.`);
   return session;
 }
@@ -206,6 +208,8 @@ export function createReflectionTools(host: ReflectionHost, targetId: string): T
         const busy = session.status === 'running' || session.status === 'waiting-input';
         void session.sendMessage(message, undefined, { delivery: mode, from: 'reflection' })
           .catch((error) => console.warn(`[reflection] nudge to ${targetId} failed:`, error));
+        // Written to, as by the user: a task paused on the dashboard is running again.
+        void host.dashboard?.clearPause(session.id);
         return { sent: message, delivery: busy ? (mode === 'steer' ? 'steered into the running turn' : 'queued until it comes to rest') : 'started a turn', status: session.status };
       }),
   ];

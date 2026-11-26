@@ -16,7 +16,7 @@ export {
 // Specific executors
 export { RestApiProviderExecutor } from './RestApiProviderExecutor.js';
 export { ExecutableProviderExecutor } from './ExecutableProviderExecutor.js';
-export { ExpressionProviderExecutor, evaluateCondition } from './ExpressionProviderExecutor.js';
+export { ExpressionProviderExecutor } from './ExpressionProviderExecutor.js';
 
 // Sandbox
 export {

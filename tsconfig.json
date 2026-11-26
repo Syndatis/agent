@@ -34,6 +34,7 @@
     "require": ["tsconfig-paths/register"]
   },
   "references": [
+    { "path": "packages/permissions" },
     { "path": "packages/core" },
     { "path": "packages/server" },
     { "path": "packages/session-view" },

@@ -37,7 +37,9 @@ function startTurn(threadId, text) {
   if (/needs approval/.test(text)) {
     const reqId = ++serverReq;
     pendingServer.set(reqId, (result) => { note('item/completed', { threadId, turnId: id, item: { type: 'agentMessage', id: `ap-${id}`, text: `approval: ${result.decision}` } }); setTimeout(finish, turnMs); });
-    out({ id: reqId, method: 'item/commandExecution/requestApproval', params: { threadId, turnId: id, itemId: 'x', command: 'rm -rf build', cwd: '/w' } });
+    // The legacy request carries the command as an argv array.
+    if (/legacy/.test(text)) out({ id: reqId, method: 'execCommandApproval', params: { conversationId: threadId, callId: 'x', command: ['rm', '-rf', 'build'], cwd: '/w' } });
+    else out({ id: reqId, method: 'item/commandExecution/requestApproval', params: { threadId, turnId: id, itemId: 'x', command: 'rm -rf build', cwd: '/w' } });
   } else setTimeout(finish, turnMs);
 }
 

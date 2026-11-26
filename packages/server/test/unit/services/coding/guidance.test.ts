@@ -19,14 +19,16 @@ function project(files: Record<string, string>): string {
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
 
 describe('codingGuidance: what each CLI is given of AGENTS.md / CLAUDE.md', () => {
-  test('Claude Code with project settings gets AGENTS.md only; read-only gets both', () => {
-    const dir = project({ 'AGENTS.md': '- agents rule\n', 'CLAUDE.md': '- claude rule\n' });
+  test('Claude Code with project settings gets AGENTS.md only; read-only gets all of them', () => {
+    const dir = project({ 'AGENTS.md': '- agents rule\n', 'CLAUDE.md': '- claude rule\n', 'CLAUDE.local.md': '- local rule\n' });
     const write = codingGuidance({ provider: 'claude-code', projectDirectory: dir, access: 'workspace-write' });
     expect(write).toContain('<project-guidance source="AGENTS.md">');
     expect(write).not.toContain('claude rule');
+    expect(write).not.toContain('local rule');
     const readOnly = codingGuidance({ provider: 'claude-code', projectDirectory: dir, access: 'read-only' });
     expect(readOnly).toContain('agents rule');
     expect(readOnly).toContain('claude rule');
+    expect(readOnly).toContain('local rule');
   });
 
   test('Codex gets CLAUDE.md only', () => {

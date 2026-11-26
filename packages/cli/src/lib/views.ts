@@ -5,6 +5,15 @@
  * commands and the session REPL print the same thing.
  */
 import type {
+  ArtifactFiles,
+  ArtifactSummary,
+  DeliverablesList,
+  DiskStatus,
+  HardwareQueueStatus,
+  NativeDefault,
+  RecentDeliverables,
+} from '@syndatis-agent/api-client';
+import type {
   AgentStatusReport,
   ChatGoal,
   DashboardData,
@@ -16,15 +25,6 @@ import chalk from 'chalk';
 
 import { formatBytes } from './attachments.js';
 import { shortTime } from './todo-view.js';
-import type {
-  ArtifactFiles,
-  ArtifactSummary,
-  DeliverablesList,
-  DiskStatus,
-  HardwareQueueStatus,
-  NativeDefault,
-  RecentDeliverables,
-} from './wire-types.js';
 
 /** `3 min`, `1 h 7 min`, `2 d 4 h`. */
 export function formatDuration(ms: number): string {
@@ -187,7 +187,7 @@ export function formatDisk(status: DiskStatus, now: Date = new Date()): string {
 // ---- hardware queue ----
 
 export function formatHardwareQueue(queues: HardwareQueueStatus[]): string {
-  if (queues.length === 0) return 'No resource has been queued for since the server started.\n';
+  if (queues.length === 0) return 'Nothing has been queued for a resource since the server started.\n';
   const out: string[] = [];
   for (const q of queues) {
     out.push(`${chalk.bold(q.resource)}  ${q.inUse} of ${q.capacity} slot${q.capacity === 1 ? '' : 's'} in use`);

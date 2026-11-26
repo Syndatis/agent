@@ -5,11 +5,15 @@
  */
 
 import { readFileSync, statSync } from 'fs';
-import { join, relative, resolve } from 'path';
+import { join, relative } from 'path';
 
+import { searchInWorker, type SearchHit } from '@syndatis-agent/core/lib/regex-search';
+import { getToolAbortSignal } from '@syndatis-agent/core/lib/tool-abort';
 import fastGlob from 'fast-glob';
 
 import type { FindFilesResult, FileMatch } from '../types/index.js';
+
+import { harnessDirectory } from './working-directory.js';
 
 // Wrapper for fast-glob which is a CommonJS module
 const { glob } = fastGlob as { glob: (pattern: string, options: any) => Promise<string[]> };
@@ -49,8 +53,20 @@ export function getFileStats(filePath: string): {
   }
 }
 
+/** Most content matches kept per file. */
+const MAX_MATCHES_PER_FILE = 100;
+/** Files handed to one regex worker. */
+const SCAN_BATCH_FILES = 32;
+/** Characters handed to one regex worker (a larger file goes alone). */
+const SCAN_BATCH_CHARS = 2_000_000;
+
 /**
  * Find files matching a pattern.
+ *
+ * With `contentExpression`, every globbed file is searched until `maxResults`
+ * files match, so a match deep in a large tree is found. The regex runs in a
+ * worker with a time budget, so a pattern that backtracks badly fails the
+ * search instead of blocking the process.
  *
  * @param options - Search options
  * @returns Find files result
@@ -62,72 +78,18 @@ export async function findFiles(options: {
   contentExpression?: string;
   maxResults?: number;
 }): Promise<FindFilesResult> {
-  const {
-    pattern,
-    directory = process.cwd(),
-    excludePattern,
-    contentExpression,
-    maxResults = 100,
-  } = options;
+  const { pattern, directory, excludePattern, contentExpression } = options;
+  const absoluteDir = harnessDirectory(directory);
+  const maxResults = resultLimit(options.maxResults);
+  const regex = contentExpression ? contentRegex(contentExpression) : null;
 
-  const matches: FileMatch[] = [];
-  const absoluteDir = resolve(directory);
-
+  let filePaths: string[];
   try {
-    // Build glob patterns for fast-glob
-    const globPattern = join(absoluteDir, pattern);
-    
-    // Find matching files
-    const filePaths = await glob(globPattern, {
+    filePaths = await glob(join(absoluteDir, pattern), {
       absolute: true,
       onlyFiles: true,
       ignore: excludePattern ? [join(absoluteDir, excludePattern)] : undefined,
     });
-
-    // Limit results
-    const limitedPaths = filePaths.slice(0, maxResults);
-
-    // Process each file
-    for (const filePath of limitedPaths) {
-      const stats = getFileStats(filePath);
-      if (!stats) {
-        continue;
-      }
-
-      const relativePath = relative(absoluteDir, filePath);
-
-      const fileMatch: FileMatch = {
-        path: relativePath,
-        absolutePath: filePath,
-        size: stats.size,
-        lastModified: stats.lastModified,
-      };
-
-      // If content expression provided, check file content
-      if (contentExpression) {
-        const content = readFileSafe(filePath);
-        if (content) {
-          const contentMatches = findContentMatches(content, contentExpression);
-          if (contentMatches.length > 0) {
-            fileMatch.contentMatches = contentMatches;
-            matches.push(fileMatch);
-          }
-        }
-      } else {
-        matches.push(fileMatch);
-      }
-
-      // Stop if we've reached max results
-      if (matches.length >= maxResults) {
-        break;
-      }
-    }
-
-    return {
-      files: matches,
-      count: matches.length,
-      searchDirectory: absoluteDir,
-    };
   } catch {
     return {
       files: [],
@@ -135,26 +97,119 @@ export async function findFiles(options: {
       searchDirectory: absoluteDir,
     };
   }
+
+  const matches: FileMatch[] = [];
+  let truncated = false;
+
+  const toMatch = (filePath: string): FileMatch | null => {
+    const stats = getFileStats(filePath);
+    if (!stats) return null;
+    return {
+      path: relative(absoluteDir, filePath),
+      absolutePath: filePath,
+      size: stats.size,
+      lastModified: stats.lastModified,
+    };
+  };
+
+  if (!regex) {
+    for (const filePath of filePaths) {
+      if (matches.length >= maxResults) {
+        truncated = true;
+        break;
+      }
+      const fileMatch = toMatch(filePath);
+      if (fileMatch) matches.push(fileMatch);
+    }
+  } else {
+    let batch: Array<{ filePath: string; content: string }> = [];
+    let chars = 0;
+    const scan = async (): Promise<void> => {
+      const found = await contentMatches(batch.map((b) => b.content), regex);
+      for (let i = 0; i < batch.length; i++) {
+        if (found[i].length === 0) continue;
+        if (matches.length >= maxResults) {
+          truncated = true;
+          break;
+        }
+        const fileMatch = toMatch(batch[i].filePath);
+        if (!fileMatch) continue;
+        fileMatch.contentMatches = found[i];
+        matches.push(fileMatch);
+      }
+      batch = [];
+      chars = 0;
+    };
+    for (const filePath of filePaths) {
+      const content = readFileSafe(filePath);
+      if (content === null) continue;
+      if (batch.length >= SCAN_BATCH_FILES || (batch.length > 0 && chars + content.length > SCAN_BATCH_CHARS)) {
+        await scan();
+      }
+      if (matches.length >= maxResults) {
+        truncated = true;
+        break;
+      }
+      batch.push({ filePath, content });
+      chars += content.length;
+    }
+    if (batch.length > 0) await scan();
+  }
+
+  return {
+    files: matches,
+    count: matches.length,
+    searchDirectory: absoluteDir,
+    ...(truncated ? { truncated } : {}),
+  };
+}
+
+function resultLimit(value: unknown): number {
+  const n = Math.floor(Number(value));
+  return Number.isFinite(n) && n > 0 ? n : 100;
+}
+
+function contentRegex(expression: string): RegExp {
+  try {
+    return new RegExp(expression, 'g');
+  } catch (error) {
+    throw new Error(`Invalid contentExpression: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 /**
- * Find all matches of a regular expression in text.
+ * The first matches of `regex` in each text, at most MAX_MATCHES_PER_FILE each.
  *
- * @param text - Text to search
- * @param expression - Regular expression pattern (as string)
- * @returns Array of matching strings
+ * One worker call stops once it has collected its limit; texts it did not
+ * reach, and a text it cut short below the per-file cap, are searched again.
  */
-export function findContentMatches(text: string, expression: string): string[] {
-  try {
-    const regex = new RegExp(expression, 'g');
-    const matches: string[] = [];
-    let match;
-    while ((match = regex.exec(text)) !== null) {
-      matches.push(match[0] || '');
+async function contentMatches(texts: string[], regex: RegExp): Promise<string[][]> {
+  const found: string[][] = texts.map(() => []);
+  let start = 0;
+  while (start < texts.length) {
+    const limit = MAX_MATCHES_PER_FILE * (texts.length - start);
+    let hits: SearchHit[];
+    try {
+      hits = await searchInWorker(texts.slice(start), regex, limit, getToolAbortSignal());
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/time budget/.test(message)) {
+        throw new Error(`contentExpression "${regex.source}" exceeded its time budget. Use a literal or a bounded pattern (".{0,200}" rather than ".*").`);
+      }
+      throw error;
     }
-    return matches;
-  } catch {
-    // Invalid regex
-    return [];
+    for (const hit of hits) {
+      const list = found[start + hit.line - 1];
+      if (list.length < MAX_MATCHES_PER_FILE) list.push(hit.match);
+    }
+    if (hits.length <= limit) break;
+    const last = start + hits[hits.length - 1].line - 1;
+    if (found[last].length >= MAX_MATCHES_PER_FILE) {
+      start = last + 1;
+    } else {
+      found[last] = [];
+      start = last;
+    }
   }
+  return found;
 }

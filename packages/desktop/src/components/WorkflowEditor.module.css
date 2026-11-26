@@ -30,15 +30,23 @@
 }
 
 .toolbarButton {
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-  border: 1px solid var(--border-color);
-  padding: 5px 12px;
-  border-radius: var(--radius-md);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--control-h);
+  box-sizing: border-box;
+  background: var(--btn-secondary-bg);
+  color: var(--btn-secondary-text);
+  border: 1px solid var(--btn-secondary-border);
+  padding: 0 14px;
+  border-radius: var(--control-radius);
   cursor: pointer;
-  font-size: var(--fs-sm);
-  font-weight: 600;
+  font-family: inherit;
+  font-size: var(--btn-font-size);
+  font-weight: var(--btn-font-weight);
   white-space: nowrap;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
 }
 
 .toolbarButton:disabled {
@@ -47,16 +55,21 @@
 }
 
 .toolbarButton:hover:not(:disabled) {
-  background: var(--bg-tertiary);
+  background: var(--btn-secondary-bg-hover);
+  border-color: var(--btn-secondary-border-hover);
 }
 
+/* It was a blue button with dark text: the app's primary is the brand orange. */
 .toolbarPrimary {
-  background: #1f6feb;
-  border-color: var(--primary);
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+  font-weight: 700;
 }
 
 .toolbarPrimary:hover:not(:disabled) {
-  background: var(--primary);
+  background: var(--btn-primary-bg-hover);
+  border-color: var(--btn-primary-bg-hover);
 }
 
 .body {

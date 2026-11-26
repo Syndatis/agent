@@ -146,8 +146,7 @@ export const MAX_SPAWNED_WORKFLOW_TOOL_ROUNDS = 256;
  * Automatic tool rounds one state visit of a workflow spawned by an
  * UNLIMITED caller (a persona subagent) may use. The caller's own turn stays
  * unbounded — a reviewer can legitimately need hundreds of calls — but a
- * single workflow state that will not stop must be, or nothing ends it: one
- * ran 253 rounds of `memory_set` in a state before a human pulled the plug.
+ * single workflow state that will not stop must be, or nothing ends it.
  */
 export const SPAWNED_WORKFLOW_STATE_TOOL_ROUNDS = 150;
 
@@ -254,9 +253,7 @@ export interface SpawnWorkflowOptions {
    * The connection the child's own states run on when they name none, and
    * the one a `parallel: true` Foreach sizes its batches from
    * (`maxParallel`). Without it a parallel loop silently degrades to
-   * sequential — which every persona-launched workflow did: the 260 sources
-   * of one internet-researcher run went one at a time on a connection that
-   * allows three.
+   * sequential.
    */
   defaultConnection?: ConnectionConfig;
   /**
@@ -264,7 +261,7 @@ export interface SpawnWorkflowOptions {
    * A shared executor otherwise hands its first state the caller's whole
    * conversation, ending in the caller's unanswered tool call, and a
    * `retain` workflow carries on with the caller's task rather than its own
-   * prompt: an ad-hoc state told to `Run: echo hello` made the chat's commit.
+   * prompt.
    */
   freshHistory?: boolean;
 }

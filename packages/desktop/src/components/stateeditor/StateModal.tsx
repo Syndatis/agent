@@ -15,6 +15,8 @@ import type {
 } from '@syndatis-agent/core/types';
 import React, { useState, useCallback, useEffect } from 'react';
 
+import { DelimitedInput, formatCommaList, parseCommaList } from '../DelimitedInput';
+import ModalBackdrop from '../ModalBackdrop';
 import Select from '../Select';
 import styles from '../StateEditor.module.css';
 
@@ -142,36 +144,29 @@ function getDefaultStateData(type: StateType, name: string): StateConfig {
 }
 
 interface WorkflowStateModalProps {
-  isOpen: boolean;
   onClose: () => void;
-  onSave: (data: StateConfig) => void;
-  initialData?: StateConfig;
+  /** Applies the edited state; a rejection keeps the modal open with the reason shown. */
+  onSave: (data: StateConfig) => Promise<void>;
+  initialData: StateConfig;
   existingStates?: string[];
   allowTrustedExpressions?: boolean;
 }
 
 export const WorkflowStateModal: React.FC<WorkflowStateModalProps> = ({
-  isOpen,
   onClose,
   onSave,
   initialData,
   existingStates = [],
   allowTrustedExpressions = false,
 }) => {
-  const [stateData, setStateData] = useState<StateConfig>(() =>
-    initialData || getDefaultStateData('SimpleTask', `State_${Date.now()}`)
-  );
+  const [stateData, setStateData] = useState<StateConfig>(initialData);
   const [activeTab, setActiveTab] = useState<'basic' | 'config' | 'advanced'>('basic');
   const [errors, setErrors] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
 
-  // Reset state data when initialData changes
   useEffect(() => {
-    if (initialData) {
-      setStateData(initialData);
-    } else {
-      setStateData(getDefaultStateData('SimpleTask', `State_${Date.now()}`));
-    }
-  }, [initialData, isOpen]);
+    setStateData(initialData);
+  }, [initialData]);
 
   const handleTypeChange = useCallback((newType: StateType) => {
     setStateData((prev) => {
@@ -272,23 +267,26 @@ export const WorkflowStateModal: React.FC<WorkflowStateModalProps> = ({
     return errs.length === 0;
   }, [stateData]);
 
-  const handleSave = useCallback(() => {
-    if (validate()) {
-      onSave(stateData);
+  const handleSave = useCallback(async () => {
+    if (!validate()) return;
+    setSaving(true);
+    try {
+      await onSave(stateData);
       onClose();
+    } catch (err) {
+      setErrors([err instanceof Error ? err.message : 'The state could not be saved']);
+      setSaving(false);
     }
   }, [validate, stateData, onSave, onClose]);
 
-  if (!isOpen) return null;
-
   return (
-    <div className={styles.modalBackdrop}>
-      <div className={styles.workflowStateModal}>
-        <button className={styles.modalClose} onClick={onClose}>
+    <ModalBackdrop className={styles.modalBackdrop}>
+      <div className={styles.workflowStateModal} role="dialog" aria-modal="true" aria-label={`Edit state ${initialData.name}`}>
+        <button className={styles.modalClose} onClick={onClose} aria-label="Close" title="Close">
           &times;
         </button>
 
-        <h3>{initialData ? `Edit State: ${stateData.name}` : 'Create New State'}</h3>
+        <h3>{`Edit State: ${stateData.name}`}</h3>
 
         {/* Tab navigation */}
         <div className={styles.modalTabs}>
@@ -638,17 +636,11 @@ export const WorkflowStateModal: React.FC<WorkflowStateModalProps> = ({
               <>
                 <label>
                   Output Parameters (comma-separated):
-                  <input
-                    type="text"
-                    value={(stateData as EndStateConfig).outputParams?.join(', ') || ''}
-                    onChange={(e) =>
-                      updateStateData<EndStateConfig>({
-                        outputParams: e.target.value
-                          .split(',')
-                          .map((p) => p.trim())
-                          .filter((p) => p.length > 0),
-                      })
-                    }
+                  <DelimitedInput<string[]>
+                    value={(stateData as EndStateConfig).outputParams ?? []}
+                    parse={parseCommaList}
+                    format={formatCommaList}
+                    onChange={(outputParams) => updateStateData<EndStateConfig>({ outputParams })}
                     placeholder="param1, param2, param3"
                   />
                 </label>
@@ -680,7 +672,8 @@ export const WorkflowStateModal: React.FC<WorkflowStateModalProps> = ({
                 options={[
                   { value: 'retain', label: 'Retain (keep history)' },
                   { value: 'clear', label: 'Clear (start fresh)' },
-                  { value: 'spawn', label: 'Spawn (isolated subagent)' },
+                  // `spawn` isolates nothing: the runtime runs it as `retain`. Offered only to a state that has it.
+                  ...(stateData.historyMode === 'spawn' ? [{ value: 'spawn', label: 'Spawn (runs as Retain)' }] : []),
                 ]}
               />
             </label>
@@ -701,7 +694,7 @@ export const WorkflowStateModal: React.FC<WorkflowStateModalProps> = ({
               Max Retries:
               <input
                 type="number"
-                value={stateData.maxRetries || ''}
+                value={stateData.maxRetries ?? ''}
                 onChange={(e) =>
                   updateStateData({
                     maxRetries: e.target.value ? parseInt(e.target.value, 10) : undefined,
@@ -716,7 +709,7 @@ export const WorkflowStateModal: React.FC<WorkflowStateModalProps> = ({
               Timeout (ms):
               <input
                 type="number"
-                value={stateData.timeout || ''}
+                value={stateData.timeout ?? ''}
                 onChange={(e) =>
                   updateStateData({
                     timeout: e.target.value ? parseInt(e.target.value, 10) : undefined,
@@ -731,14 +724,12 @@ export const WorkflowStateModal: React.FC<WorkflowStateModalProps> = ({
 
         {/* Action buttons */}
         <div className={styles.modalActions}>
-          <button onClick={handleSave} className={styles.primaryButton}>
-            {initialData ? 'Update' : 'Create'}
+          <button onClick={() => void handleSave()} className={styles.primaryButton} disabled={saving}>
+            {saving ? 'Updating…' : 'Update'}
           </button>
-          <button onClick={onClose}>Cancel</button>
+          <button onClick={onClose} disabled={saving}>Cancel</button>
         </div>
       </div>
-    </div>
+    </ModalBackdrop>
   );
 };
-
-export default WorkflowStateModal;

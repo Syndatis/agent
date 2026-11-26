@@ -1,7 +1,6 @@
 import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { configId } from '../../src/lib/config-ids';
 import { ServerClient } from '../../src/lib/server-client';
 
 interface Sent {
@@ -49,7 +48,7 @@ describe('connections through the server', () => {
       'POST /api/connections/import': () => jsonResponse({ connection }, 201),
     });
     const c = client();
-    await expect(c.listConnectionConfigs()).resolves.toEqual([connection]);
+    await expect(c.listConnections()).resolves.toEqual([connection]);
     await c.createConnection(connection);
     await expect(c.updateConnection('local-abc123', { model: 'qwen' })).resolves.toMatchObject({ model: 'qwen' });
     await expect(c.setConnectionActive('local-abc123', false)).resolves.toMatchObject({ active: false });
@@ -102,25 +101,17 @@ describe('personas through the server', () => {
       'DELETE /api/personas/none': notFound,
     });
     const c = client();
-    await expect(c.listPersonaConfigs()).resolves.toEqual([persona]);
+    await expect(c.listPersonas()).resolves.toEqual([persona]);
     await expect(c.findPersona('reviewer-abc123')).resolves.toEqual(persona);
     await c.createPersona({ ...persona, systemPrompt: 'Review carefully.' });
-    await c.updatePersona('reviewer-abc123', { description: '', connectionId: '' });
+    await c.updatePersona('reviewer-abc123', { description: null, connectionId: null });
     await expect(c.getPersonaPrompt('reviewer-abc123')).resolves.toBe('Review carefully.');
     await expect(c.getPersonaPrompt('none')).resolves.toBeNull();
     await expect(c.duplicatePersona('reviewer-abc123')).resolves.toMatchObject({ id: 'copy' });
     await expect(c.deletePersona('reviewer-abc123')).resolves.toBe(true);
     await expect(c.deletePersona('none')).resolves.toBe(false);
     expect(sent.find((s) => s.method === 'POST' && s.path === '/api/personas')?.body).toMatchObject({ systemPrompt: 'Review carefully.' });
-    // An emptied field is sent empty, so the server clears it rather than keeping the old value.
-    expect(sent.find((s) => s.method === 'PUT')?.body).toEqual({ description: '', connectionId: '' });
-  });
-});
-
-describe('configId', () => {
-  it('makes the slug-and-hash ids core makes', () => {
-    expect(configId('My Local Model!', 0)).toMatch(/^my-local-model-[0-9a-f]{6}$/);
-    expect(configId('x', 1)).not.toBe(configId('x', 2));
-    expect(() => configId('  ')).toThrow('name is required');
+    // An emptied field is sent as null, so the server removes it rather than keeping the old value.
+    expect(sent.find((s) => s.method === 'PUT')?.body).toEqual({ description: null, connectionId: null });
   });
 });

@@ -15,10 +15,23 @@
  * tools — they must NOT be added to an LLMExecutor's tool list. Use
  * this provider variant from a Foreach.collectionProvider,
  * Decision.decisionProvider, or wrap inside ValidatorConfig.
+ *
+ * Each call is reviewed by the permission gate of the session that runs
+ * the workflow (core's `authorizeToolCall`), as a native tool call would
+ * be, and runs in the provider context's working directory.
+ *
+ * Substitution does not quote: a `${param}` inside `command` (run_and_report,
+ * build, lint) becomes shell syntax. Pass values that may hold untrusted
+ * text in `args` (or lint's `target`), which reach the command as separate
+ * literal arguments.
  */
 
+import { substituteExpressions } from '@syndatis-agent/core/agents/workflow-expressions';
 import { substituteMemoryRefs } from '@syndatis-agent/core/agents/workflow-memory';
 import type { Tool } from '@syndatis-agent/core/classes/LLMExecutor';
+import { runWithToolAbortSignal } from '@syndatis-agent/core/lib/tool-abort';
+import { authorizeToolCall } from '@syndatis-agent/core/lib/tool-permissions';
+import { runWithWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import {
   BaseProviderExecutor,
   ProviderExecutorFactory,
@@ -31,7 +44,6 @@ import type {
   ProviderContext,
   ProviderResult,
 } from '@syndatis-agent/core/types/provider';
-import { substituteParams } from '@syndatis-agent/core/types/provider';
 
 import { getAllTools } from '../tools/index.js';
 
@@ -48,27 +60,25 @@ function getToolIndex(): Map<string, Tool> {
 }
 
 /**
- * Recursively substitute `${paramName}` and `$memory("key")` in any
- * string value inside an args object. Non-string leaves are passed
- * through untouched. Memory substitution is skipped when no memory
- * is supplied (e.g. CLI test paths without a live agent).
+ * Recursively substitute `${...}` and `$memory("key")` in any string value
+ * inside an args object. A placeholder may be an expression
+ * (`${current_month.file}`), evaluated in the workflow's expression sandbox
+ * as a prompt's are. Non-string leaves are passed through untouched. Memory
+ * substitution is skipped when no memory is supplied (e.g. CLI test paths
+ * without a live agent).
  */
-function substituteArgs(
-  value: unknown,
-  params: Map<string, unknown>,
-  memory: ProviderContext['memory'],
-): unknown {
+async function substituteArgs(value: unknown, context: ProviderContext): Promise<unknown> {
   if (typeof value === 'string') {
-    const withParams = substituteParams(value, params);
-    return memory ? substituteMemoryRefs(withParams, memory) : withParams;
+    const withParams = await substituteExpressions(value, context.params, { trusted: context.allowTrusted, memory: context.memory });
+    return context.memory ? substituteMemoryRefs(withParams, context.memory) : withParams;
   }
   if (Array.isArray(value)) {
-    return value.map((v) => substituteArgs(v, params, memory));
+    return Promise.all(value.map((v) => substituteArgs(v, context)));
   }
   if (value && typeof value === 'object') {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = substituteArgs(v, params, memory);
+      out[k] = await substituteArgs(v, context);
     }
     return out;
   }
@@ -95,16 +105,6 @@ function parseToolOutput(raw: string, parser: 'json' | 'text' | undefined): unkn
 }
 
 export class HarnessProviderExecutor extends BaseProviderExecutor<HarnessProvider> {
-  validate(provider: HarnessProvider): string | null {
-    if (!provider.tool || typeof provider.tool !== 'string') {
-      return 'harness provider requires a "tool" string';
-    }
-    if (!getToolIndex().has(provider.tool)) {
-      return `Unknown harness tool '${provider.tool}'. Available: ${Array.from(getToolIndex().keys()).join(', ')}`;
-    }
-    return null;
-  }
-
   async execute(provider: HarnessProvider, context: ProviderContext): Promise<ProviderResult> {
     const tool = getToolIndex().get(provider.tool);
     if (!tool) {
@@ -113,10 +113,15 @@ export class HarnessProviderExecutor extends BaseProviderExecutor<HarnessProvide
       );
     }
 
-    const args = (substituteArgs(provider.args ?? {}, context.params, context.memory) ?? {}) as Record<string, unknown>;
+    const args = ((await substituteArgs(provider.args ?? {}, context)) ?? {}) as Record<string, unknown>;
 
     try {
-      const raw = await tool.executor(args);
+      const permission = await authorizeToolCall({ name: tool.name, arguments: args }, tool, context.abortSignal);
+      if (!permission.allowed) {
+        return failureResult(`[permissions] ${permission.reason ?? `Harness tool '${provider.tool}' was denied by permissions.`}`);
+      }
+      const run = () => runWithWorkingDirectory(context.workingDirectory, () => tool.executor(args));
+      const raw = await (context.abortSignal ? runWithToolAbortSignal(context.abortSignal, run) : run());
       const data = parseToolOutput(typeof raw === 'string' ? raw : JSON.stringify(raw), provider.outputParser);
       return successResult(data);
     } catch (err) {

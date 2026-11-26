@@ -1,21 +1,21 @@
 /* On the corner of the icon button, ringed in the rail colour so it reads as a separate mark. */
-.badge, .errorBadge { position: absolute; top: -4px; right: -4px; min-width: 16px; box-sizing: border-box; text-align: center; font-size: 10px; line-height: 1.2; border-radius: 1em; padding: 0.1em 0.45em; background: var(--color-primary, #4666bc); color: white; box-shadow: 0 0 0 2px var(--bg-sidebar); pointer-events: none; }
-.errorBadge { background: #aa3434; }
+.badge, .errorBadge { position: absolute; top: -4px; right: -4px; min-width: 16px; box-sizing: border-box; text-align: center; font-size: 10px; line-height: 1.2; border-radius: 1em; padding: 0.1em 0.45em; background: var(--primary); color: var(--on-primary); font-weight: 700; box-shadow: 0 0 0 2px var(--bg-sidebar); pointer-events: none; }
+.errorBadge { background: var(--danger); color: var(--text-inverse); }
 /* In document.body, beside the sidebar: above the main pane and its overlays (1000), below dialogs (1100). */
-.panel { position: fixed; z-index: 1050; width: min(340px, calc(100vw - 16px)); max-height: min(65vh, calc(100vh - 16px)); overflow: auto; padding: 12px 14px; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); color: var(--text-primary); box-shadow: 0 8px 24px rgba(18, 34, 43, 0.22); font-size: 14px; text-align: left; }
+.panel { position: fixed; z-index: 1050; width: min(340px, calc(100vw - 16px)); max-height: min(65vh, calc(100vh - 16px)); overflow: auto; padding: 12px 14px; border: 1px solid var(--border-color); border-radius: var(--radius-lg); background: var(--bg-primary); color: var(--text-primary); box-shadow: var(--shadow-lg); font-size: var(--fs-md); text-align: left; }
 .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.markAll { padding: 4px 10px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-secondary); color: var(--text-secondary); font: inherit; font-size: 12px; cursor: pointer; }
+.markAll { min-height: var(--control-h-sm); padding: 0 10px; border: 1px solid var(--btn-secondary-border); border-radius: var(--control-radius); background: var(--btn-secondary-bg); color: var(--text-secondary); font: inherit; font-size: var(--fs-sm); font-weight: 600; cursor: pointer; }
 .markAll:hover:not(:disabled) { border-color: var(--border-hover); color: var(--text-primary); }
 .markAll:disabled { opacity: 0.5; cursor: default; }
 .empty { margin: 10px 0 0; color: var(--text-secondary); }
 .row { display: flex; align-items: flex-start; gap: 4px; border-top: 1px solid var(--border-light); margin-top: 8px; padding-top: 8px; }
-.open { display: flex; flex: 1; flex-direction: column; gap: 3px; min-width: 0; padding: 4px 6px; border: none; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.open { display: flex; flex: 1; flex-direction: column; gap: 3px; min-width: 0; padding: 4px 6px; border: none; border-radius: var(--radius-sm); background: none; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .open:hover { background: var(--bg-hover); }
 .open strong { font-weight: 600; color: var(--text-primary); }
 .meta { font-size: 0.8rem; color: var(--text-secondary); }
 .failed { font-size: 0.8rem; color: var(--error-text); }
-.dismiss { padding: 2px 8px; border: none; border-radius: 6px; background: none; color: var(--text-muted); font-size: 18px; line-height: 1.2; cursor: pointer; }
+.dismiss { padding: 2px 8px; border: none; border-radius: var(--radius-sm); background: none; color: var(--text-muted); font-size: 18px; line-height: 1.2; cursor: pointer; }
 .dismiss:hover { background: var(--bg-hover); color: var(--text-primary); }
-.link { margin-top: 10px; padding: 0; border: none; background: none; color: var(--primary); font: inherit; cursor: pointer; }
+.link { margin-top: 10px; padding: 0; border: none; background: none; color: var(--primary-dark); font: inherit; font-weight: 600; cursor: pointer; }
 .link:hover { text-decoration: underline; }
 .status { margin: 10px 0 0; color: var(--error-text); }

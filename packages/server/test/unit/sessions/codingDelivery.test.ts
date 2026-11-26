@@ -72,6 +72,29 @@ describe('a message to a busy CLI chat', () => {
     expect(events.filter((e) => e.type === 'message_unqueued').map((e) => (e.data as Record<string, unknown>).reason)).toEqual(['stopped']);
   });
 
+  it("messages sent while the run is still starting reach the CLI after the run's own prompt", async () => {
+    const seen: CodingInputItem[] = [];
+    const { session } = await make('claude-code', cliRunner(seen));
+    let releasePrep: (() => void) | undefined;
+    const prepare = (session as any).prepareOne.bind(session);
+    vi.spyOn(session as any, 'prepareOne').mockImplementationOnce(async (content: unknown) => {
+      await new Promise<void>((resolve) => { releasePrep = resolve; });
+      return prepare(content);
+    });
+    const running = session.sendMessage('fix X');
+    await vi.waitFor(() => expect(releasePrep).toBeDefined());
+    expect(session.status).toBe('running');
+    const steer = session.sendMessage('and also Y', undefined, { delivery: 'steer' });
+    const queued = session.sendMessage('then Z', undefined, { delivery: 'queue' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    releasePrep!();
+    await Promise.all([steer, queued]);
+    await vi.waitFor(() => expect(seen).toHaveLength(3));
+    expect(seen.map((item) => item.text.split('\n')[0])).toEqual(['fix X', 'and also Y', 'then Z']);
+    session.interrupt();
+    await running;
+  });
+
   it('Codex: a queued message can be taken back while the runner holds it', async () => {
     const seen: CodingInputItem[] = [];
     const { session } = await make('codex', cliRunner(seen));

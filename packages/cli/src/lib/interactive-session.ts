@@ -26,6 +26,8 @@ import {
 
 interface AgentRunner {
   run(options: ChatOptions): Promise<ChatResult>;
+  /** Stop what the runner started (the OpenCode server). */
+  shutdown?(): Promise<void>;
 }
 
 export class InteractiveSession {
@@ -44,8 +46,6 @@ export class InteractiveSession {
   private initialPrompt: string | undefined;
 
   private term: any;
-  private outputLines: string[] = [];
-  private maxHistory: number = 500;
 
   constructor(options?: Partial<InteractiveSessionOptions>) {
     this.term = termkit.terminal;
@@ -73,7 +73,7 @@ export class InteractiveSession {
   async start(): Promise<void> {
     this.term.hideCursor(true);
     this.term.grabInput(false);
-    process.on('SIGINT', () => this.shutdown());
+    process.on('SIGINT', () => void this.shutdown());
 
     this.printWelcome();
 
@@ -83,10 +83,12 @@ export class InteractiveSession {
     }
 
     await this.inputLoop();
-    this.shutdown();
+    await this.shutdown();
   }
 
-  private shutdown(): void {
+  private async shutdown(): Promise<void> {
+    // The OpenCode server a runner started is a child of this process.
+    await Promise.all([...this.runners.values()].map((runner) => runner.shutdown?.().catch(() => undefined)));
     this.term.hideCursor(false);
     this.term.grabInput(false);
     this.term.processExit(0);
@@ -97,12 +99,7 @@ export class InteractiveSession {
     const lines = this.wrapText(line, maxWidth);
     
     for (const l of lines) {
-      this.outputLines.push(l);
       this.term(l + '\n');
-    }
-
-    while (this.outputLines.length > this.maxHistory) {
-      this.outputLines.shift();
     }
   }
 
@@ -459,13 +456,9 @@ Be concise but include important details like file paths, goals, and decisions m
       if (options.systemPrompt) this.coreExecutor.setSystemPrompt(options.systemPrompt);
       if (options.model) this.coreExecutor.setModel(options.model);
 
-      // Render reasoning + tool calls + content inline through the
-      // shared streaming renderer. Writes go straight to stdout — the
-      // earlier "buffer + replay via addOutput" path double-printed
-      // every newline-terminated chunk and left fragmented tail
-      // artifacts visible at end-of-turn. Terminal scrollback already
-      // preserves the streamed output; the REPL's outputLines history
-      // is only used by /v rewrap, which doesn't replay tokens.
+      // Render reasoning, tool calls and content inline through the shared
+      // streaming renderer, straight to stdout: routing tokens through
+      // addOutput would break lines at every chunk.
       const renderer = new StreamingRenderer(this.coreExecutor, {
         showReasoning: shouldShowReasoning(),
       });

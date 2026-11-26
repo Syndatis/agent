@@ -1,12 +1,12 @@
 .panel { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.heading h3 { margin: 0; font-size: 14px; font-weight: 700; color: var(--text-primary); }
+.heading h3 { margin: 0; font-size: var(--fs-md); font-weight: 700; color: var(--text-primary); }
 
-.panel button { cursor: pointer; flex: none; border-radius: 6px; padding: 5px 10px; border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-primary); font: inherit; font-size: 12px; }
-.panel button:hover { border-color: var(--primary); background: var(--bg-hover); }
+.panel button { cursor: pointer; flex: none; min-height: var(--control-h-sm); border-radius: var(--control-radius); padding: 0 10px; border: 1px solid var(--btn-secondary-border); background: var(--btn-secondary-bg); color: var(--btn-secondary-text); font: inherit; font-size: var(--btn-font-size); font-weight: var(--btn-font-weight); }
+.panel button:hover { border-color: var(--btn-secondary-border-hover); background: var(--btn-secondary-bg-hover); }
 .panel button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 
-.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border: 1px solid var(--border-color); border-radius: 8px; background: var(--bg-primary); overflow: hidden; }
+.list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-primary); box-shadow: var(--shadow-sm); overflow: hidden; }
 .row { display: flex; align-items: center; gap: 10px; padding: 8px 12px; min-width: 0; }
 .row + .row { border-top: 1px solid var(--border-light); }
 .row:hover { background: var(--bg-hover); }
@@ -18,7 +18,7 @@
 .meta { color: var(--text-secondary); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .caption { margin: 0; color: var(--text-secondary); font-size: 12px; }
-.empty { margin: 0; padding: 14px; text-align: center; color: var(--text-secondary); font-size: 12px; border: 1px dashed var(--border-hover); border-radius: 8px; background: var(--bg-primary); }
-.error { margin: 0; padding: 8px 12px; color: var(--error-text); background: var(--error-bg); font-size: 12px; border-radius: 6px; }
+.empty { margin: 0; padding: 14px; text-align: center; color: var(--text-secondary); font-size: 12px; border: 1px dashed var(--border-hover); border-radius: var(--radius-md); background: var(--bg-primary); }
+.error { margin: 0; padding: 8px 12px; color: var(--error-text); background: var(--error-bg); font-size: 12px; border-radius: var(--radius-sm); }
 /* "The newest 8 of 40." with its Show all / Show fewer button. */
 .more { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }

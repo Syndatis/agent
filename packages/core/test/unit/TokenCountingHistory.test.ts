@@ -45,14 +45,6 @@ class MockTokenService implements TokenService {
     return total;
   }
 
-  supportsModel(_model: string): boolean {
-    return true;
-  }
-
-  getMaxContextSize(_model: string): number | null {
-    return 4096;
-  }
-
   getRoleTokenOverhead(role: string): number {
     const overheads: Record<string, number> = {
       'system': 3,
@@ -128,14 +120,6 @@ class TestLLMExecutor extends BaseLLMExecutor {
   // Expose protected methods for testing
   async testComputeTokenUsageFromHistory(input: HistoryTokenComputationInput): Promise<TokenUsage> {
     return await this.computeTokenUsageFromHistory(input);
-  }
-
-  testIsInputMessage(message: Message): boolean {
-    return this.isInputMessage(message);
-  }
-
-  testIsOutputMessage(message: Message): boolean {
-    return this.isOutputMessage(message);
   }
 
   async testCountTokensForSystemAndTools(
@@ -278,36 +262,6 @@ describe("Token Counting History Algorithm - Unit Tests", () => {
       const usage = await executor.testComputeTokenUsageFromHistory(input);
 
       expect(usage.percentageOfMax).toBe(12); // (4 + 8) / 100 * 100 = 12%
-    });
-  });
-
-  describe("Role-based Message Classification", () => {
-    it("should correctly classify input messages", () => {
-      const inputMessages: Message[] = [
-        { role: "system", content: "System" },
-        { role: "user", content: "User" },
-        { role: "tool", tool_call_id: "test", content: "Tool" },
-        { role: "developer", content: "Developer" }
-      ];
-
-      inputMessages.forEach(message => {
-        expect(executor.testIsInputMessage(message)).toBe(true);
-        expect(executor.testIsOutputMessage(message)).toBe(false);
-      });
-    });
-
-    it("should correctly classify output messages", () => {
-      const outputMessage: Message = { role: "assistant", content: "Assistant" };
-      
-      expect(executor.testIsInputMessage(outputMessage)).toBe(false);
-      expect(executor.testIsOutputMessage(outputMessage)).toBe(true);
-    });
-
-    it("should handle unknown roles gracefully", () => {
-      const unknownMessage: Message = { role: "unknown" as any, content: "Unknown" };
-      
-      expect(executor.testIsInputMessage(unknownMessage)).toBe(false);
-      expect(executor.testIsOutputMessage(unknownMessage)).toBe(false);
     });
   });
 
@@ -666,8 +620,6 @@ describe("Token Counting History Algorithm - Unit Tests", () => {
       const errorTokenService = {
         countTokens: vi.fn().mockResolvedValue(5), // Provide fallback value instead of error
         countTokensForMessages: vi.fn().mockResolvedValue(10), // Provide fallback value
-        supportsModel: vi.fn().mockReturnValue(true),
-        getMaxContextSize: vi.fn().mockReturnValue(4096),
         getRoleTokenOverhead: vi.fn().mockReturnValue(2),
         estimateWithCondensing: vi.fn().mockResolvedValue({
           estimatedTokens: 15,

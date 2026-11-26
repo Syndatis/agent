@@ -88,6 +88,7 @@ function makeFakeAgent(memory = new WorkflowMemory()) {
     memory,
     getWorkflowMemory: () => memory,
     isInterrupted: () => false,
+    getAbortSignal: () => new AbortController().signal,
     registerInterruptChild: () => {},
     unregisterInterruptChild: () => {},
   } as any;
@@ -237,6 +238,63 @@ describe('parallel Foreach dispatch', () => {
     }
     const failures = JSON.parse(String(params.get('__foreach_scan_failures')));
     expect(failures).toEqual([{ index: 2, error: 'element 2 exploded' }]);
+  });
+
+  it('fails the state when every element fails, and forgets an earlier pass\'s failures', async () => {
+    const foreach = makeForeach();
+    const factory = makeFactory(makeGraph(foreach), CONN);
+    (factory as any).runChildGraph = vi.fn(async () => {
+      throw new Error('connection deactivated');
+    });
+    const params = new Map<string, unknown>([['__foreach_scan_failures', '[{"index":0,"error":"old"}]']]);
+    const { run } = entryActionOf(factory, foreach);
+    await expect(run(params, makeFakeAgent())).rejects.toThrow(/every element failed.*connection deactivated/);
+    expect(params.has('__foreach_scan_failures')).toBe(false);
+  });
+
+  it('is no wider than the connections the worker states name', async () => {
+    const { ConnectionService } = await import('../../src/services/ConnectionService.js');
+    (ConnectionService.getConnection as any).mockImplementation(async (id: string) =>
+      id === 'narrow' ? { ...CONN, id: 'narrow', maxParallel: 2 } : null);
+    const foreach = makeForeach();
+    const graph = makeGraph(foreach);
+    (graph.states[1] as any).connectionId = '${workerConnection}';
+    const factory = makeFactory(graph, { ...CONN, maxParallel: 8 });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    (factory as any).runChildGraph = vi.fn(async () => {
+      inFlight++;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((r) => setTimeout(r, 5));
+      inFlight--;
+      return {};
+    });
+    const { run } = entryActionOf(factory, foreach);
+    await run(new Map([['workerConnection', 'narrow']]), makeFakeAgent());
+    expect(maxInFlight).toBe(2);
+  });
+
+  it('follows HumanInTheLoop options into the worker subgraph and rewires those leading back', () => {
+    const foreach = makeForeach();
+    const graph = makeGraph(foreach);
+    graph.states[1] = {
+      type: 'HumanInTheLoop', name: 'work', description: 'ask', prompt: 'keep ${source}?',
+      options: [
+        { name: 'review', label: 'Review', transition: 'review' },
+        { name: 'skip', label: 'Skip', transition: foreach.name },
+      ],
+    } as StateGraphConfig['states'][number];
+    graph.states.push({
+      type: 'SimpleTask', name: 'review', description: 'r', prompt: 'review', abilities: [],
+      transitions: [{ name: 'next', target: foreach.name }],
+    } as StateGraphConfig['states'][number]);
+    const factory = makeFactory(graph, CONN);
+    const worker = (factory as any).extractWorkerSubgraph(foreach) as StateGraphConfig;
+    const end = `__foreach_${foreach.name}_done`;
+    expect(worker.states.map((st) => st.name)).toEqual(['work', 'review', end]);
+    const hitl = worker.states[0] as any;
+    expect(hitl.options.map((o: any) => o.transition)).toEqual(['review', end]);
+    expect((worker.states[1] as any).transitions[0].target).toBe(end);
   });
 
   it('degrades to sequential when no connection provides a width', async () => {

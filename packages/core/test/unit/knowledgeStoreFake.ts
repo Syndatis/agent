@@ -1,8 +1,7 @@
 /**
  * An in-memory stand-in for Grizabella with the semantics the knowledge base
  * relies on: exact-match `findObjects`, relations, and a bag-of-words
- * "embedding" for `findSimilar` that honours the SQL-style predicate the base
- * builds (`k = 'v' AND k IN ('a','b')`).
+ * "embedding" for `findSimilar`.
  */
 import type {
   KnowledgeStore,
@@ -45,8 +44,14 @@ export class InMemoryKnowledgeStore implements KnowledgeStore {
     this.objectTypes.set(def.name, def);
   }
 
+  async listRelationTypes(): Promise<string[]> {
+    this.tick('listRelationTypes');
+    return [...this.relationTypes.keys()];
+  }
+
   async createRelationType(def: StoreRelationTypeDef): Promise<void> {
     this.tick('createRelationType');
+    if (this.relationTypes.has(def.name)) throw new Error(`Relation type ${def.name} already exists`);
     this.relationTypes.set(def.name, def);
   }
 
@@ -107,15 +112,15 @@ export class InMemoryKnowledgeStore implements KnowledgeStore {
     return query.limit ? out.slice(0, query.limit) : out;
   }
 
-  async findSimilar(embeddingName: string, queryText: string, limit: number, filterCondition?: string): Promise<StoreObject[]> {
+  async findSimilar(embeddingName: string, queryText: string, limit: number): Promise<StoreObject[]> {
     this.tick('findSimilar');
     if (this.similarityBroken) throw new Error('embeddings unavailable');
     const def = this.embeddings.get(embeddingName);
-    if (!def) throw new Error(`Unknown embedding ${embeddingName}`);
-    const predicate = parsePredicate(filterCondition);
+    // Grizabella's wording for an embedding definition it does not have.
+    if (!def) throw new Error(`EmbeddingDefinition '${embeddingName}' not found.`);
     const q = bag(queryText);
     return [...this.objects.values()]
-      .filter((o) => o.object_type_name === def.object_type_name && predicate(o.properties))
+      .filter((o) => o.object_type_name === def.object_type_name)
       .map((o) => ({ o, score: cosine(q, bag(String(o.properties[def.source_property_name] ?? ''))) }))
       .filter(({ score }) => score > 0)
       .sort((a, b) => b.score - a.score)
@@ -150,26 +155,6 @@ function cosine(a: Map<string, number>, b: Map<string, number>): number {
   }
   for (const c of b.values()) nb += c * c;
   return na && nb ? dot / Math.sqrt(na * nb) : 0;
-}
-
-/** `k = 'v' AND k IN ('a','b')` → a predicate over properties. */
-function parsePredicate(condition: string | undefined): (props: Record<string, unknown>) => boolean {
-  if (!condition?.trim()) return () => true;
-  const clauses = condition.split(/\s+AND\s+/i).map((clause) => {
-    const eq = clause.match(/^\s*(\w+)\s*=\s*'((?:[^']|'')*)'\s*$/);
-    if (eq) {
-      const [, key, value] = eq;
-      return (p: Record<string, unknown>) => p[key] === value.replace(/''/g, "'");
-    }
-    const inList = clause.match(/^\s*(\w+)\s+IN\s*\((.*)\)\s*$/i);
-    if (inList) {
-      const [, key, raw] = inList;
-      const values = [...raw.matchAll(/'((?:[^']|'')*)'/g)].map((m) => m[1].replace(/''/g, "'"));
-      return (p: Record<string, unknown>) => values.includes(String(p[key]));
-    }
-    throw new Error(`fake store cannot parse predicate clause: ${clause}`);
-  });
-  return (props) => clauses.every((c) => c(props));
 }
 
 /** The map key: one id may live in several object types at once. */

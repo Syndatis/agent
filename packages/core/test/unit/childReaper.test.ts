@@ -87,20 +87,20 @@ describe('reapChild', () => {
 
 describe('withParentDeathSignal', () => {
   test('wraps the command where the kernel supports it', () => {
-    const wrapped = withParentDeathSignal('grizabella-mcp', ['--db-path', '/tmp/x']);
+    const wrapped = withParentDeathSignal('example-mcp-server', ['--db-path', '/tmp/x']);
     if (supportsParentDeathSignal()) {
       expect(wrapped.command).toBe('setpriv');
       expect(wrapped.args).toEqual([
         '--pdeathsig',
         'TERM',
         '--',
-        'grizabella-mcp',
+        'example-mcp-server',
         '--db-path',
         '/tmp/x',
       ]);
     } else {
       // No platform branch at the call site: unsupported means unchanged.
-      expect(wrapped).toEqual({ command: 'grizabella-mcp', args: ['--db-path', '/tmp/x'] });
+      expect(wrapped).toEqual({ command: 'example-mcp-server', args: ['--db-path', '/tmp/x'] });
     }
   });
 

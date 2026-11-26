@@ -56,3 +56,17 @@ test('coordinator rejects mismatched scope and invalid status without changing t
   expect(await update.executor({ projectId: 'general', status: 'invented', statusNote: 'Done' })).toContain('status must');
   expect(getWorkspaceRegistry().getProject('general')?.status).toBeUndefined();
 });
+
+test('a workflow run started this boot is listed once, under its session, with what its stored row knows', async () => {
+  const project = getWorkspaceRegistry().createProject({ name: 'Review' });
+  const now = new Date().toISOString();
+  const live = { id: 'sess_wf', type: 'workflow', status: 'running', createdAt: now, updatedAt: now, metadata: { executionId: 'exec_1', workflowPath: 'adversarial-review' } };
+  const manager = { listSessions: () => [live], getSession: () => ({ lastAssistantText: () => undefined }) };
+  const workflows = { listRecentWorkflows: async () => [{
+    executionId: 'exec_1', workflowPath: 'adversarial-review', title: 'Review the parser', status: 'running',
+    startTime: now, updatedAt: now, projectId: project.id, taskId: `${project.id}:default`, parentSessionId: 'sess_chat',
+  }] };
+  const data = await new WorkspaceOverview(manager as never, store, workflows as never).get();
+  expect(data.sessions.map((s) => `${s.id}:${s.status}`)).toEqual(['sess_wf:running']);
+  expect(data.sessions[0]).toMatchObject({ kind: 'workflow', title: 'Review the parser', projectId: project.id, parentSessionId: 'sess_chat' });
+});

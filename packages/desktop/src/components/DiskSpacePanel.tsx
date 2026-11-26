@@ -1,4 +1,4 @@
-import { isConnectionActive, isTextConnection } from '@syndatis-agent/core/types/connection';
+import { usableTextConnections } from '@syndatis-agent/core/types/connection';
 import React, { useCallback, useEffect, useState } from 'react';
 
 import {
@@ -14,6 +14,7 @@ import {
 import { errorText } from '../lib/error-text';
 
 import styles from './DiskSpacePanel.module.css';
+import ModalBackdrop from './ModalBackdrop';
 
 const KINDS: Array<{ kind: ReclaimKind; label: string; hint: string }> = [
   { kind: 'build-trees', label: 'Build trees', hint: 'gitignored build/dist/target folders in checkouts' },
@@ -58,23 +59,27 @@ export default function DiskSpacePanel({ onClose, onOpenSession }: { onClose: ()
   const [form, setForm] = useState<SettingsForm>();
   const [connections, setConnections] = useState<ConnectionConfig[]>([]);
   const [busy, setBusy] = useState<'' | 'check' | 'save' | 'cleanup'>('');
+  /** Why the last action failed; stays until the next action. */
   const [error, setError] = useState('');
+  /** Why the last reading failed; the next reading that succeeds clears it. */
+  const [loadError, setLoadError] = useState('');
   const [notice, setNotice] = useState('');
 
   const load = useCallback(async () => {
     try {
       const next = await getDiskStatus();
       setStatus(next);
+      setLoadError('');
       setForm((current) => current ?? formOf(next.config));
     } catch (err) {
-      setError(errorText(err));
+      setLoadError(errorText(err));
     }
   }, []);
 
   useEffect(() => {
     void load();
     getConnections()
-      .then((all) => setConnections(all.filter((c) => isTextConnection(c) && isConnectionActive(c))))
+      .then((all) => setConnections(usableTextConnections(all)))
       .catch(() => {});
     const timer = setInterval(() => { if (!document.hidden) void load(); }, 10_000);
     return () => clearInterval(timer);
@@ -125,8 +130,8 @@ export default function DiskSpacePanel({ onClose, onOpenSession }: { onClose: ()
     setForm((current) => (current ? { ...current, [key]: value } : current));
   const cleaning = status?.cleanups.some((run) => running(run.status)) ?? false;
 
-  return <div className="modal-backdrop" onClick={() => { if (!busy) onClose(); }}>
-    <div className={styles.panel} role="dialog" aria-modal="true" aria-labelledby="disk-title" onClick={(event) => event.stopPropagation()}>
+  return <ModalBackdrop onDismiss={onClose} disabled={busy !== ''}>
+    <div className={styles.panel} role="dialog" aria-modal="true" aria-labelledby="disk-title">
       <h2 id="disk-title">Disk space</h2>
       <p className={styles.hint}>
         A disk the harness stores data on is low below {status ? percent(status.config.thresholdPercent) : '…'} free. Then a cleanup run
@@ -134,7 +139,7 @@ export default function DiskSpacePanel({ onClose, onOpenSession }: { onClose: ()
       </p>
 
       <section aria-label="Disks">
-        {!status && !error && <p className={styles.hint}>Measuring…</p>}
+        {!status && !loadError && <p className={styles.hint}>Measuring…</p>}
         {status?.error && <p className={styles.error}>{status.error}</p>}
         {status?.disks.map((disk) => <div key={disk.device} className={`${styles.disk} ${disk.low ? styles.low : ''}`} title={disk.paths.join('\n')}>
           <span className={styles.mount}>{disk.mount}</span>
@@ -181,6 +186,7 @@ export default function DiskSpacePanel({ onClose, onOpenSession }: { onClose: ()
         </select></label>
       </fieldset>}
 
+      {loadError && <p role="alert" className={styles.error}>{loadError}</p>}
       {error && <p role="alert" className={styles.error}>{error}</p>}
       {notice && <p role="status" className={styles.hint}>{notice}</p>}
       <div className={styles.actions}>
@@ -192,5 +198,5 @@ export default function DiskSpacePanel({ onClose, onOpenSession }: { onClose: ()
         <button type="button" disabled={busy !== ''} onClick={onClose}>Close</button>
       </div>
     </div>
-  </div>;
+  </ModalBackdrop>;
 }

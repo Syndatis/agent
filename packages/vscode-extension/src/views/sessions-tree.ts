@@ -26,15 +26,17 @@ import * as vscode from 'vscode';
 import type {
   Project,
   RecentChatSummary,
+  RecentWorkflowSummary,
   SessionSnapshot,
   SessionStatus,
   SessionType,
   Task,
 } from '../api/types';
-import type { RecentWorkflowSummary } from '../api/workspace-types';
-import { logError, logInfo } from '../log';
+import { errorText, logError, logInfo } from '../log';
 import type { ServerLink } from '../server-link';
+import { reflectionTargetOf } from '../session-capabilities';
 
+import { attempt, type FetchResult } from './fetch-result';
 import {
   GENERAL_PROJECT_ID,
   groupSessions,
@@ -42,6 +44,7 @@ import {
   type ScopedSession,
   type TaskNode,
 } from './session-grouping';
+import { VisiblePoll } from './visible-poll';
 
 const POLL_INTERVAL_MS = 10_000;
 /**
@@ -227,41 +230,19 @@ export class SessionsTreeProvider
    */
   private placements = new Map<string, { projectId: string; taskId: string }>();
 
-  private poll: ReturnType<typeof setInterval> | undefined;
-  private visible = false;
-  private readonly disposables: vscode.Disposable[] = [];
+  private readonly poll: VisiblePoll;
 
   constructor(
     private readonly link: ServerLink,
     /** Where the "show archived" toggle is persisted; omit to keep it in RAM. */
     private readonly state?: vscode.Memento,
   ) {
-    this.disposables.push(
-      link.onDidChange(() => {
-        // Polling is gated on being connected, so the link coming up (or
-        // going down) has to re-evaluate it — otherwise a view that became
-        // visible while the link was still connecting never starts polling.
-        this.syncPolling();
-        this.refresh();
-      }),
-    );
+    this.poll = new VisiblePoll(link, POLL_INTERVAL_MS, () => this.refresh());
   }
 
   /** Bind to the created view so polling can follow its visibility. */
   attach(view: vscode.TreeView<SessionRow>): void {
-    this.visible = view.visible;
-    this.syncPolling();
-    this.disposables.push(
-      view.onDidChangeVisibility((e) => {
-        this.visible = e.visible;
-        this.syncPolling();
-        if (!e.visible) return;
-        // Looking at the view is the moment to retry a dead link, rather
-        // than making the user wait out the reconnect backoff.
-        if (this.link.current.status === 'error') void this.link.connect();
-        this.refresh();
-      }),
-    );
+    this.poll.attach(view);
   }
 
   refresh(): void {
@@ -316,13 +297,13 @@ export class SessionsTreeProvider
       // ever existed; and losing the project list must not hide either, which
       // is why the grouping invents General when it has to.
       const [liveResult, recentResult, projectsResult, workflowResult] = await Promise.all([
-        attempt('live sessions', () => client.listSessions()),
-        attempt('saved chats', () => client.getRecentChats(RECENT_CHAT_LIMIT)),
+        attempt('live sessions', () => client.listSessions(), LOG_PREFIX),
+        attempt('saved chats', () => client.getRecentChats(RECENT_CHAT_LIMIT), LOG_PREFIX),
         // Always asked for WITH archived groups: the grouping needs to tell
         // "archived" from "deleted" to decide whether a session is hidden
         // with its group or has simply lost its home.
-        attempt('projects', () => client.listProjects(true)),
-        attempt('saved workflow runs', () => client.listRecentWorkflows(RECENT_WORKFLOW_LIMIT)),
+        attempt('projects', () => client.listProjects(true), LOG_PREFIX),
+        attempt('saved workflow runs', () => client.listRecentWorkflows(RECENT_WORKFLOW_LIMIT), LOG_PREFIX),
       ]);
 
       const items = new Map<string, SessionItem>();
@@ -395,49 +376,18 @@ export class SessionsTreeProvider
     } catch (err) {
       // The status bar already reports link failures; an empty tree beats an
       // error toast on every poll, but the reason belongs in the log.
-      logError('Sessions view: failed to list sessions', err);
-      const detail = err instanceof Error ? err.message : String(err);
-      return [new NoticeItem(`Could not list sessions: ${detail}`)];
-    }
-  }
-
-  private syncPolling(): void {
-    const shouldPoll = this.visible && this.link.current.status === 'connected';
-    if (shouldPoll && !this.poll) {
-      this.poll = setInterval(() => this.refresh(), POLL_INTERVAL_MS);
-    } else if (!shouldPoll && this.poll) {
-      clearInterval(this.poll);
-      this.poll = undefined;
+      logError(`${LOG_PREFIX}: failed to list sessions`, err);
+      return [new NoticeItem(`Could not list sessions: ${errorText(err)}`)];
     }
   }
 
   dispose(): void {
-    if (this.poll) clearInterval(this.poll);
+    this.poll.dispose();
     this._onDidChangeTreeData.dispose();
-    for (const d of this.disposables) d.dispose();
   }
 }
 
-/**
- * One of the fetches the view merges, with the failure kept rather than
- * collapsed to an empty array — "returned nothing" and "could not ask" look
- * identical in the tree but need different fixes.
- */
-export interface FetchResult<T> {
-  label: string;
-  items: T[];
-  error?: string;
-}
-
-async function attempt<T>(label: string, run: () => Promise<T[]>): Promise<FetchResult<T>> {
-  try {
-    return { label, items: await run() };
-  } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
-    logError(`Sessions view: could not fetch ${label}`, err);
-    return { label, items: [], error };
-  }
-}
+const LOG_PREFIX = 'Sessions view';
 
 function describe(result: FetchResult<unknown>): string {
   return result.error ? `${result.label}=FAILED (${result.error})` : `${result.label}=${result.items.length}`;
@@ -505,7 +455,7 @@ function directoryOf(snapshot: SessionSnapshot): string | undefined {
  * so the tail is chosen here rather than left to the renderer. The tooltip
  * carries the whole thing.
  */
-export function shortenPath(dir: string, home: string = os.homedir()): string {
+function shortenPath(dir: string, home: string = os.homedir()): string {
   const normalised = dir.replace(/[/\\]+$/, '');
   const relative =
     home && (normalised === home || normalised.startsWith(`${home}${path.sep}`))
@@ -576,8 +526,7 @@ function sessionLabel(s: SessionSnapshot): string {
 
 /** A reflection chat's target title ('' when it has none recorded), or undefined for any other session. */
 function reflectedTitle(s: SessionSnapshot): string | undefined {
-  const of = (s.metadata as { reflectionOf?: { id?: unknown; title?: unknown } } | undefined)?.reflectionOf;
-  return of && typeof of.id === 'string' ? (typeof of.title === 'string' ? of.title : '') : undefined;
+  return reflectionTargetOf(s.metadata)?.title;
 }
 
 function sessionDescription(s: SessionSnapshot, live: boolean, directory?: string): string {

@@ -114,6 +114,13 @@ export interface SubagentHost {
   allowed?: string[];
 
   /**
+   * Set under a read-only run: whatever it delegates runs read-only too.
+   * Such a run gets no delegation tools, so this only matters if one slips
+   * through.
+   */
+  readOnly?: boolean;
+
+  /**
    * The persona doing the spawning, if known. Excluded from its own
    * catalogue so an agent cannot trivially recurse into itself.
    */
@@ -223,6 +230,7 @@ export function childHost(
   childAllowed: string[] | undefined,
   options: { readOnly?: boolean } = {},
 ): SubagentHost {
+  const readOnly = options.readOnly === true || parent?.readOnly === true;
   const childPolicy = childAllowed ?? [];
   const allowed = parent?.allowed === undefined
     ? childPolicy
@@ -236,7 +244,8 @@ export function childHost(
     // Inherited unchanged, so a chat that opted out of narration stays opted
     // out all the way down its delegation chain.
     descriptiveMode: parent?.descriptiveMode,
-    ...(parent?.runCodingAgent ? { runCodingAgent: codingAgentFor(parent.runCodingAgent.bind(parent), options.readOnly) } : {}),
+    ...(readOnly ? { readOnly } : {}),
+    ...(parent?.runCodingAgent ? { runCodingAgent: codingAgentFor(parent.runCodingAgent.bind(parent), readOnly) } : {}),
     ...(parent?.codingModels ? { codingModels: parent.codingModels.bind(parent) } : {}),
   };
 }

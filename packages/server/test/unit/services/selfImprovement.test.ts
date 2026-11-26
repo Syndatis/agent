@@ -141,8 +141,7 @@ test('pause and rehydrate continue the saved stage, preserving completed stage a
 });
 
 test('a finished run spoken to becomes a chat that answers, instead of ending at once', async () => {
-  // "Describe improvements" sent to a finished run went running -> completed
-  // in 40 ms with nothing said (2026-11-09).
+  // A message to a finished run must get an answer, not end the run again at once.
   const f = await fixture();
   try {
     const parent = new SelfImprovementSession('root', base, f.dir, f.host, f.store);

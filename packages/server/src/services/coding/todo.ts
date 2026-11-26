@@ -66,10 +66,6 @@ export class CodexPlanWatch {
     return true;
   }
 
-  get seen(): boolean {
-    return this.items !== undefined;
-  }
-
   /** The notice for the transcript, or undefined when Codex kept no plan. */
   notice(): string | undefined {
     if (!this.items) return undefined;

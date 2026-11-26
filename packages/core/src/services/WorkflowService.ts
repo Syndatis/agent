@@ -1,145 +1,40 @@
-import * as crypto from 'crypto';
 import * as fs from 'fs';
-import { createRequire } from 'module';
 import * as path from 'path';
 
 import type { StateGraphConfig } from '../types/state-machine.js';
 import { isStateGraphConfig, isStateType, STATE_TYPES } from '../types/state-machine.js';
 
+import { invalidInput, notFoundError } from './client-error.js';
 import { FileService } from './FileService.js';
-import { ensurePrivateDirectory, resolveRegistryFile } from './secure-files.js';
+import { configId } from './ids.js';
+import { ensurePrivateDirectory, resolveRegistryFile, writePrivateFile } from './secure-files.js';
+import { checkStateFields, danglingEdgeIssues } from './workflow-checks.js';
+import { normalizeHumanOption } from './workflow-graph.js';
 
 /**
  * Workflow registry stored under `~/.synagent/workflows/<id>.json`.
  *
  * Mirrors PersonaService / FileService idioms so the desktop, server and
- * CLI all see the same workflows. The first call to `getWorkflowsDir()`
- * also runs a one-time migration of the bundled workflow JSONs (under
- * `packages/cli/workflows/` and `packages/core/workflows/`) into the user
- * dir, so the distributed workflows surface in the
- * registry without manual copy. The migration is idempotent — it skips
- * files that already exist in the target directory.
+ * CLI all see the same workflows. The shipped workflows are provisioned
+ * into it by `packages/core/scripts/install.js` (core's install script), not
+ * at runtime, so a shipped workflow the user deleted stays deleted.
  */
 export class WorkflowService {
-  private static migrationAttempted = false;
-
-  /**
-   * Resolve the user's workflows directory, creating it on demand and
-   * migrating bundled CLI workflow JSONs the first time we touch it.
-   */
+  /** Resolve the user's workflows directory, creating it on demand. */
   static getWorkflowsDir(): string {
     const dir = path.join(FileService.getSynagentDir(), 'workflows');
     ensurePrivateDirectory(dir);
-    if (!this.migrationAttempted) {
-      this.migrationAttempted = true;
-      this.migrateBundledWorkflows(dir);
-    }
     return dir;
-  }
-
-  /**
-   * Copy any workflow JSONs shipped under packages/cli/workflows/ that
-   * aren't yet present in the user dir. Failures are logged but never
-   * thrown — the registry must remain usable even if the source dir is
-   * missing (e.g. when the desktop app runs from an installed bundle).
-   */
-  private static migrateBundledWorkflows(targetDir: string): void {
-    const candidates = this.candidateBundleDirs();
-    const existing = new Set<string>();
-    try {
-      for (const f of fs.readdirSync(targetDir)) existing.add(f);
-    } catch {
-      return;
-    }
-    for (const src of candidates) {
-      let entries: string[];
-      try {
-        entries = fs.readdirSync(src);
-      } catch {
-        continue;
-      }
-      for (const entry of entries) {
-        if (!entry.endsWith('.json')) continue;
-        if (existing.has(entry)) continue;
-        try {
-          const raw = fs.readFileSync(path.join(src, entry), 'utf-8');
-          const parsed = JSON.parse(raw) as Partial<StateGraphConfig>;
-          if (!parsed.name) continue;
-          if (!parsed.version) parsed.version = '1.0.0';
-          const id = this.deriveIdFromFilename(entry, parsed.name);
-          const target = path.join(targetDir, `${id}.json`);
-          if (fs.existsSync(target)) continue;
-          fs.writeFileSync(target, JSON.stringify(parsed, null, 2), 'utf-8');
-          existing.add(`${id}.json`);
-        } catch (err) {
-          console.warn(`[WorkflowService] Migration skipped ${entry}:`, err);
-        }
-      }
-    }
-  }
-
-  private static candidateBundleDirs(): string[] {
-    const cwd = process.cwd();
-    const candidates = [
-      path.join(cwd, 'packages', 'cli', 'workflows'),
-      path.join(cwd, 'packages', 'core', 'workflows'),
-      path.join(cwd, 'workflows'),
-    ];
-    // Likewise probe the core package's bundled workflows (file-researcher,
-    // internet-researcher, security-auditor) when core runs as an installed
-    // dependency rather than a monorepo checkout.
-    try {
-      const req = createRequire(import.meta.url);
-      const pkgJson = req.resolve('@syndatis-agent/core/package.json');
-      const pkgDir = path.dirname(pkgJson);
-      candidates.push(
-        path.join(pkgDir, 'workflows'),
-        path.join(pkgDir, 'dist', 'workflows'),
-      );
-    } catch {
-      /* core package not resolvable standalone; ignore */
-    }
-    // Proprietary or third-party bundles register through configuration,
-    // never through a package name embedded in open core. A path-delimited
-    // list supports several independently installed extensions.
-    const configured = process.env.WORKFLOW_BUNDLE_DIRS
-      ?.split(path.delimiter)
-      .map((p) => p.trim())
-      .filter(Boolean) ?? [];
-    if (process.env.WORKFLOWS_DIR) configured.unshift(process.env.WORKFLOWS_DIR);
-    candidates.unshift(...configured);
-    return candidates.filter((p) => {
-      try {
-        return fs.statSync(p).isDirectory();
-      } catch {
-        return false;
-      }
-    });
-  }
-
-  private static deriveIdFromFilename(filename: string, fallbackName: string): string {
-    const stem = filename.replace(/\.json$/i, '');
-    const cleaned = stem.replace(/[^a-zA-Z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
-    if (cleaned) return cleaned;
-    return this.generateId(fallbackName);
   }
 
   static getWorkflowFilePath(id: string): string {
     return resolveRegistryFile(this.getWorkflowsDir(), id);
   }
 
+  /** A new id from the workflow's name; a name with no ASCII letter or digit gets `workflow-<hash>`. */
   static generateId(name: string): string {
-    if (!name?.trim()) throw new Error('Workflow name is required for ID generation');
-    const baseId = name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '');
-    const hash = crypto
-      .createHash('md5')
-      .update(`${name}${Date.now()}`)
-      .digest('hex')
-      .substring(0, 6);
-    return `${baseId || 'workflow'}-${hash}`;
+    if (!name?.trim()) throw invalidInput('Workflow name is required for ID generation');
+    return configId(name, 'workflow');
   }
 
   static async listWorkflowIds(): Promise<string[]> {
@@ -153,12 +48,21 @@ export class WorkflowService {
     }
   }
 
+  /**
+   * Every workflow that loads. A file that does not parse, or whose name is
+   * not a valid id, is logged and left out, so one bad file does not hide
+   * the rest.
+   */
   static async listWorkflows(): Promise<Array<{ id: string; config: StateGraphConfig }>> {
     const ids = await this.listWorkflowIds();
     const out: Array<{ id: string; config: StateGraphConfig }> = [];
     for (const id of ids) {
-      const config = await this.getWorkflow(id);
-      if (config) out.push({ id, config });
+      try {
+        const config = await this.getWorkflow(id);
+        if (config) out.push({ id, config });
+      } catch (err) {
+        console.warn(`[WorkflowService] Skipping workflow '${id}':`, err instanceof Error ? err.message : err);
+      }
     }
     return out;
   }
@@ -183,11 +87,10 @@ export class WorkflowService {
    */
   static async saveWorkflow(id: string, config: StateGraphConfig): Promise<string> {
     if (!isStateGraphConfig(config)) {
-      throw new Error('Configuration does not match StateGraphConfig schema');
+      throw invalidInput('Configuration does not match StateGraphConfig schema');
     }
     const finalId = id?.trim() ? id : this.generateId(config.name);
-    const filePath = this.getWorkflowFilePath(finalId);
-    await fs.promises.writeFile(filePath, JSON.stringify(config, null, 2), 'utf-8');
+    await writePrivateFile(this.getWorkflowFilePath(finalId), JSON.stringify(config, null, 2));
     return finalId;
   }
 
@@ -212,7 +115,7 @@ export class WorkflowService {
 
   static async exportWorkflow(id: string): Promise<string> {
     const config = await this.getWorkflow(id);
-    if (!config) throw new Error(`Workflow '${id}' not found`);
+    if (!config) throw notFoundError(`Workflow '${id}' not found`);
     return JSON.stringify(config, null, 2);
   }
 
@@ -221,10 +124,10 @@ export class WorkflowService {
     try {
       parsed = JSON.parse(json);
     } catch (err) {
-      throw new Error(`Invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
+      throw invalidInput(`Invalid JSON: ${err instanceof Error ? err.message : String(err)}`);
     }
     if (!isStateGraphConfig(parsed)) {
-      throw new Error('Imported document is not a valid StateGraphConfig');
+      throw invalidInput('Imported document is not a valid StateGraphConfig');
     }
     const id = this.generateId(parsed.name);
     await this.saveWorkflow(id, parsed);
@@ -232,11 +135,17 @@ export class WorkflowService {
   }
 
   /**
-   * Detailed validation matching the existing validateGeneratedConfig
-   * surface, so the editor can surface issues without dragging in the
-   * generator service.
+   * Every problem with a workflow definition, each naming the state and
+   * field: the shape, each state type's fields, and edges to states that do
+   * not exist. `asWritten` is the definition before normalisation, when the
+   * caller normalised it: the state fields are checked on that, since a
+   * backfilled default (an empty collection, a default transition name)
+   * would hide a field that was never written.
    */
-  static validate(config: StateGraphConfig): { isValid: boolean; issues: string[] } {
+  static validate(
+    config: StateGraphConfig,
+    options: { asWritten?: StateGraphConfig } = {},
+  ): { isValid: boolean; issues: string[] } {
     const issues: string[] = [];
     if (!config) {
       return { isValid: false, issues: ['Workflow configuration is empty'] };
@@ -244,8 +153,7 @@ export class WorkflowService {
     if (!config.name) issues.push('Workflow must have a "name"');
     if (!config.version) issues.push('Workflow must have a "version"');
     if (!config.initialState) issues.push('Workflow must have an "initialState"');
-    // The strict guard below only says "does not match"; name the field. A
-    // numeric version got exactly that, and nothing else, back.
+    // The strict guard below only says "does not match"; name the field.
     for (const field of ['name', 'version', 'initialState'] as const) {
       const value: unknown = config[field];
       if (value && typeof value !== 'string') {
@@ -296,24 +204,13 @@ export class WorkflowService {
           issues.push(`HumanInTheLoop state '${state.name}' must declare at least one option`);
         } else {
           opts.forEach((opt, idx) => {
-            const label = typeof opt.label === 'string' ? opt.label : `#${idx}`;
-            const transition =
-              typeof opt.transition === 'string' && opt.transition.length > 0
-                ? opt.transition
-                : typeof opt.target === 'string' && (opt.target as string).length > 0
-                  ? (opt.target as string)
-                  : '';
+            const { transition, name } = normalizeHumanOption(opt);
+            const label = typeof opt?.label === 'string' ? opt.label : `#${idx}`;
             if (!transition) {
               issues.push(
                 `HumanInTheLoop state '${state.name}' option '${label}' is missing a "transition" target`,
               );
             }
-            const name =
-              typeof opt.name === 'string' && opt.name.length > 0
-                ? opt.name
-                : typeof opt.label === 'string' && opt.label.length > 0
-                  ? opt.label
-                  : '';
             if (!name) {
               issues.push(
                 `HumanInTheLoop state '${state.name}' option #${idx} is missing both "name" and "label"`,
@@ -322,12 +219,24 @@ export class WorkflowService {
           });
         }
       }
+      if (Array.isArray(stateAny.transitions)) {
+        const seen = new Set<string>();
+        for (const t of stateAny.transitions as Array<{ name?: unknown }>) {
+          if (typeof t?.name !== 'string' || !t.name) continue;
+          // The model calls a transition by name: two of one name are one tool.
+          if (seen.has(t.name)) issues.push(`State '${state.name}' has two transitions named '${t.name}'`);
+          seen.add(t.name);
+        }
+      }
       if (stateType === 'End') hasEnd = true;
     }
     if (config.initialState && !stateNames.has(config.initialState)) {
       issues.push(`Initial state '${config.initialState}' does not exist`);
     }
     if (!hasEnd) issues.push('Workflow should have at least one End state');
+    issues.push(...danglingEdgeIssues(config));
+    const asWritten = options.asWritten ?? config;
+    if (Array.isArray(asWritten?.states)) issues.push(...checkStateFields(asWritten));
     // Final structural guard, in case the iteration above missed anything
     // (e.g., entirely non-object state). Suppress the generic message
     // when we already produced something more specific.

@@ -20,7 +20,8 @@ function isBox(item: Box | Entry): item is Box {
   return 'items' in item;
 }
 
-function labelOf(state: ViewState, key: string): string {
+/** A box's display name: the one the projection registered, else the last segment of its key. */
+export function groupLabel(state: ViewState, key: string): string {
   const label = state.groupLabels[key];
   if (label) return label;
   const slash = key.lastIndexOf('/');
@@ -50,7 +51,7 @@ export function runBodyHtml(run: ViewState, runId: string, entryHtml: (entry: En
     items
       .map((item) =>
         isBox(item)
-          ? `<div class="disclosure run-group" data-disc="run:${escapeHtml(runId)}:${escapeHtml(item.key)}">${escapeHtml(labelOf(run, item.key))}` +
+          ? `<div class="disclosure run-group" data-disc="run:${escapeHtml(runId)}:${escapeHtml(item.key)}">${escapeHtml(groupLabel(run, item.key))}` +
             ` <span class="group-count">${item.items.length}</span></div>` +
             `<div class="run-group-body" hidden>${draw(item.items)}</div>`
           : `<div class="entry entry-${item.kind}">${entryHtml(item)}</div>`,

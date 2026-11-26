@@ -37,13 +37,9 @@ export function createKnowledgeRouter(options: KnowledgeRouterOptions = {}): Rou
   const { consolidation } = options;
 
   /** Whether the engine is up, so a UI can say so before it renders nothing. */
-  router.get('/status', async (_req, res, next) => {
-    try {
-      const { kb, error } = await openKnowledgeBase();
-      res.status(200).json({ available: !!kb, ...(error ? { error } : {}) });
-    } catch (err) {
-      next(err);
-    }
+  router.get('/status', async (_req, res) => {
+    const { kb, error } = await openKnowledgeBase();
+    res.status(200).json({ available: !!kb, ...(error ? { error } : {}) });
   });
 
   /**
@@ -53,113 +49,78 @@ export function createKnowledgeRouter(options: KnowledgeRouterOptions = {}): Rou
    * because its entries are still there and are exactly what someone would
    * come here to clean up.
    */
-  router.get('/scopes', async (_req, res, next) => {
-    try {
-      const { kb, error } = await openKnowledgeBase();
-      if (!kb) {
-        res.status(503).json({ error: error ?? 'The knowledge base is not available.' });
-        return;
-      }
-      const registry = getWorkspaceRegistry();
-      const duplicates = new Map<string, number>();
-      for (const c of consolidation?.store.load().clusters ?? []) {
-        if (c.reviewed) continue;
-        const key = `${c.scope}:${c.scopeId ?? ''}`;
-        duplicates.set(key, (duplicates.get(key) ?? 0) + 1);
-      }
-      const scopes = (await kb.scopeSummary()).map((row) => ({
-        ...row,
-        duplicates: duplicates.get(`${row.scope}:${row.scopeId ?? ''}`) ?? 0,
-        name: nameOf(registry, row.scope, row.scopeId),
-        orphaned:
-          row.scope === 'project'
-            ? !registry.getProject(row.scopeId ?? '')
-            : row.scope === 'task'
-              ? !registry.getTask(row.scopeId ?? '')
-              : false,
-      }));
-      res.status(200).json({ scopes });
-    } catch (err) {
-      next(err);
+  router.get('/scopes', async (_req, res) => {
+    const kb = await requireKnowledgeBase(res);
+    if (!kb) return;
+    const registry = getWorkspaceRegistry();
+    const duplicates = new Map<string, number>();
+    for (const c of consolidation?.store.load().clusters ?? []) {
+      if (c.reviewed) continue;
+      const key = `${c.scope}:${c.scopeId ?? ''}`;
+      duplicates.set(key, (duplicates.get(key) ?? 0) + 1);
     }
+    const scopes = (await kb.scopeSummary()).map((row) => ({
+      ...row,
+      duplicates: duplicates.get(`${row.scope}:${row.scopeId ?? ''}`) ?? 0,
+      name: nameOf(registry, row.scope, row.scopeId),
+      orphaned:
+        row.scope === 'project'
+          ? !registry.getProject(row.scopeId ?? '')
+          : row.scope === 'task'
+            ? !registry.getTask(row.scopeId ?? '')
+            : false,
+    }));
+    res.status(200).json({ scopes });
   });
 
-  router.get('/topics', async (req, res, next) => {
-    try {
-      const { kb, error } = await openKnowledgeBase();
-      if (!kb) {
-        res.status(503).json({ error: error ?? 'The knowledge base is not available.' });
-        return;
-      }
-      const topics = await kb.topics({
-        type: str(req.query.type),
-        subtype: str(req.query.subtype),
-        scope: scopeOf(req.query.scope),
-        // Without this a project's topic list was the union of every
-        // project's, and a foreign topic opened to an empty branch.
-        scopeId: str(req.query.scopeId),
-        includeAllScopes: true,
-      });
-      res.status(200).json({ topics });
-    } catch (err) {
-      next(err);
-    }
+  router.get('/topics', async (req, res) => {
+    const kb = await requireKnowledgeBase(res);
+    if (!kb) return;
+    const topics = await kb.topics({
+      type: str(req.query.type),
+      subtype: str(req.query.subtype),
+      scope: scopeOf(req.query.scope),
+      // Without this a project's topic list was the union of every
+      // project's, and a foreign topic opened to an empty branch.
+      scopeId: str(req.query.scopeId),
+      includeAllScopes: true,
+    });
+    res.status(200).json({ topics });
   });
 
-  router.get('/entries', async (req, res, next) => {
-    try {
-      const { kb, error } = await openKnowledgeBase();
-      if (!kb) {
-        res.status(503).json({ error: error ?? 'The knowledge base is not available.' });
-        return;
-      }
-      const limit = Number.parseInt(String(req.query.limit ?? ''), 10);
-      const entries = await kb.query({
-        type: str(req.query.type),
-        subtype: str(req.query.subtype),
-        topic: str(req.query.topic),
-        text: str(req.query.q),
-        scope: scopeOf(req.query.scope),
-        scopeId: str(req.query.scopeId),
-        includeAllScopes: true,
-        includeSuperseded: req.query.includeSuperseded === '1',
-        limit: Number.isFinite(limit) && limit > 0 ? limit : 200,
-      });
-      res.status(200).json({ entries });
-    } catch (err) {
-      next(err);
-    }
+  router.get('/entries', async (req, res) => {
+    const kb = await requireKnowledgeBase(res);
+    if (!kb) return;
+    const limit = Number.parseInt(String(req.query.limit ?? ''), 10);
+    const entries = await kb.query({
+      type: str(req.query.type),
+      subtype: str(req.query.subtype),
+      topic: str(req.query.topic),
+      text: str(req.query.q),
+      scope: scopeOf(req.query.scope),
+      scopeId: str(req.query.scopeId),
+      includeAllScopes: true,
+      includeSuperseded: req.query.includeSuperseded === '1',
+      limit: Number.isFinite(limit) && limit > 0 ? limit : 200,
+    });
+    res.status(200).json({ entries });
   });
 
-  router.get('/entries/:id', async (req, res, next) => {
-    try {
-      const { kb, error } = await openKnowledgeBase();
-      if (!kb) {
-        res.status(503).json({ error: error ?? 'The knowledge base is not available.' });
-        return;
-      }
-      const entry = await kb.get(req.params.id);
-      if (!entry) {
-        res.status(404).json({ error: `No knowledge entry '${req.params.id}'.` });
-        return;
-      }
-      res.status(200).json({ entry, relations: await kb.relationsOf(req.params.id) });
-    } catch (err) {
-      next(err);
+  router.get('/entries/:id', async (req, res) => {
+    const kb = await requireKnowledgeBase(res);
+    if (!kb) return;
+    const entry = await kb.get(req.params.id);
+    if (!entry) {
+      res.status(404).json({ error: `No knowledge entry '${req.params.id}'.` });
+      return;
     }
+    res.status(200).json({ entry, relations: await kb.relationsOf(req.params.id) });
   });
 
-  router.get('/conflicts', async (_req, res, next) => {
-    try {
-      const { kb, error } = await openKnowledgeBase();
-      if (!kb) {
-        res.status(503).json({ error: error ?? 'The knowledge base is not available.' });
-        return;
-      }
-      res.status(200).json({ entries: await kb.pendingConflicts() });
-    } catch (err) {
-      next(err);
-    }
+  router.get('/conflicts', async (_req, res) => {
+    const kb = await requireKnowledgeBase(res);
+    if (!kb) return;
+    res.status(200).json({ entries: await kb.pendingConflicts() });
   });
 
   /**
@@ -189,7 +150,7 @@ export function createKnowledgeRouter(options: KnowledgeRouterOptions = {}): Rou
   });
 
   /** Sweep now rather than tonight: 202 once it is under way, 409 while one runs. */
-  router.post('/duplicates/sweep', async (_req, res, next) => {
+  router.post('/duplicates/sweep', async (_req, res) => {
     if (!consolidation) {
       res.status(503).json({ error: 'Consolidation is not set up on this server.' });
       return;
@@ -198,13 +159,7 @@ export function createKnowledgeRouter(options: KnowledgeRouterOptions = {}): Rou
       res.status(409).json({ error: 'A sweep is already running.' });
       return;
     }
-    let early;
-    try {
-      early = await settlesWithin(consolidation.sweep('manual'), TRIGGER_SETTLE_MS);
-    } catch (err) {
-      next(err);
-      return;
-    }
+    const early = await settlesWithin(consolidation.sweep('manual'), TRIGGER_SETTLE_MS);
     if (!early) {
       res.status(202).json({ started: true });
     } else if (early.status === 'done') {
@@ -221,7 +176,7 @@ export function createKnowledgeRouter(options: KnowledgeRouterOptions = {}): Rou
    * one workflow run per project or task they belong to, filed there. 202
    * once under way; 200 with the reason when there was nothing to start.
    */
-  router.post('/consolidation/run', async (_req, res, next) => {
+  router.post('/consolidation/run', async (_req, res) => {
     if (!consolidation) {
       res.status(503).json({ error: 'Consolidation is not set up on this server.' });
       return;
@@ -230,13 +185,7 @@ export function createKnowledgeRouter(options: KnowledgeRouterOptions = {}): Rou
       res.status(409).json({ error: 'A consolidation pass is already running.' });
       return;
     }
-    let early;
-    try {
-      early = await settlesWithin(consolidation.runWeekly('manual'), TRIGGER_SETTLE_MS);
-    } catch (err) {
-      next(err);
-      return;
-    }
+    const early = await settlesWithin(consolidation.runWeekly('manual'), TRIGGER_SETTLE_MS);
     if (!early) {
       res.status(202).json({ started: true });
     } else if (early.status === 'done') {
@@ -249,11 +198,6 @@ export function createKnowledgeRouter(options: KnowledgeRouterOptions = {}): Rou
   });
 
   /**
-   * Correct an entry, or re-file it into another scope. Versioned like every
-   * other correction: the old text stays on file as history, which is why a
-   * reason is required rather than optional.
-   */
-  /**
    * Add a guideline: a standing instruction appended to the delegations it
    * fits. Body: { title, guideline, appliesTo (array or comma-separated),
    * area?, scope ('global' default | 'project' | 'task'), scopeId (for
@@ -261,11 +205,8 @@ export function createKnowledgeRouter(options: KnowledgeRouterOptions = {}): Rou
    */
   router.post('/guidelines', async (req, res, next) => {
     try {
-      const { kb, error } = await openKnowledgeBase();
-      if (!kb) {
-        res.status(503).json({ error: error ?? 'The knowledge base is not available.' });
-        return;
-      }
+      const kb = await requireKnowledgeBase(res);
+      if (!kb) return;
       const body = (req.body ?? {}) as Record<string, unknown>;
       const scope = scopeOf(body.scope) ?? 'global';
       if (scope !== 'global' && !str(body.scopeId)) {
@@ -291,17 +232,19 @@ export function createKnowledgeRouter(options: KnowledgeRouterOptions = {}): Rou
       });
       res.status(201).json({ guideline });
     } catch (err) {
-      respond(res, err, next);
+      next(err);
     }
   });
 
+  /**
+   * Correct an entry, or re-file it into another scope. Versioned like every
+   * other correction: the old text stays on file as history, which is why a
+   * reason is required rather than optional.
+   */
   router.patch('/entries/:id', async (req, res, next) => {
     try {
-      const { kb, error } = await openKnowledgeBase();
-      if (!kb) {
-        res.status(503).json({ error: error ?? 'The knowledge base is not available.' });
-        return;
-      }
+      const kb = await requireKnowledgeBase(res);
+      if (!kb) return;
       const body = (req.body ?? {}) as Record<string, unknown>;
       const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
       if (!reason) {
@@ -329,7 +272,7 @@ export function createKnowledgeRouter(options: KnowledgeRouterOptions = {}): Rou
       );
       res.status(200).json({ entry });
     } catch (err) {
-      respond(res, err, next);
+      next(err);
     }
   });
 
@@ -342,11 +285,8 @@ export function createKnowledgeRouter(options: KnowledgeRouterOptions = {}): Rou
    */
   router.delete('/entries/:id', async (req, res, next) => {
     try {
-      const { kb, error } = await openKnowledgeBase();
-      if (!kb) {
-        res.status(503).json({ error: error ?? 'The knowledge base is not available.' });
-        return;
-      }
+      const kb = await requireKnowledgeBase(res);
+      if (!kb) return;
       if (req.query.hard === '1' || req.query.hard === 'true') {
         const removed = await kb.deleteEntry(req.params.id);
         if (!removed) {
@@ -363,7 +303,7 @@ export function createKnowledgeRouter(options: KnowledgeRouterOptions = {}): Rou
       }
       res.status(200).json({ entry: await kb.retire(req.params.id, reason) });
     } catch (err) {
-      respond(res, err, next);
+      next(err);
     }
   });
 
@@ -371,6 +311,15 @@ export function createKnowledgeRouter(options: KnowledgeRouterOptions = {}): Rou
 }
 
 // ---- helpers ---------------------------------------------------------------
+
+type KnowledgeBaseHandle = NonNullable<Awaited<ReturnType<typeof openKnowledgeBase>>['kb']>;
+
+/** The open base, or undefined once a 503 with the engine's reason has been sent. */
+async function requireKnowledgeBase(res: Response): Promise<KnowledgeBaseHandle | undefined> {
+  const { kb, error } = await openKnowledgeBase();
+  if (!kb) res.status(503).json({ error: error ?? 'The knowledge base is not available.' });
+  return kb ?? undefined;
+}
 
 function str(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
@@ -407,18 +356,4 @@ function nameOf(
   if (!task) return scopeId;
   const project = registry.getProject(task.projectId);
   return project ? `${project.name} / ${task.name}` : task.name;
-}
-
-/** A caller's mistake (no such entry, a superseded one) is not a server fault. */
-function respond(res: Response, err: unknown, next: (e: unknown) => void): void {
-  const message = err instanceof Error ? err.message : String(err);
-  if (/No knowledge entry/i.test(message)) {
-    res.status(404).json({ error: message });
-    return;
-  }
-  if (/is superseded|is required|must be one of/i.test(message)) {
-    res.status(409).json({ error: message });
-    return;
-  }
-  next(err);
 }

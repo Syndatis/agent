@@ -235,7 +235,21 @@ describe('artifacts', () => {
     });
 
     it('refuses to copy a folder that holds the artifact', async () => {
-      expect((await call(artifactWriteTool, { artifact: id, source: sandbox, path: 'all' })).error).toMatch(/holds this artifact/);
+      const fromSandbox = (params: Json): Promise<Json> => runWithWorkingDirectory(sandbox, () => runWithWorkspaceScope(PROJECT, async () =>
+        JSON.parse(await artifactWriteTool.executor(params) as string)));
+      expect((await fromSandbox({ artifact: id, source: '.', path: 'all' })).error).toMatch(/holds this artifact/);
+    });
+
+    it('copies only from inside the working directory, and never through a symlink', async () => {
+      await fs.writeFile(path.join(sandbox, 'secret.txt'), 'private');
+      expect((await call(artifactWriteTool, { artifact: id, source: path.join(sandbox, 'secret.txt') })).error).toMatch(/inside the working directory/);
+      expect((await call(artifactWriteTool, { artifact: id, source: '../secret.txt' })).error).toMatch(/inside the working directory/);
+      await fs.symlink(path.join(sandbox, 'secret.txt'), path.join(wd, 'link.txt'));
+      expect((await call(artifactWriteTool, { artifact: id, source: 'link.txt' })).error).toMatch(/inside the working directory|symlink/);
+      await fs.writeFile(path.join(wd, 'inside.txt'), 'ok');
+      await fs.symlink(path.join(wd, 'inside.txt'), path.join(wd, 'inner-link.txt'));
+      expect((await call(artifactWriteTool, { artifact: id, source: 'inner-link.txt' })).error).toMatch(/symlink/);
+      expect(await fs.readdir(files)).toEqual([]);
     });
 
     it('refuses symlinks inside the artifact without touching their targets', async () => {

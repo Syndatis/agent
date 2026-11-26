@@ -1,10 +1,11 @@
 /**
- * A spawned MCP server may answer with more than 10 MiB. From 1.32 the SDK
- * caps a stdio message at 10 MiB by default and kills the server past it;
- * after the upgrade the knowledge engine, whose queries answer ~34 MiB, died
- * on every start ("MCP error -32000: Connection closed"). Both stdio clients
- * set their own, larger bound.
+ * A spawned MCP server may answer with more than 10 MiB. The SDK caps a
+ * stdio message at 10 MiB by default and kills the server past it, and the
+ * knowledge engine's listings can be larger, so both stdio clients set their
+ * own, larger bound.
  */
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -32,8 +33,12 @@ describe('a stdio MCP answer over 10 MiB', () => {
   }, 60_000);
 
   it('reaches the knowledge engine', async () => {
-    const client = new GrizabellaClient({ command: process.execPath, args: [server], dbPath: 'unused' });
-    closers.push(() => client.close());
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-big-'));
+    const client = new GrizabellaClient({ command: process.execPath, args: [server], dbPath: path.join(dir, 'db') });
+    closers.push(async () => {
+      await client.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    });
     const types = await client.listObjectTypes();
     // Every one of the answer's 12,288 entries arrived (12 MiB in all).
     expect(types).toHaveLength(12 * 1024);

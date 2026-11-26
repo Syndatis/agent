@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { SessionRuntime } from '../../src/panels/session-runtime';
 
+import { fakeLink } from './fake-link';
+
 /**
  * The host keeps a bounded copy of the event log to re-seed a rebuilt webview.
  * Once that copy has lost its head it must not be used: a 11k-event session
@@ -17,7 +19,7 @@ function harness(eventCount: number) {
       return sub;
     }),
   };
-  const link = { client } as any;
+  const link = fakeLink(client) as any;
   const posted: any[] = [];
   let receive: ((msg: unknown) => void) | undefined;
   const webview = {

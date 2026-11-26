@@ -2,8 +2,8 @@
  * Free space on the disks the harness stores data on, and what may be removed
  * to get it back. The server watches (`DiskWatch`) and, when a disk runs low,
  * starts the `disk-cleanup` maintenance workflow, whose agent removes through
- * `reclaimPath` alone. On 2026-11-09 the root disk ran down to 2.7 GB and
- * every write to the chat database failed with SQLITE_FULL.
+ * `reclaimPath` alone. A full disk makes every write to the chat database
+ * fail (SQLITE_FULL), so it is caught before it fills.
  *
  * Recoverable means it can be made again, and it is one of three kinds:
  * - `build-trees`: a build/dist/target/cmake-build-* folder in a git checkout
@@ -27,6 +27,8 @@ import { getSessionContext } from '../lib/session-context.js';
 
 import { artifactsRoot } from './artifacts.js';
 import { FileService } from './FileService.js';
+import { damagedStoreError, readJsonFile, writeJsonFile } from './json-store.js';
+import { isWithin } from './path-confinement.js';
 
 const exec = promisify(execFile);
 
@@ -159,10 +161,7 @@ async function withFailures<T>(action: (store: FailureStore) => Promise<T>): Pro
     store.failures = Object.fromEntries(newest.slice(0, FAILURE_LIMIT));
     if (JSON.stringify(store) !== before) {
       try {
-        await fs.mkdir(path.dirname(file), { recursive: true });
-        const temp = `${file}.${process.pid}.tmp`;
-        await fs.writeFile(temp, `${JSON.stringify(store, null, 2)}\n`);
-        await fs.rename(temp, file);
+        await writeJsonFile(file, store);
       } catch (err) {
         console.warn(`[disk] Could not save ${file}:`, err);
       }
@@ -249,30 +248,39 @@ export function resolveDiskConfig(raw: unknown): DiskConfig {
   return readConfig(raw, DEFAULT_DISK_CONFIG, false);
 }
 
+/** The stored settings; a file that cannot be read gives the defaults (and a warning). */
 export async function loadDiskConfig(file: string = diskConfigFile()): Promise<DiskConfig> {
-  let text: string;
-  try {
-    text = await fs.readFile(file, 'utf8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') console.warn(`[disk] Could not read ${file}:`, err);
+  const read = await readJsonFile(file);
+  if (read.state === 'damaged') {
+    console.warn(`[disk] Could not read ${file}; using the defaults:`, read.error);
     return resolveDiskConfig({});
   }
-  try {
-    return resolveDiskConfig(JSON.parse(text));
-  } catch (err) {
-    console.warn(`[disk] ${file} is not valid JSON; using the defaults:`, err);
-    return resolveDiskConfig({});
-  }
+  return resolveDiskConfig(read.state === 'ok' ? read.value ?? {} : {});
 }
 
-/** Apply `patch` to the stored settings, refusing any bad value, and save them. */
+/** Saves of one settings file, one at a time, so two at once do not lose one. */
+const configSaves = new Map<string, Promise<unknown>>();
+
+/**
+ * Apply `patch` to the stored settings, refusing any bad value, and save
+ * them. A settings file that exists but cannot be read is never written
+ * over: the paths and settings in it would be lost.
+ */
 export async function saveDiskConfig(patch: unknown, file: string = diskConfigFile()): Promise<DiskConfig> {
-  const next = readConfig(patch, await loadDiskConfig(file), true);
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  const temp = `${file}.${process.pid}.tmp`;
-  await fs.writeFile(temp, `${JSON.stringify(next, null, 2)}\n`);
-  await fs.rename(temp, file);
-  return next;
+  const key = path.resolve(file);
+  const run = (configSaves.get(key) ?? Promise.resolve()).then(async () => {
+    const read = await readJsonFile(file);
+    if (read.state === 'damaged') throw damagedStoreError(file, read.error, 'changing disk settings');
+    const next = readConfig(patch, resolveDiskConfig(read.state === 'ok' ? read.value ?? {} : {}), true);
+    await writeJsonFile(file, next);
+    return next;
+  });
+  const settled = run.catch(() => undefined);
+  configSaves.set(key, settled);
+  void settled.then(() => {
+    if (configSaves.get(key) === settled) configSaves.delete(key);
+  });
+  return run;
 }
 
 /** What only the server knows: where sessions have worked, and its own checkout. */
@@ -354,11 +362,6 @@ async function mountPoint(p: string, dev: number): Promise<string> {
   }
 }
 
-function within(root: string, child: string): boolean {
-  const rel = path.relative(root, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-}
-
 /** Entries a size or age walk visits at most: past it, a folder is too big to vouch for. */
 const WALK_LIMIT = 500_000;
 
@@ -432,7 +435,7 @@ export async function inspectDiskPath(target: string, ctx: ReclaimContext, depth
   if (!Number.isInteger(depth) || depth < 1 || depth > 3) return { ok: false, error: '`depth` must be a whole number from 1 to 3.' };
   if (!Number.isInteger(limit) || limit < 1 || limit > 500) return { ok: false, error: '`limit` must be a whole number from 1 to 500.' };
   const resolved = path.resolve(target);
-  if (!ctx.roots.some((root) => within(root, resolved))) return { ok: false, error: 'It is outside every watched storage path.' };
+  if (!ctx.roots.some((root) => isWithin(root, resolved))) return { ok: false, error: 'It is outside every watched storage path.' };
   if (resolved.split(path.sep).includes('.git')) return { ok: false, error: 'The .git directory is excluded from disk inspection.' };
   let current = resolved;
   let operation = 'lstat';
@@ -451,7 +454,7 @@ export async function inspectDiskPath(target: string, ctx: ReclaimContext, depth
     operation = 'realpath';
     const real = await fs.realpath(dir);
     if (real !== dir) throw new Error(`A folder on the path is a symbolic link: ${dir}.`);
-    if (!ctx.roots.some((root) => within(root, real))) throw new Error(`It is outside every watched storage path: ${dir}.`);
+    if (!ctx.roots.some((root) => isWithin(root, real))) throw new Error(`It is outside every watched storage path: ${dir}.`);
     if (!st.isDirectory()) throw Object.assign(new Error(`It is not a directory: ${dir}.`), { code: 'ENOTDIR' });
     operation = 'access';
     await fs.access(dir, fsConstants.R_OK | fsConstants.X_OK);
@@ -538,7 +541,7 @@ export async function classifyReclaim(target: string, ctx: ReclaimContext): Prom
   if (st.isSymbolicLink()) return no('It is a symbolic link; name what it points to instead, if that is recoverable.');
   const real = await fs.realpath(target);
   if (real !== path.resolve(target)) return no(`A folder on the path is a symbolic link; give the real path, ${real}.`);
-  if (!ctx.roots.some((root) => within(root, real))) return no('It is outside every watched storage path.');
+  if (!ctx.roots.some((root) => isWithin(root, real))) return no('It is outside every watched storage path.');
   if (ctx.roots.includes(real)) return no('It is a watched storage path itself, not something in it.');
 
   const verdict = await kindOf(real, st.isDirectory(), ctx);
@@ -549,8 +552,8 @@ export async function classifyReclaim(target: string, ctx: ReclaimContext): Prom
 
 async function kindOf(real: string, isDirectory: boolean, ctx: ReclaimContext): Promise<Verdict> {
   const no = (reason: string): Verdict => ({ ok: false, reason });
-  if (within(ctx.artifactsDir, real)) return no('The shared artifacts store is never cleaned up.');
-  if (within(ctx.synagentDir, real)) {
+  if (isWithin(ctx.artifactsDir, real)) return no('The shared artifacts store is never cleaned up.');
+  if (isWithin(ctx.synagentDir, real)) {
     const [area, ...rest] = path.relative(ctx.synagentDir, real).split(path.sep);
     if (area === 'logs') return { ok: true, path: real, kind: 'scratch-logs', prune: rest.length === 0 };
     return no("Only ~/.synagent/logs is recoverable there; the rest of ~/.synagent is the harness's own state.");
@@ -567,7 +570,7 @@ async function kindOf(real: string, isDirectory: boolean, ctx: ReclaimContext): 
   if (isDirectory && BUILD_DIR.test(path.basename(real))) {
     const git = await gitVerdict(real);
     if (!git) return no('A build tree is only recognised inside a git checkout.');
-    if (ctx.harnessRoot && (within(git.top, ctx.harnessRoot) || within(ctx.harnessRoot, git.top))) {
+    if (ctx.harnessRoot && (isWithin(git.top, ctx.harnessRoot) || isWithin(ctx.harnessRoot, git.top))) {
       return no("It is in the harness's own checkout, whose build output the running server and its clients load.");
     }
     if (!git.ignored) return no('git does not ignore it, so it may hold source.');
@@ -737,14 +740,14 @@ export async function surveyReclaimable(
   const failures = await withFailures(async (store) => ({ ...store.failures }));
   const paths = new Set<string>();
   for (const failure of Object.values(failures)) {
-    if (failure.count >= BLOCK_THRESHOLD && ctx.roots.some((root) => within(root, failure.path))) paths.add(failure.path);
+    if (failure.count >= BLOCK_THRESHOLD && ctx.roots.some((root) => isWithin(root, failure.path))) paths.add(failure.path);
   }
   for (const root of ctx.roots) {
     if (root === ctx.synagentDir) {
       for (const child of await children(path.join(root, 'logs'), collect)) paths.add(child);
       continue;
     }
-    if (within(ctx.synagentDir, root) || within(ctx.artifactsDir, root)) continue;
+    if (isWithin(ctx.synagentDir, root) || isWithin(ctx.artifactsDir, root)) continue;
     const dot = path.join(root, '.synagent');
     for (const child of await children(path.join(dot, 'scratch'), collect)) paths.add(child);
     if (await stat(path.join(dot, 'logs'))) paths.add(path.join(dot, 'logs'));

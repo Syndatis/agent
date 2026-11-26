@@ -8,10 +8,9 @@ import {
   createTaskListPlugin,
   LEGACY_TASK_GUIDANCE,
   LEGACY_TASK_TOOL_NAMES,
-  TASK_LIST_ABILITY,
   TASKS_RELATIVE_PATH,
 } from '../../src/plugins/builtin/task-list/index.js';
-import { createTodoPlugin } from '../../src/plugins/builtin/todo/index.js';
+import { createTodoPlugin, LEGACY_TASK_LIST_ABILITY } from '../../src/plugins/builtin/todo/index.js';
 import { createTodoTools } from '../../src/services/todo/tools.js';
 
 import { fixture } from './todoTestSupport.js';
@@ -30,11 +29,11 @@ describe('task-list plugin, retired', () => {
   beforeAll(async () => { todo = await fixture(); });
   afterAll(async () => { await todo.cleanup(); });
 
-  test('keeps its name, its ability and its five tool names', () => {
+  test('keeps its name and its five tool names, and leaves its old ability to the TODO tools', () => {
     const plugin = createTaskListPlugin();
     expect(plugin.name).toBe('task-list');
     expect(plugin.tools.map((t) => t.name)).toEqual([...LEGACY_TASK_TOOL_NAMES]);
-    expect(plugin.abilities[TASK_LIST_ABILITY]).toEqual([...LEGACY_TASK_TOOL_NAMES]);
+    expect(plugin.abilities[LEGACY_TASK_LIST_ABILITY]).toBeUndefined();
   });
 
   test('a call with the old arguments answers the replacement and writes nothing', async () => {
@@ -77,7 +76,7 @@ describe('task-list plugin, retired', () => {
   test('the old ability also names the TODO tools, for one release', () => {
     const plugin = createTodoPlugin();
     expect(plugin.tools.map((t) => t.name)).toEqual(['todo_list', 'todo_add', 'todo_update']);
-    expect(plugin.abilities[TASK_LIST_ABILITY]).toEqual(['todo_list', 'todo_add', 'todo_update']);
+    expect(plugin.abilities[LEGACY_TASK_LIST_ABILITY]).toEqual(['todo_list', 'todo_add', 'todo_update']);
     expect(plugin.abilities['todo:read']).toEqual(['todo_list']);
     expect(plugin.abilities['todo:write']).toEqual(['todo_add', 'todo_update']);
   });

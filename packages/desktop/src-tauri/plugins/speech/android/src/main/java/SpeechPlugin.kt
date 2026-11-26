@@ -74,6 +74,10 @@ class SpeechPlugin(private val activity: Activity) : Plugin(activity) {
   private var lastDownload: String? = null
   /** Kept until its download reports back: destroying it cancels the download. */
   private var downloader: SpeechRecognizer? = null
+  /** The on-device recogniser asked whether it has the language's model, before listening starts. */
+  private var probing: SpeechRecognizer? = null
+  /** Bumped by every teardown: an answer to an older `start` must not open the microphone. */
+  private var generation = 0
 
   private fun onDeviceAvailable(): Boolean =
     Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && SpeechRecognizer.isOnDeviceRecognitionAvailable(activity)
@@ -128,7 +132,12 @@ class SpeechPlugin(private val activity: Activity) : Plugin(activity) {
 
   override fun onPause() {
     // A recogniser left running in the background keeps the microphone open.
-    activity.runOnUiThread { if (listening) { teardown(); emit("end", JSObject().apply { put("cancelled", true) }) } }
+    activity.runOnUiThread {
+      if (listening || probing != null) {
+        teardown()
+        emit("end", JSObject().apply { put("cancelled", true) })
+      }
+    }
   }
 
   override fun onDestroy(activity: AppCompatActivity) {
@@ -143,6 +152,7 @@ class SpeechPlugin(private val activity: Activity) : Plugin(activity) {
     val args = invoke.parseArgs(StartArgs::class.java)
     activity.runOnUiThread {
       teardown()
+      val token = generation
       val language = args.language?.takeIf { it.isNotBlank() } ?: Locale.getDefault().toLanguageTag()
       val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
@@ -156,8 +166,15 @@ class SpeechPlugin(private val activity: Activity) : Plugin(activity) {
       } else if (Build.VERSION.SDK_INT >= 33) {
         // Make sure the on-device model for this language is there; fetch it when it is not.
         val r = SpeechRecognizer.createOnDeviceSpeechRecognizer(activity)
+        probing = r
         r.checkRecognitionSupport(intent, activity.mainExecutor, object : RecognitionSupportCallback {
           override fun onSupportResult(support: RecognitionSupport) {
+            // Cancelled, paused or started again meanwhile: teardown destroyed `r`.
+            if (token != generation) {
+              invoke.reject("Dictation was cancelled.", "cancelled")
+              return
+            }
+            probing = null
             when {
               support.installedOnDeviceLanguages.any { sameLanguage(it, language) } -> listen(r, intent, invoke, "on-device")
               // The model is on its way: dictate offline meanwhile rather than refuse. Refusing left the
@@ -179,6 +196,11 @@ class SpeechPlugin(private val activity: Activity) : Plugin(activity) {
             }
           }
           override fun onError(error: Int) {
+            if (token != generation) {
+              invoke.reject("Dictation was cancelled.", "cancelled")
+              return
+            }
+            probing = null
             r.destroy()
             listenOffline(intent, invoke)
           }
@@ -270,6 +292,9 @@ class SpeechPlugin(private val activity: Activity) : Plugin(activity) {
       ((!a.contains('-') || !b.contains('-')) && a.substringBefore('-').equals(b.substringBefore('-'), ignoreCase = true))
 
   private fun teardown() {
+    generation += 1
+    probing?.destroy()
+    probing = null
     listening = false
     recognizer?.let {
       it.setRecognitionListener(null)

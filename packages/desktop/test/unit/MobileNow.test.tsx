@@ -37,8 +37,8 @@ function data(): DashboardData {
       { id: 'r2', title: 'Approve the push', kind: 'chat', projectId: 'llama', taskId: 'llama:default', status: 'waiting-input', state: 'needs-input', lastActivityAt: ago(1), summary: '', active: [] },
     ],
     paused: [{
-      id: 'p1', title: 'NPU decode', kind: 'chat', projectId: 'llama', taskId: 'llama:default', status: 'interrupted', state: 'paused', lastActivityAt: ago(30), summary: '', active: [],
-      pause: { sessionId: 'p1', title: 'NPU decode', kind: 'chat', projectId: 'llama', taskId: 'llama:default', pausedAt: ago(30), reason: 'restart', stopped: [{ id: 'x', title: 'GSM8K', kind: 'codex', status: 'stopped', updatedAt: ago(31) }] },
+      id: 'p1', title: 'Decode benchmark', kind: 'chat', projectId: 'llama', taskId: 'llama:default', status: 'interrupted', state: 'paused', lastActivityAt: ago(30), summary: '', active: [],
+      pause: { sessionId: 'p1', title: 'Decode benchmark', kind: 'chat', projectId: 'llama', taskId: 'llama:default', pausedAt: ago(30), reason: 'restart', stopped: [{ id: 'x', title: 'GSM8K', kind: 'codex', status: 'stopped', updatedAt: ago(31) }] },
     }],
     timeline: { from: NOW - 86_400_000, to: NOW, bucketMs: 300_000, lanes: [{ projectId: 'llama', name: 'Llama', pushes: [], rows: [{ id: 'r1', title: 'GLM profiling', kind: 'chat', projectId: 'llama', taskId: 'llama:mtp', state: 'running', spans: [[NOW - 3_600_000, NOW]], lastActivityAt: NOW }] }] },
   };
@@ -82,7 +82,7 @@ describe('MobileNow', () => {
     fireEvent.click(within(glm).getByText('GLM profiling'));
     expect(open).toHaveBeenLastCalledWith('r1');
 
-    expect(within(card('NPU decode')).getByText(/by a server restart · stopped 1 under it/)).toBeTruthy();
+    expect(within(card('Decode benchmark')).getByText(/by a server restart · stopped 1 under it/)).toBeTruthy();
     expect(screen.getByRole('region', { name: 'Timeline' })).toBeTruthy();
   });
 
@@ -91,11 +91,11 @@ describe('MobileNow', () => {
     render(<MobileNow dashboard={d} onOpenSession={vi.fn()} onNew={vi.fn()} />);
     fireEvent.click(within(card('GLM profiling')).getByRole('button', { name: /Pause/ }));
     expect(d.pause).toHaveBeenCalledWith('r1');
-    fireEvent.click(within(card('NPU decode')).getByRole('button', { name: /^Resume/ }));
+    fireEvent.click(within(card('Decode benchmark')).getByRole('button', { name: /^Resume/ }));
     expect(d.resume).toHaveBeenCalledWith('p1');
 
-    fireEvent.click(within(card('NPU decode')).getByRole('button', { name: 'Note…' }));
-    const sheet = screen.getByRole('dialog', { name: 'Resume · NPU decode' });
+    fireEvent.click(within(card('Decode benchmark')).getByRole('button', { name: 'Note…' }));
+    const sheet = screen.getByRole('dialog', { name: 'Resume · Decode benchmark' });
     fireEvent.change(within(sheet).getByLabelText('Note for the task'), { target: { value: 'Skip the long pools.' } });
     fireEvent.click(within(sheet).getByRole('button', { name: /Resume/ }));
     await waitFor(() => expect(d.resume).toHaveBeenLastCalledWith('p1', 'Skip the long pools.'));
@@ -111,6 +111,14 @@ describe('MobileNow', () => {
     const sheet = screen.getByRole('dialog', { name: 'Status · GLM profiling' });
     expect(within(sheet).getByText('CI')).toBeTruthy();
     expect(within(sheet).getByText(/^DS Flash/)).toBeTruthy();
+  });
+
+  it("closes a sheet on Android's back rather than leaving the screen", async () => {
+    render(<MobileNow dashboard={dashboard()} onOpenSession={vi.fn()} onNew={vi.fn()} />);
+    fireEvent.click(within(card('GLM profiling')).getByRole('button', { name: /Status/ }));
+    expect(screen.getByRole('dialog', { name: 'Status · GLM profiling' })).toBeTruthy();
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   });
 
   it('says when nothing runs, and when the server cannot be reached', () => {

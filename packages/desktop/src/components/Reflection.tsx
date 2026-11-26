@@ -16,7 +16,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import { listReflections, reflectOnSession, type ReflectionSummary } from '../lib/api';
 import { errorText } from '../lib/error-text';
-import { sessionHref } from '../lib/session-links';
+import { isPlainClick, sessionHref } from '../lib/session-links';
 
 import styles from './Reflection.module.css';
 
@@ -53,14 +53,16 @@ export const SessionLink: React.FC<{
   onOpenSession?: (id: string) => void;
   className?: string;
   title?: string;
+  'aria-label'?: string;
   children: React.ReactNode;
-}> = ({ sessionId, onOpenSession, className, title, children }) => (
+}> = ({ sessionId, onOpenSession, className, title, 'aria-label': ariaLabel, children }) => (
   <a
     className={className}
     href={sessionHref(sessionId)}
     title={title}
+    aria-label={ariaLabel}
     onClick={(event) => {
-      if (!onOpenSession || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      if (!onOpenSession || !isPlainClick(event)) return;
       event.preventDefault();
       onOpenSession(sessionId);
     }}

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   CONFLICTS_WITH_RELATION,
@@ -6,7 +6,6 @@ import {
   KNOWLEDGE_OBJECT_TYPE,
   KnowledgeBase,
   SUPERSEDES_RELATION,
-  filterCondition,
 } from '../../src/services/knowledge/KnowledgeBase.js';
 
 import { InMemoryKnowledgeStore } from './knowledgeStoreFake.js';
@@ -41,10 +40,81 @@ describe('schema', () => {
     const again = new KnowledgeBase(store);
     await again.topics();
     expect(store.calls.createObjectType).toBe(1);
+    expect(store.calls.createRelationType).toBe(2);
+    expect(store.calls.createEmbeddingDefinition).toBe(1);
+  });
+
+  it('finishes a first start that stopped after the object type', async () => {
+    const createRelationType = store.createRelationType.bind(store);
+    store.createRelationType = async () => { throw new Error('Request timed out'); };
+    await expect(kb.add(ggmlLayout)).rejects.toThrow('timed out');
+    expect(store.objectTypes.has(KNOWLEDGE_OBJECT_TYPE)).toBe(true);
+    expect(store.relationTypes.size).toBe(0);
+    expect(store.embeddings.size).toBe(0);
+
+    // The next start creates the relation types it lacks; the first search
+    // finds the embedding definition missing, creates it and asks again.
+    store.createRelationType = createRelationType;
+    const again = new KnowledgeBase(store, { embeddingModel: 'test-model' });
+    const entry = await again.add(ggmlLayout);
+    expect([...store.relationTypes.keys()].sort()).toEqual([CONFLICTS_WITH_RELATION, SUPERSEDES_RELATION]);
+    const hits = await again.query({ text: 'ggml tensor layout' });
+    expect(hits.map((h) => h.id)).toEqual([entry.id]);
+    expect(hits[0].relevance).toBeDefined();
+    expect(store.embeddings.get(KNOWLEDGE_EMBEDDING)?.embedding_model).toBe('test-model');
+    expect(again.usesKeywordSearch()).toBe(false);
   });
 });
 
 describe('semantic search recovery', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('a timed-out search falls back for that question only', async () => {
+    await kb.add(ggmlLayout);
+    const findSimilar = store.findSimilar.bind(store);
+    store.findSimilar = async () => { throw new Error('MCP error -32001: Request timed out'); };
+    expect(await kb.query({ text: 'ggml tensor' })).toHaveLength(1);
+    expect(kb.usesKeywordSearch()).toBe(false);
+    store.findSimilar = findSimilar;
+    expect((await kb.query({ text: 'ggml tensor' }))[0].relevance).toBeDefined();
+  });
+
+  it('a broken search is tried again after a few minutes, without a reconnect', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await kb.add(ggmlLayout);
+    store.similarityBroken = true;
+    await kb.query({ text: 'ggml tensor' });
+    expect(kb.usesKeywordSearch()).toBe(true);
+    store.similarityBroken = false;
+    vi.setSystemTime(Date.now() + 60_000);
+    await kb.query({ text: 'ggml tensor' });
+    expect(kb.usesKeywordSearch()).toBe(true);
+    vi.setSystemTime(Date.now() + 5 * 60_000);
+    expect((await kb.query({ text: 'ggml tensor' }))[0].relevance).toBeDefined();
+    expect(kb.usesKeywordSearch()).toBe(false);
+  });
+
+  it('the keyword fallback reads only the scopes the reader can see, live rows only', async () => {
+    await kb.add(ggmlLayout);
+    await kb.add({ ...ggmlLayout, title: 'elsewhere', scope: 'project', scopeId: 'other' });
+    store.similarityBroken = true;
+    const filters: Array<Record<string, unknown>> = [];
+    const read = store.findObjects.bind(store);
+    store.findObjects = async (type, filter, limit) => { filters.push({ ...filter, limit }); return read(type, filter, limit); };
+    const hits = await kb.query({ text: 'ggml tensor', visibleTo: { projectId: 'mine', taskId: 'mine:default' } });
+    expect(hits.map((h) => h.title)).toEqual(['GGML tensor layout']);
+    expect(filters).toEqual([
+      { scope: 'global', status: 'active', limit: 1000 },
+      { scope: 'global', status: 'conflict', limit: 1000 },
+      { scope: 'project', scope_id: 'mine', status: 'active', limit: 1000 },
+      { scope: 'project', scope_id: 'mine', status: 'conflict', limit: 1000 },
+      { scope: 'task', scope_id: 'mine:default', status: 'active', limit: 1000 },
+      { scope: 'task', scope_id: 'mine:default', status: 'conflict', limit: 1000 },
+    ]);
+  });
+
   it('retries search and duplicate checks after the engine reconnects', async () => {
     let epoch = 1;
     Object.assign(store, { connectionEpoch: () => epoch });
@@ -278,14 +348,36 @@ describe('consolidation', () => {
     const a = await kb.add(ggmlLayout);
     await expect(kb.merge({ ids: [a.id, a.id], title: 't', content: 'c', reason: 'r' })).rejects.toThrow(/two distinct/);
   });
-});
 
-describe('store predicate', () => {
-  it('quotes values for the vector store and escapes embedded quotes', () => {
-    expect(filterCondition({ type: 'library', status: ['active', 'conflict'] })).toBe(
-      "type = 'library' AND status IN ('active','conflict')",
-    );
-    expect(filterCondition({ topic: "o'reilly" })).toBe("topic = 'o''reilly'");
+  it('never lets a narrower winner supersede a claim other readers rely on', async () => {
+    const global = await kb.add(ggmlLayout);
+    const mine = await kb.add({ ...ggmlLayout, title: 'mine', scope: 'project', scopeId: 'proj-a' });
+    await expect(kb.resolve({ winnerId: mine.id, loserIds: [global.id], reason: 'r' }))
+      .rejects.toThrow(/read where .* is not/);
+    expect((await kb.get(global.id))?.status).toBe('active');
+    // Everyone else still has the claim.
+    expect((await kb.query({ topic: 'ggml', visibleTo: { projectId: 'proj-b' } })).map((e) => e.id)).toEqual([global.id]);
+
+    // The other way round is fine, and so is a project winning over one of its own tasks.
+    const task = await kb.add({ ...ggmlLayout, title: 'task', scope: 'task', scopeId: 'proj-a:combat' });
+    await kb.resolve({ winnerId: mine.id, loserIds: [task.id], reason: 'r' });
+    expect((await kb.get(task.id))?.supersededBy).toBe(mine.id);
+    await kb.resolve({ winnerId: global.id, loserIds: [mine.id], reason: 'r' });
+    expect((await kb.get(mine.id))?.supersededBy).toBe(global.id);
+  });
+
+  it('refuses a superseded winner or loser, and writes nothing when it refuses', async () => {
+    const v1 = await kb.add(ggmlLayout);
+    const v2 = await kb.update(v1.id, { title: 'revised' }, 'clearer');
+    const other = await kb.add({ ...ggmlLayout, title: 'other', topic: 'gguf' });
+    await expect(kb.resolve({ winnerId: v1.id, loserIds: [], reason: 'r' })).rejects.toThrow(/already superseded by/);
+    expect((await kb.query({ topic: 'ggml' })).map((e) => e.id)).toEqual([v2.id]);
+
+    await expect(kb.resolve({ winnerId: v2.id, loserIds: [other.id, v1.id], reason: 'r' })).rejects.toThrow(/already superseded/);
+    // The first loser was checked, not written: it is still live.
+    expect((await kb.get(other.id))?.status).toBe('active');
+    expect((await kb.get(v1.id))?.supersededBy).toBe(v2.id);
+    expect((await kb.relationsOf(v2.id)).supersedes).toEqual([v1.id]);
   });
 });
 

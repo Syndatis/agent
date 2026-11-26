@@ -1,8 +1,7 @@
 /**
  * What went wrong, as text. A Tauri plugin rejects with a plain object
  * (`{ message, code }`), not an Error, and `String()` of that reads
- * "[object Object]": all the phone's microphone ever said when the on-device
- * speech model was missing.
+ * "[object Object]".
  */
 export function errorText(err: unknown): string {
   if (err instanceof Error) return err.message;

@@ -123,7 +123,12 @@ describe('SessionRepl', () => {
   it('runs slash commands without sending them as messages', async () => {
     const stream = new FakeStream();
     stream.push(ev('replay_complete', { status: 'idle' }));
-    const client = fakeClient(stream);
+    const client = fakeClient(stream, {
+      getSession: vi.fn(async () => ({
+        id: 's1', type: 'chat', status: 'idle', createdAt: '', updatedAt: '', title: 'Test chat',
+        metadata: { connectionId: 'local', goal: { text: 'g', state: 'on', setAt: '', updatedAt: '', reminders: 0, idleReminders: 0, failedTurns: 0 } },
+      })),
+    });
     const io = new ScriptIO(['/goal pause', '/compact', '/todo', '/nonsense', '/quit']);
     await new SessionRepl({ client, sessionId: 's1', io }).run();
 
@@ -205,7 +210,7 @@ describe('SessionRepl', () => {
     expect(io.output).toContain('? Ship it?');
     expect(io.output).toContain('2) Revise');
     expect(io.output).toContain('Not one of the choices.');
-    expect(client.provideInput).toHaveBeenCalledWith('s1', { option: 'revise', params: { feedback: 'tighten the tests' } });
+    expect(client.provideInput).toHaveBeenCalledWith('s1', 'revise', { feedback: 'tighten the tests' });
   });
 
   it('queues files with /attach and sends them with the next message', async () => {

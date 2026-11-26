@@ -71,14 +71,12 @@ interface AbilitySelectorProps {
   selectedAbilities: string[];
   onChange: (abilities: string[]) => void;
   label?: string;
-  disabled?: boolean;
 }
 
 export const AbilitySelector: React.FC<AbilitySelectorProps> = ({
   selectedAbilities,
   onChange,
   label = 'Abilities',
-  disabled = false,
 }) => {
   const [customAbility, setCustomAbility] = useState('');
   const [expandedCategories, setExpandedCategories] = useState<Set<string>>(
@@ -99,8 +97,6 @@ export const AbilitySelector: React.FC<AbilitySelectorProps> = ({
 
   const toggleAbility = useCallback(
     (ability: string) => {
-      if (disabled) return;
-
       const isSelected = selectedAbilities.includes(ability);
       if (isSelected) {
         onChange(selectedAbilities.filter((a) => a !== ability));
@@ -108,25 +104,24 @@ export const AbilitySelector: React.FC<AbilitySelectorProps> = ({
         onChange([...selectedAbilities, ability]);
       }
     },
-    [selectedAbilities, onChange, disabled]
+    [selectedAbilities, onChange]
   );
 
   const addCustomAbility = useCallback(() => {
-    if (!customAbility.trim() || disabled) return;
+    if (!customAbility.trim()) return;
 
     const pattern = customAbility.trim().toLowerCase();
     if (!selectedAbilities.includes(pattern)) {
       onChange([...selectedAbilities, pattern]);
     }
     setCustomAbility('');
-  }, [customAbility, selectedAbilities, onChange, disabled]);
+  }, [customAbility, selectedAbilities, onChange]);
 
   const removeAbility = useCallback(
     (ability: string) => {
-      if (disabled) return;
       onChange(selectedAbilities.filter((a) => a !== ability));
     },
-    [selectedAbilities, onChange, disabled]
+    [selectedAbilities, onChange]
   );
 
   const handleKeyPress = useCallback(
@@ -151,16 +146,14 @@ export const AbilitySelector: React.FC<AbilitySelectorProps> = ({
           selectedAbilities.map((ability) => (
             <span key={ability} className={styles.abilityTag}>
               {ability}
-              {!disabled && (
-                <button
-                  type="button"
-                  className={styles.removeAbility}
-                  onClick={() => removeAbility(ability)}
-                  title="Remove"
-                >
-                  &times;
-                </button>
-              )}
+              <button
+                type="button"
+                className={styles.removeAbility}
+                onClick={() => removeAbility(ability)}
+                title="Remove"
+              >
+                &times;
+              </button>
             </span>
           ))
         )}
@@ -174,12 +167,11 @@ export const AbilitySelector: React.FC<AbilitySelectorProps> = ({
           onChange={(e) => setCustomAbility(e.target.value)}
           onKeyPress={handleKeyPress}
           placeholder="Custom pattern (e.g., git:commit)"
-          disabled={disabled}
         />
         <button
           type="button"
           onClick={addCustomAbility}
-          disabled={disabled || !customAbility.trim()}
+          disabled={!customAbility.trim()}
         >
           Add
         </button>
@@ -213,7 +205,6 @@ export const AbilitySelector: React.FC<AbilitySelectorProps> = ({
                         type="checkbox"
                         checked={isSelected}
                         onChange={() => toggleAbility(ability.pattern)}
-                        disabled={disabled}
                       />
                       <span className={styles.abilityPattern}>{ability.pattern}</span>
                       <span className={styles.abilityDescription}>{ability.description}</span>
@@ -229,4 +220,3 @@ export const AbilitySelector: React.FC<AbilitySelectorProps> = ({
   );
 };
 
-export default AbilitySelector;

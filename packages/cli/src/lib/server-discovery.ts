@@ -22,20 +22,24 @@
  * `SESSION_SECRET`, as the desktop shell and the tray give theirs. The CLI
  * keeps that token in a handshake file of its own, `~/.synagent/cli-server.json`
  * (0600), never in the tray's. A later command trusts it only when the
- * server at its URL answers health with the same boot id, so a token is
- * never sent to a server it was not made for.
+ * server at its URL answers health with the same boot id, or names that boot
+ * as the one it replaced, so a token is never sent to a server it was not
+ * made for. A restart keeps the token (the replacement inherits it), so
+ * `followRestart` moves the claim to the new boot.
  *
  * Nothing here stops, kills or restarts a server.
  */
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { chmod, mkdir, open, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import type { ServerHealth } from './wire-types.js';
+import type { ServerHealth } from '@syndatis-agent/api-client';
+import { writeFileAtomic } from '@syndatis-agent/core/lib/atomic-write';
+import { processIsAlive } from '@syndatis-agent/core/services/knowledge/lock-file';
 
 export const DEFAULT_SERVER_URL = 'http://127.0.0.1:4040';
 const DEFAULT_START_TIMEOUT_MS = 90_000;
@@ -50,6 +54,8 @@ export interface RuntimeClaim {
   authToken?: string;
   startedAt?: string;
   owner?: string;
+  /** The tray process that wrote the file (absent from older trays). */
+  managerPid?: number;
 }
 
 /** The CLI's own record of a server it started. */
@@ -95,6 +101,8 @@ export interface DiscoveryDeps {
   processRunning(name: string): boolean;
   spawnDetached(command: string, args: string[], options: { cwd: string; env: NodeJS.ProcessEnv; logFile?: string }): Promise<number>;
   isAlive(pid: number): boolean;
+  /** Does the server at `url` accept `token` on an authenticated route? */
+  tokenAccepted(url: string, token: string): Promise<boolean>;
   sleep(ms: number): Promise<void>;
   now(): number;
   randomHex(bytes: number): string;
@@ -115,6 +123,8 @@ export function synagentPaths(home: string) {
 export function checkoutPaths(root: string) {
   return {
     trayBinary: join(root, 'packages', 'server-manager', 'src-tauri', 'target', 'release', 'syndatis-server-manager'),
+    /** Where the tray and `pnpm server:dev` run the server: it reads `.env` from its working directory. */
+    serverDir: join(root, 'packages', 'server'),
     serverEntry: join(root, 'packages', 'server', 'dist', 'src', 'server', 'main.js'),
   };
 }
@@ -144,6 +154,42 @@ function sameServer(a: string, b: string): boolean {
   return a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
 }
 
+/**
+ * The token of a server this CLI started, if `health` is that very boot, or
+ * the boot that replaced it (a server that restarted itself names the boot
+ * it replaced as `previousBootId`). The claim then moves to the new boot.
+ */
+async function ownToken(deps: DiscoveryDeps, url: string, health: ServerHealth | undefined): Promise<string | undefined> {
+  const path = synagentPaths(deps.home).cliClaimFile;
+  const claim = parseJson<CliServerClaim>(await deps.readText(path));
+  if (!claim || !health?.bootId || !sameServer(claim.url, url)) return undefined;
+  if (claim.bootId === health.bootId) return nonEmpty(claim.authToken);
+  if (health.previousBootId !== claim.bootId) return undefined;
+  await deps.writeClaim(path, { ...claim, pid: health.pid ?? claim.pid, bootId: health.bootId, startedAt: health.startedAt }).catch(() => undefined);
+  return nonEmpty(claim.authToken);
+}
+
+/**
+ * After a restart: the boot `fresh` answers at `url` in place of `oldBoot`.
+ * When this CLI started the old boot and the new one accepts its token, the
+ * claim moves to the new boot, so later commands keep sending the token.
+ * True when it moved.
+ */
+export async function followRestart(
+  url: string,
+  oldBoot: string,
+  fresh: ServerHealth,
+  deps: DiscoveryDeps = defaultDiscoveryDeps(),
+): Promise<boolean> {
+  const path = synagentPaths(deps.home).cliClaimFile;
+  const claim = parseJson<CliServerClaim>(await deps.readText(path));
+  const token = nonEmpty(claim?.authToken);
+  if (!claim || !token || !fresh.bootId || claim.bootId !== oldBoot || !sameServer(claim.url, url)) return false;
+  if (!(await deps.tokenAccepted(url, token))) return false;
+  await deps.writeClaim(path, { ...claim, pid: fresh.pid ?? claim.pid, bootId: fresh.bootId, startedAt: fresh.startedAt });
+  return true;
+}
+
 /** Find the server, start one if nothing answers, and say how to authenticate to it. */
 export async function discoverServer(flags: DiscoveryFlags = {}, deps: DiscoveryDeps = defaultDiscoveryDeps()): Promise<DiscoveredServer> {
   const paths = synagentPaths(deps.home);
@@ -169,35 +215,29 @@ async function locate(
   envFileKey: () => Promise<string | undefined>,
 ): Promise<DiscoveredServer> {
   const paths = synagentPaths(deps.home);
-  /** The token of a server this CLI started, if `health` is that very boot. */
-  const ownToken = async (url: string, health: ServerHealth | undefined) => {
-    const claim = parseJson<CliServerClaim>(await deps.readText(paths.cliClaimFile));
-    if (!claim || !health?.bootId || !sameServer(claim.url, url) || claim.bootId !== health.bootId) return undefined;
-    return nonEmpty(claim.authToken);
-  };
 
   // 1. Named by the user: used as given.
   const explicitUrl = nonEmpty(flags.url) ?? nonEmpty(deps.env.SYNDATIS_SERVER_URL);
   if (explicitUrl) {
     const baseUrl = explicitUrl.replace(/\/+$/, '');
-    const apiKey = explicitKey ?? (await ownToken(baseUrl, await deps.probe(baseUrl))) ?? (await envFileKey()) ?? '';
+    const apiKey = explicitKey ?? (await ownToken(deps, baseUrl, await deps.probe(baseUrl))) ?? (await envFileKey()) ?? '';
     return { baseUrl, apiKey, source: 'explicit' };
   }
 
   // 2. The tray manager's claim, once its server proves it.
   const runtime = parseJson<RuntimeClaim>(await deps.readText(paths.runtimeFile));
   if (runtime?.url) {
-    const health = await deps.probe(runtime.url);
-    if (health && (runtime.pid === undefined || health.pid === undefined || health.pid === runtime.pid)) {
-      const apiKey = explicitKey ?? nonEmpty(runtime.authToken) ?? (await envFileKey()) ?? '';
-      return { baseUrl: runtime.url.replace(/\/+$/, ''), apiKey, source: 'runtime-file' };
+    const proven = (await trayServer(deps, runtime)) ?? (await awaitTrayRestart(deps, runtime, flags.startTimeoutMs ?? DEFAULT_START_TIMEOUT_MS));
+    if (proven) {
+      const apiKey = explicitKey ?? nonEmpty(proven.authToken) ?? (await envFileKey()) ?? '';
+      return { baseUrl: proven.url.replace(/\/+$/, ''), apiKey, source: 'runtime-file' };
     }
   }
 
   // 3. The shared server's address.
   const health = await deps.probe(DEFAULT_SERVER_URL);
   if (health) {
-    const apiKey = explicitKey ?? (await ownToken(DEFAULT_SERVER_URL, health)) ?? (await envFileKey()) ?? '';
+    const apiKey = explicitKey ?? (await ownToken(deps, DEFAULT_SERVER_URL, health)) ?? (await envFileKey()) ?? '';
     return { baseUrl: DEFAULT_SERVER_URL, apiKey, source: 'default' };
   }
 
@@ -206,6 +246,36 @@ async function locate(
     throw new Error(`no Syndatis server answers at ${DEFAULT_SERVER_URL}, and starting one was turned off.`);
   }
   return startServer(flags, deps, explicitKey, envFileKey);
+}
+
+/** The tray's claim, when the server at its URL answers with the pid it names. */
+async function trayServer(deps: DiscoveryDeps, runtime: RuntimeClaim): Promise<RuntimeClaim | undefined> {
+  const health = await deps.probe(runtime.url);
+  return health && (runtime.pid === undefined || health.pid === undefined || health.pid === runtime.pid) ? runtime : undefined;
+}
+
+/**
+ * A tray that is still running keeps its runtime file while it starts its
+ * server again (a restart the server asked for), and removes it once the
+ * server is stopped or has died. So a file whose tray is alive, with nothing
+ * answering yet, means "wait": starting a server here would race the tray's
+ * for the port. Waits until the server answers, the file goes or names
+ * another tray, or the bound.
+ */
+async function awaitTrayRestart(deps: DiscoveryDeps, runtime: RuntimeClaim, timeoutMs: number): Promise<RuntimeClaim | undefined> {
+  const tray = runtime.managerPid;
+  if (tray === undefined || !deps.isAlive(tray)) return undefined;
+  const path = synagentPaths(deps.home).runtimeFile;
+  deps.log(`The server manager (pid ${tray}) is starting its server at ${runtime.url}; waiting for it…\n`);
+  const deadline = deps.now() + timeoutMs;
+  for (;;) {
+    const current = parseJson<RuntimeClaim>(await deps.readText(path));
+    if (!current?.url || current.managerPid !== tray || !deps.isAlive(tray)) return undefined;
+    const proven = await trayServer(deps, current);
+    if (proven) return proven;
+    if (deps.now() >= deadline) return undefined;
+    await deps.sleep(500);
+  }
 }
 
 async function startServer(
@@ -260,7 +330,7 @@ async function startServer(
       `logging to ${paths.logFile}. It keeps running after this command; waiting up to ${Math.round(timeoutMs / 1000)} s for it…\n`,
   );
   const pid = await deps.spawnDetached(deps.nodeBin, [checkout.serverEntry], {
-    cwd: root,
+    cwd: checkout.serverDir,
     logFile: paths.logFile,
     env: {
       ...deps.env,
@@ -271,13 +341,23 @@ async function startServer(
       // other signs the session cookie (the tray does the same).
       SESSION_SECRET: deps.randomHex(32),
       NODE_ENV: 'production',
+      // Restart by re-executing itself. Detached, it still sits in the cgroup
+      // of whatever started this CLI, and a systemd restart would restart
+      // that unit (an editor's terminal service, say) instead of the server.
+      SYNDATIS_RESTART_METHOD: 'reexec',
     },
   });
   const health = await waitForHealth(deps, DEFAULT_SERVER_URL, timeoutMs, pid, paths.logFile);
   if (health.pid !== undefined && health.pid !== pid) {
-    // Another command's server won the port: ours exited. Use what answers.
+    // Another command's server won the port: ours exited. Use what answers,
+    // with that command's token once it has recorded it.
     deps.log(`Another server took ${DEFAULT_SERVER_URL} first (pid ${health.pid}); using it.\n`);
-    return { baseUrl: DEFAULT_SERVER_URL, apiKey: explicitKey ?? (await envFileKey()) ?? '', source: 'default' };
+    let theirs: string | undefined;
+    for (let i = 0; i < 10 && !theirs; i++) {
+      theirs = await ownToken(deps, DEFAULT_SERVER_URL, health);
+      if (!theirs) await deps.sleep(500);
+    }
+    return { baseUrl: DEFAULT_SERVER_URL, apiKey: explicitKey ?? theirs ?? (await envFileKey()) ?? '', source: 'default' };
   }
   if (health.bootId) {
     await deps.writeClaim(paths.cliClaimFile, {
@@ -318,7 +398,11 @@ async function usableTray(
   return { ok: true, url: `http://${settings.host || '127.0.0.1'}:${settings.port || 4040}` };
 }
 
-/** Poll health until it answers; fail early when the process we started has exited. */
+/**
+ * Poll health until it answers; fail early when the process we started has
+ * exited, unless the log says it lost the port to another server, which is
+ * then waited for.
+ */
 export async function waitForHealth(
   deps: Pick<DiscoveryDeps, 'probe' | 'sleep' | 'now' | 'isAlive' | 'readText'>,
   url: string,
@@ -327,11 +411,13 @@ export async function waitForHealth(
   logFile?: string,
 ): Promise<ServerHealth> {
   const deadline = deps.now() + timeoutMs;
+  let lostThePort = false;
   for (;;) {
     const health = await deps.probe(url);
     if (health) return health;
-    if (pid !== undefined && !deps.isAlive(pid)) {
-      throw new Error(`the server exited before it answered.${await logTail(deps, logFile)}`);
+    if (pid !== undefined && !lostThePort && !deps.isAlive(pid)) {
+      lostThePort = logFile !== undefined && /EADDRINUSE/.test(lastLines(await deps.readText(logFile)));
+      if (!lostThePort) throw new Error(`the server exited before it answered.${await logTail(deps, logFile)}`);
     }
     if (deps.now() >= deadline) {
       throw new Error(`the server did not answer at ${url} within ${Math.round(timeoutMs / 1000)} s.${await logTail(deps, logFile)}`);
@@ -340,12 +426,15 @@ export async function waitForHealth(
   }
 }
 
+function lastLines(text: string | undefined, count = 8): string {
+  return (text ?? '').trimEnd().split('\n').slice(-count).join('\n');
+}
+
 async function logTail(deps: Pick<DiscoveryDeps, 'readText'>, logFile: string | undefined): Promise<string> {
   if (!logFile) return '';
   const text = await deps.readText(logFile);
   if (!text) return ` See ${logFile}.`;
-  const tail = text.trimEnd().split('\n').slice(-8).join('\n');
-  return ` Last lines of ${logFile}:\n${tail}`;
+  return ` Last lines of ${logFile}:\n${lastLines(text)}`;
 }
 
 function nonEmpty(value: string | undefined): string | undefined {
@@ -427,12 +516,10 @@ async function spawnDetached(
   }
 }
 
+/** The claim holds a launch token: owner-only, and the path itself is replaced, never a link's target. */
 async function writeClaim(path: string, claim: CliServerClaim): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  const temp = `${path}.${process.pid}.tmp`;
-  await writeFile(temp, `${JSON.stringify(claim, null, 2)}\n`, { mode: 0o600 });
-  await chmod(temp, 0o600);
-  await rename(temp, path);
+  await writeFileAtomic(path, `${JSON.stringify(claim, null, 2)}\n`, { mode: 0o600, followSymlinks: false });
 }
 
 export function defaultDiscoveryDeps(): DiscoveryDeps {
@@ -448,12 +535,16 @@ export function defaultDiscoveryDeps(): DiscoveryDeps {
     exists: (path) => existsSync(path),
     processRunning,
     spawnDetached,
-    isAlive: (pid) => {
+    isAlive: processIsAlive,
+    tokenAccepted: async (url, token) => {
       try {
-        process.kill(pid, 0);
-        return true;
-      } catch (error) {
-        return (error as NodeJS.ErrnoException).code === 'EPERM';
+        const res = await fetch(`${url.replace(/\/+$/, '')}/api/system/status`, {
+          headers: { 'x-api-key': token },
+          signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+        });
+        return res.ok;
+      } catch {
+        return false;
       }
     },
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),

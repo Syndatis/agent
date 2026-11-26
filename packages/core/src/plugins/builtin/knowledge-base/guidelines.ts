@@ -10,19 +10,20 @@
  * that fit the assignment and appends them to it (agents/delegation-guidelines).
  */
 import type { Tool } from '../../../classes/LLMExecutor.js';
-import { getSubagentHost } from '../../../lib/subagent-host.js';
+import { invalidInput } from '../../../services/client-error.js';
 import {
   checkClaimContent,
   GUIDELINE_TYPE,
-  openKnowledgeBase,
   scopeFilter,
   type KnowledgeBase,
   type KnowledgeEntry,
   type KnowledgeScope,
   type ScopeVisibility,
 } from '../../../services/knowledge/index.js';
-import { getWorkspaceScope, type WorkspaceScope } from '../../../services/workspace/index.js';
+import { str } from '../tool-args.js';
+import { compactFailure as fail, compactSuccess as ok } from '../tool-response.js';
 
+import { sessionScope, sessionVisibility, withKnowledgeBase, writerOrigin } from './kb-tool.js';
 import { checkGlobalFields } from './write-policy.js';
 
 export const GUIDELINE_READ_TOOLS = ['guideline_search'];
@@ -32,18 +33,17 @@ export const GUIDELINE_WRITE_TOOLS = ['guideline_add'];
 const APPLIES_TAG = 'applies:';
 
 /** How many guidelines a search returns unless asked for more. */
-export const GUIDELINE_SEARCH_LIMIT = 6;
+const GUIDELINE_SEARCH_LIMIT = 6;
 
 /**
  * The floor on the semantic half of a search. A keyword list scores lower
  * against a guideline's prose than a question against a claim (the base's
- * 0.74). Replaying the delegating models' keywords of 2026-10-10..24, the
- * guidelines they chose sat at 0.58–0.86 (86% at 0.66 or more); keyword lists
- * no guideline is about reached 0.56–0.65 (cooking, tax law, elections) and up
- * to 0.69 (docs, Android, SQL). Without a floor the nearest guidelines always
- * filled the list, related or not.
+ * 0.74). On a replay of delegating models' keywords, the guidelines they chose
+ * sat at 0.58–0.86 (86% at 0.66 or more); keyword lists no guideline is about
+ * reached 0.56–0.65 and up to 0.69. Without a floor the nearest guidelines
+ * always filled the list, related or not.
  */
-export const GUIDELINE_MIN_RELEVANCE = 0.66;
+const GUIDELINE_MIN_RELEVANCE = 0.66;
 
 /** More than there will ever be; an agent's query stops at 50. */
 const ALL_GUIDELINES = 500;
@@ -59,30 +59,16 @@ export interface Guideline {
   scopeId?: string;
 }
 
-function str(v: unknown): string | undefined {
-  return typeof v === 'string' && v.trim() ? v.trim() : undefined;
-}
-
+/** Lower-cased, de-duplicated items of an array or a comma-separated string: keywords compare that way. */
 function list(v: unknown): string[] {
   const items = Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : [];
   return [...new Set(items.map((x) => String(x).trim().toLowerCase()).filter(Boolean))];
 }
 
-function sessionScope(): WorkspaceScope | undefined {
-  try {
-    return getWorkspaceScope();
-  } catch {
-    return undefined;
-  }
-}
-
 /** What this session may read: global, plus its project and task. */
-export function guidelineVisibility(): ScopeVisibility | undefined {
-  const scope = sessionScope();
-  return scope ? { projectId: scope.projectId, taskId: scope.taskId } : undefined;
-}
+export const guidelineVisibility = sessionVisibility;
 
-export function toGuideline(entry: KnowledgeEntry): Guideline {
+function toGuideline(entry: KnowledgeEntry): Guideline {
   return {
     id: entry.id,
     title: entry.title,
@@ -113,8 +99,8 @@ export function keywordScore(g: Guideline, keywords: string[]): number {
 
 /**
  * Every guideline this session can see, most recently updated first. Asked
- * for as an agent's query, the list stopped at 50 of the 94 there were, and
- * the older ones were never ranked by keyword; the scope rule is applied here
+ * for as an agent's query, the list would stop at an agent's 50, and the
+ * older ones would never be ranked by keyword; the scope rule is applied here
  * instead.
  */
 export async function visibleGuidelines(kb: KnowledgeBase, visibleTo?: ScopeVisibility): Promise<Guideline[]> {
@@ -134,9 +120,9 @@ const SCOPE_RANK: Record<KnowledgeScope, number> = { task: 0, project: 1, global
  * visible set again when the caller has it; `relevance`, when given, is
  * filled with the semantic relevance of each guideline the search found.
  *
- * Equal keyword scores go to the narrower scope first: 83% of the guidelines
- * attached up to 2026-11-19 were global, and a tie with a project's own
- * guideline was settled by search order alone.
+ * Equal keyword scores go to the narrower scope first: most guidelines are
+ * global, and a tie with a project's own guideline would otherwise be settled
+ * by search order alone.
  */
 export async function findGuidelines(
   kb: KnowledgeBase,
@@ -205,8 +191,8 @@ export interface NewGuideline {
 /** File a guideline. Shared by `guideline_add` and the owner's /api/knowledge/guidelines. */
 export async function addGuideline(kb: KnowledgeBase, input: NewGuideline): Promise<Guideline> {
   const appliesTo = list(input.appliesTo);
-  if (!input.title.trim() || !input.guideline.trim()) throw new Error('A guideline needs a title and its text.');
-  if (appliesTo.length === 0) throw new Error('A guideline needs at least one keyword for the work it applies to.');
+  if (!input.title.trim() || !input.guideline.trim()) throw invalidInput('A guideline needs a title and its text.');
+  if (appliesTo.length === 0) throw invalidInput('A guideline needs at least one keyword for the work it applies to.');
   const entry = await kb.add({
     scope: input.scope,
     ...(input.scope !== 'global' ? { scopeId: input.scopeId } : {}),
@@ -223,46 +209,23 @@ export async function addGuideline(kb: KnowledgeBase, input: NewGuideline): Prom
   return toGuideline(entry);
 }
 
-function ok(payload: Record<string, unknown>): string {
-  return JSON.stringify({ ok: true, ...payload });
-}
-
-function fail(error: string): string {
-  return JSON.stringify({ ok: false, error });
-}
-
 function writeScope(value: unknown): { scope: KnowledgeScope; scopeId?: string } {
   const asked = str(value)?.toLowerCase() ?? 'project';
   if (asked === 'global') return { scope: 'global' };
-  if (asked !== 'project' && asked !== 'task') throw new Error(`\`scope\` must be 'global', 'project' or 'task' (got '${asked}').`);
+  if (asked !== 'project' && asked !== 'task') throw invalidInput(`\`scope\` must be 'global', 'project' or 'task' (got '${asked}').`);
   const scope = sessionScope();
-  if (!scope) throw new Error(`This run is not filed under a project or task, so a '${asked}' guideline has nowhere to go: make it global.`);
+  if (!scope) throw invalidInput(`This run is not filed under a project or task, so a '${asked}' guideline has nowhere to go: make it global.`);
   return asked === 'project' ? { scope: 'project', scopeId: scope.projectId } : { scope: 'task', scopeId: scope.taskId };
 }
 
 export function makeGuidelineTools(originOverride?: string): Tool[] {
-  const withBase = (run: (kb: KnowledgeBase, args: Record<string, unknown>) => Promise<string>) =>
-    async (args: Record<string, unknown>): Promise<string> => {
-      const { kb, error } = await openKnowledgeBase();
-      if (!kb) return fail(error ?? 'Knowledge base unavailable.');
-      try {
-        return await run(kb, args);
-      } catch (err) {
-        return fail(err instanceof Error ? err.message : String(err));
-      }
-    };
-  const origin = () => {
-    try {
-      return originOverride ?? getSubagentHost()?.selfPersonaId ?? 'chat';
-    } catch {
-      return originOverride ?? 'chat';
-    }
-  };
+  const withBase = withKnowledgeBase;
+  const origin = () => writerOrigin(originOverride);
 
   const guidelineAdd: Tool = {
     name: 'guideline_add',
-    // 88 were added in two weeks, after 77 searches, and near-synonyms were
-    // appended to the same delegations 40–58 times (kb-analysis F8, B7).
+    // Guidelines get added more readily than searched for, and near-synonyms
+    // then pile up on the same delegations: the description asks for rarity.
     description:
       'Record a guideline: a standing instruction for one kind of delegated work, appended automatically to every ' +
       'later delegation it fits (e.g. "in an optimization run, test only the kernels the change touches"). Rare: ' +
@@ -313,6 +276,7 @@ export function makeGuidelineTools(originOverride?: string): Tool[] {
 
   const guidelineSearch: Tool = {
     name: 'guideline_search',
+    readOnly: true,
     description:
       'Find the guidelines this session can see (global, this project, this task): standing instructions for ' +
       'delegated work. Run it before guideline_add; the rule is often already there. There is no need to search ' +

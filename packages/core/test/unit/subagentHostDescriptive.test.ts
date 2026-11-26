@@ -29,3 +29,15 @@ describe('childHost descriptive-mode inheritance', () => {
     expect(grandchild.depth).toBe(2);
   });
 });
+
+describe('childHost read-only inheritance', () => {
+  it('marks a read-only run\'s host, and every host below it', () => {
+    const child = childHost(parent(), 'reviewer', ['planner'], { readOnly: true });
+    expect(child.readOnly).toBe(true);
+    expect(childHost(child, 'planner', []).readOnly).toBe(true);
+  });
+
+  it('leaves a writing run\'s host unmarked', () => {
+    expect(childHost(parent(), 'reviewer', ['x']).readOnly).toBeUndefined();
+  });
+});

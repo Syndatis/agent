@@ -1,14 +1,14 @@
 import { APIError } from 'openai';
 import { describe, expect, test, vi } from 'vitest';
 
-import BaseLLMExecutor from '../../src/classes/BaseLLMExecutor.js';
 import OpenAILLMExecutor from '../../src/classes/OpenAILLMExecutor.js';
+import { backoffDelay } from '../../src/lib/backoff.js';
+import { isTransientProviderError } from '../../src/lib/provider-errors.js';
 import { ConnectionService } from '../../src/services/ConnectionService.js';
 
 describe('OpenAI-compatible retry policy', () => {
   test('recognises SDK timeout and status errors as transient', () => {
-    const executor = new OpenAILLMExecutor('https://example.invalid/v1', 'test');
-    const retryable = (error: unknown) => (executor as any).isRetryableError(error);
+    const retryable = isTransientProviderError;
 
     expect(retryable({ name: 'APIConnectionTimeoutError', message: 'Request timed out.' })).toBe(true);
     expect(retryable({ message: 'Request timed out.' })).toBe(true);
@@ -16,18 +16,14 @@ describe('OpenAI-compatible retry policy', () => {
     expect(retryable({ status: 400, message: 'Bad request' })).toBe(false);
   });
 
-  // What the OpenCode gateway sent mid-stream on 2026-11-05, raised the way the
-  // SDK raises an SSE error event: no status, the payload's message.
+  // What a gateway sends mid-stream, raised the way the SDK raises an SSE
+  // error event: no status, the payload's message.
   const GATEWAY_MESSAGE =
     'Streaming response failed: [server_error] tool call stream state is inconsistent: tool output parsing failed';
   const inStream = (error: Record<string, unknown>) => new APIError(undefined, error, undefined, undefined);
 
   test('a server error reported inside the stream is transient; a request error is not', () => {
-    const executor = new OpenAILLMExecutor('https://example.invalid/v1', 'test');
-    const retryable = (error: unknown) => (executor as any).isRetryableError(error);
-    const transient = (error: unknown) => (BaseLLMExecutor as any).isTransientProviderError(error);
-
-    for (const check of [retryable, transient]) {
+    for (const check of [isTransientProviderError]) {
       expect(check(inStream({ message: GATEWAY_MESSAGE }))).toBe(true);
       expect(check(inStream({ message: 'The model is overloaded.', type: 'server_error' }))).toBe(true);
       expect(check(inStream({ message: 'Something broke.', code: 'server_error' }))).toBe(true);
@@ -95,10 +91,11 @@ describe('OpenAI-compatible retry policy', () => {
       useJitter: false,
     });
 
-    expect((executor as any).MAX_RETRIES).toBe(4);
-    expect((executor as any).retryDelay(1)).toBe(100);
-    expect((executor as any).retryDelay(2)).toBe(250);
-    expect((executor as any).retryDelay(3)).toBe(250);
+    const policy = (executor as any).retryPolicy;
+    expect(policy.maxRetries).toBe(4);
+    expect(backoffDelay(policy, 0)).toBe(100);
+    expect(backoffDelay(policy, 1)).toBe(250);
+    expect(backoffDelay(policy, 2)).toBe(250);
   });
 
   test('retries the SDK Request timed out error and reports the retry', async () => {
@@ -150,9 +147,7 @@ describe('OpenAI-compatible retry policy', () => {
       },
     }) as OpenAILLMExecutor;
 
-    expect((executor as any).MAX_RETRIES).toBe(2);
-    expect((executor as any).INITIAL_RETRY_DELAY).toBe(123);
-    expect((executor as any).MAX_RETRY_DELAY).toBe(456);
+    expect((executor as any).retryPolicy).toMatchObject({ maxRetries: 2, initialDelay: 123, maxDelay: 456 });
     expect((executor as any).openai.maxRetries).toBe(0);
   });
 });

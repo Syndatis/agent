@@ -10,10 +10,22 @@
  * latest was written. A closed element's children are folded unless the user
  * unfolds them, the way the desktop panel does.
  */
-import type { TodoLegacyTasks, TodoNote, TodoScopeEntry, TodoScopeKind } from '../../api/todo-types';
-import { legacyTodoTasks, shownTodoList, type TodoSyncState } from '../../todo/todo-sync';
-import { buildTodoTree, notesFoldLabel, pathTo, shortTime, statusLabel, type TodoNode } from '../../todo/todo-tree';
+import {
+  buildTodoTree,
+  legacyTodoTasks,
+  notesFoldLabel,
+  pathTo,
+  shortTime,
+  shownTodoList,
+  statusLabel,
+  type TodoSyncState,
+  type TodoTreeNode,
+} from '@syndatis-agent/session-view';
+
+import type { TodoElement, TodoFlags, TodoLegacyTasks, TodoNote, TodoScopeEntry, TodoScopeKind } from '../../api/types';
 import { escapeHtml } from '../markdown';
+
+type TodoNode = TodoTreeNode<TodoElement, TodoFlags>;
 
 export interface TodoPanelUi {
   /** Elements whose notes the user opened. Everything else is closed. */
@@ -43,7 +55,7 @@ export function todoButtonLabel(state: TodoSyncState | undefined): string {
 }
 
 /** Whether an element's children are folded: the user's choice, else folded when it is closed and not on the way to the focus. */
-export function isFolded(node: TodoNode, ui: TodoPanelUi, focusPath: ReadonlySet<string>): boolean {
+function isFolded(node: TodoNode, ui: TodoPanelUi, focusPath: ReadonlySet<string>): boolean {
   return ui.folds[node.element.id] ?? (node.closed && !focusPath.has(node.element.id));
 }
 
@@ -121,7 +133,7 @@ function rowHtml(node: TodoNode, ui: TodoPanelUi, focus: string | undefined, foc
   if (flags.allChildrenClosed) detail.push(`<div class="todo-flag">Every part is closed; no outcome recorded yet</div>`);
   if (element.outcome) detail.push(`<div class="todo-outcome"><strong>Outcome:</strong> ${escapeHtml(element.outcome)}</div>`);
 
-  const fold = notesFoldLabel(element.notes, !!element.details || !!element.doneWhen, now);
+  const fold = notesFoldLabel(element.notes, !!element.details || !!element.doneWhen);
   if (fold) {
     const open = ui.notesOpen.has(element.id);
     detail.push(

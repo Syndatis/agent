@@ -7,6 +7,7 @@ import express, { type RequestHandler } from 'express';
 import request from 'supertest';
 
 import { createTasksRouter, createWorkspaceRouter, type ScopeDeletionOptions } from '../../../src/routes/workspaceRoutes.js';
+import { errorHandler } from '../../../src/server/errorHandler.js';
 import { DELETION_STEPS, ScopeDeletionJournal, type DeletionStep, type ScopeDeletionStores } from '../../../src/services/scope-deletion.js';
 
 const SCRATCH = join(dirname(fileURLToPath(import.meta.url)), '../../../../../.synagent/scratch/fixes-bc');
@@ -58,6 +59,7 @@ function buildApp(authenticated = true, options: ScopeDeletionOptions = {}, todo
   const deletion = { journal: new ScopeDeletionJournal(join(dir, 'workspace-deletions.json')), ...options };
   app.use('/api/projects', createWorkspaceRouter(history as never, todos as never, deletion));
   app.use('/api/tasks', createTasksRouter(history as never, todos as never, deletion));
+  app.use(errorHandler);
   return app;
 }
 
@@ -107,9 +109,9 @@ describe('workspaceRoutes', () => {
     test('carries a default directory through creation', async () => {
       const res = await request(buildApp())
         .post('/api/projects')
-        .send({ name: 'Trellis', defaultDirectory: '/home/dev/trellis.cpp' });
+        .send({ name: 'Renderer', defaultDirectory: '/work/renderer' });
       expect(res.status).toBe(201);
-      expect(res.body.project.defaultDirectory).toBe('/home/dev/trellis.cpp');
+      expect(res.body.project.defaultDirectory).toBe('/work/renderer');
     });
   });
 
@@ -248,6 +250,7 @@ describe('workspaceRoutes', () => {
 
       const res = await request(buildApp()).delete(`/api/tasks/${task.id}`);
       expect(res.status).toBe(503);
+      expect(res.body.reason).toBe('knowledge_unavailable');
       expect(res.body.error).toMatch(/could not be deleted.*ENOENT/s);
       expect(res.body.error).toMatch(/force=1/);
       // The grouping survives, so a retry can still do the whole job.
@@ -427,6 +430,7 @@ describe('workspaceRoutes', () => {
       const res = await request(app).delete(`/api/projects/${project.id}`);
       expect(res.status).toBe(503);
       expect(res.body.error).toMatch(/TODO store is unavailable.*SQLITE_CANTOPEN.*Nothing was removed/s);
+      expect(res.body.reason).toBe('todos_unavailable');
       expect(res.body.partial).toBeUndefined();
       expect(store.preflight).toHaveBeenCalledWith([`project:${project.id}`, `task:${project.id}:default`]);
       expect(purgeScopes).not.toHaveBeenCalled();
@@ -440,6 +444,7 @@ describe('workspaceRoutes', () => {
         const broken = await request(buildApp(true, {}, todos())).delete(`/api/projects/${project.id}`);
         expect(broken.status).toBe(503);
         expect(broken.body.error).toMatch(/rules file cannot be written.*Nothing was removed/s);
+        expect(broken.body.reason).toBe('rules_unwritable');
         expect(purgeScopes).not.toHaveBeenCalled();
         expect(registry.getProject(project.id)).toBeDefined();
       });
@@ -582,4 +587,21 @@ describe('workspaceRoutes', () => {
       expect(res.body).toMatchObject({ todosDeleted: 1, todosKept: kept });
     });
   });
+
+  describe('a caller\'s mistake is a 4xx with the registry\'s reason', () => {
+    test('a project name with no letter or digit answers 400, as a task name does', async () => {
+      const project = await request(buildApp()).post('/api/projects').send({ name: '!!!' });
+      expect(project.status).toBe(400);
+      expect(project.body.error).toMatch(/must contain at least one ASCII letter or digit/);
+      const task = await request(buildApp()).post('/api/projects/general/tasks').send({ name: '!!!' });
+      expect(task.status).toBe(400);
+    });
+
+    test('an unknown status answers 400', async () => {
+      const res = await request(buildApp()).patch('/api/projects/general').send({ status: 'sleeping' });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(/status must be/);
+    });
+  });
 });
+

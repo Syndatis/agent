@@ -6,9 +6,11 @@
 import chalk from 'chalk';
 import type { Command } from 'commander';
 import inquirer from 'inquirer';
+import ora from 'ora';
 
 import { ApiError, ServerClient } from './server-client.js';
 import { discoverServer, type DiscoveredServer } from './server-discovery.js';
+import { terminalSafeStyled } from './terminal-safe.js';
 
 export interface ServerOptions {
   server?: string;
@@ -22,9 +24,14 @@ export interface ServerOptions {
 /**
  * `--server`, `--api-key` and `--no-start`. Pass `keyFlag` for a command
  * whose own `--api-key` is not the server's (connections add).
+ *
+ * Also makes the command's options positional. A parent that takes these
+ * flags (`dashboard`, `disk`) would otherwise read them off its subcommand's
+ * line, and the subcommand would run against the default server.
  */
 export function withServerOptions(command: Command, keyFlag: 'api-key' | 'server-api-key' = 'api-key'): Command {
   return command
+    .enablePositionalOptions()
     .option('--server <url>', 'server base URL (default: $SYNDATIS_SERVER_URL, the running server manager\'s, or http://127.0.0.1:4040)')
     .option(`--${keyFlag} <key>`, 'server API key (default: $SYNDATIS_API_KEY, the server manager\'s token, or ~/.synagent/.env)')
     .option('--no-start', 'do not start a server when none answers');
@@ -82,7 +89,23 @@ export async function confirmed(message: string, yes: boolean | undefined): Prom
   return ok;
 }
 
-/** Write text to stdout as is. */
+/**
+ * `work` under a spinner, stopped however `work` ends: a spinner left
+ * running keeps the process alive after the error is reported.
+ */
+export async function loading<T>(text: string, work: () => Promise<T>): Promise<T> {
+  const spinner = ora(text).start();
+  try {
+    return await work();
+  } finally {
+    spinner.stop();
+  }
+}
+
+/**
+ * Write a view to stdout. Its styling is kept; any other control character
+ * is removed, since a view carries text agents wrote (titles, notes, reports).
+ */
 export function print(text: string): void {
-  process.stdout.write(text);
+  process.stdout.write(terminalSafeStyled(text));
 }

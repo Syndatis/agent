@@ -2,6 +2,7 @@ import * as fs from 'fs/promises';
 import * as os from 'os';
 import * as path from 'path';
 
+import { isWithin } from '@syndatis-agent/core/services';
 import express, { type RequestHandler } from 'express';
 import request from 'supertest';
 
@@ -82,6 +83,41 @@ describe('projectFilesRoutes containment', () => {
       .get('/api/project-files/list')
       .query({ path: sandbox, sessionId: 'chat-1' });
     expect(res.status).toBe(403);
+  });
+
+  test('a path that is gone answers 404, not 500', async () => {
+    const app = buildApp(root);
+    const read = await request(app).get('/api/project-files/read').query({ path: path.join(root, 'deleted.txt'), sessionId: 'chat-1' });
+    expect(read.status).toBe(404);
+    const listed = await request(app).get('/api/project-files/list').query({ path: path.join(root, 'gone'), sessionId: 'chat-1' });
+    expect(listed.status).toBe(404);
+    expect((await request(app).get('/api/project-files/list').query({ path: path.join(sandbox, 'gone') })).status).toBe(404);
+    // The session's own directory removed under it.
+    await fs.rm(root, { recursive: true });
+    const orphan = await request(app).get('/api/project-files/list').query({ sessionId: 'chat-1' });
+    expect(orphan.status).toBe(404);
+    expect(orphan.body.error).toMatch(/no longer exists/);
+  });
+
+  test('a name that starts with two dots is inside the root', async () => {
+    await fs.writeFile(path.join(root, '..notes.md'), 'dotted');
+    await fs.mkdir(path.join(root, '..cache'));
+    const app = buildApp(root);
+    const read = await request(app).get('/api/project-files/read').query({ path: path.join(root, '..notes.md'), sessionId: 'chat-1' });
+    expect([read.status, read.body.content]).toEqual([200, 'dotted']);
+    expect((await request(app).get('/api/project-files/list').query({ path: path.join(root, '..cache'), sessionId: 'chat-1' })).status).toBe(200);
+  });
+});
+
+describe('isWithin', () => {
+  test('tells a parent step from a name that starts with two dots', () => {
+    expect(isWithin('/r', '/r')).toBe(true);
+    expect(isWithin('/r', '/r/a/b')).toBe(true);
+    expect(isWithin('/r', '/r/..cache')).toBe(true);
+    expect(isWithin('/r', '/r/...md')).toBe(true);
+    expect(isWithin('/r', '/')).toBe(false);
+    expect(isWithin('/r', '/r2')).toBe(false);
+    expect(isWithin('/r', '/other/x')).toBe(false);
   });
 });
 

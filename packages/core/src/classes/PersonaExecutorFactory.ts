@@ -1,6 +1,5 @@
 import * as fsPromises from 'fs/promises';
 import * as path from 'path';
-import { fileURLToPath } from 'url';
 
 import AnthropicLLMExecutor from '../classes/AnthropicLLMExecutor.js';
 import BaseLLMExecutor from '../classes/BaseLLMExecutor.js';
@@ -16,26 +15,16 @@ import {
   createAdapterContext,
 } from '../services/ConnectionAdapters.js';
 import { AgentConnectionError, ConnectionService } from '../services/ConnectionService.js';
-import { FileService } from '../services/FileService.js';
+import { PersonaService } from '../services/PersonaService.js';
 import { AgentConfig } from '../types/agent.js'
 import { isAgentProvider, type ConnectionConfig, type LLMProvider, type SpeechProvider } from '../types/connection.js';
-
-let __filename, __dirname;
-try {
-  __filename = fileURLToPath(import.meta.url);
-  __dirname = path.dirname(__filename);
-} catch {
-  // fallback to CJS globals
-  __filename = global.__filename;
-  __dirname = global.__dirname;
-}
 
 export type PersonaConfig = {
   systemPrompt?: string,
   promptFile?: string,
-  // NEW: Reference to connection by ID for connection reference support
+  /** The connection the persona runs on. */
   connectionId?: string,
-  // EXISTING: Keep for backward compatibility with legacy inline config
+  /** A legacy inline connection, for personas written before connection ids. */
   config?: {
     provider: string,
     baseUrl?: string,
@@ -48,78 +37,56 @@ export type PersonaConfig = {
 
 export class PersonaExecutorFactory {
   /**
-   * Creates an LLMExecutor configured for a specific persona
-    * @param personaConfig The persona configuration (either AgentConfig or raw persona JSON)
-    * @param mcpWrapper Initialized MCP client wrapper
-    * @param personaFilePath (optional) Path to the persona JSON file for resolving relative paths
-    * @returns Configured LLMExecutor instance
-    */
-   static async createExecutor(
-   personaConfig: AgentConfig | Record<string, unknown>,
-     mcpWrapper: MCPClientWrapper,
-     personaFilePath: string = path.join(__dirname, '../personas/')
-   ): Promise<LLMExecutor> {
-     console.log("[PersonaExecutorFactory] Creating executor from persona configuration");
+   * Creates an LLMExecutor configured for a specific persona.
+   *
+   * A persona (raw persona JSON, the shape a workflow run wraps its
+   * connection in) is built through `ConnectionService.createExecutor`, as
+   * every chat is: its wire API, retry policy, stall watchdog, modality
+   * gate, sampling defaults, reasoning effort and adapters, and its refusal
+   * of a deactivated connection. Only the persona's prompt, tools and tool
+   * handler are applied here. A legacy `AgentConfig` (the server's own
+   * agent handlers) keeps the provider switch below.
+   *
+   * @param personaConfig The persona configuration (either AgentConfig or raw persona JSON)
+   * @param mcpWrapper Initialized MCP client wrapper
+   * @param personaFilePath (optional) Path to the persona JSON file, for a prompt file kept beside it
+   */
+  static async createExecutor(
+    personaConfig: AgentConfig | Record<string, unknown>,
+    mcpWrapper: MCPClientWrapper,
+    personaFilePath?: string,
+  ): Promise<LLMExecutor> {
+    if (!this.isAgentConfig(personaConfig)) {
+      const persona = personaConfig as PersonaConfig;
+      if (!(await this.validatePersonaConfig(persona))) {
+        throw new Error('Invalid persona configuration. Must have either connectionId or legacy config.');
+      }
+      const connectionConfig = await this.resolveConnectionForPersona(persona);
+      if (!connectionConfig) {
+        throw new Error('Failed to resolve connection configuration for persona. No valid connectionId or legacy config found.');
+      }
+      const config = await this.convertPersonaToAgentConfigFromConnection(persona, connectionConfig, personaFilePath);
+      const executor = await ConnectionService.createExecutor(this.withEnvironment(connectionConfig));
+      executor.setSystemPrompt(config.systemPrompt);
+      this.addToolsFromMCP(executor, config, mcpWrapper);
+      this.applyToolHandler(executor, config);
+      return executor;
+    }
 
-     let config: AgentConfig;
-     let connectionConfig: ConnectionConfig | null = null;
+    const config = personaConfig;
+    let executor: BaseLLMExecutor;
+    const provider = config.provider || 'openai';
 
-     // Handle different input types
-     if (this.isAgentConfig(personaConfig)) {
-       // Already an AgentConfig, use it directly
-       config = personaConfig;
-       console.log("[PersonaExecutorFactory] Using existing AgentConfig:");
-       console.log(JSON.stringify({
-         ...config,
-         apiKey: config.apiKey ? "***" + config.apiKey.slice(-4) : undefined
-       }, null, 2));
-     } else {
-       // Raw persona JSON - resolve connection and convert to AgentConfig
-       const persona = personaConfig as PersonaConfig;
+    // A CLI connection (Claude Code, Codex) has no executor. Refused here,
+    // before any client is built: the switch below would turn it into an
+    // OpenAI executor pointed at api.openai.com.
+    if (isAgentProvider(provider)) {
+      throw new AgentConnectionError({ name: provider, provider } as ConnectionConfig);
+    }
 
-       // Validate persona configuration first
-       const isValid = await this.validatePersonaConfig(persona);
-       if (!isValid) {
-         throw new Error('Invalid persona configuration. Must have either connectionId or legacy config.');
-       }
-
-       console.log("[PersonaExecutorFactory] Resolving connection for persona");
-
-       // Resolve connection using the new connection resolution system
-       connectionConfig = await this.resolveConnectionForPersona(persona);
-       if (!connectionConfig) {
-         throw new Error('Failed to resolve connection configuration for persona. No valid connectionId or legacy config found.');
-       }
-
-       console.log(`[PersonaExecutorFactory] Resolved connection: ${connectionConfig.id} (${connectionConfig.provider})`);
-
-       // Convert persona to AgentConfig using resolved connection
-       config = await this.convertPersonaToAgentConfigFromConnection(persona, connectionConfig, personaFilePath);
-
-       console.log("[PersonaExecutorFactory] Converted AgentConfig from connection:");
-       console.log(JSON.stringify({
-         ...config,
-         apiKey: config.apiKey ? "***" + config.apiKey.slice(-4) : undefined
-       }, null, 2));
-     }
-
-     // Create the appropriate executor based on provider
-     let executor: BaseLLMExecutor;
-     const provider = config.provider || 'openai';
-
-     // A CLI connection (Claude Code, Codex) has no executor. Refused here,
-     // before any client is built: the switch below would turn it into an
-     // OpenAI executor pointed at api.openai.com.
-     if (isAgentProvider(provider)) {
-       throw new AgentConnectionError({ ...(connectionConfig ?? {}), name: connectionConfig?.name ?? provider, provider } as ConnectionConfig);
-     }
-
-     // Provider quirks must apply on THIS path too. Workflows and personas
-     // build their executor here rather than through
-     // ConnectionService.createExecutor, so without this an endpoint whose
-     // adapter supplies a required header (OpenCode's x-opencode-session)
-     // gets a client without it and every request fails.
-     const adapterConfig = (connectionConfig ?? config) as unknown as ConnectionConfig;
+    // Provider quirks apply here too: an endpoint whose adapter supplies a
+    // required header gets a client without it otherwise.
+    const adapterConfig = config as unknown as ConnectionConfig;
      const adapterContext = createAdapterContext(adapterConfig);
      const adapterHeaders = collectAdapterHeaders(adapterConfig, adapterContext);
      const clientOptions =
@@ -148,16 +115,11 @@ export class PersonaExecutorFactory {
            executor = new MistralLLMExecutor(config.apiKey);
            break;
          case 'anthropic':
-           // MUST be a real Anthropic executor (passing baseUrl for custom
-           // endpoints). Previously 'anthropic' fell through to `default`
-           // and was built as an OpenAILLMExecutor — which sends OpenAI-shaped
-           // requests to `<baseUrl>/chat/completions` instead of Anthropic's
-           // `<baseUrl>/v1/messages`, so a custom Anthropic endpoint 404'd.
+           // Anthropic's own executor: an OpenAI one would send OpenAI-shaped
+           // requests to a custom Anthropic endpoint.
            executor = new AnthropicLLMExecutor(config.apiKey, config.baseUrl, clientOptions);
            break;
          case 'gemini':
-           // Same class of bug as anthropic: Gemini needs its own executor,
-           // not the OpenAI default.
            executor = new GeminiLLMExecutor(config.apiKey);
            break;
          case 'openai':
@@ -189,10 +151,7 @@ export class PersonaExecutorFactory {
         executor.setParams({ max_completion_tokens: config.maxCompletionTokens });
       }
 
-      // Apply the connection's context window on the workflow path too
-      // (previously only ConnectionService.createExecutor did this, so
-      // workflow runs never tripped proactive compaction for unknown
-      // model ids). Unset → model-name lookup decides.
+      // The connection's context window, so proactive compaction can fire.
       if (
         typeof config.contextWindow === 'number' &&
         Number.isFinite(config.contextWindow) &&
@@ -205,18 +164,20 @@ export class PersonaExecutorFactory {
       // Default: 15000 tokens (~45K chars). Override via executor.setToolResponseLimit(n)
       executor.setToolResponseLimit(15000);
 
-     // Add tools from selected MCP servers
      this.addToolsFromMCP(executor, config, mcpWrapper);
-     if (config.toolHandler) {
-       const toolHandler = createToolHandler(config.toolHandler);
-       if (toolHandler) {
-         executor.setAlternateToolProvider(toolHandler);
-       }
-     }
-
-     console.log(`[PersonaExecutorFactory] Successfully created ${provider} executor with connection resolution`);
+     this.applyToolHandler(executor, config);
      return executor;
    }
+
+  private static applyToolHandler(executor: LLMExecutor, config: AgentConfig): void {
+    if (config.toolHandler) executor.setAlternateToolProvider(createToolHandler(config.toolHandler));
+  }
+
+  /** The connection with `{{VAR}}` placeholders in its endpoint, key and model filled from the environment. */
+  private static withEnvironment(connection: ConnectionConfig): ConnectionConfig {
+    const fill = (value: string | undefined) => (typeof value === 'string' ? this.replaceEnvVars(value) : value);
+    return { ...connection, baseUrl: fill(connection.baseUrl), apiKey: fill(connection.apiKey), model: fill(connection.model) };
+  }
 
   /**
    * Checks if the object is an AgentConfig
@@ -230,7 +191,7 @@ export class PersonaExecutorFactory {
    * @param personaConfig The persona configuration to resolve connection for
    * @returns Promise resolving to ConnectionConfig or null if not found/invalid
    */
-  static async resolveConnectionForPersona(personaConfig: PersonaConfig, saveConvertedLegacyConfig : boolean = false): Promise<ConnectionConfig | null> {
+  static async resolveConnectionForPersona(personaConfig: PersonaConfig): Promise<ConnectionConfig | null> {
     try {
       console.log(`[PersonaExecutorFactory] Starting connection resolution for persona`);
 
@@ -256,21 +217,7 @@ export class PersonaExecutorFactory {
         console.log(`[PersonaExecutorFactory] Using legacy inline config - migrating to new connection format`);
         console.warn(`[PersonaExecutorFactory] Legacy config detected. Consider migrating to use connectionId for better connection management.`);
 
-        const connectionConfig = await this.migrateLegacyPersonaConfig(personaConfig.config);
-
-        // Optionally save the migrated connection to ConnectionService
-        if (saveConvertedLegacyConfig) {
-          try {
-            const connectionService = ConnectionService;
-            await connectionService.createConnection(connectionConfig);
-            console.log(`[PersonaExecutorFactory] Migrated connection saved as: ${connectionConfig.id}`);
-          } catch (saveError) {
-            console.warn(`[PersonaExecutorFactory] Could not save migrated connection:`, saveError);
-            // Continue anyway since we have the connection config
-          }
-        }
-
-        return connectionConfig;
+        return await this.migrateLegacyPersonaConfig(personaConfig.config);
       }
 
       console.warn(`[PersonaExecutorFactory] No connection configuration found in persona config`);
@@ -411,47 +358,33 @@ export class PersonaExecutorFactory {
   }
 
   /**
-   * Converts raw persona JSON to AgentConfig
-   * @param persona The raw persona object from JSON
-   * @param personaFilePath Path to the persona JSON file for resolving relative paths
-   * @deprecated Use convertPersonaToAgentConfigFromConnection for new connection-based approach
+   * The persona's prompt: its `promptFile` from the prompts directory, where
+   * prompts are installed (contained there, as PersonaService reads it), else
+   * beside the persona file, else its inline `systemPrompt`.
    */
-  static async convertPersonaToAgentConfig(
-    persona: PersonaConfig,
-    personaFilePath?: string
-  ): Promise<AgentConfig> {
-    // Resolve connection configuration using the new connection resolution logic
-    const connectionConfig = await this.resolveConnectionForPersona(persona);
-
-    if (!connectionConfig) {
-      console.error(`[PersonaExecutorFactory] Connection resolution failed for persona:`, persona);
-      throw new Error('Unable to resolve connection configuration for persona. No valid connectionId or legacy config found.');
-    }
-
-    return this.convertPersonaToAgentConfigFromConnection(persona, connectionConfig, personaFilePath);
-  }
-
   private static async resolveSystemPrompt(
     persona: PersonaConfig,
     personaFilePath?: string,
   ): Promise<string> {
-    let systemPrompt = persona.systemPrompt || '';
+    const systemPrompt = persona.systemPrompt || '';
     if (!persona.promptFile || typeof persona.promptFile !== 'string') return systemPrompt;
 
     try {
-      const centralizedPath = path.join(FileService.getPersonasDir(), persona.promptFile);
-      if (await this.fileExists(centralizedPath)) {
-        return await fsPromises.readFile(centralizedPath, 'utf-8');
-      }
-      if (personaFilePath) {
-        const dir = personaFilePath.endsWith('/') ? personaFilePath : path.dirname(personaFilePath);
-        const localPath = path.join(dir, persona.promptFile);
-        if (await this.fileExists(localPath)) {
-          systemPrompt = await fsPromises.readFile(localPath, 'utf-8');
+      const installed = await PersonaService.loadPromptFromFile(persona.promptFile);
+      if (installed !== null) return installed;
+    } catch {
+      // A name that leaves the prompts directory: not read from there.
+    }
+    if (personaFilePath) {
+      const dir = path.resolve(personaFilePath.endsWith('/') ? personaFilePath : path.dirname(personaFilePath));
+      const localPath = path.resolve(dir, persona.promptFile);
+      if (localPath.startsWith(dir + path.sep) && await this.fileExists(localPath)) {
+        try {
+          return await fsPromises.readFile(localPath, 'utf-8');
+        } catch (error) {
+          console.error(`Error reading prompt file: ${persona.promptFile}`, error);
         }
       }
-    } catch (error) {
-      console.error(`Error reading prompt file: ${persona.promptFile}`, error);
     }
     return systemPrompt;
   }
@@ -474,14 +407,7 @@ export class PersonaExecutorFactory {
 
   private static addToolsFromMCP(executor: LLMExecutor, config: AgentConfig, mcpWrapper: MCPClientWrapper) {
     for (const serverName of config.selectedServerNames) {
-      console.log(`[PersonaExecutorFactory] Adding tools for server: ${serverName}`);
-      const tools = mcpWrapper.getToolsForServer(serverName);
-      if (tools) {
-        for (const tool of tools) {
-          executor.addTool(tool);
-          console.log("[PersonaExecutorFactory] Added tool: " + tool.name);
-        }
-      }
+      for (const tool of mcpWrapper.getToolsForServer(serverName) ?? []) executor.addTool(tool);
     }
   }
 }

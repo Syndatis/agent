@@ -19,6 +19,9 @@ import {
 } from '../lib/api';
 import { relativeTime } from '../lib/dashboard-format';
 import { arrangeDeliverables, noMatchesText } from '../lib/deliverable-sort';
+import { errorText } from '../lib/error-text';
+import { layoutStorage } from '../lib/layout-storage';
+import { externalLinkClick, openExternal } from '../lib/open-external';
 
 import DeliverableListControls from './DeliverableListControls';
 import styles from './ProjectFolderView.module.css';
@@ -38,10 +41,11 @@ export interface ProjectFolderViewProps {
 interface DirNodeProps {
   entry: ProjectFileEntry;
   depth: number;
-  root: string;
   sessionId: string;
   selectedPath: string | null;
   onSelectFile: (entry: ProjectFileEntry) => void;
+  /** Bumped by Refresh: an open folder lists its files again, a closed one on its next opening. */
+  generation: number;
 }
 
 /**
@@ -50,28 +54,41 @@ interface DirNodeProps {
  * self-contained recursive component rather than a flattened virtual
  * list, since project trees the user browses in a side panel are small.
  */
-const DirNode: React.FC<DirNodeProps> = ({ entry, depth, root, sessionId, selectedPath, onSelectFile }) => {
+const DirNode: React.FC<DirNodeProps> = ({ entry, depth, sessionId, selectedPath, onSelectFile, generation }) => {
   const [open, setOpen] = useState(false);
   const [children, setChildren] = useState<ProjectFileEntry[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loadSeq = useRef(0);
 
-  const toggle = useCallback(async () => {
+  const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await listProjectFiles(entry.path, sessionId);
+      if (seq === loadSeq.current) setChildren(res.entries);
+    } catch (err) {
+      if (seq === loadSeq.current) setError(errorText(err));
+    } finally {
+      if (seq === loadSeq.current) setLoading(false);
+    }
+  }, [entry.path, sessionId]);
+
+  const toggle = useCallback(() => {
     const next = !open;
     setOpen(next);
-    if (next && children === null) {
-      setLoading(true);
-      setError(null);
-      try {
-        const res = await listProjectFiles(entry.path, sessionId);
-        setChildren(res.entries);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setLoading(false);
-      }
-    }
-  }, [open, children, entry.path, sessionId]);
+    if (next && children === null) void load();
+  }, [open, children, load]);
+
+  // What was listed before a Refresh is stale.
+  const seenGeneration = useRef(generation);
+  useEffect(() => {
+    if (seenGeneration.current === generation) return;
+    seenGeneration.current = generation;
+    if (open) void load();
+    else setChildren(null);
+  }, [generation, load, open]);
 
   return (
     <div>
@@ -95,10 +112,10 @@ const DirNode: React.FC<DirNodeProps> = ({ entry, depth, root, sessionId, select
                 key={c.path}
                 entry={c}
                 depth={depth + 1}
-                root={root}
                 sessionId={sessionId}
                 selectedPath={selectedPath}
                 onSelectFile={onSelectFile}
+                generation={generation}
               />
             ) : (
               <button
@@ -141,6 +158,23 @@ export function isDeliverablePath(p: string): boolean {
  */
 function linkWithScripts(url: string, on: boolean): string {
   return on ? url : `${url}${url.includes('?') ? '&' : '?'}scripts=0`;
+}
+
+/**
+ * May a previewed deliverable's image be shown? Only one from the same
+ * deliverables folder (or inline data): the preview fetches it on its own,
+ * and an agent-written page must not make the app fetch anywhere else.
+ */
+export function deliverableImageAllowed(resolved: string, link: string): boolean {
+  if (/^data:image\//i.test(resolved)) return true;
+  try {
+    const base = new URL(link);
+    const url = new URL(resolved);
+    const folder = /^\/api\/deliverables\/[^/]+\/[^/]+\//.exec(base.pathname)?.[0];
+    return !!folder && url.origin === base.origin && url.pathname.startsWith(folder) && !url.pathname.includes('/../');
+  } catch {
+    return false;
+  }
 }
 
 /** A rendered HTML page or PDF: its source (a deliverable link, or an object URL of the raw bytes). */
@@ -228,8 +262,9 @@ function FileContent({
           remarkPlugins={[remarkGfm]}
           rehypePlugins={[[rehypePrism, { ignoreMissing: true }]]}
           components={{
-            // A deliverable's images resolve against its link; a plain
-            // project file has no URL to resolve them against.
+            // A deliverable's images resolve against its link, and only its
+            // own folder's are shown; a plain project file has no URL to
+            // resolve them against.
             img: ({ src, alt }) => {
               if (!link || typeof src !== 'string' || !src) return null;
               let resolved: string;
@@ -238,6 +273,7 @@ function FileContent({
               } catch {
                 return null;
               }
+              if (!deliverableImageAllowed(resolved, link)) return null;
               return <img className={styles.image} src={resolved} alt={alt ?? ''} />;
             },
             a: ({ href, children }) => {
@@ -248,7 +284,7 @@ function FileContent({
                 /* keep it as written */
               }
               return (
-                <a href={resolved} target="_blank" rel="noopener noreferrer">
+                <a href={resolved} target="_blank" rel="noopener noreferrer" onClick={externalLinkClick}>
                   {children}
                 </a>
               );
@@ -311,6 +347,8 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId, 
   const [folderLink, setFolderLink] = useState<string | null>(null);
   const [deliverableSort, setDeliverableSort] = useDeliverableSort('folder');
   const [deliverableQuery, setDeliverableQuery] = useState('');
+  // Bumped by Refresh, so the folders already listed list again.
+  const [generation, setGeneration] = useState(0);
   // The latest openFile call; an older one finishing late must not win.
   const openSeq = useRef(0);
   const rootSeq = useRef(0);
@@ -319,7 +357,7 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId, 
   // Persisted split between the file tree and the inline file viewer.
   const { defaultLayout: splitLayout, onLayoutChanged: onSplitLayoutChanged } = useDefaultLayout({
     id: 'syndatis.projectFolderSplit',
-    storage: typeof localStorage !== 'undefined' ? localStorage : undefined,
+    storage: layoutStorage,
   });
 
   const loadRoot = useCallback(async () => {
@@ -339,7 +377,7 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId, 
         setEntries(res.entries);
       }
     } catch (err) {
-      if (seq === rootSeq.current) setRootError(err instanceof Error ? err.message : String(err));
+      if (seq === rootSeq.current) setRootError(errorText(err));
     } finally {
       if (seq === rootSeq.current) setRootLoading(false);
     }
@@ -417,7 +455,7 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId, 
           if (current()) setContent(res);
         }
       } catch (err) {
-        if (current()) setFileError(err instanceof Error ? err.message : String(err));
+        if (current()) setFileError(errorText(err));
       } finally {
         if (current()) setFileLoading(false);
       }
@@ -440,8 +478,10 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId, 
       window.open(wrapper, '_blank', 'noopener,noreferrer');
       return;
     }
-    const target = link ? (frame && !frame.pdf ? linkWithScripts(link, allowScripts) : link) : frame?.src;
-    if (target) window.open(target, '_blank', 'noopener,noreferrer');
+    // A link opens outside the app (the Android app has no second window);
+    // an object URL exists only in this page, so it opens here.
+    if (link) void openExternal(frame && !frame.pdf ? linkWithScripts(link, allowScripts) : link);
+    else if (frame) window.open(frame.src, '_blank', 'noopener,noreferrer');
   }, [link, frame, allowScripts]);
 
   const copyLink = useCallback(async () => {
@@ -533,10 +573,10 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId, 
             key={e.path}
             entry={e}
             depth={0}
-            root={root}
             sessionId={sessionId}
             selectedPath={selected?.path ?? null}
             onSelectFile={(f) => void openFile(f)}
+            generation={generation}
           />
         ) : (
           fileRow(e, 0)
@@ -619,7 +659,7 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId, 
             <button
               type="button"
               className={styles.refresh}
-              onClick={() => window.open(folderLink, '_blank', 'noopener,noreferrer')}
+              onClick={() => void openExternal(folderLink)}
               title="Open the deliverables folder in a new tab"
             >
               ↗
@@ -634,7 +674,7 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId, 
           >
             📦
           </button>
-          <button type="button" className={styles.refresh} onClick={() => void loadRoot()} title="Refresh">
+          <button type="button" className={styles.refresh} onClick={() => { setGeneration((g) => g + 1); void loadRoot(); }} title="Refresh">
             ↻
           </button>
         </div>

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Permissions for the Syndatis Server Manager window: IPC to the manager commands, clipboard writes for a freshly minted key, and opening the server log in the system handler.",
+  "description": "Permissions for the Syndatis Server Manager window: IPC to the manager commands and clipboard writes for a freshly minted key. The tray opens the server log from Rust, which needs no webview permission.",
   "windows": ["main"],
   "permissions": [
     "core:default",
@@ -9,7 +9,6 @@
     "core:app:default",
     "core:webview:default",
     "core:event:default",
-    "clipboard-manager:allow-write-text",
-    "opener:allow-open-path"
+    "clipboard-manager:allow-write-text"
   ]
 }

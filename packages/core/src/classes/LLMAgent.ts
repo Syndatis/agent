@@ -45,6 +45,17 @@ export abstract class LLMAgent {
 
   abstract execute(input: Record<string, unknown>): Promise<Response>;
 
+  /** Wait until fewer than `limit` executions fall within the last `windowMs` (plus the grace period). */
+  private async waitForWindow(windowMs: number, limit: number | undefined): Promise<void> {
+    if (!limit) return;
+    const now = Date.now();
+    const gracePeriod = this.rateLimit.gracePeriod ?? 0;
+    const inWindow = this.executionTimes.filter(time => time > now - windowMs - gracePeriod).length;
+    if (inWindow < limit) return;
+    const waitTime = windowMs - (now - this.executionTimes[this.executionTimes.length - limit]) + gracePeriod;
+    await new Promise(resolve => setTimeout(resolve, waitTime));
+  }
+
   async performUntilTrue(
     promptgen: ((messages: Message[]) => string) | string,
     test: (response: string) => boolean,
@@ -65,36 +76,10 @@ export abstract class LLMAgent {
       if (repeats !== undefined && executionCount >= repeats) {
         return null;
       }
-      if (this.rateLimit.perSecond) {
-        const now = new Date().getTime();
-        const gracePeriod = this.rateLimit.gracePeriod ?? 0;
-        const oneSecondAgo = now - 1000 - gracePeriod;
-        const executionsInLastSecond = this.executionTimes.filter(time => time > oneSecondAgo).length;
-        if (executionsInLastSecond >= this.rateLimit.perSecond) {
-          const waitTime = 1000 - (now - this.executionTimes[this.executionTimes.length - this.rateLimit.perSecond]) + gracePeriod;
-          await new Promise(resolve => setTimeout(resolve, waitTime));
-        }
-      }
-      if (this.rateLimit.perMinute) {
-        const now = new Date().getTime();
-        const gracePeriod = this.rateLimit.gracePeriod ?? 0;
-        const oneMinuteAgo = now - 60000 - gracePeriod;
-        const executionsInLastMinute = this.executionTimes.filter(time => time > oneMinuteAgo).length;
-        if (executionsInLastMinute >= this.rateLimit.perMinute) {
-          const waitTime = 60000 - (now - this.executionTimes[this.executionTimes.length - this.rateLimit.perMinute]) + gracePeriod;
-          await new Promise(resolve => setTimeout(resolve, waitTime));
-        }
-      }
-      if (this.rateLimit.perHour) {
-        const now = new Date().getTime();
-        const gracePeriod = this.rateLimit.gracePeriod ?? 0;
-        const oneHourAgo = now - 3600000 - gracePeriod;
-        const executionsInLastHour = this.executionTimes.filter(time => time > oneHourAgo).length;
-        if (executionsInLastHour >= this.rateLimit.perHour) {
-          const waitTime = 3600000 - (now - this.executionTimes[this.executionTimes.length - this.rateLimit.perHour]) + gracePeriod;
-          await new Promise(resolve => setTimeout(resolve, waitTime));
-        }
-      }
+      await this.waitForWindow(1000, this.rateLimit.perSecond);
+      await this.waitForWindow(60_000, this.rateLimit.perMinute);
+      await this.waitForWindow(3_600_000, this.rateLimit.perHour);
+      await this.waitForWindow(86_400_000, this.rateLimit.perDay);
 
       const maxAttempts = this.rateLimit.repeatOnRateLimit ?? 1;
       let response : Response | null = null;
@@ -114,15 +99,15 @@ export abstract class LLMAgent {
             data: { error: error instanceof Error ? error.message : String(error), attempt: attemptNo + 1 },
             emitter: this.name,
           });
-          if (attemptNo >= maxAttempts) {
-            throw error;
-          } else {
-            attemptNo++;
-            await new Promise(resolve => setTimeout(resolve, 1000)); // wait 1 second before retrying
-          }
+          attemptNo++;
+          if (attemptNo >= maxAttempts) throw error;
+          await new Promise(resolve => setTimeout(resolve, 1000)); // wait 1 second before retrying
         }
       }
-      this.executionTimes.push(new Date().getTime());
+      this.executionTimes.push(Date.now());
+      // Only the longest window's executions matter.
+      const oldest = Date.now() - 86_400_000 - (this.rateLimit.gracePeriod ?? 0);
+      while (this.executionTimes.length > 0 && this.executionTimes[0] < oldest) this.executionTimes.shift();
       lastResponseContent = response?.content ?? null; // Update with content from the current execution
 
       // Test condition using the content from the current execution

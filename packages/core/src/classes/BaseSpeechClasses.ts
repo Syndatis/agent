@@ -1,5 +1,8 @@
 import { Readable } from 'stream';
 
+import { backoffDelay, sleep } from '../lib/backoff.js';
+import { isTransientProviderError } from '../lib/provider-errors.js';
+
 import { 
   SpeechToText, 
   TextToSpeech, 
@@ -27,30 +30,22 @@ abstract class BaseSpeechProvider<Config extends { retryPolicy?: RetryPolicy }> 
     return { ...this.config };
   }
 
+  /**
+   * Run `fn`, retrying a transient failure (lib/provider-errors) on the
+   * config's policy, with the executors' backoff. A refusal (a 4xx other than
+   * 408, 409 or 429) is not retried: asking again gets the same answer.
+   */
   protected async withRetry<T>(fn: () => Promise<T>): Promise<T> {
     const retryPolicy = this.config.retryPolicy;
     if (!retryPolicy) return fn();
-
-    let lastError: unknown;
-    let delay = retryPolicy.initialDelay;
-    try {
-      return await fn();
-    } catch (error) {
-      lastError = error;
-    }
-
-    for (let attempt = 0; attempt < retryPolicy.maxRetries; attempt += 1) {
-      const jitter = retryPolicy.useJitter ? 0.5 + Math.random() : 1;
-      delay = Math.min(delay * retryPolicy.backoffMultiplier * jitter, retryPolicy.maxDelay);
-      await new Promise((resolve) => setTimeout(resolve, delay));
+    for (let retry = 0; ; retry++) {
       try {
         return await fn();
       } catch (error) {
-        lastError = error;
+        if (retry >= retryPolicy.maxRetries || !isTransientProviderError(error)) throw error;
+        await sleep(backoffDelay(retryPolicy, retry));
       }
     }
-
-    throw lastError;
   }
 }
 

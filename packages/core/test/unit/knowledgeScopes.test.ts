@@ -1,12 +1,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import {
-  KNOWLEDGE_OBJECT_TYPE,
-  KNOWLEDGE_OBJECT_TYPE_V1,
-  KnowledgeBase,
-} from '../../src/services/knowledge/KnowledgeBase.js';
+import { KNOWLEDGE_OBJECT_TYPE, KnowledgeBase } from '../../src/services/knowledge/KnowledgeBase.js';
 
-import { InMemoryKnowledgeStore, key } from './knowledgeStoreFake.js';
+import { InMemoryKnowledgeStore } from './knowledgeStoreFake.js';
 
 /**
  * Scopes decide where a claim is valid and who can read it. Knowledge ABOUT a
@@ -56,10 +52,10 @@ describe('writing a scope', () => {
   });
 
   it('keeps the directory it was learned in as provenance, separate from scope', async () => {
-    const entry = await kb.add(claim({ workingDirectory: '/home/dev/llama.cpp' }));
+    const entry = await kb.add(claim({ workingDirectory: '/home/user/src/llama.cpp' }));
     // Learned in a checkout, true for everyone: global.
     expect(entry.scope).toBe('global');
-    expect(entry.workingDirectory).toBe('/home/dev/llama.cpp');
+    expect(entry.workingDirectory).toBe('/home/user/src/llama.cpp');
   });
 });
 
@@ -251,59 +247,5 @@ describe('the user\'s own view of the base', () => {
     await kb.retire(kept.id, 'no longer true');
     expect((await kb.get(kept.id))?.status).toBe('superseded');
     expect(await kb.deleteEntry('never-existed')).toBe(false);
-  });
-});
-
-describe('migrating the pre-scope base', () => {
-  /** Write an entry in the old schema, as the shipped base did before scopes. */
-  async function seedLegacy(id: string, title: string, project?: string): Promise<void> {
-    if (!store.objectTypes.has(KNOWLEDGE_OBJECT_TYPE_V1)) {
-      await store.createObjectType({ name: KNOWLEDGE_OBJECT_TYPE_V1, properties: [] });
-    }
-    await store.upsertObject({
-      id,
-      object_type_name: KNOWLEDGE_OBJECT_TYPE_V1,
-      properties: {
-        type: 'library', subtype: 'ml', topic: 'ggml',
-        title, content: 'An older claim.', search_text: `${title}\nAn older claim.`,
-        confidence: 'verified', status: 'active', tags: 'tensors',
-        origin: 'researcher', project: project ?? null, version: 1,
-        created_at: '2026-09-01T00:00:00.000Z', updated_at: '2026-09-01T00:00:00.000Z',
-      },
-    });
-  }
-
-  it('brings the old entries across as global, keeping their ids and provenance', async () => {
-    await seedLegacy('legacy-1', 'How the allocator works', '/home/dev/llama.cpp');
-    await seedLegacy('legacy-2', 'A second fact');
-
-    const entries = await kb.query({ limit: 50 });
-    expect(entries.map((e) => e.title).sort()).toEqual(['A second fact', 'How the allocator works']);
-    const migrated = await kb.get('legacy-1');
-    expect(migrated).toMatchObject({
-      scope: 'global',
-      scopeId: undefined,
-      title: 'How the allocator works',
-      // V1 stored the directory in `project`; that was always provenance.
-      workingDirectory: '/home/dev/llama.cpp',
-      confidence: 'verified',
-      origin: 'researcher',
-    });
-  });
-
-  it('runs once: a second open copies nothing again', async () => {
-    await seedLegacy('legacy-1', 'Only once');
-    await kb.query({ limit: 50 });
-    const upserts = store.calls.upsertObject;
-    const again = new KnowledgeBase(store);
-    expect((await again.query({ limit: 50 })).map((e) => e.title)).toEqual(['Only once']);
-    expect(store.calls.upsertObject).toBe(upserts);
-  });
-
-  it('leaves the old rows alone, so a rollback still has them', async () => {
-    await seedLegacy('legacy-1', 'Untouched');
-    await kb.query({ limit: 50 });
-    expect(store.objects.get(key('legacy-1', KNOWLEDGE_OBJECT_TYPE_V1))).toBeDefined();
-    expect([...store.objects.values()].filter((o) => o.object_type_name === KNOWLEDGE_OBJECT_TYPE)).toHaveLength(1);
   });
 });

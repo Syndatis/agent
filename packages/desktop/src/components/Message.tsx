@@ -1,4 +1,3 @@
-import type { Response } from '@syndatis-agent/core/classes/LLMExecutor'; // Import Response type
 import React, { useState } from 'react';
 import Markdown, { type Components } from 'react-markdown';
 import rehypePrism from 'rehype-prism-plus';
@@ -10,7 +9,7 @@ import { onThisServer } from '../lib/server-address';
 
 import styles from './Message.module.css';
 
-import 'prismjs/themes/prism.css'; // Add Prism syntax highlighting CSS
+import 'prismjs/themes/prism.css';
 
 /**
  * A link in a message. A deliverable or artifact link names the server's own
@@ -33,16 +32,15 @@ export const MessageLink: Components['a'] = ({ node: _node, href, children, ...p
 /** Never auto-fetch model-authored Markdown images; links remain user-initiated. */
 const SAFE_MARKDOWN_COMPONENTS = { img: () => null, a: MessageLink };
 
-interface Action {
-  label: string;
-  onClick: () => void;
+/** What a bubble shows: the message text, and the reasoning that led to it. */
+export interface MessageBody {
+  content?: string;
+  reasoningText?: string;
 }
 
 interface MessageProps {
-  text: string | Response; // Allow text to be string or Response object
-  type: 'user' | 'agent' | 'system' | 'error' | 'step';
-  actions?: Action[];
-  onActionClick?: () => void;
+  text: MessageBody;
+  type: 'user' | 'agent';
   /**
    * Suppress the reasoning text body. The collapsed "Thinking…" header
    * still renders so the user knows the model is producing reasoning
@@ -142,69 +140,21 @@ export const MessageTextBlock = React.memo<{ text: string }>(function MessageTex
   );
 });
 
-const Message: React.FC<MessageProps> = ({ text, type, actions, onActionClick, hideReasoning, streaming, middleSlot }) => {
+const Message: React.FC<MessageProps> = ({ text, type, hideReasoning, streaming, middleSlot }) => {
   // Collapsed by default (see ThinkingBlock) — live-streaming bubbles start
   // open, restored/finished ones collapsed; each toggles via its header.
   const [isThinkingCollapsed, setIsThinkingCollapsed] = useState(!streaming);
 
-  const handleActionClick = (action: Action) => {
-    if (onActionClick) {
-      onActionClick();
-    }
-    action.onClick();
-  };
-
-
-
-  // Extract the string content from the prop, handling both string and Response types.
-  // Support two cases:
-  // 1) Structured/streamed: text is a Response-like object with content and optional reasoningText.
-  // 2) Fallback: text is a string; if it starts with a <think>...</think> block, extract it.
-  let thinkingText = '';
-  let displayText = '';
-
-  if (typeof text === 'object' && text !== null) {
-    const anyText = text as any;
-    const rawContent =
-      typeof anyText.content === 'string'
-        ? anyText.content
-        : typeof anyText.text === 'string'
-          ? anyText.text
-          : '';
-    const rawReasoning =
-      typeof anyText.reasoningText === 'string'
-        ? anyText.reasoningText
-        : '';
-
-    thinkingText = rawReasoning;
-    displayText = rawContent;
-  } else {
-    const messageContentString =
-      typeof text === 'string' ? text : (text as any)?.content || '';
-
-    displayText = messageContentString;
-
-    const leadingThinkRegex = /^<think>([\s\S]*?)<\/think>\s*/;
-    const leadingMatch = messageContentString.match(leadingThinkRegex);
-    if (leadingMatch && leadingMatch[1]) {
-      thinkingText = leadingMatch[1];
-      displayText = messageContentString.slice(leadingMatch[0].length);
-    }
-  }
-
-  // Do NOT trim, to preserve newlines needed for markdown (tables, code fences, ordered lists, fences).
-  // Only treat a pure empty fenced block as noise so it doesn't render as junk.
+  // Not trimmed: markdown needs its newlines (tables, code fences, lists).
+  // Only a lone empty fenced block is dropped, so it does not render as junk.
   const emptyCodeBlockRegex = /^\s*```(\w*\s*)?\s*```\s*$/;
-  if (typeof displayText === 'string' && emptyCodeBlockRegex.test(displayText)) {
-    displayText = '';
-  }
-  if (typeof thinkingText === 'string' && emptyCodeBlockRegex.test(thinkingText)) {
-    thinkingText = '';
-  }
+  const clean = (value: string | undefined) => (value && !emptyCodeBlockRegex.test(value) ? value : '');
+  const displayText = clean(text.content);
+  const thinkingText = clean(text.reasoningText);
 
-  const hasThinking = typeof thinkingText === 'string' && thinkingText.length > 0;
+  const hasThinking = thinkingText.length > 0;
   const showThinkingIndicator = hasThinking || (!!streaming && type === 'agent');
-  const labelText = streaming && hasThinking ? 'Thinking…' : streaming ? 'Thinking…' : 'Thinking';
+  const labelText = streaming ? 'Thinking…' : 'Thinking';
   const canExpand = hasThinking && !hideReasoning;
 
   return (
@@ -238,8 +188,7 @@ const Message: React.FC<MessageProps> = ({ text, type, actions, onActionClick, h
         </div>
       )}
       {middleSlot}
-      {/* Ensure displayText is a string before checking length and passing to ReactMarkdown */}
-      {typeof displayText === 'string' && displayText.length > 0 && (
+      {displayText.length > 0 && (
         <div className={styles.messageText}>
           <Markdown
             // User prompts are textarea prose where every newline is
@@ -261,19 +210,6 @@ const Message: React.FC<MessageProps> = ({ text, type, actions, onActionClick, h
           >
             {displayText}
           </Markdown>
-        </div>
-      )}
-      {actions && actions.length > 0 && (
-        <div className={styles.actionsContainer}>
-          {actions.map((action, index) => (
-            <button
-              key={index}
-              onClick={() => handleActionClick(action)}
-              className={styles.actionButton}
-            >
-              {action.label}
-            </button>
-          ))}
         </div>
       )}
     </div>

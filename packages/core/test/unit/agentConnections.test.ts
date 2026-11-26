@@ -2,7 +2,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 
 import { withoutCliDuplicates } from '../../src/lib/cli-native-tools.js';
 import { AgentConnectionError, ConnectionService } from '../../src/services/ConnectionService.js';
-import { isAgentProvider, isLLMProvider, isTextConnection, type ConnectionConfig } from '../../src/types/connection.js';
+import { isAgentProvider, isLLMProvider, isTextConnection, usableTextConnections, type ConnectionConfig } from '../../src/types/connection.js';
 
 const agent: ConnectionConfig = { id: 'cli', name: 'CLI', provider: 'codex' };
 const text: ConnectionConfig = { id: 'text', name: 'Text', provider: 'openai' };
@@ -21,9 +21,14 @@ test('agent providers are chat providers and refuse executor construction and te
   expect(await ConnectionService.probeModalities(agent)).toMatchObject({ image: false, audio: false, source: 'manual' });
 });
 
+test('the pickers offer active text connections only', () => {
+  const off: ConnectionConfig = { ...text, id: 'off', active: false };
+  expect(usableTextConnections([agent, text, off]).map((c) => c.id)).toEqual(['text']);
+});
+
 test('executor defaults prefer active text, then environment, then first active text, or none', async () => {
   vi.spyOn(ConnectionService, 'getDefaultNativeConnectionId').mockReturnValue(undefined);
-  vi.spyOn(ConnectionService, 'getDefaultConnectionId').mockReturnValue(agent.id);
+  vi.spyOn(ConnectionService, 'getStarredConnectionId').mockReturnValue(agent.id);
   vi.spyOn(ConnectionService, 'getConnection').mockImplementation(async (id) => id === agent.id ? agent : id === text.id ? text : null);
   const listing = vi.spyOn(ConnectionService, 'listConnections').mockResolvedValue([agent, { ...text, active: false }]);
   vi.stubEnv('DEFAULT_CONNECTION_ID', text.id);
@@ -32,17 +37,17 @@ test('executor defaults prefer active text, then environment, then first active 
   expect(await ConnectionService.getDefaultExecutorConnectionId()).toBeUndefined();
   listing.mockResolvedValue([agent, text]);
   expect(await ConnectionService.getDefaultExecutorConnectionId()).toBe(text.id);
-  vi.mocked(ConnectionService.getDefaultConnectionId).mockReturnValue(text.id);
+  vi.mocked(ConnectionService.getStarredConnectionId).mockReturnValue(text.id);
   expect(await ConnectionService.getDefaultExecutorConnectionId()).toBe(text.id);
 });
 
 test('a chosen native default wins over a starred CLI default and the first text connection on disk', async () => {
-  // Session sess_1000000000000_00000000: the star was on Claude Code, so a
-  // title went to the first active text connection on disk, which was out of credit.
+  // With the star on a CLI connection, one-shot requests used to go to the
+  // first active text connection on disk, which may be out of credit.
   const outOfCredit: ConnectionConfig = { id: 'a-mistral', name: 'Mistral', provider: 'mistral' };
   const chosen: ConnectionConfig = { id: 'z-chosen', name: 'Chosen', provider: 'openai-compatible' };
   const all = [agent, outOfCredit, chosen];
-  vi.spyOn(ConnectionService, 'getDefaultConnectionId').mockReturnValue(agent.id);
+  vi.spyOn(ConnectionService, 'getStarredConnectionId').mockReturnValue(agent.id);
   vi.spyOn(ConnectionService, 'getConnection').mockImplementation(async (id) => all.find((c) => c.id === id) ?? null);
   vi.spyOn(ConnectionService, 'listConnections').mockResolvedValue(all);
   const native = vi.spyOn(ConnectionService, 'getDefaultNativeConnectionId').mockReturnValue(undefined);
@@ -60,8 +65,17 @@ test('a chosen native default wins over a starred CLI default and the first text
 
   // A text star is the fallback when nothing is chosen.
   native.mockReturnValue(undefined);
-  vi.mocked(ConnectionService.getDefaultConnectionId).mockReturnValue(chosen.id);
+  vi.mocked(ConnectionService.getStarredConnectionId).mockReturnValue(chosen.id);
   expect(await ConnectionService.resolveDefaultNative()).toEqual({ chosenId: null, effectiveId: chosen.id, source: 'starred' });
+});
+
+test('a default set only in the environment is reported as the environment, not the star', async () => {
+  vi.spyOn(ConnectionService, 'getDefaultNativeConnectionId').mockReturnValue(undefined);
+  vi.spyOn(ConnectionService, 'getStarredConnectionId').mockReturnValue(undefined);
+  vi.spyOn(ConnectionService, 'getConnection').mockImplementation(async (id) => (id === text.id ? text : null));
+  vi.spyOn(ConnectionService, 'listConnections').mockResolvedValue([text]);
+  vi.stubEnv('DEFAULT_CONNECTION_ID', text.id);
+  expect(await ConnectionService.resolveDefaultNative()).toEqual({ chosenId: null, effectiveId: text.id, source: 'environment' });
 });
 
 test('the native default must be an existing text connection', async () => {

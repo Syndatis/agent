@@ -8,6 +8,14 @@ import chalk from 'chalk';
 
 import type { ChatOptions, ChatResult } from '../types/index.js';
 
+import { terminalSafe } from './terminal-safe.js';
+
+/**
+ * Tools that run without asking when `--allowed-tools` names none: reading
+ * and searching only. A shell (`Bash`) or edits must be named.
+ */
+export const DEFAULT_ALLOWED_TOOLS = ['Read', 'Glob', 'Grep'];
+
 interface TreeItem {
   kind: 'tool' | 'subagent' | 'summary' | 'error';
   icon: string;
@@ -37,8 +45,8 @@ export class ClaudeCodeRunner {
     const sdkOptions: Options = {
       cwd: options.cwd,
       model: options.model,
-      permissionMode: options.permissionMode as any ?? 'acceptEdits',
-      allowedTools: options.allowedTools ?? ['Read', 'Edit', 'Bash', 'Glob', 'Grep'],
+      permissionMode: (options.permissionMode as Options['permissionMode']) ?? 'default',
+      allowedTools: options.allowedTools ?? DEFAULT_ALLOWED_TOOLS,
       maxTurns: options.maxTurns,
       maxBudgetUsd: options.maxBudgetUsd,
     };
@@ -55,8 +63,11 @@ export class ClaudeCodeRunner {
     let sdkSessionId: string | undefined;
     let totalCost = 0;
     let numTurns = 0;
-    let lastTextBlock = '';
-    let lastAssistantText = '';
+    // Without partial messages each assistant message carries its text whole,
+    // and one message may be delivered more than once: each block is printed
+    // once, keyed by its message and place.
+    const printedBlocks = new Set<string>();
+    let streamedText = '';
 
     try {
       const q = query({ prompt, options: sdkOptions });
@@ -85,36 +96,33 @@ export class ClaudeCodeRunner {
           const assistant = msg as SDKAssistantMessage;
           if (!sdkSessionId) sdkSessionId = assistant.session_id;
 
-          for (const block of (assistant.message?.content ?? [])) {
+          const messageKey = assistant.message?.id ?? assistant.uuid;
+          for (const [index, block] of (assistant.message?.content ?? []).entries()) {
             const b = block as any;
 
             // Text blocks
             if (b.type === 'text' && b.text) {
-              if (verbose) {
-                if (b.text !== lastAssistantText) {
-                  const delta = b.text.substring(lastAssistantText.length);
-                  if (delta.trim()) {
-                    out(`${TREE.pipe}${('📝 ')}` + delta.replace(/\n/g, '\n' + TREE.pipe));
-                  }
-                  lastAssistantText = b.text;
-                }
-              } else if (!quiet) {
-                if (b.text !== lastTextBlock) {
-                  const delta = b.text.substring(lastTextBlock.length);
-                  if (delta) process.stdout.write(delta);
-                  lastTextBlock = b.text;
+              const key = `${messageKey}#${index}`;
+              if (!printedBlocks.has(key)) {
+                printedBlocks.add(key);
+                const text = terminalSafe(b.text);
+                streamedText += `${streamedText ? '\n' : ''}${b.text}`;
+                if (verbose) {
+                  if (text.trim()) out(`${TREE.pipe}📝 ` + text.replace(/\n/g, '\n' + TREE.pipe));
+                } else if (!quiet) {
+                  process.stdout.write(`${text}${text.endsWith('\n') ? '' : '\n'}`);
                 }
               }
             }
 
             // Tool use blocks
             if (b.type === 'tool_use') {
-              const detail = b.input?.file_path || b.input?.command || b.input?.pattern || '';
+              const detail = terminalSafe(String(b.input?.file_path || b.input?.command || b.input?.pattern || ''));
               items.push({ kind: 'tool', icon: toolIcon(b.name), label: b.name, detail: detail.substring(0, 60) });
               if (verbose) out(`${TREE.tee}${toolIcon(b.name)} ${chalk.bold(b.name)}${detail ? (' ' + detail) : ''}`);
             }
             if (b.type === 'server_tool_use') {
-              const detail = b.input?.command || b.input?.url || '';
+              const detail = terminalSafe(String(b.input?.command || b.input?.url || ''));
               items.push({ kind: 'tool', icon: toolIcon(b.name), label: b.name, detail: detail.substring(0, 60) });
               if (verbose) out(`${TREE.tee}${toolIcon(b.name)} ${chalk.bold(b.name)}${detail ? (' ' + detail) : ''}`);
             }
@@ -170,9 +178,9 @@ export class ClaudeCodeRunner {
       // Final output
       if (!quiet) {
         if (verbose) {
-          if (resultText && !lastAssistantText.includes(resultText)) {
+          if (resultText && !streamedText.includes(resultText)) {
             out('');
-            out(resultText);
+            out(terminalSafe(resultText));
           }
           out(`${TREE.last}✅ done`);
           const parts: string[] = [];
@@ -181,8 +189,9 @@ export class ClaudeCodeRunner {
           parts.push(`${Date.now() - startTime}ms`);
           out((`  ${parts.join(', ')}`));
           if (this.sdkSessionId) out((`  session: ${this.sdkSessionId}`));
-        } else {
-          if (lastTextBlock) process.stdout.write('\n');
+        } else if (resultText && !streamedText.includes(resultText)) {
+          // Nothing streamed carried the answer (an error result, say): print it.
+          process.stdout.write(`${terminalSafe(resultText)}\n`);
         }
         out('');
       }

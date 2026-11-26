@@ -26,15 +26,16 @@ export interface BufferedEvent {
  * which is what makes WHEN it happened legible. Storing it would replay that
  * failure on every reopen — long after a retry succeeded or the user moved on —
  * so the persisted transcript drops it while live clients still receive it.
- * The same goes for a notice marked `ephemeral`: "the server restarted during
- * this turn" is news once, not a line of the conversation.
+ * The same goes for any event marked `ephemeral`: "the server restarted during
+ * this turn" is news once, not a line of the conversation, and the state a
+ * revived workflow run re-announces is what it was already.
  *
  * A workflow's `workflow_failed` is deliberately NOT ephemeral: that is the
  * run's actual outcome, and a transcript that omitted it would be a lie.
  */
 export function isEphemeralEvent(event: SessionWireEvent): boolean {
   if (event.type === 'error') return true;
-  return event.type === 'notice' && (event.data as { ephemeral?: unknown } | undefined)?.ephemeral === true;
+  return (event.data as { ephemeral?: unknown } | undefined)?.ephemeral === true;
 }
 
 /**

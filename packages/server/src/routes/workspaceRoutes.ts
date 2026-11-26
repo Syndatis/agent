@@ -9,12 +9,13 @@ import {
 } from '@syndatis-agent/core/services';
 import { Router, type Response } from 'express';
 
+import { badRequest, conflict, notFound } from '../server/http-error.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import {
   deleteScope, DeletionRefused, partialDeletionBody, completedSteps, ScopeDeletionJournal,
   type PendingDeletion, type ScopeDeletionStores,
 } from '../services/scope-deletion.js';
-import { projectTodoList, taskTodoList, type TodoService } from '../services/TodoService.js';
+import { scopeListBases, type TodoService } from '../services/TodoService.js';
 
 import { requireAuth } from './auth.js';
 
@@ -92,110 +93,71 @@ export function createWorkspaceRouter(history: ChatHistoryStore, todos?: TodoSer
     res.status(200).json({ pending: journal.list().map(pendingSummary) });
   });
 
-  router.post('/', (req, res, next) => {
-    try {
-      const { name, description, defaultDirectory } = req.body ?? {};
-      if (typeof name !== 'string' || !name.trim()) {
-        res.status(400).json({ error: 'name is required.' });
-        return;
-      }
-      const project = registry().createProject({
-        name,
-        description: optionalString(description),
-        defaultDirectory: optionalString(defaultDirectory),
-      });
-      res.status(201).json({ project, tasks: registry().listTasks(project.id) });
-    } catch (err) {
-      next(err);
-    }
+  router.post('/', (req, res) => {
+    const { name, description, defaultDirectory } = req.body ?? {};
+    if (typeof name !== 'string' || !name.trim()) throw badRequest('name is required.');
+    const project = registry().createProject({
+      name,
+      description: optionalString(description),
+      defaultDirectory: optionalString(defaultDirectory),
+    });
+    res.status(201).json({ project, tasks: registry().listTasks(project.id) });
   });
 
-  router.patch('/:id', (req, res, next) => {
-    try {
-      const reg = registry();
-      if (!reg.getProject(req.params.id)) {
-        res.status(404).json({ error: `No project '${req.params.id}'.` });
-        return;
-      }
-      res.status(200).json({ project: reg.updateProject(req.params.id, changes(req.body)) });
-    } catch (err) {
-      respond(res, err, next);
-    }
+  router.patch('/:id', (req, res) => {
+    const reg = registry();
+    if (!reg.getProject(req.params.id)) throw notFound(`No project '${req.params.id}'.`);
+    res.status(200).json({ project: reg.updateProject(req.params.id, changes(req.body)) });
   });
 
-  router.delete('/:id', async (req, res, next) => {
-    try {
-      const reg = registry();
-      const project = reg.getProject(req.params.id);
-      // A deletion that stopped after the registry entry went is still finished from what is on file.
-      const stopped = journal.get('project', req.params.id);
-      if (!project && !stopped) {
-        res.status(404).json({ error: `No project '${req.params.id}'.` });
-        return;
-      }
-      // Check what cannot be deleted BEFORE destroying anything: the purge
-      // runs first, so a refusal discovered afterwards would have already
-      // taken the knowledge with it.
-      if (project?.builtin) {
-        res.status(409).json({
-          error: `The ${project.name} project cannot be deleted — it is where unfiled sessions go.`,
-        });
-        return;
-      }
-      const id = project?.id ?? stopped!.id;
-      const doomed: DeletionResult = project
-        ? { projectIds: [project.id], taskIds: reg.listTasks(project.id, { includeArchived: true }).map((t) => t.id) }
-        : stopped!.doomed;
-      const force = wantsArchived(req.query.force);
-      const stores = scopeStores({
-        doomed, force, todos, history, options, resuming: !!stopped,
-        // Its rules go with it, before the registry entry, for the same reason
-        // as the knowledge: a project recreated under the name would get them.
-        rules: () => getRulesStore().removeProject(id),
-        registry: () => { if (reg.getProject(id)) reg.deleteProject(id); },
-        // Its conversations move to where unfiled sessions live.
-        home: () => reg.resolveScope(undefined),
-      });
-      await answerDeletion(res, { kind: 'project', id, name: project?.name ?? stopped!.name, doomed }, stores, journal);
-    } catch (err) {
-      respond(res, err, next);
-    }
+  router.delete('/:id', async (req, res) => {
+    const reg = registry();
+    const project = reg.getProject(req.params.id);
+    // A deletion that stopped after the registry entry went is still finished from what is on file.
+    const stopped = journal.get('project', req.params.id);
+    if (!project && !stopped) throw notFound(`No project '${req.params.id}'.`);
+    // Check what cannot be deleted BEFORE destroying anything: the purge
+    // runs first, so a refusal discovered afterwards would have already
+    // taken the knowledge with it.
+    if (project?.builtin) throw conflict(`The ${project.name} project cannot be deleted — it is where unfiled sessions go.`);
+    const id = project?.id ?? stopped!.id;
+    const doomed: DeletionResult = project
+      ? { projectIds: [project.id], taskIds: reg.listTasks(project.id, { includeArchived: true }).map((t) => t.id) }
+      : stopped!.doomed;
+    const force = wantsArchived(req.query.force);
+    const stores = scopeStores({
+      doomed, force, todos, history, options, resuming: !!stopped,
+      // Its rules go with it, before the registry entry, for the same reason
+      // as the knowledge: a project recreated under the name would get them.
+      rules: () => getRulesStore().removeProject(id),
+      registry: () => { if (reg.getProject(id)) reg.deleteProject(id); },
+      // Its conversations move to where unfiled sessions live.
+      home: () => reg.resolveScope(undefined),
+    });
+    await answerDeletion(res, { kind: 'project', id, name: project?.name ?? stopped!.name, doomed }, stores, journal);
   });
 
   // ---- tasks of a project --------------------------------------------------
 
   router.get('/:id/tasks', (req, res) => {
     const reg = registry();
-    if (!reg.getProject(req.params.id)) {
-      res.status(404).json({ error: `No project '${req.params.id}'.` });
-      return;
-    }
+    if (!reg.getProject(req.params.id)) throw notFound(`No project '${req.params.id}'.`);
     res.status(200).json({
       tasks: reg.listTasks(req.params.id, { includeArchived: wantsArchived(req.query.includeArchived) }),
     });
   });
 
-  router.post('/:id/tasks', (req, res, next) => {
-    try {
-      const { name, description } = req.body ?? {};
-      if (typeof name !== 'string' || !name.trim()) {
-        res.status(400).json({ error: 'name is required.' });
-        return;
-      }
-      const reg = registry();
-      if (!reg.getProject(req.params.id)) {
-        res.status(404).json({ error: `No project '${req.params.id}'.` });
-        return;
-      }
-      const task = reg.createTask({
-        projectId: req.params.id,
-        name,
-        description: optionalString(description),
-      });
-      res.status(201).json({ task });
-    } catch (err) {
-      respond(res, err, next);
-    }
+  router.post('/:id/tasks', (req, res) => {
+    const { name, description } = req.body ?? {};
+    if (typeof name !== 'string' || !name.trim()) throw badRequest('name is required.');
+    const reg = registry();
+    if (!reg.getProject(req.params.id)) throw notFound(`No project '${req.params.id}'.`);
+    const task = reg.createTask({
+      projectId: req.params.id,
+      name,
+      description: optionalString(description),
+    });
+    res.status(201).json({ task });
   });
 
   return router;
@@ -206,51 +168,33 @@ export function createTasksRouter(history: ChatHistoryStore, todos?: TodoService
   const router = Router();
   router.use(requireAuth);
   const registry = () => getWorkspaceRegistry();
+  const wantsArchived = (value: unknown): boolean => value === '1' || value === 'true';
   const journal = options.journal ?? new ScopeDeletionJournal();
 
-  router.patch('/:id', (req, res, next) => {
-    try {
-      const reg = registry();
-      if (!reg.getTask(req.params.id)) {
-        res.status(404).json({ error: `No task '${req.params.id}'.` });
-        return;
-      }
-      res.status(200).json({ task: reg.updateTask(req.params.id, changes(req.body)) });
-    } catch (err) {
-      respond(res, err, next);
-    }
+  router.patch('/:id', (req, res) => {
+    const reg = registry();
+    if (!reg.getTask(req.params.id)) throw notFound(`No task '${req.params.id}'.`);
+    res.status(200).json({ task: reg.updateTask(req.params.id, changes(req.body)) });
   });
 
-  router.delete('/:id', async (req, res, next) => {
-    try {
-      const reg = registry();
-      const task = reg.getTask(req.params.id);
-      const stopped = journal.get('task', req.params.id);
-      if (!task && !stopped) {
-        res.status(404).json({ error: `No task '${req.params.id}'.` });
-        return;
-      }
-      // As above: refuse before the purge, not after it.
-      if (task?.builtin) {
-        res.status(409).json({
-          error: `The ${task.name} task cannot be deleted — it is where a project's unfiled sessions go.`,
-        });
-        return;
-      }
-      const id = task?.id ?? stopped!.id;
-      const projectId = task?.projectId ?? id.slice(0, id.indexOf(':'));
-      const doomed: DeletionResult = { projectIds: [], taskIds: [id] };
-      const force = req.query.force === '1' || req.query.force === 'true';
-      const stores = scopeStores({
-        doomed, force, todos, history, options, resuming: !!stopped,
-        registry: () => { if (reg.getTask(id)) reg.deleteTask(id); },
-        // The project keeps its conversations; they fall back to its Default task.
-        home: () => reg.resolveScope({ projectId }),
-      });
-      await answerDeletion(res, { kind: 'task', id, name: task?.name ?? stopped!.name, doomed }, stores, journal);
-    } catch (err) {
-      respond(res, err, next);
-    }
+  router.delete('/:id', async (req, res) => {
+    const reg = registry();
+    const task = reg.getTask(req.params.id);
+    const stopped = journal.get('task', req.params.id);
+    if (!task && !stopped) throw notFound(`No task '${req.params.id}'.`);
+    // As above: refuse before the purge, not after it.
+    if (task?.builtin) throw conflict(`The ${task.name} task cannot be deleted — it is where a project's unfiled sessions go.`);
+    const id = task?.id ?? stopped!.id;
+    const projectId = task?.projectId ?? id.slice(0, id.indexOf(':'));
+    const doomed: DeletionResult = { projectIds: [], taskIds: [id] };
+    const force = wantsArchived(req.query.force);
+    const stores = scopeStores({
+      doomed, force, todos, history, options, resuming: !!stopped,
+      registry: () => { if (reg.getTask(id)) reg.deleteTask(id); },
+      // The project keeps its conversations; they fall back to its Default task.
+      home: () => reg.resolveScope({ projectId }),
+    });
+    await answerDeletion(res, { kind: 'task', id, name: task?.name ?? stopped!.name, doomed }, stores, journal);
   });
 
   return router;
@@ -307,18 +251,18 @@ function scopeStores(input: {
         throw new DeletionRefused(
           `The knowledge base is unavailable, so the knowledge filed under this could not be deleted ` +
           `(${access.error}). ${untouched} — retry when it is reachable, or pass force=1 to ` +
-          `delete the grouping and leave its knowledge behind.`);
+          `delete the grouping and leave its knowledge behind.`, 'knowledge_unavailable');
       }
       if (input.rules) {
         // A project that cannot exist: the store reads its file for writing and changes nothing.
         try { getRulesStore().removeProject('\u0000preflight'); } catch (err) {
-          throw new DeletionRefused(`The rules file cannot be written, so this project's rules could not be deleted (${said(err)}). ${untouched} — repair the file and retry.`);
+          throw new DeletionRefused(`The rules file cannot be written, so this project's rules could not be deleted (${said(err)}). ${untouched} — repair the file and retry.`, 'rules_unwritable');
         }
       }
       if (todos) {
-        const lists = [...doomed.projectIds.map(projectTodoList), ...doomed.taskIds.map((id) => taskTodoList(id))].map((base) => todos.addressFor(base));
+        const lists = scopeListBases(doomed).map((base) => todos.addressFor(base));
         try { await todos.preflight(lists); } catch (err) {
-          throw new DeletionRefused(`The TODO store is unavailable, so the TODO lists filed under this could not be removed (${said(err)}). ${untouched} — retry when it can be opened.`);
+          throw new DeletionRefused(`The TODO store is unavailable, so the TODO lists filed under this could not be removed (${said(err)}). ${untouched} — retry when it can be opened.`, 'todos_unavailable');
         }
       }
     },
@@ -371,7 +315,7 @@ async function answerDeletion(
     outcome = await deleteScope(target, stores, journal);
   } catch (err) {
     if (!(err instanceof DeletionRefused)) throw err;
-    res.status(err.status).json({ error: err.message });
+    res.status(err.status).json({ error: err.message, reason: err.reason });
     return;
   }
   if (!outcome.ok) {
@@ -403,7 +347,7 @@ function optionalString(value: unknown): string | undefined {
 export function changes(body: unknown): ProjectChanges {
   const raw = (body ?? {}) as Record<string, unknown>;
   if (raw.status !== undefined && !['planned', 'active', 'blocked', 'done'].includes(String(raw.status))) {
-    throw new Error('status must be planned, active, blocked, or done.');
+    throw badRequest('status must be planned, active, blocked, or done.');
   }
   return {
     ...(typeof raw.name === 'string' ? { name: raw.name } : {}),
@@ -417,16 +361,3 @@ export function changes(body: unknown): ProjectChanges {
   };
 }
 
-/**
- * The registry's invariants (the General project cannot be deleted, a name is
- * required) are the caller's fault, not the server's: answer 409 rather than
- * letting them surface as a 500.
- */
-function respond(res: Response, err: unknown, next: (e: unknown) => void): void {
-  const message = err instanceof Error ? err.message : String(err);
-  if (/cannot be (deleted|archived)|is required|must contain|status must/i.test(message)) {
-    res.status(409).json({ error: message });
-    return;
-  }
-  next(err);
-}

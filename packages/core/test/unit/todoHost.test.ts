@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest';
 
+import { applyCommands } from '../../src/services/todo/commands.js';
 import {
   appendTodoProtocol, assignDelegate, assignmentTitle, createHostedTodoTools, delegateTodoRun, getTodoRun, releaseDelegateWork, runWithTodoRun,
   setTodoHost, todoDigestFor, topLevelTodoRun, trackedTodoRuns, trackTodoRun, withTodoDigest, type TodoRun,
@@ -123,6 +124,22 @@ describe('TODO host', () => {
     expect(element.parent).toBe(outer.element!.id);
     expect(element.title).not.toBe('Review the parser');
     expect(element.title).toContain('Review the parser');
+  });
+
+  test('a sub-delegate is bound with no more operations than its caller', async () => {
+    const chat = topLevelTodoRun('chat-narrow', 'Chat');
+    await call(chat, 'todo_add', { receipt: receipt(), items: [{ title: 'Narrow assignment' }] });
+    // A caller bound before `outcome` existed: its binding keeps the operations it was stored with.
+    const bind = await applyCommands(todo.store, { defaultList: 'session:chat-narrow', writableLists: ['session:chat-narrow'], requireBinding: false },
+      { kind: 'user', id: 'user', label: 'User' }, { receipt: receipt(), items: [{ type: 'bind', runId: 'run-narrow', ref: 'Narrow assignment', ops: ['add', 'status', 'note'] }] });
+    expect(bind.ok).toBe(true);
+    const element = (await todo.store.read('session:chat-narrow')).elements[0];
+    const caller = delegateTodoRun('session:chat-narrow', { id: 'persona:old', label: 'Old delegate', runId: 'run-narrow' }, element.id);
+    const sub = await assignDelegate({ caller, runId: 'run-narrow-sub', actorId: 'codex', label: 'Codex', titles: ['Narrow sub-assignment'] });
+    expect(sub.error).toBeUndefined();
+    expect((await todo.store.binding('run-narrow-sub'))?.ops).toEqual(['add', 'status', 'note']);
+    const outcome = await call(sub.run, 'todo_update', { receipt: receipt(), changes: [{ ref: sub.element!.id, outcome: 'Decided for the caller.' }] });
+    expect(outcome.ok).toBe(false);
   });
 
   test('an existing element can be the assignment, when it is open and inside the caller\'s own', async () => {

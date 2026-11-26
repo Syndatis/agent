@@ -15,9 +15,8 @@ import type {
   StateGraphConfig,
   WorkflowParameter,
   WorkflowRegistryEntry,
-  WorkspaceScope,
 } from '../api/types';
-import { logError, logInfo } from '../log';
+import { logError, logInfo, showError } from '../log';
 import { resolveProjectDirectory, type ServerLink } from '../server-link';
 
 import { folderScope, pickChatScope, projectDefaultDirectory, type ScopeMemory } from './workspace';
@@ -44,10 +43,8 @@ export async function newChat(link: ServerLink, memory: ScopeMemory): Promise<vo
   }
 
   // The persona is carried WHOLE rather than as a handful of copied
-  // fields. An earlier version copied just `mcpServers`, silently dropping
-  // nativePlugins and workflows — a Coder++ chat came up with nothing but
-  // its browser tools. Passing the object makes that class of omission
-  // impossible.
+  // fields, so none of its tool settings (MCP servers, native plugins,
+  // workflows) can be left behind.
   type Source =
     | { kind: 'persona'; persona: PersonaConfig }
     | { kind: 'connection'; id: string; name: string };
@@ -99,24 +96,17 @@ export async function newChat(link: ServerLink, memory: ScopeMemory): Promise<vo
 
   if (chosen.source.kind === 'persona') {
     const { persona } = chosen.source;
-    // A persona stores its prompt in a separate file more often than
-    // inline, so ask the server to resolve it rather than reading the
-    // field directly.
-    const systemPrompt =
-      persona.systemPrompt?.trim() ||
-      (await client.getPersonaPrompt(persona.id).catch(() => '')) ||
-      undefined;
-    params = chatParamsFromPersona(persona, {
-      systemPrompt,
-      projectDirectory,
-      scope,
-    });
-    logInfo(
-      `New chat from persona '${persona.id}': ` +
-        `${params.mcpServers?.length ?? 0} MCP, ` +
-        `${params.nativePlugins?.length ?? 0} plugin(s), ` +
-        `${params.workflows?.length ?? 0} workflow tool(s).`,
-    );
+    // The server fills in the persona's connection, title, prompt, MCP
+    // servers, native plugins and workflow tools.
+    params = {
+      type: 'chat',
+      personaId: persona.id,
+      ...(projectDirectory ? { projectDirectory } : {}),
+      projectId: scope.projectId,
+      taskId: scope.taskId,
+      ...descriptiveModeOptOut(),
+    };
+    logInfo(`New chat from persona '${persona.id}'.`);
   } else {
     const tools = await pickTools(client);
     if (tools === undefined) return;
@@ -216,9 +206,8 @@ async function createAndOpen(
     await vscode.commands.executeCommand('syndatis.openSession', sessionId);
     await vscode.commands.executeCommand('syndatis.refresh');
   } catch (err) {
-    const detail = err instanceof Error ? err.message : String(err);
     logError('Failed to create session', err);
-    vscode.window.showErrorMessage(`Syndatis: could not start the session — ${detail}`);
+    showError('start the session', err);
   }
 }
 
@@ -242,34 +231,6 @@ function descriptiveModeOptOut(): { descriptiveMode?: false } {
   return vscode.workspace.getConfiguration('syndatis').get<boolean>('descriptiveMode') === false
     ? { descriptiveMode: false }
     : {};
-}
-
-export function chatParamsFromPersona(
-  persona: PersonaConfig,
-  opts: {
-    systemPrompt?: string;
-    projectDirectory?: string;
-    /** The project/task the chat is filed under; omitted means General/Default. */
-    scope?: WorkspaceScope;
-  } = {},
-): Extract<CreateSessionParams, { type: 'chat' }> {
-  const workflows = (persona.workflows ?? []).filter((w) => w?.workflowId);
-  return {
-    type: 'chat',
-    // Omitted when the persona pins no connection (or pins a blank one, the
-    // convention the shipped definitions use) so the server falls back to
-    // its starred default.
-    connectionId: persona.connectionId?.trim() || undefined,
-    personaId: persona.id,
-    title: persona.name,
-    ...(opts.systemPrompt ? { systemPrompt: opts.systemPrompt } : {}),
-    ...(opts.projectDirectory ? { projectDirectory: opts.projectDirectory } : {}),
-    ...(opts.scope ? { projectId: opts.scope.projectId, taskId: opts.scope.taskId } : {}),
-    ...(persona.mcpServers?.length ? { mcpServers: persona.mcpServers } : {}),
-    ...(persona.nativePlugins?.length ? { nativePlugins: persona.nativePlugins } : {}),
-    ...(workflows.length > 0 ? { workflows } : {}),
-    ...descriptiveModeOptOut(),
-  };
 }
 
 /**

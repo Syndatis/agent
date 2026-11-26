@@ -6,12 +6,11 @@ import { AgentConfig } from '@syndatis-agent/core/types/agent';
 import { NextFunction, Request, Response } from 'express';
 
 import { AgentBackendType } from '../core/AgentHandler.js';
+import { initSSE, writeSSE } from '../server/sse.js';
 import {
   OpenCodeExtras,
   OpenCodeSession,
   SummaryResult,
-  initSSE,
-  writeSSE,
 } from '../types/external-agent.js';
 
 import { AgentHandlerBase } from './AgentHandlerBase.js';

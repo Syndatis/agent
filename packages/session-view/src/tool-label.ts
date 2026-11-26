@@ -19,6 +19,7 @@
  * else it reads "an element".
  * Nothing here rewrites text the model wrote.
  */
+import { clipLine, shortPath } from './text.js';
 
 /** What a surface knows beyond the call's arguments. */
 export interface ToolLabelContext {
@@ -36,18 +37,12 @@ function text(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
-/** One line, at most `max` characters. */
-function clip(value: string, max = 100): string {
-  const line = value.replace(/\s+/g, ' ').trim();
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
-}
+const clip = clipLine;
 
-/** The last two segments of a path: enough to recognise, short enough to read. */
-function shortPath(value: unknown): string | undefined {
+/** The last two segments of a path given as a tool argument. */
+function pathArg(value: unknown): string | undefined {
   const path = text(value);
-  if (!path) return undefined;
-  const parts = path.split('/').filter(Boolean);
-  return parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : path;
+  return path ? shortPath(path) : undefined;
 }
 
 /** `/bin/bash -lc "rg -n x"` → `$ rg -n x`. */
@@ -60,7 +55,7 @@ function command(value: unknown): string | undefined {
 }
 
 function withPath(verb: string, value: unknown): string | undefined {
-  const path = shortPath(value);
+  const path = pathArg(value);
   return path ? `${verb} ${path}` : undefined;
 }
 
@@ -256,7 +251,7 @@ function byTool(tool: string, a: Record<string, unknown>): string | undefined {
     case 'fs_search': {
       const pattern = text(a.pattern);
       if (!pattern) return undefined;
-      const where = shortPath(a.path);
+      const where = pathArg(a.path);
       return `Search for "${clip(pattern, 60)}"${where ? ` in ${where}` : ''}`;
     }
     case 'Glob':
@@ -335,7 +330,7 @@ export function describeToolCall(name: string | undefined, args: unknown, contex
   }
   if (tool === 'file_change' && Array.isArray(a.changes)) {
     const paths = a.changes
-      .map((c) => (c && typeof c === 'object' ? shortPath((c as Record<string, unknown>).path) : undefined))
+      .map((c) => (c && typeof c === 'object' ? pathArg((c as Record<string, unknown>).path) : undefined))
       .filter((p): p is string => !!p);
     if (paths.length === 0) return undefined;
     return `Edit ${paths.slice(0, 3).join(', ')}${paths.length > 3 ? ` and ${paths.length - 3} more` : ''}`;

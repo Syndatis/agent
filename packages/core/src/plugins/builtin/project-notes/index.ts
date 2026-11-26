@@ -2,11 +2,9 @@
  * `project-notes` — persistent, condensation-proof project memory.
  *
  * Notes live in `<project>/.synagent/notes.md` as a plain Markdown file
- * with `## Section` headings. Born from the audiogen postmortem: eight
- * context condensations at 98–99.6% loss ate user constraints (the venv
- * rule was violated twice AFTER being given), forced the same bug class
- * to be re-debugged five times, and ended the session in literal amnesia
- * ("the summary is empty") — while zero notes were ever written.
+ * with `## Section` headings. Context compaction loses detail, user
+ * constraints included; a file the agent writes as it works, and that is
+ * put back into the prompt every turn, does not.
  *
  * Three tools:
  *  - notes_read           — the whole file (or one section)
@@ -29,7 +27,7 @@ import { homeDirectory, projectDirectories } from '../../../lib/project-director
 import type { NativePlugin } from '../../types.js';
 import { atomicWriteProjectFile, requireProjectCwd } from '../project-storage.js';
 
-export const PROJECT_NOTES_ABILITY = 'project:notes';
+const PROJECT_NOTES_ABILITY = 'project:notes';
 
 /** Project-relative location of the notes file. */
 export const NOTES_RELATIVE_PATH = path.join('.synagent', 'notes.md');
@@ -41,7 +39,7 @@ const FILE_HEADER =
   '> forgotten: user constraints, verified findings, decisions, progress.\n';
 
 /** Resolve the notes path for the current effective working directory. */
-export function notesPathFor(cwd: string): string {
+function notesPathFor(cwd: string): string {
   return path.join(cwd, NOTES_RELATIVE_PATH);
 }
 
@@ -54,46 +52,29 @@ export function readNotes(cwd: string): string {
   }
 }
 
-/** Project-relative filename for the project guidance document. */
-export const AGENTS_MD_FILENAME = 'AGENTS.md';
-
-/** Resolve the AGENTS.md path for a project directory. */
-export function agentsMdPathFor(cwd: string): string {
-  return path.join(cwd, AGENTS_MD_FILENAME);
-}
-
-/**
- * Read AGENTS.md from the project directory; empty string when absent.
- * AGENTS.md carries the project's conventions, commands and architecture
- * guidance; chat sessions append it to the model's SYSTEM prompt whenever
- * the file exists in the project directory.
- */
-export function readAgentsMd(cwd: string): string {
-  try {
-    return fs.readFileSync(agentsMdPathFor(cwd), 'utf8');
-  } catch {
-    return '';
-  }
-}
-
 /**
  * The project's instruction files, in the order they are read in each
  * directory. AGENTS.md is the cross-tool convention (Codex reads it); CLAUDE.md
- * and `.claude/CLAUDE.md` are Claude Code's. A repository often keeps both.
+ * and `.claude/CLAUDE.md` are Claude Code's, and so is CLAUDE.local.md, the
+ * personal, usually gitignored file read last so it can refine the shared ones.
+ * A repository often keeps several.
  */
-export const GUIDANCE_FILENAMES = ['AGENTS.md', 'CLAUDE.md', path.join('.claude', 'CLAUDE.md')] as const;
+const GUIDANCE_FILENAMES = ['AGENTS.md', 'CLAUDE.md', path.join('.claude', 'CLAUDE.md'), 'CLAUDE.local.md'] as const;
+
+/** The guidance files Claude Code loads by itself when it runs with the project's settings. */
+export const CLAUDE_CODE_GUIDANCE_FILES: readonly string[] = ['CLAUDE.md', path.join('.claude', 'CLAUDE.md'), 'CLAUDE.local.md'];
 
 export interface GuidanceFile {
   /** Path relative to the working directory: what fs_read takes. */
   label: string;
-  /** Which kind of file it is (`AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`). */
+  /** Which kind of file it is (`AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`). */
   name: string;
   path: string;
   raw: string;
 }
 
 /** Directories whose instruction files apply to `cwd`: see {@link projectDirectories}. */
-export const guidanceDirectories = projectDirectories;
+const guidanceDirectories = projectDirectories;
 
 function realPath(file: string): string {
   try { return fs.realpathSync(file); } catch { return path.resolve(file); }
@@ -137,7 +118,7 @@ export interface ReadGuidanceOptions {
 }
 
 /**
- * AGENTS.md and CLAUDE.md files that apply to `cwd`, root first. A file is
+ * AGENTS.md, CLAUDE.md and CLAUDE.local.md files that apply to `cwd`, root first. A file is
  * read once: a symlink to one already read, a copy of one (same text), or a
  * file that only imports them is left out.
  */
@@ -165,7 +146,7 @@ export function readProjectGuidance(cwd: string, options: ReadGuidanceOptions = 
   for (const dir of dirs) {
     for (const name of GUIDANCE_FILENAMES.filter((n) => !native.has(n))) {
       // `~/.claude/CLAUDE.md` is the user's own Claude Code memory, not a project's.
-      if (dir === home && name !== 'AGENTS.md' && name !== 'CLAUDE.md') continue;
+      if (dir === home && name.startsWith(`.claude${path.sep}`)) continue;
       const file = path.join(dir, name);
       const raw = readGuidanceFile(file);
       if (raw === undefined) continue;
@@ -181,6 +162,11 @@ export function readProjectGuidance(cwd: string, options: ReadGuidanceOptions = 
     }
   }
   return out;
+}
+
+/** `a`, `a and b`, `a, b and c`. */
+function listed(items: string[]): string {
+  return items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items.join('');
 }
 
 /**
@@ -219,9 +205,12 @@ export function renderProjectGuidance(
     const capped = fitGuidanceToCap(file.raw.trim(), Math.max(caps[i], 300), 1 + leadingLineCount(file.raw), file.label);
     return `<project-guidance source="${file.label}">\n${capped}\n</project-guidance>`;
   });
-  const names = [...new Set(files.map((f) => path.basename(f.name)))].join(' and ');
-  const claude = files.some((f) => path.basename(f.name) === 'CLAUDE.md')
-    ? ' CLAUDE.md is written for Claude Code and applies to you all the same; an `@path` line in it names another file to read when it is relevant.'
+  const kinds = [...new Set(files.map((f) => path.basename(f.name)))];
+  const names = listed(kinds);
+  const claudeKinds = kinds.filter((k) => k.startsWith('CLAUDE'));
+  const claude = claudeKinds.length
+    ? ` ${listed(claudeKinds)} ${claudeKinds.length > 1 ? 'are' : 'is'} written for Claude Code and ${claudeKinds.length > 1 ? 'apply' : 'applies'} ` +
+      `to you all the same; an \`@path\` line in ${claudeKinds.length > 1 ? 'one' : 'it'} names another file to read when it is relevant.`
     : '';
   return {
     files,
@@ -236,7 +225,7 @@ export function renderProjectGuidance(
 export interface ProjectContextPrompt {
   prompt: string;
   hasNotes: boolean;
-  /** Whether any project guidance file (AGENTS.md or CLAUDE.md) was added. */
+  /** Whether any project guidance file (AGENTS.md, CLAUDE.md, CLAUDE.local.md) was added. */
   hasAgentsMd: boolean;
   /** The guidance files added, relative to the working directory. */
   guidanceFiles: string[];
@@ -504,31 +493,87 @@ export function appendProjectContext(
 /** Marks a system prompt that already carries the project's guidance files. */
 export const PROJECT_GUIDANCE_MARKER = '<project-guidance source="';
 
-/**
- * Split a notes document into its `## Section` blocks. The preamble (file
- * header before the first section) is kept under the '' key.
- */
-function splitSections(doc: string): Map<string, string> {
-  const sections = new Map<string, string>();
-  const parts = doc.split(/^## +/m);
-  sections.set('', parts[0] ?? '');
-  for (const part of parts.slice(1)) {
-    const nl = part.indexOf('\n');
-    const name = (nl === -1 ? part : part.slice(0, nl)).trim();
-    const body = nl === -1 ? '' : part.slice(nl + 1);
-    sections.set(name, body);
-  }
-  return sections;
+interface NotesSection {
+  name: string;
+  /** 0-based index of the `## ` heading line. */
+  start: number;
+  /** 0-based index one past the section's last line. */
+  end: number;
 }
 
-function joinSections(sections: Map<string, string>): string {
-  let out = sections.get('') ?? '';
-  if (out && !out.endsWith('\n')) out += '\n';
-  for (const [name, body] of sections) {
-    if (name === '') continue;
-    out += `## ${name}\n${body.replace(/\n*$/, '\n')}\n`;
+/**
+ * The `## Section` blocks of a notes document, in file order. Headings inside
+ * code fences do not start a section; a name may appear more than once.
+ */
+function notesSections(lines: string[]): NotesSection[] {
+  const starts = scanHeadings(lines, 0).filter((h) => h.level === 2);
+  return starts.map((h, i) => ({
+    name: h.text.replace(/^##\s+/, '').replace(/\s+#*\s*$/, '').trim(),
+    start: h.line,
+    end: i + 1 < starts.length ? starts[i + 1].line : lines.length,
+  }));
+}
+
+/** One section's body lines without the blank lines that close it. */
+function sectionBody(lines: string[], section: NotesSection): string[] {
+  const body = lines.slice(section.start + 1, section.end);
+  while (body.length && !body[body.length - 1].trim()) body.pop();
+  return body;
+}
+
+/** The text of every section named `name`, joined: a repeated heading holds one section. */
+function readSection(doc: string, name: string): string | undefined {
+  const lines = doc.split('\n');
+  const matching = notesSections(lines).filter((s) => s.name === name);
+  if (!matching.length) return undefined;
+  return `${matching.map((s) => sectionBody(lines, s).join('\n')).filter((b) => b.trim()).join('\n')}\n`;
+}
+
+/** A doc with `## name` and `body` added at its end. */
+function addSection(doc: string, name: string, body: string): string {
+  const base = doc.replace(/\n*$/, '');
+  return `${base}${base ? '\n\n' : ''}## ${name}\n${body.replace(/\n*$/, '')}\n`;
+}
+
+/** `entry` added after the last line of the last section named `name`, or as a new section. */
+function appendToSection(doc: string, name: string, entry: string): string {
+  const lines = doc.split('\n');
+  const target = notesSections(lines).filter((s) => s.name === name).at(-1);
+  if (!target) return addSection(doc, name, entry);
+  const insertAt = target.start + 1 + sectionBody(lines, target).length;
+  lines.splice(insertAt, 0, ...entry.replace(/\n*$/, '').split('\n'));
+  return lines.join('\n');
+}
+
+/**
+ * The doc with the body of `name` replaced: the first section of that name
+ * keeps its place and takes `body`, later ones of the same name are removed,
+ * since what notes_read showed as the section was all of them together.
+ */
+function replaceSection(doc: string, name: string, body: string): string {
+  const lines = doc.split('\n');
+  const matching = notesSections(lines).filter((s) => s.name === name);
+  if (!matching.length) return addSection(doc, name, body);
+  const replacement = [...body.replace(/\n*$/, '').split('\n'), ''];
+  for (const section of [...matching].reverse()) {
+    const isFirst = section === matching[0];
+    const last = section.end === lines.length;
+    if (isFirst) lines.splice(section.start + 1, section.end - section.start - 1, ...(last ? replacement.slice(0, -1) : replacement));
+    else lines.splice(section.start, section.end - section.start);
   }
-  return out.replace(/\n{3,}/g, '\n\n');
+  return `${lines.join('\n').replace(/\n*$/, '')}\n`;
+}
+
+/**
+ * Why `text` cannot go into a section as it is, if it cannot: a `#` or `##`
+ * heading outside a code fence would start a section of its own and break the
+ * file's structure.
+ */
+function headingRefusal(text: string, field: string): string | undefined {
+  const heading = scanHeadings(text.split('\n'), 1).find((h) => h.level <= 2);
+  if (!heading) return undefined;
+  return `\`${field}\` contains the heading "${heading.text}" (line ${heading.line}), which would start a new section. ` +
+    'Write one entry per call with notes_append, name its section in `section`, and use ### for sub-headings.';
 }
 
 function writeNotes(cwd: string, content: string): void {
@@ -543,6 +588,7 @@ export function createProjectNotesPlugin(): NativePlugin {
   const tools: Tool[] = [
     {
       name: 'notes_read',
+      readOnly: true,
       description:
         'Read the persistent project notes (.synagent/notes.md) — durable memory that survives ' +
         'context compaction and restarts. Pass `section` to read a single "## Section" block. ' +
@@ -561,10 +607,11 @@ export function createProjectNotesPlugin(): NativePlugin {
         if (!doc) return '(no project notes yet — use notes_append to start them)';
         const section = typeof args.section === 'string' ? args.section.trim() : '';
         if (!section) return doc;
-        const body = splitSections(doc).get(section);
+        const body = readSection(doc, section);
+        const names = [...new Set(notesSections(doc.split('\n')).map((s) => s.name))];
         return body !== undefined
           ? `## ${section}\n${body}`
-          : `(no section "${section}" — existing sections: ${[...splitSections(doc).keys()].filter(Boolean).join(', ') || 'none'})`;
+          : `(no section "${section}" — existing sections: ${names.join(', ') || 'none'})`;
       },
     },
     {
@@ -593,12 +640,11 @@ export function createProjectNotesPlugin(): NativePlugin {
         const section = String(args.section ?? '').trim();
         const text = String(args.text ?? '').trim();
         if (!section || !text) throw new Error('Both `section` and `text` are required.');
+        const refusal = headingRefusal(text, 'text');
+        if (refusal) throw new Error(refusal);
         const doc = readNotes(cwd) || FILE_HEADER;
-        const sections = splitSections(doc);
         const entry = text.startsWith('-') || text.startsWith('*') ? text : `- ${text}`;
-        const prev = sections.get(section);
-        sections.set(section, prev ? `${prev.replace(/\n*$/, '\n')}${entry}\n` : `${entry}\n`);
-        writeNotes(cwd, joinSections(sections));
+        writeNotes(cwd, appendToSection(doc, section, entry));
         return `Appended to "## ${section}" in ${NOTES_RELATIVE_PATH}.`;
       },
     },
@@ -626,10 +672,12 @@ export function createProjectNotesPlugin(): NativePlugin {
         const section = String(args.section ?? '').trim();
         const content = String(args.content ?? '');
         if (!section) throw new Error('`section` is required.');
+        // A body that repeats its own heading is the body under it.
+        const body = content.replace(/^\s*##[ \t]+(.*)\n?/, (line, name: string) => (name.trim() === section ? '' : line));
+        const refusal = headingRefusal(body, 'content');
+        if (refusal) throw new Error(refusal);
         const doc = readNotes(cwd) || FILE_HEADER;
-        const sections = splitSections(doc);
-        sections.set(section, `${content.replace(/\n*$/, '\n')}`);
-        writeNotes(cwd, joinSections(sections));
+        writeNotes(cwd, replaceSection(doc, section, body));
         return `Replaced "## ${section}" in ${NOTES_RELATIVE_PATH}.`;
       },
     },

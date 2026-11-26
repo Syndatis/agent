@@ -83,6 +83,11 @@ function configuredOrigins(env: NodeJS.ProcessEnv): Set<string> {
   return origins;
 }
 
+/** Whether an origin is one of the trusted cross-origin callers (the Tauri shells, CORS_ALLOWED_ORIGINS). */
+export function isTrustedOrigin(origin: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  return configuredOrigins(env).has(origin.replace(/\/$/, ''));
+}
+
 /**
  * Build the CORS origin callback. Requests without an Origin header and
  * same-origin requests remain usable; only explicitly trusted cross-origin
@@ -94,5 +99,19 @@ export function createCorsOriginPolicy(
   const allowed = configuredOrigins(env);
   return (origin, callback) => {
     callback(null, origin === undefined || allowed.has(origin.replace(/\/$/, '')));
+  };
+}
+
+/**
+ * The CORS setup for the API. Credentialed cross-origin requests are limited
+ * to the Tauri origins and explicitly configured deployments; same-origin web
+ * clients need no CORS response header. `x-provider-api-key` carries a
+ * provider key to the model discovery routes (`/api/models/*`).
+ */
+export function corsOptions(env: NodeJS.ProcessEnv = process.env): CorsOptions {
+  return {
+    origin: createCorsOriginPolicy(env),
+    credentials: true,
+    allowedHeaders: ['Content-Type', 'x-api-key', 'x-provider-api-key'],
   };
 }

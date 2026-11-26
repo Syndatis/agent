@@ -4,7 +4,7 @@ import { getExecutorModels } from '../ExecutorModels.js';
 
 import { DEFAULT_DELEGATE_EFFORTS } from './defaults.js';
 
-export type ResolvedCodingModel =
+type ResolvedCodingModel =
   | { ok: true; model?: string; effort?: string; note?: string }
   | { ok: false; error: string };
 

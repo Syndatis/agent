@@ -30,13 +30,22 @@
  * (`useTodoLegacyHint`), apart from the two preferences above. There is no
  * import here.
  */
+import {
+  buildTodoTree,
+  legacyTodoTasks,
+  notesFoldLabel,
+  pathTo,
+  shortTime,
+  shownTodoList,
+  statusLabel,
+  type TodoSyncState,
+  type TodoTreeNode,
+} from '@syndatis-agent/session-view';
 import React, { useMemo, useState } from 'react';
 
 import { useTodoLegacyHint } from '../hooks/useTodoLegacyHint';
 import type { TodoPanelPreference } from '../hooks/useTodoPanel';
-import type { TodoLegacyTasks, TodoNote, TodoScopeEntry, TodoScopeKind } from '../lib/api';
-import { legacyTodoTasks, shownTodoList, type TodoSyncState } from '../lib/todo-sync';
-import { buildTodoTree, pathTo, shortTime, statusLabel, type TodoNode } from '../lib/todo-tree';
+import type { TodoElement, TodoFlags, TodoLegacyTasks, TodoNote, TodoScopeEntry, TodoScopeKind } from '../lib/api';
 
 import styles from './TodoPanel.module.css';
 
@@ -50,6 +59,8 @@ export interface TodoPanelProps {
   /** `side`: the column at the session window's edge (default). `sheet`: fills its container. */
   variant?: 'side' | 'sheet';
 }
+
+type TodoNode = TodoTreeNode<TodoElement, TodoFlags>;
 
 const SCOPE_LABEL: Record<TodoScopeKind, string> = { session: 'Session', task: 'Task', project: 'Project' };
 
@@ -355,17 +366,6 @@ const TodoRow: React.FC<{
     </li>
   );
 };
-
-/**
- * What an element's fold holds: "3 notes, latest 14:02", "Details", "Details
- * and 1 note". Nothing when there is nothing to fold.
- */
-export function notesFoldLabel(notes: readonly TodoNote[], hasDetails: boolean): string | null {
-  if (notes.length === 0) return hasDetails ? 'Details' : null;
-  const count = `${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`;
-  const latest = shortTime(notes[notes.length - 1].at);
-  return `${hasDetails ? `Details and ${count}` : count}${latest ? `, latest ${latest}` : ''}`;
-}
 
 const NoteRow: React.FC<{ note: TodoNote }> = ({ note }) => {
   const when = shortTime(note.at);

@@ -1,5 +1,7 @@
 import type { NextFunction, Request, Response } from 'express';
 
+import { errorStatus, exposesMessage } from './http-error.js';
+
 /** A write refused because the disk is full: SQLite's SQLITE_FULL or the OS's ENOSPC. */
 export function isStorageFull(err: unknown): boolean {
   const { code, message } = (err ?? {}) as { code?: unknown; message?: unknown };
@@ -9,13 +11,19 @@ export function isStorageFull(err: unknown): boolean {
 
 /**
  * The last error handler. A 5xx says nothing about its cause, except a full
- * disk: that one is the user's to fix, and "An internal server error
- * occurred." sent them to look for a bug (2026-11-09, SQLITE_FULL with 2.7 GB
- * free on the root disk).
+ * disk: that one is the user's to fix, so it is named rather than reported
+ * as an internal error. An error carrying a 4xx `status` is the caller's
+ * mistake and goes out with its message (and its `code`, when it has one),
+ * as does a deliberate 5xx marked `expose`.
  */
 export function errorHandler(err: any, req: Request, res: Response, next: NextFunction): void {
-  console.error('Error handled:', err?.message || err);
-  console.error('Stack trace:', err?.stack);
+  const statusCode = errorStatus(err) ?? 500;
+  const exposed = statusCode < 500 || exposesMessage(err);
+  // A caller's mistake or a deliberate refusal is answered, not logged: routes throw them for every 400 and 404.
+  if (!exposed || res.headersSent) {
+    console.error('Error handled:', err?.message || err);
+    console.error('Stack trace:', err?.stack);
+  }
   if (res.headersSent) return next(err);
   if (isStorageFull(err)) {
     res.status(507).json({
@@ -24,9 +32,10 @@ export function errorHandler(err: any, req: Request, res: Response, next: NextFu
     });
     return;
   }
-  const statusCode = err?.status || 500;
-  const publicMessage = statusCode >= 500
-    ? 'An internal server error occurred.'
-    : err?.message || 'Request failed.';
-  res.status(statusCode).json({ error: publicMessage });
+  if (!exposed) {
+    res.status(statusCode).json({ error: 'An internal server error occurred.' });
+    return;
+  }
+  const code = typeof err?.code === 'string' ? err.code : undefined;
+  res.status(statusCode).json({ error: err?.message || 'Request failed.', ...(code ? { code } : {}) });
 }

@@ -16,6 +16,8 @@ import { describeToolCall, isGroupVisible, stepMeter } from '@syndatis-agent/ses
 import type { Entry, GroupPath, ToolCallEntry, ViewState } from '@syndatis-agent/session-view';
 import chalk from 'chalk';
 
+import { terminalSafe as safe } from './terminal-safe.js';
+
 
 export interface TranscriptRendererOptions {
   /** Show reasoning/thinking segments. Off by default — they are verbose. */
@@ -64,6 +66,12 @@ export class TranscriptRenderer {
    * needs to start on a fresh line closes the line first.
    */
   private openLine = false;
+  /** The segment the open streamed line belongs to; another segment starts a line of its own. */
+  private streamKey = '';
+  /** The box of the entry being rendered: its path key, and the marker naming it. */
+  private entryBox: { key: string; marker?: string } | undefined;
+  /** The box the last printed entry line came from. */
+  private lastPrintedKey = '';
   /** Last foreach progress printed per step, so only changes are emitted. */
   private readonly progress = new Map<string, string>();
 
@@ -145,7 +153,7 @@ export class TranscriptRenderer {
       const shown = `${info.completed ?? 0}/${info.total}`;
       if (this.progress.get(key) === shown) continue;
       this.progress.set(key, shown);
-      const label = state.groupLabels[key] ?? info.state;
+      const label = safe(state.groupLabels[key] ?? info.state);
       this.line(`${chalk.dim(`  ${label}: ${shown}`)}\n`);
     }
   }
@@ -164,16 +172,43 @@ export class TranscriptRenderer {
       this.out('\n');
       this.openLine = false;
     }
+    this.markBox();
     this.out(text);
   }
 
   /**
-   * Write a streamed delta. Continuation lines are indented to match the block,
-   * and no trailing newline is added — the stream may resume mid-line.
+   * Before an entry prints a line from a box other than the one the last
+   * line came from, name the box: runs at one depth take turns, and the
+   * header that named them may be far above.
    */
-  private stream(delta: string, pad: string): void {
-    this.out(delta.replace(/\n/g, `\n${pad}`));
-    this.openLine = !delta.endsWith('\n');
+  private markBox(): void {
+    const box = this.entryBox;
+    if (!box || box.key === this.lastPrintedKey) return;
+    this.lastPrintedKey = box.key;
+    if (box.marker) this.out(box.marker);
+  }
+
+  /**
+   * Write a streamed delta. The pad goes before the first character of each
+   * line, so every line is indented to match the block and a delta ending in a
+   * newline leaves no pad behind for the next block to double. No trailing
+   * newline is added: the stream may resume mid-line. `paint` styles the text
+   * only, so whether a line is open is read from the text itself.
+   */
+  private stream(delta: string, pad: string, key: string, paint: (s: string) => string = (s) => s): void {
+    if (this.openLine && (key !== this.streamKey || this.entryBox?.key !== this.lastPrintedKey)) this.finishLine();
+    this.streamKey = key;
+    if (delta) this.markBox();
+    delta.split('\n').forEach((part, i) => {
+      if (i > 0) {
+        this.out('\n');
+        this.openLine = false;
+      }
+      if (!part) return;
+      if (!this.openLine) this.out(pad);
+      this.out(paint(part));
+      this.openLine = true;
+    });
   }
 
   /** A final summary line once the run settles. */
@@ -182,14 +217,14 @@ export class TranscriptRenderer {
     if (state.currentState) bits.push(chalk.dim(`state: ${state.currentState}`));
     const total = state.usage?.totalTokens;
     if (total != null) bits.push(chalk.dim(`tokens: ${formatCount(total)}`));
-    if (state.error) bits.push(chalk.red(state.error));
+    if (state.error) bits.push(chalk.red(safe(state.error)));
     this.line(`\n${bits.join(chalk.dim(' · '))}\n`);
     if (state.workflowOutput) this.renderOutput(state.workflowOutput);
   }
 
   /** A finished workflow's output (its End state's parameters), printed whole. */
   renderOutput(output: string): void {
-    this.line(`${chalk.bold.cyan('output')}\n${output.trimEnd()}\n`);
+    this.line(`${chalk.bold.cyan('output')}\n${safe(output).trimEnd()}\n`);
   }
 
   private renderEntry(state: ViewState, entry: Entry): void {
@@ -200,13 +235,25 @@ export class TranscriptRenderer {
     );
     this.announceGroups(state, path);
     const pad = INDENT.repeat(path.length);
+    const innermost = path[path.length - 1];
+    this.entryBox = {
+      key: path.join('/'),
+      marker: innermost ? `${INDENT.repeat(path.length - 1)}${chalk.dim(`↳ ${safe(state.groupLabels[innermost] ?? innermost)}`)}\n` : undefined,
+    };
+    try {
+      this.renderEntryBody(state, entry, path, pad);
+    } finally {
+      this.entryBox = undefined;
+    }
+  }
 
+  private renderEntryBody(state: ViewState, entry: Entry, path: GroupPath, pad: string): void {
     switch (entry.kind) {
       case 'user': {
         if (this.printed.has(entry.id)) return;
         this.printed.set(entry.id, 1);
         const files = attachedFiles(entry.images?.length ?? 0, entry.audio?.length ?? 0);
-        this.line(`\n${pad}${chalk.bold.cyan('you')} ${entry.content}${files ? chalk.dim(` [${files}]`) : ''}\n`);
+        this.line(`\n${pad}${chalk.bold.cyan('you')} ${safe(entry.content)}${files ? chalk.dim(` [${files}]`) : ''}\n`);
         return;
       }
 
@@ -218,17 +265,17 @@ export class TranscriptRenderer {
       case 'transition': {
         if (this.printed.has(entry.id)) return;
         this.printed.set(entry.id, 1);
-        const from = entry.from ? `${entry.from} → ` : '';
-        const via = entry.transition ? chalk.dim(` (${entry.transition})`) : '';
-        const who = entry.emitter ? chalk.magenta(`[${entry.emitter}] `) : '';
-        this.line(`${pad}${who}${from}${chalk.bold(entry.to)}${via}\n`);
+        const from = entry.from ? `${safe(entry.from)} → ` : '';
+        const via = entry.transition ? chalk.dim(` (${safe(entry.transition)})`) : '';
+        const who = entry.emitter ? chalk.magenta(`[${safe(entry.emitter)}] `) : '';
+        this.line(`${pad}${who}${from}${chalk.bold(safe(entry.to))}${via}\n`);
         return;
       }
 
       case 'narration': {
         if (this.printed.has(entry.id)) return;
         this.printed.set(entry.id, 1);
-        this.line(`${pad}${chalk.dim(`… ${entry.content}`)}\n`);
+        this.line(`${pad}${chalk.dim(`… ${safe(entry.content)}`)}\n`);
         return;
       }
 
@@ -238,9 +285,9 @@ export class TranscriptRenderer {
         // An error is marked so it stands out when scrolling a long run — its
         // position in the flow is the information, so it has to be findable.
         if (entry.level === 'error') {
-          this.line(`${pad}${chalk.red.bold('✗ error')} ${chalk.red(entry.content)}\n`);
+          this.line(`${pad}${chalk.red.bold('✗ error')} ${chalk.red(safe(entry.content))}\n`);
         } else {
-          this.line(`${pad}${chalk.dim(entry.content)}\n`);
+          this.line(`${pad}${chalk.dim(safe(entry.content))}\n`);
         }
         return;
       }
@@ -260,7 +307,7 @@ export class TranscriptRenderer {
         const how = this.expandHint ? `: ${this.expandHint(n)}` : '';
         // Its box header may be far above by now, so the line names the run itself.
         const key = path[path.length - 1];
-        const label = (key && state.groupLabels[key]) || entry.personaId || 'subagent';
+        const label = safe((key && state.groupLabels[key]) || entry.personaId || 'subagent');
         this.line(`${pad}${INDENT}${chalk.dim(`… ${label}: finished, its steps folded${how}`)}\n`);
         return;
       }
@@ -275,7 +322,7 @@ export class TranscriptRenderer {
   private renderAssistant(entry: Extract<Entry, { kind: 'assistant' }>, pad: string): void {
     if (!this.headed.has(entry.id)) {
       this.headed.add(entry.id);
-      const who = entry.source ?? 'assistant';
+      const who = safe(entry.source ?? 'assistant');
       this.line(`\n${pad}${chalk.bold.green(who)}\n`);
     }
 
@@ -304,7 +351,7 @@ export class TranscriptRenderer {
       if (!delta) continue;
       this.printed.set(key, seg.text.length);
       const paint = seg.kind === 'thinking' ? (s: string) => chalk.dim(s) : (s: string) => s;
-      this.stream(paint(delta), pad);
+      this.stream(safe(delta), pad, key, paint);
     }
   }
 
@@ -320,16 +367,16 @@ export class TranscriptRenderer {
     // The label the other surfaces show: the model's own wfDescription, or one
     // built from the arguments (a command, a path, a TODO change by title),
     // else the bare tool name.
-    const label = describeToolCall(call.name, call.args, { result: call.result }) ?? call.name;
-    const suffix = label === call.name ? '' : chalk.dim(` (${call.name})`);
+    const label = safe(describeToolCall(call.name, call.args, { result: call.result }) ?? call.name);
+    const suffix = label === call.name ? '' : chalk.dim(` (${safe(call.name)})`);
     this.line(`${pad}${INDENT}${glyph} ${label}${suffix}\n`);
 
     if (!this.verbose) return;
-    const args = stringifyArgs(call.args);
+    const args = safe(stringifyArgs(call.args));
     if (args) this.line(indentBlock(chalk.dim(args), `${pad}${INDENT}${INDENT}`));
     const detail = call.status === 'error' ? call.error : call.result;
     if (detail !== undefined && detail !== null) {
-      this.line(indentBlock(chalk.dim(truncate(stringify(detail), 2000)), `${pad}${INDENT}${INDENT}`));
+      this.line(indentBlock(chalk.dim(truncate(safe(stringify(detail)), 2000)), `${pad}${INDENT}${INDENT}`));
     }
     if (call.truncated) {
       const how = this.fullHint ? `: ${this.fullHint(call.truncated.seq)}` : '';
@@ -350,7 +397,7 @@ export class TranscriptRenderer {
       const groupKey = path[depth];
       if (this.announced.has(groupKey)) continue;
       this.announced.add(groupKey);
-      const label = state.groupLabels[groupKey] ?? groupKey;
+      const label = safe(state.groupLabels[groupKey] ?? groupKey);
       const pad = INDENT.repeat(depth);
       // A looped state shows the engine's X of Y (or the iterations seen), the
       // terminal counterpart of the GUI's meter badge.
@@ -359,6 +406,8 @@ export class TranscriptRenderer {
         ? chalk.dim(meter.total !== undefined ? `  ${meter.completed}/${meter.total}` : `  ×${meter.completed}`)
         : '';
       this.line(`\n${pad}${chalk.bold.yellow(`▸ ${label}`)}${tally}\n`);
+      // The header names the box its lines come from.
+      if (depth === path.length - 1) this.lastPrintedKey = key;
     }
   }
 }

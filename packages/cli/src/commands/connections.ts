@@ -9,15 +9,15 @@
 
 import { readFile, writeFile } from 'node:fs/promises';
 
+import type { RecordUpdates } from '@syndatis-agent/api-client';
 import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import chalk from 'chalk';
 import { Command } from 'commander';
 import inquirer from 'inquirer';
 import ora from 'ora';
 
-import { configId } from '../lib/config-ids.js';
 import type { ServerClient } from '../lib/server-client.js';
-import { clientFor, print, runAction, withServerOptions, type ServerOptions } from '../lib/server-command.js';
+import { clientFor, loading, print, runAction, withServerOptions, type ServerOptions } from '../lib/server-command.js';
 import { resolveConnectionRef } from '../lib/session-actions.js';
 import { formatAgentStatus, formatNativeDefault } from '../lib/views.js';
 
@@ -54,11 +54,9 @@ function createConnectionsListCommand(): Command {
     .description('List all connections')
     .option('-v, --verbose', 'Show detailed information')
   ).action(async (options) => {
-    const client = clientFor(options);
-    try {
-      const spinner = ora('Loading connections...').start();
-      const connections = await client.listConnectionConfigs();
-      spinner.stop();
+    await runAction(async () => {
+      const client = clientFor(options);
+      const connections = await loading('Loading connections...', () => client.listConnections());
 
       if (connections.length === 0) {
         console.log(chalk.yellow('No connections found.'));
@@ -82,10 +80,7 @@ function createConnectionsListCommand(): Command {
         }
         console.log('');
       }
-    } catch (error) {
-      console.error(chalk.red(`Error: ${error instanceof Error ? error.message : String(error)}`));
-      process.exit(1);
-    }
+    });
   });
 }
 
@@ -104,9 +99,9 @@ function createConnectionsAddCommand(): Command {
     .option('--base-url <url>', 'Base URL (for OpenAI-compatible)')
     .option('--model <model>', 'Model name')
   , 'server-api-key').action(async (options) => {
-    // `--api-key` here is the connection's own key, never the server's.
-    const client = clientFor({ server: options.server, serverApiKey: options.serverApiKey, start: options.start });
-    try {
+    await runAction(async () => {
+      // `--api-key` here is the connection's own key, never the server's.
+      const client = clientFor({ server: options.server, serverApiKey: options.serverApiKey, start: options.start });
       // Determine if we need interactive mode
       // Need it if required fields are missing AND non-interactive is not set
       const needsInteractive = (!options.provider || !options.name) && !options.nonInteractive;
@@ -137,7 +132,8 @@ function createConnectionsAddCommand(): Command {
           validate: (input: string) => input.trim().length > 0 || 'Name is required'
         },
         {
-          type: 'input',
+          // A password prompt: what is typed is not echoed.
+          type: 'password',
           name: 'apiKey',
           message: 'API Key (leave empty for local providers):',
           when: (answers: any) => !['ollama', 'lmstudio'].includes(answers.provider),
@@ -174,7 +170,7 @@ function createConnectionsAddCommand(): Command {
             }
           }
         }
-      ] as any);
+      ]);
 
         options.provider = answers.provider;
         options.name = answers.name;
@@ -208,10 +204,9 @@ function createConnectionsAddCommand(): Command {
         throw new Error('Model is required');
       }
 
-      // Create connection config
-      const connectionId = configId(options.name);
+      // No id: the server makes one from the name.
       const config: ConnectionConfig = {
-        id: connectionId,
+        id: '',
         name: options.name,
         provider: provider,
         apiKey: options.apiKey || undefined,
@@ -231,10 +226,7 @@ function createConnectionsAddCommand(): Command {
         spinner.fail('Failed to create connection');
         throw error;
       }
-    } catch (error) {
-      console.error(chalk.red(`\n❌ Error: ${error instanceof Error ? error.message : String(error)}\n`));
-      process.exit(1);
-    }
+    });
   });
 }
 
@@ -248,16 +240,11 @@ function createConnectionsEditCommand(): Command {
     .description('Edit a connection')
     .argument('<id>', 'Connection ID')
   ).action(async (id, options) => {
-    const client = clientFor(options);
-    try {
-      const spinner = ora(`Loading connection '${id}'...`).start();
-      const existing = await client.findConnection(id);
-      spinner.stop();
+    await runAction(async () => {
+      const client = clientFor(options);
+      const existing = await loading(`Loading connection '${id}'...`, () => client.findConnection(id));
 
-      if (!existing) {
-        console.error(chalk.red(`Connection not found: ${id}`));
-        process.exit(1);
-      }
+      if (!existing) throw new Error(`Connection not found: ${id}`);
 
       console.log(chalk.cyan(`\nEditing connection: ${existing.name} (${existing.id})\n`));
 
@@ -269,10 +256,11 @@ function createConnectionsEditCommand(): Command {
           default: existing.name
         },
         {
-          type: 'input',
+          // Never the stored key as a default: an input prompt prints its
+          // default in full. An empty answer keeps the key.
+          type: 'password',
           name: 'apiKey',
-          message: 'API Key:',
-          default: existing.apiKey || '',
+          message: existing.apiKey ? 'API Key (leave empty to keep the current one):' : 'API Key:',
           mask: '*'
         },
         {
@@ -287,13 +275,15 @@ function createConnectionsEditCommand(): Command {
           message: 'Model:',
           default: existing.model || ''
         }
-      ] as any);
+      ]);
 
-      const updates: Partial<ConnectionConfig> = {
+      // An emptied field (Backspace on the shown default) goes as null, which
+      // the server removes. An empty key keeps the saved one: it is never shown.
+      const updates: RecordUpdates<ConnectionConfig> = {
         name: answers.name,
         apiKey: answers.apiKey || undefined,
-        baseUrl: answers.baseUrl || undefined,
-        model: answers.model || undefined
+        baseUrl: answers.baseUrl || null,
+        model: answers.model || null
       };
 
       const updateSpinner = ora('Updating connection...').start();
@@ -304,10 +294,7 @@ function createConnectionsEditCommand(): Command {
         updateSpinner.fail('Failed to update connection');
         throw error;
       }
-    } catch (error) {
-      console.error(chalk.red(`\n❌ Error: ${error instanceof Error ? error.message : String(error)}\n`));
-      process.exit(1);
-    }
+    });
   });
 }
 
@@ -322,16 +309,11 @@ function createConnectionsDeleteCommand(): Command {
     .argument('<id>', 'Connection ID')
     .option('-f, --force', 'Skip confirmation')
   ).action(async (id, options) => {
-    const client = clientFor(options);
-    try {
-      const spinner = ora(`Checking connection '${id}'...`).start();
-      const existing = await client.findConnection(id);
-      spinner.stop();
+    await runAction(async () => {
+      const client = clientFor(options);
+      const existing = await loading(`Checking connection '${id}'...`, () => client.findConnection(id));
 
-      if (!existing) {
-        console.error(chalk.red(`Connection not found: ${id}`));
-        process.exit(1);
-      }
+      if (!existing) throw new Error(`Connection not found: ${id}`);
 
       if (!options.force) {
         const { confirm } = await inquirer.prompt([
@@ -341,7 +323,7 @@ function createConnectionsDeleteCommand(): Command {
             message: `Are you sure you want to delete connection '${existing.name}' (${id})?`,
             default: false
           }
-        ] as any);
+        ]);
 
         if (!confirm) {
           console.log(chalk.yellow('Cancelled.'));
@@ -356,16 +338,13 @@ function createConnectionsDeleteCommand(): Command {
           deleteSpinner.succeed(chalk.green(`Connection deleted: ${existing.name}`));
         } else {
           deleteSpinner.fail('Connection not found');
-          process.exit(1);
+          process.exitCode = 1;
         }
       } catch (error: any) {
         deleteSpinner.fail('Failed to delete connection');
         throw error;
       }
-    } catch (error) {
-      console.error(chalk.red(`\n❌ Error: ${error instanceof Error ? error.message : String(error)}\n`));
-      process.exit(1);
-    }
+    });
   });
 }
 
@@ -379,21 +358,19 @@ function createConnectionsTestCommand(): Command {
     .description('Test a connection')
     .argument('<id>', 'Connection ID')
   ).action(async (id, options) => {
-    const client = clientFor(options);
-    try {
-      const spinner = ora(`Loading connection '${id}'...`).start();
-      const connection = await client.findConnection(id);
-      spinner.stop();
+    await runAction(async () => {
+      const client = clientFor(options);
+      const connection = await loading(`Loading connection '${id}'...`, () => client.findConnection(id));
 
-      if (!connection) {
-        console.error(chalk.red(`Connection not found: ${id}`));
-        process.exit(1);
-      }
+      if (!connection) throw new Error(`Connection not found: ${id}`);
 
       console.log(chalk.cyan(`\nTesting connection: ${connection.name} (${connection.provider})\n`));
 
       const testSpinner = ora('Testing...').start();
-      const result = await client.testConnection(connection);
+      const result = await client.testConnection(connection).catch((error: unknown) => {
+        testSpinner.fail(chalk.red('❌ Connection test failed'));
+        throw error;
+      });
 
       if (result.auth) {
         // A Claude Code / Codex connection: the server asked its CLI whether it is signed in.
@@ -410,12 +387,9 @@ function createConnectionsTestCommand(): Command {
       } else {
         testSpinner.fail(chalk.red('❌ Connection test failed'));
         console.error(chalk.red(`\nError: ${result.error}\n`));
-        process.exit(1);
+        process.exitCode = 1;
       }
-    } catch (error) {
-      console.error(chalk.red(`\n❌ Error: ${error instanceof Error ? error.message : String(error)}\n`));
-      process.exit(1);
-    }
+    });
   });
 }
 
@@ -430,16 +404,11 @@ function createConnectionsDuplicateCommand(): Command {
     .argument('<id>', 'Connection ID')
     .option('-n, --name <name>', 'Name for the duplicated connection')
   ).action(async (id, options) => {
-    const client = clientFor(options);
-    try {
-      const spinner = ora(`Loading connection '${id}'...`).start();
-      const source = await client.findConnection(id);
-      spinner.stop();
+    await runAction(async () => {
+      const client = clientFor(options);
+      const source = await loading(`Loading connection '${id}'...`, () => client.findConnection(id));
 
-      if (!source) {
-        console.error(chalk.red(`Connection not found: ${id}`));
-        process.exit(1);
-      }
+      if (!source) throw new Error(`Connection not found: ${id}`);
 
       const name = options.name || `${source.name} (Copy)`;
 
@@ -451,10 +420,7 @@ function createConnectionsDuplicateCommand(): Command {
         duplicateSpinner.fail('Failed to duplicate connection');
         throw error;
       }
-    } catch (error) {
-      console.error(chalk.red(`\n❌ Error: ${error instanceof Error ? error.message : String(error)}\n`));
-      process.exit(1);
-    }
+    });
   });
 }
 
@@ -468,16 +434,11 @@ function createConnectionsShowCommand(): Command {
     .description('Show connection details')
     .argument('<id>', 'Connection ID')
   ).action(async (id, options) => {
-    const client = clientFor(options);
-    try {
-      const spinner = ora(`Loading connection '${id}'...`).start();
-      const connection = await client.findConnection(id);
-      spinner.stop();
+    await runAction(async () => {
+      const client = clientFor(options);
+      const connection = await loading(`Loading connection '${id}'...`, () => client.findConnection(id));
 
-      if (!connection) {
-        console.error(chalk.red(`Connection not found: ${id}`));
-        process.exit(1);
-      }
+      if (!connection) throw new Error(`Connection not found: ${id}`);
 
       console.log(chalk.cyan(`\n📡 Connection Details\n`));
       console.log(chalk.bold(`ID:        ${connection.id}`));
@@ -494,10 +455,7 @@ function createConnectionsShowCommand(): Command {
         console.log(chalk.bold(`Status:    ${chalk.red('deactivated')}`));
       }
       console.log('');
-    } catch (error) {
-      console.error(chalk.red(`\n❌ Error: ${error instanceof Error ? error.message : String(error)}\n`));
-      process.exit(1);
-    }
+    });
   });
 }
 

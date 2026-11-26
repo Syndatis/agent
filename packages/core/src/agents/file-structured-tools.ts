@@ -36,6 +36,8 @@ import { createRequire } from 'node:module';
 import * as path from 'node:path';
 
 import { Tool } from '../classes/LLMExecutor.js';
+import { resolveProjectPath } from '../lib/report-files.js';
+import { flag } from '../plugins/builtin/tool-args.js';
 
 // Tree-sitter and its language grammars are CommonJS modules with
 // native bindings. The core package is ESM (`"type": "module"`), so
@@ -814,7 +816,9 @@ export function createFileStructuredTools(
   // directory per-turn via AsyncLocalStorage — so the resolution has to
   // happen at call time, not at factory time.
   const cwdOf = (): string => (typeof cwd === 'function' ? cwd() : cwd);
-  const resolvePath = (p: string): string => (path.isAbsolute(p) ? p : path.resolve(cwdOf(), p));
+  // Confined like fs_read / fs_write: a path outside the working directory,
+  // or one that leaves it through a symlink, is refused.
+  const resolvePath = (p: string): string => resolveProjectPath(cwdOf(), p);
 
   const showStructure: Tool = {
     name: 'show_structure',
@@ -916,7 +920,7 @@ export function createFileStructuredTools(
     executor: async (args: Record<string, unknown>): Promise<string> => {
       const name = String(args.name ?? '').trim();
       const searchPath = String(args.path ?? '').trim();
-      const recursive = args.recursive === undefined ? true : Boolean(args.recursive);
+      const recursive = flag(args.recursive) ?? true;
       const language = typeof args.language === 'string' && args.language.trim().length > 0
         ? args.language.trim()
         : undefined;
@@ -973,7 +977,7 @@ export function createFileStructuredTools(
     executor: async (args: Record<string, unknown>): Promise<string> => {
       const symbol = String(args.symbol ?? '').trim();
       const searchPath = String(args.path ?? '').trim();
-      const recursive = args.recursive === undefined ? true : Boolean(args.recursive);
+      const recursive = flag(args.recursive) ?? true;
       const language = typeof args.language === 'string' && args.language.trim().length > 0
         ? args.language.trim()
         : undefined;

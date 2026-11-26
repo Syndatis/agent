@@ -222,7 +222,7 @@ describe('knowledge-base plugin', () => {
 });
 
 describe('records on a question', () => {
-  const here = { projectId: 'strix', taskId: 'strix:mmq' };
+  const here = { projectId: 'gpu-lab', taskId: 'gpu-lab:mmq' };
   const question = 'mmq prefetch tile loader inventory';
   const RECORDS_NOTE = 'A record is a dated measurement from one run, not a standing claim: read it before treating it as current.';
 
@@ -240,7 +240,7 @@ describe('records on a question', () => {
     for (const word of ['alpha', 'bravo', 'charlie']) await kb!.add({ type: 'library', topic: 'mmq', title: question, content: `claim ${word}` });
     const ids = await fileRecords(3);
     // Another task's record is not this reader's to see.
-    await fileRecords(1, { scope: 'task', scopeId: 'strix:other' });
+    await fileRecords(1, { scope: 'task', scopeId: 'gpu-lab:other' });
 
     const found = await runWithWorkspaceScope(here, () => run('kb_query', { question, limit: 2 }));
     expect(Object.keys(found)).toEqual(['ok', 'count', 'entries', 'note', 'records']);
@@ -249,7 +249,7 @@ describe('records on a question', () => {
     expect(found.records).toHaveLength(2);
     // The brief shape of an entry, plus the day the record was filed.
     expect(found.records[0]).toEqual({
-      id: expect.any(String), path: 'record/mmq', title: question, scope: 'task:strix:mmq', confidence: 'unverified',
+      id: expect.any(String), path: 'record/mmq', title: question, scope: 'task:gpu-lab:mmq', confidence: 'unverified',
       relevance: expect.any(Number), strong: true, excerpt: expect.stringMatching(/^sweep .x run$/),
       updated: new Date().toISOString().slice(0, 10),
     });
@@ -303,7 +303,7 @@ describe('records on a question', () => {
 });
 
 describe('a question whose filter finds nothing', () => {
-  const here = { projectId: 'strix', taskId: 'strix:mmq' };
+  const here = { projectId: 'gpu-lab', taskId: 'gpu-lab:mmq' };
   const question = 'graph allocator buffer reuse';
   const inHere = <T>(fn: () => Promise<T>) => runWithWorkspaceScope(here, fn);
 

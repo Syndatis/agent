@@ -18,7 +18,7 @@ export const MAX_IDLE_REMINDERS = 3;
 /** Failed turns in a row before the goal is paused. */
 export const MAX_FAILED_TURNS = 5;
 /** How long after a chat stops it is reminded. */
-export const GOAL_REMINDER_DELAY_MS = 15_000;
+const GOAL_REMINDER_DELAY_MS = 15_000;
 const MAX_BACKOFF_MS = 30 * 60_000;
 const MAX_GOAL_CHARS = 4000;
 
@@ -75,6 +75,24 @@ export function afterTurn(
     }, now)!;
   }
   return next;
+}
+
+/**
+ * What clients are told of a goal change: a visible change (set, state,
+ * outcome, hold) goes into the transcript; a quiet one (a stop's hold lifted)
+ * reaches clients without a line in the flow; counters alone send nothing.
+ */
+export function goalUpdatedEvent(previous: ChatGoal | null, goal: ChatGoal | null, by: 'user' | 'agent' | 'system', quiet = false):
+  { type: 'goal_updated'; data: Record<string, unknown> } | undefined {
+  const visible = previous?.state !== goal?.state || previous?.text !== goal?.text || previous?.outcome !== goal?.outcome
+    || !!previous?.stoppedAt !== !!goal?.stoppedAt;
+  return visible ? { type: 'goal_updated', data: { goal, previousState: previous?.state ?? 'off', by, ...(quiet ? { silent: true } : {}) } } : undefined;
+}
+
+/** The goal with the hold a stop put on its reminders lifted. */
+export function withoutStop(goal: ChatGoal): ChatGoal {
+  const { stoppedAt: _lifted, ...rest } = goal;
+  return rest;
 }
 
 /** When to remind: soon after a stop, later after failures. */

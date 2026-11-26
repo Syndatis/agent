@@ -1,13 +1,56 @@
-import { GenerateContentConfig, GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { FunctionDeclaration, GenerateContentConfig, GenerateContentResponse, GoogleGenAI, ThinkingLevel } from '@google/genai';
 
 import { InstrumentationEventType } from '../lib/instrumentation.js';
+import type { TokenUsage } from '../lib/token-counting/types.js';
+import { toolParametersSchema } from '../lib/tool-schema.js';
 
 import BaseLLMExecutor from "./BaseLLMExecutor.js";
-import type { Message, MessageAttachments, NormalMessage, Response, StreamingChunk, Tool, ToolCall, ToolCallMessage, ToolExecutionResult, ToolMessage } from "./LLMExecutor.js";
+import type { Message, MessageAttachments, NormalMessage, Response, StreamingChunk, Tool, ToolCall, ToolCallMessage, ToolMessage } from "./LLMExecutor.js";
+
+/** Schema keywords Gemini's function declarations take (an OpenAPI 3.0 subset). */
+const GEMINI_SCHEMA_KEYS = new Set([
+    'type', 'format', 'title', 'description', 'nullable', 'enum', 'items', 'properties', 'required',
+    'minItems', 'maxItems', 'minProperties', 'maxProperties', 'minimum', 'maximum', 'minLength', 'maxLength',
+    'pattern', 'default', 'example', 'anyOf', 'propertyOrdering',
+]);
+
+/**
+ * A JSON schema as Gemini accepts it: unknown keywords (`additionalProperties`,
+ * `$schema`, `const`, ...) dropped at every level, `oneOf` read as `anyOf`, and
+ * a type list with "null" in it written as one type plus `nullable`.
+ */
+export function geminiSchema(schema: unknown): unknown {
+    if (Array.isArray(schema)) return schema.map(geminiSchema);
+    if (!schema || typeof schema !== 'object') return schema;
+    const source = schema as Record<string, unknown>;
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(source)) {
+        if (key === 'oneOf' && !('anyOf' in source)) {
+            out.anyOf = geminiSchema(value);
+        } else if (key === 'type' && Array.isArray(value)) {
+            const types = value.filter((t) => t !== 'null');
+            if (types.length !== value.length) out.nullable = true;
+            if (types.length === 1) out.type = types[0];
+            else if (types.length > 1) out.anyOf = types.map((type) => ({ type }));
+        } else if (key === 'properties' && value && typeof value === 'object' && !Array.isArray(value)) {
+            out.properties = Object.fromEntries(Object.entries(value).map(([name, prop]) => [name, geminiSchema(prop)]));
+        } else if (GEMINI_SCHEMA_KEYS.has(key)) {
+            out[key] = key === 'items' || key === 'anyOf' ? geminiSchema(value) : value;
+        }
+    }
+    return out;
+}
+
+/** One reply as it comes in, streamed or whole. */
+interface GeminiTurn {
+    content: string;
+    thinking: string;
+    toolCalls?: ToolCall[];
+    usage?: GenerateContentResponse['usageMetadata'];
+}
 
 export default class GeminiLLMExecutor extends BaseLLMExecutor {
     protected geminiClient: GoogleGenAI;
-    protected disallowEmptyContent: boolean = false;
     private static DEFAULT_MODEL = "gemini-2.5-flash";
 
     constructor(apiKey?: string) {
@@ -15,19 +58,16 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
         this.geminiClient = new GoogleGenAI({
             apiKey: apiKey ?? process.env.GEMINI_API_KEY ?? "no-key-provided",
         });
+        this.setStreamStallTimeout(undefined);
     }
 
-    private thinkingConfig(includeThoughts = false): GenerateContentConfig['thinkingConfig'] {
+    protected endpointUrl(): string {
+        return 'https://generativelanguage.googleapis.com';
+    }
+
+    private thinkingConfig(): GenerateContentConfig['thinkingConfig'] {
         const effort = this.params?.reasoning_effort;
-        return { includeThoughts: includeThoughts || !!effort, ...(effort ? { thinkingLevel: effort.toUpperCase() as ThinkingLevel } : {}) };
-    }
-
-    setDisallowEmptyContent(disallow: boolean) {
-        this.disallowEmptyContent = disallow;
-    }
-
-    isDisallowEmptyContent(): boolean {
-        return this.disallowEmptyContent;
+        return { includeThoughts: !!effort, ...(effort ? { thinkingLevel: effort.toUpperCase() as ThinkingLevel } : {}) };
     }
 
     async requestOneShot(system: string, user: string, maxTokens = 2000, signal?: AbortSignal): Promise<string | undefined> {
@@ -44,52 +84,24 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
                 thinkingConfig: this.thinkingConfig(),
             },
         });
-        return typeof response.text === 'string' ? response.text : undefined;
-    }
-
-    listTools(): Tool[] {
-        return [...this.tools];
+        const parts = response.candidates?.[0]?.content?.parts ?? [];
+        const text = parts.filter((part) => !part.thought && typeof part.text === 'string').map((part) => part.text).join('');
+        return text || undefined;
     }
 
     protected async performExecute(prompt: string, attachments?: MessageAttachments): Promise<Response> {
-        // Check for interruption before starting
-        this.checkInterruptionAtStart();
-        
-        // Ensure emitInstrumentationEvent is called before the try block
+        this.checkForInterruption();
         this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionStarted, data: { prompt, streaming: false }, emitter: this.getName() });
         try {
-            const messagesToSend: Message[] = [];
-            if (this.getSystemPrompt()) {
-                messagesToSend.push({ role: "system", content: this.getSystemPrompt()! });
-            }
-            messagesToSend.push(...this.messages);
-
-            const userTurn = (): NormalMessage => ({
-                role: "user",
-                content: prompt,
-                ...(attachments?.images?.length ? { images: attachments.images } : {}),
-                ...(attachments?.audio?.length ? { audio: attachments.audio } : {}),
-            });
-            this.messages.push(userTurn());
-            messagesToSend.push(userTurn());
-
-            const convertedMessages = this.convertMessagesToGeminiFormat(messagesToSend);
-            const parsedResponse = await this.doExecPrompt(convertedMessages);
-            
-            // Reset abort controller on successful completion
+            this.messages.push(this.userTurnMessage(prompt, attachments));
+            const parsedResponse = await this.doExecPrompt();
             this.resetAbortController();
-            
             this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionFinished, data: { response: parsedResponse, streaming: false }, emitter: this.getName() });
             return parsedResponse;
         } catch (error) {
-            // Handle abort errors specifically
-            if (error instanceof Error && error.name === 'AbortError') {
-                this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionFinished, data: { error: this.interruptReason || "Execution aborted", streaming: false }, emitter: this.getName() });
-                throw new Error(this.interruptReason || "Execution aborted");
-            }
-            
-            this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionFinished, data: { error, streaming: false }, emitter: this.getName() });
-            throw error;
+            const failure = this.asInterruptError(error);
+            this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionFinished, data: { error: failure === error ? error : (failure as Error).message, streaming: false }, emitter: this.getName() });
+            throw failure;
         }
     }
 
@@ -98,394 +110,152 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
         chunkHandler: (chunk: StreamingChunk) => void,
         attachments?: MessageAttachments,
     ): Promise<Response> {
-        // Check for interruption before starting
-        this.checkInterruptionAtStart();
-        
+        this.checkForInterruption();
         this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionStarted, data: { prompt, streaming: true }, emitter: this.getName() });
         try {
-            const messagesToSend: Message[] = [];
-            if (this.getSystemPrompt()) {
-                messagesToSend.push({ role: "system", content: this.getSystemPrompt()! });
-            }
-            messagesToSend.push(...this.messages);
-
-            const userTurn = (): NormalMessage => ({
-                role: "user",
-                content: prompt,
-                ...(attachments?.images?.length ? { images: attachments.images } : {}),
-                ...(attachments?.audio?.length ? { audio: attachments.audio } : {}),
-            });
-            this.messages.push(userTurn());
-            messagesToSend.push(userTurn());
-
-            const convertedMessages = this.convertMessagesToGeminiFormat(messagesToSend);
-            const response = await this.doExecPromptStreaming(convertedMessages, chunkHandler);
-            
-            // Reset abort controller on successful completion
+            this.messages.push(this.userTurnMessage(prompt, attachments));
+            const response = await this.doExecPromptStreaming(chunkHandler);
             this.resetAbortController();
-            
             return response;
         } catch (error) {
-            // Handle abort errors specifically
-            if (error instanceof Error && error.name === 'AbortError') {
-                this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionFinished, data: { error: this.interruptReason || "Execution aborted", streaming: true }, emitter: this.getName() });
-                throw new Error(this.interruptReason || "Execution aborted");
-            }
-            
-            this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionFinished, data: { error, streaming: true }, emitter: this.getName() });
-            throw error;
+            const failure = this.asInterruptError(error);
+            this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionFinished, data: { error: failure === error ? error : (failure as Error).message, streaming: true }, emitter: this.getName() });
+            throw failure;
         }
     }
 
-    private async doExecPromptStreaming(
-        convertedMessages: any[],
-        chunkHandler: (chunk: StreamingChunk) => void
-    ): Promise<Response> {
+    /** The request settings, the signal included: an interrupt aborts the request in flight. */
+    private requestConfig(signal: AbortSignal): GenerateContentConfig {
         const toolsToUse = this.getTools();
         const useStandardTools = toolsToUse.length > 0 && !this.getAlternateToolProvider();
-
-        // Build config with proper parameters
-        const config: GenerateContentConfig = {
-            // Add temperature, topP, topK from params if set
+        const system = this.getSystemPrompt();
+        return {
             ...(this.params?.temperature !== undefined && { temperature: this.params.temperature }),
             ...(this.params?.top_p !== undefined && { topP: this.params.top_p }),
             ...(this.params?.top_k !== undefined && { topK: this.params.top_k }),
-            // Add system instruction from system prompt (convert to ContentUnion)
-            ...(this.getSystemPrompt() && { systemInstruction: { text: this.getSystemPrompt()! } }),
-            // Add tools if available
+            ...(system && { systemInstruction: { text: system } }),
             ...(useStandardTools && { tools: [{ functionDeclarations: toolsToUse.map(t => this.toGeminiTool(t)) }] }),
-            // Do not enable thinking by default
             thinkingConfig: this.thinkingConfig(),
+            abortSignal: signal,
         };
+    }
 
-        const response = await this.geminiClient.models.generateContentStream({
-            model: this.params?.model ?? GeminiLLMExecutor.DEFAULT_MODEL,
-            contents: convertedMessages,
-            config,
-        });
-
-        let content = "";
-        let finishReason: string | null = null;
-        let tool_calls: ToolCall[] | undefined = undefined;
-        let thinking = "";
-
-        // Buffer for tool call arguments per tool call index
-        type ToolCallBuffer = { name: string, arguments: string, id?: string };
-        const toolCallBuffers: Record<number, ToolCallBuffer> = {};
-        let bufferIndex = 0;
-
-        for await (const chunk of response) {
-            // Check for interruption during streaming
-            this.checkForInterruption();
-            
-            let delta = "";
-
-            // Extract finish reason
-            finishReason = chunk.candidates?.[0]?.finishReason ?? null;
-
-            // Process all parts consistently for both text and tool calls
-            if (chunk.candidates?.[0]?.content?.parts) {
-                for (const part of chunk.candidates[0].content.parts) {
-                    // Extract text content from this part
-                    if (part.text) {
-                        content += part.text;
-                        delta += part.text;
-                    }
-
-                    // Handle tool calls
-                    if (part.functionCall) {
-                        const functionCall = part.functionCall;
-                        if (!toolCallBuffers[bufferIndex]) {
-                            toolCallBuffers[bufferIndex] = {
-                                name: functionCall.name || "unknown_function",
-                                arguments: JSON.stringify(functionCall.args || {}),
-                                // Gemini function calls have no native id, and a
-                                // per-turn `call_${bufferIndex}` collides across
-                                // turns — clobbering the Execution Log + message
-                                // pairing. Synthesise a process-unique id.
-                                id: this.ensureToolCallId(undefined)
-                            };
-                        }
-                        bufferIndex++;
-                    }
+    /**
+     * Fold one response (a streamed chunk or a whole reply) into the turn and
+     * return what it adds: text, and the reasoning Gemini returns as parts
+     * marked `thought`. A function call comes whole in one part, without an id
+     * of its own, so one is made; its `thoughtSignature` is kept to go back with it.
+     */
+    private readParts(response: GenerateContentResponse, turn: GeminiTurn): { delta: string; reasoning_delta: string } {
+        let delta = '';
+        let reasoning_delta = '';
+        if (response.usageMetadata) turn.usage = response.usageMetadata;
+        for (const part of response.candidates?.[0]?.content?.parts ?? []) {
+            if (part.text) {
+                if (part.thought) {
+                    turn.thinking += part.text;
+                    reasoning_delta += part.text;
+                } else {
+                    turn.content += part.text;
+                    delta += part.text;
                 }
             }
-
-            chunkHandler({ delta, finishReason });
-        }
-
-        // After streaming is done, process tool calls if any
-        if (Object.keys(toolCallBuffers).length > 0) {
-            tool_calls = [];
-            for (const [, { id, name, arguments: argsStr }] of Object.entries(toolCallBuffers)) {
-                let parsedArgs: any = undefined;
-                if (argsStr && argsStr.trim()) {
-                    try {
-                        parsedArgs = JSON.parse(argsStr);
-                    } catch (e) {
-                        this.instrumentation?.emit({
-                            type: InstrumentationEventType.PromptExecutionError,
-                            data: {
-                                error: `Failed to parse tool call arguments for ${name} with id ${id}: ${e instanceof Error ? e.message : String(e)}`,
-                                toolCall: { id, name, arguments: argsStr }
-                            },
-                            emitter: this.getName()
-                        });
-                        parsedArgs = undefined;
-                    }
-                }
-                tool_calls.push({
-                    id: this.ensureToolCallId(id),
+            if (part.functionCall) {
+                const name = part.functionCall.name || 'unknown_function';
+                (turn.toolCalls ??= []).push({
+                    id: this.ensureToolCallId(part.functionCall.id),
                     name,
-                    arguments: parsedArgs
+                    arguments: this.parseToolArguments(name, part.functionCall.id, part.functionCall.args),
+                    ...(part.thoughtSignature ? { signature: part.thoughtSignature } : {}),
                 });
             }
         }
-
-        // Extract thinking if present
-        if (content) {
-            const extracted = this.potentiallyExtractThinking(content);
-            content = extracted.content;
-            thinking = extracted.thinking ?? thinking;
-        }
-
-        const responseObj: Response = {
-            content,
-            thinking,
-            tool_calls,
-        };
-
-        if (tool_calls && tool_calls.length > 0 && !this.getAlternateToolProvider()) {
-            if (this.disallowEmptyContent) {
-                this.messages.push({ role: "assistant", tool_calls, content, thinking: thinking ?? undefined });
-            } else {
-                this.messages.push({ role: "assistant", tool_calls, content: content || undefined, thinking: thinking ?? undefined });
-            }
-        } else {
-            this.messages.push({ role: "assistant", content, thinking: thinking ?? undefined });
-        }
-
-        this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionFinished, data: { response: responseObj, streaming: true }, emitter: this.getName() });
-
-        if (this.autoPerformTool && tool_calls) {
-            return await this.handleToolCalls(responseObj, chunkHandler);
-        }
-        return responseObj;
+        return { delta, reasoning_delta };
     }
 
-    private async doExecPrompt(convertedMessages: any[]) {
-        const toolsToUse = this.getTools();
-        const useStandardTools = toolsToUse.length > 0 && !this.getAlternateToolProvider();
-
-        // Build config with proper parameters
-        const config: GenerateContentConfig = {
-            // Add temperature, topP, topK from params if set
-            ...(this.params?.temperature !== undefined && { temperature: this.params.temperature }),
-            ...(this.params?.top_p !== undefined && { topP: this.params.top_p }),
-            ...(this.params?.top_k !== undefined && { topK: this.params.top_k }),
-            // Add system instruction from system prompt (convert to ContentUnion)
-            ...(this.getSystemPrompt() && { systemInstruction: { text: this.getSystemPrompt()! } }),
-            // Add tools if available
-            ...(useStandardTools && { tools: [{ functionDeclarations: toolsToUse.map(t => this.toGeminiTool(t)) }] }),
-            // Enable thinking by default
-            thinkingConfig: this.thinkingConfig(),
-        };
-
-        const response = await this.geminiClient.models.generateContent({
-            model: this.params?.model ?? GeminiLLMExecutor.DEFAULT_MODEL,
-            contents: convertedMessages,
-            config,
-        });
-        const parsedResponse = await this.toResponse(response);
-
-        if (parsedResponse.tool_calls && parsedResponse.tool_calls.length > 0 && !this.getAlternateToolProvider()) {
-            if (this.disallowEmptyContent) {
-                this.messages.push({ role: "assistant", tool_calls: parsedResponse.tool_calls, content: parsedResponse.content, thinking: parsedResponse.thinking });
-            } else {
-                this.messages.push({ role: "assistant", tool_calls: parsedResponse.tool_calls, content: parsedResponse.content || undefined, thinking: parsedResponse.thinking });
-            }
-        } else {
-            this.messages.push({ role: "assistant", content: parsedResponse.content, thinking: parsedResponse.thinking });
-        }
-
-        if (this.autoPerformTool && parsedResponse.tool_calls) {
-            return await this.handleToolCalls(parsedResponse, null);
-        }
-        return parsedResponse;
-    }
-
-    private async handleToolCalls(parsedResponse: Response, chunkHandler: ((chunk: StreamingChunk) => void) | null): Promise<Response> {
-        if (!parsedResponse.tool_calls || parsedResponse.tool_calls.length === 0) return parsedResponse;
-        const limited = this.beginAutoToolRound(parsedResponse.tool_calls);
-        if (limited) return limited;
-
-        // Gemini's `function_response` parts are similarly grouped:
-        // every `function_call` from the model needs a paired
-        // `function_response`. Drain all tool_calls into tool messages
-        // before re-prompting so parallel tool calls work end-to-end
-        // (the previous per-call recursion would silently drop the
-        // remaining calls and confuse the model on the next turn).
-        const recordToolMessage = (toolCallId: string | undefined, result: string | ToolExecutionResult) => {
-            const content = this.toolResultText(result);
-            const images = this.toolResultImages(result);
-            this.messages.push(
-                images
-                    ? { role: 'tool', content, tool_call_id: toolCallId ?? '', images }
-                    : { role: 'tool', content, tool_call_id: toolCallId ?? '' },
+    private async doExecPromptStreaming(chunkHandler: (chunk: StreamingChunk) => void): Promise<Response> {
+        const fresh = (): GeminiTurn => ({ content: '', thinking: '' });
+        let turn = fresh();
+        const stream = this.resettableHandler(chunkHandler);
+        let attempts = 0;
+        await this.sendWithRetry(async (signal) => {
+            if (attempts++ > 0) stream.reset();
+            turn = fresh();
+            await this.readStream(
+                signal,
+                (watched) => this.geminiClient.models.generateContentStream({
+                    model: this.params?.model ?? GeminiLLMExecutor.DEFAULT_MODEL,
+                    contents: this.convertMessagesToGeminiFormat(this.prepareMessageHistory()),
+                    config: this.requestConfig(watched),
+                }),
+                (chunk) => {
+                    const told = this.readParts(chunk, turn);
+                    stream.handler({ ...told, finishReason: chunk.candidates?.[0]?.finishReason ?? null });
+                },
+                () => ({ contentChars: turn.content.length, thinkingChars: turn.thinking.length, toolCallCount: turn.toolCalls?.length ?? 0 }),
             );
-        };
-
-        if (this.isInterrupted) {
-            for (const toolCall of parsedResponse.tool_calls) {
-                this.instrumentation?.emit({
-                    type: InstrumentationEventType.ToolUseFiltered,
-                    data: { toolCall, agentName: this.getName(), reason: this.interruptReason },
-                });
-                recordToolMessage(toolCall.id, `[INTERRUPTED] ${this.interruptReason ?? 'Execution interrupted by user'}`);
-            }
-            return {
-                content: this.interruptReason || 'Execution interrupted by user',
-                thinking: undefined,
-                tool_calls: undefined,
-            };
-        }
-
-        let filterInterrupted = false;
-        let interruptionReason: string | null = null;
-
-        for (const toolCall of parsedResponse.tool_calls) {
-            try {
-                const allowToolUse = this.toolUseFilter(toolCall);
-                if (allowToolUse.allowUse !== true) {
-                    this.instrumentation?.emit({
-                        type: InstrumentationEventType.ToolUseFiltered,
-                        data: { toolCall, agentName: this.getName(), reason: allowToolUse.response || 'Tool use filtered' },
-                    });
-                    if (allowToolUse.response === undefined) {
-                        filterInterrupted = true;
-                        interruptionReason = this.interruptReason ?? interruptionReason;
-                        recordToolMessage(toolCall.id, `[INTERRUPTED] ${this.interruptReason ?? 'Execution interrupted by user'}`);
-                    } else {
-                        recordToolMessage(toolCall.id, `[FILTERED] ${allowToolUse.response}`);
-                    }
-                    continue;
-                }
-                this.instrumentation?.emit({
-                    type: InstrumentationEventType.ToolUseAllowed,
-                    data: { toolCall },
-                    emitter: this.getName(),
-                });
-                let toolResp: string | ToolExecutionResult;
-                try {
-                    toolResp = await this.executeTool(toolCall);
-                } catch (error) {
-                    const errorMsg = error instanceof Error ? error.message : String(error);
-                    toolResp = `[TOOL_ERROR] ${toolCall.name} failed: ${errorMsg}`;
-                }
-                recordToolMessage(toolCall.id, toolResp);
-            } catch (error) {
-                this.instrumentation?.emit({
-                    type: InstrumentationEventType.PromptExecutionError,
-                    data: { toolCall, agentName: this.getName(), error: error instanceof Error ? error.message : String(error) },
-                });
-                const errorMsg = error instanceof Error ? error.message : String(error);
-                recordToolMessage(toolCall.id, `[TOOL_ERROR] ${toolCall.name}: ${errorMsg}`);
-            }
-        }
-
-        if (filterInterrupted) {
-            return {
-                content: interruptionReason || this.interruptReason || 'Execution interrupted by user',
-                thinking: undefined,
-                tool_calls: undefined,
-            };
-        }
-
-        // A tool that ends the turn (a workflow transition, a terminator)
-        // hands control back to the caller instead of a follow-up completion.
-        const endedBy = this.consumeTurnEnd();
-        if (endedBy) return this.turnEndedResponse(parsedResponse, endedBy);
-
-        const messagesToSend = this.prepareMessageHistory();
-        const convertedMessages = this.convertMessagesToGeminiFormat(messagesToSend);
-        return chunkHandler
-            ? await this.doExecPromptStreaming(convertedMessages, chunkHandler)
-            : await this.doExecPrompt(convertedMessages);
+        }, { label: 'Gemini request' });
+        return this.finishTurn(turn, chunkHandler, true);
     }
 
-    toGeminiTool(t: Tool): any {
+    private async doExecPrompt(): Promise<Response> {
+        const turn: GeminiTurn = { content: '', thinking: '' };
+        const reply = await this.sendWithRetry((signal) => this.geminiClient.models.generateContent({
+            model: this.params?.model ?? GeminiLLMExecutor.DEFAULT_MODEL,
+            contents: this.convertMessagesToGeminiFormat(this.prepareMessageHistory()),
+            config: this.requestConfig(signal),
+        }), { label: 'Gemini request' });
+        // A reply without candidates reads as an empty one, so the empty-response retry applies.
+        this.readParts(reply, turn);
+        return this.finishTurn(turn, null, false);
+    }
+
+    /** Record the reply and its usage, then run its tool round. */
+    private async finishTurn(turn: GeminiTurn, chunkHandler: ((chunk: StreamingChunk) => void) | null, streaming: boolean): Promise<Response> {
+        const response: Response = {
+            content: turn.content,
+            thinking: turn.thinking || undefined,
+            tool_calls: turn.toolCalls,
+            ...(turn.usage ? { rawApiResponse: { usageMetadata: turn.usage } } : {}),
+        };
+        this.recordAssistantTurn(response);
+        await this.updateTokenUsageFromApiResponse(response.rawApiResponse);
+        if (streaming) {
+            this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionFinished, data: { response, streaming: true }, emitter: this.getName() });
+        }
+        if (this.autoPerformTool && response.tool_calls) {
+            return this.runToolRound(response, () =>
+                chunkHandler ? this.doExecPromptStreaming(chunkHandler) : this.doExecPrompt());
+        }
+        return response;
+    }
+
+    protected extractTokenUsage(apiResponse: unknown): TokenUsage | null {
+        const usage = (apiResponse as { usageMetadata?: GenerateContentResponse['usageMetadata'] } | null | undefined)?.usageMetadata;
+        if (!usage || typeof usage.promptTokenCount !== 'number') return null;
+        const inputTokens = usage.promptTokenCount;
+        const outputTokens = (usage.candidatesTokenCount ?? 0) + (usage.thoughtsTokenCount ?? 0);
+        return {
+            inputTokens,
+            outputTokens,
+            totalTokens: usage.totalTokenCount ?? inputTokens + outputTokens,
+            timestamp: new Date(),
+            model: this.getModel() || undefined,
+        };
+    }
+
+    toGeminiTool(t: Tool): FunctionDeclaration {
         return {
             name: t.name,
             description: t.description,
-            parameters: {
-                type: "object",
-                properties: t.parameters.reduce((acc, param) => {
-                    acc[param.name] = {
-                        type: param.type,
-                        description: param.description,
-                    };
-                    return acc;
-                }, {} as any),
-                required: t.parameters.filter(p => p.required).map(p => p.name)
-            },
+            parameters: geminiSchema(toolParametersSchema(t)) as FunctionDeclaration['parameters'],
         };
-    }
-
-    async registerToolResponse(tool_call_id: string, toolResponse: string): Promise<Response> {
-        // Check for interruption before starting
-        this.checkInterruptionAtStart();
-        
-        // Ensure emitInstrumentationEvent is called before the try block
-        this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionStarted, data: { tool_call_id, toolResponse }, emitter: this.getName() });
-        try {
-            this.messages.push({ role: "tool", content: toolResponse, tool_call_id });
-            const messagesToSend: Message[] = this.prepareMessageHistory();
-
-            const response = await this.geminiClient.models.generateContent({
-                model: this.params?.model ?? GeminiLLMExecutor.DEFAULT_MODEL,
-                contents: this.convertMessagesToGeminiFormat(messagesToSend),
-                config: {
-                    // Add temperature, topP, topK from params if set
-                    ...(this.params?.temperature !== undefined && { temperature: this.params.temperature }),
-                    ...(this.params?.top_p !== undefined && { topP: this.params.top_p }),
-                    ...(this.params?.top_k !== undefined && { topK: this.params.top_k }),
-                    // Add system instruction from system prompt (convert to ContentUnion)
-                    ...(this.getSystemPrompt() && { systemInstruction: { text: this.getSystemPrompt()! } }),
-                    // Enable thinking by default
-                    thinkingConfig: this.thinkingConfig(true),
-                },
-            });
-
-            const parsedResponse = await this.toResponse(response);
-            this.messages.push({ role: "assistant", content: parsedResponse.content, thinking: parsedResponse.thinking });
-            // Reset abort controller on successful completion
-            this.resetAbortController();
-
-            this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionFinished, data: { response: parsedResponse }, emitter: this.getName() });
-            return parsedResponse;
-        } catch (error) {
-            // Handle abort errors specifically
-            if (error instanceof Error && error.name === 'AbortError') {
-                this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionFinished, data: { error: this.interruptReason || "Execution aborted" }, emitter: this.getName() });
-                throw new Error(this.interruptReason || "Execution aborted");
-            }
-
-            this.instrumentation?.emit({ type: InstrumentationEventType.PromptExecutionFinished, data: { error }, emitter: this.getName() });
-            throw error;
-        }
-    }
-
-    private prepareMessageHistory() {
-        const messagesToSend: Message[] = [];
-        if (this.getSystemPrompt()) {
-            messagesToSend.push({ role: "system", content: this.getSystemPrompt()! });
-        }
-        messagesToSend.push(...this.messages);
-        return messagesToSend;
     }
 
     private convertMessagesToGeminiFormat(messages: Message[]): any[] {
         const contents: any[] = [];
+        // Gemini answers a call by its function's name: the names of the calls seen so far, by id.
+        const callNames = new Map<string, string>();
 
         for (const message of messages) {
             switch (message.role) {
@@ -505,17 +275,13 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
                     contents.push({ role: "user", parts: userParts });
                     break;
                 }
-                case "assistant":
+                case "assistant": {
                     const assistantMessage: any = {
                         role: "model",
                         parts: [],
                     };
 
                     // Gemini represents reasoning as a part with `thought: true`.
-                    // Emitting one preserves chain-of-thought across turns when
-                    // thinkingConfig.includeThoughts was enabled on the request
-                    // that produced this message. Outside thinking-enabled flows
-                    // the field is benign — non-thinking models ignore it.
                     const thinking = (message as NormalMessage | ToolCallMessage).thinking;
                     if (thinking) {
                         assistantMessage.parts.push({ text: thinking, thought: true });
@@ -525,93 +291,38 @@ export default class GeminiLLMExecutor extends BaseLLMExecutor {
                         assistantMessage.parts.push({ text: (message as NormalMessage).content });
                     }
 
-                    if ((message as ToolCallMessage).tool_calls) {
-                        for (const toolCall of (message as ToolCallMessage).tool_calls) {
-                            assistantMessage.parts.push({
-                                functionCall: {
-                                    name: toolCall.name,
-                                    args: toolCall.arguments
-                                }
-                            });
-                        }
+                    for (const toolCall of (message as ToolCallMessage).tool_calls ?? []) {
+                        if (toolCall.id) callNames.set(toolCall.id, toolCall.name);
+                        assistantMessage.parts.push({
+                            functionCall: { name: toolCall.name, args: toolCall.arguments ?? {} },
+                            ...(toolCall.signature ? { thoughtSignature: toolCall.signature } : {}),
+                        });
                     }
 
                     contents.push(assistantMessage);
                     break;
-                case "tool":
-                    // Gemini handles tool responses as user messages with function results
-                    // Find the original function name from the message history
-                    let functionName = "function_call"; // fallback
+                }
+                case "tool": {
                     const toolMessage = message as ToolMessage;
-                    for (let i = 0; i < messages.length; i++) {
-                        const msg = messages[i];
-                        if (msg.role === "assistant" && (msg as ToolCallMessage).tool_calls) {
-                            const toolCall = (msg as ToolCallMessage).tool_calls.find(tc => tc.id === toolMessage.tool_call_id);
-                            if (toolCall) {
-                                functionName = toolCall.name;
-                                break;
-                            }
+                    const toolParts: any[] = [{
+                        functionResponse: {
+                            name: callNames.get(toolMessage.tool_call_id) ?? "function_call",
+                            response: { result: message.content }
                         }
+                    }];
+                    // Gemini accepts inline image parts in the same user
+                    // turn as the functionResponse, so a tool screenshot
+                    // is delivered as vision content right after its result.
+                    for (const img of toolMessage.images ?? []) {
+                        toolParts.push({ inlineData: { mimeType: img.mimeType, data: img.data } });
                     }
-
-                    {
-                        const toolParts: any[] = [{
-                            functionResponse: {
-                                name: functionName,
-                                response: { result: message.content }
-                            }
-                        }];
-                        // Gemini accepts inline image parts in the same user
-                        // turn as the functionResponse, so a tool screenshot
-                        // is delivered as vision content right after its result.
-                        for (const img of toolMessage.images ?? []) {
-                            toolParts.push({ inlineData: { mimeType: img.mimeType, data: img.data } });
-                        }
-                        contents.push({ role: "user", parts: toolParts });
-                    }
+                    contents.push({ role: "user", parts: toolParts });
                     break;
+                }
                 default:
                     throw new Error(`Unknown role: ${message.role}`);
             }
         }
         return contents;
-    }
-
-    async toResponse(response: any): Promise<Response> {
-        if (!response.candidates || response.candidates.length === 0) {
-            return {
-                content: "Error: No response from Gemini API.",
-                thinking: undefined,
-                tool_calls: undefined,
-            };
-        }
-
-        const candidate = response.candidates[0];
-        let content = "";
-        let tool_calls: ToolCall[] | undefined = undefined;
-
-        if (candidate.content && candidate.content.parts) {
-            for (const part of candidate.content.parts) {
-                if (part.text) {
-                    content += part.text;
-                }
-                if (part.functionCall) {
-                    if (!tool_calls) tool_calls = [];
-                    tool_calls.push({
-                        id: `call_${tool_calls.length}`,
-                        name: part.functionCall.name,
-                        arguments: part.functionCall.args || {}
-                    });
-                }
-            }
-        }
-
-        const retVal: Response = {
-            content: content,
-            thinking: undefined,
-            tool_calls: tool_calls
-        };
-
-        return retVal;
     }
 }

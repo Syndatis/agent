@@ -2,169 +2,17 @@
  * Run workflow command
  */
 
-import { WorkflowService } from '@syndatis-agent/core/services';
 import { ConnectionService } from '@syndatis-agent/core/services/ConnectionService';
-import type { StateGraphConfig, WorkflowParameter } from '@syndatis-agent/core/types/state-machine';
-import chalkDefault from 'chalk';
+import type { StateGraphConfig } from '@syndatis-agent/core/types/state-machine';
+import chalk from 'chalk';
 import { Command } from 'commander';
 import inquirer from 'inquirer';
 import ora from 'ora';
 
-const chalk = chalkDefault;
-
 import { selectConnection } from '../lib/connection-picker.js';
+import { collectDeclaredInputs } from '../lib/prompts.js';
 import { WorkflowRunner } from '../lib/workflow-runner.js';
-import type { CLIOptions } from '../types/index.js';
-
-/**
- * Collect input-parameter values from the user. Prefers the workflow's
- * declared `inputParameters` array (the explicit external contract);
- * falls back to nothing (i.e. relies on legacy --workflow-parameters
- * JSON or implicit ${...} discovery in the workflow runner) when no
- * declarations are present.
- */
-export async function collectDeclaredInputs(
-  workflowConfig: StateGraphConfig,
-  preset: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
-  const declared = (workflowConfig.inputParameters ?? []).filter(
-    (p) => p && typeof p.name === 'string',
-  );
-  if (declared.length === 0) return {};
-  const collected: Record<string, unknown> = {};
-  for (const param of declared) {
-    if (preset[param.name] !== undefined) {
-      collected[param.name] = preset[param.name];
-      continue;
-    }
-    collected[param.name] = await promptForParam(param);
-  }
-  return collected;
-}
-
-export async function promptForParam(param: WorkflowParameter): Promise<unknown> {
-  const message = `${param.label ?? param.name}${param.required ? ' *' : ''}${
-    param.description ? ` (${param.description})` : ''
-  }`;
-  const defaultValue = param.defaultValue;
-  switch (param.type) {
-    case 'connection': {
-      // Render a picker of the available connections instead of a raw
-      // text field. Falls back to a plain input if none are configured
-      // so the workflow can still be driven (e.g. via a pasted id).
-      const connections = await ConnectionService.listConnections();
-      if (connections.length === 0) {
-        const { value } = await inquirer.prompt({
-          type: 'input',
-          name: 'value',
-          message: `${message} (no connections found — enter an id)`,
-          default:
-            defaultValue !== undefined && defaultValue !== null ? String(defaultValue) : undefined,
-          validate: (input: string) =>
-            input === '' && param.required ? 'This parameter is required' : true,
-        });
-        return value === '' ? undefined : value;
-      }
-      const { value } = await inquirer.prompt({
-        type: 'select',
-        name: 'value',
-        message,
-        default: defaultValue !== undefined && defaultValue !== null ? String(defaultValue) : undefined,
-        choices: connections.map((c) => ({ name: `${c.name} (${c.id})`, value: c.id })),
-      });
-      return value;
-    }
-    case 'boolean': {
-      const { value } = await inquirer.prompt({
-        type: 'confirm',
-        name: 'value',
-        message,
-        default: defaultValue === true,
-      });
-      return value as boolean;
-    }
-    case 'number': {
-      const { value } = await inquirer.prompt({
-        type: 'input',
-        name: 'value',
-        message,
-        default: defaultValue !== undefined && defaultValue !== null ? String(defaultValue) : undefined,
-        validate: (input: string) => {
-          if (input === '' && !param.required) return true;
-          return Number.isFinite(Number(input)) || 'Must be a number';
-        },
-      });
-      if (value === '') return undefined;
-      return Number(value);
-    }
-    case 'object':
-    case 'array': {
-      const { value } = await inquirer.prompt({
-        type: 'editor',
-        name: 'value',
-        message: `${message} (JSON ${param.type})`,
-        default:
-          defaultValue !== undefined && defaultValue !== null
-            ? JSON.stringify(defaultValue, null, 2)
-            : '',
-        validate: (input: string) => {
-          if (input.trim() === '' && !param.required) return true;
-          try {
-            JSON.parse(input);
-            return true;
-          } catch (e) {
-            return `Invalid JSON: ${e instanceof Error ? e.message : String(e)}`;
-          }
-        },
-      });
-      if (value.trim() === '') return undefined;
-      return JSON.parse(value);
-    }
-    default: {
-      const { value } = await inquirer.prompt({
-        type: param.multiline ? 'editor' : 'input',
-        name: 'value',
-        message,
-        default: defaultValue !== undefined && defaultValue !== null ? String(defaultValue) : undefined,
-        validate: (input: string) => {
-          if (input === '' && param.required) return 'This parameter is required';
-          return true;
-        },
-      });
-      return value === '' ? undefined : value;
-    }
-  }
-}
-
-/**
- * Resolve the workflow config (registry id or filesystem path) without
- * forcing the runner to re-read it. Returns null on any error so the
- * legacy unconditional code path still works.
- */
-export async function loadWorkflowForPrompts(workflowPath: string): Promise<StateGraphConfig | null> {
-  try {
-    const looksLikeRegistryId =
-      !workflowPath.includes('/') &&
-      !workflowPath.includes('\\') &&
-      !workflowPath.endsWith('.json');
-    if (looksLikeRegistryId) {
-      const hit = await WorkflowService.getWorkflow(workflowPath);
-      if (hit) return hit;
-    }
-    const { readFileSync, existsSync } = await import('fs');
-    const { resolve } = await import('path');
-    const fullPath = resolve(process.cwd(), 'workflows', workflowPath);
-    if (existsSync(fullPath)) {
-      return JSON.parse(readFileSync(fullPath, 'utf-8')) as StateGraphConfig;
-    }
-    if (existsSync(workflowPath)) {
-      return JSON.parse(readFileSync(workflowPath, 'utf-8')) as StateGraphConfig;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
+import type { CLIOptions, WorkflowExecutionResult } from '../types/index.js';
 
 /**
  * Pretty-print declared output parameters from a finished run, mirroring
@@ -197,6 +45,18 @@ function printDeclaredOutputs(
   }
 }
 
+/** The run's outcome: its declared outputs (or all of them), its error, and with `verbose` its duration. */
+function printResult(result: WorkflowExecutionResult, config: StateGraphConfig, verbose: boolean | undefined): void {
+  if (result.success) {
+    console.log(chalk.green('\n✅ Workflow completed successfully!\n'));
+    printDeclaredOutputs(config, result.outputParams);
+  } else {
+    console.error(chalk.red('\n❌ Workflow failed\n'));
+    if (result.error) console.error(chalk.red(result.error));
+  }
+  if (verbose) console.log(chalk.yellow(`\nDuration: ${result.duration}ms`));
+}
+
 export function createRunCommand(): Command {
   const command = new Command('run')
     .description('Run a workflow')
@@ -217,19 +77,9 @@ export function createRunCommand(): Command {
           console.log(chalk.cyan('\n📋 Running workflow: ' + workflow + '\n'));
         }
 
-        const workflows = await runner.listWorkflows();
-        const workflowInfo = workflows.find(w => w.name === workflow || w.path === workflow);
-
-        if (!workflowInfo && !workflow.endsWith('.json')) {
-          console.error(chalk.red('Workflow not found: ' + workflow));
-          console.log(chalk.yellow('Available workflows:'));
-          workflows.forEach(w => {
-            console.log(chalk.yellow('  - ' + w.name + ' (' + w.path + ')'));
-          });
-          process.exit(1);
-        }
-
-        const workflowPath = workflow.endsWith('.json') ? workflow : (workflowInfo?.path || workflow);
+        // Found once, by id, file or name; the prompts and the run read the same config.
+        const resolved = await runner.resolveWorkflow(workflow);
+        const loadedConfig = resolved.config;
 
         const spinner = ora(options.connectionId ? 'Loading connection...' : 'Loading connections...').start();
         let connectionConfig;
@@ -261,10 +111,10 @@ export function createRunCommand(): Command {
 
         let taskDescription = options.taskDescription;
         if (!taskDescription) {
-          // Only prompt for task description if the workflow needs it
-          // Syndatis workflows have their own welcome state and don't need upfront task description
-          const needsTaskDescription = workflowInfo?.initialState === 'design'; // Python workflow starts with design
-          
+          // Only a workflow that starts by designing needs the task up front;
+          // the others ask for it in a state of their own.
+          const needsTaskDescription = loadedConfig.initialState === 'design';
+
           if (needsTaskDescription) {
             if (!options.quiet) {
               console.log(chalk.cyan('\n📝 Task Description Required\n'));
@@ -288,7 +138,6 @@ export function createRunCommand(): Command {
         }
 
         const params: Record<string, unknown> = {
-          ...(options.params || {}),
           ...(options.projectFolder ? { projectFolder: options.projectFolder } : {}),
           ...(taskDescription ? { taskDescription } : {}),
         };
@@ -306,12 +155,9 @@ export function createRunCommand(): Command {
         // If the workflow declares an external contract via inputParameters,
         // prompt for any not yet supplied. CLI flags / --workflow-parameters
         // remain authoritative when given; this only fills the gaps.
-        const loadedConfig = await loadWorkflowForPrompts(workflowPath);
-        if (loadedConfig) {
-          const declared = await collectDeclaredInputs(loadedConfig, params);
-          for (const [key, value] of Object.entries(declared)) {
-            if (value !== undefined) params[key] = value;
-          }
+        const declared = await collectDeclaredInputs(loadedConfig, params, () => ConnectionService.listConnections());
+        for (const [key, value] of Object.entries(declared)) {
+          if (value !== undefined) params[key] = value;
         }
 
         if (options.hideReasoning) {
@@ -396,53 +242,18 @@ export function createRunCommand(): Command {
             breakStream();
             console.error(chalk.red('\n❌ Error: ' + error.message));
           },
-          onComplete: (result) => {
-            breakStream();
-            if (result.success) {
-              console.log(chalk.green('\n✅ Workflow completed successfully!\n'));
-              if (loadedConfig) {
-                printDeclaredOutputs(loadedConfig, result.outputParams);
-              } else if (result.outputParams) {
-                console.log(chalk.yellow('Output:'));
-                console.log(result.outputParams);
-              }
-            } else {
-              console.error(chalk.red('\n❌ Workflow failed\n'));
-              if (result.error) {
-                console.error(chalk.red(result.error));
-              }
-            }
-            console.log(chalk.yellow(`\nTotal Duration: ${result.duration}ms`));
-          },
         } : undefined;
 
         const result = await runner.runWorkflow(
-          workflowPath,
+          resolved,
           executor,
           params,
           callbacks,
-          { logFile: options.logFile }
+          { logFile: options.logFile, connection: connectionConfig }
         );
 
-        if (!callbacks && result) {
-          if (result.success) {
-            console.log(chalk.green('\n✅ Workflow completed successfully!\n'));
-            if (loadedConfig) {
-              printDeclaredOutputs(loadedConfig, result.outputParams);
-            } else if (options.verbose && result.outputParams) {
-              console.log(chalk.yellow('Output:'));
-              console.log(result.outputParams);
-            }
-          } else {
-            console.error(chalk.red('\n❌ Workflow failed\n'));
-            if (result.error) {
-              console.error(chalk.red(result.error));
-            }
-          }
-          if (options.verbose) {
-            console.log(chalk.yellow('\nDuration: ' + result.duration + 'ms'));
-          }
-        }
+        breakStream();
+        printResult(result, loadedConfig, options.verbose);
 
         process.exit(result.success ? 0 : 1);
 

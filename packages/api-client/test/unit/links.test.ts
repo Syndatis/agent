@@ -3,12 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { rebaseServerLink, rebaseServerLinksInText, serverLinkPath } from '../../src/index.js';
 
 const TOKEN = 'Tok3nForTestsOnly0123456789abcde';
-const DELIVERABLE = `http://127.0.0.1:4040/api/deliverables/sess_1000000000000_00000000/${TOKEN}/ltx-chain-v2/chain-prefix-music.mp4`;
+const DELIVERABLE = `http://127.0.0.1:4040/api/deliverables/sess_test_0001/${TOKEN}/report/index.html`;
 const ARTIFACT = `http://127.0.0.1:4040/api/artifacts/project%3Ademo%3Abench/${TOKEN}/index.html?run=chart.js`;
 
 describe('serverLinkPath', () => {
   it('returns the path, query and fragment of a deliverable or artifact link', () => {
-    expect(serverLinkPath(DELIVERABLE)).toBe(`/api/deliverables/sess_1000000000000_00000000/${TOKEN}/ltx-chain-v2/chain-prefix-music.mp4`);
+    expect(serverLinkPath(DELIVERABLE)).toBe(`/api/deliverables/sess_test_0001/${TOKEN}/report/index.html`);
     expect(serverLinkPath(ARTIFACT)).toBe(`/api/artifacts/project%3Ademo%3Abench/${TOKEN}/index.html?run=chart.js`);
     expect(serverLinkPath(`https://lan-box:8443/api/deliverables/s/${TOKEN}/#top`)).toBe(`/api/deliverables/s/${TOKEN}/#top`);
   });
@@ -38,13 +38,13 @@ describe('serverLinkPath', () => {
 
 describe('rebaseServerLink', () => {
   it('moves a server link onto the base the client talks to', () => {
-    expect(rebaseServerLink(DELIVERABLE, 'http://192.168.0.10:3333/')).toBe(
-      `http://192.168.0.10:3333/api/deliverables/sess_1000000000000_00000000/${TOKEN}/ltx-chain-v2/chain-prefix-music.mp4`,
+    expect(rebaseServerLink(DELIVERABLE, 'http://192.0.2.10:3333/')).toBe(
+      `http://192.0.2.10:3333/api/deliverables/sess_test_0001/${TOKEN}/report/index.html`,
     );
   });
 
   it('returns other URLs unchanged', () => {
-    expect(rebaseServerLink('https://example.com/a', 'http://192.168.0.10:3333')).toBe('https://example.com/a');
+    expect(rebaseServerLink('https://example.com/a', 'http://192.0.2.10:3333')).toBe('https://example.com/a');
   });
 });
 
@@ -52,7 +52,7 @@ describe('rebaseServerLinksInText', () => {
   it('rewrites bare and markdown links, keeping the text around them', () => {
     const text = `Done: ${DELIVERABLE}. Also [the dashboard](${ARTIFACT}) and https://example.com/x.`;
     expect(rebaseServerLinksInText(text, 'http://phone-reachable:4040')).toBe(
-      `Done: http://phone-reachable:4040/api/deliverables/sess_1000000000000_00000000/${TOKEN}/ltx-chain-v2/chain-prefix-music.mp4. ` +
+      `Done: http://phone-reachable:4040/api/deliverables/sess_test_0001/${TOKEN}/report/index.html. ` +
         `Also [the dashboard](http://phone-reachable:4040/api/artifacts/project%3Ademo%3Abench/${TOKEN}/index.html?run=chart.js) ` +
         'and https://example.com/x.',
     );

@@ -2,11 +2,12 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, test } from 'vitest';
 
 import { runWithWorkingDirectory } from '../../src/lib/working-directory.js';
 import {
   appendProjectContext,
+  CLAUDE_CODE_GUIDANCE_FILES,
   createProjectNotesPlugin,
   fitGuidanceToCap,
   fitNotesToCap,
@@ -15,8 +16,19 @@ import {
   NOTES_RELATIVE_PATH,
 } from '../../src/plugins/builtin/project-notes/index.js';
 
+// Projects sit under a folder the test makes, named as a ceiling, so a
+// checkout above the temp directory (a stray /tmp/.git) is never found.
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'notes-root-'));
+const savedCeiling = process.env.GIT_CEILING_DIRECTORIES;
+beforeAll(() => { process.env.GIT_CEILING_DIRECTORIES = scratch; });
+afterAll(() => {
+  if (savedCeiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+  else process.env.GIT_CEILING_DIRECTORIES = savedCeiling;
+  fs.rmSync(scratch, { recursive: true, force: true });
+});
+
 function tmpProject(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'notes-'));
+  return fs.mkdtempSync(path.join(scratch, 'notes-'));
 }
 
 function tools() {
@@ -84,6 +96,55 @@ describe('project-notes plugin', () => {
       expect(out).toContain('no section "Nope"');
       expect(out).toContain('Decisions');
     });
+  });
+
+  test('a repeated heading loses nothing: append adds to it, read joins it, set_section replaces all of it', async () => {
+    const dir = tmpProject();
+    const { byName } = tools();
+    const file = path.join(dir, NOTES_RELATIVE_PATH);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const original = '# Project Notes\n\n## Constraints\n- never push to main\n\n## Findings\n- a\n\n## Constraints\n- use the venv\n';
+    fs.writeFileSync(file, original);
+    await runWithWorkingDirectory(dir, async () => {
+      await byName.notes_append.executor({ section: 'Findings', text: 'b' });
+      expect(readNotes(dir)).toBe(original.replace('- a\n', '- a\n- b\n'));
+      await byName.notes_append.executor({ section: 'Constraints', text: 'ask before restarting' });
+      expect(readNotes(dir)).toContain('- never push to main\n');
+      expect(readNotes(dir).endsWith('- use the venv\n- ask before restarting\n')).toBe(true);
+      expect(await byName.notes_read.executor({ section: 'Constraints' })).toBe(
+        '## Constraints\n- never push to main\n- use the venv\n- ask before restarting\n');
+      await byName.notes_set_section.executor({ section: 'Constraints', content: '- only this' });
+    });
+    expect(readNotes(dir)).toBe('# Project Notes\n\n## Constraints\n- only this\n\n## Findings\n- a\n- b\n');
+  });
+
+  test('a ## line inside a code fence is not a section', async () => {
+    const dir = tmpProject();
+    const { byName } = tools();
+    const file = path.join(dir, NOTES_RELATIVE_PATH);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '# Project Notes\n\n## Findings\n```md\n## Findings\n- quoted\n```\n- real\n');
+    await runWithWorkingDirectory(dir, async () => {
+      await byName.notes_append.executor({ section: 'Findings', text: 'new' });
+    });
+    expect(readNotes(dir)).toBe('# Project Notes\n\n## Findings\n```md\n## Findings\n- quoted\n```\n- real\n- new\n');
+  });
+
+  test('an entry that would start a section of its own is refused', async () => {
+    const dir = tmpProject();
+    const { byName } = tools();
+    await runWithWorkingDirectory(dir, async () => {
+      await byName.notes_append.executor({ section: 'Findings', text: 'a' });
+      await expect(byName.notes_append.executor({ section: 'Findings', text: 'b\n## Constraints\n- c' })).rejects.toThrow(/new section/);
+      await expect(byName.notes_set_section.executor({ section: 'Progress', content: '- x\n## Other\n- y' })).rejects.toThrow(/new section/);
+      // A body that repeats its own heading, or a ### sub-heading, is fine.
+      await byName.notes_set_section.executor({ section: 'Progress', content: '## Progress\n### Step 1\n- done' });
+      await byName.notes_append.executor({ section: 'Findings', text: 'code:\n```sh\n# comment\n```' });
+    });
+    expect(readNotes(dir)).toBe('# Project Notes\n\n> Persistent agent memory for this project. Survives context compaction,\n' +
+      '> session restarts and model switches — record anything that must not be\n' +
+      '> forgotten: user constraints, verified findings, decisions, progress.\n\n' +
+      '## Findings\n- a\n- code:\n```sh\n# comment\n```\n\n## Progress\n### Step 1\n- done\n');
   });
 
   test('tools refuse to run without a project directory', async () => {
@@ -286,6 +347,50 @@ describe('project context over the cap', () => {
     const sub = path.join(loose, 'sub');
     fs.mkdirSync(sub);
     expect(readProjectGuidance(sub)).toEqual([]);
+  });
+
+  test('CLAUDE.local.md is read at each level after the shared files, once, and capped like them', () => {
+    const root = tracked(tmpProject());
+    fs.mkdirSync(path.join(root, '.git'));
+    fs.mkdirSync(path.join(root, '.claude'));
+    fs.writeFileSync(path.join(root, 'CLAUDE.md'), '- shared rule\n');
+    fs.writeFileSync(path.join(root, '.claude', 'CLAUDE.md'), '- nested rule\n');
+    fs.writeFileSync(path.join(root, 'CLAUDE.local.md'), '- my rule\n');
+    const pkg = path.join(root, 'pkg');
+    fs.mkdirSync(pkg);
+    fs.writeFileSync(path.join(pkg, 'CLAUDE.local.md'), '- package rule\n');
+    expect(readProjectGuidance(pkg).map((f) => f.label)).toEqual([
+      path.join('..', 'CLAUDE.md'), path.join('..', '.claude', 'CLAUDE.md'), path.join('..', 'CLAUDE.local.md'), 'CLAUDE.local.md',
+    ]);
+    const context = appendProjectContext('BASE', root);
+    expect(context.prompt).toContain('<project-guidance source="CLAUDE.local.md">\n- my rule\n</project-guidance>');
+    expect(context.prompt).toContain('CLAUDE.md and CLAUDE.local.md are written for Claude Code and apply to you all the same');
+    // A copy, a symlink or an import of a file already read adds nothing.
+    for (const write of [
+      (dir: string) => fs.symlinkSync('CLAUDE.md', path.join(dir, 'CLAUDE.local.md')),
+      (dir: string) => fs.writeFileSync(path.join(dir, 'CLAUDE.local.md'), '- shared rule\n'),
+      (dir: string) => fs.writeFileSync(path.join(dir, 'CLAUDE.local.md'), '@CLAUDE.md\n'),
+    ]) {
+      const dir = tracked(tmpProject());
+      fs.writeFileSync(path.join(dir, 'CLAUDE.md'), '- shared rule\n');
+      write(dir);
+      expect(readProjectGuidance(dir).map((f) => f.label)).toEqual(['CLAUDE.md']);
+    }
+    // A long local file is cut to the per-file cap with a map of what was left out.
+    const big = tracked(tmpProject());
+    fs.writeFileSync(path.join(big, 'CLAUDE.local.md'), Array.from({ length: 300 }, (_, i) => `## L ${i}\n${'q'.repeat(150)}`).join('\n'));
+    const local = block(appendProjectContext('BASE', big, { agentsMdCap: 8_000 }).prompt, 'project-guidance');
+    expect(local.length).toBeLessThanOrEqual(8_000);
+    expect(local).toContain('…[CLAUDE.local.md truncated in prompt');
+  });
+
+  test('a run whose CLI loads the Claude Code files gets CLAUDE.local.md only when it does not', () => {
+    const dir = tracked(tmpProject());
+    fs.writeFileSync(path.join(dir, 'AGENTS.md'), '- shared\n');
+    fs.writeFileSync(path.join(dir, 'CLAUDE.local.md'), '- mine\n');
+    // Codex loads AGENTS.md only, so it is given CLAUDE.local.md.
+    expect(readProjectGuidance(dir, { loadedNatively: ['AGENTS.md'] }).map((f) => f.label)).toEqual(['CLAUDE.local.md']);
+    expect(readProjectGuidance(dir, { loadedNatively: CLAUDE_CODE_GUIDANCE_FILES }).map((f) => f.label)).toEqual(['AGENTS.md']);
   });
 
   test('two large files share the budget and each stays within its share', () => {

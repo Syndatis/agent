@@ -7,6 +7,7 @@ import { AgentConfig } from '@syndatis-agent/core/types/agent';
 import { NextFunction, Request, Response } from 'express';
 
 import { AgentBackendType } from '../core/AgentHandler.js';
+import { initSSE, writeSSE } from '../server/sse.js';
 import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
 import { withClaudeKnowledge } from '../services/coding/knowledge.js';
 import { knowledgeMcpBridge } from '../services/KnowledgeMcpBridge.js';
@@ -14,8 +15,6 @@ import {
   ClaudeCodeExtras,
   ClaudeCodeSession,
   SummaryResult,
-  initSSE,
-  writeSSE,
 } from '../types/external-agent.js';
 
 import { AgentHandlerBase } from './AgentHandlerBase.js';

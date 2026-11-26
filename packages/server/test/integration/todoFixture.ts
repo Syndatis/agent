@@ -238,6 +238,10 @@ export class TodoFixture {
   constructor(name: string, scratch = SCRATCH) {
     mkdirSync(scratch, { recursive: true });
     this.dir = mkdtempSync(join(scratch, `it-${name}-`));
+    // Its own checkout root, as guidance discovery sees one: the AGENTS.md /
+    // CLAUDE.md files of the repository this runs in stay out of every prompt.
+    // Git ignores an empty `.git`, so git commands still see the repository.
+    mkdirSync(join(this.dir, '.git'));
     this.work = join(this.dir, 'work');
     mkdirSync(this.work, { recursive: true });
     mkdirSync(join(this.dir, 'synagent'), { recursive: true });
@@ -255,6 +259,8 @@ export class TodoFixture {
 
     const connection = { id: 'stub', name: 'Stub', provider: 'openai-compatible', baseUrl: MODEL_URL, model: 'stub' };
     vi.spyOn(ConnectionService, 'getDefaultConnectionId').mockReturnValue('stub');
+    // What personas, workflows and one-shot requests run on.
+    vi.spyOn(ConnectionService, 'getDefaultExecutorConnectionId').mockResolvedValue('stub');
     vi.spyOn(ConnectionService, 'getConnection').mockResolvedValue(connection as never);
     vi.spyOn(ConnectionService, 'createExecutor').mockImplementation(async () => new OpenAILLMExecutor(MODEL_URL, 'stub-key') as never);
     vi.spyOn(PersonaService, 'getPersona').mockImplementation(async (id: string) => (this.personas.get(id) as never) ?? null);

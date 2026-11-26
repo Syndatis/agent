@@ -167,12 +167,13 @@
 }
 
 .saveButton {
-  @apply bg-[var(--success-text)];
-  @apply text-[var(--text-primary)];
+  background-color: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+  font-weight: 700;
 }
 
 .saveButton:hover:not(:disabled) {
-  background-color: var(--success-text);
+  background-color: var(--btn-primary-bg-hover);
 }
 
 /* Radio buttons */

@@ -166,12 +166,12 @@ describe('buildTypeRows', () => {
   it('groups a scope\'s topics by type: conflicts first, claims before records and logs', () => {
     const rows = buildTypeRows('scope:global', {
       items: [
-        topic({ type: 'record', subtype: 'general', topic: 'strix-llama.cpp', count: 5 }),
+        topic({ type: 'record', subtype: 'general', topic: 'bench-results', count: 5 }),
         topic({ type: 'tool', subtype: 'general', topic: 'cmake', count: 2 }),
         topic({ type: 'library', subtype: 'general', topic: 'ggml', count: 4 }),
         topic({ type: 'library', subtype: 'general', topic: 'd3', count: 1 }),
-        topic({ type: 'activity-log', subtype: 'strix', topic: 'strix:mtp', count: 9 }),
-        topic({ type: 'project', subtype: 'general', topic: 'lemonade', count: 3, conflicts: 1 }),
+        topic({ type: 'activity-log', subtype: 'alpha', topic: 'alpha:default', count: 9 }),
+        topic({ type: 'project', subtype: 'general', topic: 'alpha', count: 3, conflicts: 1 }),
       ],
     }) as TypeRow[];
 
@@ -230,7 +230,7 @@ describe('buildTopicRows', () => {
   it('drops empty and general subtypes from a path', () => {
     expect(topicPath({ type: 'library', subtype: '', topic: 'ggml' })).toBe('library/ggml');
     expect(topicPath({ type: 'library', subtype: 'general', topic: 'ggml' })).toBe('library/ggml');
-    expect(topicPath({ type: 'activity-log', subtype: 'strix', topic: 'strix:mtp' })).toBe('activity-log/strix/strix:mtp');
+    expect(topicPath({ type: 'activity-log', subtype: 'alpha', topic: 'alpha:default' })).toBe('activity-log/alpha/alpha:default');
   });
 });
 

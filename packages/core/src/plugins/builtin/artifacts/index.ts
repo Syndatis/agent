@@ -9,7 +9,6 @@ import * as path from 'node:path';
 
 import type { Tool } from '../../../classes/LLMExecutor.js';
 import { getSessionContext } from '../../../lib/session-context.js';
-import { getEffectiveWorkingDirectory } from '../../../lib/working-directory.js';
 import {
   ARTIFACT_SCOPES,
   artifactPathKind,
@@ -31,16 +30,19 @@ import {
 } from '../../../services/artifacts.js';
 import { defaultTaskId, GENERAL_PROJECT_ID, getWorkspaceScope } from '../../../services/workspace/index.js';
 import type { NativePlugin } from '../../types.js';
+import { resolveCopySource } from '../file-system/index.js';
+import { flag, str } from '../tool-args.js';
+import { compactFailure as fail } from '../tool-response.js';
 
 /** Abilities a workflow state declares to get the tools. */
-export const ARTIFACTS_WRITE_ABILITY = 'artifact:write';
-export const ARTIFACTS_READ_ABILITY = 'artifact:read';
+const ARTIFACTS_WRITE_ABILITY = 'artifact:write';
+const ARTIFACTS_READ_ABILITY = 'artifact:read';
 
 export const ARTIFACT_CREATE_TOOL_NAME = 'artifact_create';
 export const ARTIFACT_WRITE_TOOL_NAME = 'artifact_write';
-export const ARTIFACT_READ_TOOL_NAME = 'artifact_read';
+const ARTIFACT_READ_TOOL_NAME = 'artifact_read';
 export const ARTIFACT_LIST_TOOL_NAME = 'artifact_list';
-export const ARTIFACT_DISPLAY_TOOL_NAME = 'artifact_display';
+const ARTIFACT_DISPLAY_TOOL_NAME = 'artifact_display';
 
 /** The tools that change nothing. */
 export const ARTIFACT_READ_TOOL_NAMES = [ARTIFACT_LIST_TOOL_NAME, ARTIFACT_READ_TOOL_NAME, ARTIFACT_DISPLAY_TOOL_NAME] as const;
@@ -51,20 +53,6 @@ const FILE_LIST_LIMIT = 200;
 const READ_LIMIT = 200_000;
 
 const SCRIPT_EXTENSIONS = new Set(['.js', '.mjs']);
-
-function fail(message: string, extra: Record<string, unknown> = {}): string {
-  return JSON.stringify({ ok: false, error: message, ...extra });
-}
-
-function str(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() ? value.trim() : undefined;
-}
-
-function flag(value: unknown): boolean | undefined {
-  if (value === true || value === 'true') return true;
-  if (value === false || value === 'false') return false;
-  return undefined;
-}
 
 function isScript(file: string): boolean {
   return SCRIPT_EXTENSIONS.has(path.extname(file).toLowerCase());
@@ -168,7 +156,7 @@ export const artifactWriteTool: Tool = {
     { name: 'content', type: 'string', description: 'The file\'s content. Text unless `encoding` is "base64".', required: false },
     { name: 'encoding', type: 'string', description: '"utf8" (default) or "base64" for binary `content`.', required: false, enum: ['utf8', 'base64'] },
     { name: 'mode', type: 'string', description: '"replace" (default) or "append" (add `content` to the end of the file).', required: false, enum: ['replace', 'append'] },
-    { name: 'source', type: 'string', description: 'A file or folder to copy in instead of `content` (relative to the working directory, or absolute). A folder replaces whatever was at `path`.', required: false },
+    { name: 'source', type: 'string', description: 'A file or folder inside the working directory to copy in instead of `content` (relative to it, or absolute). A folder replaces whatever was at `path`.', required: false },
     { name: 'remove', type: 'boolean', description: 'Delete the file or folder at `path` instead of writing.', required: false },
   ],
   executor: async (params) => {
@@ -191,7 +179,8 @@ export const artifactWriteTool: Tool = {
       let relative: string;
       let written: { path: string; size?: number; folder?: boolean };
       if (source !== undefined) {
-        const from = path.resolve(getEffectiveWorkingDirectory(), source);
+        const from = await resolveCopySource(source);
+        if (typeof from !== 'string') return fail(from.error);
         const wanted = rawPath.trim() === '.' ? '.' : normalizeArtifactPath(rawPath.trim() || path.basename(from));
         if (typeof wanted !== 'string') return fail(wanted.error);
         relative = wanted;
@@ -221,6 +210,7 @@ export const artifactWriteTool: Tool = {
 
 export const artifactReadTool: Tool = {
   name: ARTIFACT_READ_TOOL_NAME,
+  readOnly: true,
   description:
     'Read a file of an artifact, to update it or answer from it (text as is, binary as base64). Long files come in ' +
     `parts of ${READ_LIMIT.toLocaleString('en')} bytes: pass \`offset\` to read on.`,
@@ -245,6 +235,7 @@ export const artifactReadTool: Tool = {
 
 export const artifactListTool: Tool = {
   name: ARTIFACT_LIST_TOOL_NAME,
+  readOnly: true,
   description:
     'List artifacts, or the files of one. Without `artifact`: the artifacts of this task, this project and the ' +
     'global ones (or of one `scope`), newest first, each with its id and link, so you can find one to update ' +
@@ -290,6 +281,7 @@ export const artifactListTool: Tool = {
 
 export const artifactDisplayTool: Tool = {
   name: ARTIFACT_DISPLAY_TOOL_NAME,
+  readOnly: true,
   description:
     'Get the link that shows an artifact to the user in their browser: the artifact itself (its entry, index.html, ' +
     'or a listing), one file or folder in it (`path`), or a script in it run in a generated page (`run`, a .js or ' +

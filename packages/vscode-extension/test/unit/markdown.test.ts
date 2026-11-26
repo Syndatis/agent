@@ -159,7 +159,7 @@ describe('renderMarkdown ordered lists', () => {
 });
 
 describe('renderMarkdown links', () => {
-  const url = 'http://127.0.0.1:4040/api/deliverables/sess_1000000000000_00000000/Tok3nForTestsOnly0123456789abcde/ltx_chain/a.mp4';
+  const url = 'http://127.0.0.1:4040/api/deliverables/sess_test_1/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/clip_chain/a_b.mp4';
 
   it('links a bare URL, leaving sentence punctuation and its underscores alone', () => {
     expect(renderMarkdown(`Saved to ${url}.`)).toBe(`<p>Saved to <a href="${url}" title="${url}">${url}</a>.</p>`);

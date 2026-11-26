@@ -22,12 +22,12 @@ function fetchThat(handler: (url: string, init?: RequestInit) => Promise<Respons
 describe('checkServer', () => {
   it('is fine when the health route answers', async () => {
     fetchThat(async () => new Response('{"status":"ok"}', { status: 200 }));
-    expect(await checkServer('http://10.0.0.5:3333')).toEqual({ ok: true });
+    expect(await checkServer('http://192.0.2.10:3333')).toEqual({ ok: true });
   });
 
   it('says when the address answers but is not a Syndatis server', async () => {
     fetchThat(async () => new Response('nope', { status: 404 }));
-    const r = await checkServer('http://10.0.0.5:3333');
+    const r = await checkServer('http://192.0.2.10:3333');
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.reason).toContain('answered 404');
   });
@@ -35,11 +35,11 @@ describe('checkServer', () => {
   it('blames the content security policy when a violation fired for the address', async () => {
     fetchThat(async () => {
       const event = new Event('securitypolicyviolation') as Event & { blockedURI: string; violatedDirective: string };
-      Object.assign(event, { blockedURI: 'http://10.0.0.5:3333/api/health', violatedDirective: 'connect-src' });
+      Object.assign(event, { blockedURI: 'http://192.0.2.10:3333/api/health', violatedDirective: 'connect-src' });
       document.dispatchEvent(event);
       throw new TypeError('Failed to fetch');
     });
-    const r = await checkServer('http://10.0.0.5:3333');
+    const r = await checkServer('http://192.0.2.10:3333');
     expect(r.ok).toBe(false);
     if (!r.ok) {
       expect(r.reason).toContain('content security policy');
@@ -53,7 +53,7 @@ describe('checkServer', () => {
       if (init?.mode === 'no-cors') return new Response(null, { status: 200 });
       throw new TypeError('Failed to fetch');
     });
-    const r = await checkServer('http://10.0.0.5:3333');
+    const r = await checkServer('http://192.0.2.10:3333');
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.reason).toContain('refused cross-origin access');
   });
@@ -62,7 +62,7 @@ describe('checkServer', () => {
     fetchThat(async () => {
       throw new TypeError('Failed to fetch');
     });
-    const r = await checkServer('http://10.0.0.5:3333');
+    const r = await checkServer('http://192.0.2.10:3333');
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.reason).toContain('not listening');
   });
@@ -74,7 +74,7 @@ describe('checkServer', () => {
           init?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
         }),
     );
-    const r = await checkServer('http://10.0.0.5:3333', 10);
+    const r = await checkServer('http://192.0.2.10:3333', 10);
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.reason).toContain('timed out');
   });

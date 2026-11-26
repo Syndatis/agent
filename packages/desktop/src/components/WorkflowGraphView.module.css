@@ -28,7 +28,7 @@
 .typeBadge {
   font-size: 9px;
   padding: 1px 5px;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   color: var(--text-primary);
   text-transform: uppercase;
   letter-spacing: 0.02em;

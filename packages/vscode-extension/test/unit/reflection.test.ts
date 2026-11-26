@@ -9,9 +9,12 @@ import { describe, expect, it, vi } from 'vitest';
 import * as vscode from 'vscode';
 
 import type { SessionSnapshot } from '../../src/api/types';
-import { reflectionPicks, sessionActionItems, sessionCapabilities, sessionFacts } from '../../src/commands/session-actions';
+import { reflectionPicks, sessionActionItems } from '../../src/commands/session-actions';
 import { SessionRuntime } from '../../src/panels/session-runtime';
-import { reflectionBannerHtml, reflectionTargetOf, reflectionsLabel } from '../../src/webview/session/reflection';
+import { reflectionTargetOf, sessionCapabilities, sessionFacts } from '../../src/session-capabilities';
+import { reflectionBannerHtml, reflectionsLabel } from '../../src/webview/session/reflection';
+
+import { fakeLink } from './fake-link';
 
 function snap(overrides: Partial<SessionSnapshot> = {}, metadata: Record<string, unknown> = {}): SessionSnapshot {
   return { id: 's1', type: 'chat', status: 'idle', createdAt: '', updatedAt: '', title: 'Chat', metadata, ...overrides };
@@ -70,7 +73,7 @@ describe('the runtime', () => {
       postMessage: vi.fn((m: unknown) => { posted.push(m); return Promise.resolve(true); }),
       onDidReceiveMessage: vi.fn((cb: (msg: unknown) => void) => { receive = cb; return { dispose: vi.fn() }; }),
     } as any;
-    const runtime = new SessionRuntime({ client, current: { status: 'connected' } } as any, { path: '/ext' } as any, 's1');
+    const runtime = new SessionRuntime(fakeLink(client) as any, { path: '/ext' } as any, 's1');
     runtime.bind(webview);
     const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
     return { runtime, client, posted, settle, send: async (m: unknown) => { await receive?.(m); await settle(); } };

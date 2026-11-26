@@ -8,7 +8,7 @@ import { Router, type Request, type Response } from 'express';
 import type { SessionManager } from '../sessions/SessionManager.js';
 
 import { requireAuth } from './auth.js';
-import { sendRawFile } from './rawFile.js';
+import { isNotFound, resolveAbs, resolveExistingWithin, sendRawFile } from './rawFile.js';
 
 /**
  * Project filesystem browsing. Mounted at /api/project-files.
@@ -55,43 +55,37 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
   '.bmp': 'image/bmp', '.ico': 'image/x-icon',
 };
 
-/** Expand a leading `~` and resolve to an absolute, normalized path. */
-function resolveAbs(p: string): string {
-  const expanded = p.startsWith('~')
-    ? path.join(os.homedir(), p.slice(1))
-    : p;
-  return path.resolve(expanded);
-}
-
-/** True iff `child` is `root` or nested under it (both already absolute). */
-export function isWithin(root: string, child: string): boolean {
-  const rel = path.relative(root, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-}
-
 export type SessionRootResult =
   | { ok: true; root: string }
   | { ok: false; status: number; error: string };
+
+export type SessionLookup = Pick<SessionManager, 'getOrResumeSession'>;
 
 /**
  * The real path of a session's server-owned project directory. Chats and
  * coding sessions carry one; a workflow run does not.
  */
-export async function sessionProjectRoot(manager: SessionManager, sessionId: string): Promise<SessionRootResult> {
-  const session = manager.getSession(sessionId) ?? await manager.getOrResumeSession(sessionId);
+export async function sessionProjectRoot(manager: SessionLookup, sessionId: string): Promise<SessionRootResult> {
+  const session = await manager.getOrResumeSession(sessionId);
   if (!session) return { ok: false, status: 404, error: `Session '${sessionId}' not found.` };
   const snapshot = session.getSnapshot();
   const configuredRoot = snapshot.metadata?.projectDirectory;
   if (snapshot.type !== 'chat' || typeof configuredRoot !== 'string' || !configuredRoot.trim()) {
     return { ok: false, status: 409, error: 'The session does not have a project directory.' };
   }
-  return { ok: true, root: await fs.realpath(resolveAbs(configuredRoot)) };
+  try {
+    return { ok: true, root: await fs.realpath(resolveAbs(configuredRoot)) };
+  } catch (err) {
+    // No path in the message: the deliverable token routes pass it to whoever holds a link.
+    if (isNotFound(err)) return { ok: false, status: 404, error: "The session's project directory no longer exists." };
+    throw err;
+  }
 }
 
 async function projectRootForRequest(
   req: Request,
   res: Response,
-  manager: SessionManager,
+  manager: SessionLookup,
 ): Promise<string | null> {
   const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId.trim() : '';
   if (!sessionId) {
@@ -106,18 +100,6 @@ async function projectRootForRequest(
   return result.root;
 }
 
-export async function resolveExistingWithin(root: string, requestedPath: string): Promise<string | null> {
-  const target = await fs.realpath(path.isAbsolute(requestedPath) || requestedPath.startsWith('~')
-    ? resolveAbs(requestedPath)
-    : path.resolve(root, requestedPath));
-  return isWithin(root, target) ? target : null;
-}
-
-export function isNotFound(err: unknown): boolean {
-  const code = (err as { code?: unknown } | null)?.code;
-  return code === 'ENOENT' || code === 'ENOTDIR' || (err as { status?: unknown } | null)?.status === 404;
-}
-
 /** Heuristic: a NUL byte in the first chunk marks the buffer as binary. */
 function looksBinary(buf: Buffer): boolean {
   const n = Math.min(buf.length, 8000);
@@ -127,7 +109,7 @@ function looksBinary(buf: Buffer): boolean {
   return false;
 }
 
-export function createProjectFilesRouter(manager: SessionManager): Router {
+export function createProjectFilesRouter(manager: SessionLookup): Router {
   const router = Router();
   router.use(requireAuth);
 
@@ -189,7 +171,8 @@ export function createProjectFilesRouter(manager: SessionManager): Router {
       });
       res.status(200).json({ path: dir, parent: path.dirname(dir), entries });
     } catch (err) {
-      next(err);
+      if (isNotFound(err)) res.status(404).json({ error: 'No such directory.' });
+      else next(err);
     }
   });
 
@@ -243,7 +226,8 @@ export function createProjectFilesRouter(manager: SessionManager): Router {
         language: LANGUAGE_BY_EXT[ext] ?? 'text',
       });
     } catch (err) {
-      next(err);
+      if (isNotFound(err)) res.status(404).json({ error: 'No such file.' });
+      else next(err);
     }
   });
 

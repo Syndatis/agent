@@ -32,11 +32,8 @@ export enum InstrumentationEventType {
   ToolResponseTruncated = 'tool_response_truncated',
 
   // Liveness heartbeat for an in-flight streamed completion (emitted at
-  // most every ~30s while chunks arrive). Lets transcripts distinguish
-  // "model is generating a long response" from a genuinely hung request —
-  // both silent-hang incidents (StepFun, Lemonade) were invisible
-  // precisely because nothing was logged between tool_call_finished and
-  // the next prompt_execution_finished.
+  // most every ~30s while chunks arrive), so a transcript can tell a model
+  // generating a long response from a hung request.
   StreamingProgress = 'streaming_progress',
 
   // The executor stepped in on the agent's behalf: a loop guard refused or
@@ -63,7 +60,14 @@ export class CompoundInstrumentation implements Instrumentation {
     this.instrumentations = instrumentations;
   }
 
+  /** Every sink gets the event, whichever of them fails on it. */
   emit(event: InstrumentationEvent): void {
-    this.instrumentations.forEach(instrumentation => instrumentation.emit(event));
+    for (const instrumentation of this.instrumentations) {
+      try {
+        instrumentation.emit(event);
+      } catch (error) {
+        console.warn('[instrumentation] a sink failed on an event:', error instanceof Error ? error.message : error);
+      }
+    }
   }
 }

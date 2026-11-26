@@ -168,8 +168,7 @@ export class ChatWorkflowRunner {
       // Prefer the workflow's DECLARED result (End-state output params like
       // `report`) over the last agent message: the final message is often a
       // closing pleasantry ("The analysis is complete.") while the real
-      // report lives in the outputs — the audiogen postmortem found all four
-      // researcher reports lost to exactly this precedence.
+      // report lives in the outputs.
       const report = this.extractResultText(st?.result) || lastReport || '(workflow produced no report)';
       this.emit({ type: 'subworkflow_completed', data: { report } });
       return { ok: true, report };

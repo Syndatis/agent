@@ -1,107 +1,63 @@
 import type { HumanOption, HumanInputParam } from '@syndatis-agent/core/types';
-import React, { useState, useCallback } from 'react';
-
+import React from 'react';
 
 import Select from '../Select';
 import styles from '../StateEditor.module.css';
+
+import { useEditableList } from './useEditableList';
 
 interface HumanOptionEditorProps {
   options: HumanOption[];
   onChange: (options: HumanOption[]) => void;
   existingStates: string[];
-  disabled?: boolean;
 }
 
 export const HumanOptionEditor: React.FC<HumanOptionEditorProps> = ({
   options,
   onChange,
   existingStates,
-  disabled = false,
 }) => {
-  const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
+  const list = useEditableList(options, onChange);
 
-  const addOption = useCallback(() => {
-    if (disabled) return;
-    const newOption: HumanOption = {
+  const addOption = () =>
+    list.add({
       name: `option_${options.length + 1}`,
       label: `Option ${options.length + 1}`,
       transition: existingStates[0] || '',
+    });
+
+  const addParam = (optionIndex: number) => {
+    const option = options[optionIndex];
+    const newParam: HumanInputParam = {
+      name: `param_${(option.requiredParams?.length || 0) + 1}`,
+      type: 'string',
+      label: `Parameter ${(option.requiredParams?.length || 0) + 1}`,
+      required: true,
     };
-    onChange([...options, newOption]);
-    setExpandedIndex(options.length);
-  }, [options, existingStates, onChange, disabled]);
+    list.update(optionIndex, {
+      requiredParams: [...(option.requiredParams || []), newParam],
+    });
+  };
 
-  const updateOption = useCallback(
-    (index: number, updates: Partial<HumanOption>) => {
-      if (disabled) return;
-      const updated = options.map((o, i) => (i === index ? { ...o, ...updates } : o));
-      onChange(updated);
-    },
-    [options, onChange, disabled]
-  );
+  const updateParam = (optionIndex: number, paramIndex: number, updates: Partial<HumanInputParam>) => {
+    const params = options[optionIndex].requiredParams?.map((p, i) =>
+      i === paramIndex ? { ...p, ...updates } : p
+    );
+    list.update(optionIndex, { requiredParams: params });
+  };
 
-  const removeOption = useCallback(
-    (index: number) => {
-      if (disabled) return;
-      onChange(options.filter((_, i) => i !== index));
-      if (expandedIndex === index) {
-        setExpandedIndex(null);
-      }
-    },
-    [options, expandedIndex, onChange, disabled]
-  );
-
-  const addParam = useCallback(
-    (optionIndex: number) => {
-      if (disabled) return;
-      const option = options[optionIndex];
-      const newParam: HumanInputParam = {
-        name: `param_${(option.requiredParams?.length || 0) + 1}`,
-        type: 'string',
-        label: `Parameter ${(option.requiredParams?.length || 0) + 1}`,
-        required: true,
-      };
-      updateOption(optionIndex, {
-        requiredParams: [...(option.requiredParams || []), newParam],
-      });
-    },
-    [options, updateOption, disabled]
-  );
-
-  const updateParam = useCallback(
-    (optionIndex: number, paramIndex: number, updates: Partial<HumanInputParam>) => {
-      if (disabled) return;
-      const option = options[optionIndex];
-      const params = option.requiredParams?.map((p, i) =>
-        i === paramIndex ? { ...p, ...updates } : p
-      );
-      updateOption(optionIndex, { requiredParams: params });
-    },
-    [options, updateOption, disabled]
-  );
-
-  const removeParam = useCallback(
-    (optionIndex: number, paramIndex: number) => {
-      if (disabled) return;
-      const option = options[optionIndex];
-      const params = option.requiredParams?.filter((_, i) => i !== paramIndex);
-      updateOption(optionIndex, {
-        requiredParams: params && params.length > 0 ? params : undefined,
-      });
-    },
-    [options, updateOption, disabled]
-  );
+  const removeParam = (optionIndex: number, paramIndex: number) => {
+    const params = options[optionIndex].requiredParams?.filter((_, i) => i !== paramIndex);
+    list.update(optionIndex, {
+      requiredParams: params && params.length > 0 ? params : undefined,
+    });
+  };
 
   return (
     <div className={styles.humanOptionEditor}>
       <label className={styles.optionEditorLabel}>
         Human Options
-        <button
-          type="button"
-          onClick={addOption}
-          disabled={disabled}
-          className={styles.addButton}
-        >
+        <button type="button" onClick={addOption} className={styles.addButton}>
           + Add Option
         </button>
       </label>
@@ -113,10 +69,10 @@ export const HumanOptionEditor: React.FC<HumanOptionEditorProps> = ({
           <div key={index} className={styles.optionItem}>
             <div
               className={styles.optionHeader}
-              onClick={() => setExpandedIndex(expandedIndex === index ? null : index)}
+              onClick={() => list.toggle(index)}
             >
               <span className={styles.expandToggle}>
-                {expandedIndex === index ? '▼' : '▶'}
+                {list.expanded === index ? '▼' : '▶'}
               </span>
               <span className={styles.optionLabel}>{option.label}</span>
               <span className={styles.optionArrow}>→</span>
@@ -128,25 +84,25 @@ export const HumanOptionEditor: React.FC<HumanOptionEditorProps> = ({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  removeOption(index);
+                  list.remove(index);
                 }}
-                disabled={disabled}
                 className={styles.removeButton}
+                aria-label={`Remove option ${option.label}`}
+                title="Remove option"
               >
                 &times;
               </button>
             </div>
 
-            {expandedIndex === index && (
+            {list.expanded === index && (
               <div className={styles.optionDetails}>
                 <label>
                   Name (unique identifier):
                   <input
                     type="text"
                     value={option.name}
-                    onChange={(e) => updateOption(index, { name: e.target.value })}
+                    onChange={(e) => list.update(index, { name: e.target.value })}
                     placeholder="option_name"
-                    disabled={disabled}
                   />
                 </label>
 
@@ -155,9 +111,8 @@ export const HumanOptionEditor: React.FC<HumanOptionEditorProps> = ({
                   <input
                     type="text"
                     value={option.label}
-                    onChange={(e) => updateOption(index, { label: e.target.value })}
+                    onChange={(e) => list.update(index, { label: e.target.value })}
                     placeholder="Button Label"
-                    disabled={disabled}
                   />
                 </label>
 
@@ -167,10 +122,9 @@ export const HumanOptionEditor: React.FC<HumanOptionEditorProps> = ({
                     type="text"
                     value={option.description || ''}
                     onChange={(e) =>
-                      updateOption(index, { description: e.target.value || undefined })
+                      list.update(index, { description: e.target.value || undefined })
                     }
                     placeholder="Optional description"
-                    disabled={disabled}
                   />
                 </label>
 
@@ -178,10 +132,9 @@ export const HumanOptionEditor: React.FC<HumanOptionEditorProps> = ({
                   Target State:
                   <Select
                     value={option.transition}
-                    onChange={(v) => updateOption(index, { transition: v })}
+                    onChange={(v) => list.update(index, { transition: v })}
                     options={existingStates.map((s) => ({ value: s, label: s }))}
                     placeholder="Select target state"
-                    disabled={disabled}
                     emptyLabel="No states defined"
                   />
                 </label>
@@ -193,7 +146,6 @@ export const HumanOptionEditor: React.FC<HumanOptionEditorProps> = ({
                     <button
                       type="button"
                       onClick={() => addParam(index)}
-                      disabled={disabled}
                       className={styles.addButton}
                     >
                       + Add Param
@@ -213,7 +165,6 @@ export const HumanOptionEditor: React.FC<HumanOptionEditorProps> = ({
                           updateParam(index, paramIndex, { name: e.target.value })
                         }
                         placeholder="param_name"
-                        disabled={disabled}
                         className={styles.paramName}
                       />
                       <div className={styles.paramType}>
@@ -228,7 +179,6 @@ export const HumanOptionEditor: React.FC<HumanOptionEditorProps> = ({
                             { value: 'boolean', label: 'Boolean' },
                             { value: 'text', label: 'Text (multiline)' },
                           ]}
-                          disabled={disabled}
                         />
                       </div>
                       <input
@@ -238,7 +188,6 @@ export const HumanOptionEditor: React.FC<HumanOptionEditorProps> = ({
                           updateParam(index, paramIndex, { label: e.target.value })
                         }
                         placeholder="Display Label"
-                        disabled={disabled}
                         className={styles.paramLabel}
                       />
                       <label className={styles.paramRequired}>
@@ -248,14 +197,12 @@ export const HumanOptionEditor: React.FC<HumanOptionEditorProps> = ({
                           onChange={(e) =>
                             updateParam(index, paramIndex, { required: e.target.checked })
                           }
-                          disabled={disabled}
                         />
                         Req
                       </label>
                       <button
                         type="button"
                         onClick={() => removeParam(index, paramIndex)}
-                        disabled={disabled}
                         className={styles.removeButton}
                       >
                         &times;
@@ -272,4 +219,3 @@ export const HumanOptionEditor: React.FC<HumanOptionEditorProps> = ({
   );
 };
 
-export default HumanOptionEditor;

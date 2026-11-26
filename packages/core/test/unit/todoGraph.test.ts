@@ -48,7 +48,7 @@ it('500 seeded random commands never leave a cyclic graph or partial refusal', a
     }
     expect(accepted).toBeGreaterThan(0);
     expect(rejected).toBeGreaterThan(0);
-});
+}, 30_000); // 500 store transactions: ~3 s idle, past 10 s on a loaded machine
 
 it('checks 2000 elements and 4000 links', () => {
     const elements: TodoElement[] = Array.from({ length: 2000 }, (_, i) => ({ id: `e${i}`, title: `Work item ${i}`, parent: null, position: i, status: 'new', notes: [], requires: [], committed: false, origin: 'agent', createdBy: actor, createdAt: '', updatedAt: '', statusSince: '' }));

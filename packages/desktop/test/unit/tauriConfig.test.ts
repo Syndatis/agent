@@ -44,7 +44,7 @@ describe('tauri.conf.json content security policies', () => {
 
   it('grants the HTTP plugin any host on any port, over http and https', () => {
     // URLPattern semantics: a pattern without a port matches only the scheme's
-    // default port, so `http://**` refused `http://192.0.2.20:3333` while
+    // default port, so `http://**` refused `http://192.0.2.10:3333` while
     // looking permissive. `*:*` is any host, any port.
     const caps = JSON.parse(readFileSync(join(__dirname, '../../src-tauri/capabilities/default.json'), 'utf8')) as {
       permissions: Array<string | { identifier: string; allow?: Array<{ url: string }> }>;

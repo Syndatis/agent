@@ -81,10 +81,10 @@ describe('session scope flags', () => {
     const params = await buildChatParams(client, {
       ...base,
       project: 'my-rpg-engine',
-      projectFolder: '/devel/checkout',
+      projectFolder: '/work/checkout',
     });
     expect(params).toMatchObject({
-      projectDirectory: '/devel/checkout',
+      projectDirectory: '/work/checkout',
       projectId: 'my-rpg-engine',
     });
     expect(params).not.toHaveProperty('taskId');
@@ -96,6 +96,16 @@ describe('session scope flags', () => {
     expect(params).not.toHaveProperty('projectId');
     expect(params).not.toHaveProperty('taskId');
     expect(listProjects).not.toHaveBeenCalled();
+  });
+
+  it('sends a persona chat as the persona id alone, for the server to fill in', async () => {
+    const findPersona = vi.fn();
+    const { client } = fakeClient({ findPersona });
+    const params = await buildChatParams(client, { ...base, persona: 'coder', projectFolder: '/work/checkout' });
+    expect(params).toEqual({ type: 'chat', personaId: 'coder', connectionId: undefined, projectDirectory: '/work/checkout' });
+    expect(findPersona).not.toHaveBeenCalled();
+    // An explicit connection still wins over the persona's own.
+    expect(await buildChatParams(client, { ...base, persona: 'coder', connection: 'local' })).toMatchObject({ personaId: 'coder', connectionId: 'local' });
   });
 
   it('fails loudly on a name the registry does not have', async () => {

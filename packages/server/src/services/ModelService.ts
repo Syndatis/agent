@@ -1,4 +1,5 @@
 import { normalizeAnthropicBaseUrl } from '@syndatis-agent/core/classes/AnthropicLLMExecutor';
+import { PROVIDER_DEFAULT_BASE_URLS } from '@syndatis-agent/core/types/connection';
 import OpenAI from 'openai';
 
 /**
@@ -9,9 +10,6 @@ import OpenAI from 'openai';
  * in @lmstudio/sdk / ollama as hard dependencies.
  */
 export class ModelService {
-  private static readonly LMSTUDIO_DEFAULT_BASE_URL = 'http://127.0.0.1:1234/v1';
-  private static readonly OLLAMA_DEFAULT_BASE_URL = 'http://127.0.0.1:11434/v1';
-
   static async listOpenAICompatibleModels(
     baseURL: string,
     apiKey: string = 'dummy-key',
@@ -22,11 +20,11 @@ export class ModelService {
   }
 
   static async listLMStudioModels(baseURL?: string): Promise<Array<{ id: string }>> {
-    return this.listOpenAICompatibleModels(baseURL ?? this.LMSTUDIO_DEFAULT_BASE_URL, 'lm-studio');
+    return this.listOpenAICompatibleModels(baseURL ?? PROVIDER_DEFAULT_BASE_URLS.lmstudio, 'lm-studio');
   }
 
   static async listOllamaModels(baseURL?: string): Promise<Array<{ id: string }>> {
-    return this.listOpenAICompatibleModels(baseURL ?? this.OLLAMA_DEFAULT_BASE_URL, 'ollama');
+    return this.listOpenAICompatibleModels(baseURL ?? PROVIDER_DEFAULT_BASE_URLS.ollama, 'ollama');
   }
 
   static async listOpenAIModels(apiKey: string): Promise<Array<{ id: string }>> {

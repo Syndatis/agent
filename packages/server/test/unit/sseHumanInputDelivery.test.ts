@@ -4,16 +4,10 @@ import { SSEStreamInstrumentation } from '../../src/instrumentation/SSEStreamIns
 import { WorkflowManager, type WorkflowExecution } from '../../src/services/WorkflowManager';
 
 /**
- * Regression for the HITL popup that never appeared.
- *
- * A workflow *session* registers its SSE client under a `sess_…` id, but the
- * per-execution instrumentation and the human-input handler key everything by
- * the `exec_…` execution id. So a targeted `emitToClient(executionId, …)`
- * looked the client up under the wrong key and silently dropped
- * `human_input_required`. The fix routes those targeted emits through
- * `emitToAll`, which is key-agnostic (the instrumentation belongs to a single
- * execution, so broadcasting reaches exactly that run's session client) — the
- * same path every agent-emitted event already takes.
+ * A workflow session registers its SSE client under its session id, while
+ * the run's instrumentation and the human-input handler key everything by
+ * the execution id. A run's events therefore go out on its own stream by
+ * broadcast, which reaches exactly that run's viewers.
  */
 function fakeRes() {
   const writes: string[] = [];
@@ -41,7 +35,7 @@ describe('SSEStreamInstrumentation — session-id vs execution-id delivery', () 
       execution,
     );
 
-    manager.emitToClient('exec_xyz', {
+    manager.emitToRun('exec_xyz', {
       type: 'human_input_required',
       data: { prompt: 'Log in?' },
     });

@@ -30,6 +30,53 @@ function serve(answers: Record<string, () => Response>): Sent[] {
 
 const client = () => new ServerClient({ baseUrl: 'http://agent.test', apiKey: 'k' });
 
+describe('ServerClient bodies', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('sends every JSON body as JSON, through its own routes and the shared client', async () => {
+    const types: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      if (String(input).endsWith('/api/sessions')) return jsonResponse({ sessionCookie: 'sid=1' });
+      if (typeof init?.body === 'string') types.push(new Headers(init.headers).get('content-type') ?? '(none)');
+      return jsonResponse({ sessionId: 's1', goal: null });
+    }));
+    await client().createSession({ type: 'chat' });
+    await client().sendMessage('s1', 'hi');
+    await client().setGoal('s1', { state: 'off' });
+    expect(types).toEqual(['application/json', 'application/json', 'application/json']);
+  });
+});
+
+describe('ServerClient links', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('moves deliverable and artifact links onto the address this client reached the server at', async () => {
+    const token = 'A'.repeat(32);
+    const own = (path: string) => `http://127.0.0.1:4040${path}`;
+    serve({
+      'GET /api/deliverables?sessionId=s1': () => jsonResponse({
+        folder: '/work/.synagent/deliverables', folderHref: '', folderUrl: own(`/api/deliverables/s1/${token}/`),
+        entries: [{ path: 'report.md', size: 1, modified: '', href: '', url: own(`/api/deliverables/s1/${token}/report.md`) }],
+      }),
+      'GET /api/artifacts/files?id=global%3Adash': () => jsonResponse({
+        id: 'global:dash', name: 'dash', href: '', url: own(`/api/artifacts/global:dash/${token}/`),
+        files: [{ path: 'index.html', size: 1, modified: '', href: '', url: 'https://example.com/elsewhere' }],
+      }),
+    });
+    const list = await client().listDeliverables('s1');
+    expect(list.entries[0].url).toBe(`http://agent.test/api/deliverables/s1/${token}/report.md`);
+    expect(list.folderUrl).toBe(`http://agent.test/api/deliverables/s1/${token}/`);
+    const files = await client().getArtifactFiles('global:dash');
+    expect(files.url).toBe(`http://agent.test/api/artifacts/global:dash/${token}/`);
+    // Not a link to the server: left as it is.
+    expect(files.files[0].url).toBe('https://example.com/elsewhere');
+  });
+});
+
 describe('ServerClient session routes', () => {
   afterEach(() => {
     vi.unstubAllGlobals();

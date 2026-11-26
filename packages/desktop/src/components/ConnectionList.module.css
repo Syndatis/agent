@@ -23,7 +23,7 @@
 }
 
 .createButton {
-  @apply bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white transition-colors disabled:opacity-50;
+  @apply bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-[var(--on-primary)] transition-colors disabled:opacity-50;
   padding: 5px 12px;
   border-radius: var(--radius-md);
   font-size: var(--fs-sm);
@@ -68,7 +68,7 @@
 }
 
 .emptyStateButton {
-  @apply bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white transition-colors;
+  @apply bg-[var(--primary)] hover:bg-[var(--primary-hover)] text-[var(--on-primary)] transition-colors;
   padding: 6px 14px;
   border-radius: var(--radius-md);
   font-size: var(--fs-base);
@@ -118,22 +118,8 @@
   min-width: 0;
 }
 
-.statusIcon {
-  width: 18px;
-  height: 18px;
-  margin-top: 1px;
-}
-
-.statusIconActive {
-  color: var(--success-text);
-}
-
 .statusIconInactive {
   color: var(--text-secondary);
-}
-
-.statusIconConnecting {
-  color: var(--warning);
 }
 
 .statusIconError {
@@ -187,7 +173,7 @@
 
 .providerLMStudio {
   background-color: var(--secondary-light);
-  color: var(--accent-color);
+  color: var(--primary);
 }
 
 .providerOllama {
@@ -336,7 +322,7 @@
 
 .connectionList::-webkit-scrollbar-thumb {
   background-color: var(--bg-tertiary);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
 }
 
 .connectionList::-webkit-scrollbar-thumb:hover {
@@ -344,7 +330,7 @@
 }
 /* A deactivated connection: kept, but nothing runs on it. */
 .connectionInactive { opacity: 0.6; }
-.inactiveBadge { margin-left: 6px; padding: 1px 6px; border-radius: var(--radius-sm); font-size: var(--fs-xs); font-weight: 600; vertical-align: middle; color: var(--text-secondary); background: var(--bg-tertiary, var(--bg-secondary)); border: 1px solid var(--border-color); }
+.inactiveBadge { margin-left: 6px; padding: 1px 6px; border-radius: var(--radius-sm); font-size: var(--fs-xs); font-weight: 600; vertical-align: middle; color: var(--text-secondary); background: var(--bg-tertiary); border: 1px solid var(--border-color); }
 
 /* A CLI connection (Claude Code, Codex): sign-in state, plan usage, sign-in. */
 .providerAgent { background-color: var(--secondary-light); color: var(--text-inverse); }
@@ -355,7 +341,7 @@
 .agentAuthBad { color: var(--error-text); }
 .agentButtons { display: flex; gap: 4px; flex-shrink: 0; }
 .agentButton { font: inherit; font-size: var(--fs-xs); padding: 2px 8px; border-radius: var(--radius-sm); border: 1px solid var(--border-color); background: var(--bg-primary); color: var(--text-secondary); cursor: pointer; white-space: nowrap; }
-.agentButton:hover:not(:disabled) { color: var(--text-primary); border-color: var(--border-hover, var(--border-color)); }
+.agentButton:hover:not(:disabled) { color: var(--text-primary); border-color: var(--border-hover); }
 .agentButton:disabled { opacity: 0.55; cursor: default; }
 .agentNote { color: var(--text-secondary); font-size: var(--fs-xs); overflow-wrap: anywhere; }
 .agentError { color: var(--error-text); background: var(--error-bg); border: 1px solid var(--error-border); border-radius: var(--radius-sm); padding: 4px 8px; font-size: var(--fs-xs); overflow-wrap: anywhere; }

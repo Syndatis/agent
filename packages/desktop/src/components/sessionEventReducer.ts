@@ -1,13 +1,16 @@
 /**
- * Desktop-local projection of session events.
+ * Desktop-local projection of session events: the workflow inspector.
  *
- * Transcript entries and nesting belong to @syndatis-agent/session-view. This
- * reducer owns only desktop inspector state: execution log, graph state,
- * workflow memory/params, human input, status, and output.
+ * Everything every surface shows (the transcript, the status, the question
+ * being asked, token usage, the goal, a workflow's output) belongs to
+ * @syndatis-agent/session-view. This reducer keeps only what the desktop
+ * inspector adds: the execution log, the graph's current and visited states,
+ * the state params and workflow memory, and the error banner.
  */
-import { describeToolCall, type HumanInputRequest, type SessionStatus } from '@syndatis-agent/session-view';
+import { describeToolCall, embeddedError, prettyEmitter } from '@syndatis-agent/session-view';
 
 import type { SessionEvent } from '../lib/api';
+import { prettyJson } from '../lib/format';
 
 import type { ExecutionMessage, ExecutionMessageType } from './ExecutionLog';
 
@@ -17,29 +20,9 @@ export interface SessionViewState {
   visitedStates: Set<string>;
   stateParams: Record<string, unknown>;
   memory: Record<string, string>;
-  awaitingInput: boolean;
-  humanInput: HumanInputRequest | null;
-  sending: boolean;
   error: string | null;
-  liveStatus: SessionStatus | null;
-  /** The server has said what the status is (end of replay, or a status event): a snapshot no longer overrides it. */
-  statusSettled: boolean;
-  tokenUsage: {
-    inputTokens: number;
-    outputTokens: number;
-    totalTokens: number;
-    maxContextSize: number | null;
-    percentage: number | null;
-    model?: string;
-    updatedAt: string;
-  } | null;
   /** First state-machine emitter; child events do not overwrite root panes. */
   rootEmitter: string | null;
-  workflowOutput: {
-    output: Record<string, unknown> | null;
-    successMessage: string | null;
-    raw: string;
-  } | null;
 }
 
 export function initialSessionViewState(): SessionViewState {
@@ -49,65 +32,15 @@ export function initialSessionViewState(): SessionViewState {
     visitedStates: new Set(),
     stateParams: {},
     memory: {},
-    awaitingInput: false,
-    humanInput: null,
-    sending: false,
     error: null,
-    liveStatus: null,
-    statusSettled: false,
-    tokenUsage: null,
     rootEmitter: null,
-    workflowOutput: null,
-  };
-}
-
-export function parseWorkflowResult(result: unknown): SessionViewState['workflowOutput'] {
-  if (result == null) return null;
-  const content =
-    typeof result === 'string'
-      ? result
-      : typeof (result as { content?: unknown }).content === 'string'
-        ? (result as { content: string }).content
-        : null;
-  if (!content) return null;
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(content);
-  } catch {
-    return { output: null, successMessage: null, raw: content };
-  }
-  if (!parsed || typeof parsed !== 'object') {
-    return { output: null, successMessage: null, raw: content };
-  }
-  const object = parsed as Record<string, unknown>;
-  return {
-    output: object.__output && typeof object.__output === 'object'
-      ? object.__output as Record<string, unknown>
-      : null,
-    successMessage: typeof object.__successMessage === 'string'
-      ? object.__successMessage
-      : null,
-    raw: content,
   };
 }
 
 export function seedSessionViewState(
   state: SessionViewState,
-  options: {
-    currentState?: string;
-    awaitingInput?: boolean;
-    result?: unknown;
-    status?: SessionStatus;
-  },
+  options: { currentState?: string },
 ): SessionViewState {
-  const terminalAlreadyArrived =
-    state.liveStatus === 'completed'
-    || state.liveStatus === 'error'
-    || state.liveStatus === 'interrupted';
-  // The stream may beat the snapshot: a status it already settled, or a run
-  // that already ended, is newer than what the snapshot says.
-  const status = terminalAlreadyArrived || state.statusSettled ? state.liveStatus : options.status ?? state.liveStatus;
   const currentState = options.currentState ?? state.currentState;
   return {
     ...state,
@@ -115,12 +48,6 @@ export function seedSessionViewState(
     visitedStates: currentState
       ? new Set([...state.visitedStates, currentState])
       : state.visitedStates,
-    awaitingInput: options.awaitingInput ?? state.awaitingInput,
-    workflowOutput: options.result !== undefined
-      ? parseWorkflowResult(options.result) ?? state.workflowOutput
-      : state.workflowOutput,
-    liveStatus: status,
-    sending: status === 'running',
   };
 }
 
@@ -131,23 +58,10 @@ function nextLogId(prefix = 'log'): string {
   return `${prefix}-${logSequence}`;
 }
 
-export function prettyEmitter(emitter: string): string {
-  const separator = emitter.lastIndexOf('__');
-  return separator >= 0 ? emitter.slice(separator + 2) : emitter;
-}
-
 function previewToolArgs(name: string | undefined, args: unknown): string | undefined {
   if (!args || typeof args !== 'object') return undefined;
   const object = args as Record<string, unknown>;
-  const flatten = (value: unknown): string => {
-    if (value == null) return '';
-    if (typeof value === 'string') return value;
-    try {
-      return JSON.stringify(value);
-    } catch {
-      return String(value);
-    }
-  };
+  const flatten = (value: unknown): string => prettyJson(value, { indent: 0 });
   const tool = (name ?? '').toLowerCase();
   let preview = '';
   if (tool === 'shell_exec' || tool === 'execute_shell_command') preview = flatten(object.command);
@@ -218,21 +132,29 @@ function toolLog(
   const result = error ?? data.result ?? data.output ?? data.content;
   if (index >= 0) {
     const next = [...execLog];
+    const row = next[index];
+    const rowArgs = row.args ?? args;
+    // With its result a call can be labelled better (a TODO change, a refused write).
+    const description = describeToolCall(row.toolName, rowArgs, { result }) ?? row.description;
     next[index] = {
-      ...next[index],
-      args: next[index].args ?? args,
+      ...row,
+      args: rowArgs,
       result,
       resultStatus: error == null ? 'done' : 'error',
-      agent: next[index].agent ?? agent,
+      agent: row.agent ?? agent,
+      description,
+      content: description ?? row.content,
     };
     return next;
   }
   const toolName = String(name ?? 'tool');
+  const description = describeToolCall(toolName, args, { result });
   return [...execLog, {
     id: String(id ?? nextLogId('tool')),
     timestamp: event.timestamp ? new Date(event.timestamp) : new Date(),
     type: 'tool-call',
-    content: describeToolCall(toolName, args) ?? toolName,
+    content: description ?? toolName,
+    description,
     toolPair: true,
     toolName,
     args,
@@ -241,6 +163,19 @@ function toolLog(
     preview: previewToolArgs(toolName, args),
     agent,
   }];
+}
+
+/** A Foreach's X-of-Y progress names its worker in `state`: it is not a transition. */
+function isForeachProgress(data: Record<string, any>): boolean {
+  return data.event === 'foreach_progress';
+}
+
+/** The text of an `agent_response`: a state machine sends `output`, an agent `response`, a delegating agent `result`. */
+function agentResponseText(data: Record<string, any>): string {
+  for (const key of ['output', 'response', 'result', 'content']) {
+    if (typeof data[key] === 'string') return data[key];
+  }
+  return '';
 }
 
 function eventLogEntry(event: SessionEvent, rootEmitter: string | null): ExecutionMessage | null {
@@ -264,6 +199,11 @@ function eventLogEntry(event: SessionEvent, rootEmitter: string | null): Executi
         details: data,
       });
     }
+    if (isForeachProgress(data)) {
+      if (typeof data.state !== 'string' || typeof data.completed !== 'number') return null;
+      const total = typeof data.total === 'number' ? ` of ${data.total}` : '';
+      return make('info', `${data.state}: ${data.completed}${total} done`);
+    }
     const next = data.toState ?? data.currentState ?? data.state;
     if (typeof next !== 'string' || !next) return null;
     const delegated = event.emitter && rootEmitter && event.emitter !== rootEmitter;
@@ -279,8 +219,8 @@ function eventLogEntry(event: SessionEvent, rootEmitter: string | null): Executi
     return make('error', String(data.error ?? data.message ?? 'Session error'));
   }
   if (event.type === 'agent_response') {
-    const content = typeof data.content === 'string' ? data.content : '';
-    const embedded = embeddedAgentError(content);
+    const content = agentResponseText(data);
+    const embedded = embeddedError(content);
     if (embedded) return make('error', embedded);
     return content ? make('llm-response', content) : null;
   }
@@ -295,19 +235,6 @@ function eventLogEntry(event: SessionEvent, rootEmitter: string | null): Executi
   return null;
 }
 
-function embeddedAgentError(content: string): string | undefined {
-  if (!content) return undefined;
-  try {
-    const parsed = JSON.parse(content) as Record<string, unknown>;
-    for (const key of ['__error', 'errorMessage', 'errorSummary']) {
-      if (typeof parsed[key] === 'string' && parsed[key]) return parsed[key] as string;
-    }
-  } catch {
-    // Plain assistant content is not an error.
-  }
-  return undefined;
-}
-
 export function applySessionEvent(state: SessionViewState, event: SessionEvent): SessionViewState {
   const data = (event.data ?? {}) as Record<string, any>;
   const pairedLog = toolLog(state.execLog, event, state.rootEmitter);
@@ -315,22 +242,25 @@ export function applySessionEvent(state: SessionViewState, event: SessionEvent):
   const execLog = pairedLog ?? (standaloneLog ? [...state.execLog, standaloneLog] : state.execLog);
 
   switch (event.type) {
-    case 'session_status':
-      return { ...state, execLog, liveStatus: data.status, sending: data.status === 'running', statusSettled: true };
-    // The end of the server's replay carries the session's actual status: a
-    // replayed log alone cannot (a failed turn's error is not stored).
-    case 'replay_complete':
-      return typeof data.status === 'string'
-        ? { ...state, liveStatus: data.status as SessionStatus, sending: data.status === 'running', statusSettled: true }
-        : state;
-    case 'message_user':
-    case 'token':
-    case 'reasoning_token':
-      return { ...state, execLog, sending: true };
-    case 'message_assistant':
-      return { ...state, execLog, sending: false };
+    case 'agent_start': {
+      // The run's own agent starts first and nothing transitions into its
+      // initial state; a worker or sub-workflow starting later is a child.
+      const rootEmitter = state.rootEmitter ?? event.emitter ?? null;
+      const initial = typeof data.initialState === 'string' ? data.initialState : '';
+      if (!initial || (event.emitter && rootEmitter && event.emitter !== rootEmitter)) {
+        return { ...state, execLog, rootEmitter };
+      }
+      return {
+        ...state,
+        execLog,
+        rootEmitter,
+        currentState: initial,
+        visitedStates: new Set([...state.visitedStates, initial]),
+      };
+    }
     case 'state_changed':
     case 'agent_progress': {
+      if (isForeachProgress(data)) return { ...state, execLog };
       const next = data.toState ?? data.currentState ?? data.state;
       const rootEmitter = state.rootEmitter ?? (typeof next === 'string' ? event.emitter ?? null : null);
       const delegated = event.emitter && rootEmitter && event.emitter !== rootEmitter;
@@ -359,31 +289,6 @@ export function applySessionEvent(state: SessionViewState, event: SessionEvent):
       return data.params && typeof data.params === 'object'
         ? { ...state, execLog, stateParams: data.params }
         : { ...state, execLog };
-    case 'token_usage_updated': {
-      if (data.kind === 'calibration_sample' || !data.usage || typeof data.usage !== 'object') {
-        return { ...state, execLog };
-      }
-      const inputTokens = Number(data.usage.inputTokens ?? 0);
-      const outputTokens = Number(data.usage.outputTokens ?? 0);
-      const totalTokens = Number(data.usage.totalTokens ?? inputTokens + outputTokens);
-      const maxContextSize = typeof data.maxContextSize === 'number' && data.maxContextSize > 0
-        ? data.maxContextSize
-        : null;
-      const percentage = typeof data.usagePercent === 'number'
-        ? data.usagePercent
-        : maxContextSize ? Math.min(100, totalTokens / maxContextSize * 100) : null;
-      return { ...state, execLog, tokenUsage: {
-        inputTokens,
-        outputTokens,
-        totalTokens,
-        maxContextSize,
-        percentage,
-        ...(typeof data.usage.model === 'string' ? { model: data.usage.model } : {}),
-        updatedAt: typeof data.usage.timestamp === 'string'
-          ? data.usage.timestamp
-          : new Date().toISOString(),
-      } };
-    }
     case 'tool_call_finished': {
       const name = data.toolCall?.name ?? data.name;
       const args = data.toolCall?.arguments ?? data.arguments;
@@ -397,59 +302,20 @@ export function applySessionEvent(state: SessionViewState, event: SessionEvent):
       else memory[key] = typeof args.value === 'string' ? args.value : JSON.stringify(args.value);
       return { ...state, execLog, memory };
     }
-    case 'human_input_required':
-      return { ...state, execLog, awaitingInput: true, sending: false, liveStatus: 'waiting-input', humanInput: {
-        prompt: String(data.prompt ?? 'Input required'),
-        options: Array.isArray(data.options) ? data.options : [],
-        executionId: typeof data.executionId === 'string' ? data.executionId : '',
-      } };
-    case 'human_input_received':
-      return { ...state, execLog, awaitingInput: false, humanInput: null, liveStatus: 'running' };
     case 'workflow_started':
-      return { ...state, execLog, liveStatus: 'running', sending: true, error: null };
+      return { ...state, execLog, error: null };
     case 'workflow_interrupted':
-      return {
-        ...state,
-        execLog,
-        liveStatus: 'interrupted',
-        sending: false,
-        awaitingInput: false,
-        humanInput: null,
-        error: typeof data.reason === 'string' ? data.reason : state.error,
-      };
-    case 'workflow_completed':
-    case 'done':
-      return {
-        ...state,
-        execLog,
-        liveStatus: 'completed',
-        sending: false,
-        awaitingInput: false,
-        humanInput: null,
-        workflowOutput: data.result !== undefined
-          ? parseWorkflowResult(data.result) ?? state.workflowOutput
-          : state.workflowOutput,
-      };
+      return { ...state, execLog, error: typeof data.reason === 'string' ? data.reason : state.error };
     case 'error':
     case 'workflow_failed':
-      return {
-        ...state,
-        execLog,
-        liveStatus: 'error',
-        sending: false,
-        awaitingInput: false,
-        humanInput: null,
-        error: String(data.error ?? data.message ?? 'Session error'),
-      };
+      return { ...state, execLog, error: String(data.error ?? data.message ?? 'Session error') };
     case 'agent_response': {
       const delegated = event.emitter && state.rootEmitter && event.emitter !== state.rootEmitter;
       if (delegated) return { ...state, execLog };
-      const embedded = embeddedAgentError(typeof data.content === 'string' ? data.content : '');
-      return embedded
-        ? { ...state, execLog, liveStatus: 'error', sending: false, error: embedded }
-        : { ...state, execLog, sending: false };
+      const embedded = embeddedError(agentResponseText(data));
+      return embedded ? { ...state, execLog, error: embedded } : { ...state, execLog };
     }
     default:
-      return { ...state, execLog };
+      return execLog === state.execLog ? state : { ...state, execLog };
   }
 }

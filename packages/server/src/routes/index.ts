@@ -25,13 +25,13 @@ import { createHardwareQueueRouter } from './hardwareQueueRoutes.js';
 import { createKnowledgeRouter } from './knowledgeRoutes.js';
 import { createMcpServersRouter } from './mcpServersRoutes.js';
 import { createModelRouter } from './modelRoutes.js';
+import { createPermissionsRouter } from './permissionsRoutes.js';
 import { createPersonasRouter } from './personasRoutes.js';
 import { createPluginsRouter } from './pluginsRoutes.js';
 import { createProjectFilesRouter } from './projectFilesRoutes.js';
 import { createPromptsRouter } from './promptsRoutes.js';
 import { createSelfImprovementRouter } from './selfImprovementRoutes.js';
 import { createSessionsRouter } from './sessionsRoutes.js';
-import { createStateMachinesRouter } from './stateMachinesRoutes.js';
 import { createStreamTicketsRouter } from './streamTickets.js';
 import { createSystemRouter } from './systemRoutes.js';
 import { createTodosRouter } from './todosRoutes.js';
@@ -58,7 +58,7 @@ export interface MountRoutesOptions {
 }
 
 /**
- * Attach the HTTP routes that replace electron-app IPC handlers.
+ * Attach the REST and SSE routes.
  *
  * Each domain router is mounted under its own prefix. Stateless routers
  * are constructed here; stateful ones (e.g. sessions) receive their
@@ -72,6 +72,7 @@ export function mountRoutes(app: Application, options: MountRoutesOptions): void
   app.use('/api/connections', createAgentConnectionsRouter());
   app.use('/api/connections', createConnectionsRouter());
   app.use('/api/executors', createExecutorRouter());
+  app.use('/api/permissions', createPermissionsRouter(options.sessionManager));
   app.use('/api/personas', createPersonasRouter());
   app.use('/api/mcp-servers', createMcpServersRouter());
   app.use('/api/plugins', createPluginsRouter());
@@ -83,7 +84,6 @@ export function mountRoutes(app: Application, options: MountRoutesOptions): void
   app.use('/api/stream-tickets', createStreamTicketsRouter());
   app.use('/api/models', createModelRouter());
   app.use('/api/prompts', createPromptsRouter());
-  app.use('/api/state-machines', createStateMachinesRouter());
   app.use('/api/workflows', createWorkflowsRouter());
   app.use('/api/workflow-editor', createWorkflowEditorRouter(options.sessionManager));
   app.use('/api/agent-sessions', createSessionsRouter(options.sessionManager));
@@ -100,7 +100,7 @@ export function mountRoutes(app: Application, options: MountRoutesOptions): void
   app.use('/api/tasks', createTasksRouter(options.chatHistoryStore, options.todos, scopeDeletion));
   app.use(
     '/api/chat-history',
-    createChatHistoryRouter(options.chatHistoryStore, options.sessionManager),
+    createChatHistoryRouter(options.chatHistoryStore, options.sessionManager, options.sessionStore),
   );
   app.use('/api/workflow-history', createWorkflowHistoryRouter(options.sessionStore));
 }

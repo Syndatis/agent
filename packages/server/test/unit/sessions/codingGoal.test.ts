@@ -90,7 +90,7 @@ describe("Claude Code's transcript", () => {
     expect(claudeGoalFromStatus(null, { condition, met: false, failed: true }, NOW)).toBeNull();
     const current = goal({ agent: 'claude-code' });
     expect(claudeGoalFromStatus(current, { condition, met: false, reason: 'not yet' }, NOW)).toBe(current);
-    expect(claudeTranscriptPath('/devel/x.y/z', 'abc')).toMatch(/projects\/-devel-x-y-z\/abc\.jsonl$/);
+    expect(claudeTranscriptPath('/work/x.y/z', 'abc')).toMatch(/projects\/-work-x-y-z\/abc\.jsonl$/);
   });
 
   it('a stop check sending the agent back is told apart from other messages', () => {

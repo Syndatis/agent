@@ -6,6 +6,7 @@ import type { BufferedEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { improvementStages, IMPROVEMENT_RULES, type SelfImprovementRequest } from '../services/self-improvement.js';
+import { storedTimeMs } from '../services/sqlite-time.js';
 
 import { CodingSession } from './CodingSession.js';
 import { EventJournal, SESSION_MEMORY_BYTES, SESSION_MEMORY_EVENTS } from './event-journal.js';
@@ -26,7 +27,7 @@ export interface ImprovementProgress {
   reports: Array<{ stage: string; sessionId: string; report: string; error?: string }>;
 }
 
-export interface ImprovementSeed {
+interface ImprovementSeed {
   progress: ImprovementProgress;
   messages: SessionMessage[];
   status?: SessionStatus;
@@ -59,7 +60,8 @@ export class SelfImprovementSession extends Session {
     this.messages = seed?.messages ?? [];
     this.initialized = !!seed;
     this._status = seed?.status === 'running' || seed?.status === 'waiting-input' ? 'interrupted' : seed?.status ?? 'idle';
-    if (seed?.createdAt) this.createdAt.setTime(Date.parse(seed.createdAt.includes('T') ? seed.createdAt : seed.createdAt.replace(' ', 'T') + 'Z'));
+    const created = storedTimeMs(seed?.createdAt);
+    if (created) this.createdAt.setTime(created);
     this.journal = new EventJournal(history, id, this.sseInstrumentation);
     this.sseInstrumentation.attachJournal(this.journal);
     if (seed?.events.length) this.sseInstrumentation.importLog(seed.events, { persisted: true });

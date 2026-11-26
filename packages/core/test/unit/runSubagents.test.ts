@@ -1,11 +1,4 @@
-/**
- * `run_subagents`: several independent assignments at once, read-only.
- *
- * From the audit of two weeks of sessions: 125 of 155 delegations started
- * within a minute of the previous one finishing, and the knowledge-base
- * sweeps were chains of 4 to 15 independent per-subsystem analyses — 5.8 h
- * one after another, about 2.4 h three at a time.
- */
+/** `run_subagents`: several independent assignments at once, read-only. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const runs: Array<{ personaId: string; instruction: string; readOnly?: boolean; started: number; ended?: number }> = [];
@@ -26,6 +19,7 @@ vi.mock('../../src/agents/persona-subagent.js', () => ({
     inFlight -= 1;
     run.ended = Date.now();
     if (opts.instruction.includes('fail')) return { ok: false, persona: opts.personaId, error: 'gave up', turns: 1 };
+    if (opts.instruction.includes('throw')) throw new Error('persona file no longer parses');
     return { ok: true, persona: opts.personaId, report: `report on ${opts.instruction}`, turns: 2 };
   }),
 }));
@@ -75,6 +69,14 @@ describe('run_subagents', () => {
     expect(out.ok).toBe(true);
     expect(out.results[0]).toMatchObject({ ok: true });
     expect(out.results[1]).toMatchObject({ ok: false, error: 'gave up' });
+  });
+
+  it('keeps the other reports when one assignment throws', async () => {
+    const out = await runTool({ tasks: [task('fine'), task('throw now'), task('also fine')] });
+    expect(out.ok).toBe(true);
+    expect(out.results[0]).toMatchObject({ ok: true, report: 'report on fine' });
+    expect(out.results[1]).toMatchObject({ ok: false, persona: 'researcher', error: 'persona file no longer parses' });
+    expect(out.results[2]).toMatchObject({ ok: true, report: 'report on also fine' });
   });
 
   it('is only as wide as the narrowest connection involved', async () => {

@@ -3,11 +3,10 @@ import { describe, expect, test, vi } from 'vitest';
 import { ChatWorkflowRunner } from '../../../src/sessions/ChatWorkflowRunner.js';
 
 /**
- * Report-extraction contract. The postmortem finding: the runner used the
- * LAST agent message as the report, so a closing pleasantry ("The analysis
- * is complete.") beat the workflow's actual composed report — all four
- * researcher reports in the audiogen session were lost this way. The
- * workflow's DECLARED result (End-state output params) must win.
+ * Report-extraction contract. Taking the LAST agent message as the report
+ * lets a closing pleasantry ("The analysis is complete.") beat the
+ * workflow's actual composed report, so the workflow's DECLARED result
+ * (End-state output params) must win.
  */
 
 function fakeManager(overrides: Partial<Record<string, any>> = {}) {

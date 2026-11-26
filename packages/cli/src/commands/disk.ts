@@ -7,12 +7,13 @@
  *   disk config [options]    change settings (only the ones given)
  *   disk cleanup [device]    start a cleanup now (of the fullest disk without a device)
  */
+import type { DiskConfigPatch } from '@syndatis-agent/api-client';
+import { RECLAIM_KINDS, type ReclaimKind } from '@syndatis-agent/core/services/disk-space';
 import chalk from 'chalk';
 import { Command } from 'commander';
 
 import { clientFor, print, runAction, withServerOptions, type ServerOptions } from '../lib/server-command.js';
 import { formatDisk } from '../lib/views.js';
-import { RECLAIM_KINDS, type DiskConfigPatch, type ReclaimKind } from '../lib/wire-types.js';
 
 export interface DiskConfigOptions {
   enable?: boolean;

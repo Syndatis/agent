@@ -38,9 +38,10 @@ export interface WorkflowExecutionRow {
   title?: string | null;
   updatedAt?: string | null;   // ISO-8601 — set every time the row is touched
   /**
-   * Opt-in transcript logging: when true the execution appends every
-   * instrumentation event to ~/.synagent/logs/<executionId>/transcript.jsonl.
-   * Persisted so a server-restart resume keeps logging to the same file.
+   * Whether the execution appends every instrumentation event to
+   * ~/.synagent/logs/<executionId>/transcript.jsonl (on unless the run was
+   * started with `logToFile: false`). Persisted so a resume after a restart
+   * keeps logging to the same file.
    */
   logToFile?: boolean | null;
   /** The project and task this run is filed under; see the workspace registry. */
@@ -92,7 +93,7 @@ export interface ExternalSessionRow {
 
 /**
  * Session store backed by the same SQLite database that holds API keys.
- * Creates and owns three tables:
+ * Creates and owns two tables:
  *  - workflow_executions   (native, full snapshot)
  *  - external_sessions     (claude-code / opencode, pointer only)
  */
@@ -243,7 +244,7 @@ export class SessionStore {
   public async updateWorkflowStatus(
     executionId: string,
     fields: Partial<Pick<WorkflowExecutionRow,
-      'status' | 'currentState' | 'result' | 'error' | 'endTime' | 'agentSnapshot' | 'title'>>,
+      'status' | 'currentState' | 'result' | 'error' | 'endTime' | 'agentSnapshot' | 'title' | 'projectId' | 'taskId'>>,
   ): Promise<void> {
     const sets: string[] = [];
     const values: unknown[] = [];
@@ -254,6 +255,8 @@ export class SessionStore {
     if (fields.endTime !== undefined)       { sets.push('end_time = ?');       values.push(fields.endTime); }
     if (fields.agentSnapshot !== undefined) { sets.push('agent_snapshot = ?'); values.push(fields.agentSnapshot); }
     if (fields.title !== undefined)         { sets.push('title = ?');          values.push(fields.title); }
+    if (fields.projectId !== undefined)     { sets.push('project_id = ?');     values.push(fields.projectId); }
+    if (fields.taskId !== undefined)        { sets.push('task_id = ?');        values.push(fields.taskId); }
     if (sets.length === 0) return;
     sets.push('updated_at = ?');
     values.push(new Date().toISOString());
@@ -261,30 +264,6 @@ export class SessionStore {
     await this.db.run(
       `UPDATE workflow_executions SET ${sets.join(', ')} WHERE execution_id = ?`,
       ...values,
-    );
-  }
-
-  /**
-   * Persist the latest agent.toJSON() snapshot for a running workflow.
-   * Called on each state-change event and on cancel, so a server restart
-   * can rebuild the StateMachineAgent at (or very close to) the state
-   * it was in when the process went away.
-   */
-  public async setWorkflowAgentSnapshot(executionId: string, snapshot: string): Promise<void> {
-    await this.db.run(
-      `UPDATE workflow_executions SET agent_snapshot = ?, updated_at = ? WHERE execution_id = ?`,
-      snapshot,
-      new Date().toISOString(),
-      executionId,
-    );
-  }
-
-  public async setWorkflowTitle(executionId: string, title: string): Promise<void> {
-    await this.db.run(
-      `UPDATE workflow_executions SET title = ?, updated_at = ? WHERE execution_id = ?`,
-      title,
-      new Date().toISOString(),
-      executionId,
     );
   }
 
@@ -351,8 +330,10 @@ export class SessionStore {
     return rows.map((row) => ({ ...row, error: Boolean(row.error) }));
   }
 
-  public async deleteWorkflow(executionId: string): Promise<void> {
-    await this.db.run(`DELETE FROM workflow_executions WHERE execution_id = ?`, executionId);
+  /** True when a row was deleted. */
+  public async deleteWorkflow(executionId: string): Promise<boolean> {
+    const result = await this.db.run(`DELETE FROM workflow_executions WHERE execution_id = ?`, executionId);
+    return (result.changes ?? 0) > 0;
   }
 
   private mapWorkflowRow(r: any): WorkflowExecutionRow {
@@ -431,14 +412,6 @@ export class SessionStore {
     return row ? this.mapExternalRow(row) : null;
   }
 
-  public async listExternalSessionsByAgent(agentId: string): Promise<ExternalSessionRow[]> {
-    const rows = await this.db.all<any[]>(
-      `SELECT * FROM external_sessions WHERE agent_id = ? ORDER BY last_activity DESC`,
-      agentId,
-    );
-    return rows.map(r => this.mapExternalRow(r));
-  }
-
   public async listExternalSessionsByType(
     agentType: 'claude-code' | 'opencode',
   ): Promise<ExternalSessionRow[]> {
@@ -447,10 +420,6 @@ export class SessionStore {
       agentType,
     );
     return rows.map(r => this.mapExternalRow(r));
-  }
-
-  public async deleteExternalSession(instanceId: string): Promise<void> {
-    await this.db.run(`DELETE FROM external_sessions WHERE instance_id = ?`, instanceId);
   }
 
   private mapExternalRow(r: any): ExternalSessionRow {
@@ -465,5 +434,3 @@ export class SessionStore {
     };
   }
 }
-
-export default SessionStore;

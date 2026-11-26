@@ -11,10 +11,11 @@
  * process cannot interleave one; the file is re-read whenever it changes on
  * disk, so a hand edit takes effect at the next turn.
  */
-import fs from 'node:fs';
 import path from 'node:path';
 
 import { FileService } from './FileService.js';
+import { slugOf } from './ids.js';
+import { JsonFileStore } from './json-store.js';
 import { getWorkspaceRegistry } from './workspace/index.js';
 
 export interface Rule {
@@ -32,6 +33,7 @@ export type RuleTarget = { scope: 'global' } | { scope: 'project'; projectId: st
 
 interface RulesFile {
   global: Rule[];
+  /** Keyed by project id, with no prototype: a project may be named "constructor". */
   projects: Record<string, Rule[]>;
 }
 
@@ -45,13 +47,16 @@ export const RULES_PROMPT_CAP = 12_000;
 const RULES_TAG = '<user-rules>';
 
 export class RulesStore {
-  private cache: { mtimeMs: number; size: number; data: RulesFile } | null = null;
+  private readonly file: JsonFileStore<RulesFile>;
 
-  constructor(private readonly filePath: string = defaultRulesPath()) {}
+  constructor(filePath: string = defaultRulesPath()) {
+    this.file = new JsonFileStore(filePath, { normalise, clone, action: 'changing rules', damagedReadsEmpty: true });
+  }
 
   list(target: RuleTarget): Rule[] {
     const data = this.read();
-    return [...(target.scope === 'global' ? data.global : data.projects[target.projectId] ?? [])];
+    if (target.scope === 'global') return [...data.global];
+    return Object.hasOwn(data.projects, target.projectId) ? [...data.projects[target.projectId]] : [];
   }
 
   /** Projects that have rules of their own. */
@@ -71,7 +76,7 @@ export class RulesStore {
     if (text.length > MAX_RULE_CHARS) {
       throw new Error(`A rule is at most ${MAX_RULE_CHARS} characters (this one is ${text.length}); split it.`);
     }
-    const data = this.read({ forWrite: true });
+    const data = this.file.readForWrite();
     const rules = listOf(data, target);
     const wanted = input.id?.trim() ? slug(input.id) : undefined;
     const now = new Date().toISOString();
@@ -90,70 +95,38 @@ export class RulesStore {
       rule = { id, text, createdAt: now, updatedAt: now, ...(input.by ? { updatedBy: input.by } : {}) };
       rules.push(rule);
     }
-    this.write(data);
+    this.file.write(data);
     return { rule: { ...rule }, created: !existing };
   }
 
   /** Remove the rule named `id`; undefined when there is none. */
   remove(target: RuleTarget, id: string): Rule | undefined {
-    const data = this.read({ forWrite: true });
+    const data = this.file.readForWrite();
     const rules = listOf(data, target);
     const at = rules.findIndex((r) => r.id === slug(id));
     if (at < 0) return undefined;
     const [removed] = rules.splice(at, 1);
-    this.write(data);
+    this.file.write(data);
     return removed;
   }
 
   /** Drop a deleted project's rules, so a project recreated under its name starts clean. */
   removeProject(projectId: string): number {
-    const data = this.read({ forWrite: true });
-    const count = data.projects[projectId]?.length ?? 0;
-    if (!(projectId in data.projects)) return 0;
+    const data = this.file.readForWrite();
+    if (!Object.hasOwn(data.projects, projectId)) return 0;
+    const count = data.projects[projectId].length;
     delete data.projects[projectId];
-    this.write(data);
+    this.file.write(data);
     return count;
   }
 
   /**
-   * The file as it is now. A file that does not parse reads as empty for a
-   * prompt, but refuses a write: writing would replace the user's rules.
+   * The file as it is now, re-read whenever it changes on disk. A file that
+   * does not parse reads as empty for a prompt, but refuses a write: writing
+   * would replace the user's rules.
    */
-  private read(options: { forWrite?: boolean } = {}): RulesFile {
-    let stat: fs.Stats;
-    try {
-      stat = fs.statSync(this.filePath);
-    } catch {
-      this.cache = null;
-      return { global: [], projects: {} };
-    }
-    if (this.cache && this.cache.mtimeMs === stat.mtimeMs && this.cache.size === stat.size) {
-      return clone(this.cache.data);
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
-    } catch (err) {
-      if (options.forWrite) {
-        throw new Error(
-          `${this.filePath} is not valid JSON (${err instanceof Error ? err.message : String(err)}); ` +
-            'fix or move it before changing rules.',
-        );
-      }
-      return { global: [], projects: {} };
-    }
-    const data = normalise(parsed);
-    this.cache = { mtimeMs: stat.mtimeMs, size: stat.size, data };
-    return clone(data);
-  }
-
-  private write(data: RulesFile): void {
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    const tmp = `${this.filePath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
-    fs.renameSync(tmp, this.filePath);
-    const stat = fs.statSync(this.filePath);
-    this.cache = { mtimeMs: stat.mtimeMs, size: stat.size, data: clone(data) };
+  private read(): RulesFile {
+    return this.file.read();
   }
 }
 
@@ -164,23 +137,23 @@ function defaultRulesPath(): string {
 
 function listOf(data: RulesFile, target: RuleTarget): Rule[] {
   if (target.scope === 'global') return data.global;
-  data.projects[target.projectId] ??= [];
+  if (!Object.hasOwn(data.projects, target.projectId)) data.projects[target.projectId] = [];
   return data.projects[target.projectId];
 }
 
 /** A readable id: lowercase words joined by dashes. */
 function slug(value: string): string {
-  const id = value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 40)
-    .replace(/-+$/g, '');
-  return id || 'rule';
+  return slugOf(value, { maxLength: 40, fallback: 'rule' });
+}
+
+function copyRules(rules: Rule[]): Rule[] {
+  return rules.map((rule) => ({ ...rule }));
 }
 
 function clone(data: RulesFile): RulesFile {
-  return JSON.parse(JSON.stringify(data)) as RulesFile;
+  const projects = Object.create(null) as Record<string, Rule[]>;
+  for (const [id, rules] of Object.entries(data.projects)) projects[id] = copyRules(rules);
+  return { global: copyRules(data.global), projects };
 }
 
 function normalise(raw: unknown): RulesFile {
@@ -198,7 +171,7 @@ function normalise(raw: unknown): RulesFile {
             ...(typeof r.updatedBy === 'string' ? { updatedBy: r.updatedBy } : {}),
           }))
       : [];
-  const projects: Record<string, Rule[]> = {};
+  const projects = Object.create(null) as Record<string, Rule[]>;
   if (obj.projects && typeof obj.projects === 'object') {
     for (const [id, list] of Object.entries(obj.projects as Record<string, unknown>)) projects[id] = rules(list);
   }

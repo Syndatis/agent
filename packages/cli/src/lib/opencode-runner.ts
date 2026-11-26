@@ -11,6 +11,20 @@ import chalk from 'chalk';
 
 import type { ChatOptions, ChatResult } from '../types/index.js';
 
+import { terminalSafe } from './terminal-safe.js';
+
+/** The session an OpenCode event belongs to, when it names one. */
+export function eventSessionId(props: any): string | undefined {
+  return props?.sessionID ?? props?.part?.sessionID ?? props?.info?.sessionID;
+}
+
+/** The text an event adds to the answer: a delta of a text part (newer and older servers). */
+export function textDelta(type: string, props: any): string | undefined {
+  if (type === 'message.part.delta' && props?.field === 'text' && typeof props.delta === 'string') return props.delta;
+  if (type === 'message.part.updated' && props?.part?.type === 'text' && typeof props.delta === 'string') return props.delta;
+  return undefined;
+}
+
 interface ProviderInfo {
   id: string;
   models: Record<string, { id: string; providerID: string; name: string }>;
@@ -145,8 +159,14 @@ export class OpenCodeRunner {
       };
       if (modelSpec) promptBody.model = modelSpec;
 
-      // Subscribe to events FIRST (before sending prompt)
-      const eventResult = await client.event.subscribe();
+      // Subscribe to events FIRST (before sending prompt). The subscription
+      // is aborted once the answer is in, so the loop below ends.
+      const events = new AbortController();
+      const eventResult = await client.event.subscribe({ signal: events.signal });
+      const ours = (props: any) => {
+        const id = eventSessionId(props);
+        return id === undefined || id === this.ocSessionId;
+      };
       let seenThinking = false;
       let seenResponse = false;
       let seenCompletion = false;
@@ -158,12 +178,15 @@ export class OpenCodeRunner {
           for await (const evt of eventResult.stream) {
             const evtType = (evt as any).type;
             const props = (evt as any).properties;
+            // A server given with --server-url is shared: only this session's events count.
+            if (!ours(props)) continue;
 
             // Track text for streaming
-            if (evtType === 'message.part.delta' && props?.field === 'text' && props?.delta) {
-              accumulatedText += props.delta;
+            const delta = textDelta(evtType, props);
+            if (delta) {
+              accumulatedText += delta;
               if (!quiet && !verbose) {
-                process.stdout.write(props.delta);
+                process.stdout.write(terminalSafe(delta));
               }
             }
 
@@ -194,8 +217,7 @@ export class OpenCodeRunner {
               if (evtType === 'server.heartbeat') continue;
             }
 
-            // Stop on idle or timeout
-            if (evtType === 'session.idle' || Date.now() - startTime > 30000) break;
+            if (evtType === 'session.idle') break;
           }
         } catch { /* stream may close */ }
       })();
@@ -208,8 +230,9 @@ export class OpenCodeRunner {
         body: promptBody as any,
       });
 
-      // Wait briefly for events to finish (or give up after 2s)
+      // Let the last events arrive (2 s at most), then end the subscription.
       await Promise.race([eventPromise, new Promise(resolve => setTimeout(resolve, 2000))]);
+      events.abort();
 
       if (promptResult.error) {
         return { success: false, resultText: '', sessionId: this.ocSessionId, error: String(promptResult.error), duration: Date.now() - startTime };
@@ -240,9 +263,10 @@ export class OpenCodeRunner {
 
       // Final output
       if (!quiet) {
-        if (resultText && !accumulatedText && verbose) {
+        if (resultText && (verbose || !accumulatedText)) {
+          // Verbose mode streams events, not text; and a run may stream nothing.
           out('');
-          out(resultText);
+          out(terminalSafe(resultText));
         }
         if (verbose) {
           out(`${TREE.last}✅ done`);
@@ -250,7 +274,7 @@ export class OpenCodeRunner {
           if (response?.info?.cost > 0) out((`  cost: $${response.info.cost.toFixed(4)}`));
           out((`  duration: ${Date.now() - startTime}ms`));
         }
-        if (!verbose && !accumulatedText) out('');
+        if (!verbose && accumulatedText) out('');
       }
 
       return { success: true, resultText, sessionId: this.ocSessionId, duration: Date.now() - startTime };

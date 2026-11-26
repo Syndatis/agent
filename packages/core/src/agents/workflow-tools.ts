@@ -17,9 +17,9 @@
 
 import type { LLMExecutor, Tool, ToolParameter } from '../classes/LLMExecutor.js';
 import type { Instrumentation } from '../lib/instrumentation.js';
-import { saveReportFiles } from '../lib/report-files.js';
 import type { StateGraphConfig, WorkflowParameter } from '../types/state-machine.js';
 
+import { packageReport, runReport } from './workflow-report.js';
 import {
   makeOnePassInputHandler,
   spawnWorkflowOnExecutor,
@@ -91,10 +91,6 @@ function toolNameFor(workflowId: string): string {
   const slug = workflowId.replace(/[^a-zA-Z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
   return `run_${slug || 'workflow'}`;
 }
-
-/** Reports longer than this are truncated inline; the file has the full text. */
-const INLINE_REPORT_CAP = 16_000;
-
 
 /** Map a workflow param type onto a JSON-schema tool-param type. */
 function toolParamType(t: WorkflowParameter['type']): string {
@@ -201,20 +197,9 @@ export function createWorkflowTools(
           const r = await ctx.runWorkflow({ workflowId, inputs, request, iterative });
           if (!r.ok) return JSON.stringify({ ok: false, error: r.error });
 
-          const report = r.report ?? '';
-          const saved = saveReportFiles(report, workflowId, ctx.workingDirectory, args.save_report_to);
-          const inline =
-            report.length > INLINE_REPORT_CAP
-              ? `${report.slice(0, INLINE_REPORT_CAP)}\n\n…[truncated — full report saved to ${saved.requestedPath ?? saved.autoPath ?? 'nowhere (no project directory)'}]`
-              : report;
           return JSON.stringify({
             ok: true,
-            output: {
-              __result: inline,
-              ...(saved.autoPath ? { report_file: saved.autoPath } : {}),
-              ...(saved.requestedPath ? { saved_to: saved.requestedPath } : {}),
-              ...(saved.error ? { save_report_to_error: saved.error } : {}),
-            },
+            output: packageReport(r.report ?? '', workflowId, ctx.workingDirectory, args.save_report_to),
           });
         }
 
@@ -239,7 +224,15 @@ export function createWorkflowTools(
               ? makeOnePassInputHandler(request)
               : undefined,
         });
-        return JSON.stringify(result);
+        if (!result.ok) return JSON.stringify(result);
+        // The declared outputs stay beside the report, as the run produced them.
+        return JSON.stringify({
+          ok: true,
+          output: {
+            ...result.output,
+            ...packageReport(runReport(result.output), workflowId, ctx.workingDirectory, args.save_report_to),
+          },
+        });
       },
     };
 

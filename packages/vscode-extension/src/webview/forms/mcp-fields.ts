@@ -3,15 +3,24 @@
  * a command line, an http / sse server is a URL and the headers sent with
  * every request. Kept apart from the renderer so it can be tested.
  */
+import {
+  SAVED_VALUE_TEXT,
+  showSavedValues,
+  transportOf as storedTransport,
+  withSavedValues,
+  type McpServerConfig,
+  type McpTransport,
+} from '@syndatis-agent/api-client';
+
 import type { Field } from './fields';
 
-export const MCP_TRANSPORTS = ['stdio', 'http', 'sse'] as const;
-export type McpTransport = (typeof MCP_TRANSPORTS)[number];
+export type { McpTransport };
 
+const MCP_TRANSPORTS: readonly McpTransport[] = ['stdio', 'http', 'sse'];
+
+/** The transport a form's `type` value names, by api-client's rule (`streamable-http` is `http`). */
 export function transportOf(type: unknown): McpTransport {
-  if (type === 'http' || type === 'streamable-http') return 'http';
-  if (type === 'sse') return 'sse';
-  return 'stdio';
+  return storedTransport({ type: typeof type === 'string' ? (type as McpServerConfig['type']) : undefined });
 }
 
 const HINTS: Record<McpTransport, string> = {
@@ -20,7 +29,25 @@ const HINTS: Record<McpTransport, string> = {
   sse: 'The older HTTP+SSE protocol: an event stream at the URL.',
 };
 
-/** `Name: value` per line; lines without a name are skipped. */
+/**
+ * The first header line that is not `Name: value` (a name without spaces, a
+ * colon, then the value), worded for the form. Without this check such a line
+ * was dropped silently, and the server saved without the header.
+ */
+export function headerLinesProblem(raw: string): string | undefined {
+  const lines = raw.split('\n');
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i].trim();
+    if (!trimmed) continue;
+    const colon = trimmed.indexOf(':');
+    const name = colon > 0 ? trimmed.slice(0, colon).trim() : '';
+    if (!name) return `Line ${i + 1} is not "Name: value": ${trimmed}`;
+    if (/\s/.test(name)) return `Line ${i + 1}: a header name has no spaces ("${name}").`;
+  }
+  return undefined;
+}
+
+/** `Name: value` per line; a line that is not one is skipped (the form reports it, see `headerLinesProblem`). */
 export function parseHeaderLines(raw: string): Record<string, string> {
   const headers: Record<string, string> = {};
   for (const line of raw.split('\n')) {
@@ -34,15 +61,45 @@ export function parseHeaderLines(raw: string): Record<string, string> {
   return headers;
 }
 
-export function formatHeaderLines(v: unknown): string {
-  return v && typeof v === 'object'
-    ? Object.entries(v as Record<string, string>)
-        .map(([k, val]) => `${k}: ${val}`)
-        .join('\n')
-    : '';
+/** `KEY=value` per line; a line without a key is skipped. */
+export function parseEnvLines(raw: string): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const line of raw.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq <= 0) continue;
+    env[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
+  }
+  return env;
 }
 
-export function mcpServerFields(type: unknown): Field[] {
+/** The lines of a map, each saved value shown as "(saved value, unchanged)", never as its placeholder. */
+function formatLines(v: unknown, separator: string): string {
+  if (!v || typeof v !== 'object') return '';
+  return Object.entries(showSavedValues(v as Record<string, string>).shown)
+    .map(([k, val]) => `${k}${separator}${val}`)
+    .join('\n');
+}
+
+/**
+ * The placeholders the server sent for a server's saved env and header
+ * values, by key: a line still reading "(saved value, unchanged)" goes back
+ * as its placeholder, which keeps the saved value.
+ */
+export interface SavedMcpValues {
+  env: Record<string, string>;
+  headers: Record<string, string>;
+}
+
+export function savedMcpValues(server: Record<string, unknown>): SavedMcpValues {
+  const saved = (v: unknown) => showSavedValues(v && typeof v === 'object' ? (v as Record<string, string>) : undefined).saved;
+  return { env: saved(server.env), headers: saved(server.headers) };
+}
+
+const SAVED_HINT = ` A saved value shows as ${SAVED_VALUE_TEXT} and is kept; replace that text to change it.`;
+
+export function mcpServerFields(type: unknown, saved: SavedMcpValues = { env: {}, headers: {} }): Field[] {
   const transport = transportOf(type);
   const head: Field[] = [
     {
@@ -79,9 +136,10 @@ export function mcpServerFields(type: unknown): Field[] {
         type: 'lines',
         rows: 3,
         placeholder: 'Authorization: Bearer ${MY_MCP_TOKEN}',
-        hint: 'One Name: value per line. ${VAR} is replaced from the Syndatis server\'s environment.',
-        parse: parseHeaderLines,
-        format: formatHeaderLines,
+        hint: `One Name: value per line. \${VAR} is replaced from the Syndatis server's environment.${SAVED_HINT}`,
+        parse: (raw) => withSavedValues(parseHeaderLines(raw), saved.headers).values,
+        format: (v) => formatLines(v, ': '),
+        check: (raw) => headerLinesProblem(raw) ?? withSavedValues(parseHeaderLines(raw), saved.headers).problems[0],
       },
     ];
   }
@@ -113,24 +171,10 @@ export function mcpServerFields(type: unknown): Field[] {
       label: 'Environment',
       type: 'lines',
       rows: 4,
-      hint: 'One KEY=value per line.',
-      parse: (raw) => {
-        const env: Record<string, string> = {};
-        for (const line of raw.split('\n')) {
-          const trimmed = line.trim();
-          if (!trimmed) continue;
-          const eq = trimmed.indexOf('=');
-          if (eq <= 0) continue;
-          env[trimmed.slice(0, eq).trim()] = trimmed.slice(eq + 1).trim();
-        }
-        return env;
-      },
-      format: (v) =>
-        v && typeof v === 'object'
-          ? Object.entries(v as Record<string, string>)
-              .map(([k, val]) => `${k}=${val}`)
-              .join('\n')
-          : '',
+      hint: `One KEY=value per line.${SAVED_HINT}`,
+      parse: (raw) => withSavedValues(parseEnvLines(raw), saved.env).values,
+      format: (v) => formatLines(v, '='),
+      check: (raw) => withSavedValues(parseEnvLines(raw), saved.env).problems[0],
     },
   ];
 }
@@ -138,16 +182,20 @@ export function mcpServerFields(type: unknown): Field[] {
 const STDIO_ONLY = ['command', 'args', 'env'];
 const REMOTE_ONLY = ['url', 'headers'];
 
+/** The fields of the transports a server of `type` does not use. */
+export function unusedMcpFields(type: unknown): readonly string[] {
+  return transportOf(type) === 'stdio' ? REMOTE_ONLY : STDIO_ONLY;
+}
+
 /**
  * Keep only the fields the chosen transport uses: a server switched from
  * stdio to http must not keep a stale command that reads as its own.
  */
 export function cleanMcpServer(value: Record<string, unknown>): Record<string, unknown> {
-  const transport = transportOf(value.type);
-  const drop = transport === 'stdio' ? REMOTE_ONLY : STDIO_ONLY;
+  const drop = unusedMcpFields(value.type);
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value)) if (!drop.includes(k)) out[k] = v;
-  out.type = transport;
+  out.type = transportOf(value.type);
   return out;
 }
 

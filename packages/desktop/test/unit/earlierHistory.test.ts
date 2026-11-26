@@ -60,4 +60,31 @@ describe('EarlierHistory', () => {
     const state = history.rebuild(snapshot, { events: [], fromSeq: 1, more: false });
     expect(state.entries).toEqual([]);
   });
+
+  it('keeps nothing when the replay had no window', () => {
+    const history = new EarlierHistory();
+    stream(history, [user(1, 'only question'), answer(2, 'only answer'), { type: 'replay_complete', data: { status: 'idle' } } as SessionEventLike]);
+    stream(history, [user(3, 'live question'), { type: 'token', data: { delta: 'x' } } as SessionEventLike]);
+    expect(history.size).toBe(0);
+  });
+
+  it('drops the deltas of a finished message and lets go of everything once the last page is in', () => {
+    const history = new EarlierHistory();
+    let state = stream(history, [
+      { type: 'replay_window', data: { fromSeq: 30 } } as SessionEventLike,
+      user(30, 'question'),
+      { type: 'replay_complete', data: { status: 'idle' } } as SessionEventLike,
+      { type: 'token', seq: 31, data: { delta: 'Hel' } } as SessionEventLike,
+      { type: 'token', seq: 32, data: { delta: 'lo' } } as SessionEventLike,
+    ]);
+    expect(history.size).toBe(4);
+    state = stream(history, [answer(33, 'Hello')], state);
+    // The answer replaces its two deltas.
+    expect(history.size).toBe(3);
+    state = history.rebuild(snapshot, { events: [{ seq: 1, event: user(1, 'first') }], fromSeq: 1, more: false });
+    expect(contents(state)).toEqual(['first', 'question', 'Hello']);
+    expect(history.size).toBe(0);
+    stream(history, [user(40, 'later')], state);
+    expect(history.size).toBe(0);
+  });
 });

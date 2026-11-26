@@ -5,102 +5,110 @@
 @import "@fontsource/montserrat/700.css";
 
 /* ------------------------------------------------------------------ *
- * Syndatis design tokens — single source of truth for the app's look.
+ * Syndatis design tokens: the single source of truth for the app's look,
+ * shared by the desktop layout and the phone shell (src/mobile maps its
+ * --m-* names onto these).
  *
- * Palette lifted from syndatis.com: white / blue-tinted off-white
- * surfaces, near-black text, the brand orange (#fd7d24) as THE accent,
- * and the dark slate (#1d323e) for contrast blocks (sidebar, top bars).
- * Light theme, flat, compact type (13px base UI, Lato).
+ * Palette lifted from syndatis.com: white and blue-grey surfaces, near-black
+ * text, the brand orange (#fd7d24) as THE accent and the dark slate (#1d323e)
+ * for contrast blocks (the sidebar, the phone's top bar). Light theme, flat,
+ * compact type (13px base UI, Lato).
  *
- * Every name below is REFERENCED somewhere in the component modules —
- * many were historically undefined and only worked through their
- * var(--x, #fallback) fallbacks. Defining them here is what re-themes
- * those components, so do not remove names that look unused.
+ * Contrast: white text on the brand orange is 2.6:1, so a filled orange
+ * control carries dark ink (--on-primary, 6.6:1) and orange TEXT on a light
+ * surface uses --primary-dark (5.1:1).
+ *
+ * A colour has one literal; a second name for it is a var() reference. The
+ * type, spacing, radius and control scales are kept whole, so a step may go
+ * unused for a while. Modules reference these names without fallbacks.
  * ------------------------------------------------------------------ */
 :root {
   /* Brand */
-  --primary: #fd7d24;
-  --primary-light: #ffe7d3;
-  --primary-dark: #d8620f;
+  --primary: #fd7d24;           /* fills, focus, active markers, icons */
+  --primary-hover: #f06c12;     /* a filled orange control under the pointer */
+  --on-primary: #2a1708;        /* text and icons on a filled orange control */
+  --primary-dark: #b4500b;      /* orange text on a light surface */
+  --primary-light: #fff1e6;     /* orange tint: selected rows, soft badges */
+  --primary-soft: #ffd9bd;      /* borders around the tint */
   --primary-color: var(--primary);
-  --primary-hover: var(--primary-dark);
   --secondary: #1d323e;
   --secondary-light: #34586f;
   --secondary-dark: #12222b;
   --secondary-color: var(--secondary);
   --secondary-hover: #2a4557;
   --accent-color: var(--primary);
-  --accent-hover: var(--primary-dark);
+  --accent-hover: var(--primary-hover);
 
   /* Surfaces */
-  --bg-app: #eef1f5;          /* page behind panels */
+  --bg-app: #f3f5f8;          /* page behind panels */
   --bg-primary: #ffffff;      /* cards / panels */
-  --bg-secondary: #f4f6f9;    /* nested panels, headers */
-  --bg-tertiary: #eaf1f5;     /* insets, code chips */
-  --bg-hover: #f0f4f8;
+  --bg-secondary: #f6f8fa;    /* nested panels, headers */
+  --bg-tertiary: #ecf1f5;     /* insets, code chips */
+  --bg-hover: #eef2f6;
+  --bg-active: #e5ebf1;
   --bg-disabled: #eceff3;
-  --bg-sidebar: #1d323e;      /* brand slate rail */
+  --bg-sidebar: var(--secondary); /* brand slate rail */
   --bg-sidebar-raised: #27414f;
+  --bg-overlay: rgba(18, 34, 43, 0.48);
 
   /* Text */
-  --text: #212121;
-  --text-primary: #212121;
+  --text-primary: #1f2a30;
   --text-secondary: #52616b;
-  --text-muted: #84949c;
-  --text-placeholder: #a5b1ba;
+  --text-muted: #66757f;      /* 4.6:1 on white */
+  --text-placeholder: #8a98a2;
   --text-disabled: #a5b1ba;
   --text-inverse: #ffffff;
+  --text-sidebar: #e4ebef;
+  --text-sidebar-muted: #9aabb5;
 
   /* Borders */
-  --border-color: #e2e2e8;
+  --border-color: #e1e6eb;
   --border-light: #edf0f3;
-  --border-hover: #c8cfd6;
+  --border-hover: #c5cdd5;
+  --border-strong: #b3bec7;
 
   /* Semantic */
   --error: #c0392b;
   --error-text: #b03a2e;
   --error-bg: #fdf0ee;
   --error-border: #f2c4bd;
-  --danger: #c0392b;
-  --danger-light: #fdf0ee;
+  --danger: var(--error);
+  --danger-hover: #a93226;
+  --danger-light: var(--error-bg);
+  --success: #1f7a46;
   --success-text: #256d43;
   --success-bg: #ecf7f0;
   --success-border: #bfe3cd;
   --warning: #b7791f;
+  --warning-text: #88540d;
   --warning-light: #fdf4e3;
   --info: #34586f;
   --info-light: #eaf1f5;
 
+  /* Run states, one set for the dashboard, the timeline and the phone */
+  --status-run: #2a78d6;
+  --status-run-text: #265e82;
+  --status-run-bg: #e8f1fc;
+  --status-need: #b26b00;
+  --status-need-text: var(--warning-text);
+  --status-need-bg: #fff2dc;
+  --status-pause: #5d6d78;
+  --status-pause-bg: #eef1f4;
+  --status-ok: var(--success);
+  --status-ok-bg: #e7f5ec;
+  --status-err: #b3261e;
+  --status-err-bg: #fdecea;
+
   /* Badges */
-  --badge-bg-default: #eaf1f5;
-  --badge-text-default: #34586f;
-  --badge-bg-info: #eaf1f5;
-  --badge-text-info: #34586f;
+  --badge-bg-default: var(--info-light);
+  --badge-text-default: var(--info);
+  --badge-bg-info: var(--info-light);
+  --badge-text-info: var(--info);
 
   /* Disabled aliases used by a few modules */
   --disabled-bg: var(--bg-disabled);
   --disabled-text: var(--text-disabled);
   --disabled-color: var(--text-disabled);
-
-  /* Legacy neutral aliases */
-  --neutral-light: #f4f6f9;
-  --neutral: #e2e2e8;
-  --neutral-dark: #c8cfd6;
-
-  /* "-dark" alias names some modules reference inside their (now
-     removed) prefers-color-scheme blocks; keep them resolvable and
-     LIGHT so any stragglers don't flip a component dark. */
-  --bg-primary-dark: var(--bg-primary);
-  --bg-secondary-dark: var(--bg-secondary);
-  --bg-tertiary-dark: var(--bg-tertiary);
-  --bg-hover-dark: var(--bg-hover);
-  --text-primary-dark: var(--text-primary);
-  --text-secondary-dark: var(--text-secondary);
-  --border-color-dark: var(--border-color);
-  --border-hover-dark: var(--border-hover);
-  --error-bg-dark: var(--error-bg);
-  --disabled-bg-dark: var(--bg-disabled);
-  --disabled-text-dark: var(--text-disabled);
 
   /* Typography */
   --font-ui: "Lato", system-ui, -apple-system, "Segoe UI", Roboto,
@@ -114,20 +122,63 @@
   --fs-md: 14px;
   --fs-lg: 16px;
   --fs-xl: 18px;
+  --fs-2xl: 22px;
   --fs-code: 12px;
 
   /* Chat bubbles: the user bubble needs a surface CLEARLY distinct from
      the page background (bg-tertiary is nearly identical to bg-app). */
-  --bg-user-bubble: #dce9f2;
-  --border-user-bubble: #c3d8e5;
+  --bg-user-bubble: #e3edf5;
+  --border-user-bubble: #cbdbe7;
+
+  /* Spacing (4px steps) */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
 
   /* Shape */
-  --radius-sm: 4px;
-  --radius-md: 6px;
-  --radius-lg: 10px;
-  --shadow-sm: 0 1px 2px rgba(29, 50, 62, 0.06);
-  --shadow-md: 0 2px 8px rgba(29, 50, 62, 0.1);
-  --shadow-lg: 0 8px 28px rgba(29, 50, 62, 0.16);
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-pill: 999px;
+  --shadow-xs: 0 1px 1px rgba(16, 32, 44, 0.04);
+  --shadow-sm: 0 1px 2px rgba(16, 32, 44, 0.06), 0 1px 3px rgba(16, 32, 44, 0.04);
+  --shadow-md: 0 2px 4px rgba(16, 32, 44, 0.05), 0 6px 16px rgba(16, 32, 44, 0.08);
+  --shadow-lg: 0 12px 32px rgba(16, 32, 44, 0.16), 0 2px 6px rgba(16, 32, 44, 0.06);
+
+  /* Focus: one ring for every control */
+  --focus-ring-color: rgba(253, 125, 36, 0.55);
+  --focus-ring: 0 0 0 3px rgba(253, 125, 36, 0.28);
+  --focus-outline: 2px solid var(--primary);
+
+  /* Controls: buttons and fields share heights and radii */
+  --control-h-sm: 28px;
+  --control-h: 32px;
+  --control-h-lg: 40px;
+  --control-radius: var(--radius-sm);
+  --btn-font-size: var(--fs-sm);
+  --btn-font-weight: 600;
+  /* Button variants: primary (one per view), secondary (the default),
+     ghost (toolbars), danger (destructive). */
+  --btn-primary-bg: var(--primary);
+  --btn-primary-bg-hover: var(--primary-hover);
+  --btn-primary-text: var(--on-primary);
+  --btn-secondary-bg: var(--bg-primary);
+  --btn-secondary-bg-hover: var(--bg-hover);
+  --btn-secondary-border: var(--border-color);
+  --btn-secondary-border-hover: var(--border-strong);
+  --btn-secondary-text: var(--text-primary);
+  --btn-ghost-bg-hover: var(--bg-hover);
+  --btn-danger-bg: var(--bg-primary);
+  --btn-danger-border: var(--error-border);
+  --btn-danger-text: var(--error-text);
+  --btn-danger-bg-hover: var(--danger);
+  --btn-danger-text-hover: var(--text-inverse);
+  --transition-fast: 0.15s ease;
 
   color-scheme: light;
 }
@@ -164,17 +215,103 @@ select {
   font-family: var(--font-ui);
 }
 
+::selection {
+  background: rgba(253, 125, 36, 0.22);
+}
+
+/* Tailwind's preflight makes every svg a block. Inside a button or a link
+   that put the icon on a line of its own above the label (the session's
+   Reflect button, the phone's attach button). An icon in a control sits
+   inline again; flex containers lay their children out the same either way.
+   :where() keeps this at zero specificity, so any module rule wins. */
+:where(button, a, label, summary, [role="button"]) > svg {
+  display: inline-block;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
+:where(button) {
+  cursor: pointer;
+}
+
+:where(button:disabled) {
+  cursor: not-allowed;
+}
+
+/* One focus ring for every control that does not draw its own. */
+:where(button, a, summary, select, [role="button"], [role="tab"], [tabindex]):focus-visible {
+  outline: var(--focus-outline);
+  outline-offset: 2px;
+}
+
+/* ---- Shared button variants ---------------------------------------- *
+ * For markup without a module class of its own (dialogs, small forms).
+ * Module buttons use the same --btn-* tokens, so both read as one set. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--control-h);
+  box-sizing: border-box;
+  padding: 0 14px;
+  border: 1px solid var(--btn-secondary-border);
+  border-radius: var(--control-radius);
+  background: var(--btn-secondary-bg);
+  color: var(--btn-secondary-text);
+  font: inherit;
+  font-size: var(--btn-font-size);
+  font-weight: var(--btn-font-weight);
+  line-height: 1.2;
+  white-space: nowrap;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+}
+.btn:hover:not(:disabled) {
+  background: var(--btn-secondary-bg-hover);
+  border-color: var(--btn-secondary-border-hover);
+}
+.btn:disabled {
+  opacity: 0.55;
+}
+.btn-primary {
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--btn-primary-bg-hover);
+  border-color: var(--btn-primary-bg-hover);
+}
+.btn-danger {
+  background: var(--btn-danger-bg);
+  border-color: var(--btn-danger-border);
+  color: var(--btn-danger-text);
+}
+.btn-danger:hover:not(:disabled) {
+  background: var(--btn-danger-bg-hover);
+  border-color: var(--btn-danger-bg-hover);
+  color: var(--btn-danger-text-hover);
+}
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+}
+.btn-sm {
+  min-height: var(--control-h-sm);
+  padding: 0 10px;
+}
+
 /* Slim, unobtrusive scrollbars everywhere */
 * {
   scrollbar-width: thin;
-  scrollbar-color: #c8cfd6 transparent;
+  scrollbar-color: var(--border-hover) transparent;
 }
 *::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 *::-webkit-scrollbar-thumb {
-  background: #c8cfd6;
+  background: var(--border-hover);
   border-radius: 4px;
 }
 *::-webkit-scrollbar-track {

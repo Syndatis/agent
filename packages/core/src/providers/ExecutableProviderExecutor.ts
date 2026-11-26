@@ -1,37 +1,105 @@
 /**
  * Executable Provider Executor
  *
- * Executes shell commands and scripts with parameter substitution.
+ * Runs a command with `${param}`, `${expression}` and `$memory("key")`
+ * values filled in; an expression (`${build.dir}`) is evaluated in the
+ * workflow's expression sandbox. Values come from transition arguments and
+ * workflow memory, which a model writes, so none is ever parsed by a shell:
+ * with `args`, they are argv entries; in a shell `command`, each becomes a
+ * shell variable the script expands, so a value holding `;` or `$(...)`
+ * stays text.
  */
 
-import { spawn } from 'child_process';
 import path from 'path';
 
+import { resolveExpression, substituteExpressions, type ExpressionOptions } from '../agents/workflow-expressions.js';
 import { substituteMemoryRefs } from '../agents/workflow-memory.js';
+import { runCommand } from '../lib/run-command.js';
+import { getToolAbortSignal } from '../lib/tool-abort.js';
 import { captureIfTooLong } from '../services/LongOutputStore.js';
 import type {
   ExecutableProvider,
   ProviderResult,
   ProviderContext,
 } from '../types/provider.js';
-import { substituteParams } from '../types/provider.js';
+import { PARAM_SUBSTITUTION_PATTERN } from '../types/provider.js';
 
 import { BaseProviderExecutor, executableResult, failureResult } from './ProviderExecutor.js';
 
-function resolveString(template: string, context: ProviderContext): string {
-  const withParams = substituteParams(template, context.params);
+const expressionOptions = (context: ProviderContext): ExpressionOptions =>
+  ({ trusted: context.allowTrusted, memory: context.memory });
+
+/** A field with its `${...}` and `$memory(...)` values written in (argv entries, the working directory). */
+async function resolveString(template: string, context: ProviderContext): Promise<string> {
+  const withParams = await substituteExpressions(template, context.params, expressionOptions(context));
   return context.memory ? substituteMemoryRefs(withParams, context.memory) : withParams;
 }
+
+/** `$memory("key")` / `$memory()`, as workflow-memory reads them. */
+const MEMORY_REF = /\$memory\(\s*(?:(["'])([^"']*)\1\s*)?\)/y;
+const PLACEHOLDER = new RegExp(PARAM_SUBSTITUTION_PATTERN.source, 'y');
+
+/**
+ * A shell command with each value it names turned into a variable: the
+ * script is returned with `${SYNDATIS_V<n>}` where the value was, and the
+ * values go in `vars`. Inside single quotes the reference is spliced in as
+ * `'"${SYNDATIS_V<n>}"'`, so it still reads as the literal value there.
+ * A placeholder that does not resolve is left as written, as before.
+ */
+export async function shellTemplate(
+  template: string,
+  context: ProviderContext,
+): Promise<{ script: string; vars: Record<string, string> }> {
+  const vars: Record<string, string> = {};
+  let script = '';
+  let quote: "'" | '"' | null = null;
+  const reference = (value: string) => {
+    const name = `SYNDATIS_V${Object.keys(vars).length}`;
+    vars[name] = value;
+    return quote === "'" ? `'"\${${name}}"'` : `\${${name}}`;
+  };
+  for (let i = 0; i < template.length;) {
+    const c = template[i];
+    if (c === '\\' && quote !== "'") {
+      script += template.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (c === "'" && quote !== '"') quote = quote === "'" ? null : "'";
+    else if (c === '"' && quote !== "'") quote = quote === '"' ? null : '"';
+    else if (c === '$') {
+      PLACEHOLDER.lastIndex = i;
+      const placeholder = PLACEHOLDER.exec(template);
+      if (placeholder) {
+        const value = await resolveExpression(placeholder[1], context.params, expressionOptions(context));
+        script += value === undefined ? placeholder[0] : reference(value);
+        i += placeholder[0].length;
+        continue;
+      }
+      MEMORY_REF.lastIndex = i;
+      const memory = context.memory ? MEMORY_REF.exec(template) : null;
+      if (memory) {
+        script += reference(substituteMemoryRefs(memory[0], context.memory!));
+        i += memory[0].length;
+        continue;
+      }
+    }
+    script += c;
+    i++;
+  }
+  return { script, vars };
+}
+
+/** A command that names one executable, so it needs no shell. */
+const BARE_EXECUTABLE = /^[\w./@+-]+$/;
 
 /**
  * Default timeout for executable providers (60 seconds).
  */
 const DEFAULT_TIMEOUT = 60000;
 
-/**
- * Maximum output buffer size (10MB).
- */
-const MAX_BUFFER_SIZE = 10 * 1024 * 1024;
+/** What each stream keeps of a long output (its head and tail), before the provider's own cap. */
+const MAX_STREAM_CHARS = 10 * 1024 * 1024;
 
 /**
  * Executor for executable providers.
@@ -42,148 +110,85 @@ export class ExecutableProviderExecutor extends BaseProviderExecutor<ExecutableP
    */
   async execute(provider: ExecutableProvider, context: ProviderContext): Promise<ProviderResult> {
     try {
-      // Substitute `${param}` and `$memory("key")` in command + args + cwd
-      const command = resolveString(provider.command, context);
-      const args = (provider.args || []).map(arg => resolveString(arg, context));
+      const base = context.workingDirectory || process.cwd();
+      // A relative directory is the run's, not the server's.
       const cwd = provider.workingDirectory
-        ? resolveString(provider.workingDirectory, context)
-        : context.workingDirectory || process.cwd();
+        ? path.resolve(base, await resolveString(provider.workingDirectory, context))
+        : base;
 
-      // Merge environment variables
-      const env = {
-        ...process.env,
-        ...provider.env,
-      };
-
-      return new Promise<ProviderResult>((resolve) => {
-        let stdout = '';
-        let stderr = '';
-        let killed = false;
-
-        const childProcess = spawn(command, args, {
-          cwd,
-          env,
-          shell: true,
-          windowsHide: true,
-        });
-
-        // Set up timeout
-        const timeout = provider.timeout ?? DEFAULT_TIMEOUT;
-        const timeoutId = setTimeout(() => {
-          killed = true;
-          childProcess.kill('SIGTERM');
-          // Force kill after 5 seconds if not terminated
-          setTimeout(() => {
-            if (!childProcess.killed) {
-              childProcess.kill('SIGKILL');
-            }
-          }, 5000);
-        }, timeout);
-
-        // Handle abort signal
-        if (context.abortSignal) {
-          const onAbort = () => {
-            killed = true;
-            childProcess.kill('SIGTERM');
-          };
-          context.abortSignal.addEventListener('abort', onAbort);
+      const args = await Promise.all((provider.args ?? []).map((arg) => resolveString(arg, context)));
+      const env: NodeJS.ProcessEnv = { ...process.env, ...provider.env };
+      let run: { command: string; args: string[]; shell: boolean };
+      const command = await resolveString(provider.command, context);
+      if (BARE_EXECUTABLE.test(command)) {
+        run = { command, args, shell: false };
+      } else if (process.platform === 'win32') {
+        if (provider.command !== command || args.length > 0) {
+          return failureResult(
+            'On Windows an executable provider that takes parameters must name a bare executable and pass them in `args`.',
+            { errorCode: 'EXEC_ERROR', recoverable: false },
+          );
         }
+        run = { command, args: [], shell: true };
+      } else {
+        // A script: its values become variables, and `args` its "$@".
+        const { script, vars } = await shellTemplate(provider.command, context);
+        Object.assign(env, vars);
+        run = { command: args.length > 0 ? `${script} "$@"` : script, args, shell: true };
+      }
 
-        // Collect stdout
-        childProcess.stdout?.on('data', (data: Buffer) => {
-          if (stdout.length + data.length <= MAX_BUFFER_SIZE) {
-            stdout += data.toString();
-          }
-        });
-
-        // Collect stderr
-        childProcess.stderr?.on('data', (data: Buffer) => {
-          if (stderr.length + data.length <= MAX_BUFFER_SIZE) {
-            stderr += data.toString();
-          }
-        });
-
-        // Handle errors
-        childProcess.on('error', (error) => {
-          clearTimeout(timeoutId);
-          resolve(failureResult(
-            `Failed to execute command: ${error.message}`,
-            { errorCode: 'EXEC_ERROR', recoverable: false }
-          ));
-        });
-
-        // Handle completion
-        childProcess.on('close', async (code) => {
-          clearTimeout(timeoutId);
-
-          if (killed) {
-            resolve(failureResult(
-              'Command timed out or was aborted',
-              { errorCode: 'TIMEOUT', recoverable: true }
-            ));
-            return;
-          }
-
-          const exitCode = code ?? 0;
-          const success = exitCode === 0;
-
-          // Cap stdout / stderr before they flow into templates, the
-          // parsed `data`, or — via the caller — workflow memory.
-          // Without this a multi-megabyte build log lands verbatim in
-          // `__decisionValue` and torches the next prompt's context
-          // window. The full output is persisted to
-          // `~/.synagent/logs/` and the truncated text retains head +
-          // tail with a marker line that names the file, so the LLM
-          // can `fs_read` the rest if it needs the middle.
-          //
-          // `outputCharLimit` on the provider opts a state into a
-          // tighter or looser cap; unset uses the helper's default
-          // (60K chars, ≈ 15K tokens).
-          const cap = provider.outputCharLimit;
-          const labelBase = path.basename((provider.command || 'exec').split(/\s+/)[0] || 'exec');
-          const stdoutTrunc = await captureIfTooLong(stdout, {
-            maxChars: cap,
-            label: `${labelBase}-stdout`,
-          });
-          const stderrTrunc = await captureIfTooLong(stderr, {
-            maxChars: cap,
-            label: `${labelBase}-stderr`,
-          });
-          stdout = stdoutTrunc.text;
-          stderr = stderrTrunc.text;
-
-          // Apply templates if provided
-          if (success && provider.successTemplate) {
-            stdout = substituteParams(provider.successTemplate, new Map([
-              ['stdout', stdout],
-              ['stderr', stderr],
-              ['exitCode', exitCode.toString()],
-            ]));
-          } else if (!success && provider.errorTemplate) {
-            stdout = substituteParams(provider.errorTemplate, new Map([
-              ['stdout', stdout],
-              ['stderr', stderr],
-              ['exitCode', exitCode.toString()],
-            ]));
-            // If error template is provided, we treat it as a graceful failure
-            // that returns data for the state machine to handle
-            resolve(executableResult(true, exitCode, stdout, stderr, this.parseOutput(stdout, provider.outputParser || 'text')));
-            return;
-          }
-
-          // Parse output based on outputParser setting
-          let parsedData: unknown;
-          try {
-            parsedData = this.parseOutput(stdout, provider.outputParser || 'text');
-          } catch {
-            // If parsing fails, use raw stdout
-            parsedData = stdout;
-          }
-
-          resolve(executableResult(success, exitCode, stdout, stderr, parsedData));
-        });
+      const result = await runCommand({
+        ...run,
+        cwd,
+        env,
+        timeoutMs: provider.timeout ?? DEFAULT_TIMEOUT,
+        signal: context.abortSignal ?? getToolAbortSignal(),
+        maxOutputChars: MAX_STREAM_CHARS,
       });
 
+      if (result.spawnError) {
+        return failureResult(`Failed to execute command: ${result.spawnError}`, { errorCode: 'EXEC_ERROR', recoverable: false });
+      }
+      if (result.stoppedBy === 'timeout') {
+        return failureResult('Command timed out', { errorCode: 'TIMEOUT', recoverable: true });
+      }
+      if (result.stoppedBy === 'interrupt') {
+        return failureResult('Command was aborted', { errorCode: 'ABORTED', recoverable: false });
+      }
+      if (result.signal) {
+        return failureResult(`Command was killed by ${result.signal}`, { errorCode: 'KILLED', recoverable: false });
+      }
+
+      const exitCode = result.exitCode ?? 0;
+      const success = exitCode === 0;
+
+      // Cap stdout / stderr before they flow into templates, the parsed
+      // `data`, or (via the caller) workflow memory: a multi-megabyte
+      // build log would otherwise fill the next prompt's context window.
+      // The full output is saved under `~/.synagent/logs/` and the text
+      // keeps head + tail with a marker line naming the file, so the
+      // model can `fs_read` the rest. `outputCharLimit` on the provider
+      // sets the cap (default 60K chars, ≈ 15K tokens).
+      const cap = provider.outputCharLimit;
+      const labelBase = path.basename((provider.command || 'exec').split(/\s+/)[0] || 'exec');
+      let stdout = (await captureIfTooLong(result.stdout.text, { maxChars: cap, label: `${labelBase}-stdout` })).text;
+      const stderr = (await captureIfTooLong(result.stderr.text, { maxChars: cap, label: `${labelBase}-stderr` })).text;
+
+      const templateValues = () => new Map([
+        ['stdout', stdout],
+        ['stderr', stderr],
+        ['exitCode', exitCode.toString()],
+      ]);
+      const options = expressionOptions(context);
+      if (success && provider.successTemplate) {
+        stdout = await substituteExpressions(provider.successTemplate, templateValues(), options);
+      } else if (!success && provider.errorTemplate) {
+        stdout = await substituteExpressions(provider.errorTemplate, templateValues(), options);
+        // An error template makes the failure a result the state machine handles.
+        return executableResult(true, exitCode, stdout, stderr, this.parseOrRaw(stdout, provider));
+      }
+
+      return executableResult(success, exitCode, stdout, stderr, this.parseOrRaw(stdout, provider));
     } catch (error) {
       return failureResult(
         error instanceof Error ? error.message : String(error),
@@ -192,22 +197,13 @@ export class ExecutableProviderExecutor extends BaseProviderExecutor<ExecutableP
     }
   }
 
-  /**
-   * Validate executable provider configuration.
-   */
-  validate(provider: ExecutableProvider): string | null {
-    if (!provider.command || provider.command.trim().length === 0) {
-      return 'Executable provider requires a command';
+  /** The output as the provider's parser reads it, or the raw text when it does not parse. */
+  private parseOrRaw(output: string, provider: ExecutableProvider): unknown {
+    try {
+      return this.parseOutput(output, provider.outputParser || 'text');
+    } catch {
+      return output;
     }
-
-    if (provider.outputParser) {
-      const validParsers = ['json', 'lines', 'text'];
-      if (!validParsers.includes(provider.outputParser)) {
-        return `Invalid output parser: ${provider.outputParser}`;
-      }
-    }
-
-    return null;
   }
 
   /**

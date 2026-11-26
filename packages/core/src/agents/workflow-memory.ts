@@ -1,4 +1,5 @@
 import { Tool } from '../classes/LLMExecutor.js';
+import { flag } from '../plugins/builtin/tool-args.js';
 import { substituteParams } from '../types/provider.js';
 
 /**
@@ -137,9 +138,11 @@ export function substituteMemoryRefs(template: string, memory: WorkflowMemoryVie
 }
 
 /**
- * Recursively substitute `$memory(...)` and `${...}` references in a
- * template. Used by `memory_set` when the LLM passes `substitute: true`
- * — the value is fully expanded at *write* time so the stored entry
+ * Recursively substitute `$memory(...)` and plain `${name}` /
+ * `${name || 'fallback'}` references in a template. Used by `memory_set`
+ * when the LLM passes `substitute: true`. The text is the model's, so no
+ * `${...}` expression in it is ever evaluated (`substituteParams` leaves
+ * them as written). The value is fully expanded at *write* time so the stored entry
  * is a snapshot of memory + params *as of that moment*, not a
  * deferred template that breaks the next time something it references
  * changes.
@@ -253,7 +256,7 @@ export function createMemoryTools(
         'Save a value to workflow memory under a key. Memory persists for the entire workflow run and survives history clears. ' +
         'Use this to record discoveries (build commands, file paths, error messages, derived values) that later states will need. ' +
         '\n\n' +
-        'Set `substitute: true` to snapshot — i.e. resolve any `$memory("...")` and `${...}` placeholders in the value *now* against current memory + state params before storing. ' +
+        'Set `substitute: true` to snapshot — i.e. resolve any `$memory("...")`, `${name}` and `${name || \'fallback\'}` placeholders in the value *now* against current memory + state params before storing (anything else inside `${...}` is kept as written; nothing is evaluated). ' +
         'Without that flag the value is stored byte-for-byte and only the *outer* `$memory("key")` lookup in a prompt is resolved (nested refs in the stored text stay literal). ' +
         'Recursion has cycle detection: a chain that points back to a key already being resolved emits `*cycle*` instead of looping.',
       parameters: [
@@ -269,11 +272,13 @@ export function createMemoryTools(
       ],
       executor: async (args: Record<string, unknown>) => {
         const key = String(args.key ?? '').trim();
-        let value = String(args.value ?? '');
+        // A structured value (a list the model sent as an array) is stored as
+        // JSON, so a provider's `JSON.parse(memory['key'])` reads it back.
+        let value = typeof args.value === 'string' ? args.value : args.value === undefined || args.value === null ? '' : JSON.stringify(args.value);
         if (!key) return JSON.stringify({ ok: false, error: 'key is required' });
 
         let substituted = false;
-        if (args.substitute === true) {
+        if (flag(args.substitute) === true) {
           const params = getStateParams ? getStateParams() : new Map<string, unknown>();
           value = substituteMemoryRefsRecursive(value, memory, params);
           substituted = true;

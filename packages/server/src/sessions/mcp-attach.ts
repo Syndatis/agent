@@ -3,21 +3,16 @@
  * list the servers configured in `~/.synagent/mcp.json` and attach one, whose
  * tools it has from its next step on.
  *
- * A chat's servers used to be fixed at creation, and the desktop's quick
- * "chat about this" button creates orchestrator chats with none: a profiling
- * chat in stable-diffusion.cpp (2026-10-24) never had a `profiler:*` tool
- * although rocprof-studio was configured and running, and fell back to the
- * rocprofv3 CLI. Loading every server up front is not the answer either:
- * most are stdio servers, a process each.
+ * A chat created with no servers (the desktop's quick "chat about this"
+ * chats) would otherwise never reach a configured server's tools. Loading
+ * every server up front is no answer either: most are stdio servers, a
+ * process each.
  */
-import fs from 'node:fs';
-import path from 'node:path';
-
 import type { LLMExecutor, Tool } from '@syndatis-agent/core/classes/LLMExecutor';
 import { MCPClientWrapper, type MCPServerConfig } from '@syndatis-agent/core/classes/MCPClientWrapper';
-import { FileService } from '@syndatis-agent/core/services';
+import { McpService } from '@syndatis-agent/core/services';
 
-export const MCP_SERVERS_TOOL_NAME = 'mcp_servers';
+const MCP_SERVERS_TOOL_NAME = 'mcp_servers';
 export const MCP_ATTACH_TOOL_NAME = 'mcp_attach';
 
 /** A connected server's tools, or why there are none. */
@@ -27,7 +22,7 @@ export interface McpConnection {
   close(): Promise<void>;
 }
 
-export interface McpAttachOptions {
+interface McpAttachOptions {
   executor: LLMExecutor;
   /** Applied to each tool before it is added (descriptive narration). */
   wrap?: (tool: Tool) => Tool;
@@ -39,16 +34,6 @@ export interface McpAttachOptions {
   connections: McpConnection[];
   readConfig?: () => MCPServerConfig[];
   connect?: (server: string) => Promise<McpConnection>;
-}
-
-export function readMcpServerConfigs(): MCPServerConfig[] {
-  try {
-    const file = path.join(FileService.getSynagentDir(), 'mcp.json');
-    const config = JSON.parse(fs.readFileSync(file, 'utf8')) as { servers?: MCPServerConfig[] };
-    return Array.isArray(config.servers) ? config.servers.filter((s) => typeof s?.name === 'string') : [];
-  } catch {
-    return [];
-  }
 }
 
 async function connectServer(server: string): Promise<McpConnection> {
@@ -68,7 +53,7 @@ function describe(s: MCPServerConfig): string {
 }
 
 export function createMcpAttachTools(options: McpAttachOptions): Tool[] {
-  const readConfig = options.readConfig ?? readMcpServerConfigs;
+  const readConfig = options.readConfig ?? (() => McpService.readServers());
   const connect = options.connect ?? connectServer;
   const wrap = options.wrap ?? ((t: Tool) => t);
   const available = readConfig().filter((s) => !options.attached.has(s.name));

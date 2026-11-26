@@ -8,6 +8,7 @@ import type { Tool } from '@syndatis-agent/core/classes/LLMExecutor';
 
 import { detectArchitecture, getBuildCommand } from '../lib/architecture-detector.js';
 import { runCommand } from '../lib/shell-utils.js';
+import { harnessDirectory } from '../lib/working-directory.js';
 import type { BuildResult } from '../types/index.js';
 
 /**
@@ -28,19 +29,19 @@ export function createBuildTool(): Tool {
       {
         name: 'command',
         type: 'string',
-        description: 'Explicit build command to run instead of auto-detection. Example: "npm run build"',
+        description: 'Explicit build command to run instead of auto-detection, through /bin/sh. Example: "npm run build". In a workflow, ${param} placeholders are substituted into it without quoting; pass untrusted values in args.',
         required: false,
       },
       {
         name: 'directory',
         type: 'string',
-        description: 'Directory containing the project to build. Defaults to current directory.',
+        description: 'Directory containing the project to build, absolute or relative to the run\'s working directory. Defaults to the working directory.',
         required: false,
       },
-    {
+      {
         name: 'args',
         type: 'array',
-        description: 'Additional arguments to pass to the build command.',
+        description: 'Additional arguments to pass to the build command, each as one literal argument.',
         required: false,
         items: {
           type: 'string'
@@ -57,7 +58,7 @@ export function createBuildTool(): Tool {
       try {
         const {
           command: explicitCommand,
-          directory = process.cwd(),
+          directory: directoryArg,
           args = [],
           timeout = 120000,
         } = params as {
@@ -66,6 +67,7 @@ export function createBuildTool(): Tool {
           args?: string[];
           timeout?: number;
         };
+        const directory = harnessDirectory(directoryArg);
 
         // Auto-detect build command if not explicitly provided
         let buildCommand: string;

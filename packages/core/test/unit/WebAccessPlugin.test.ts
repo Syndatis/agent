@@ -55,6 +55,40 @@ describe('web-access plugin', () => {
       expect(parsed.error).toBeUndefined();
     });
 
+    it('the timeout covers the body: headers then a stalled body still end the call', async () => {
+      // A body stream that never ends unless the request's signal aborts, as undici's does.
+      fetchMock.mockImplementationOnce(async (_url: string, init: RequestInit) => new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('partial'));
+          init.signal?.addEventListener('abort', () => controller.error(init.signal!.reason));
+        },
+      }), { status: 200 }));
+      const plugin = createWebAccessPlugin();
+      await plugin.initialize?.({ config: { fetchTimeoutMs: 50 }, env: {} });
+      const started = Date.now();
+      const parsed = JSON.parse(toolText(await getTool(plugin, 'fetch_content').executor({ url: 'https://example.com' })));
+      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(parsed.error).toMatch(/timeout|abort/i);
+      expect(parsed.content).toBe('');
+    });
+
+    it('stopping the tool call cancels the request', async () => {
+      const { runWithToolAbortSignal } = await import('../../src/lib/tool-abort.js');
+      let seen: AbortSignal | undefined;
+      fetchMock.mockImplementationOnce((_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
+        seen = init.signal ?? undefined;
+        init.signal?.addEventListener('abort', () => reject(init.signal!.reason));
+      }));
+      const plugin = createWebAccessPlugin();
+      await plugin.initialize?.({ config: {}, env: {} });
+      const stop = new AbortController();
+      const pending = runWithToolAbortSignal(stop.signal, () => getTool(plugin, 'fetch_content').executor({ url: 'https://example.com' }));
+      await vi.waitFor(() => expect(seen).toBeDefined());
+      stop.abort(new Error('stopped by the user'));
+      const parsed = JSON.parse(toolText(await pending));
+      expect(parsed.error).toMatch(/stopped by the user/);
+    });
+
     it('truncates large responses to maxChars', async () => {
       const big = 'x'.repeat(5_000);
       fetchMock.mockResolvedValueOnce(new Response(big, { status: 200 }));

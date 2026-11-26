@@ -1,8 +1,10 @@
+import { PersonaService } from '@syndatis-agent/core/services';
 import express, { type RequestHandler } from 'express';
 import request from 'supertest';
 
 import { SSEStreamInstrumentation } from '../../../src/instrumentation/SSEStreamInstrumentation.js';
 import { createSessionsRouter } from '../../../src/routes/sessionsRoutes.js';
+import { errorHandler } from '../../../src/server/errorHandler.js';
 import { ChatSession } from '../../../src/sessions/ChatSession.js';
 import { SessionManager } from '../../../src/sessions/SessionManager.js';
 import type { SessionMessage } from '../../../src/sessions/types.js';
@@ -45,12 +47,14 @@ function fakeManager(overrides: Partial<{
   deleteSession: (id: string) => Promise<boolean>;
 }> = {}) {
   const defaultLookup = (id: string) => (id === 's1' ? fakeSession() : null);
+  const getSession = overrides.getSession ?? vi.fn(defaultLookup);
   return {
     createChatSession: overrides.createChatSession ?? vi.fn().mockResolvedValue('s-chat'),
     createWorkflowSession: overrides.createWorkflowSession ?? vi.fn().mockResolvedValue('s-wf'),
-    getSession: overrides.getSession ?? vi.fn(defaultLookup),
+    getSession,
+    // As in SessionManager: the live session first, else the store (here, none).
     getOrResumeSession:
-      overrides.getOrResumeSession ?? vi.fn(async (id: string) => defaultLookup(id)),
+      overrides.getOrResumeSession ?? vi.fn(async (id: string) => getSession(id) ?? null),
     resumeWorkflow: overrides.resumeWorkflow ?? vi.fn(async () => true),
     listSessions: overrides.listSessions ?? vi.fn(() => []),
     deleteSession: overrides.deleteSession ?? vi.fn(async () => true),
@@ -69,6 +73,7 @@ function buildApp(manager: any, authenticated = true): express.Application {
   };
   app.use(stubSession);
   app.use('/api/agent-sessions', createSessionsRouter(manager));
+  app.use(errorHandler);
   return app;
 }
 
@@ -101,6 +106,38 @@ describe('sessionsRoutes', () => {
         workflowPath: 'wf.json',
         params: { a: 1 },
       });
+    });
+
+    test('a chat named by persona alone gets the persona\'s connection, prompt and tools; what the client sent wins', async () => {
+      const getPersona = vi.spyOn(PersonaService, 'getPersona').mockResolvedValue({
+        id: 'coder', name: 'Coder', connectionId: ' conn-a ', promptFile: 'coder.txt', mcpServers: ['web'],
+        nativePlugins: ['file-system', 'shell-exec'], allowedSubagents: ['reviewer'],
+        workflows: [{ workflowId: 'review' }, { workflowId: '' }],
+      });
+      const loadPrompt = vi.spyOn(PersonaService, 'loadPromptFromFile').mockResolvedValue('You write code.');
+      try {
+        const manager = fakeManager();
+        const bare = await request(buildApp(manager)).post('/api/agent-sessions').send({ type: 'chat', personaId: 'coder', projectId: 'p' });
+        expect(bare.status).toBe(201);
+        expect(manager.createChatSession).toHaveBeenLastCalledWith({
+          personaId: 'coder', projectId: 'p', connectionId: 'conn-a', title: 'Coder', systemPrompt: 'You write code.',
+          mcpServers: ['web'], nativePlugins: ['file-system', 'shell-exec'], workflows: [{ workflowId: 'review' }],
+        });
+        expect(loadPrompt).toHaveBeenCalledWith('coder.txt');
+        await request(buildApp(manager)).post('/api/agent-sessions')
+          .send({ type: 'chat', personaId: 'coder', connectionId: 'other', systemPrompt: 'Own prompt.', mcpServers: [], title: 'Mine' });
+        expect(manager.createChatSession).toHaveBeenLastCalledWith({
+          personaId: 'coder', connectionId: 'other', systemPrompt: 'Own prompt.', mcpServers: [], title: 'Mine',
+          nativePlugins: ['file-system', 'shell-exec'], workflows: [{ workflowId: 'review' }],
+        });
+        getPersona.mockResolvedValueOnce(null);
+        const missing = await request(buildApp(manager)).post('/api/agent-sessions').send({ type: 'chat', personaId: 'gone' });
+        expect(missing.status).toBe(404);
+        expect(missing.body.error).toContain("Persona 'gone' not found");
+      } finally {
+        getPersona.mockRestore();
+        loadPrompt.mockRestore();
+      }
     });
 
     test('400 on missing type', async () => {
@@ -280,6 +317,33 @@ describe('sessionsRoutes', () => {
         .post('/api/agent-sessions/s1/input')
         .send({});
       expect(res.status).toBe(400);
+    });
+  });
+
+  describe('POST /:id/resume', () => {
+    test('a workflow started this boot is resumed by its execution id, not its session id', async () => {
+      const workflows = { getExecutionStatus: vi.fn(() => ({ status: 'interrupted' })), isAwaitingInput: vi.fn(() => false) };
+      const session = new WorkflowSession('sess_test_1', workflows as any, 'exec_test_1', 'wf.json', new SSEStreamInstrumentation());
+      const resumeWorkflow = vi.fn(async () => true);
+      const res = await request(buildApp(fakeManager({ getSession: vi.fn(() => session), resumeWorkflow })))
+        .post('/api/agent-sessions/sess_test_1/resume');
+      expect(res.status).toBe(200);
+      expect(resumeWorkflow).toHaveBeenCalledWith('exec_test_1');
+    });
+
+    test('a chat cannot be resumed', async () => {
+      const res = await request(buildApp(fakeManager())).post('/api/agent-sessions/s1/resume');
+      expect(res.status).toBe(400);
+    });
+  });
+
+  describe('POST /:id/compact', () => {
+    test('a refusal carries its reason as `error`, the field clients read', async () => {
+      const session = { ...fakeSession(), compactNow: vi.fn(async () => ({ ok: false, message: 'A turn is running.' })) };
+      const res = await request(buildApp(fakeManager({ getSession: vi.fn(() => session) })))
+        .post('/api/agent-sessions/s1/compact');
+      expect(res.status).toBe(409);
+      expect(res.body).toEqual({ ok: false, message: 'A turn is running.', error: 'A turn is running.' });
     });
   });
 

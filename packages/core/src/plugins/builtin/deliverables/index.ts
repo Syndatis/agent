@@ -1,31 +1,25 @@
-import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 
 import type { Tool } from '../../../classes/LLMExecutor.js';
+import { isAtomicWriteTemp, writeFileAtomic } from '../../../lib/atomic-write.js';
 import { getSessionContext } from '../../../lib/session-context.js';
 import { getEffectiveWorkingDirectory } from '../../../lib/working-directory.js';
 import { DELIVERABLES_DIR, getDeliverableLinkProvider, rejectDeliverableSymlinks, resolveDeliverablesDir } from '../../../services/deliverables.js';
+import { isWithin } from '../../../services/path-confinement.js';
 import type { NativePlugin } from '../../types.js';
+import { resolveCopySource } from '../file-system/index.js';
+import { compactFailure as fail } from '../tool-response.js';
 
 /** Abilities a workflow state declares to get the tools. */
-export const DELIVERABLES_WRITE_ABILITY = 'deliverable:write';
-export const DELIVERABLES_READ_ABILITY = 'deliverable:read';
+const DELIVERABLES_WRITE_ABILITY = 'deliverable:write';
+const DELIVERABLES_READ_ABILITY = 'deliverable:read';
 
 export const DELIVERABLE_PUBLISH_TOOL_NAME = 'deliverable_publish';
 export const DELIVERABLE_LIST_TOOL_NAME = 'deliverable_list';
 
 /** Entries `deliverable_list` reports at most. */
 const LIST_LIMIT = 200;
-
-function fail(message: string): string {
-  return JSON.stringify({ ok: false, error: message });
-}
-
-function within(root: string, child: string): boolean {
-  const rel = path.relative(root, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-}
 
 /**
  * Where a deliverable named `name` goes, or an error. A name is a relative
@@ -38,7 +32,7 @@ function targetFor(dir: string, name: string): string | { error: string } {
   if (path.isAbsolute(trimmed)) return { error: '`name` is a path inside the deliverables folder, not an absolute path.' };
   if (trimmed.split('/').includes('..') || trimmed.includes('\0')) return { error: '`name` leaves the deliverables folder or contains a NUL.' };
   const target = path.resolve(dir, trimmed);
-  if (!within(dir, target) || target === dir) return { error: `\`name\` "${name}" leaves the deliverables folder.` };
+  if (!isWithin(dir, target) || target === dir) return { error: `\`name\` "${name}" leaves the deliverables folder.` };
   return target;
 }
 
@@ -67,6 +61,7 @@ async function walk(dir: string, base: string, out: Array<{ path: string; size: 
   entries.sort((a, b) => a.name.localeCompare(b.name));
   for (const e of entries) {
     if (out.length >= LIST_LIMIT) return;
+    if (isAtomicWriteTemp(e.name)) continue;
     const full = path.join(dir, e.name);
     if (e.isDirectory()) await walk(full, base, out);
     else if (e.isFile()) {
@@ -111,8 +106,8 @@ export const deliverablePublishTool: Tool = {
     {
       name: 'source',
       type: 'string',
-      description: 'An existing file or folder to publish instead of `content` (relative to the working directory, or absolute). ' +
-        'A file already in the deliverables folder is linked as it is.',
+      description: 'An existing file or folder inside the working directory to publish instead of `content` (relative to it, ' +
+        'or absolute). A file already in the deliverables folder is linked as it is.',
       required: false,
     },
   ],
@@ -127,19 +122,18 @@ export const deliverablePublishTool: Tool = {
 
       let target: string;
       if (source !== undefined) {
-        const from = path.resolve(workingDirectory, source);
-        const stat = await fs.stat(from).catch(() => null);
-        if (!stat) return fail(`\`source\` "${source}" does not exist.`);
+        const from = await resolveCopySource(source);
+        if (typeof from !== 'string') return fail(from.error);
         await fs.mkdir(dir, { recursive: true });
         const realDir = await fs.realpath(dir);
         const realFrom = await fs.realpath(from);
-        if (within(realDir, realFrom) && !name) {
+        if (isWithin(realDir, realFrom) && !name) {
           target = realFrom;
         } else {
           const t = targetFor(realDir, name || path.basename(from));
           if (typeof t !== 'string') return fail(t.error);
           target = t;
-          if (within(realFrom, target)) return fail('`source` is a folder holding the deliverables folder; publish a file or a narrower folder.');
+          if (isWithin(realFrom, target)) return fail('`source` is a folder holding the deliverables folder; publish a file or a narrower folder.');
           await rejectDeliverableSymlinks(realDir, target);
           await fs.mkdir(path.dirname(target), { recursive: true });
           await fs.cp(realFrom, target, {
@@ -159,13 +153,7 @@ export const deliverablePublishTool: Tool = {
         await rejectDeliverableSymlinks(dir, target);
         await fs.mkdir(path.dirname(target), { recursive: true });
         const encoding = params.encoding === 'base64' ? 'base64' : 'utf8';
-        const temporary = path.join(path.dirname(target), `.deliverable-${randomUUID()}`);
-        try {
-          await fs.writeFile(temporary, Buffer.from(content!, encoding), { flag: 'wx' });
-          await fs.rename(temporary, target);
-        } finally {
-          await fs.rm(temporary, { force: true });
-        }
+        await writeFileAtomic(target, Buffer.from(content!, encoding), { followSymlinks: false });
       }
 
       const stat = await fs.stat(target);
@@ -193,6 +181,7 @@ export const deliverablePublishTool: Tool = {
 
 export const deliverableListTool: Tool = {
   name: DELIVERABLE_LIST_TOOL_NAME,
+  readOnly: true,
   description:
     `List the deliverables published from this working directory (\`${DELIVERABLES_DIR}/\`) with a link to each, ` +
     'so you can hand the user a link to something published earlier, by you or another agent.',

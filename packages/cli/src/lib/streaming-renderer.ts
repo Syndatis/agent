@@ -1,4 +1,4 @@
-import type { LLMExecutor, StreamingChunk, Tool, ToolCall } from '@syndatis-agent/core/classes/LLMExecutor';
+import type { LLMExecutor, StreamingChunk, ToolCall } from '@syndatis-agent/core/classes/LLMExecutor';
 import {
   type Instrumentation,
   InstrumentationEventType,
@@ -182,4 +182,3 @@ export class StreamingRenderer {
   }
 }
 
-export type { Tool };

@@ -7,8 +7,7 @@ import type { AgentStatusReport } from '@syndatis-agent/session-view';
 import { describe, expect, it } from 'vitest';
 
 import { describeAgentStatus } from '../../src/commands/agent-login';
-import { artifactItems, relativeTime } from '../../src/commands/artifacts';
-import { isNewBoot } from '../../src/commands/server-restart';
+import { artifactItems } from '../../src/commands/artifacts';
 import { fromWorkflowHistory } from '../../src/views/sessions-tree';
 
 describe('artifactItems', () => {
@@ -27,6 +26,7 @@ describe('artifactItems', () => {
           modified: '2026-11-16T10:00:00Z',
           path: '/x',
           href: '/api/artifacts/a/t/',
+          url: 'http://127.0.0.1:4040/api/artifacts/a/t/',
         },
       ],
       new Date('2026-11-16T12:00:00Z'),
@@ -35,11 +35,12 @@ describe('artifactItems', () => {
     expect(item.description).toBe('rpg · 3 files · 4.0 KB · updated 2 h ago');
   });
 
-  it('words ages', () => {
-    const now = new Date('2026-11-16T12:00:00Z');
-    expect(relativeTime('2026-11-16T11:59:50Z', now)).toBe('just now');
-    expect(relativeTime('2026-11-16T11:30:00Z', now)).toBe('30 min ago');
-    expect(relativeTime('2026-11-12T12:00:00Z', now)).toBe('4 days ago');
+  it('says when an artifact\'s age cannot be read', () => {
+    const [item] = artifactItems(
+      [{ id: 'global:x', name: 'X', scope: 'global', createdAt: '', updatedAt: '', fileCount: 1, size: 10, modified: 'later', path: '/x', href: '/h', url: 'http://h/h' }],
+      new Date('2026-11-16T12:00:00Z'),
+    );
+    expect(item.description).toContain('updated at an unknown time');
   });
 });
 
@@ -63,14 +64,6 @@ describe('describeAgentStatus', () => {
       auth: { provider: 'codex', binary: { found: false, error: 'ENOENT' }, authenticated: false, checkedAt: '' },
     });
     expect(lines).toEqual(['CLI not found: ENOENT', 'Not signed in']);
-  });
-});
-
-describe('isNewBoot', () => {
-  it('waits for a healthy answer from another boot', () => {
-    expect(isNewBoot('b1', undefined)).toBe(false);
-    expect(isNewBoot('b1', { status: 'ok', bootId: 'b1' })).toBe(false);
-    expect(isNewBoot('b1', { status: 'ok', bootId: 'b2' })).toBe(true);
   });
 });
 

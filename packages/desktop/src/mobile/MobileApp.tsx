@@ -10,8 +10,11 @@
  */
 import React, { useCallback, useEffect, useState } from 'react';
 
+import { usePermissionApprovals } from '../components/PermissionApprovals';
 import WorkspaceHub from '../components/WorkspaceHub';
 import type { WorkspaceScope } from '../lib/api';
+import { readSetting, writeSetting } from '../lib/local-setting';
+import { knownServerUrl } from '../lib/server-address';
 import { readDashboardLink, readProjectLink, readSessionLink, updateProjectLink, updateSessionLink } from '../lib/session-links';
 import { detectSpeechBackend, type SpeechBackend } from '../lib/speech';
 import { useCompletionNotifications } from '../lib/useCompletionNotifications';
@@ -47,28 +50,6 @@ function isOpened(state: unknown): state is Opened {
 }
 
 const REASONING_KEY = 'syndatis.mobile.showReasoning';
-const TAB_KEY = 'syndatis.mobile.tab';
-
-function readSetting(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function writeSetting(key: string, value: string): void {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // remembered only when storage allows
-  }
-}
-
-function currentServerUrl(): string {
-  return readSetting('syndatis.serverUrl') ?? window.location.origin;
-}
-
 function openedFromLinks(): Opened | null {
   const id = readSessionLink();
   const projectId = readProjectLink();
@@ -86,6 +67,7 @@ const TABS: Array<{ id: Tab; label: string; icon: React.ReactNode }> = [
 export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> = ({
   detectSpeech = detectSpeechBackend,
 }) => {
+  const approvals = usePermissionApprovals();
   const [tab, setTab] = useState<Tab>('now');
   const [opened, setOpened] = useState<Opened | null>(openedFromLinks);
   useEffect(() => {
@@ -127,7 +109,6 @@ export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> 
 
   const selectTab = useCallback((next: Tab) => {
     setTab(next);
-    writeSetting(TAB_KEY, next);
     if (next === 'sessions' || next === 'projects') setRefreshToken((t) => t + 1);
   }, []);
 
@@ -202,7 +183,7 @@ export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> 
   const openSession = useCallback((id: string) => open({ name: 'session', id }), [open]);
   const usableSpeech = speechReady ? speech : null;
   const needs = (dashboard.data?.running ?? []).filter((t) => t.state === 'needs-input').length;
-  const finished = completions.rows.length;
+  const finished = completions.rows.length + approvals.pending.length;
 
   if (opened) {
     return (
@@ -304,7 +285,7 @@ export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> 
       ))}
       {tab === 'settings' && (
         <MobileSettings
-          serverUrl={currentServerUrl()}
+          serverUrl={knownServerUrl()}
           speech={speech}
           speechReady={speechReady}
           speechLanguage={speechLanguage}

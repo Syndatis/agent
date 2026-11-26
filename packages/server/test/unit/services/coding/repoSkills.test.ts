@@ -2,7 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import type { PreToolUseHookInput } from '@anthropic-ai/claude-agent-sdk';
+import type { PreToolUseHookInput, SubagentStartHookInput } from '@anthropic-ai/claude-agent-sdk';
+import { configureKnowledgeBase, getKnowledgeConfig } from '@syndatis-agent/core/services/knowledge/index';
 import { REPO_SKILL_CHOICES, pendingRepoSkills, applyRepoSkillReview, repoSkillStates } from '@syndatis-agent/core/services/repo-skills/index';
 import type { CodingSessionParams } from '@syndatis-agent/session-view';
 
@@ -15,6 +16,7 @@ import {
   withClaudeRepoSkillGate,
 } from '../../../../src/services/coding/repo-skills.js';
 import { codexArgs, type CodingRunner } from '../../../../src/services/coding/runner.js';
+import { SubagentBriefing } from '../../../../src/services/coding/subagents.js';
 import { CodingSession } from '../../../../src/sessions/CodingSession.js';
 
 let root: string;
@@ -59,7 +61,7 @@ describe('Codex', () => {
     const file = join(scratch, 'config.toml');
     writeFileSync(file, [
       'model = "x"', '[[skills.config]]', 'path = "/a/SKILL.md" # mine', 'enabled = false', '',
-      '[projects."/devel/x"]', 'trust_level = "trusted"', '[[skills.config]]', "name = 'b'", 'enabled = true',
+      '[projects."/work/x"]', 'trust_level = "trusted"', '[[skills.config]]', "name = 'b'", 'enabled = true',
     ].join('\n'));
     expect(userCodexSkillConfig(file)).toEqual([{ path: '/a/SKILL.md', enabled: false }, { name: 'b', enabled: true }]);
     expect(userCodexSkillConfig(join(scratch, 'none.toml'))).toEqual([]);
@@ -122,5 +124,22 @@ describe('CodingSession', () => {
     expect(runner).toHaveBeenCalledTimes(1);
     expect(runner.mock.calls[0][0].prompt).not.toContain('Repository skills');
     expect(repoSkillStates(root).every((s) => s.status === 'unreviewed')).toBe(true);
+  });
+
+  test('a delegate and a Claude Agent child see approved project skills with shared skills disabled', async () => {
+    const config = getKnowledgeConfig();
+    configureKnowledgeBase({ ...config, enabled: false, skillsEnabled: false });
+    const subagents = new SubagentBriefing({ context: '', scope: { projectId: 'general', taskId: 'general:default' },
+      sessionId: 'parent', workingDirectory: root, signal: new AbortController().signal, notice: vi.fn() });
+    try {
+      approve('claude-one');
+      const runner = vi.fn<CodingRunner>().mockResolvedValue(undefined);
+      await make('delegate', runner, { provider: 'codex', parentSessionId: 'parent' }).sendMessage('/claude-one');
+      expect(runner.mock.calls[0][0].prompt).toContain('Body C.');
+      const result = await subagents.onSubagentStart({ hook_event_name: 'SubagentStart' } as SubagentStartHookInput,
+        undefined, { signal: new AbortController().signal });
+      expect(result).toMatchObject({ hookSpecificOutput: { additionalContext: expect.stringContaining('- claude-one:') } });
+      expect(JSON.stringify(result)).not.toContain('codex-one');
+    } finally { configureKnowledgeBase(config); await subagents.dispose(); }
   });
 });

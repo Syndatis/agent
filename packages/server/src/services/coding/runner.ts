@@ -1,27 +1,26 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import path from 'node:path';
+import { existsSync } from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 
 import { query, type HookCallback, type Options, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { reapChild, withParentDeathSignal } from '@syndatis-agent/core/lib/child-reaper';
 import type { SubagentNotice } from '@syndatis-agent/core/lib/subagent-host';
-import { renderProjectGuidance } from '@syndatis-agent/core/plugins/builtin/project-notes/index';
+import { CLAUDE_CODE_GUIDANCE_FILES, renderProjectGuidance } from '@syndatis-agent/core/plugins/builtin/project-notes/index';
 import { renderRules } from '@syndatis-agent/core/services/rules';
 import { todoProtocolSection, type TodoRun } from '@syndatis-agent/core/services/todo/index';
 import type { CodingSessionParams, HumanInputOption, SessionEvent } from '@syndatis-agent/session-view';
 
 import { STOP_FEEDBACK_PREFIX } from '../../sessions/coding-goal.js';
-import { knowledgeMcpBridge, KNOWLEDGE_MCP_NAME, KNOWLEDGE_MCP_TOKEN_ENV, type KnowledgeMcpLease } from '../KnowledgeMcpBridge.js';
+import { CODING_SKILL_INSTRUCTIONS, knowledgeMcpBridge, KNOWLEDGE_MCP_NAME, KNOWLEDGE_MCP_TOKEN_ENV, type KnowledgeMcpLease } from '../KnowledgeMcpBridge.js';
 import { todoWiderListsLine } from '../TodoService.js';
 
-import { runCodexAppServer, type CodexGoalStart, type CodexRunControl } from './codex-app-server-run.js';
+import { codexConfigOverrides, runCodexAppServer, type CodexGoalStart, type CodexRunControl } from './codex-app-server-run.js';
 import { nextCronFire } from './cron.js';
 import { DEFAULT_CODING_MODELS } from './defaults.js';
-import { CODING_AGENT_CALL_TIMEOUT_MS } from './delegation.js';
 import { withClaudeKnowledge } from './knowledge.js';
-import { codexSkillOverrides, withClaudeRepoSkillGate } from './repo-skills.js';
-import { defaultConnectionModel, SUBAGENT_TODO_LINE, SubagentBriefing, withClaudeSubagents } from './subagents.js';
-import { CODEX_PLAN_OFF, CODEX_TODO_LINE, CodexPlanWatch, withClaudeTodo } from './todo.js';
+import { withClaudeRepoSkillGate } from './repo-skills.js';
+import { CLAUDE_AGENT_TOOLS, defaultConnectionModel, isRecord, SUBAGENT_TODO_LINE, SubagentBriefing, withClaudeSubagents } from './subagents.js';
+import { CODEX_TODO_LINE, CodexPlanWatch, withClaudeTodo } from './todo.js';
 
 export interface CodingRun extends CodingSessionParams {
   prompt: string;
@@ -187,7 +186,7 @@ export type PermissionRequest = (tool: string, input: Record<string, unknown>) =
  * Claude Code's `AskUserQuestion` tool as a real question instead of a bare
  * allow/deny permission prompt.
  */
-export type AskQuestion = (prompt: string, options: HumanInputOption[]) => Promise<string | null>;
+type AskQuestion = (prompt: string, options: HumanInputOption[]) => Promise<string | null>;
 export type CodingRunner = (
   run: CodingRun,
   emit: CodingEmitter,
@@ -211,24 +210,10 @@ export type CodingLease = KnowledgeMcpLease & {
   subagentInstructions?: string;
 };
 
+/** The `codex exec` command line (SYNDATIS_CODEX_TRANSPORT=exec): the shared overrides, then exec's own flags. */
 export function codexArgs(run: CodingRun, knowledge?: CodingLease): string[] {
-  const args = ['exec', '-c', 'approval_policy="on-request"', '-c', 'approvals_reviewer="auto_review"', '-c', `sandbox_mode="${run.access ?? 'read-only'}"`];
+  const args = ['exec', ...codexConfigOverrides(run, knowledge)];
   if (run.skipGitRepoCheck) args.push('--skip-git-repo-check');
-  if (run.effort) args.push('-c', `model_reasoning_effort=${JSON.stringify(run.effort)}`);
-  // Codex's own plan tool is switched off when the run has the TODO: one plan,
-  // not two. The key is the binary's own (checked on codex-cli 0.169:
-  // .synagent/artifacts/todo-mechanism/stage-b/codex-plan-enabled-*.jsonl).
-  if (run.todo) args.push('-c', CODEX_PLAN_OFF);
-  // The fixed TODO protocol goes to Codex as developer instructions: its
-  // config key for them puts the text in a `developer` message ahead of the
-  // user's input, on a first run and on a resumed one (captured from
-  // codex-cli 0.169: .synagent/artifacts/todo-mechanism/fixes-bc/codex-spike/).
-  // It replaces a `developer_instructions` set in the user's own Codex
-  // config for this run; `-c` has no way to add to one.
-  if (knowledge?.developerInstructions) args.push('-c', `developer_instructions=${JSON.stringify(knowledge.developerInstructions)}`);
-  // Repository skills Codex would list by itself but the user has not approved.
-  args.push(...codexSkillOverrides(run));
-  if (knowledge) args.push('-c', `mcp_servers.${KNOWLEDGE_MCP_NAME}={url=${JSON.stringify(knowledge.url)},bearer_token_env_var="${KNOWLEDGE_MCP_TOKEN_ENV}",enabled=true,required=true,startup_timeout_sec=30,tool_timeout_sec=${CODING_AGENT_CALL_TIMEOUT_MS / 1000},default_tools_approval_mode="approve"}`);
   if (run.providerSessionId) args.push('resume', run.providerSessionId);
   args.push('--json');
   args.push('--model', run.model ?? DEFAULT_CODING_MODELS.codex);
@@ -243,18 +228,26 @@ Read-only access still forbids changes on both machines. Escalation does not exp
 Do not invent an offline-only fallback merely because the sandbox blocks the first attempt. Preserve the requested remote deliverable unless the user permits a fallback or the authorized escalation is unavailable or denied.
 Desktop-managed remote connections are not automatically attached to this CLI. Use SSH for authorized SSH work. If the task specifically requires a native remote Codex protocol, establish its actual endpoint and authentication; do not substitute SSH execution or guess a listener port and claim native success.`;
 
-// Codex's bubblewrap sandbox mounts a /dev of its own with no GPU in it, so
-// every ROCm, Vulkan or rocprofv3 command failed inside it and delegates
-// reported the machine as unable to run the GPU at all ("an external Codex
-// sandbox cannot open /dev/kfd", filed as a finding). An escalated command
-// runs outside the sandbox and reaches /dev/kfd and /dev/dri (checked on
-// codex-cli 0.163.0-alpha.11.1, 2026-10-24).
+// Codex's bubblewrap sandbox mounts a /dev of its own with no GPU in it, so a
+// GPU command fails inside it and reads as the machine having no GPU. An
+// escalated command runs outside the sandbox and reaches /dev/kfd and
+// /dev/dri (codex-cli 0.163).
 const CODEX_GPU_INSTRUCTIONS = `GPU work:
 The sandbox has no GPU devices: /dev/kfd and /dev/dri do not exist inside it, so a ROCm/HIP or Vulkan program, rocminfo, rocprofv3 or a benchmark fails there ("No such file", "no devices found", "hipErrorNoDevice"). That is the sandbox, not the machine. Run each command that needs the GPU with sandbox_permissions="require_escalated" and a justification naming the measurement or run; building does not need it. Take the GPU with the hardware_queue tool before such a command and release it afterwards. In a read-only run, escalate only commands that run or measure, never ones that change files.`;
 
+/**
+ * Whether Codex is told how to reach the GPU: SYNDATIS_CODEX_GPU_INSTRUCTIONS
+ * (`1` or `0`) decides, else whether this host has GPU device nodes at all.
+ */
+function wantsGpuInstructions(): boolean {
+  const set = process.env.SYNDATIS_CODEX_GPU_INSTRUCTIONS;
+  if (set === '1' || set === '0') return set === '1';
+  return ['/dev/kfd', '/dev/dri'].some((node) => existsSync(node));
+}
+
 /** What Codex is told ahead of the first message of each run. */
 function codexPreface(knowledge: CodingLease): string {
-  return `${knowledge.instructions}\n\n${CODEX_REMOTE_INSTRUCTIONS}\n\n${CODEX_GPU_INSTRUCTIONS}`;
+  return [knowledge.instructions, CODEX_REMOTE_INSTRUCTIONS, ...(wantsGpuInstructions() ? [CODEX_GPU_INSTRUCTIONS] : [])].join('\n\n');
 }
 
 /** All a read-only Claude Code run gets: no shell, so no command of any kind. */
@@ -262,15 +255,16 @@ export const CLAUDE_READ_ONLY_TOOLS: readonly string[] = ['Read', 'Glob', 'Grep'
 
 /**
  * The project's AGENTS.md / CLAUDE.md that the CLI would not read by itself,
- * as guidelines. Claude Code reads CLAUDE.md, and only with the project's
- * settings (`settingSources`, workspace-write runs); it did not read AGENTS.md
- * even with no CLAUDE.md beside it (SDK 0.3.322, `getContextUsage`). Codex
- * reads AGENTS.md and never CLAUDE.md.
+ * as guidelines. Claude Code reads CLAUDE.md, `.claude/CLAUDE.md` and
+ * CLAUDE.local.md, and only with the project's settings (`settingSources`,
+ * workspace-write runs); it does not read AGENTS.md even with no CLAUDE.md
+ * beside it (SDK 0.3.322, `getContextUsage`). Codex reads AGENTS.md and never
+ * CLAUDE.md.
  */
 export function codingGuidance(run: Pick<CodingRun, 'provider' | 'projectDirectory' | 'access'>): string {
   if (!run.projectDirectory) return '';
   const loadedNatively = run.provider === 'codex' ? ['AGENTS.md']
-    : run.access === 'workspace-write' ? ['CLAUDE.md', path.join('.claude', 'CLAUDE.md')] : [];
+    : run.access === 'workspace-write' ? CLAUDE_CODE_GUIDANCE_FILES : [];
   return renderProjectGuidance(run.projectDirectory, { loadedNatively }).text;
 }
 
@@ -313,7 +307,7 @@ export function createCodingRunner(providers: Partial<Record<CodingRun['provider
     // to, but it has developer instructions, and gets the protocol there
     // rather than as part of the user's input.
     const todo = run.todo ? [todoProtocolSection(run.todo.scope.requireBinding === true), todoWiderListsLine(run.todo)].filter(Boolean).join('\n') : '';
-    const developerInstructions = todo && run.provider === 'codex' ? `${todo}\n${CODEX_TODO_LINE}` : undefined;
+    const developerInstructions = todo && run.provider === 'codex' ? `${todo}\n${CODEX_TODO_LINE}\n\n${CODING_SKILL_INSTRUCTIONS}` : undefined;
     const instructions = [rules, guidance, knowledge.instructions, ...(todo && !developerInstructions ? [todo] : [])].filter(Boolean).join('\n\n');
     const subagentInstructions = [rules, guidance, knowledge.instructions, ...(run.todo ? [SUBAGENT_TODO_LINE] : [])].filter(Boolean).join('\n\n');
     const lease: CodingLease = { ...knowledge, instructions, subagentInstructions, ...(developerInstructions ? { developerInstructions } : {}) };
@@ -398,9 +392,6 @@ const QUEUED_TURN_WAIT_MS = 20_000;
 function hasToolResult(content: unknown): boolean {
   return Array.isArray(content) && content.some((block) => isRecord(block) && block.type === 'tool_result');
 }
-
-/** Claude Code's subagent tool; `Task` is its former name. */
-const AGENT_TOOLS = new Set(['Agent', 'Task']);
 
 /**
  * A finished background task always wakes the main agent with a turn of its
@@ -522,7 +513,7 @@ class ClaudeRelay {
   }
 
   private noteAgentCall(block: Record<string, unknown>): void {
-    if (!AGENT_TOOLS.has(String(block.name)) || typeof block.id !== 'string') return;
+    if (!CLAUDE_AGENT_TOOLS.has(String(block.name)) || typeof block.id !== 'string') return;
     const input = isRecord(block.input) ? block.input : {};
     const personaId = typeof input.subagent_type === 'string' && input.subagent_type ? input.subagent_type : 'general-purpose';
     this.ensureRun(block.id, {
@@ -593,10 +584,6 @@ export function stopFeedback(content: unknown): string | undefined {
   return undefined;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
 /** A background task as the Stop hook reports it. */
 interface BackgroundTask {
   id: string;
@@ -616,14 +603,14 @@ interface SessionCron {
 /**
  * Fires the wakeups Claude Code schedules. Under the Agent SDK nothing else
  * does: the CLI reports them to the Stop hook and tells the model "the
- * harness re-invokes you when the wakeup fires", but no turn ever comes —
- * which is how a delegate that ended its turn to wait for a 270-second wakeup
- * sat idle for an hour and a half. Each turn's report replaces the last; a
- * one-shot wakeup fires once.
+ * harness re-invokes you when the wakeup fires", but no turn ever comes, so
+ * a run waiting on one would wait for good. Each turn's report replaces the
+ * last; a one-shot wakeup fires once, a recurring one once per slot.
  */
 class WakeupSchedule {
   private timers = new Map<string, { at: Date; timer: NodeJS.Timeout }>();
-  private fired = new Set<string>();
+  /** The slot each wakeup was last set off for. */
+  private fired = new Map<string, number>();
 
   constructor(private readonly fire: (cron: SessionCron) => void) {}
 
@@ -635,13 +622,17 @@ class WakeupSchedule {
     this.clear();
     const now = new Date();
     for (const cron of crons) {
-      if (!cron.recurring && this.fired.has(cron.id)) continue;
-      const at = nextCronFire(cron.schedule, new Date(now.getTime() - 60_000));
+      const last = this.fired.get(cron.id);
+      if (!cron.recurring && last !== undefined) continue;
+      // From a minute back, for one that fell due while the turn ran, but
+      // never from a slot already set off: the turn a wakeup starts ends
+      // within that minute, and its report names the wakeup again.
+      const at = nextCronFire(cron.schedule, new Date(Math.max(now.getTime() - 60_000, last ?? 0)));
       if (!at) continue;
       // A little past the minute: Claude Code fires a wakeup only once it is due.
       const timer = setTimeout(() => {
         this.timers.delete(cron.id);
-        if (!cron.recurring) this.fired.add(cron.id);
+        this.fired.set(cron.id, at.getTime());
         this.fire(cron);
       }, Math.max(0, at.getTime() - now.getTime()) + 2_000);
       timer.unref?.();

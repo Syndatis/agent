@@ -1,7 +1,7 @@
 /**
- * What the server keeps in memory per session. A loaded session held its whole
- * event buffer, a delegate announced "running" after every event, and no
- * session ever left memory: after 20 hours the API server ran out of heap.
+ * What the server keeps in memory per session: a bounded tail of its events,
+ * and nothing at all once it has been idle long enough to be unloaded, so a
+ * long-running server does not run out of heap.
  */
 import { ConnectionService } from '@syndatis-agent/core/services';
 
@@ -121,5 +121,82 @@ describe('idle sessions leave memory', () => {
     (manager.getSession(id) as any).flush = async () => { throw new Error('disk full'); };
     expect(await manager.unloadIdleSessions(Date.now() + HOUR)).toEqual([]);
     expect(manager.getSession(id)).not.toBeNull();
+  });
+
+  it('a chat whose events cannot be stored stays loaded with them, and is unloaded once they are', async () => {
+    store.appendEvents = vi.fn().mockRejectedValue(Object.assign(new Error('database or disk is full'), { code: 'SQLITE_FULL' }));
+    const id = await manager.createChatSession({ connectionId: 'c' });
+    const chat = manager.getSession(id) as any;
+    chat.pushEvent({ type: 'notice', data: { level: 'info', message: 'not stored yet' } });
+    expect(await manager.unloadIdleSessions(Date.now() + HOUR)).toEqual([]);
+    expect(manager.getSession(id)).toBe(chat);
+    // Still open: it takes events, and nothing it held was closed.
+    expect(() => chat.pushEvent({ type: 'notice', data: { level: 'info', message: 'later' } })).not.toThrow();
+
+    store.appendEvents.mockResolvedValue(undefined);
+    expect(await manager.unloadIdleSessions(Date.now() + HOUR)).toEqual([id]);
+    const stored = store.appendEvents.mock.calls.at(-1)[1].map((e: any) => e.event.data.message);
+    expect(stored).toEqual(['not stored yet', 'later']);
+  });
+
+  it('a chat whose transcript cannot be written stays loaded', async () => {
+    const id = await manager.createChatSession({ connectionId: 'c' });
+    store.write.mockRejectedValue(new Error('database is locked'));
+    expect(await manager.unloadIdleSessions(Date.now() + HOUR)).toEqual([]);
+    expect(manager.getSession(id)).not.toBeNull();
+  });
+
+  it('a finished workflow run leaves memory with its execution, and comes back under the id its clients know', async () => {
+    const state = { status: 'running' };
+    const sse = new SSEStreamInstrumentation();
+    const wm = {
+      startWorkflow: vi.fn().mockResolvedValue('exec_wf_1'),
+      getExecutionStatus: vi.fn(() => ({ status: state.status, sseInstrumentation: sse, workflowConfig: {} })),
+      isAwaitingInput: vi.fn(() => false),
+      forgetExecution: vi.fn().mockResolvedValue(undefined),
+      flushRunEvents: vi.fn().mockResolvedValue(undefined),
+      setEventStore: vi.fn(),
+      hydrateExecutionFromRow: vi.fn(async (executionId: string) => ({ executionId, workflowPath: 'wf.json', status: 'completed', sseInstrumentation: new SSEStreamInstrumentation(), workflowConfig: {} })),
+    };
+    const runs = new SessionManager(wm as never, store);
+    const id = await runs.createWorkflowSession({ workflowId: 'wf', title: 'Nightly review' });
+    expect(await runs.unloadIdleSessions(Date.now() + HOUR)).toEqual([]);
+    state.status = 'completed';
+    // Idle time counts from when it was found finished, not from its start.
+    expect(await runs.unloadIdleSessions(Date.now())).toEqual([]);
+    expect(await runs.unloadIdleSessions(Date.now() + HOUR)).toEqual([id]);
+    expect(wm.forgetExecution).toHaveBeenCalledWith('exec_wf_1');
+    expect(runs.getSession(id)).toBeNull();
+    const back = await runs.getOrResumeSession(id) as any;
+    expect(wm.hydrateExecutionFromRow).toHaveBeenCalledWith('exec_wf_1');
+    expect(back.id).toBe(id);
+    expect(back.executionId).toBe('exec_wf_1');
+    // Its stored events are read by the execution id they were written under.
+    store.readEventsOfTypes = vi.fn().mockResolvedValue([]);
+    await runs.replayOutline(id);
+    expect(store.readEventsOfTypes).toHaveBeenCalledWith('exec_wf_1', expect.any(Array));
+    expect(wm.setEventStore).toHaveBeenCalledWith(store);
+    await runs.shutdown();
+  });
+
+  it('a session being unloaded is not handed out: a resume waits for it to close, then rebuilds it', async () => {
+    const id = await manager.createChatSession({ connectionId: 'c' });
+    const chat = manager.getSession(id) as any;
+    let release!: () => void;
+    const shutdown = chat.shutdown.bind(chat);
+    chat.shutdown = (options: unknown) => new Promise<void>((resolve) => { release = () => resolve(shutdown(options)); });
+    const restored = { id } as never;
+    const restore = vi.spyOn(manager as any, 'restoreSession').mockResolvedValue(restored);
+    const unloading = manager.unloadIdleSessions(Date.now() + HOUR);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    expect(manager.getSession(id)).toBeNull();
+    const resumed = manager.getOrResumeSession(id);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(restore).not.toHaveBeenCalled();
+    release();
+    expect(await unloading).toEqual([id]);
+    expect(await resumed).toBe(restored);
+    // The closed chat refuses a message handed to it by someone who still held it.
+    await expect(chat.sendMessage('hello')).rejects.toThrow('closed');
   });
 });

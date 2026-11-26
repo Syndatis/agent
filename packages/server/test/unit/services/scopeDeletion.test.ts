@@ -1,11 +1,9 @@
 /**
- * `deleteScope` on injected stores and an injected journal, all in memory:
- * the sequence the final verification ran as probe J. Knowledge, rules and
- * artifacts are deleted, the TODO purge fails with SQLITE_FULL, and the
- * journal fails with ENOSPC. Before, the journal was first written in the
- * failure handler: its error replaced the partial outcome, and nothing was on
- * file. Now the record exists before the first destructive step, and the
- * outcome reaches the caller whatever the journal does afterwards.
+ * `deleteScope` on injected stores and an injected journal, all in memory.
+ * Knowledge, rules and artifacts are deleted, the TODO purge fails with
+ * SQLITE_FULL, and the journal fails with ENOSPC. The record has to exist
+ * before the first destructive step, and the outcome has to reach the caller
+ * whatever the journal does afterwards.
  */
 import { deleteScope, DeletionRefused, partialDeletionBody, type PendingDeletion, type ScopeDeletionStores } from '../../../src/services/scope-deletion.js';
 
@@ -95,6 +93,7 @@ describe('deleteScope when the disk fills', () => {
     const refused = await deleteScope(TARGET, p.stores, p.journal).then(() => undefined, (error: unknown) => error);
     expect(refused).toBeInstanceOf(DeletionRefused);
     expect((refused as DeletionRefused).status).toBe(503);
+    expect((refused as DeletionRefused).reason).toBe('journal_unwritable');
     expect((refused as DeletionRefused).message).toMatch(/could not be written \(ENOSPC: deletion journal cannot be written\), so it was not started\. Nothing was removed/);
     expect(p.events).toEqual(['preflight passed', 'journal.put']);
     expect(p.persisted()).toBeUndefined();

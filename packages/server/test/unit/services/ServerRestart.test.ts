@@ -1,9 +1,16 @@
+import { createServer } from 'node:net';
+
 import express from 'express';
 import request from 'supertest';
 
+import { createHealthRouter } from '../../../src/routes/healthRoutes.js';
 import { createSystemRouter } from '../../../src/routes/systemRoutes.js';
+import { bootIdentity } from '../../../src/server/boot.js';
 import { qualifyingRestartPauses, resumeAfterRestart } from '../../../src/services/restart-resume.js';
-import { RestartError, selectRestartMethod, verifyReload, type ServerRestart } from '../../../src/services/ServerRestart.js';
+import {
+  RestartError, SUPERVISED_RESTART_EXIT_CODE, ServerRestart, adoptRestartSupervisor, adoptSystemdInvocation,
+  awaitRestartHandoff, selectRestartMethod, verifyReload,
+} from '../../../src/services/ServerRestart.js';
 
 test('selects the actual cgroup unit, plain reexec, and the isolated scratch override', () => {
   const cgroup = '0::/user.slice/user-1000.slice/user@1000.service/app.slice/example.service';
@@ -11,6 +18,101 @@ test('selects the actual cgroup unit, plain reexec, and the isolated scratch ove
   expect(selectRestartMethod({}, '0::/user.slice/app.slice/terminal.scope')).toEqual({ method: 'reexec' });
   expect(selectRestartMethod({ SYNDATIS_RESTART_METHOD: 'reexec' }, cgroup)).toEqual({ method: 'reexec' });
   expect(() => selectRestartMethod({ INVOCATION_ID: 'unknown' }, '')).toThrow('Cannot identify');
+});
+
+test('a process systemd did not start itself never restarts the unit it happens to run in', () => {
+  // A scratch server an agent starts from the live one: the unit's cgroup, no INVOCATION_ID (taken at boot).
+  const live = '0::/user.slice/user-1000.slice/user@1000.service/app.slice/syndatis-agent.service';
+  expect(selectRestartMethod({}, live)).toEqual({ method: 'reexec' });
+  // A server started from an editor's terminal inherits the editor unit's id and cgroup.
+  const editor = '0::/user.slice/user-1000.slice/user@1000.service/app.slice/code-server.service';
+  expect(selectRestartMethod({ INVOCATION_ID: 'editor', TERM: 'xterm-256color' }, editor)).toEqual({ method: 'reexec' });
+});
+
+test('a supervised server exits for its supervisor, whatever unit or override it also has', () => {
+  const cgroup = '0::/user.slice/user-1000.slice/user@1000.service/app.slice/example.service';
+  expect(selectRestartMethod({ SYNDATIS_RESTART_SUPERVISED: '1', SYNDATIS_RESTART_METHOD: 'reexec' }, cgroup)).toEqual({ method: 'supervisor' });
+  expect(selectRestartMethod({ SYNDATIS_RESTART_SUPERVISED: '1', INVOCATION_ID: 'invocation' }, cgroup)).toEqual({ method: 'supervisor' });
+  expect(selectRestartMethod({ SYNDATIS_RESTART_SUPERVISED: '0', INVOCATION_ID: 'invocation' }, cgroup)).toEqual({ method: 'systemd', unit: 'example.service' });
+});
+
+test('a supervised restart checks first, spawns nothing, shuts down and exits with 75', async () => {
+  const env: NodeJS.ProcessEnv = { SYNDATIS_RESTART_SUPERVISED: '1' };
+  adoptRestartSupervisor(env);
+  expect(env).toEqual({});
+  const steps: string[] = [];
+  const exited = new Promise<number>((resolve) => {
+    const restart = new ServerRestart(async () => { steps.push('shutdown'); }, {
+      verify: async () => { steps.push('verify'); },
+      exit: (code) => { steps.push(`exit ${code}`); resolve(code); },
+    });
+    void restart.prepare().then((planned) => {
+      expect(planned).toMatchObject({ method: 'supervisor', bootId: bootIdentity.bootId });
+      steps.push('prepared');
+      planned.commit();
+      planned.commit();
+    });
+  });
+  try {
+    expect(await exited).toBe(SUPERVISED_RESTART_EXIT_CODE);
+    expect(steps).toEqual(['verify', 'prepared', 'shutdown', `exit ${SUPERVISED_RESTART_EXIT_CODE}`]);
+  } finally {
+    adoptRestartSupervisor({});
+  }
+});
+
+test('a supervised restart exits for its supervisor after a failed shutdown too, and a cancel frees the slot', async () => {
+  adoptRestartSupervisor({ SYNDATIS_RESTART_SUPERVISED: '1' });
+  const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const exit = vi.fn();
+    const restart = new ServerRestart(async () => { throw new Error('store busy'); }, { verify: async () => {}, exit });
+    const first = await restart.prepare();
+    await expect(restart.prepare()).rejects.toMatchObject({ status: 409 });
+    first.cancel();
+    first.commit();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(exit).not.toHaveBeenCalled();
+    const exited = new Promise<number>((resolve) => exit.mockImplementation(resolve));
+    (await restart.prepare()).commit();
+    expect(await exited).toBe(SUPERVISED_RESTART_EXIT_CODE);
+    expect(error).toHaveBeenCalled();
+  } finally {
+    error.mockRestore();
+    adoptRestartSupervisor({});
+  }
+});
+
+test('a replacement names the boot it took over from in /api/health', async () => {
+  const port = await new Promise<number>((resolve) => {
+    const probe = createServer().listen(0, '127.0.0.1', () => {
+      const { port: free } = probe.address() as { port: number };
+      probe.close(() => resolve(free));
+    });
+  });
+  const send = process.send;
+  process.env.SYNDATIS_RESTART_HANDOFF = 'old-boot';
+  process.send = ((message: unknown) => {
+    if (message === 'ready') setImmediate(() => process.emit('message', 'takeover', undefined));
+    return true;
+  }) as typeof process.send;
+  try {
+    await awaitRestartHandoff(port, '127.0.0.1');
+    expect(process.env.SYNDATIS_RESTART_HANDOFF).toBeUndefined();
+    const app = express().use('/api/health', createHealthRouter({ host: '127.0.0.1', port, version: 'test' }));
+    const health = await request(app).get('/api/health');
+    expect(health.body).toMatchObject({ bootId: bootIdentity.bootId, previousBootId: 'old-boot' });
+  } finally {
+    process.send = send;
+    delete process.env.SYNDATIS_RESTART_HANDOFF;
+    delete bootIdentity.previousBootId;
+  }
+});
+
+test('the boot takes INVOCATION_ID out of the environment children inherit', () => {
+  const env: NodeJS.ProcessEnv = { INVOCATION_ID: 'abc', PATH: '/bin' };
+  adoptSystemdInvocation(env);
+  expect(env).toEqual({ PATH: '/bin' });
 });
 
 test('a failed build stops the gate before any subsequent checks or restart', async () => {

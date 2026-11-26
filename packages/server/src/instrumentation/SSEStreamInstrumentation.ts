@@ -19,6 +19,22 @@ interface SSEClient {
 /** Stored events read per round trip while replaying the part no longer in memory. */
 const REPLAY_PAGE = 2_000;
 
+/** An Express response that can take no more writes (its socket is gone, or it was ended). */
+/**
+ * The event with the time it was emitted, unless it has one: a workflow run's
+ * events come from instrumentation with none, and a log replayed after a
+ * restart would otherwise show every row at the time of the replay. Token
+ * deltas go out unstamped: they are never stored.
+ */
+function stamped(event: SessionWireEvent): SessionWireEvent {
+  if (event.timestamp || event.type === 'token' || event.type === 'reasoning_token') return event;
+  return { ...event, timestamp: new Date().toISOString() };
+}
+
+function responseClosed(res: { destroyed?: boolean; writableEnded?: boolean }): boolean {
+  return Boolean(res.destroyed || res.writableEnded);
+}
+
 /** Options for replaying buffered events to a (re)connecting client. */
 export interface RegisterClientOptions {
   /**
@@ -221,6 +237,9 @@ export class SSEStreamInstrumentation implements Instrumentation {
    * events flow. Without a replay the client is live at once.
    */
   public async registerClient(executionId: string, res: any, opts?: RegisterClientOptions): Promise<void> {
+    // A client that left while the route was still reading the store would
+    // otherwise be added after its `close` had fired, and stay counted.
+    if (responseClosed(res)) return;
     const client: SSEClient = { executionId, res };
     let set = this.clients.get(executionId);
     if (!set) {
@@ -228,6 +247,7 @@ export class SSEStreamInstrumentation implements Instrumentation {
       this.clients.set(executionId, set);
     }
     set.add(client);
+    if (typeof res.once === 'function') res.once('close', () => this.unregisterClient(executionId, res));
     if (!opts?.replayFilter) return;
     const filter = opts.replayFilter;
     const windowed = (opts.replaySince ?? 0) === 0 && opts.windowFrom !== undefined && opts.windowFrom > 1;
@@ -242,6 +262,10 @@ export class SSEStreamInstrumentation implements Instrumentation {
     let replayed = 0;
     const outline = opts.outline;
     const write = (buffered: BufferedEvent): boolean => {
+      if (responseClosed(res)) {
+        this.unregisterClient(executionId, res);
+        return false;
+      }
       if (buffered.seq <= last) return true;
       last = buffered.seq;
       if (!filter(buffered.event)) return true;
@@ -273,6 +297,7 @@ export class SSEStreamInstrumentation implements Instrumentation {
         if (older.length < REPLAY_PAGE) break;
       }
     }
+    if (responseClosed(res)) { this.unregisterClient(executionId, res); return; }
     for (const buffered of this.buffered()) if (!write(buffered)) return;
     // Recorded while the store was being read: also in the buffer, so mostly already written.
     for (const queued of client.queue) if (!write(queued)) return;
@@ -311,7 +336,8 @@ export class SSEStreamInstrumentation implements Instrumentation {
    * Emit an event to a specific client (by executionId).
    * If the client connection is broken, it will be automatically unregistered.
    */
-  public emitToClient(executionId: string, event: SessionWireEvent): void {
+  public emitToClient(executionId: string, wire: SessionWireEvent): void {
+    const event = stamped(wire);
     // Surface targeted SSE events in the server log. These bypass the
     // ConsoleInstrumentation (which only sees `instrumentation.emit`), so
     // without this, important lifecycle events — most notably
@@ -338,7 +364,8 @@ export class SSEStreamInstrumentation implements Instrumentation {
   /**
    * Emit to all registered clients (useful for global events).
    */
-  public emitToAll(event: SessionWireEvent): void {
+  public emitToAll(wire: SessionWireEvent): void {
+    const event = stamped(wire);
     // Record event once (not per client)
     const seq = this.recordEvent(event);
     for (const [, set] of this.clients) {
@@ -352,6 +379,12 @@ export class SSEStreamInstrumentation implements Instrumentation {
   private writeToClient(client: SSEClient, seq: number, event: SessionWireEvent): void {
     if (client.replaying) {
       client.queue?.push({ seq, event });
+      return;
+    }
+    // A broken connection does not make `write` throw: it returns false on a
+    // destroyed socket. Both mean the client is gone.
+    if (responseClosed(client.res)) {
+      this.unregisterClient(client.executionId, client.res);
       return;
     }
     try {

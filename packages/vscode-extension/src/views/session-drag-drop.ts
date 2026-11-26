@@ -6,15 +6,16 @@
  * tedious for the handful you sort out after a week's work. The tree already
  * draws the answer; this lets the user point at it.
  *
- * Only sessions are draggable. A project or task row dragged somewhere would
- * have to mean "reparent the group", which the registry does not support (a
- * task belongs to its project for life), so those rows carry no payload at all
- * rather than accepting a drop that would silently do nothing.
+ * Only sessions (chats and workflow runs) are draggable. A project or task
+ * row dragged somewhere would have to mean "reparent the group", which the
+ * registry does not support (a task belongs to its project for life), so
+ * those rows carry no payload at all rather than accepting a drop that would
+ * silently do nothing.
  */
 import * as vscode from 'vscode';
 
 import type { SyndatisClient } from '../api/client';
-import { logError, logInfo } from '../log';
+import { errorText, logError, logInfo } from '../log';
 
 import {
   describeMoveOutcome,
@@ -51,7 +52,8 @@ export class SessionDragAndDropController
   constructor(private readonly deps: SessionDragAndDropDeps) {}
 
   handleDrag(source: readonly SessionRow[], data: vscode.DataTransfer): void {
-    const ids = source.filter((row): row is SessionItem => row instanceof SessionItem).map((row) => row.snapshot.id);
+    const sessions = source.filter((row): row is SessionItem => row instanceof SessionItem);
+    const ids = sessions.map((row) => row.snapshot.id);
     if (ids.length === 0) return;
     data.set(SESSION_MIME, new vscode.DataTransferItem(ids));
   }
@@ -88,8 +90,7 @@ export class SessionDragAndDropController
         await client.setChatScope(sessionId, destination);
         outcome.moved += 1;
       } catch (err) {
-        const error = err instanceof Error ? err.message : String(err);
-        outcome.failed.push({ sessionId, error });
+        outcome.failed.push({ sessionId, error: errorText(err) });
         logError(`Could not move session ${sessionId}`, err);
       }
     }

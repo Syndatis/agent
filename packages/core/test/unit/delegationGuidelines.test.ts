@@ -661,7 +661,7 @@ describe('a delegation to a coding agent', () => {
     const host: SubagentHost = { emit: () => {}, runCodingAgent: async () => ({ ok: true, report: 'done' }) };
     const tool = createSubagentsPlugin().tools.find((t) => t.name === 'run_coding_agent')!;
     const call = async (provider: string) => JSON.parse(String(await inLlama(() => runWithSubagentHost(host, () =>
-      tool.executor({ provider, instruction: INSTRUCTION, directory: '/devel/x' })))));
+      tool.executor({ provider, instruction: INSTRUCTION, directory: '/work/x' })))));
     expect((await call('codex')).guidelinesAdded).toEqual([CODEX_ONLY.title]);
     expect((await call('claude-code')).guidelinesAdded).toEqual([CC_ONLY.title]);
   });
@@ -824,7 +824,7 @@ describe('the knowledge briefing', () => {
     };
     const tool = createSubagentsPlugin().tools.find((t) => t.name === 'run_coding_agent')!;
     const out = JSON.parse(String(await inLlama(() => runWithSubagentHost(host, () =>
-      tool.executor({ provider: 'claude-code', instruction: PROFILE, directory: '/devel/x' })))));
+      tool.executor({ provider: 'claude-code', instruction: PROFILE, directory: '/work/x' })))));
     expect(sent[0]).toMatch(/## Guidelines for this assignment[\s\S]*## Relevant knowledge\n/);
     expect(out).toMatchObject({ ok: true, guidelinesAdded: [ONE_SAMPLE.title], knowledgeAdded: [{ id, title: STRONG[0].title, relevance: 0.91 }] });
   });
@@ -866,7 +866,7 @@ describe('run_coding_agent', () => {
     };
     const tool = createSubagentsPlugin().tools.find((t) => t.name === 'run_coding_agent')!;
     const out = JSON.parse(String(await inLlama(() => runWithSubagentHost(host, () =>
-      tool.executor({ provider: 'codex', instruction: PROFILE, directory: '/devel/x' })))));
+      tool.executor({ provider: 'codex', instruction: PROFILE, directory: '/work/x' })))));
 
     // The assignment itself, then its guidelines: the knowledge protocol reaches
     // the coding agent through its runner, not a preface here.

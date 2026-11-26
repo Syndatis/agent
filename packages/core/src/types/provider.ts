@@ -267,54 +267,54 @@ export function coerceSubstitutionValue(value: unknown): string {
 }
 
 /**
- * Substitutes ${...} patterns in a string with values from params map.
- * Supports simple param names, ${param || 'default'} fallbacks, and arbitrary
- * JS expressions (e.g. ${errorMessage ? 'IMPORTANT: ' + errorMessage + '\n\n' : ''}).
+ * Whether a `${...}` body is a plain placeholder: a parameter name, or a
+ * `||` chain of names and quoted literals (`${name || 'fallback'}`).
+ * Anything else is an expression, which only {@link substituteParams}'
+ * asynchronous counterpart in `agents/workflow-expressions.ts` evaluates,
+ * through the expression sandbox.
+ */
+export function isPlainPlaceholder(expression: string): boolean {
+  return expression.split('||').map((p) => p.trim()).every((p) =>
+    /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(p) ||
+    (p.length >= 2 && p.startsWith("'") && p.endsWith("'")) ||
+    (p.length >= 2 && p.startsWith('"') && p.endsWith('"'))
+  );
+}
+
+/**
+ * Resolve a plain placeholder body against `params`: the first name with a
+ * non-empty value, or the first quoted literal reached. `undefined` when
+ * nothing in the chain resolves.
+ */
+export function resolvePlainPlaceholder(expression: string, params: Map<string, unknown>): string | undefined {
+  for (const part of expression.split('||').map((p) => p.trim())) {
+    if ((part.startsWith("'") && part.endsWith("'")) || (part.startsWith('"') && part.endsWith('"'))) {
+      return part.substring(1, part.length - 1);
+    }
+    const value = params.get(part);
+    if (value !== undefined && value !== null && value !== '') {
+      return coerceSubstitutionValue(value);
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Substitutes plain `${name}` and `${name || 'default'}` placeholders in a
+ * string with values from `params`. A placeholder that does not resolve, and
+ * any `${...}` that is an expression rather than a plain placeholder, is left
+ * as written: this function never evaluates code, so it is safe on text a
+ * model wrote. Workflow prompts that use expressions go through
+ * `substituteExpressions` (`agents/workflow-expressions.ts`), which evaluates
+ * them in the expression sandbox.
  *
- * Object / array values are JSON-stringified (pretty-printed). This is
- * the load-bearing behaviour for Foreach iterator params, which bind
- * the iterator name to an element of the parsed collection — typically
- * an object record. The previous `String(value)` path collapsed those
- * to `[object Object]` and silently broke any prompt that referenced
- * the record via `${item}`.
+ * Object / array values are JSON-stringified (pretty-printed), so a Foreach
+ * iterator param bound to a record renders as readable JSON rather than
+ * `[object Object]`.
  */
 export function substituteParams(template: string, params: Map<string, unknown>): string {
-  return template.replace(PARAM_SUBSTITUTION_PATTERN, (_match, expression) => {
-    // Fast path: simple identifier or || fallback chain
-    const parts = expression.split('||').map((p: string) => p.trim());
-    const isSimple = parts.every((p: string) =>
-      /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(p) ||
-      (p.startsWith("'") && p.endsWith("'")) ||
-      (p.startsWith('"') && p.endsWith('"'))
-    );
-
-    if (isSimple) {
-      for (const part of parts) {
-        if ((part.startsWith("'") && part.endsWith("'")) || (part.startsWith('"') && part.endsWith('"'))) {
-          return part.substring(1, part.length - 1);
-        }
-        const value = params.get(part);
-        if (value !== undefined && value !== null && value !== '') {
-          return coerceSubstitutionValue(value);
-        }
-      }
-      return _match; // simple param not found, no default → preserve placeholder
-    }
-
-    // Complex expression: evaluate as JS with each param available as a named variable.
-    // Inner try/catch handles ReferenceError for missing params (→ undefined)
-    // so expressions like ${errorMessage ? '...' : ''} resolve to '' instead of
-    // leaving the raw ${...} placeholder in the output.
-    try {
-      const keys = Array.from(params.keys());
-      const values = keys.map(k => params.get(k));
-      const fn = new Function(...keys,
-        `try { return (${expression}); } catch(e) { if (e instanceof ReferenceError) return undefined; throw e; }`
-      );
-      const result = fn(...values);
-      return result !== undefined && result !== null ? coerceSubstitutionValue(result) : '';
-    } catch {
-      return `\${${expression}}`; // keep original on evaluation error
-    }
+  return template.replace(PARAM_SUBSTITUTION_PATTERN, (match, expression: string) => {
+    if (!isPlainPlaceholder(expression)) return match;
+    return resolvePlainPlaceholder(expression, params) ?? match;
   });
 }

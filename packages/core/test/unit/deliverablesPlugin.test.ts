@@ -123,6 +123,24 @@ describe('deliverables plugin', () => {
     expect(await fs.readdir(outside)).toEqual([]);
   });
 
+  it('copies only from inside the working directory, and never through a symlink', async () => {
+    const outside = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'deliverables-outside-')));
+    try {
+      await fs.writeFile(path.join(outside, 'secret.txt'), 'private');
+      expect((await call(deliverablePublishTool, { source: path.join(outside, 'secret.txt') })).error).toMatch(/inside the working directory/);
+      await fs.symlink(path.join(outside, 'secret.txt'), path.join(wd, 'link.txt'));
+      expect((await call(deliverablePublishTool, { source: 'link.txt' })).error).toMatch(/inside the working directory|symlink/);
+      await fs.symlink(outside, path.join(wd, 'linked-dir'));
+      expect((await call(deliverablePublishTool, { source: 'linked-dir/secret.txt' })).error).toMatch(/inside the working directory/);
+      await fs.writeFile(path.join(wd, 'inside.md'), 'ok');
+      await fs.symlink(path.join(wd, 'inside.md'), path.join(wd, 'inner-link.md'));
+      expect((await call(deliverablePublishTool, { source: 'inner-link.md' })).error).toMatch(/symlink/);
+      await expect(fs.stat(folder)).rejects.toThrow();
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+
   it('refuses symlinks within copied source folders', async () => {
     await fs.mkdir(path.join(wd, 'site'));
     await fs.writeFile(path.join(wd, 'private.txt'), 'private');

@@ -188,6 +188,17 @@ describe('connection adapters', () => {
       expect(listConnectionAdapters().length).toBe(before + 1);
     });
 
+    it('keeps metadata.headers last, so a registered adapter cannot override them', () => {
+      registerConnectionAdapter({
+        name: 'test-late-header',
+        matches: () => true,
+        headers: () => ({ 'x-tenant': 'adapter' }),
+      });
+      expect(listConnectionAdapters().at(-1)?.name).toBe('metadata-headers');
+      const config = connection({ metadata: { headers: { 'x-tenant': 'own' } } });
+      expect(collectAdapterHeaders(config, createAdapterContext(config))['x-tenant']).toBe('own');
+    });
+
     it('runs the post-construction hook', () => {
       const seen: string[] = [];
       registerConnectionAdapter({

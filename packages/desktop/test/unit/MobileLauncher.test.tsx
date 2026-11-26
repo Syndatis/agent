@@ -4,9 +4,8 @@
  * The phone's launcher and its working directory: it starts as the project's
  * own, follows the project until the user types one, offers the directories
  * recent sessions ran in, shows the server's refusal, and remembers only a
- * directory the server started a session in. A mistyped one
- * (`/home/dev/syndatis-agenr`) used to be remembered before the request
- * and came back as the default after every "server error".
+ * directory the server started a session in, so a mistyped one does not
+ * come back as the default after the server refused it.
  */
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
@@ -17,8 +16,8 @@ const create = vi.fn(async (_params: unknown): Promise<string> => 'sess_new');
 const task = (projectId: string) => ({ id: `${projectId}:default`, projectId, name: 'Default', archived: false, builtin: true, createdAt: '', updatedAt: '' });
 const projects = [
   { id: 'general', name: 'General', archived: false, builtin: true, createdAt: '', updatedAt: '', tasks: [task('general')] },
-  { id: 'agent', name: 'Agent', archived: false, builtin: false, createdAt: '', updatedAt: '', defaultDirectory: '/home/dev/syndatis-agent', tasks: [task('agent')] },
-  { id: 'llama', name: 'Llama', archived: false, builtin: false, createdAt: '', updatedAt: '', defaultDirectory: '/home/dev/llama.cpp', tasks: [task('llama')] },
+  { id: 'agent', name: 'Agent', archived: false, builtin: false, createdAt: '', updatedAt: '', defaultDirectory: '/work/agent', tasks: [task('agent')] },
+  { id: 'engine', name: 'Engine', archived: false, builtin: false, createdAt: '', updatedAt: '', defaultDirectory: '/work/engine', tasks: [task('engine')] },
 ];
 
 vi.mock('../../src/lib/api', async (importOriginal) => ({
@@ -30,9 +29,9 @@ vi.mock('../../src/lib/api', async (importOriginal) => ({
   listWorkflows: vi.fn(async () => []),
   getExecutorModels: vi.fn(async () => ({ models: [], efforts: [] })),
   getRecentChats: vi.fn(async () => [
-    { sessionId: 's1', createdAt: '', projectDirectory: '/home/dev/yacana', projectId: 'yacana' },
-    { sessionId: 's2', createdAt: '', projectDirectory: '/home/dev/llama.cpp/.synagent/scratch/pr/repo', projectId: 'llama' },
-    { sessionId: 's3', createdAt: '', projectDirectory: '/home/dev/syndatis-agent/packages', projectId: 'agent' },
+    { sessionId: 's1', createdAt: '', projectDirectory: '/work/other/app', projectId: 'other' },
+    { sessionId: 's2', createdAt: '', projectDirectory: '/work/engine/.synagent/scratch/pr/repo', projectId: 'engine' },
+    { sessionId: 's3', createdAt: '', projectDirectory: '/work/agent/packages', projectId: 'agent' },
   ]),
   createAgentSession: (params: unknown) => create(params),
 }));
@@ -61,27 +60,27 @@ afterEach(cleanup);
 
 describe('MobileLauncher working directory', () => {
   it("starts in the project's own directory and offers the recent ones, the project's first", async () => {
-    localStorage.setItem(DIR_KEY, '/home/dev/syndatis-agenr');
+    localStorage.setItem(DIR_KEY, '/work/agnet');
     await openOn({ projectId: 'agent', taskId: 'agent:default' });
-    await waitFor(() => expect(directory().value).toBe('/home/dev/syndatis-agent'));
+    await waitFor(() => expect(directory().value).toBe('/work/agent'));
     const offered = Array.from(screen.getByTestId('mobile-directory-suggestions').querySelectorAll('button')).map((b) => b.getAttribute('aria-label'));
-    expect(offered).toEqual(['/home/dev/syndatis-agent', '/home/dev/syndatis-agent/packages', '/home/dev/yacana', '/home/dev/llama.cpp']);
-    fireEvent.click(screen.getByRole('button', { name: '/home/dev/yacana' }));
-    expect(directory().value).toBe('/home/dev/yacana');
+    expect(offered).toEqual(['/work/agent', '/work/agent/packages', '/work/other/app', '/work/engine']);
+    fireEvent.click(screen.getByRole('button', { name: '/work/other/app' }));
+    expect(directory().value).toBe('/work/other/app');
   });
 
   it('follows the project until the user types a directory', async () => {
     await openOn({ projectId: 'agent', taskId: 'agent:default' });
-    await waitFor(() => expect(directory().value).toBe('/home/dev/syndatis-agent'));
-    fireEvent.change(screen.getByLabelText('Project'), { target: { value: 'llama' } });
-    expect(directory().value).toBe('/home/dev/llama.cpp');
+    await waitFor(() => expect(directory().value).toBe('/work/agent'));
+    fireEvent.change(screen.getByLabelText('Project'), { target: { value: 'engine' } });
+    expect(directory().value).toBe('/work/engine');
     fireEvent.change(directory(), { target: { value: '/srv/mine' } });
     fireEvent.change(screen.getByLabelText('Project'), { target: { value: 'agent' } });
     expect(directory().value).toBe('/srv/mine');
   });
 
   it("shows the server's refusal, forgets the refused directory and stops offering it", async () => {
-    const typo = '/home/dev/syndatis-agenr';
+    const typo = '/work/agnet';
     localStorage.setItem(DIR_KEY, typo);
     create.mockRejectedValueOnce(new ApiError(`No directory ${typo} on the server.`, 400, { error: `No directory ${typo} on the server.` }));
     const onCreated = await openOn({ projectId: 'general', taskId: 'general:default' });
@@ -94,10 +93,10 @@ describe('MobileLauncher working directory', () => {
     expect(localStorage.getItem(DIR_KEY)).toBeNull();
     expect(directory().getAttribute('aria-invalid')).toBe('true');
 
-    fireEvent.click(screen.getByRole('button', { name: '/home/dev/syndatis-agent' }));
+    fireEvent.click(screen.getByRole('button', { name: '/work/agent' }));
     fireEvent.click(screen.getByTestId('mobile-start'));
     await waitFor(() => expect(onCreated).toHaveBeenCalledWith('sess_new'));
-    expect(localStorage.getItem(DIR_KEY)).toBe('/home/dev/syndatis-agent');
+    expect(localStorage.getItem(DIR_KEY)).toBe('/work/agent');
   });
 });
 

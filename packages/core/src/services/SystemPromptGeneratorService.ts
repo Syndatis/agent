@@ -3,6 +3,7 @@ import { MCPClientWrapper } from '../classes/MCPClientWrapper.js';
 import type { ConnectionConfig } from '../types/connection.js';
 
 import { ConnectionService } from './ConnectionService.js';
+import { withTimeout } from './timeouts.js';
 
 /**
  * Service for generating system prompts using LLMExecutor
@@ -10,7 +11,10 @@ import { ConnectionService } from './ConnectionService.js';
  */
 export class SystemPromptGeneratorService {
   private static readonly GENERATION_TIMEOUT = 300000; // 300 seconds = 5 minutes
-  private static readonly MAX_PROMPT_LENGTH = 8192; // Conservative limit for most models
+  /** Completion budget of a generation request, in tokens. */
+  private static readonly MAX_PROMPT_TOKENS = 8192;
+  /** Above this many characters a prompt is reported as long (about MAX_PROMPT_TOKENS tokens). */
+  private static readonly MAX_PROMPT_CHARS = 32768;
 
   // Template for generating system prompts
   private static readonly SYSTEM_PROMPT_GENERATION_TEMPLATE = `
@@ -68,27 +72,24 @@ Generate only the system prompt content, without any additional commentary or fo
       // Build the generation prompt
       const generationPrompt = this.buildPromptFromQuery(query, toolDescriptions);
 
-      // Execute the generation
-      const response = await this.executeWithTimeout(
-        executor.execute(generationPrompt),
-        this.GENERATION_TIMEOUT
-      );
+      const response = await withTimeout(executor.execute(generationPrompt), this.GENERATION_TIMEOUT, {
+        message: `Prompt generation timed out after ${this.GENERATION_TIMEOUT / 1000}s`,
+        onTimeout: () => executor.interrupt('prompt generation timed out'),
+      });
 
       if (!response?.content) {
         throw new Error('No content received from LLM generation');
       }
 
-      // Extract and optimize the system prompt
+      // The prompt is returned as the model wrote it, less an outer code fence.
       const systemPrompt = this.extractSystemPromptFromResponse(response.content);
-      const optimizedPrompt = this.optimizePromptForGeneration(systemPrompt);
 
-      // Validate the generated prompt
-      const validation = this.validateGeneratedPrompt(optimizedPrompt);
+      const validation = this.validateGeneratedPrompt(systemPrompt);
       if (!validation.isValid) {
         console.warn('Generated prompt validation warnings:', validation.issues);
       }
 
-      return optimizedPrompt;
+      return systemPrompt;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new Error(`Failed to generate system prompt: ${message}`);
@@ -102,43 +103,24 @@ Generate only the system prompt content, without any additional commentary or fo
    * @returns Complete generation prompt
    */
   static buildPromptFromQuery(query: string, toolDescriptions?: string): string {
-    let prompt = this.SYSTEM_PROMPT_GENERATION_TEMPLATE.replace('{{USER_QUERY}}', query);
-
-    if (toolDescriptions) {
-      prompt = prompt.replace('{{TOOL_DESCRIPTIONS}}', toolDescriptions);
-    } else {
-      prompt = prompt.replace('{{TOOL_DESCRIPTIONS}}', 'No tools available');
-    }
-
-    return prompt;
+    // Functions, not strings: a `$&` or `$'` in the query is text, not a replacement pattern.
+    return this.SYSTEM_PROMPT_GENERATION_TEMPLATE
+      .replace('{{TOOL_DESCRIPTIONS}}', () => toolDescriptions || 'No tools available')
+      .replace('{{USER_QUERY}}', () => query);
   }
 
   /**
-   * Extract the actual system prompt from LLM response
+   * The system prompt in an LLM response: the text, trimmed, without the
+   * code fence it may be wrapped in. Code blocks inside the prompt stay.
    * @param response - Raw LLM response content
-   * @returns Extracted system prompt
    */
   static extractSystemPromptFromResponse(response: string): string {
     if (!response?.trim()) {
       throw new Error('Response content is empty');
     }
-
-    // Clean up common formatting artifacts
-    let cleaned = response.trim();
-
-    // Remove markdown code blocks if present
-    cleaned = cleaned.replace(/^```[\w]*\n?/gm, '').replace(/```\n?$/gm, '');
-
-    // Remove excessive whitespace
-    cleaned = cleaned.replace(/\n{3,}/g, '\n\n');
-
-    // Ensure the prompt starts appropriately
-    if (!cleaned.toLowerCase().includes('you are') && !cleaned.toLowerCase().includes('act as')) {
-      // Add a default opening if missing
-      cleaned = `You are ${cleaned}`;
-    }
-
-    return cleaned;
+    const trimmed = response.trim();
+    const fenced = /^```[\w-]*[ \t]*\r?\n([\s\S]*?)\r?\n?```$/.exec(trimmed);
+    return fenced && !fenced[1].includes('```') ? fenced[1].trim() : trimmed;
   }
 
   /**
@@ -245,16 +227,6 @@ Generate only the system prompt content, without any additional commentary or fo
   }
 
   /**
-   * Combine user query with tool descriptions
-   * @param query - Original user query
-   * @param toolDescriptions - Formatted tool descriptions
-   * @returns Combined query with tool context
-   */
-  static appendToolDescriptionsToQuery(query: string, toolDescriptions: string): string {
-    return `${query}\n\nAvailable Tools:\n${toolDescriptions}`;
-  }
-
-  /**
    * Create LLMExecutor instance for a specific connection
    * @param connectionConfig - Connection configuration
    * @returns Promise resolving to configured LLMExecutor
@@ -265,11 +237,11 @@ Generate only the system prompt content, without any additional commentary or fo
       const executor = await ConnectionService.createExecutor(connectionConfig);
 
       // Override with generation-specific settings
-        executor.setParams({
-          temperature: 0.7,
-          max_completion_tokens: this.MAX_PROMPT_LENGTH,
-          top_p: 0.9
-        });
+      executor.setParams({
+        temperature: 0.7,
+        max_completion_tokens: this.MAX_PROMPT_TOKENS,
+        top_p: 0.9,
+      });
 
       return executor;
     } catch (error) {
@@ -279,81 +251,15 @@ Generate only the system prompt content, without any additional commentary or fo
   }
 
   /**
-   * Validate connection suitability for prompt generation
-   * @param connectionConfig - Connection configuration to validate
-   * @returns Promise resolving to validation result
-   */
-  static async validateConnectionForGeneration(connectionConfig: ConnectionConfig): Promise<boolean> {
-    try {
-      const testResult = await this.testConnectionForGeneration(connectionConfig);
-      return testResult.success;
-    } catch (error) {
-      console.error('Connection validation failed:', error);
-      return false;
-    }
-  }
-
-  /**
-   * Test connection viability for prompt generation
-   * @param connectionConfig - Connection configuration to test
-   * @returns Promise resolving to test result
-   */
-  static async testConnectionForGeneration(
-    connectionConfig: ConnectionConfig
-  ): Promise<{ success: boolean; error?: string }> {
-    try {
-      // Use the existing connection service test method
-      const result = await ConnectionService.testConnection(connectionConfig);
-
-      // Additional validation for generation suitability
-      if (result.success) {
-        const provider = connectionConfig.provider.toLowerCase();
-        const supportedProviders = ['openai', 'openai-compatible', 'mistral', 'ollama', 'lmstudio'];
-
-        if (!supportedProviders.includes(provider)) {
-          return {
-            success: false,
-            error: `Provider '${provider}' is not supported for prompt generation`
-          };
-        }
-      }
-
-      return result;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      return { success: false, error: message };
-    }
-  }
-
-  /**
-   * Optimize generated prompts for clarity and effectiveness
-   * @param systemPrompt - Raw generated system prompt
-   * @returns Optimized system prompt
+   * Tidy a system prompt's whitespace: trimmed, and no run of more than one
+   * blank line. The words are left as they are; nothing is cut.
+   * @param systemPrompt - The system prompt to tidy
    */
   static optimizePromptForGeneration(systemPrompt: string): string {
     if (!systemPrompt?.trim()) {
       return systemPrompt;
     }
-
-    let optimized = systemPrompt.trim();
-
-    // Ensure proper capitalization
-    optimized = optimized.charAt(0).toUpperCase() + optimized.slice(1);
-
-    // Add period if missing
-    if (!optimized.endsWith('.') && !optimized.endsWith('!') && !optimized.endsWith('?')) {
-      optimized += '.';
-    }
-
-    // Remove excessive whitespace
-    optimized = optimized.replace(/\n{3,}/g, '\n\n');
-
-    // Ensure reasonable length
-    if (optimized.length > this.MAX_PROMPT_LENGTH) {
-      optimized = optimized.substring(0, this.MAX_PROMPT_LENGTH - 3) + '...';
-    }
-
-    return optimized;
+    return systemPrompt.trim().replace(/\n{3,}/g, '\n\n');
   }
 
   /**
@@ -383,8 +289,8 @@ Generate only the system prompt content, without any additional commentary or fo
     }
 
     // Check for reasonable length
-    if (prompt.length > this.MAX_PROMPT_LENGTH) {
-      issues.push(`System prompt is too long (${prompt.length} characters, max ${this.MAX_PROMPT_LENGTH})`);
+    if (prompt.length > this.MAX_PROMPT_CHARS) {
+      issues.push(`System prompt is too long (${prompt.length} characters, max ${this.MAX_PROMPT_CHARS})`);
     }
 
     // Check for clarity indicators
@@ -443,32 +349,5 @@ Generate only the system prompt content, without any additional commentary or fo
     }
 
     return suggestions;
-  }
-
-  /**
-   * Execute a promise with timeout
-   * @param promise - Promise to execute
-   * @param timeoutMs - Timeout in milliseconds
-   * @returns Promise that resolves/rejects based on the original promise or timeout
-   */
-  private static async executeWithTimeout<T>(
-    promise: Promise<T>,
-    timeoutMs: number
-  ): Promise<T> {
-    return new Promise((resolve, reject) => {
-      const timeoutId = setTimeout(() => {
-        reject(new Error(`Operation timed out after ${timeoutMs}ms`));
-      }, timeoutMs);
-
-      promise
-        .then((result) => {
-          clearTimeout(timeoutId);
-          resolve(result);
-        })
-        .catch((error) => {
-          clearTimeout(timeoutId);
-          reject(error);
-        });
-    });
   }
 }

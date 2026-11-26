@@ -123,9 +123,7 @@ export default class OpenAIResponsesLLMExecutor extends OpenAILLMExecutor {
                 type: 'message',
                 role: 'user',
                 content: [
-                    { type: 'input_text', text: pendingImages.length > 1
-                        ? `Here are ${pendingImages.length} images returned by the previous tool call. Analyse them.`
-                        : 'Here is the image returned by the previous tool call. Analyse it.' },
+                    { type: 'input_text', text: this.toolImagesLeadText(pendingImages.length) },
                     ...pendingImages.map((img) => this.imagePart(img)),
                 ],
             });
@@ -293,13 +291,13 @@ export default class OpenAIResponsesLLMExecutor extends OpenAILLMExecutor {
                 if (shown) reasoning.push(shown);
                 this.seal(item, sealed);
             } else if (item.type === 'function_call') {
-                calls.push({ id: this.ensureToolCallId(item.call_id), name: item.name, arguments: this.parseArguments(item.name, item.call_id, item.arguments) });
+                calls.push({ id: this.ensureToolCallId(item.call_id), name: item.name, arguments: this.parseToolArguments(item.name, item.call_id, item.arguments) });
             }
         }
-        const { content, thinking } = this.potentiallyExtractThinking(text);
+        const content = text;
         const response: Response = {
             content,
-            thinking: thinking ?? (reasoning.length > 0 ? reasoning.join('\n\n') : undefined),
+            thinking: reasoning.length > 0 ? reasoning.join('\n\n') : undefined,
             tool_calls: calls.length > 0 ? calls : undefined,
             rawApiResponse: reply,
             ...sealed,
@@ -308,23 +306,6 @@ export default class OpenAIResponsesLLMExecutor extends OpenAILLMExecutor {
             [, response.tool_calls] = await this.getAlternateToolProvider()!.extractToolCalls(content, this.getTools());
         }
         return response;
-    }
-
-    private parseArguments(name: string, id: string, args: string): Record<string, unknown> {
-        if (!args.trim()) return {};
-        try {
-            return JSON.parse(args);
-        } catch (e) {
-            this.instrumentation?.emit({
-                type: InstrumentationEventType.PromptExecutionError,
-                data: {
-                    error: `Failed to parse tool call arguments for ${name} with id ${id}: ${e instanceof Error ? e.message : String(e)}`,
-                    toolCall: { id, name, arguments: args },
-                },
-                emitter: this.getName(),
-            });
-            return undefined as unknown as Record<string, unknown>;
-        }
     }
 
     /**

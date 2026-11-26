@@ -36,7 +36,7 @@ export function toggleDisclosure(el: HTMLElement): boolean {
   return open;
 }
 
-export function setDisclosureOpen(el: HTMLElement, open: boolean): void {
+function setDisclosureOpen(el: HTMLElement, open: boolean): void {
   el.classList.toggle('open', open);
   const body = el.nextElementSibling as HTMLElement | null;
   if (!body) return;

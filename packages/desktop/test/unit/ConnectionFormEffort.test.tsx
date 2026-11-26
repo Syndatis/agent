@@ -1,8 +1,8 @@
 /**
  * @vitest-environment jsdom
  *
- * A connection's reasoning effort is set in its form. Before, the form had no
- * such field, and saving a connection dropped an effort set in its file.
+ * A connection's reasoning effort is set in its form, and saving a connection
+ * keeps an effort set in its file unless the form clears it.
  */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
@@ -50,7 +50,7 @@ describe('ConnectionForm effort', () => {
     await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ reasoningEffort: 'medium' })));
   });
 
-  it('offers no effort for a model that does not reason, and saves none', async () => {
+  it('offers no effort for a model that does not reason, and clears the stored one', async () => {
     api.fetchModels.mockResolvedValue([{ id: 'mistral-large-4', reasoning: true }, { id: 'mistral-large-2512', reasoning: false }]);
     const onSave = vi.fn(async (_config: unknown) => {});
     render(<ConnectionForm connection={{ ...mistral, model: 'mistral-large-2512' }} onSave={onSave} onCancel={vi.fn()} />);
@@ -58,7 +58,8 @@ describe('ConnectionForm effort', () => {
     expect((document.getElementById('reasoningEffort') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Save Connection' }));
     await waitFor(() => expect(onSave).toHaveBeenCalled());
-    expect(onSave.mock.calls[0][0]).not.toHaveProperty('reasoningEffort');
+    // An edit sends null: the server merges updates, so a key left out would keep 'high'.
+    expect(onSave.mock.calls[0][0]).toHaveProperty('reasoningEffort', null);
   });
 
   it('has no effort field for a provider without effort levels', async () => {

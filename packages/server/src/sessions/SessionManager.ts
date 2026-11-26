@@ -16,7 +16,7 @@ import { createArtifactsTools } from '@syndatis-agent/core/plugins/builtin/artif
 import { createDeliverablesTools } from '@syndatis-agent/core/plugins/builtin/deliverables/index';
 import { createHardwareQueueTool } from '@syndatis-agent/core/plugins/builtin/hardware-queue/index';
 import { createRulesTools } from '@syndatis-agent/core/plugins/builtin/rules/index';
-import { getWorkspaceRegistry, ConnectionInactiveError, ConnectionService, PersonaService, WorkflowService  } from '@syndatis-agent/core/services';
+import { getWorkspaceRegistry, ConnectionInactiveError, ConnectionService, PersonaService, settleWithin, WorkflowService  } from '@syndatis-agent/core/services';
 import { getHardwareQueueProvider } from '@syndatis-agent/core/services/hardware-queue';
 import { assignDelegate, createHostedTodoTools, getTodoHost, getTodoRun, releaseDelegateWork } from '@syndatis-agent/core/services/todo/index';
 import { isAgentProvider, isConnectionActive, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
@@ -57,7 +57,7 @@ import type { SessionEvent,
   CreateWorkflowSessionParams,
   SessionMessage,
   SessionSnapshot } from './types.js';
-import { WorkflowEditorSession } from './WorkflowEditorSession.js';
+import { EDITOR_TEST_PREFIX, WorkflowEditorSession } from './WorkflowEditorSession.js';
 import { WorkflowSession } from './WorkflowSession.js';
 
 /**
@@ -72,8 +72,16 @@ import { WorkflowSession } from './WorkflowSession.js';
 
 export class SessionManager {
   private readonly resuming = new Map<string, Promise<Session | null>>();
+  /** Sessions closing as they leave memory: true once closed, false when one stayed loaded. */
+  private readonly unloading = new Map<string, Promise<boolean>>();
   private readonly sessions = new Map<string, Session>();
   private readonly editorSessions = new Map<string, WorkflowEditorSession>();
+  /**
+   * Workflow sessions started during this boot have an id of their own; the
+   * run they wrap is known by its execution id. Kept so one unloaded while
+   * idle is rebuilt under the id its clients know.
+   */
+  private readonly workflowRuns = new Map<string, { executionId: string; iterative: boolean }>();
   private readonly workflowManager: WorkflowManager;
   private readonly chatHistoryStore?: ChatHistoryStore;
 
@@ -93,7 +101,7 @@ export class SessionManager {
    * running (for the "stale" flag), what each is filed under (for its task's
    * and project's lists) and which still exist.
    */
-  constructor(workflowManager: WorkflowManager, chatHistoryStore?: ChatHistoryStore, sessionStore?: SessionStore, private readonly todos?: TodoService) {
+  constructor(workflowManager: WorkflowManager, chatHistoryStore?: ChatHistoryStore, private readonly sessionStore?: SessionStore, private readonly todos?: TodoService) {
     todos?.setRunningSessions(() => this.runningSessionIds());
     todos?.setSessionScopes((id) => this.todoScopeOf(id));
     todos?.setStoredSessions((ids) => this.existingSessionIds(ids));
@@ -104,6 +112,8 @@ export class SessionManager {
     this.goals = new GoalDriver(this, chatHistoryStore);
     this.workflowManager = workflowManager;
     this.chatHistoryStore = chatHistoryStore;
+    // Workflow runs store their events beside the chats', keyed by execution id.
+    if (chatHistoryStore) workflowManager.setEventStore?.(chatHistoryStore);
     // Fire-and-forget: register built-in native plugins with the global
     // AbilityRegistry once per process. Workflow states resolve their
     // ability lookups against the same registry MCP populates.
@@ -118,7 +128,7 @@ export class SessionManager {
     // and working where that session is, on a text connection.
     let reflection: ReflectionTarget | undefined;
     if (params.reflectionOf) {
-      const reflected = this.getSession(params.reflectionOf) ?? await this.getOrResumeSession(params.reflectionOf);
+      const reflected = await this.getOrResumeSession(params.reflectionOf);
       if (!reflected) throw new SessionRequestError(`No session '${params.reflectionOf}' to reflect on.`);
       const head = reflected.getHead();
       const meta = (head.metadata ?? {}) as Record<string, unknown>;
@@ -316,7 +326,7 @@ export class SessionManager {
 
   /**
    * Attach MCP server tools and native-plugin tools to the executor,
-   * flipping auto-perform on if anything was registered. Returns the
+   * and turn auto-perform on. Returns the
    * created MCPClientWrapper (so the caller can hand it to the
    * ChatSession for cleanup) or undefined if no MCP servers were
    * requested. Shared between create and resume paths.
@@ -333,7 +343,6 @@ export class SessionManager {
     attach?: { sessionId: string; agentConfig: Record<string, unknown>; connections: McpConnection[] },
   ): Promise<MCPClientWrapper | undefined> {
     let mcpClient: MCPClientWrapper | undefined;
-    let registered = 0;
     // Every tool a chat registers narrates itself unless the session opted
     // out. The workflow path wraps inside StateMachineAgent; nothing wrapped
     // a chat's plugin or MCP tools, so an orchestrator's own run_subagent
@@ -365,7 +374,6 @@ export class SessionManager {
           }),
         ),
       );
-      registered++;
     }
     // The user's global and project rules: every chat can list them, and
     // add or change one when the user asks — "add a global rule: …" has to
@@ -373,7 +381,6 @@ export class SessionManager {
     for (const tool of createRulesTools({ write: true })) {
       if (executor.getTool(tool.name)) continue;
       executor.addTool(wrap(tool));
-      registered++;
     }
     // Its turn on the GPU, which every session shares: two chats benchmarking
     // on it at once each measured the other, and neither could queue — the
@@ -381,20 +388,17 @@ export class SessionManager {
     const hardware = createHardwareQueueTool();
     if (!executor.getTool(hardware.name)) {
       executor.addTool(wrap(hardware));
-      registered++;
     }
     // Files for the user: a report the chat writes should reach them as a
     // link the server serves, whatever plugins the chat was created with.
     for (const tool of createDeliverablesTools()) {
       if (executor.getTool(tool.name)) continue;
       executor.addTool(wrap(tool));
-      registered++;
     }
     // Artifacts: what the chat keeps up to date for the user across sessions.
     for (const tool of createArtifactsTools()) {
       if (executor.getTool(tool.name)) continue;
       executor.addTool(wrap(tool));
-      registered++;
     }
     // The TODO tree, on every chat whatever plugins it was created with: an
     // installed persona still lists the retired `task-list`, whose tools only
@@ -403,7 +407,6 @@ export class SessionManager {
     for (const tool of getTodoHost() ? createHostedTodoTools() : []) {
       if (executor.getTool(tool.name)) continue;
       executor.addTool(wrap(tool));
-      registered++;
     }
     // The MCP servers it was not created with, attached when the work needs
     // one (see mcp-attach.ts).
@@ -421,14 +424,11 @@ export class SessionManager {
       });
       for (const tool of tools) {
         executor.addTool(wrap(tool));
-        registered++;
       }
     }
     // One tool per name, the built-in plugins' first: an MCP server's tool of
-    // the same name (Serena's find_symbol, next to code-structure's) is left
-    // out, as mcp_attach leaves it out live. Added twice, every request carried
-    // both, and a gateway refused it ("duplicate tool name `find_symbol`"): a
-    // chat that had attached Serena could not take a turn after a restart.
+    // the same name as a plugin's is left out, as mcp_attach leaves it out
+    // live. Gateways refuse a request that names one tool twice.
     if (nativePlugins.length > 0) {
       try {
         const loader = await getNativePluginLoader();
@@ -441,7 +441,6 @@ export class SessionManager {
           for (const tool of tools) {
             if (executor.getTool(tool.name)) continue;
             executor.addTool(wrap(tool));
-            registered++;
           }
         }
       } catch (err) {
@@ -461,7 +460,6 @@ export class SessionManager {
         for (const tool of tools) {
           if (executor.getTool(tool.name)) continue;
           executor.addTool(wrap(tool));
-          registered++;
         }
       }
     }
@@ -489,15 +487,13 @@ export class SessionManager {
         });
         for (const tool of tools) {
           executor.addTool(tool);
-          registered++;
         }
       } catch (err) {
         console.warn('[SessionManager] Workflow tool attach failed:', err);
       }
     }
-    if (registered > 0) {
-      executor.setAutoPerformTool(true);
-    }
+    // Never empty: the rules tools above are always added.
+    executor.setAutoPerformTool(true);
     return mcpClient;
   }
 
@@ -755,6 +751,9 @@ export class SessionManager {
       resumed: true,
       savedActivity: { status: history.activityStatus, createdAt: history.createdAt, updatedAt: history.updatedAt },
       pendingUserMessage,
+      // Stored in agent_config on the first write: a child chat stays one
+      // after an idle unload or a restart.
+      parentSessionId: typeof cfg.parentSessionId === 'string' ? cfg.parentSessionId : undefined,
       personaId,
       allowedSubagents,
       allowAllSubagents,
@@ -857,6 +856,7 @@ export class SessionManager {
       { title: params.title, iterative, parentSessionId: params.parentSessionId },
     );
     this.sessions.set(id, session);
+    this.workflowRuns.set(id, { executionId, iterative });
     return id;
   }
 
@@ -919,6 +919,20 @@ export class SessionManager {
   }
 
   /**
+   * Test-run drafts editors left behind: editor sessions live in memory only,
+   * so at startup every stashed draft belongs to an editor that is gone.
+   */
+  async removeOrphanedEditorDrafts(): Promise<number> {
+    const live = new Set([...this.editorSessions.keys()].map((id) => `${EDITOR_TEST_PREFIX}${id}`));
+    let removed = 0;
+    for (const id of await WorkflowService.listWorkflowIds()) {
+      if (!id.startsWith(EDITOR_TEST_PREFIX) || live.has(id)) continue;
+      if (await WorkflowService.deleteWorkflow(id).catch(() => false)) removed += 1;
+    }
+    return removed;
+  }
+
+  /**
    * Convenience for the test-run endpoint: stashes the editor's draft
    * under a temp id and creates a workflow session against it. The temp
    * id is deleted when the editor session itself is removed.
@@ -965,12 +979,19 @@ export class SessionManager {
     if (live) return live;
     const pending = this.resuming.get(id);
     if (pending) return pending;
-    const resume = this.restoreSession(id).finally(() => this.resuming.delete(id));
+    const resume = (async () => {
+      // One leaving memory is rebuilt once it has closed; one whose last save failed stays.
+      await this.unloading.get(id);
+      return this.sessions.get(id) ?? await this.restoreSession(id);
+    })().finally(() => this.resuming.delete(id));
     this.resuming.set(id, resume);
     return resume;
   }
 
   private async restoreSession(id: string): Promise<Session | null> {
+    // A workflow session started this boot and unloaded while idle.
+    const run = this.workflowRuns.get(id);
+    if (run) return this.resumeWorkflowSession(run.executionId, id, run.iterative);
     if (this.chatHistoryStore && await this.chatHistoryStore.isSelfImprovement?.(id)) {
       const history = await this.chatHistoryStore.getHistory(id);
       const config = history.agentConfig;
@@ -997,27 +1018,33 @@ export class SessionManager {
    * Build a WorkflowSession wrapping either a live in-memory execution
    * or a freshly-hydrated one (from persisted row + snapshot). The
    * session is stored under the executionId as the key, mirroring
-   * sidebar IDs to the in-memory map. Returns null when no
-   * persisted row matches.
+   * sidebar IDs to the in-memory map, or under the session id a run
+   * started this boot was given. Returns null when no persisted row matches.
    */
-  private async resumeWorkflowSession(executionId: string): Promise<WorkflowSession | null> {
+  private async resumeWorkflowSession(executionId: string, sessionId = executionId, forceIterative = false): Promise<WorkflowSession | null> {
     const exec = await this.workflowManager.hydrateExecutionFromRow(executionId);
     if (!exec) return null;
 
     // Re-derive the iterative flag from the workflow config so a reopened /
     // restarted iterative session still renders as chat (not the workflow view).
-    const iterative =
+    const iterative = forceIterative ||
       (exec as { workflowConfig?: { iterative?: boolean } }).workflowConfig?.iterative === true;
+    // The run's title and the chat that launched it are on its row, not on the execution.
+    const row = await this.sessionStore?.getWorkflow(executionId).catch(() => null);
 
     const session = new WorkflowSession(
-      executionId,
+      sessionId,
       this.workflowManager,
       executionId,
       exec.workflowPath,
       exec.sseInstrumentation,
-      { iterative },
+      {
+        iterative,
+        ...(row?.title ? { title: row.title } : {}),
+        ...(row?.parentSessionId ? { parentSessionId: row.parentSessionId } : {}),
+      },
     );
-    this.sessions.set(executionId, session);
+    this.sessions.set(sessionId, session);
     console.log(`[SessionManager] Revived workflow session '${executionId}' (status=${exec.status}).`);
     return session;
   }
@@ -1028,8 +1055,17 @@ export class SessionManager {
    * false when the run wasn't in a resumable state (no snapshot,
    * already running, or already completed). Idempotent.
    */
-  async resumeWorkflow(executionId: string): Promise<boolean> {
-    return await this.workflowManager.resumeWorkflow(executionId);
+  async resumeWorkflow(id: string): Promise<boolean> {
+    return await this.workflowManager.resumeWorkflow(this.executionIdOf(id));
+  }
+
+  /**
+   * The execution a workflow session id names (itself for a revived run, and
+   * any other id unchanged): what a run's stored events are keyed by.
+   */
+  private executionIdOf(id: string): string {
+    const session = this.sessions.get(id);
+    return session instanceof WorkflowSession ? session.executionId : this.workflowRuns.get(id)?.executionId ?? id;
   }
 
   /**
@@ -1046,9 +1082,7 @@ export class SessionManager {
   getPendingHumanInputEvent(sessionId: string): { type: string; data: Record<string, unknown> } | null {
     const session = this.sessions.get(sessionId);
     if (session instanceof CodingSession || session instanceof ChatSession) return session.getPendingInput() as { type: string; data: Record<string, unknown> } ?? null;
-    const executionId =
-      session instanceof WorkflowSession ? session.executionId : sessionId;
-    return this.workflowManager.getPendingHumanInputEvent(executionId);
+    return this.workflowManager.getPendingHumanInputEvent(this.executionIdOf(sessionId));
   }
 
   /** Every live session's head: no `messages` (see `Session.getHead`). */
@@ -1060,8 +1094,9 @@ export class SessionManager {
    * Move a chat to another connection, and optionally a model on it: its
    * saved settings change, and a loaded chat is dropped from memory so its
    * next use rebuilds it on the new connection from its saved history (a
-   * loaded chat keeps the executor it was built with). Refused while a turn
-   * runs. StepFun ran out of credit mid-task; the chats had no way off it.
+   * loaded chat keeps the executor it was built with). A running chat is
+   * stopped and moved: its model running out of credit mid-turn is the usual
+   * reason to move one.
    */
   async switchChatConnection(
     id: string,
@@ -1188,7 +1223,7 @@ export class SessionManager {
   /** The outline a session is replayed in (see replay-outline.ts): which runs stay open. */
   async replayOutline(id: string): Promise<ReplayOutline> {
     const types = ['subagent_started', 'subagent_finished'];
-    const stored = this.chatHistoryStore ? await this.chatHistoryStore.readEventsOfTypes(id, types).catch(() => []) : [];
+    const stored = this.chatHistoryStore ? await this.chatHistoryStore.readEventsOfTypes(this.executionIdOf(id), types).catch(() => []) : [];
     const seen = new Set(stored.map((b) => b.seq));
     return outlineFor([...stored, ...this.unsaved(id, (b) => types.includes(b.event.type) && !seen.has(b.seq))]);
   }
@@ -1200,7 +1235,7 @@ export class SessionManager {
   async replayWindowStart(id: string, turns: number, maxEvents = REPLAY_WINDOW_EVENTS): Promise<number | undefined> {
     if (!this.chatHistoryStore || turns < 1) return undefined;
     try {
-      const last = (await this.chatHistoryStore.readEventTail(id, 1))[0]?.seq ?? 0;
+      const last = (await this.chatHistoryStore.readEventTail(this.executionIdOf(id), 1))[0]?.seq ?? 0;
       const from = await this.windowStart(id, turns, maxEvents, last + 1);
       return from > 1 ? from : undefined;
     } catch {
@@ -1216,10 +1251,10 @@ export class SessionManager {
    */
   private async windowStart(id: string, turns: number, maxEvents: number, before: number): Promise<number> {
     const store = this.chatHistoryStore!;
-    const byTurns = (await store.turnStartSeq(id, turns, before)) ?? 1;
+    const byTurns = (await store.turnStartSeq(this.executionIdOf(id), turns, before)) ?? 1;
     const cap = before - maxEvents;
     if (byTurns >= cap) return byTurns;
-    return (await store.firstTurnFrom(id, cap, before)) ?? Math.max(1, cap);
+    return (await store.firstTurnFrom(this.executionIdOf(id), cap, before)) ?? Math.max(1, cap);
   }
 
   /**
@@ -1235,7 +1270,7 @@ export class SessionManager {
     const events: BufferedEvent[] = [];
     let after = fromSeq - 1;
     for (;;) {
-      const page = await this.chatHistoryStore.readEvents(id, { afterSeq: after, beforeSeq, limit: 2_000, outline: outline.filter });
+      const page = await this.chatHistoryStore.readEvents(this.executionIdOf(id), { afterSeq: after, beforeSeq, limit: 2_000, outline: outline.filter });
       for (const b of page) {
         const out = outline.transform(b);
         if (out) events.push({ seq: b.seq, event: out });
@@ -1243,13 +1278,13 @@ export class SessionManager {
       if (page.length < 2_000) break;
       after = page[page.length - 1].seq;
     }
-    return { events, fromSeq, more: fromSeq > 1 && await this.chatHistoryStore.hasEventsBefore(id, fromSeq) };
+    return { events, fromSeq, more: fromSeq > 1 && await this.chatHistoryStore.hasEventsBefore(this.executionIdOf(id), fromSeq) };
   }
 
   /** One subagent run's events between its start and end, results cut as in an outline; the newest RUN_EVENTS_MAX. */
   async readRunEvents(id: string, runId: string, fromSeq: number, toSeq: number): Promise<{ events: BufferedEvent[]; omitted: number }> {
     const stored = this.chatHistoryStore
-      ? await this.chatHistoryStore.readRunEvents(id, runId, { fromSeq, toSeq, limit: RUN_EVENTS_MAX })
+      ? await this.chatHistoryStore.readRunEvents(this.executionIdOf(id), runId, { fromSeq, toSeq, limit: RUN_EVENTS_MAX })
       : { events: [], omitted: 0 };
     const seen = new Set(stored.events.map((b) => b.seq));
     const ofRun = (b: BufferedEvent) =>
@@ -1265,7 +1300,7 @@ export class SessionManager {
   async readEvent(id: string, seq: number): Promise<BufferedEvent | null> {
     const [live] = this.unsaved(id, (b) => b.seq === seq);
     if (live) return live;
-    return this.chatHistoryStore ? this.chatHistoryStore.readEvent(id, seq) : null;
+    return this.chatHistoryStore ? this.chatHistoryStore.readEvent(this.executionIdOf(id), seq) : null;
   }
 
   /** The sessions working now: an element one of them holds in progress is not stale. */
@@ -1395,14 +1430,25 @@ export class SessionManager {
         console.warn(`[SessionManager] deleteChat for ${id}:`, err);
       }
       try {
-        await this.workflowManager.deleteExecution(id);
-        removed = true;
+        if (await this.workflowManager.deleteExecution(this.executionIdOf(id))) removed = true;
       } catch (err) {
         if (!removed) console.warn(`[SessionManager] deleteExecution for unknown session ${id}:`, err);
       }
+      this.workflowRuns.delete(id);
       if (removed) await this.dropTodoList(id);
       return removed;
     }
+    // A deleted session must not pin a hardware-queue resource: what it holds
+    // is freed at once, not after its turn has unwound, and again afterwards
+    // in case that turn took a slot on its way out.
+    const releaseHardware = () => {
+      try {
+        getHardwareQueueProvider()?.releaseSession(id);
+      } catch (err) {
+        console.warn(`[SessionManager] hardware queue release error for ${id}:`, err);
+      }
+    };
+    releaseHardware();
     // A turn in flight is stopped, and shutdown waits for it to unwind (a
     // chat's, a coding run's), so nothing of it is still working afterwards.
     try {
@@ -1415,12 +1461,7 @@ export class SessionManager {
     } catch (err) {
       console.warn(`[SessionManager] shutdown error for ${id}:`, err);
     }
-    // A deleted session must not pin a hardware-queue resource forever.
-    try {
-      getHardwareQueueProvider()?.releaseSession(id);
-    } catch (err) {
-      console.warn(`[SessionManager] hardware queue release error for ${id}:`, err);
-    }
+    releaseHardware();
     // Also drop the persisted row so the run/chat doesn't reappear in the
     // sidebar on the next refresh (the in-memory removal below is not enough):
     // workflow runs live in `executions`, chats in `chat_history`.
@@ -1438,6 +1479,7 @@ export class SessionManager {
       }
     }
     this.sessions.delete(id);
+    this.workflowRuns.delete(id);
     // Last, with the session stopped (see above) and gone.
     await this.dropTodoList(id);
     return true;
@@ -1496,13 +1538,13 @@ export class SessionManager {
 
   // ---- what reflection chats read (ReflectionHost) ----
   async readStoredEvents(id: string, options: { afterSeq?: number; beforeSeq?: number; limit?: number }): Promise<BufferedEvent[]> {
-    return this.chatHistoryStore ? this.chatHistoryStore.readEvents(id, options) : [];
+    return this.chatHistoryStore ? this.chatHistoryStore.readEvents(this.executionIdOf(id), options) : [];
   }
   async readStoredTail(id: string, limit: number): Promise<BufferedEvent[]> {
-    return this.chatHistoryStore ? this.chatHistoryStore.readEventTail(id, limit) : [];
+    return this.chatHistoryStore ? this.chatHistoryStore.readEventTail(this.executionIdOf(id), limit) : [];
   }
   async readStoredEvent(id: string, seq: number): Promise<BufferedEvent | null> {
-    return this.chatHistoryStore ? this.chatHistoryStore.readEvent(id, seq) : null;
+    return this.chatHistoryStore ? this.chatHistoryStore.readEvent(this.executionIdOf(id), seq) : null;
   }
 
   async createCodingSession(params: StoredCodingParams): Promise<string> {
@@ -1720,6 +1762,8 @@ export class SessionManager {
    * how each ended. After that, or after a restart, the stored session says.
    */
   private readonly codingDelegations = new Map<string, CodingDelegation>();
+  /** Starts under way per caller: counted against the cap before their sessions exist. */
+  private readonly codingStarts = new Map<string, number>();
 
   /**
    * What the knowledge bridge's coding_agent_* tools call: a Claude Code or
@@ -1740,24 +1784,43 @@ export class SessionManager {
         return { ok: false, error: `This session is ${depth} coding agents down a chain of them, the most there may be; `
           + 'do the work yourself, or report back what needs doing.' };
       }
-      const running = [...this.codingDelegations.values()].filter((d) => d.parentId === parentId && !d.settled).length;
+      const starting = this.codingStarts.get(parentId) ?? 0;
+      const running = starting + [...this.codingDelegations.values()].filter((d) => d.parentId === parentId && !d.settled).length;
       if (running >= MAX_RUNNING_CODING_AGENTS) {
         return { ok: false, error: `${running} coding agents you started are still running, the most at once; `
           + 'wait for one with coding_agent_wait (or stop one with coding_agent_stop) first.' };
       }
-      const started = await this.startCodingDelegateRun({
-        ...req,
-        projectDirectory: parent.params.projectDirectory,
-        scope: { projectId: parent.params.projectId ?? 'general', taskId: parent.params.taskId ?? `${parent.params.projectId ?? 'general'}:default` },
-        emit: (event) => parent.relaySubagent(event),
-        registerCancel: (cancel) => parent.onInterrupt(cancel),
-        parentSessionId: parentId,
-        codingDepth: depth + 1,
-      });
+      // The slot is taken before the start awaits anything, so parallel starts cannot all pass the check.
+      this.codingStarts.set(parentId, starting + 1);
+      let started: CodingDelegateResult | StartedCodingDelegate;
+      try {
+        started = await this.startCodingDelegateRun({
+          ...req,
+          projectDirectory: parent.params.projectDirectory,
+          scope: { projectId: parent.params.projectId ?? 'general', taskId: parent.params.taskId ?? `${parent.params.projectId ?? 'general'}:default` },
+          emit: (event) => parent.relaySubagent(event),
+          registerCancel: (cancel) => parent.onInterrupt(cancel),
+          parentSessionId: parentId,
+          codingDepth: depth + 1,
+        });
+      } finally {
+        const left = (this.codingStarts.get(parentId) ?? 1) - 1;
+        if (left > 0) this.codingStarts.set(parentId, left);
+        else this.codingStarts.delete(parentId);
+      }
       if (!('completion' in started)) return { ok: false, error: started.error ?? 'The coding agent could not be started.', ...(started.sessionId ? { sessionId: started.sessionId } : {}) };
+      const childId = started.sessionId;
       const delegation: CodingDelegation = { parentId, provider: req.provider, access: req.access, startedAt: Date.now(), completion: started.completion, settled: false };
-      void started.completion.finally(() => { delegation.settled = true; });
-      this.codingDelegations.set(started.sessionId, delegation);
+      void started.completion.finally(() => {
+        delegation.settled = true;
+        // A caller that never waits must not keep the report in memory for good;
+        // once this record is gone, wait reads the stored session instead.
+        const forget = setTimeout(() => {
+          if (this.codingDelegations.get(childId) === delegation) this.codingDelegations.delete(childId);
+        }, SETTLED_DELEGATION_KEEP_MS);
+        forget.unref?.();
+      });
+      this.codingDelegations.set(childId, delegation);
       return { ok: true, sessionId: started.sessionId, ...(started.model ? { model: started.model } : {}), ...(started.effort ? { effort: started.effort } : {}) };
     },
 
@@ -1765,7 +1828,7 @@ export class SessionManager {
       const delegation = this.codingDelegations.get(childId);
       if (delegation) {
         if (delegation.parentId !== parentId) return { state: 'unknown' };
-        const result = await settledWithin(delegation.completion, ms, signal);
+        const result = await settleWithin(delegation.completion, ms, signal);
         const session = this.sessions.get(childId);
         const child = session instanceof CodingSession ? session : undefined;
         if (!result) return { state: 'running', provider: delegation.provider, access: delegation.access, elapsedMs: Date.now() - delegation.startedAt, lastMessage: child?.lastAssistantText() };
@@ -1819,6 +1882,9 @@ export class SessionManager {
     }, this.codingRunner, this.codingTitler);
     session.onGoalIdle = (s) => this.goals.schedule(s.id, s.goal);
     this.sessions.set(id, session);
+    // A run the restart cut off is closed as interrupted: saved now, or every
+    // resume until the next save would report the restart again.
+    if (session.interruptedOnRestore) void session.persist().catch((err) => console.warn(`[SessionManager] could not save ${id} as interrupted:`, err));
     return session;
   }
 
@@ -1833,6 +1899,9 @@ export class SessionManager {
    */
   startIdleUnloading(everyMs = 5 * 60_000, idleMs = SessionManager.IDLE_UNLOAD_MS): void {
     if (this.idleSweep) return;
+    void this.removeOrphanedEditorDrafts().then((removed) => {
+      if (removed > 0) console.log(`[SessionManager] removed ${removed} test-run draft(s) left by closed workflow editors`);
+    }).catch((err) => console.warn('[SessionManager] could not remove leftover editor test drafts:', err));
     this.idleSweep = setInterval(() => {
       void this.unloadIdleSessions(Date.now(), idleMs).catch((err) => console.warn('[SessionManager] idle unload failed:', err));
     }, everyMs);
@@ -1842,10 +1911,9 @@ export class SessionManager {
   /**
    * Drop from memory every session that has nothing in flight, no client
    * attached, no running child and no activity for `idleMs`; it is saved
-   * first and rebuilt from the store when next used. A loaded session holds
-   * its whole event buffer, and nothing ever left: after 20 hours the 48
-   * sessions touched since the restart held 340 MB of events (more as
-   * objects) and the server ran out of heap. Returns the ids unloaded.
+   * first and rebuilt from the store when next used, so a long-running
+   * server does not keep every session it ever touched in its heap. Returns
+   * the ids unloaded.
    */
   async unloadIdleSessions(now = Date.now(), idleMs = SessionManager.IDLE_UNLOAD_MS): Promise<string[]> {
     const busyParents = new Set<string>();
@@ -1868,20 +1936,37 @@ export class SessionManager {
       }
       // Woke up (a message, a client) while it was saving.
       if (!session.isQuiescent() || this.sessions.get(id) !== session || session.sseInstrumentation.clientCount(id) > 0) continue;
-      try {
-        await session.shutdown();
-      } catch (err) {
-        console.warn(`[SessionManager] shutdown error while unloading ${id}:`, err);
+      // Out of the map before it closes, so nobody is handed a closing
+      // session; a resume meanwhile waits for the close (getOrResumeSession).
+      this.sessions.delete(id);
+      const closing = session.shutdown({ unloading: true }).then(() => true, (err: unknown) => {
+        console.warn(`[SessionManager] not unloading ${id}: its last save failed:`, err);
+        return false;
+      });
+      this.unloading.set(id, closing);
+      const closed = await closing;
+      this.unloading.delete(id);
+      if (!closed) {
+        // Nothing of it was closed: it stays loaded with what is unsaved.
+        if (!this.sessions.has(id)) this.sessions.set(id, session);
+        continue;
       }
       try {
         getHardwareQueueProvider()?.releaseSession(id);
       } catch {
         /* nothing held by an idle session; best effort */
       }
-      this.sessions.delete(id);
       unloaded.push(id);
     }
     if (unloaded.length > 0) console.log(`[SessionManager] unloaded ${unloaded.length} idle session(s): ${unloaded.join(', ')}`);
+    // Workflow editors are closed by their window's Close button only; one
+    // left open nobody watches goes the same way, with its test-run draft.
+    for (const [id, editor] of [...this.editorSessions]) {
+      if (!editor.isQuiescent() || editor.sseInstrumentation.clientCount(id) > 0) continue;
+      if (now - editor.lastActivityAt.getTime() < idleMs) continue;
+      await this.deleteEditorSession(id);
+      console.log(`[SessionManager] closed idle workflow editor ${id}`);
+    }
     return unloaded;
   }
 
@@ -1908,9 +1993,11 @@ export class SessionManager {
       if (session instanceof ChatSession && !(await session.settled(10_000))) {
         console.warn('[SessionManager] turn did not settle before shutdown: ' + session.id);
       }
-      await session.flush();
+      // A save that fails still lets it close: its MCP servers must not outlive us.
+      await session.flush().catch((err) => console.warn(`[SessionManager] could not save ${session.id} before shutdown:`, err));
       await session.shutdown();
     }));
+    for (const id of [...this.editorSessions.keys()]) await this.deleteEditorSession(id);
     // Drain the shared hardware queue: every waiter is rejected and every
     // grant freed, so nothing outlives the process holding it.
     try {
@@ -1928,9 +2015,8 @@ export class SessionManager {
 /** A chat in these states has a turn in flight, which a connection switch stops first. */
 const BUSY_STATUSES = new Set(['running', 'waiting-input']);
 
-/** Whether a chat request needs an executor of ours, which a CLI connection cannot give. */
 /** The most events a windowed replay (or one page of earlier history) sends by default. */
-export const REPLAY_WINDOW_EVENTS = 1_500;
+const REPLAY_WINDOW_EVENTS = 1_500;
 
 /** The session a stored chat reflects on, from its agent_config. */
 function reflectionOf(cfg: Record<string, unknown>): ReflectionTarget | undefined {
@@ -1938,6 +2024,7 @@ function reflectionOf(cfg: Record<string, unknown>): ReflectionTarget | undefine
   return of && typeof of.id === 'string' ? { id: of.id, title: typeof of.title === 'string' ? of.title : 'Chat' } : undefined;
 }
 
+/** Whether a chat request needs an executor of ours, which a CLI connection cannot give. */
 function needsExecutorChat(params: CreateChatSessionParams): boolean {
   return params.coordinator === true || !!params.reflectionOf || !!params.personaId || params.selfImprovementWorker === true || (params.workflows?.length ?? 0) > 0;
 }
@@ -1973,7 +2060,7 @@ function restrictImprovementWorker(executor: LLMExecutor): void {
 /** How long a connection switch waits for the stopped turn to unwind. */
 const SWITCH_SETTLE_MS = 60_000;
 
-/** Events after which a session is at rest; anything else last means a turn was cut off. */
+/** Events after which a session is at rest. */
 const RESTING_EVENTS = new Set([
   'done',
   'error',
@@ -1984,11 +2071,14 @@ const RESTING_EVENTS = new Set([
   'workflow_interrupted',
   'human_input_required',
 ]);
-/** Bookkeeping that can trail the real last event without meaning activity. */
-const TRAILING_EVENTS = new Set(['title_updated', 'token_usage_updated']);
+/**
+ * Events a chat at rest stores too (a goal paused or cleared, the compact
+ * button, a Stop with nothing running): on their own they say nothing of a turn.
+ */
+const IDLE_EVENTS = new Set(['title_updated', 'token_usage_updated', 'goal_updated', 'context_compacted', 'progress', 'notice', 'executor_notice']);
 
 /** Subagent runs whose `started` the log holds but whose `finished` it never got. */
-export function orphanedSubagentRuns(log: BufferedEvent[]): Array<{ runId: string; personaId: string }> {
+function orphanedSubagentRuns(log: BufferedEvent[]): Array<{ runId: string; personaId: string }> {
   const open = new Map<string, string>();
   for (const { event } of log) {
     const e = event as { type?: string; data?: Record<string, unknown> };
@@ -2003,14 +2093,21 @@ export function orphanedSubagentRuns(log: BufferedEvent[]): Array<{ runId: strin
   return [...open].map(([runId, personaId]) => ({ runId, personaId }));
 }
 
-/** Whether the log ends inside a turn rather than at a resting point. */
+/**
+ * Whether the log ends inside a turn rather than at a resting point: a user
+ * message came after the last resting event. A log whose start is cut off
+ * inside one long turn has neither, and counts as mid-turn when anything in it
+ * is more than idle bookkeeping.
+ */
 export function endedMidTurn(log: BufferedEvent[]): boolean {
+  let active = false;
   for (let i = log.length - 1; i >= 0; i--) {
     const type = (log[i].event as { type?: string }).type ?? '';
-    if (TRAILING_EVENTS.has(type)) continue;
-    return !RESTING_EVENTS.has(type);
+    if (RESTING_EVENTS.has(type)) return false;
+    if (type === 'message_user') return true;
+    if (!IDLE_EVENTS.has(type)) active = true;
   }
-  return false;
+  return active;
 }
 
 /**
@@ -2047,7 +2144,8 @@ function settleInterruptedTurn(session: ChatSession, tail: BufferedEvent[], runE
         + '. Review the transcript before continuing.',
     },
   } as SessionEvent);
-  session.pushEvent({ type: 'done', data: { status: 'idle' } } as SessionEvent);
+  // `stopped`: a turn the restart cut off did not finish, so it is no completion notice.
+  session.pushEvent({ type: 'done', data: { status: 'idle', stopped: true } } as SessionEvent);
   console.warn(
     `[SessionManager] Session '${session.id}' resumed mid-turn: closed ${orphans.length} orphaned subagent run(s).`,
   );
@@ -2056,15 +2154,17 @@ function settleInterruptedTurn(session: ChatSession, tail: BufferedEvent[], runE
 /**
  * How long a delegated coding run may sit with its turn over, no wakeup
  * scheduled and only Monitors running, before it is ended and its report
- * returned. A Monitor marked persistent never ends on its own; the MMB
- * delegate's kept its caller waiting an hour and a half.
+ * returned. A persistent Monitor never ends on its own, so an unattended run
+ * would otherwise block its caller.
  */
-export const DELEGATE_IDLE_END_MS = 20 * 60_000;
+const DELEGATE_IDLE_END_MS = 20 * 60_000;
 
 /** How far down a chain of coding agents (each started by the one before) the last may start another. */
 export const MAX_CODING_DEPTH = 2;
 /** How many coding agents one coding session may have running at once. */
 export const MAX_RUNNING_CODING_AGENTS = 3;
+/** How long a finished delegation's result is kept for a caller that has not waited for it. */
+const SETTLED_DELEGATION_KEEP_MS = 30 * 60_000;
 
 type CodingDelegateRequest = Parameters<ChatCodingDelegate>[0] & {
   /** Shown in the delegate's box once it has started: what was added to its assignment. */
@@ -2082,23 +2182,6 @@ interface CodingDelegation {
   startedAt: number;
   completion: Promise<CodingDelegateResult>;
   settled: boolean;
-}
-
-/** `promise`'s value if it settles within `ms` (and `signal` is not aborted first), else undefined. */
-async function settledWithin<T>(promise: Promise<T>, ms: number, signal?: AbortSignal): Promise<T | undefined> {
-  let timer: NodeJS.Timeout | undefined;
-  let onAbort: (() => void) | undefined;
-  const cut = new Promise<undefined>((resolve) => {
-    timer = setTimeout(() => resolve(undefined), ms);
-    onAbort = () => resolve(undefined);
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
-  try {
-    return await Promise.race([promise, cut]);
-  } finally {
-    clearTimeout(timer);
-    if (onAbort) signal?.removeEventListener('abort', onAbort);
-  }
 }
 
 /**

@@ -13,10 +13,22 @@ import { ConnectionService, setWorkspaceRegistry, WorkspaceRegistry } from '@syn
 import { configureKnowledgeBase, resolveKnowledgeConfig, setKnowledgeStoreForTests } from '@syndatis-agent/core/services/knowledge/index';
 
 import { ChatHistoryStore } from '../../../src/services/ChatHistoryStore.js';
+import { DEFAULT_CODING_MODELS } from '../../../src/services/coding/defaults.js';
 import { createCodingAgentTools, setCodingDelegator } from '../../../src/services/coding/delegation.js';
 import type { CodingRunner } from '../../../src/services/coding/runner.js';
 import { CodingSession } from '../../../src/sessions/CodingSession.js';
 import { MAX_CODING_DEPTH, MAX_RUNNING_CODING_AGENTS, SessionManager } from '../../../src/sessions/SessionManager.js';
+
+// The catalogue a machine without either CLI reports: model discovery would
+// otherwise start `codex app-server` or the Agent SDK's bundled CLI.
+vi.mock('../../../src/services/ExecutorModels.js', () => ({
+  getExecutorModels: async (executor: 'claude-code' | 'codex') => ({
+    models: [],
+    efforts: executor === 'claude-code' ? ['low', 'medium', 'high', 'xhigh', 'max'] : [],
+    warning: 'Model discovery is unavailable. Use the default or enter a model ID.',
+    defaultModel: DEFAULT_CODING_MODELS[executor],
+  }),
+}));
 
 const root = new URL(`../../../../../.synagent/scratch/coding-delegation/${process.pid}`, import.meta.url).pathname;
 let dir: string;
@@ -131,6 +143,17 @@ describe('the session manager', () => {
     gates.get(ids[0])!();
     await manager.codingDelegator.wait(caller.id, ids[0], 5_000);
     expect(await manager.codingDelegator.start(caller.id, { provider: 'codex', instruction: 'One more.', access: 'read-only' })).toMatchObject({ ok: true });
+  });
+
+  test('starts made at once from one caller cannot all pass the cap', async () => {
+    const caller = await parent();
+    const results = await Promise.all(Array.from({ length: MAX_RUNNING_CODING_AGENTS + 2 }, (_, i) =>
+      manager.codingDelegator.start(caller.id, { provider: 'codex', instruction: `Task ${i}`, access: 'read-only' })));
+    expect(results.filter((r) => r.ok)).toHaveLength(MAX_RUNNING_CODING_AGENTS);
+    expect(results.filter((r) => !r.ok)).toEqual([
+      expect.objectContaining({ error: expect.stringMatching(/still running, the most at once/) }),
+      expect.objectContaining({ error: expect.stringMatching(/still running, the most at once/) }),
+    ]);
   });
 
   test('only a coding session may start one', async () => {

@@ -15,18 +15,21 @@
  * is torn down and rebuilt — a hidden view, a window reload, a panel moved
  * between surfaces — re-seeds without replaying from the server.
  */
-import { serverLinkPath } from '@syndatis-agent/api-client';
-import { sessionKindLabel, type SessionAttachment } from '@syndatis-agent/session-view';
+import { serverLinkPath, type SseStream } from '@syndatis-agent/api-client';
+import {
+  TodoSync,
+  sessionKindLabel,
+  shownTodoList,
+  todoCallFinished,
+  type SessionAttachment,
+  type TodoSyncState,
+} from '@syndatis-agent/session-view';
 import * as vscode from 'vscode';
 
 import type { ReflectionSummary, SyndatisClient } from '../api/client';
-import type { SseSubscription } from '../api/sse';
-import type { TodoScopeKind } from '../api/todo-types';
-import type { SessionEvent, SessionSnapshot } from '../api/types';
-import { logInfo } from '../log';
-import type { ServerLink } from '../server-link';
-import { todoCallFinished } from '../todo/todo-events';
-import { TodoSync, shownTodoList, type TodoSyncState } from '../todo/todo-sync';
+import type { SessionEvent, SessionSnapshot, TodoScopeKind } from '../api/types';
+import { errorText, logInfo } from '../log';
+import type { LinkState, ServerLink } from '../server-link';
 
 import { renderWebviewDocument } from './webview-document';
 
@@ -102,7 +105,7 @@ export class SessionRuntime {
     return undefined;
   }
 
-  private subscription: SseSubscription | undefined;
+  private subscription: SseStream | undefined;
   private events: SessionEvent[] = [];
   /** The head of `events` has been dropped; the copy no longer seeds a full transcript. */
   private truncated = false;
@@ -120,7 +123,16 @@ export class SessionRuntime {
   private webview: vscode.Webview | undefined;
   private webviewReady = false;
   private binding: vscode.Disposable | undefined;
+  /** The snapshot is loaded and the stream is open. */
   private bootstrapped = false;
+  /** A load is in flight. */
+  private loading = false;
+  /** Why the session could not be shown; re-posted to every webview that binds, until a load succeeds. */
+  private failure: string | undefined;
+  /** The client the stream and the TODO lists run on. */
+  private streamClient: SyndatisClient | undefined;
+  private readonly linkListener: vscode.Disposable;
+  private disposed = false;
 
   private readonly _onDidChangeStatus = new vscode.EventEmitter<void>();
   /** Fires when the run's status may have changed, for the Sessions view. */
@@ -143,6 +155,7 @@ export class SessionRuntime {
     readonly sessionId: string,
   ) {
     SessionRuntime.live.add(this);
+    this.linkListener = link.onDidChange((state) => this.onLinkChange(state));
   }
 
   get title(): string {
@@ -167,10 +180,9 @@ export class SessionRuntime {
     this.binding = webview.onDidReceiveMessage((msg) => void this.onWebviewMessage(msg));
     logInfo(`Session ${this.sessionId}: bound to ${surface} webview (html ${webview.html.length} chars, bootstrapped=${this.bootstrapped}).`);
 
-    if (!this.bootstrapped) {
-      this.bootstrapped = true;
-      void this.bootstrap();
-    }
+    // A failure with the link still down is told again on `ready`; with the
+    // link back, binding is a retry.
+    if (!this.bootstrapped && !this.loading && (!this.failure || this.link.client)) void this.bootstrap();
   }
 
   /** Stop rendering, but keep streaming so nothing is missed while hidden. */
@@ -181,30 +193,79 @@ export class SessionRuntime {
     this.webviewReady = false;
   }
 
+  /**
+   * Load the snapshot, seed the webview and open the stream. A failure is
+   * shown and kept: the next webview to bind is told again, and the load is
+   * retried when the link comes up.
+   */
   private async bootstrap(): Promise<void> {
     const client = this.link.client;
     if (!client) {
-      this.post({ type: 'fatal', message: 'Not connected to a Syndatis server.' });
+      this.fail('Not connected to a Syndatis server.');
       return;
     }
 
+    this.loading = true;
+    let snapshot: SessionSnapshot;
     try {
-      this.snapshot = await client.getSession(this.sessionId);
-      logInfo(`Session ${this.sessionId}: snapshot loaded (${this.snapshot.messages?.length ?? (this.snapshot.metadata as { messageCount?: number } | undefined)?.messageCount ?? 0} messages, status ${this.snapshot.status}).`);
-      this._onDidLoadSnapshot.fire(this.snapshot);
-      this.seed();
+      snapshot = await client.getSession(this.sessionId);
     } catch (err) {
-      logInfo(`Session ${this.sessionId}: snapshot failed: ${err instanceof Error ? err.message : String(err)}`);
-      this.post({
-        type: 'fatal',
-        message: `Could not load session: ${err instanceof Error ? err.message : String(err)}`,
-      });
+      this.loading = false;
+      logInfo(`Session ${this.sessionId}: snapshot failed: ${errorText(err)}`);
+      this.fail(`Could not load session: ${errorText(err)}`);
       return;
     }
+    this.loading = false;
+    if (this.disposed) return;
+    this.snapshot = snapshot;
+    this.failure = undefined;
+    this.bootstrapped = true;
+    this.streamClient = client;
+    logInfo(`Session ${this.sessionId}: snapshot loaded (${snapshot.messages?.length ?? (snapshot.metadata as { messageCount?: number } | undefined)?.messageCount ?? 0} messages, status ${snapshot.status}).`);
+    this._onDidLoadSnapshot.fire(snapshot);
+    this.seed();
 
     this.subscribe(client);
     this.startTodo(client);
     void this.loadReflections();
+  }
+
+  private fail(message: string): void {
+    this.failure = message;
+    this.post({ type: 'fatal', message });
+  }
+
+  /**
+   * Follow the link: a surface that could not load retries once the link is
+   * up, and one streaming from a server or key the link has moved off starts
+   * over on the new client. A reconnect to the same server keeps the stream,
+   * which resumes on its own from the last event it saw.
+   */
+  private onLinkChange(state: LinkState): void {
+    if (this.disposed || state.status !== 'connected') return;
+    if (!this.bootstrapped) {
+      if (!this.loading) void this.bootstrap();
+      return;
+    }
+    if (this.streamClient && !this.streamClient.sameServerAs(state.client)) {
+      logInfo(`Session ${this.sessionId}: the link moved to ${state.client.server}; reloading the session there.`);
+      this.stopStreaming();
+      this.events = [];
+      this.truncated = false;
+      void this.bootstrap();
+    }
+  }
+
+  /** Close the stream and the TODO lists, keeping the surface bound. */
+  private stopStreaming(): void {
+    this.subscription?.close();
+    this.subscription = undefined;
+    this.todo?.stop();
+    this.todo = undefined;
+    if (this.todoTimer) clearInterval(this.todoTimer);
+    this.todoTimer = undefined;
+    this.streamClient = undefined;
+    this.bootstrapped = false;
   }
 
   /** Read the reflections opened on this session and hand them to the webview. */
@@ -216,7 +277,7 @@ export class SessionRuntime {
       this.post({ type: 'reflections', reflections: this.reflections });
     } catch (err) {
       // A server without reflections: the header offers Reflect alone.
-      logInfo(`Session ${this.sessionId}: reflections not listed: ${err instanceof Error ? err.message : String(err)}`);
+      logInfo(`Session ${this.sessionId}: reflections not listed: ${errorText(err)}`);
     }
   }
 
@@ -230,13 +291,18 @@ export class SessionRuntime {
       this.sessionId,
       (event) => this.onSessionEvent(event),
       // A dropped stream is not shown to the user: the session is untouched and
-      // resumable, so a persistent bar was pure noise. Keep it in the log for
-      // when live updates genuinely stop arriving.
-      (err) =>
-        logInfo(
-          `Session ${this.sessionId} stream dropped: ${err instanceof Error ? err.message : String(err)}`,
-        ),
-      { outline: true },
+      // resumable, and the stream reconnects on its own. The log keeps it for
+      // when live updates stop arriving.
+      (err) => logInfo(`Session ${this.sessionId} stream dropped: ${errorText(err)}`),
+      {
+        outline: true,
+        // Deleted elsewhere (the desktop app, the CLI): stop asking for it.
+        onGone: (status) => {
+          logInfo(`Session ${this.sessionId}: the stream answered ${status}; the session is gone.`);
+          this.stopStreaming();
+          this.fail('This session no longer exists on the server.');
+        },
+      },
     );
   }
 
@@ -286,7 +352,7 @@ export class SessionRuntime {
       this.post({ type: 'meta', snapshot: this.snapshot });
       this._onDidChangeStatus.fire();
     } catch (err) {
-      logInfo(`Session ${this.sessionId}: snapshot reload failed: ${err instanceof Error ? err.message : String(err)}`);
+      logInfo(`Session ${this.sessionId}: snapshot reload failed: ${errorText(err)}`);
     }
   }
 
@@ -302,8 +368,7 @@ export class SessionRuntime {
    * Hand a (re)built webview the transcript. From the host's copy when that is
    * complete; otherwise from the server, by seeding the snapshot alone and
    * opening a fresh stream, whose replay from #0 delivers every event again.
-   * Seen live: a session of 11k events re-seeded from a 2000-event copy showed
-   * only its last delegation, with the whole earlier run missing.
+   * A copy that has lost its head would show only the tail of a long run.
    */
   private seed(): void {
     if (!this.webviewReady || !this.snapshot) return;
@@ -323,6 +388,7 @@ export class SessionRuntime {
     this.subscription = undefined;
     this.events = [];
     this.truncated = false;
+    this.streamClient = client;
     this.subscribe(client);
   }
 
@@ -335,7 +401,8 @@ export class SessionRuntime {
       case 'ready':
         logInfo(`Session ${this.sessionId}: webview reported ready.`);
         this.webviewReady = true;
-        this.seed();
+        if (this.failure) this.post({ type: 'fatal', message: this.failure });
+        else this.seed();
         return;
 
       case 'send': {
@@ -350,13 +417,15 @@ export class SessionRuntime {
         if (!content.trim() && attachments.length === 0) return;
         // How a busy chat takes it: queued until it comes to rest, or steered into the running turn.
         const delivery = message.delivery === 'queue' || message.delivery === 'steer' ? message.delivery : undefined;
+        // Echoed back on failure, so the webview takes its echo out and gives the text back.
+        const sendId = typeof message.sendId === 'string' ? message.sendId : undefined;
         // Never drop a send silently: the webview has already echoed the
         // message and locked its composer, so a silent return leaves it
         // "Sending…" for ever with nothing on the server. A link without a
         // client is an error the user has to see, like any other.
         if (!client) {
           logInfo(`Session ${this.sessionId}: send refused — link state is '${this.link.current.status}'.`);
-          this.reportActionError('send message', new Error(`not connected to the server (${this.link.current.status})`));
+          this.reportActionError('send message', new Error(`not connected to the server (${this.link.current.status})`), { action: 'send', sendId });
           return;
         }
         logInfo(
@@ -369,9 +438,10 @@ export class SessionRuntime {
           if (delivery) await client.sendMessage(this.sessionId, content, attachments, undefined, delivery);
           else await client.sendMessage(this.sessionId, content, attachments);
           logInfo(`Session ${this.sessionId}: send accepted.`);
+          this.post({ type: 'sent', sendId });
         } catch (err) {
-          logInfo(`Session ${this.sessionId}: send failed: ${err instanceof Error ? err.message : String(err)}`);
-          this.reportActionError('send message', err);
+          logInfo(`Session ${this.sessionId}: send failed: ${errorText(err)}`);
+          this.reportActionError('send message', err, { action: 'send', sendId });
         }
         return;
       }
@@ -393,13 +463,17 @@ export class SessionRuntime {
           await client.cancelQueuedMessage(this.sessionId, queueId);
         } catch (err) {
           // Usually delivered a moment ago: say so, without touching the composer.
-          vscode.window.showWarningMessage(`Syndatis: could not take the message back — ${err instanceof Error ? err.message : String(err)}`);
+          vscode.window.showWarningMessage(`Syndatis: could not take the message back — ${errorText(err)}`);
         }
         return;
       }
 
       case 'input': {
-        if (!client) return;
+        // The webview has already taken the form down: a failure has to put it back.
+        if (!client) {
+          this.reportActionError('submit input', new Error(`not connected to the server (${this.link.current.status})`), { action: 'input' });
+          return;
+        }
         try {
           await client.provideInput(
             this.sessionId,
@@ -407,7 +481,7 @@ export class SessionRuntime {
             (message.params ?? undefined) as Record<string, unknown> | undefined,
           );
         } catch (err) {
-          this.reportActionError('submit input', err);
+          this.reportActionError('submit input', err, { action: 'input' });
         }
         return;
       }
@@ -450,18 +524,6 @@ export class SessionRuntime {
         return;
       }
 
-      case 'open-file': {
-        const raw = String(message.path ?? '');
-        if (!raw) return;
-        try {
-          const uri = raw.startsWith('/') ? vscode.Uri.file(raw) : vscode.Uri.parse(raw);
-          await vscode.window.showTextDocument(uri, { preview: true });
-        } catch {
-          vscode.window.showWarningMessage(`Could not open ${raw}.`);
-        }
-        return;
-      }
-
       case 'detach':
         // The webview's "open in editor" affordance.
         await vscode.commands.executeCommand('syndatis.openSessionInEditor', this.sessionId);
@@ -477,7 +539,7 @@ export class SessionRuntime {
           const { events, omitted } = await client.getRunEvents(this.sessionId, runId, from, to);
           this.post({ type: 'run-loaded', runId, events, omitted });
         } catch (err) {
-          this.post({ type: 'run-failed', runId, message: err instanceof Error ? err.message : String(err) });
+          this.post({ type: 'run-failed', runId, message: errorText(err) });
         }
         return;
       }
@@ -490,7 +552,7 @@ export class SessionRuntime {
           const { event } = await client.getSessionEvent(this.sessionId, seq);
           this.post({ type: 'event-loaded', seq, event });
         } catch (err) {
-          this.post({ type: 'event-failed', seq, message: err instanceof Error ? err.message : String(err) });
+          this.post({ type: 'event-failed', seq, message: errorText(err) });
         }
         return;
       }
@@ -519,10 +581,11 @@ export class SessionRuntime {
     }
   }
 
-  private reportActionError(action: string, err: unknown): void {
-    const detail = err instanceof Error ? err.message : String(err);
+  /** `context` says which webview action failed, so it can undo what it did ahead of the answer. */
+  private reportActionError(action: string, err: unknown, context: { action?: 'send' | 'input'; sendId?: string } = {}): void {
+    const detail = errorText(err);
     // Re-enable the composer — the webview optimistically locked it.
-    this.post({ type: 'action-failed', message: detail });
+    this.post({ type: 'action-failed', message: detail, ...context });
     vscode.window.showErrorMessage(`Syndatis: could not ${action} — ${detail}`);
   }
 
@@ -543,13 +606,10 @@ export class SessionRuntime {
   }
 
   dispose(): void {
+    this.disposed = true;
     SessionRuntime.live.delete(this);
-    this.todo?.stop();
-    this.todo = undefined;
-    if (this.todoTimer) clearInterval(this.todoTimer);
-    this.todoTimer = undefined;
-    this.subscription?.close();
-    this.subscription = undefined;
+    this.linkListener.dispose();
+    this.stopStreaming();
     this.binding?.dispose();
     this.binding = undefined;
     this.webview = undefined;
@@ -559,7 +619,7 @@ export class SessionRuntime {
   }
 }
 
-export function sessionTitle(snapshot: SessionSnapshot): string {
+function sessionTitle(snapshot: SessionSnapshot): string {
   if (snapshot.title?.trim()) return snapshot.title.trim();
   const iterative =
     (snapshot.metadata as { iterative?: boolean } | undefined)?.iterative === true;

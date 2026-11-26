@@ -3,14 +3,19 @@
  *
  * Small, user-authored data (tens of rows), read on nearly every session
  * operation and edited by hand often enough that a text file people can open
- * beats a database. Writes go through a temp file and a rename, so a crash
- * mid-write cannot leave a half-written registry — losing the grouping would
- * orphan every session and every scoped knowledge entry.
+ * beats a database. Writes are atomic, so a crash mid-write cannot leave a
+ * half-written registry — losing the grouping would orphan every session and
+ * every scoped knowledge entry. For the same reason a file that does not
+ * parse is never written over: readers keep the last good registry, and
+ * every change is refused until the file is fixed. A hand edit is picked up
+ * at the next read.
  */
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 
+import { conflictError, invalidInput, notFoundError } from '../client-error.js';
 import { FileService } from '../FileService.js';
+import { slugOf } from '../ids.js';
+import { JsonFileStore } from '../json-store.js';
 
 import type {
   DeletionResult,
@@ -43,20 +48,17 @@ export function defaultTaskId(projectId: string): string {
 
 /** A readable, stable id: lowercase, dashes, no separators of its own. */
 export function slugify(name: string, field = 'name'): string {
-  const slug = name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 48);
-  if (!slug) throw new Error(`\`${field}\` must contain at least one letter or digit.`);
+  const slug = slugOf(name, { maxLength: 48 });
+  if (!slug) throw invalidInput(`\`${field}\` must contain at least one ASCII letter or digit.`);
   return slug;
 }
 
 export class WorkspaceRegistry {
-  private snapshot: WorkspaceSnapshot | null = null;
+  private readonly file: JsonFileStore<WorkspaceSnapshot>;
 
-  constructor(private readonly filePath: string = path.join(FileService.getSynagentDir(), 'workspace.json')) {}
+  constructor(filePath: string = path.join(FileService.getSynagentDir(), 'workspace.json')) {
+    this.file = new JsonFileStore(filePath, { normalise, clone, action: 'changing projects or tasks' });
+  }
 
   // ---- reading -------------------------------------------------------------
 
@@ -71,6 +73,13 @@ export class WorkspaceRegistry {
 
   getProject(id: string): Project | undefined {
     return this.load().projects.find((p) => p.id === id);
+  }
+
+  /** The project a user or agent named: by id, else by name in any case. Archived ones count. */
+  findProject(idOrName: string): Project | undefined {
+    const { projects } = this.load();
+    const wanted = idOrName.trim();
+    return projects.find((p) => p.id === wanted) ?? projects.find((p) => p.name.toLowerCase() === wanted.toLowerCase());
   }
 
   /** Tasks of one project, Default first; archived ones only when asked for. */
@@ -98,15 +107,10 @@ export class WorkspaceRegistry {
     return { projectId: project.id, taskId: task?.id ?? defaultTaskId(project.id) };
   }
 
-  /** The scopes a session in `scope` may read: global knowledge, its project's, its task's. */
-  visibleScopeIds(scope: WorkspaceScope): { projectId: string; taskId: string } {
-    return { projectId: scope.projectId, taskId: scope.taskId };
-  }
-
   // ---- projects ------------------------------------------------------------
 
   createProject(input: ProjectInput): Project {
-    const state = this.load();
+    const state = this.loadForWrite();
     const name = requireName(input.name);
     const id = uniqueId(slugify(name), (candidate) => state.projects.some((p) => p.id === candidate));
     const now = new Date().toISOString();
@@ -127,11 +131,11 @@ export class WorkspaceRegistry {
   }
 
   updateProject(id: string, changes: ProjectChanges): Project {
-    const state = this.load();
+    const state = this.loadForWrite();
     const project = state.projects.find((p) => p.id === id);
-    if (!project) throw new Error(`No project with id '${id}'.`);
+    if (!project) throw notFoundError(`No project with id '${id}'.`);
     if (changes.archived === true && project.builtin) {
-      throw new Error(`The ${project.name} project cannot be archived — it is where unfiled sessions go.`);
+      throw conflictError(`The ${project.name} project cannot be archived — it is where unfiled sessions go.`);
     }
     applyStatus(project, changes);
     if (changes.name !== undefined) project.name = requireName(changes.name);
@@ -148,11 +152,11 @@ export class WorkspaceRegistry {
    * can purge the knowledge filed under them — the whole point of deleting.
    */
   deleteProject(id: string): DeletionResult {
-    const state = this.load();
+    const state = this.loadForWrite();
     const project = state.projects.find((p) => p.id === id);
-    if (!project) throw new Error(`No project with id '${id}'.`);
+    if (!project) throw notFoundError(`No project with id '${id}'.`);
     if (project.builtin) {
-      throw new Error(`The ${project.name} project cannot be deleted — it is where unfiled sessions go.`);
+      throw conflictError(`The ${project.name} project cannot be deleted — it is where unfiled sessions go.`);
     }
     const taskIds = state.tasks.filter((t) => t.projectId === id).map((t) => t.id);
     state.projects = state.projects.filter((p) => p.id !== id);
@@ -164,9 +168,9 @@ export class WorkspaceRegistry {
   // ---- tasks ---------------------------------------------------------------
 
   createTask(input: TaskInput): Task {
-    const state = this.load();
+    const state = this.loadForWrite();
     if (!state.projects.some((p) => p.id === input.projectId)) {
-      throw new Error(`No project with id '${input.projectId}'.`);
+      throw notFoundError(`No project with id '${input.projectId}'.`);
     }
     const name = requireName(input.name);
     const slug = uniqueId(slugify(name), (candidate) =>
@@ -189,11 +193,11 @@ export class WorkspaceRegistry {
   }
 
   updateTask(id: string, changes: TaskChanges): Task {
-    const state = this.load();
+    const state = this.loadForWrite();
     const task = state.tasks.find((t) => t.id === id);
-    if (!task) throw new Error(`No task with id '${id}'.`);
+    if (!task) throw notFoundError(`No task with id '${id}'.`);
     if (changes.archived === true && task.builtin) {
-      throw new Error(`The ${task.name} task cannot be archived — it is where a project's unfiled sessions go.`);
+      throw conflictError(`The ${task.name} task cannot be archived — it is where a project's unfiled sessions go.`);
     }
     applyStatus(task, changes);
     if (changes.name !== undefined) task.name = requireName(changes.name);
@@ -205,11 +209,11 @@ export class WorkspaceRegistry {
   }
 
   deleteTask(id: string): DeletionResult {
-    const state = this.load();
+    const state = this.loadForWrite();
     const task = state.tasks.find((t) => t.id === id);
-    if (!task) throw new Error(`No task with id '${id}'.`);
+    if (!task) throw notFoundError(`No task with id '${id}'.`);
     if (task.builtin) {
-      throw new Error(`The ${task.name} task cannot be deleted — it is where a project's unfiled sessions go.`);
+      throw conflictError(`The ${task.name} task cannot be deleted — it is where a project's unfiled sessions go.`);
     }
     state.tasks = state.tasks.filter((t) => t.id !== id);
     this.save(state);
@@ -218,59 +222,69 @@ export class WorkspaceRegistry {
 
   // ---- state ---------------------------------------------------------------
 
-  /** Create the General project, and a Default task for every project. */
+  /**
+   * Create the General project, and a Default task for every project. They
+   * are always there for readers; this writes them to the file, unless the
+   * file cannot be read (then nothing is written).
+   */
   ensureDefaults(): WorkspaceSnapshot {
-    const state = this.load();
-    let changed = false;
-    const now = new Date().toISOString();
-    if (!state.projects.some((p) => p.id === GENERAL_PROJECT_ID)) {
-      state.projects.unshift({
-        id: GENERAL_PROJECT_ID,
-        name: GENERAL_PROJECT_NAME,
-        description: 'Everything not filed under a project of its own.',
-        archived: false,
-        builtin: true,
-        createdAt: now,
-        updatedAt: now,
-      });
-      changed = true;
+    const state = this.file.read();
+    const changed = addDefaults(state);
+    if (changed) {
+      try {
+        this.file.write(state);
+      } catch {
+        // A registry that does not parse is left for the user to fix; readers
+        // still get General and the Default tasks from memory.
+      }
     }
-    for (const project of state.projects) {
-      if (state.tasks.some((t) => t.id === defaultTaskId(project.id))) continue;
-      state.tasks.push(makeDefaultTask(project.id, now));
-      changed = true;
-    }
-    if (changed) this.save(state);
     return state;
   }
 
-  /** Drop the cache so the next read picks up an edit made on disk. */
-  invalidate(): void {
-    this.snapshot = null;
+  /** The registry as it is now, General and the Default tasks included. */
+  private load(): WorkspaceSnapshot {
+    const state = this.file.read();
+    addDefaults(state);
+    return state;
   }
 
-  private load(): WorkspaceSnapshot {
-    if (this.snapshot) return clone(this.snapshot);
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
-    } catch {
-      parsed = null;
-    }
-    this.snapshot = normalise(parsed);
-    return clone(this.snapshot);
+  /** The registry to change and save; throws when the file cannot be read. */
+  private loadForWrite(): WorkspaceSnapshot {
+    const state = this.file.readForWrite();
+    addDefaults(state);
+    return state;
   }
 
   private save(state: WorkspaceSnapshot): void {
-    this.snapshot = clone(state);
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-    const tmp = `${this.filePath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 });
-    fs.renameSync(tmp, this.filePath);
+    this.file.write(state);
   }
 }
 
 // ---- helpers ---------------------------------------------------------------
+
+/** Add General and any missing Default task; true when something was added. */
+function addDefaults(state: WorkspaceSnapshot): boolean {
+  let changed = false;
+  const now = new Date().toISOString();
+  if (!state.projects.some((p) => p.id === GENERAL_PROJECT_ID)) {
+    state.projects.unshift({
+      id: GENERAL_PROJECT_ID,
+      name: GENERAL_PROJECT_NAME,
+      description: 'Everything not filed under a project of its own.',
+      archived: false,
+      builtin: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    changed = true;
+  }
+  for (const project of state.projects) {
+    if (state.tasks.some((t) => t.id === defaultTaskId(project.id))) continue;
+    state.tasks.push(makeDefaultTask(project.id, now));
+    changed = true;
+  }
+  return changed;
+}
 
 function makeDefaultTask(projectId: string, now: string): Task {
   return {
@@ -287,7 +301,7 @@ function makeDefaultTask(projectId: string, now: string): Task {
 
 function requireName(value: string | undefined): string {
   const name = (value ?? '').trim().replace(/\s+/g, ' ');
-  if (!name) throw new Error('`name` is required.');
+  if (!name) throw invalidInput('`name` is required.');
   return name.slice(0, MAX_NAME);
 }
 
@@ -380,7 +394,7 @@ export function setWorkspaceRegistry(registry: WorkspaceRegistry | null): void {
 
 function applyStatus(target: Project | Task, changes: ProjectChanges): void {
   if (changes.status !== undefined && !['planned', 'active', 'blocked', 'done'].includes(changes.status)) {
-    throw new Error('status must be planned, active, blocked, or done.');
+    throw invalidInput('status must be planned, active, blocked, or done.');
   }
   if (changes.status !== undefined) target.status = changes.status;
   if (changes.statusNote !== undefined) target.statusNote = optionalText(changes.statusNote, 2000);

@@ -1,7 +1,7 @@
 /* Fills the modal it opens in (the modal draws the edge and the radius);
    the content keeps a readable width. */
 .apiKeyManager {
-  background-color: var(--bg-secondary, var(--bg-secondary));
+  background-color: var(--bg-secondary);
   box-sizing: border-box;
   min-height: 100%;
   padding: 16px;
@@ -15,7 +15,7 @@
 .apiKeyManager h3 {
   margin: 0 0 12px 0;
   padding-right: 40px;
-  color: var(--text-primary, #ffffff);
+  color: var(--text-primary);
   font-family: var(--font-heading);
   font-size: var(--fs-lg);
   font-weight: 700;
@@ -49,7 +49,7 @@
 .formGroup label {
   display: block;
   margin-bottom: 4px;
-  color: var(--text-secondary, var(--text-secondary));
+  color: var(--text-secondary);
   font-weight: 700;
   font-size: var(--fs-sm);
 }
@@ -58,10 +58,10 @@
   width: 100%;
   box-sizing: border-box;
   padding: 6px 9px;
-  border: 1px solid var(--border-color, var(--border-color));
+  border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
-  background-color: var(--bg-primary, var(--bg-primary));
-  color: var(--text-primary, #ffffff);
+  background-color: var(--bg-primary);
+  color: var(--text-primary);
   font-size: var(--fs-base);
   font-family: var(--font-mono);
   line-height: 1.4;
@@ -71,13 +71,13 @@
 
 .formControl:focus {
   outline: none;
-  border-color: var(--primary, #fd7d24);
+  border-color: var(--primary);
   box-shadow: 0 0 0 3px rgba(253, 125, 36, 0.15);
 }
 
 .formControl:disabled {
-  background-color: var(--bg-disabled, var(--bg-tertiary));
-  color: var(--text-disabled, var(--text-secondary));
+  background-color: var(--bg-disabled);
+  color: var(--text-disabled);
   cursor: not-allowed;
 }
 
@@ -89,13 +89,19 @@
 }
 
 .btn {
-  padding: 6px 12px;
-  border: none;
-  border-radius: var(--radius-md);
-  font-size: var(--fs-base);
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--control-h);
+  box-sizing: border-box;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: var(--control-radius);
+  font-family: inherit;
+  font-size: var(--btn-font-size);
+  font-weight: var(--btn-font-weight);
   cursor: pointer;
-  transition: all 0.2s ease;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
   white-space: nowrap;
 }
 
@@ -104,49 +110,40 @@
   opacity: 0.6;
 }
 
+/* Store (primary), Test (secondary), Delete (danger): the shared variants. */
 .btnPrimary {
-  background-color: var(--primary, #fd7d24);
-  color: var(--text-inverse, #ffffff);
+  background-color: var(--btn-primary-bg);
+  border-color: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+  font-weight: 700;
 }
 
 .btnPrimary:hover:not(:disabled) {
-  background-color: var(--primary-light, #e06d1f);
+  background-color: var(--btn-primary-bg-hover);
+  border-color: var(--btn-primary-bg-hover);
 }
 
 .btnSecondary {
-  background-color: var(--secondary, var(--bg-sidebar-raised));
-  color: var(--text-inverse, #ffffff);
+  background-color: var(--btn-secondary-bg);
+  border-color: var(--btn-secondary-border);
+  color: var(--btn-secondary-text);
 }
 
 .btnSecondary:hover:not(:disabled) {
-  background-color: var(--secondary-light, var(--bg-sidebar-raised));
-}
-
-.btnInfo {
-  background-color: var(--info, var(--primary-hover));
-  color: var(--text-inverse, #ffffff);
-}
-
-.btnInfo:hover:not(:disabled) {
-  background-color: var(--info-light, var(--secondary-light));
-}
-
-.btnWarning {
-  background-color: var(--warning, var(--warning));
-  color: var(--text-inverse, #ffffff);
-}
-
-.btnWarning:hover:not(:disabled) {
-  background-color: var(--warning-light, var(--warning));
+  background-color: var(--btn-secondary-bg-hover);
+  border-color: var(--btn-secondary-border-hover);
 }
 
 .btnDanger {
-  background-color: var(--danger, var(--danger));
-  color: var(--text-inverse, #ffffff);
+  background-color: var(--btn-danger-bg);
+  border-color: var(--btn-danger-border);
+  color: var(--btn-danger-text);
 }
 
 .btnDanger:hover:not(:disabled) {
-  background-color: var(--danger-light, var(--danger));
+  background-color: var(--btn-danger-bg-hover);
+  border-color: var(--btn-danger-bg-hover);
+  color: var(--btn-danger-text-hover);
 }
 
 .storedKeyInfo {
@@ -158,7 +155,7 @@
 }
 
 .storedKeyText {
-  color: var(--text-secondary, var(--text-secondary));
+  color: var(--text-secondary);
   font-family: var(--font-mono);
   font-size: var(--fs-sm);
   margin: 0;

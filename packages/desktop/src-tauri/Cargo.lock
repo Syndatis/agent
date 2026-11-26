@@ -3352,6 +3352,7 @@ name = "syndatis-desktop-spike"
 version = "0.0.15"
 dependencies = [
  "getrandom 0.2.17",
+ "libc",
  "portpicker",
  "serde",
  "serde_json",

@@ -11,9 +11,11 @@ import Forum from '@mui/icons-material/Forum';
 import People from '@mui/icons-material/People';
 import PlayArrow from '@mui/icons-material/PlayArrow';
 import Schema from '@mui/icons-material/Schema';
+import Security from '@mui/icons-material/Security';
 import SettingsEthernet from '@mui/icons-material/SettingsEthernet';
 import Storage from '@mui/icons-material/Storage';
 import VpnKey from '@mui/icons-material/VpnKey';
+import { serverDate } from '@syndatis-agent/session-view';
 import React, { useEffect, useState } from 'react';
 
 import {
@@ -68,26 +70,17 @@ export interface SidebarProps {
   onOpenConnectionEditor?: () => void;
   onOpenPersonaEditor?: () => void;
   onOpenMcpEditor?: () => void;
+  onOpenPermissions?: () => void;
   onOpenApiKeyManager?: () => void;
   onOpenWorkflowRunner?: () => void;
   chatListVersion?: number;
 }
 
 /**
- * Sidebar (ported from electron-app).
- *
- * Behavior changes vs Electron:
- *   - "Dump Chat" removed; it relied on `window.electronAPI.getAgentMessages()`
- *     which has no server-side equivalent. If needed, Phase 3d's
- *     unified `AgentSessionView` can expose its own dump action.
- *   - "New Chat" now surfaces as a simple callback (`onNewChat`) — the old
- *     `resetAgent` IPC step is replaced by session creation in 3d.
- *   - Chat list is sourced from /api/chat-history/sessions (via
- *     `getRecentChatTrees`) which returns `sessionId`/`createdAt` (camelCase)
- *     — updated from the snake_case Electron shape.
- *   - Projects live here now (they used to sit in the WorkspaceHub main pane):
- *     picking one focuses the overview, and each row carries a "chat about
- *     this project" shortcut.
+ * The desktop's left rail: New Chat, the navigation commands, the projects
+ * (picking one focuses the overview; each row has a "chat about this
+ * project" shortcut), the recent chats with the sessions they spawned, and
+ * the settings toolbar.
  */
 const Sidebar: React.FC<SidebarProps> = ({
   openSessionId,
@@ -102,6 +95,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   onOpenConnectionEditor,
   onOpenPersonaEditor,
   onOpenMcpEditor,
+  onOpenPermissions,
   onOpenApiKeyManager,
   onOpenWorkflowRunner,
   chatListVersion,
@@ -117,6 +111,8 @@ const Sidebar: React.FC<SidebarProps> = ({
   const [includeArchivedProjects, setIncludeArchivedProjects] = useState(false);
   const [loadingChats, setLoadingChats] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  /** A refused project creation; kept apart so it never hides the chat list. */
+  const [projectError, setProjectError] = useState<string | null>(null);
   const [isHistoryCollapsed, setIsHistoryCollapsed] = useState(true);
   const [titlingId, setTitlingId] = useState<string | null>(null);
   const [diskOpen, setDiskOpen] = useState(false);
@@ -127,8 +123,7 @@ const Sidebar: React.FC<SidebarProps> = ({
     let mounted = true;
     setLoadingChats(true);
     setError(null);
-    // Counted in top-level chats: ten rows were once two chats and eight of
-    // their delegates, so the list showed two chats however it was expanded.
+    // Counted in top-level chats, so a chat's delegates never crowd other chats out.
     getRecentChatTrees(RECENT_CHATS)
       .then((chats) => {
         if (!mounted) return;
@@ -152,11 +147,6 @@ const Sidebar: React.FC<SidebarProps> = ({
     };
   }, [chatListVersion]);
 
-  const handleNewChat = () => {
-    if (onNewChat) onNewChat();
-    else alert('Chat coming in Phase 3d');
-  };
-
   const handleGenerateTitle = async (sessionId: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (titlingId) return;
@@ -167,7 +157,7 @@ const Sidebar: React.FC<SidebarProps> = ({
         prev.map((c) => (c.sessionId === sessionId ? { ...c, title } : c)),
       );
     } catch (err) {
-      // A failure used to go to the console only, so the click seemed to do nothing.
+      // Shown, not only logged: otherwise the click seems to do nothing.
       console.warn('[Sidebar] generateChatTitle failed:', err);
       alert(`Could not generate a title: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
@@ -194,11 +184,6 @@ const Sidebar: React.FC<SidebarProps> = ({
     }
   };
 
-  const handleOpen = (cb?: () => void, label?: string) => {
-    if (cb) cb();
-    else if (label) alert(`${label} coming in Phase 3d`);
-  };
-
   const handleCreateProject = async () => {
     const name = normalizeScopeName(
       typeof window !== 'undefined' && typeof window.prompt === 'function'
@@ -206,12 +191,13 @@ const Sidebar: React.FC<SidebarProps> = ({
         : null,
     );
     if (!name) return;
+    setProjectError(null);
     try {
       const created = await createProject(name);
       setProjects((prev) => [...prev.filter((p) => p.id !== created.id), created]);
       onOpenOverview?.(created.id);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create project');
+      setProjectError(err instanceof Error ? err.message : 'Failed to create project');
     }
   };
 
@@ -244,18 +230,19 @@ const Sidebar: React.FC<SidebarProps> = ({
   // Where the work happens: compact labelled rows under New Chat.
   const navCommands: Command[] = [
     // A project's overview is its row in Projects below; this is every task's.
-    { key: 'dashboard', icon: <Dashboard fontSize="small" />, label: 'Dashboard', onClick: () => handleOpen(onOpenDashboard, 'Dashboard') },
-    { key: 'general-chat', icon: <Forum fontSize="small" />, label: 'General chat', onClick: () => handleOpen(() => onScopedChat?.({ projectId: GENERAL_PROJECT_ID, taskId: defaultTaskId(GENERAL_PROJECT_ID) }), 'General chat') },
-    { key: 'workflow-runner', icon: <PlayArrow fontSize="small" />, label: 'Run Workflow', onClick: () => handleOpen(onOpenWorkflowRunner, 'Workflow Runner') },
+    { key: 'dashboard', icon: <Dashboard fontSize="small" />, label: 'Dashboard', onClick: () => onOpenDashboard?.() },
+    { key: 'general-chat', icon: <Forum fontSize="small" />, label: 'General chat', onClick: () => onScopedChat?.({ projectId: GENERAL_PROJECT_ID, taskId: defaultTaskId(GENERAL_PROJECT_ID) }) },
+    { key: 'workflow-runner', icon: <PlayArrow fontSize="small" />, label: 'Run Workflow', onClick: () => onOpenWorkflowRunner?.() },
     { key: 'self-improvement', icon: <AutoAwesome fontSize="small" />, label: 'Self-improvement', onClick: () => onSelfImprovement?.() },
   ];
   // Configuration: an icon toolbar pinned to the foot of the rail, named by tooltips.
   const toolCommands: Command[] = [
-    { key: 'workflow-editor', icon: <Schema fontSize="small" />, label: 'Workflow Editor', onClick: () => handleOpen(onOpenWorkflowEditor, 'Workflow Editor') },
-    { key: 'connections', icon: <SettingsEthernet fontSize="small" />, label: 'Connection Editor', onClick: () => handleOpen(onOpenConnectionEditor, 'Connection Editor') },
-    { key: 'personas', icon: <People fontSize="small" />, label: 'Persona Editor', onClick: () => handleOpen(onOpenPersonaEditor, 'Persona Editor') },
-    { key: 'mcp', icon: <Build fontSize="small" />, label: 'MCP Server Editor', onClick: () => handleOpen(onOpenMcpEditor, 'MCP Server Editor') },
-    { key: 'api-keys', icon: <VpnKey fontSize="small" />, label: 'API Key Manager', onClick: () => handleOpen(onOpenApiKeyManager, 'API Key Manager') },
+    { key: 'workflow-editor', icon: <Schema fontSize="small" />, label: 'Workflow Editor', onClick: () => onOpenWorkflowEditor?.() },
+    { key: 'connections', icon: <SettingsEthernet fontSize="small" />, label: 'Connection Editor', onClick: () => onOpenConnectionEditor?.() },
+    { key: 'personas', icon: <People fontSize="small" />, label: 'Persona Editor', onClick: () => onOpenPersonaEditor?.() },
+    { key: 'mcp', icon: <Build fontSize="small" />, label: 'MCP Server Editor', onClick: () => onOpenMcpEditor?.() },
+    { key: 'permissions', icon: <Security fontSize="small" />, label: 'Permission settings', onClick: () => onOpenPermissions?.() },
+    { key: 'api-keys', icon: <VpnKey fontSize="small" />, label: 'API Key Manager', onClick: () => onOpenApiKeyManager?.() },
     { key: 'disk', icon: <Storage fontSize="small" />, label: 'Disk space', onClick: () => setDiskOpen(true) },
   ];
 
@@ -267,7 +254,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   ): React.ReactNode[] =>
     nodes.flatMap((node) => {
       const chat = node.item;
-      const dateLabel = new Date(chat.createdAt).toLocaleString(undefined, {
+      const dateLabel = serverDate(chat.createdAt).toLocaleString(undefined, {
         year: 'numeric',
         month: 'short',
         day: 'numeric',
@@ -355,7 +342,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   return (
     <div className={styles.sidebar}>
       <div className={styles.topActions}>
-        <button type="button" className={styles.newChatBtn} onClick={handleNewChat} title="New Chat">
+        <button type="button" className={styles.newChatBtn} onClick={() => onNewChat?.()} title="New Chat">
           <AddComment fontSize="small" />
           <span>New Chat</span>
         </button>
@@ -420,6 +407,7 @@ const Sidebar: React.FC<SidebarProps> = ({
               </li>
             ))}
           </ul>
+          {projectError && <div className={styles.historyError} role="alert">{projectError}</div>}
           <label className={styles.projectsArchiveToggle}>
             <input
               type="checkbox"

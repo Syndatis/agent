@@ -8,7 +8,7 @@
 .errorText { color: var(--error-text); }
 .disk { display: grid; grid-template-columns: minmax(80px, auto) 120px 1fr auto; align-items: center; gap: 10px; padding: 6px 8px; border: 1px solid var(--border-color); border-radius: var(--radius-md); font-size: var(--fs-sm); }
 .disk.low { border-color: var(--error-text); background: var(--error-bg); }
-.mount { font-family: var(--font-mono, monospace); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.mount { font-family: var(--font-mono); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .bar { height: 6px; border-radius: 3px; background: var(--bg-secondary); overflow: hidden; }
 .bar > span { display: block; height: 100%; background: var(--primary); }
 .low .bar > span { background: var(--error-text); }

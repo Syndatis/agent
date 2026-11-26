@@ -1,15 +1,15 @@
+import type { TodoElement, TodoSnapshot } from '@syndatis-agent/api-client';
+import { buildTodoTree } from '@syndatis-agent/session-view';
 import chalk from 'chalk';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import {
-  buildTodoTree,
   foldedNotesLabel,
   formatTodo,
   loadTodoScope,
   parseTodoScope,
   todoCountsLine,
 } from '../../src/lib/todo-view';
-import type { TodoElement, TodoSnapshot } from '../../src/lib/wire-types';
 
 beforeAll(() => {
   chalk.level = 0;

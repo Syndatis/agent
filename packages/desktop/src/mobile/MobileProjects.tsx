@@ -9,7 +9,7 @@
  * for one project when the page opens, and takes live states from the
  * dashboard the shell already polls.
  */
-import type { DashboardData, WorkStatus, WorkspaceActivity } from '@syndatis-agent/session-view';
+import { shortPath, type DashboardData, type WorkStatus, type WorkspaceActivity } from '@syndatis-agent/session-view';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 
 import RecentArtifacts from '../components/RecentArtifacts';
@@ -25,6 +25,7 @@ import {
 } from '../lib/api';
 import { KIND_LABELS } from '../lib/dashboard-format';
 import { errorText } from '../lib/error-text';
+import { buildSessionTree, countDescendants } from '../lib/session-tree';
 import { defaultTaskId, visibleProjects, visibleTasks } from '../lib/workspace-scope';
 
 import { BackIcon, PlusIcon, RefreshIcon } from './icons';
@@ -82,39 +83,25 @@ export interface ProjectSessionRow {
  * elsewhere counts as top-level here.
  */
 export function projectSessionRows(sessions: WorkspaceActivity[], live?: Live): ProjectSessionRow[] {
-  const ids = new Set(sessions.map((s) => s.id));
-  const children = new Map<string, string[]>();
-  for (const s of sessions) {
-    if (s.parentSessionId && ids.has(s.parentSessionId) && s.parentSessionId !== s.id) {
-      children.set(s.parentSessionId, [...(children.get(s.parentSessionId) ?? []), s.id]);
-    }
-  }
-  const descendants = (id: string): number => {
-    const seen = new Set([id]);
-    const queue = [...(children.get(id) ?? [])];
-    while (queue.length) {
-      const next = queue.shift()!;
-      if (seen.has(next)) continue;
-      seen.add(next);
-      queue.push(...(children.get(next) ?? []));
-    }
-    return seen.size - 1;
-  };
   const liveState = new Map<string, string>();
   for (const t of live?.running ?? []) liveState.set(t.id, t.state === 'needs-input' ? 'waiting-input' : 'running');
   for (const t of live?.paused ?? []) liveState.set(t.id, 'paused');
-  return sessions
-    .filter((s) => !s.parentSessionId || !ids.has(s.parentSessionId) || s.parentSessionId === s.id)
-    .map((s) => ({
-      id: s.id,
-      kind: s.kind,
-      title: s.title?.trim() || KIND_LABELS[s.kind] || 'Session',
-      taskId: s.taskId,
-      status: liveState.get(s.id) ?? s.status,
-      updatedAt: s.updatedAt,
-      directory: s.projectDirectory,
-      spawned: descendants(s.id),
-    }))
+  // The same forest the desktop builds: a parent chain that loops is cut, so
+  // no session drops out of the list.
+  return buildSessionTree(sessions)
+    .map((node) => {
+      const s = node.item;
+      return {
+        id: s.id,
+        kind: s.kind,
+        title: s.title?.trim() || KIND_LABELS[s.kind] || 'Session',
+        taskId: s.taskId,
+        status: liveState.get(s.id) ?? s.status,
+        updatedAt: s.updatedAt,
+        directory: s.projectDirectory,
+        spawned: countDescendants(node),
+      };
+    })
     .sort((a, b) => timeValue(b.updatedAt) - timeValue(a.updatedAt));
 }
 
@@ -145,11 +132,7 @@ export function taskSections(project: ProjectWithTasks, rows: ProjectSessionRow[
   return sections.sort((a, b) => latest(b) - latest(a));
 }
 
-/** The last two parts of a path: enough to tell checkouts apart on a phone. */
-export function shortPath(path: string): string {
-  const parts = path.split('/').filter(Boolean);
-  return parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : path;
-}
+export { shortPath };
 
 const STATUS_LABELS: Record<string, string> = {
   running: 'Running',
@@ -296,11 +279,13 @@ export const MobileProject: React.FC<{
   useEffect(() => {
     let alive = true;
     setError(null);
-    listProjects(true)
-      .then((list) => { if (alive) setProjects(list); })
-      .catch((err: unknown) => { if (alive) setError(errorText(err)); });
+    // The overview carries the projects (archived ones too) beside the sessions.
     getProjectOverview(projectId)
-      .then((overview) => { if (alive) setSessions(overview.sessions.filter((s) => s.projectId === projectId)); })
+      .then((overview) => {
+        if (!alive) return;
+        setProjects(overview.projects);
+        setSessions(overview.sessions.filter((s) => s.projectId === projectId));
+      })
       .catch((err: unknown) => { if (alive) setError(errorText(err)); });
     return () => { alive = false; };
   }, [projectId, tick]);

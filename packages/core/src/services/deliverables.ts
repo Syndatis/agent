@@ -12,6 +12,8 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
+import { rejectSymlinksBelow } from './path-confinement.js';
+
 /** Folder of a working directory that holds its deliverables. */
 export const DELIVERABLES_DIR = path.join('.synagent', 'deliverables');
 
@@ -20,19 +22,10 @@ export function deliverablesDirFor(workingDirectory: string): string {
 }
 
 export async function rejectDeliverableSymlinks(root: string, target: string): Promise<void> {
-  const relative = path.relative(root, target);
-  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-    throw new Error('Path leaves the deliverables folder.');
-  }
-  let current = root;
-  for (const part of relative.split(path.sep).filter(Boolean)) {
-    current = path.join(current, part);
-    const stat = await fs.lstat(current).catch((err: NodeJS.ErrnoException) => {
-      if (err.code === 'ENOENT') return null;
-      throw err;
-    });
-    if (stat?.isSymbolicLink()) throw new Error('Symlinks are not allowed in deliverables paths.');
-  }
+  await rejectSymlinksBelow(root, target, {
+    outside: 'Path leaves the deliverables folder.',
+    symlink: 'Symlinks are not allowed in deliverables paths.',
+  });
 }
 
 export async function resolveDeliverablesDir(workingDirectory: string): Promise<string> {

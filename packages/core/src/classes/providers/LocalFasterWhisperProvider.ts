@@ -1,10 +1,12 @@
 import fs from 'fs';
-import os from 'os';
 import path from 'path';
 
 import { transcribe } from '../../lib/faster-whisper.js';
+import { withTempDir } from '../../lib/temp-dir.js';
 import { BaseSpeechToText } from '../BaseSpeechClasses.js';
 import { STTConfig, STTOptions, TranscriptionResult } from '../SpeechInterfaces.js';
+
+import { audioExtension } from './audio-mime.js';
 
 /**
  * Local Faster-Whisper Speech-to-Text provider implementation
@@ -39,8 +41,8 @@ export class LocalFasterWhisperSTT extends BaseSpeechToText {
    */
   async transcribe(audioFilePath: string, options?: STTOptions): Promise<TranscriptionResult> {
     try {
-      // Use the existing transcribe function from faster-whisper.ts
-      const result = transcribe(audioFilePath);
+      const modelPath = typeof this.config.metadata?.modelPath === 'string' ? this.config.metadata.modelPath : undefined;
+      const result = await transcribe(audioFilePath, { modelPath, language: options?.language ?? this.config.defaultLanguage });
       
       // Map the faster-whisper response to TranscriptionResult format
       return this.mapFasterWhisperResult(result, options);
@@ -57,27 +59,11 @@ export class LocalFasterWhisperSTT extends BaseSpeechToText {
    * @returns Transcription result
    */
   async transcribeBuffer(audioBuffer: Buffer, mimeType: string, options?: STTOptions): Promise<TranscriptionResult> {
-    // Create a temporary file to store the buffer
-    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whisper-'));
-    const tempFilePath = path.join(tempDir, `audio-${Date.now()}.${this.getExtension(mimeType)}`);
-    
-    try {
-      // Write the buffer to the temporary file
-      fs.writeFileSync(tempFilePath, audioBuffer);
-      
-      // Use the existing transcribe function
-      return await this.transcribe(tempFilePath, options);
-    } finally {
-      // Clean up temporary file and directory
-      try {
-        if (fs.existsSync(tempFilePath)) {
-          fs.unlinkSync(tempFilePath);
-        }
-        fs.rmdirSync(tempDir);
-      } catch {
-        // Ignore cleanup errors
-      }
-    }
+    return withTempDir('whisper-input', async (dir) => {
+      const tempFilePath = path.join(dir, `audio.${audioExtension(mimeType)}`);
+      await fs.promises.writeFile(tempFilePath, audioBuffer);
+      return this.transcribe(tempFilePath, options);
+    });
   }
   
   /**
@@ -133,25 +119,5 @@ export class LocalFasterWhisperSTT extends BaseSpeechToText {
       confidence: result.confidence,
       words: words
     };
-  }
-  
-  /**
-   * Get file extension from MIME type
-   * @param mimeType - MIME type of the audio file
-   * @returns File extension
-   */
-  private getExtension(mimeType: string): string {
-    const mimeToExtension: Record<string, string> = {
-      'audio/wav': 'wav',
-      'audio/x-wav': 'wav',
-      'audio/mp3': 'mp3',
-      'audio/mpeg': 'mp3',
-      'audio/flac': 'flac',
-      'audio/ogg': 'ogg',
-      'audio/webm': 'webm',
-      'audio/aac': 'aac'
-    };
-    
-    return mimeToExtension[mimeType] || 'wav';
   }
 }

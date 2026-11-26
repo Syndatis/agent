@@ -18,7 +18,7 @@ function dashboard(): DashboardData {
     generatedAt: ago(0),
     projects: [
       { id: 'llama', name: 'Llama', tasks: [{ id: 'llama:default', name: 'Default' }, { id: 'llama:mtp', name: 'MTP' }] },
-      { id: 'xdna', name: 'XDNA', tasks: [{ id: 'xdna:default', name: 'Default' }] },
+      { id: 'research', name: 'Research', tasks: [{ id: 'research:default', name: 'Default' }] },
     ],
     running: [{
       id: 'run-1', title: 'GLM profiling', kind: 'chat', projectId: 'llama', taskId: 'llama:mtp', status: 'running', state: 'running',
@@ -27,9 +27,9 @@ function dashboard(): DashboardData {
       ],
     }],
     paused: [{
-      id: 'pause-1', title: 'NPU decode', kind: 'chat', projectId: 'xdna', taskId: 'xdna:default', status: 'interrupted', state: 'paused',
+      id: 'pause-1', title: 'Decode benchmark', kind: 'chat', projectId: 'research', taskId: 'research:default', status: 'interrupted', state: 'paused',
       lastActivityAt: ago(30), summary: '', active: [],
-      pause: { sessionId: 'pause-1', title: 'NPU decode', kind: 'chat', projectId: 'xdna', taskId: 'xdna:default', pausedAt: ago(30), reason: 'restart',
+      pause: { sessionId: 'pause-1', title: 'Decode benchmark', kind: 'chat', projectId: 'research', taskId: 'research:default', pausedAt: ago(30), reason: 'restart',
         stopped: [{ id: 'sub-2', title: 'Finish GSM8K', kind: 'codex', status: 'stopped', updatedAt: ago(31) }] },
     }],
     timeline: {
@@ -71,7 +71,8 @@ vi.mock('../../src/components/AgentSessionView', () => ({
 // Imported after vi.mock above so the components pick up the mocks.
 import { timelineTicks } from '../../src/components/DashboardTimeline';
 import Sidebar from '../../src/components/Sidebar';
-import TaskDashboard, { plainSummary, relativeTime } from '../../src/components/TaskDashboard';
+import TaskDashboard from '../../src/components/TaskDashboard';
+import { plainSummary, relativeTime } from '../../src/lib/dashboard-format';
 
 beforeEach(() => {
   localStorage.clear();
@@ -103,7 +104,7 @@ describe('TaskDashboard', () => {
     fireEvent.click(within(running).getByRole('button', { name: /Measure wide MTP/ }));
     expect(open).toHaveBeenCalledWith('sub-1');
 
-    const paused = card('NPU decode');
+    const paused = card('Decode benchmark');
     expect(within(paused).getByText(/when the server restarted · stopped "Finish GSM8K"/)).toBeTruthy();
     expect(screen.getByTestId('chat').textContent).toBe('chat sess_dash');
   });
@@ -171,14 +172,14 @@ describe('TaskDashboard', () => {
 
   test('Resume, with or without a note', async () => {
     render(<TaskDashboard onOpenSession={vi.fn()} />);
-    await screen.findAllByRole('button', { name: 'NPU decode' });
-    const paused = card('NPU decode');
+    await screen.findAllByRole('button', { name: 'Decode benchmark' });
+    const paused = card('Decode benchmark');
     fireEvent.click(within(paused).getByRole('button', { name: 'Resume with a note…' }));
     fireEvent.change(within(paused).getByLabelText('Note for the task'), { target: { value: 'Skip the long pools.' } });
     fireEvent.click(within(paused).getAllByRole('button', { name: 'Resume' }).at(-1)!);
     await waitFor(() => expect(api.resumeTask).toHaveBeenCalledWith('pause-1', 'Skip the long pools.'));
 
-    fireEvent.click(within(card('NPU decode')).getAllByRole('button', { name: 'Resume' })[0]);
+    fireEvent.click(within(card('Decode benchmark')).getAllByRole('button', { name: 'Resume' })[0]);
     await waitFor(() => expect(api.resumeTask).toHaveBeenLastCalledWith('pause-1', undefined));
   });
 
@@ -214,17 +215,17 @@ describe('TaskDashboard', () => {
         spans: [[NOW - 7_200_000, NOW - 7_000_000]] as Array<[number, number]>, lastActivityAt: NOW - 7_000_000, maintenance: true,
       });
       data.timeline.lanes[0].rows.push(consolidation('kc-llama', 'llama'));
-      data.timeline.lanes.push({ projectId: 'xdna', name: 'XDNA', rows: [consolidation('kc-xdna', 'xdna')], pushes: [] });
+      data.timeline.lanes.push({ projectId: 'research', name: 'Research', rows: [consolidation('kc-research', 'research')], pushes: [] });
       return data;
     });
     render(<TaskDashboard onOpenSession={vi.fn()} />);
     const timeline = await screen.findByRole('region', { name: 'Timeline' });
     expect(within(timeline).queryByText(/Knowledge consolidation/)).toBeNull();
     // A lane with nothing but upkeep goes too.
-    expect(within(timeline).queryByText('XDNA')).toBeNull();
+    expect(within(timeline).queryByText('Research')).toBeNull();
     fireEvent.click(within(timeline).getByRole('button', { name: 'Maintenance (2)' }));
     expect(within(timeline).getAllByText(/Knowledge consolidation/)).toHaveLength(2);
-    expect(within(timeline).getByText('XDNA')).toBeTruthy();
+    expect(within(timeline).getByText('Research')).toBeTruthy();
     expect(localStorage.getItem('syndatis.timeline.showMaintenance')).toBe('1');
   });
 });

@@ -20,35 +20,41 @@ import {
   applyEvent as applySharedEvent,
   describeToolCall,
   initialState as initialSharedState,
-  projectRun,
+  mergeSnapshot,
+  parseWorkflowResult,
   pushOptimisticUser,
   removeOptimisticUser,
-  seedFromSnapshot as seedSharedFromSnapshot,
   visibleEntries as sharedVisibleEntries,
   type Entry as SharedEntry,
   type HumanInputOption,
   type HumanInputRequest,
-  type SessionStatus,
   type SessionEventLike,
   type ToolCallEntry as SharedToolCallEntry,
   type SessionSnapshotLike,
   type ChatGoal,
   type DeliveryMode,
-  type ExecutorModelCatalog,
   type QueuedMessage,
   type SessionAttachment,
+  type TokenUsage,
   type ViewState as SharedViewState,
   goalAgentOf,
+  isCodingProvider,
   sessionKindLabel,
+  todoCallList,
+  todoTitlesByList,
 } from '@syndatis-agent/session-view';
+import { todoCallFinished } from '@syndatis-agent/session-view';
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 
 
+import { useExecutorModels } from '../hooks/useExecutorModels';
+import { useRunSteps } from '../hooks/useRunSteps';
 import { useShowReasoning } from '../hooks/useShowReasoning';
 import { useTodoList } from '../hooks/useTodoList';
 import { useTodoPanel } from '../hooks/useTodoPanel';
-import { runsOnLabel } from '../lib/agent-labels';
+import { useWholeToolPayload } from '../hooks/useWholeToolPayload';
+import { agentName, runsOnLabel } from '../lib/agent-labels';
 import {
   SessionEvent,
   SessionSnapshot,
@@ -57,9 +63,6 @@ import {
   deleteAgentSession,
   getAgentSession,
   getEarlierEvents,
-  getExecutorModels,
-  getRunEvents,
-  getSessionEvent,
   interruptSession,
   listDeliverables,
   resumeSession,
@@ -68,10 +71,12 @@ import {
   setSessionWorkingDirectory,
   subscribeSession,
 } from '../lib/api';
+import { ACCEPTED_AUDIO_TYPES, ACCEPTED_IMAGE_TYPES, ATTACHMENT_LIMITS, attachmentsProblem } from '../lib/attachments';
 import { EarlierHistory, type EarlierPage } from '../lib/earlier-history';
 import { errorText } from '../lib/error-text';
-import { todoCallFinished } from '../lib/todo-events';
-import { todoCallList, todoTitlesByList } from '../lib/todo-tree';
+import { prettyJson } from '../lib/format';
+import { layoutStorage } from '../lib/layout-storage';
+import { coerceWorkflowParams, missingWorkflowParams } from '../lib/workflow-params';
 
 
 import styles from './AgentSessionView.module.css';
@@ -83,6 +88,7 @@ import GoalControl from './GoalControl';
 import Message, { MessageTextBlock, ThinkingBlock } from './Message';
 import { OUTLINE_ROOT_KEY, ancestorKeys } from './outline';
 import OutlineTree from './OutlineTree';
+import { useApprovalSession, useAskedByApprovalDialog } from './PermissionApprovals';
 import ProjectDashboardLink from './ProjectDashboardLink';
 import ProjectFolderView, { readDeliverablesOnly, writeDeliverablesOnly } from './ProjectFolderView';
 import RecentArtifacts from './RecentArtifacts';
@@ -96,7 +102,8 @@ import {
 import SessionLaunchNotice from './SessionLaunchNotice';
 import TodoPanel from './TodoPanel';
 import { TodoTitlesContext } from './todoTitles';
-import TranscriptTree, { buildTree } from './TranscriptTree';
+import { buildTree } from './transcript-tree-model';
+import TranscriptTree from './TranscriptTree';
 import WorkflowGraphView from './WorkflowGraphView';
 import WorkflowOutputModal from './WorkflowOutputModal';
 
@@ -113,61 +120,31 @@ export interface AgentSessionViewProps {
 
 type ViewAction =
   | { type: 'event'; event: SessionEvent }
-  | {
-      type: 'seed';
-      currentState?: string;
-      awaitingInput?: boolean;
-      /**
-       * Captured workflow result from the snapshot. Passed through to
-       * `seedSessionViewState` so already-completed workflow sessions load
-       * with their output ready to view (no need to wait on an SSE
-       * event that won't fire).
-       */
-      result?: unknown;
-      /**
-       * Session status from the snapshot. A session opened mid-turn
-       * (`running`) must seed the composer LOCKED — otherwise the user
-       * can type into what looks like an idle chat and the send is
-       * silently rejected server-side ("already processing").
-       */
-      status?: SessionStatus;
-    }
-  | { type: 'setError'; error: string | null }
-  | { type: 'setSending'; sending: boolean }
-  | { type: 'clearHumanInput' };
+  | { type: 'seed'; currentState?: string }
+  | { type: 'setError'; error: string | null };
 
 function reducer(state: SessionViewState, action: ViewAction): SessionViewState {
   switch (action.type) {
     case 'event':
       return applySessionEvent(state, action.event);
     case 'seed':
-      return seedSessionViewState(state, {
-        currentState: action.currentState,
-        awaitingInput: action.awaitingInput,
-        result: action.result,
-        status: action.status,
-      });
+      return seedSessionViewState(state, { currentState: action.currentState });
     case 'setError':
       return { ...state, error: action.error };
-    case 'setSending':
-      return { ...state, sending: action.sending };
-    case 'clearHumanInput':
-      return { ...state, awaitingInput: false, humanInput: null };
     default:
       return state;
   }
 }
 
 /**
- * The SHARED transcript model, reduced alongside the desktop-local one.
+ * The SHARED session model, reduced alongside the desktop-local one.
  *
- * `@syndatis-agent/session-view` owns the transcript: entries, their ordering,
- * and the group paths that nest a sub-workflow's or subagent's work. The
- * desktop reducer beside it keeps what the shared model deliberately does not
- * cover — the execution log, workflow memory, state params, the graph — so the
- * inspector panes are untouched by this. Only the transcript is rendered from
- * here, which is what makes a fix like per-run subagent boxes land on every
- * surface at once instead of being reimplemented per client.
+ * `@syndatis-agent/session-view` owns the transcript (entries, their order,
+ * the group paths that nest a sub-workflow's or subagent's work) and the
+ * session's state: its status, the question it asks, token usage, its goal,
+ * a workflow's output. Every surface renders those from the same model, so
+ * the desktop shows what the phone and VS Code show. The desktop reducer
+ * beside it keeps only the inspector panes the shared model does not cover.
  */
 type SharedAction =
   | { type: 'event'; event: SessionEvent }
@@ -186,7 +163,9 @@ type SharedAction =
     }
   | { type: 'rollback-echo'; id: string }
   /** The projection rebuilt with an earlier page of history taken in (`EarlierHistory`). */
-  | { type: 'replace'; state: SharedViewState };
+  | { type: 'replace'; state: SharedViewState }
+  /** Clears `request` only: the server may already have sent the next question. */
+  | { type: 'clearHumanInput'; request: HumanInputRequest | undefined };
 
 interface SharedActionResult {
   state: SharedViewState;
@@ -198,16 +177,12 @@ function applySharedAction(state: SharedViewState, action: SharedAction): Shared
   switch (action.type) {
     case 'event':
       return { state: applySharedEvent(state, action.event as SessionEventLike) };
-    case 'seed': {
-      // Seeding REPLACES the state, and the SSE effect subscribes independently
-      // of the effect that awaits the snapshot fetch — so on the path
-      // production actually uses (App.tsx mounts without a snapshot) the
-      // server's from-#0 replay can land FIRST and be thrown away, leaving a
-      // permanently blank transcript. Anything already reduced therefore wins:
-      // it came from the same log the seed would have rebuilt from.
-      const seeded = seedSharedFromSnapshot(action.snapshot as SessionSnapshotLike);
-      return { state: state.entries.length > 0 ? state : seeded };
-    }
+    case 'seed':
+      // The SSE effect subscribes independently of the effect that awaits the
+      // snapshot, so on the path production takes (App.tsx mounts without a
+      // snapshot) the replay can land first. What the stream already set wins;
+      // the snapshot fills in only what the stream cannot say.
+      return { state: mergeSnapshot(state, action.snapshot as SessionSnapshotLike) };
     case 'echo': {
       // The user's own message, shown immediately rather than after the server
       // round-trip. Deduped against the matching `message_user` event by the
@@ -222,6 +197,9 @@ function applySharedAction(state: SharedViewState, action: SharedAction): Shared
       return { state };
     case 'replace':
       return { state: action.state };
+    case 'clearHumanInput':
+      if (action.request && state.awaitingInput === action.request) state.awaitingInput = undefined;
+      return { state };
     default:
       return { state };
   }
@@ -233,65 +211,83 @@ function applySharedAction(state: SharedViewState, action: SharedAction): Shared
  * the mutating projection from a React reducer caused StrictMode to apply one
  * action twice to the same prior state (two optimistic messages per click).
  */
-function useSharedTranscript(): [
-  SharedViewState,
-  (action: SharedAction) => string | undefined,
-] {
+function useSharedTranscript(): {
+  shared: SharedViewState;
+  dispatchShared: (action: SharedAction) => string | undefined;
+  /** Bumped by every action: entries change in place, so this is what says the transcript moved. */
+  version: number;
+} {
   const stateRef = useRef<SharedViewState | null>(null);
   if (stateRef.current === null) stateRef.current = initialSharedState();
-  const [, renderVersion] = useReducer((version: number) => version + 1, 0);
-  const dispatchAction = useCallback((action: SharedAction): string | undefined => {
+  const [version, renderVersion] = useReducer((n: number) => n + 1, 0);
+  const dispatchShared = useCallback((action: SharedAction): string | undefined => {
     const result = applySharedAction(stateRef.current!, action);
     stateRef.current = result.state;
     renderVersion();
     return result.optimisticId;
   }, []);
-  return [stateRef.current, dispatchAction];
+  return { shared: stateRef.current, dispatchShared, version };
 }
 
 // ---- helpers -------------------------------------------------------
 
+const formatToolArgs = (args: unknown): string => prettyJson(args);
+
 /**
- * Layout-persistence storage for react-resizable-panels. Node 22 exposes
- * a localStorage GLOBAL whose methods are undefined unless the process
- * was started with --localstorage-file, so the classic `typeof` guard
- * passes and the library then crashes on `storage.getItem`. Probe the
- * method itself and fall back to a no-op store (tests, SSR).
+ * Context use, "12,345 / 120,000 tk (10%)" when the window is known and
+ * "12,345 tk" otherwise, shaded from neutral to amber to red as it fills.
  */
-const layoutStorage =
-  typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function'
-    ? localStorage
-    : { getItem: () => null, setItem: () => {} };
+const TokenBadge: React.FC<{ usage: TokenUsage }> = ({ usage }) => {
+  const input = usage.inputTokens ?? 0;
+  const output = usage.outputTokens ?? 0;
+  const total = usage.totalTokens ?? input + output;
+  const max = usage.maxContextSize != null && usage.maxContextSize > 0 ? usage.maxContextSize : null;
+  const pct = usage.usagePercent ?? (max ? Math.min(100, (total / max) * 100) : null);
+  const label = max != null && pct != null
+    ? `${total.toLocaleString()} / ${max.toLocaleString()} tk (${pct.toFixed(0)}%)`
+    : `${total.toLocaleString()} tk`;
+  const tone = pct == null || pct < 70
+    ? styles.tokenBadgeNeutral
+    : pct >= 90
+      ? styles.tokenBadgeDanger
+      : styles.tokenBadgeWarn;
+  const updated = usage.updatedAt ? new Date(usage.updatedAt) : null;
+  const title = [
+    `Input ${input.toLocaleString()} · Output ${output.toLocaleString()}`,
+    usage.model,
+    updated && !Number.isNaN(updated.getTime()) ? `updated ${updated.toLocaleTimeString()}` : undefined,
+  ].filter(Boolean).join(' · ');
+  return (
+    <span className={`${styles.tokenBadge} ${tone}`} title={title}>
+      {label}
+    </span>
+  );
+};
 
+// ---- child: composer ----------------------------------------------
 
-function formatToolArgs(args: unknown): string {
-  if (args == null) return '';
-  if (typeof args === 'string') return args;
-  try {
-    return JSON.stringify(args, null, 2);
-  } catch {
-    return String(args);
+/**
+ * The server's limits on what a message carries (10 files, 8 MB each, 20 MB
+ * in all, an allow-list of image and audio types), checked here so the
+ * composer says what is wrong instead of the send failing with a 400.
+ */
+const MAX_ATTACHMENTS = ATTACHMENT_LIMITS.files;
+const ACCEPTED_TYPES = new Set([...ACCEPTED_IMAGE_TYPES, ...ACCEPTED_AUDIO_TYPES]);
+
+/** Why one picked file cannot be sent, or null. */
+function attachmentRefusal(file: File): string | null {
+  const name = file.name || 'This file';
+  if (!ACCEPTED_TYPES.has(file.type.toLowerCase())) {
+    return `${name}: ${file.type || 'this type'} is not accepted. Send PNG, JPEG, GIF or WebP images, or WAV, MP3, WebM or Ogg audio.`;
   }
+  if (file.size > ATTACHMENT_LIMITS.fileBytes) {
+    return `${name} is larger than ${ATTACHMENT_LIMITS.fileBytes / 1024 / 1024} MB.`;
+  }
+  return null;
 }
 
-// ---- child: tool call panel ---------------------------------------
-
-/**
- * The chat composer, deliberately SELF-CONTAINED: the draft text lives in
- * local state here, not in AgentSessionView. When it lived in the parent,
- * every keystroke re-rendered the entire session view — including every
- * Markdown+Prism render in the transcript — which made typing lag scale
- * with conversation size (extremely, on long agentic sessions).
- */
-/**
- * Client-side cap on attachments per message. The server enforces the same
- * count (10) plus per-file and total byte caps; catching it here shows the
- * limit in the composer instead of surfacing a 400 after the fact.
- */
-const MAX_ATTACHMENTS = 10;
-
 /** A steering wheel: the composer's switch between queueing a message and steering the running turn. */
-export const SteerIcon: React.FC<{ size?: number }> = ({ size = 14 }) => (
+const SteerIcon: React.FC<{ size?: number }> = ({ size = 14 }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
     <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="2" />
     <circle cx="12" cy="12" r="2" stroke="currentColor" strokeWidth="2" />
@@ -299,6 +295,13 @@ export const SteerIcon: React.FC<{ size?: number }> = ({ size = 14 }) => (
   </svg>
 );
 
+/**
+ * The chat composer, deliberately SELF-CONTAINED: the draft text lives in
+ * local state here, not in AgentSessionView. When it lived in the parent,
+ * every keystroke re-rendered the entire session view — including every
+ * Markdown+Prism render in the transcript — which made typing lag scale
+ * with conversation size.
+ */
 const ChatComposer: React.FC<{
   sending: boolean;
   /**
@@ -320,6 +323,9 @@ const ChatComposer: React.FC<{
   const [attachments, setAttachments] = useState<SessionAttachment[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
   const [mode, setMode] = useState<DeliveryMode>('queue');
+  // Files taken for this message, those still being read included: a second
+  // drop before the first has been read must not pass the count.
+  const taken = useRef(0);
   useEffect(() => {
     if (initialText) setText((cur) => (cur ? cur : initialText));
   }, [initialText]);
@@ -332,45 +338,38 @@ const ChatComposer: React.FC<{
   const delivery: DeliveryMode = attachments.length > 0 ? 'queue' : mode;
 
   /**
-   * Read picked / dropped / pasted files into base64 attachments. Only
-   * image/* and audio/* are taken (the server's allowed mimeTypes), the
-   * `data:<mime>;base64,` prefix is stripped (the wire contract wants raw
-   * base64), and the list is capped at MAX_ATTACHMENTS with a visible
-   * error rather than a silent drop.
+   * Read picked / dropped / pasted files into base64 attachments. Images
+   * and audio of the types the server takes, each within its size limit,
+   * the `data:<mime>;base64,` prefix stripped (the wire contract wants raw
+   * base64), at most MAX_ATTACHMENTS: what is refused is said, not dropped.
    */
-  const addFiles = useCallback(
-    (files: File[]) => {
-      const accepted = files.filter(
-        (f) => f.type.startsWith('image/') || f.type.startsWith('audio/'),
-      );
-      if (accepted.length === 0) return;
-      const room = MAX_ATTACHMENTS - attachments.length;
-      if (room <= 0) {
-        setAttachError(`Up to ${MAX_ATTACHMENTS} files per message.`);
-        return;
-      }
-      const taken = accepted.slice(0, room);
-      setAttachError(
-        taken.length < accepted.length ? `Up to ${MAX_ATTACHMENTS} files per message.` : null,
-      );
-      for (const file of taken) {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const url = typeof reader.result === 'string' ? reader.result : '';
-          const base64 = url.slice(url.indexOf(',') + 1);
-          setAttachments((prev) => [
-            ...prev,
-            { data: base64, mimeType: file.type, name: file.name },
-          ]);
-        };
-        reader.onerror = () => setAttachError(`Could not read ${file.name}.`);
-        reader.readAsDataURL(file);
-      }
-    },
-    [attachments],
-  );
+  const addFiles = useCallback((files: File[]) => {
+    const media = files.filter((f) => f.type.startsWith('image/') || f.type.startsWith('audio/'));
+    if (media.length === 0) return;
+    const refusals = media.map(attachmentRefusal).filter((reason): reason is string => reason !== null);
+    const accepted = media.filter((f) => attachmentRefusal(f) === null);
+    const room = MAX_ATTACHMENTS - taken.current;
+    const reading = accepted.slice(0, Math.max(0, room));
+    if (reading.length < accepted.length) refusals.push(`Up to ${MAX_ATTACHMENTS} files per message.`);
+    setAttachError(refusals.length > 0 ? refusals.join(' ') : null);
+    taken.current += reading.length;
+    for (const file of reading) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const url = typeof reader.result === 'string' ? reader.result : '';
+        const base64 = url.slice(url.indexOf(',') + 1);
+        setAttachments((prev) => [...prev, { data: base64, mimeType: file.type, name: file.name }]);
+      };
+      reader.onerror = () => {
+        taken.current -= 1;
+        setAttachError(`Could not read ${file.name}.`);
+      };
+      reader.readAsDataURL(file);
+    }
+  }, []);
 
   const removeAttachment = useCallback((index: number) => {
+    taken.current -= 1;
     setAttachments((prev) => prev.filter((_, i) => i !== index));
     setAttachError(null);
   }, []);
@@ -378,12 +377,18 @@ const ChatComposer: React.FC<{
   const send = async () => {
     const t = text.trim();
     if ((!t && attachments.length === 0) || (sending && !busy)) return;
+    const problem = attachmentsProblem(attachments);
+    if (problem) {
+      setAttachError(problem);
+      return;
+    }
     const sentAs = busy ? delivery : undefined;
     setText('');
     try {
       await onSend(t, attachments.length > 0 ? attachments : undefined, sentAs);
       // Cleared only once the send succeeded — a failure keeps them so the
       // message can be retried without re-picking the files.
+      taken.current = 0;
       setAttachments([]);
       setAttachError(null);
       // Steering is for one message; the next is queued again.
@@ -643,32 +648,20 @@ const CollapsedRun: React.FC<{
   onOpenSession?: (sessionId: string) => void;
 }> = ({ entry, showReasoning, onOpenSession }) => {
   const sessionId = React.useContext(SessionIdContext);
-  const [run, setRun] = useState<{ state: SharedViewState; omitted: number } | null>(null);
+  const { run, loading, error, load } = useRunSteps(sessionId, entry);
   const [open, setOpen] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
-  const toggle = async () => {
+  const toggle = () => {
     if (open) {
       setOpen(false);
       return;
     }
     setOpen(true);
-    if (run || !sessionId) return;
-    setLoading(true);
-    setError('');
-    try {
-      const { events, omitted } = await getRunEvents(sessionId, entry.runId, entry.fromSeq, entry.toSeq);
-      setRun({ state: projectRun(events as Array<{ seq: number; event: SessionEventLike }>), omitted });
-    } catch (err) {
-      setError(errorText(err));
-    } finally {
-      setLoading(false);
-    }
+    load();
   };
   return (
     <div data-testid="msg-collapsed-run" className={styles.collapsedRun}>
-      <button type="button" className={styles.collapsedRunToggle} onClick={() => void toggle()} aria-expanded={open}>
+      <button type="button" className={styles.collapsedRunToggle} onClick={toggle} aria-expanded={open}>
         {open ? '▾ Hide this run’s steps' : '▸ Show this run’s steps'}
       </button>
       {open && loading && <div className={styles.narration}>Loading…</div>}
@@ -809,12 +802,7 @@ const SharedEntryRow: React.FC<{
             ))}
           </div>
         )}
-        <Message
-          text={
-            { content: entry.content } as unknown as import('@syndatis-agent/core/classes/LLMExecutor').Response
-          }
-          type="user"
-        />
+        <Message text={{ content: entry.content }} type="user" />
       </div>
     );
   }
@@ -887,12 +875,7 @@ const SharedEntryRow: React.FC<{
       )}
       {hasBody ? (
         <Message
-          text={
-            {
-              content: segmentsHaveText ? '' : entry.content,
-              reasoningText: topReasoning,
-            } as unknown as import('@syndatis-agent/core/classes/LLMExecutor').Response
-          }
+          text={{ content: segmentsHaveText ? '' : entry.content, reasoningText: topReasoning }}
           type="agent"
           hideReasoning={!showReasoning}
           streaming={entry.streaming && !hasSegments}
@@ -923,21 +906,7 @@ const ToolCallPanel: React.FC<{
   // The replay sent a preview of a long result or argument; the whole of it
   // is one request away.
   const sessionId = React.useContext(SessionIdContext);
-  const [whole, setWhole] = useState<{ args?: unknown; result?: unknown } | null>(null);
-  const [loadingWhole, setLoadingWhole] = useState(false);
-  const loadWhole = async () => {
-    if (!sessionId || !call.truncated) return;
-    setLoadingWhole(true);
-    try {
-      const { event } = await getSessionEvent(sessionId, call.truncated.seq);
-      const data = (event.data ?? {}) as { arguments?: unknown; result?: unknown };
-      setWhole(event.type.endsWith('tool_call') ? { args: data.arguments } : { result: data.result });
-    } catch {
-      setWhole(null);
-    } finally {
-      setLoadingWhole(false);
-    }
-  };
+  const { whole, loading: loadingWhole, error: wholeError, canLoad, load: loadWhole } = useWholeToolPayload(sessionId, call);
   const args = whole?.args ?? call.args;
   const result = whole?.result ?? call.result;
   const statusText =
@@ -973,11 +942,12 @@ const ToolCallPanel: React.FC<{
                 {formatToolArgs(result)}
               </>
             )}
-            {call.truncated && !whole && sessionId && (
-              <button type="button" className={styles.collapsedRunToggle} onClick={() => void loadWhole()} disabled={loadingWhole}>
+            {call.truncated && canLoad && (
+              <button type="button" className={styles.collapsedRunToggle} onClick={loadWhole} disabled={loadingWhole}>
                 {loadingWhole ? 'Loading…' : `Show all ${call.truncated.length.toLocaleString()} characters`}
               </button>
             )}
+            {wholeError && <div className={styles.subError} role="alert">Could not load the rest: {wholeError}</div>}
           </div>
         )}
       </div>
@@ -1001,15 +971,20 @@ const HumanInputForm: React.FC<{
     }
   };
 
+  const [paramError, setParamError] = useState('');
   const submitWithParams = () => {
     if (!selectedOption) return;
-    const parsed: Record<string, unknown> = {};
-    for (const p of selectedOption.requiredParams ?? []) {
-      const raw = paramValues[p.name] ?? '';
-      if (p.type === 'number') parsed[p.name] = Number(raw);
-      else if (p.type === 'boolean') parsed[p.name] = raw === 'true';
-      else parsed[p.name] = raw;
+    const declared = selectedOption.requiredParams ?? [];
+    const missing = missingWorkflowParams(declared, paramValues);
+    let parsed: Record<string, unknown>;
+    try {
+      if (missing.length > 0) throw new Error(`Fill in ${missing.map((p) => p.label ?? p.name).join(', ')}.`);
+      parsed = coerceWorkflowParams(declared, paramValues);
+    } catch (err) {
+      setParamError(errorText(err));
+      return;
     }
+    setParamError('');
     onSubmit(selectedOption.name, parsed);
     setSelectedOption(null);
     setParamValues({});
@@ -1049,13 +1024,14 @@ const HumanInputForm: React.FC<{
               />
             </div>
           ))}
+          {paramError && <div className={styles.attachError} role="alert">{paramError}</div>}
           <div className={styles.paramInputActions}>
             <button className={styles.paramInputSubmit} onClick={submitWithParams}>
               Submit
             </button>
             <button
               className={styles.paramInputCancel}
-              onClick={() => setSelectedOption(null)}
+              onClick={() => { setSelectedOption(null); setParamError(''); }}
             >
               Back
             </button>
@@ -1087,10 +1063,8 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   onOpenProject,
   dashboardChat,
 }) => {
+  useApprovalSession(sessionId);
   const [session, setSession] = useState<SessionSnapshot | null>(initialSession ?? null);
-  // The goal of a top-level chat: from the snapshot, then kept current by `goal_updated` events.
-  const [goal, setGoal] = useState<ChatGoal | null | undefined>(undefined);
-  const effectiveGoal = goal !== undefined ? goal : ((session?.metadata as { goal?: ChatGoal } | undefined)?.goal ?? null);
   const [loading, setLoading] = useState(!initialSession);
   // The server replays the session's history into the SSE stream before live
   // events. Gate the transcript on it so a freshly-opened session shows a
@@ -1098,9 +1072,18 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   // message, instead of rendering mid-replay and never reaching the bottom.
   const [replaying, setReplaying] = useState(true);
   const [state, dispatch] = useReducer(reducer, initialSessionViewState());
-  // The transcript is rendered from this one; `state` still drives the
-  // inspector panes. Both are fed the same events, from the same places.
-  const [shared, dispatchShared] = useSharedTranscript();
+  // The transcript and the session's state are rendered from this one;
+  // `state` drives the inspector panes. Both are fed the same events.
+  const { shared, dispatchShared, version: sharedVersion } = useSharedTranscript();
+  const askedByApprovalDialog = useAskedByApprovalDialog(sessionId, shared.awaitingInput);
+  // The goal as the server answered a change from this view, until the stream reports it.
+  const [goalSet, setGoalSet] = useState<ChatGoal | null | undefined>(undefined);
+  useEffect(() => setGoalSet(undefined), [shared.goal]);
+  const effectiveGoal = goalSet !== undefined
+    ? goalSet
+    : shared.goal !== undefined
+      ? shared.goal
+      : ((session?.metadata as { goal?: ChatGoal } | undefined)?.goal ?? null);
   // What the stream delivered and the earlier pages loaded, for a rebuild with the next page.
   const earlierHistory = useRef(new EarlierHistory());
   const [earlier, setEarlier] = useState<{ loading: boolean; error: string | null; generation: number }>({ loading: false, error: null, generation: 0 });
@@ -1126,19 +1109,10 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   // A chat that runs a CLI (Claude Code, Codex): its model and effort, changed from the bar.
   const [changingAgentSettings, setChangingAgentSettings] = useState(false);
   const [agentSettings, setAgentSettings] = useState<AgentSettings | null>(null);
-  const [agentCatalog, setAgentCatalog] = useState<ExecutorModelCatalog | null>(null);
   const externalProvider = session?.metadata?.externalProvider;
   const agentProvider = typeof externalProvider === 'string' ? externalProvider : undefined;
-  useEffect(() => {
-    if (agentProvider !== 'claude-code' && agentProvider !== 'codex') return;
-    let alive = true;
-    // The CLI's own catalogue: it names the model in the bar and fills the pickers.
-    Promise.resolve()
-      .then(() => getExecutorModels(agentProvider))
-      .then((catalog) => { if (alive) setAgentCatalog(catalog); })
-      .catch(() => { if (alive) setAgentCatalog({ models: [], efforts: [], warning: 'Could not load the CLI\'s models; enter a model ID.' }); });
-    return () => { alive = false; };
-  }, [agentProvider]);
+  // The CLI's own catalogue: it names the model in the bar and fills the pickers.
+  const agentCatalog = useExecutorModels(agentProvider);
   useEffect(() => { setAgentSettings(null); setChangingAgentSettings(false); }, [sessionId]);
   const [showReasoning, setShowReasoning] = useShowReasoning();
   // The TODO list this session works in, and whether its panel is open or hidden.
@@ -1186,14 +1160,14 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   const { defaultLayout: workflowLayout, onLayoutChanged: onWorkflowLayoutChanged } =
     useDefaultLayout({
       id: 'syndatis.workflowMain',
-      storage: layoutStorage as Storage,
+      storage: layoutStorage,
     });
 
   // Separate persisted layout for the chat + project-folder split.
   const { defaultLayout: chatFolderLayout, onLayoutChanged: onChatFolderLayoutChanged } =
     useDefaultLayout({
       id: 'syndatis.chatFolderView',
-      storage: layoutStorage as Storage,
+      storage: layoutStorage,
     });
 
   // Seed state from the initial snapshot (or fetch it).
@@ -1206,13 +1180,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
           if (!alive) return;
           setSession(s);
           dispatchShared({ type: 'seed', snapshot: s });
-          dispatch({
-            type: 'seed',
-            currentState: s.currentState,
-            awaitingInput: s.awaitingInput,
-            result: s.result,
-            status: s.status,
-          });
+          dispatch({ type: 'seed', currentState: s.currentState });
           // Surface a session-level error that arrived before the SSE
           // stream attached (e.g. the workflow has already failed when
           // the user opens it from the sidebar).
@@ -1223,21 +1191,12 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         })
         .catch((err: unknown) => {
           if (!alive) return;
-          dispatch({
-            type: 'setError',
-            error: err instanceof Error ? err.message : 'Failed to load session',
-          });
+          dispatch({ type: 'setError', error: errorText(err) });
           setLoading(false);
         });
     } else {
       dispatchShared({ type: 'seed', snapshot: initialSession });
-      dispatch({
-        type: 'seed',
-        currentState: initialSession.currentState,
-        awaitingInput: initialSession.awaitingInput,
-        result: initialSession.result,
-        status: initialSession.status,
-      });
+      dispatch({ type: 'seed', currentState: initialSession.currentState });
       if (initialSession.error) {
         dispatch({ type: 'setError', error: initialSession.error });
       }
@@ -1284,9 +1243,6 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         settle();
         // The list is not in this stream; a finished TODO call says it moved.
         if (todoCallFinished(pendingTodoCalls.current, event)) refreshTodoSoon();
-        if ((event as { type?: string }).type === 'goal_updated') {
-          setGoal(((event as { data?: { goal?: ChatGoal | null } }).data?.goal) ?? null);
-        }
         dispatch({ type: 'event', event });
         dispatchShared({ type: 'event', event });
       },
@@ -1305,10 +1261,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
       })
       .catch((err: unknown) => {
         if (cancelled) return;
-        dispatch({
-          type: 'setError',
-          error: err instanceof Error ? err.message : 'Failed to subscribe to session',
-        });
+        dispatch({ type: 'setError', error: errorText(err) });
       });
 
     return () => {
@@ -1346,14 +1299,15 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
   }, []);
 
-  // Auto-scroll transcript as messages arrive — but ONLY while the user is
-  // (near) the bottom. Reading older messages must not be yanked back down
-  // by every streamed token.
+  // Auto-scroll transcript as the session changes — but ONLY while the user
+  // is (near) the bottom. Reading older messages must not be yanked back down
+  // by every streamed token. Keyed on the projection's version: a streamed
+  // token grows an entry in place, which no entry count or reference shows.
   useEffect(() => {
     if (atBottomRef.current && scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [shared.entries.length, shared]);
+  }, [sharedVersion]);
 
   // On open: once loaded and the replay has settled, the transcript renders
   // for the first time — snap it to the newest message. Two frames, because
@@ -1442,12 +1396,11 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         try {
           await sendSessionMessage(sessionId, text, files, undefined, delivery);
         } catch (err) {
-          dispatch({ type: 'setError', error: err instanceof Error ? err.message : 'Failed to send message' });
+          dispatch({ type: 'setError', error: errorText(err) });
           throw err;
         }
         return;
       }
-      dispatch({ type: 'setSending', sending: true });
       // The optimistic echo must carry the SAME images/audio the server's
       // `message_user` event will: the shared model settles the echo by
       // matching content AND attachment counts, so a mismatch would leave
@@ -1466,11 +1419,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         await sendSessionMessage(sessionId, text, files, undefined, takesWhileBusy ? 'queue' : undefined);
       } catch (err) {
         if (optimisticId) dispatchShared({ type: 'rollback-echo', id: optimisticId });
-        dispatch({
-          type: 'setError',
-          error: err instanceof Error ? err.message : 'Failed to send message',
-        });
-        dispatch({ type: 'setSending', sending: false });
+        dispatch({ type: 'setError', error: errorText(err) });
         // Rethrown so the composer keeps the draft attachments for a retry;
         // the error itself is already on screen from the dispatch above.
         throw err;
@@ -1484,7 +1433,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
       // The strip loses it when `message_unqueued` arrives.
       await cancelQueuedMessage(sessionId, queueId);
     } catch (err) {
-      dispatch({ type: 'setError', error: err instanceof Error ? err.message : 'Failed to take the message back' });
+      dispatch({ type: 'setError', error: errorText(err) });
     }
   }, [sessionId]);
 
@@ -1496,10 +1445,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
       // Result narration (progress lines) and the refreshed badge arrive
       // over the SSE stream — nothing to apply locally.
     } catch (err) {
-      dispatch({
-        type: 'setError',
-        error: err instanceof Error ? err.message : 'Failed to compact context',
-      });
+      dispatch({ type: 'setError', error: errorText(err) });
     } finally {
       setCompacting(false);
     }
@@ -1519,7 +1465,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
       );
       setEditingDir(false);
     } catch (err) {
-      setDirError(err instanceof Error ? err.message : 'Failed to set the working directory');
+      setDirError(errorText(err));
     } finally {
       setSavingDir(false);
     }
@@ -1529,14 +1475,12 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
     option: string,
     params?: Record<string, unknown>,
   ) => {
+    const answered = shared.awaitingInput;
     try {
       await provideSessionInput(sessionId, option, params);
-      dispatch({ type: 'clearHumanInput' });
+      dispatchShared({ type: 'clearHumanInput', request: answered });
     } catch (err) {
-      dispatch({
-        type: 'setError',
-        error: err instanceof Error ? err.message : 'Failed to submit input',
-      });
+      dispatch({ type: 'setError', error: errorText(err) });
     }
   };
 
@@ -1544,24 +1488,16 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
     try {
       await interruptSession(sessionId, 'User interrupt');
     } catch (err) {
-      dispatch({
-        type: 'setError',
-        error: err instanceof Error ? err.message : 'Failed to interrupt',
-      });
+      dispatch({ type: 'setError', error: errorText(err) });
     }
   };
 
   const handleResume = async () => {
     try {
+      // The stream reports the run going again (`workflow_started`).
       await resumeSession(sessionId);
-      // The server emits `workflow_started` on the SSE stream; the
-      // reducer flips liveStatus to 'running' from there. No local
-      // update needed.
     } catch (err) {
-      dispatch({
-        type: 'setError',
-        error: err instanceof Error ? err.message : 'Failed to resume',
-      });
+      dispatch({ type: 'setError', error: errorText(err) });
     }
   };
 
@@ -1573,10 +1509,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
       await deleteAgentSession(sessionId);
       onClosed?.(sessionId);
     } catch (err) {
-      dispatch({
-        type: 'setError',
-        error: err instanceof Error ? err.message : 'Failed to delete session',
-      });
+      dispatch({ type: 'setError', error: errorText(err) });
     }
   };
 
@@ -1588,13 +1521,14 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
     return styles.badgeChat;
   }, [session]);
 
-  // Effective status: prefer the live status maintained by the
-  // session-event reducer over the SessionSnapshot's `status` field.
-  // The snapshot is fetched once at mount and never refreshed, so
-  // without this fall-through the badge stays on whatever the
-  // snapshot said the moment the user opened the session — typically
-  // `running`, even after the workflow completes.
-  const effectiveStatus = state.liveStatus ?? session?.status ?? 'idle';
+  // The status as the shared model holds it: seeded from the snapshot, then
+  // kept by the stream (the end of the replay says it, every turn changes it).
+  const effectiveStatus = shared.status;
+  // A turn is under way from the moment a message is sent, before the first token.
+  const turnRunning = effectiveStatus === 'running' || shared.sending;
+  const turnLive = turnRunning || effectiveStatus === 'waiting-input';
+  // A workflow's final output: from the stream, or the snapshot of one that had finished.
+  const workflowOutput = useMemo(() => parseWorkflowResult(shared.workflowOutput), [shared.workflowOutput]);
 
   const statusBadgeClass = useMemo(() => {
     if (effectiveStatus === 'running') return styles.statusRunning;
@@ -1629,7 +1563,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   }
 
   if (!session) {
-    return <div className={styles.loadingContainer}>Session not found.</div>;
+    return <div className={styles.loadingContainer} role={state.error ? 'alert' : undefined}>{state.error ?? 'Session not found.'}</div>;
   }
 
   // A reflection chat: the session it reflects on, linked at the top.
@@ -1647,8 +1581,12 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
     session.type === 'chat' && typeof (session.metadata as any)?.projectDirectory === 'string'
       ? ((session.metadata as any).projectDirectory as string)
       : null;
-  const showInput = (session.type === 'chat' && !state.awaitingInput) || (isIterative && state.awaitingInput);
-  const showHumanInputForm = !isIterative && state.awaitingInput && state.humanInput;
+  const question = shared.awaitingInput;
+  // An iterative workflow waiting for its next request says so in its status;
+  // the question it asks is answered with the composer.
+  const showInput = (session.type === 'chat' && !question)
+    || (isIterative && (!!question || effectiveStatus === 'waiting-input'));
+  const showHumanInputForm = !isIterative && !!question && !askedByApprovalDialog;
   // Iterative workflows are a chat experience: render the chat transcript +
   // composer (like a persona chat), NOT the workflow graph/inspector view.
   // Only true (non-iterative) workflows get the workflow-graph layout.
@@ -1671,7 +1609,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         {!dashboardChat && (reflectionTarget ? (
           <span className={`${styles.badge} ${styles.badgeReflection}`} data-testid="reflection-badge"><ReflectIcon size={11} /> Reflection</span>
         ) : (
-          <span className={`${styles.badge} ${typeBadgeClass}`}>{session.metadata?.externalProvider === 'claude-code' ? 'Claude Code' : session.metadata?.externalProvider === 'codex' ? 'Codex' : session.metadata?.coordinator ? 'Coordinator' : session.type}</span>
+          <span className={`${styles.badge} ${typeBadgeClass}`}>{isCodingProvider(agentProvider) ? agentName(agentProvider) : session.metadata?.coordinator ? 'Coordinator' : session.type}</span>
         ))}
         <span className={styles.title}>
           {dashboardChat ? 'Coordinator' : session.title ??
@@ -1682,49 +1620,18 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         )}
         {/* A top-level chat: native, or on Claude Code / Codex, whose goal is the CLI's own /goal. */}
         {!dashboardChat && session.type === 'chat' && !session.metadata?.parentSessionId && (!session.metadata?.externalProvider || goalAgentOf(session.metadata)) && (
-          <GoalControl sessionId={session.id} goal={effectiveGoal} onChange={setGoal} agent={goalAgentOf(session.metadata)} />
+          <GoalControl sessionId={session.id} goal={effectiveGoal} onChange={setGoalSet} agent={goalAgentOf(session.metadata)} />
         )}
         {/* Any session can be reflected on; a run cannot be nudged, but it can be read. */}
         {!dashboardChat && !reflectionTarget && (
           <ReflectControl sessionId={session.id} onOpenSession={onOpenSession} buttonClassName={styles.barButton} />
         )}
-        {!dashboardChat && state.tokenUsage && (() => {
-          const tu = state.tokenUsage;
-          // Compact format: "12,345 / 120,000 tk (10%)" when we know
-          // the ceiling, "12,345 tk" when we don't. The badge colour
-          // shades from neutral → amber → red as usage rises so the
-          // user can clock context pressure at a glance without
-          // reading the digits.
-          const total = tu.totalTokens.toLocaleString();
-          const max = tu.maxContextSize != null ? tu.maxContextSize.toLocaleString() : null;
-          const pct = tu.percentage;
-          const label =
-            max != null && pct != null
-              ? `${total} / ${max} tk (${pct.toFixed(0)}%)`
-              : `${total} tk`;
-          const tone =
-            pct == null
-              ? styles.tokenBadgeNeutral
-              : pct >= 90
-                ? styles.tokenBadgeDanger
-                : pct >= 70
-                  ? styles.tokenBadgeWarn
-                  : styles.tokenBadgeNeutral;
-          const title =
-            `Input ${tu.inputTokens.toLocaleString()} · Output ${tu.outputTokens.toLocaleString()}` +
-            (tu.model ? ` · ${tu.model}` : '') +
-            ` · updated ${new Date(tu.updatedAt).toLocaleTimeString()}`;
-          return (
-            <span className={`${styles.tokenBadge} ${tone}`} title={title}>
-              {label}
-            </span>
-          );
-        })()}
+        {!dashboardChat && shared.usage && <TokenBadge usage={shared.usage} />}
         {!dashboardChat && session.type === 'chat' && !session.metadata?.externalProvider && (
           <button
             className={`${styles.compactButton} ${compacting ? styles.compactButtonBusy : ''}`}
             onClick={handleCompact}
-            disabled={compacting || state.sending}
+            disabled={compacting || turnRunning}
             title="Compact the conversation context now (older turns are summarised to free up the window)"
             aria-label="Compact context"
           >
@@ -1739,7 +1646,9 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
             </svg>
           </button>
         )}
-        {isWorkflow && state.workflowOutput && (
+        {/* The actions: they share the title's line while there is room and move to the next line together, to the right. */}
+        <div className={styles.barActions}>
+        {isWorkflow && workflowOutput && (
           <button
             className={styles.barButton}
             onClick={() => setOutputModalOpen(true)}
@@ -1890,17 +1799,18 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         ) : <button
           className={`${styles.barButton} ${styles.barButtonDanger}`}
           onClick={handleDelete}
-          title="Delete"
+          title="Delete this session"
         >
           Delete
         </button>}
+        </div>
       </div>
       {reflectionTarget && <ReflectionBanner target={reflectionTarget} onOpenSession={onOpenSession} />}
       {switchingConnection && session.type === 'chat' && !session.metadata?.externalProvider && (
         <ConnectionSwitcher
           sessionId={session.id}
           connectionId={movedTo?.connectionId ?? (session.metadata as { connectionId?: string } | undefined)?.connectionId}
-          running={effectiveStatus === 'running' || effectiveStatus === 'waiting-input'}
+          running={turnLive}
           onSwitched={(to) => { setMovedTo(to); setSwitchingConnection(false); }}
           onCancel={() => setSwitchingConnection(false)}
         />
@@ -1912,7 +1822,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
           model={agentSettings ? agentSettings.model : (session.metadata as { model?: string } | undefined)?.model}
           effort={agentSettings ? agentSettings.effort : (session.metadata as { effort?: string } | undefined)?.effort}
           catalog={agentCatalog}
-          running={effectiveStatus === 'running' || effectiveStatus === 'waiting-input'}
+          running={turnLive}
           onChanged={(to) => { setAgentSettings(to); setChangingAgentSettings(false); }}
           onCancel={() => setChangingAgentSettings(false)}
         />
@@ -1938,8 +1848,8 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
             <button
               className={styles.barButton}
               onClick={() => void handleSaveDir()}
-              disabled={savingDir || !dirDraft.trim() || effectiveStatus === 'running'}
-              title={effectiveStatus === 'running' ? 'Wait for the current turn to finish' : 'Save the working directory'}
+              disabled={savingDir || !dirDraft.trim() || turnRunning}
+              title={turnRunning ? 'Wait for the current turn to finish' : 'Save the working directory'}
             >
               {savingDir ? 'Saving…' : 'Save'}
             </button>
@@ -1983,9 +1893,9 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
                 <div className={styles.workflowLogArea}>
                   <ExecutionLog messages={state.execLog} />
                 </div>
-                {showHumanInputForm && state.humanInput && (
+                {showHumanInputForm && question && (
                   <div className={styles.workflowInputArea}>
-                    <HumanInputForm request={state.humanInput} onSubmit={handleHumanInputSubmit} />
+                    <HumanInputForm request={question} onSubmit={handleHumanInputSubmit} />
                   </div>
                 )}
               </div>
@@ -2001,51 +1911,13 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
                       </div>
                       <div className={styles.workflowInspectorBody}>
                         <code>{state.currentState ?? '(none)'}</code>
-                        {state.tokenUsage && (() => {
-                          // Mirror the top-bar badge inside the inspector
-                          // so context pressure is visible without
-                          // hunting for the small chip in the header.
-                          // Same label / tone rules as the top-bar
-                          // version — kept inline rather than extracted
-                          // so a future refactor that drops the header
-                          // chip won't leave dead helpers behind.
-                          const tu = state.tokenUsage;
-                          const total = tu.totalTokens.toLocaleString();
-                          const max =
-                            tu.maxContextSize != null
-                              ? tu.maxContextSize.toLocaleString()
-                              : null;
-                          const pct = tu.percentage;
-                          const label =
-                            max != null && pct != null
-                              ? `${total} / ${max} tk (${pct.toFixed(0)}%)`
-                              : `${total} tk`;
-                          const tone =
-                            pct == null
-                              ? styles.tokenBadgeNeutral
-                              : pct >= 90
-                                ? styles.tokenBadgeDanger
-                                : pct >= 70
-                                  ? styles.tokenBadgeWarn
-                                  : styles.tokenBadgeNeutral;
-                          const title =
-                            `Input ${tu.inputTokens.toLocaleString()} · Output ${tu.outputTokens.toLocaleString()}` +
-                            (tu.model ? ` · ${tu.model}` : '') +
-                            ` · updated ${new Date(tu.updatedAt).toLocaleTimeString()}`;
-                          return (
-                            <div
-                              className={styles.workflowInspectorTokenRow}
-                              title={title}
-                            >
-                              <span className={styles.workflowInspectorTokenLabel}>
-                                Context
-                              </span>
-                              <span className={`${styles.tokenBadge} ${tone}`}>
-                                {label}
-                              </span>
-                            </div>
-                          );
-                        })()}
+                        {/* The header's badge again, where the run is being watched. */}
+                        {shared.usage && (
+                          <div className={styles.workflowInspectorTokenRow}>
+                            <span className={styles.workflowInspectorTokenLabel}>Context</span>
+                            <TokenBadge usage={shared.usage} />
+                          </div>
+                        )}
                       </div>
                     </div>
                     <div className={styles.workflowInspectorSection}>
@@ -2208,11 +2080,11 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
           the lifetime of the session view; the user dismisses it by
           clicking the banner button (or by viewing the output, which
           auto-dismisses). */}
-      {isWorkflow && state.workflowOutput && !outputModalOpen && (
+      {isWorkflow && workflowOutput && !outputModalOpen && (
         <div className={styles.completionBanner}>
           <span className={styles.completionBannerIcon}>✓</span>
           <span className={styles.completionBannerText}>
-            {state.workflowOutput.successMessage ?? 'Workflow complete — output ready.'}
+            {workflowOutput.successMessage ?? 'Workflow complete — output ready.'}
           </span>
           <button
             type="button"
@@ -2223,11 +2095,11 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
           </button>
         </div>
       )}
-      {outputModalOpen && state.workflowOutput && (
+      {outputModalOpen && workflowOutput && (
         <WorkflowOutputModal
-          output={state.workflowOutput.output}
-          successMessage={state.workflowOutput.successMessage}
-          raw={state.workflowOutput.raw}
+          output={workflowOutput.output}
+          successMessage={workflowOutput.successMessage}
+          raw={workflowOutput.raw}
           onClose={() => setOutputModalOpen(false)}
         />
       )}
@@ -2375,8 +2247,8 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
             </div>
           )}
 
-          {showHumanInputForm && state.humanInput && (
-            <HumanInputForm request={state.humanInput} onSubmit={handleHumanInputSubmit} />
+          {showHumanInputForm && question && (
+            <HumanInputForm request={question} onSubmit={handleHumanInputSubmit} />
           )}
 
           {takesWhileBusy && shared.queued.length > 0 && (
@@ -2387,7 +2259,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
             <ChatComposer
               // A Claude Code turn announces each message it writes; the run's
               // status says whether it is still going.
-              sending={state.sending || (takesWhileBusy && shared.status === 'running')}
+              sending={shared.sending || (takesWhileBusy && shared.status === 'running')}
               steerable={takesWhileBusy}
               onSend={handleSend}
               onInterrupt={handleInterrupt}

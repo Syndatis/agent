@@ -16,7 +16,7 @@ import sqlite3 from "sqlite3";
 
 import { AgentHandlerLoader } from "../core/AgentHandlerLoader.js";
 import { WorkflowAgentHandler } from "../handlers/WorkflowAgentHandler.js";
-import { requireAuth } from "../routes/auth.js";
+import { createAgentsRouter } from "../routes/agentsRoutes.js";
 import { createHealthRouter, todoHealth } from "../routes/healthRoutes.js";
 import { mountRoutes } from "../routes/index.js";
 import { stopAgentLogins } from "../services/agent/login.js";
@@ -28,7 +28,7 @@ import { DiskWatch, sessionManagerDiskRuns } from "../services/DiskWatch.js";
 import { createKnowledgeConsolidation, type KnowledgeConsolidation } from "../services/KnowledgeConsolidation.js";
 import { knowledgeMcpBridge } from "../services/KnowledgeMcpBridge.js";
 import { resumeAfterRestart } from "../services/restart-resume.js";
-import { ServerRestart, awaitRestartHandoff, workspaceRoot } from "../services/ServerRestart.js";
+import { ServerRestart, adoptRestartSupervisor, adoptSystemdInvocation, awaitRestartHandoff } from "../services/ServerRestart.js";
 import { SessionHistoryService } from "../services/SessionHistoryService.js";
 import { SessionStore } from "../services/SessionStore.js";
 import { TodoService } from "../services/TodoService.js";
@@ -39,21 +39,21 @@ import { errorHandler } from "./errorHandler.js";
 import { configureHttpSession } from "./httpSession.js";
 import { LinguisticProcessor } from "./LinguisticProcessor.js";
 import { createServerListener } from "./listener.js";
-import { createCorsOriginPolicy, resolveServerHost, resolveSessionSecret, secretsEqual } from "./securityConfig.js";
+import { serverPackageDir, workspaceRoot } from "./paths.js";
+import { corsOptions, resolveServerHost, resolveSessionSecret, secretsEqual } from "./securityConfig.js";
 import { mountStaticBundle } from "./staticBundle.js";
 
+adoptSystemdInvocation();
+adoptRestartSupervisor();
 await awaitRestartHandoff(Number(process.env.PORT || 4040), resolveServerHost());
-configDotenv();
+// packages/server/.env, wherever the server was started from.
+configDotenv({ path: path.join(serverPackageDir(), ".env") });
 initializeOpenTelemetry();
 
-/**
- * This package's version, for /api/health. `../../../package.json` resolves
- * to packages/server from both layouts the entry point runs under:
- * `dist/src/server/main.js` and `src/server/main.ts` (tsx).
- */
+/** This package's version, for /api/health. */
 function readOwnVersion(): string {
   try {
-    const manifest = new URL("../../../package.json", import.meta.url);
+    const manifest = path.join(serverPackageDir(), "package.json");
     return JSON.parse(fs.readFileSync(manifest, "utf8")).version ?? "unknown";
   } catch {
     return "unknown";
@@ -65,16 +65,10 @@ const port = process.env.PORT || 4040;
 const host = resolveServerHost();
 const sessionSecret = resolveSessionSecret();
 
-// Credentialed cross-origin requests are limited to the Tauri origins and
-// explicitly configured deployments. Same-origin web clients need no CORS
-// response header.
-app.use(cors({
-  origin: createCorsOriginPolicy(),
-  credentials: true,
-  allowedHeaders: ['Content-Type', 'x-api-key'],
-}));
+app.use(cors(corsOptions()));
+// No client posts HTML forms, so only JSON bodies are parsed: a form another
+// page submits arrives with none.
 app.use(express.json({ limit: "50mb" }));
-app.use(express.urlencoded({ limit: "50mb", extended: true }));
 
 const httpSessionStore = configureHttpSession(app, { secret: sessionSecret });
 app.use((_req, res, next) => {
@@ -87,7 +81,6 @@ declare global {
   namespace Express {
     interface Request {
       agentHandlerLoader?: AgentHandlerLoader;
-      linguisticProcessor?: LinguisticProcessor;
       db?: Database;
     }
   }
@@ -117,6 +110,8 @@ let _consolidation: KnowledgeConsolidation | undefined;
 let _diskWatch: DiskWatch | undefined;
 let _todoService: TodoService | undefined;
 let _chatHistoryStore: ChatHistoryStore | undefined;
+/** The language processor's MCP clients (from llm_config.json's `mcpServers`), closed with the server. */
+let _processorMcp: MCPClientWrapper | undefined;
 const restartSweep = new AbortController();
 const restartController = new ServerRestart(async () => {
   shuttingDown = true;
@@ -153,6 +148,7 @@ export const initializeServer = async (
      const configData = await fsPromises.readFile(configPath, "utf-8");
      connectionConfig = JSON.parse(configData);
      const mcpWrapper = new MCPClientWrapper(connectionConfig.mcpServers ?? []);
+     _processorMcp = mcpWrapper;
      await mcpWrapper.initializeClients();
      const lpLLMExecutor = await PersonaExecutorFactory.createExecutor(
        connectionConfig,
@@ -251,7 +247,6 @@ export const initializeServer = async (
 
   app.use((req, res, next) => {
     req.agentHandlerLoader = agentHandlerLoader;
-    req.linguisticProcessor = linguisticProcessor;
     req.db = db;
     next();
   });
@@ -265,7 +260,7 @@ export const initializeServer = async (
   const todos = process.env.SYNDATIS_TODO_DISABLED === '1' ? undefined : new TodoService().install();
   _todoService = todos;
   const sessionManager = new SessionManager(workflowManager, chatHistoryStore, sessionStore, todos);
-  // Which TODO lists on file have lost their owner (proposal D12): reported
+  // Which TODO lists on file have lost their owner: reported
   // to the log and the health routes, in the background. Nothing is removed.
   void todos?.sweepOrphans();
   // Idle sessions leave memory and come back from the store when next used.
@@ -356,17 +351,14 @@ export const initializeServer = async (
         delete req.session.activeAgent; // Ensure it's undefined initially
       }
       
-      // Return the session ID AND the full cookie value so that non-browser
-      // HTTP clients (Flutter web uses XMLHttpRequest/fetch which cannot read
-      // the Set-Cookie header due to CORS security) can construct the Cookie
-      // header manually for subsequent requests.
+      // Return the session ID AND the full cookie value: clients with no
+      // cookie jar (Node fetch in the VS Code extension host and the CLI)
+      // cannot read Set-Cookie, and send this value as their Cookie header.
       const sid = req.sessionID;
-      // express-session uses signed cookies via 'cookie-signature'.
-      // Format: connect.sid=s:<sid>.<signature>
-      // The cookie-signature package signs the VALUE (which is "s:<sid>")
-      // but express-session actually signs the RAW sid and then prefixes "s:".
-      // So: signature = base64(HMAC-SHA256(sid, secret)) with trailing '=' removed
-      // Then the full cookie value is: s:<sid>.<signature>
+      // express-session's cookie value is `s:<sid>.<signature>`, where the
+      // signature is cookie-signature's: base64(HMAC-SHA256(sid, secret))
+      // without its trailing '='. That package is only express-session's
+      // dependency, so the four lines are written out here.
       const sig = createHmac('sha256', sessionSecret)
         .update(sid)
         .digest('base64')
@@ -382,179 +374,8 @@ export const initializeServer = async (
     }
   });
 
-  app.get("/api/agents", requireAuth, (req, res) => {
-    const agents = req.agentHandlerLoader!.listAvailableAgents();
-    res.status(200).json(agents);
-  });
-
-  app.post(
-    "/api/agents",
-    requireAuth,
-    (req, res, next) => {
-      const { agentId } = req.body;
-      if (!agentId)
-        return res.status(400).json({ error: "agentId is required." });
-      const handler = req.agentHandlerLoader!.getHandler(agentId);
-      if (!handler)
-        return res.status(400).json({ error: `Invalid agentId: ${agentId}.` });
-      handler.setLinguisticProcessor(linguisticProcessor);
-      handler.createAgent(req, res, next);
-    }
-  );
-
-  app.post(
-     "/api/agents/execute",
-     requireAuth,
-     (req, res, next) => {
-       if (!req.session?.activeAgent)
-         return res.status(403).json({ error: "No active agent." });
-       const { agentId } = req.session.activeAgent;
-       const handler = req.agentHandlerLoader!.getHandler(agentId);
-       if (!handler)
-         return res
-           .status(404)
-           .json({ error: `Handler for agentId '${agentId}' not found.` });
-
-       // If the handler supports streaming and the client asks for SSE, use it
-       const wantsSSE = req.body.stream === true
-         || req.accepts('text/event-stream');
-       if (wantsSSE && handler.executeCommandStreaming) {
-         handler.executeCommandStreaming(req, res, next);
-       } else {
-         handler.executeCommand(req, res, next);
-       }
-     }
-   );
-
-   /**
-    * SSE streaming endpoint for agent execution.
-    * Always streams regardless of Accept header.
-    *
-    * POST /api/agents/execute/stream
-    * Body: { parameters: { instruction: "..." } }
-    * Response: SSE stream of agent events
-    */
-   app.post(
-     "/api/agents/execute/stream",
-     requireAuth,
-     (req, res, next) => {
-       if (!req.session?.activeAgent)
-         return res.status(403).json({ error: "No active agent." });
-       const { agentId } = req.session.activeAgent;
-       const handler = req.agentHandlerLoader!.getHandler(agentId);
-       if (!handler)
-         return res
-           .status(404)
-           .json({ error: `Handler for agentId '${agentId}' not found.` });
-
-       if (handler.executeCommandStreaming) {
-         handler.executeCommandStreaming(req, res, next);
-       } else {
-         // Fallback: run non-streaming and wrap the result as an SSE event
-         handler.executeCommand(req, res, next);
-       }
-     }
-   );
-
-   /**
-    * GET /api/agents/:instanceId/summary
-    *
-    * Ask the handler that owns `instanceId` to produce a short handoff
-    * summary. The result can be fed to the `/api/agents/handoff`
-    * endpoint or passed verbatim in a subsequent createAgent call.
-    */
-   app.get(
-     "/api/agents/:instanceId/summary",
-     requireAuth,
-     async (req, res, next) => {
-       try {
-         const { instanceId } = req.params;
-         const loader = req.agentHandlerLoader!;
-         // Find whichever handler owns this instance. Try the active one first.
-         const agents = loader.listAvailableAgents();
-         for (const a of agents) {
-           const h = loader.getHandler(a.agentId);
-           if (!h?.getSummary) continue;
-           const result = await h.getSummary(typeof instanceId === 'string' ? instanceId : instanceId[0]);
-           if (result) {
-             res.status(200).json(result);
-             return;
-           }
-         }
-         res.status(404).json({ error: `No handler owns instance ${instanceId}.` });
-       } catch (error) {
-         next(error);
-       }
-     }
-   );
-
-   /**
-    * POST /api/agents/handoff
-    *
-    * One-shot orchestration: pull a summary from `sourceInstanceId`,
-    * then create a new agent of `targetAgentId` with that summary
-    * supplied as `handoffContext`. Returns the new instance descriptor.
-    *
-    * Body: { sourceInstanceId: string, targetAgentId: string, extraParams?: object }
-    */
-   app.post(
-     "/api/agents/handoff",
-     requireAuth,
-     async (req, res, next) => {
-       try {
-         const { sourceInstanceId, targetAgentId, extraParams } = req.body ?? {};
-         if (!sourceInstanceId || !targetAgentId) {
-           return res.status(400).json({
-             error: "sourceInstanceId and targetAgentId are required.",
-           });
-         }
-
-         const loader = req.agentHandlerLoader!;
-
-         // Find source handler and pull summary
-         let summary: import('../types/external-agent.js').SummaryResult | null = null;
-         for (const a of loader.listAvailableAgents()) {
-           const h = loader.getHandler(a.agentId);
-           if (!h?.getSummary) continue;
-           const s = await h.getSummary(sourceInstanceId);
-           if (s) { summary = s; break; }
-         }
-         if (!summary) {
-           return res.status(404).json({
-             error: `No source agent owns instance ${sourceInstanceId}.`,
-           });
-         }
-
-         // Synthesize a createAgent call on the target handler
-         const targetHandler = loader.getHandler(targetAgentId);
-         if (!targetHandler) {
-           return res.status(400).json({ error: `Invalid targetAgentId: ${targetAgentId}.` });
-         }
-         targetHandler.setLinguisticProcessor(linguisticProcessor);
-
-         // Patch req.body so the target handler sees the handoffContext
-         const originalBody = req.body;
-         req.body = {
-           ...(extraParams ?? {}),
-           agentId: targetAgentId,
-           handoffContext: {
-             summary: summary.summary,
-             sourceAgentId: summary.agentId,
-             sourceAgentType: summary.agentType,
-             sourceInstanceId: summary.instanceId,
-             result: summary.result,
-           },
-         };
-         try {
-           await targetHandler.createAgent(req, res, next);
-         } finally {
-           req.body = originalBody;
-         }
-       } catch (error) {
-         next(error);
-       }
-     }
-   );
+  // The legacy agent-handler API (`/api/agents`): the private handler package reaches the server through it.
+  app.use("/api/agents", createAgentsRouter(linguisticProcessor));
 
   // Webapp static bundle + SPA fallback. Mounted AFTER the API routers
   // so `/api/*` always wins, and BEFORE the error handler so sendFile
@@ -602,16 +423,15 @@ export { app };
  * and NOTHING here runs — so every stdio MCP server we spawned is abandoned
  * rather than closed. The knowledge-base engine is the one that hurts: it does
  * not exit when its stdin closes, so an abandoned one keeps the graph database
- * open and keeps writing into a WAL that no longer has an owner. That is how a
- * torn WAL is made, and it cost a day of the knowledge base running with its
- * graph tier silently dead.
+ * open and keeps writing into a WAL that no longer has an owner, which tears
+ * the WAL.
  *
  * A second signal while a shutdown is already running means the user is out of
  * patience: stop waiting and exit. Not one within RELAYED_SIGNAL_MS of the
  * first: systemd signals every process of the unit at once and tsx relays the
- * same signal to us, so a stop arrives twice, 22 ms apart. Taking the copy
- * for impatience cut every service restart short before the running tasks
- * were recorded, and none was resumed (2026-11-05).
+ * same signal to us, so one stop arrives twice, milliseconds apart, and
+ * exiting on the copy would cut the shutdown short before the running tasks
+ * are recorded for resuming.
  */
 let shuttingDown = false;
 let firstSignalAt = 0;
@@ -676,6 +496,8 @@ export const closeServer = async () => {
   } catch (err) {
     console.error("Error closing the knowledge base:", err);
   }
+  await _processorMcp?.close().catch((err) => console.error("Error closing the language processor's MCP servers:", err));
+  _processorMcp = undefined;
   if (server) {
     // Gracefully shut down all handlers
     if (_handlerLoader) {

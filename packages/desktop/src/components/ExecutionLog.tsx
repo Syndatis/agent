@@ -1,10 +1,9 @@
 /**
  * ExecutionLog - Scrollable log of session execution events.
  *
- * Ported from electron-app. Event types are driven by the unified
- * Session SSE taxonomy (state_changed, tool_call, tool_result,
- * message_assistant, error, progress) via a small adapter in
- * AgentSessionView.
+ * Its rows come from the session's SSE events (state changes, tool calls
+ * and their results, responses, errors, progress), turned into rows by
+ * `sessionEventReducer.ts`.
  */
 
 import React, { useEffect, useRef, useState } from 'react';
@@ -17,7 +16,6 @@ export type ExecutionMessageType =
   | 'state-change'
   | 'llm-response'
   | 'tool-call'
-  | 'tool-result'
   | 'error'
   | 'info'
   | 'human-input'
@@ -96,7 +94,6 @@ const ICONS: Record<ExecutionMessageType, string> = {
   'state-change': '\u2192',
   'llm-response': '\u2709',
   'tool-call': '\u2699',
-  'tool-result': '\u2714',
   error: '\u2716',
   info: '\u2139',
   'human-input': '\u270B',
@@ -108,7 +105,6 @@ const COLORS: Record<ExecutionMessageType, string> = {
   'state-change': '#9f7aea',
   'llm-response': '#38b2ac',
   'tool-call': '#f6ad55',
-  'tool-result': '#48bb78',
   error: '#fc8181',
   info: '#a0aec0',
   'human-input': '#48bb78',
@@ -267,12 +263,11 @@ const ExecutionLog: React.FC<ExecutionLogProps> = ({ messages }) => {
         <div className={styles.filter}>
           <Select
             value={filter}
-            onChange={(v) => setFilter(v as any)}
+            onChange={(v) => setFilter(v as ExecutionMessageType | 'all')}
             options={[
               { value: 'all', label: 'All' },
               { value: 'state-change', label: 'States' },
               { value: 'tool-call', label: 'Tool Calls' },
-              { value: 'tool-result', label: 'Tool Results' },
               { value: 'compaction', label: 'Compaction' },
               { value: 'error', label: 'Errors' },
               { value: 'info', label: 'Info' },

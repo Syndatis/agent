@@ -1,10 +1,12 @@
+import type { WorkspaceScope } from '@syndatis-agent/core/services';
+
 import type { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
 import type { WorkflowManager } from '../services/WorkflowManager.js';
 
-import { Session } from './Session.js';
+import { Session, type ShutdownOptions } from './Session.js';
 import type { SessionAttachment, SessionSnapshot, SessionStatus } from './types.js';
 
-export interface WorkflowSessionOptions {
+interface WorkflowSessionOptions {
   title?: string;
   /**
    * Iterative workflow: accept free-text chat messages via sendMessage and
@@ -26,7 +28,9 @@ export class WorkflowSession extends Session {
   private readonly manager: WorkflowManager;
   public readonly executionId: string;
   private readonly workflowPath: string;
-  private readonly title?: string;
+  private title?: string;
+  /** When the run was first found finished: an idle unload counts from then, not from its start. */
+  private finishedSeenAt?: Date;
   public readonly iterative: boolean;
   private readonly parentSessionId?: string;
 
@@ -112,9 +116,50 @@ export class WorkflowSession extends Session {
     this.touch('interrupted');
   }
 
-  async shutdown(): Promise<void> {
-    // Do not close the SSE stream owned by WorkflowManager — it handles
-    // its own lifecycle. Just stop tracking on our side.
+  /**
+   * A run that has finished (completed, failed, stopped, or no longer
+   * loaded) with nobody watching its own stream may leave memory: its row
+   * has what a revived run needs. Notes when it was first found so.
+   */
+  override isQuiescent(): boolean {
+    const finished = ['completed', 'error', 'interrupted', 'idle'].includes(this.status);
+    if (!finished || this.sseInstrumentation.clientCount(this.executionId) > 0) {
+      this.finishedSeenAt = undefined;
+      return false;
+    }
+    this.finishedSeenAt ??= new Date();
+    return true;
+  }
+
+  override get lastActivityAt(): Date {
+    return this.finishedSeenAt && this.finishedSeenAt > this._updatedAt ? this.finishedSeenAt : this._updatedAt;
+  }
+
+  /** Rename the run: the title shown here, and its stored row. */
+  async setTitle(title: string): Promise<void> {
+    await this.manager.renameExecution(this.executionId, title);
+    this.title = title;
+    this.emit({ type: 'title_updated', data: { title } });
+  }
+
+  /** File the run under another project and task: its row, and while it is loaded its execution and agent. */
+  async setScope(scope: WorkspaceScope): Promise<void> {
+    await this.manager.refileExecution(this.executionId, scope);
+  }
+
+  /** The run's events are stored as they happen; this writes any still pending, and throws when it cannot. */
+  override async flush(): Promise<void> {
+    await this.manager.flushRunEvents(this.executionId);
+  }
+
+  async shutdown(options: ShutdownOptions = {}): Promise<void> {
+    // The SSE stream is the WorkflowManager's, and so is closing it. An
+    // unload also drops the execution (its agent, event buffer and MCP
+    // clients); its row and stored events bring it back when it is next
+    // opened. Its last events are written first: one that fails keeps it loaded.
+    if (!options.unloading) return;
+    await this.manager.flushRunEvents(this.executionId);
+    await this.manager.forgetExecution(this.executionId);
   }
 
   getSnapshot(): SessionSnapshot {
@@ -143,6 +188,9 @@ export class WorkflowSession extends Session {
         // `session.metadata.workflowConfig`.
         workflowConfig: (exec as { workflowConfig?: unknown } | null)?.workflowConfig ?? null,
         ...(this.parentSessionId ? { parentSessionId: this.parentSessionId } : {}),
+        // Where the run is filed: without it a running workflow was listed under General.
+        ...(exec?.workspaceScope?.projectId ? { projectId: exec.workspaceScope.projectId } : {}),
+        ...(exec?.workspaceScope?.taskId ? { taskId: exec.workspaceScope.taskId } : {}),
       },
     };
   }

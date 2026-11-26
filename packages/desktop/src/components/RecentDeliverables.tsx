@@ -4,6 +4,8 @@ import { useDeliverableSort } from '../hooks/useDeliverableSort';
 import { deliverableUrl, listRecentDeliverables, type RecentDeliverable, type RecentDeliverables as RecentList } from '../lib/api';
 import { relativeTime } from '../lib/dashboard-format';
 import { arrangeDeliverables, DEFAULT_DELIVERABLE_SORT, noMatchesText } from '../lib/deliverable-sort';
+import { errorText } from '../lib/error-text';
+import { formatBytes } from '../lib/format';
 import { externalLinkClick } from '../lib/open-external';
 
 import DeliverableListControls from './DeliverableListControls';
@@ -27,8 +29,6 @@ const REFRESH_MS = 30_000;
  */
 const RECENT_MAX = 1000;
 
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
 function icon(entry: RecentDeliverable): string {
   if (entry.isDir) return '🌐';
   const ext = entry.path.slice(entry.path.lastIndexOf('.') + 1).toLowerCase();
@@ -38,12 +38,6 @@ function icon(entry: RecentDeliverable): string {
   if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp'].includes(ext)) return '🖼️';
   if (['csv', 'tsv', 'xlsx', 'json'].includes(ext)) return '📊';
   return '📄';
-}
-
-function size(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 const basename = (dir: string) => dir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || dir;
@@ -81,7 +75,7 @@ export default function RecentDeliverables({ projectId, limit = 20, title = 'Del
       setUrls(Object.fromEntries(resolved));
       setError('');
     } catch (err) {
-      if (alive.current && mine === seq.current) setError(message(err));
+      if (alive.current && mine === seq.current) setError(errorText(err));
     }
   }, [projectId, fetchLimit]);
 
@@ -160,7 +154,7 @@ export default function RecentDeliverables({ projectId, limit = 20, title = 'Del
                   </a>
                   <span className={styles.meta}>
                     <time dateTime={entry.modified} title={new Date(entry.modified).toLocaleString()}>{relativeTime(entry.modified)}</time>
-                    {' · '}{size(entry.size)}
+                    {' · '}{formatBytes(entry.size)}
                     {where && <span title={entry.directory}>{' · '}{where}</span>}
                   </span>
                 </div>

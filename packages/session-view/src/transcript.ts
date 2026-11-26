@@ -15,6 +15,8 @@
  */
 
 import type { MessageSegment, SessionAttachment, SessionEvent, SessionSnapshot, SessionType } from './session-wire.js';
+import { clipLine } from './text.js';
+import type { ChatGoal } from './workspace.js';
 
 export interface ToolCallEntry {
   id: string;
@@ -129,6 +131,12 @@ export interface HumanInputRequest {
   prompt: string;
   options: HumanInputOption[];
   executionId: string;
+  /**
+   * What is asking, when the server says: `tool-permission` is a native
+   * tool call waiting for approval, which the clients' approval dialog shows
+   * as well.
+   */
+  kind?: string;
 }
 
 export interface TokenUsage {
@@ -137,6 +145,10 @@ export interface TokenUsage {
   totalTokens?: number;
   maxContextSize?: number | null;
   usagePercent?: number | null;
+  /** The model the executor counted for, when it names one. */
+  model?: string;
+  /** When the count was taken: the usage's own timestamp, else the event's. */
+  updatedAt?: string;
 }
 
 /**
@@ -186,8 +198,10 @@ export interface ViewState {
    * returns it. Undefined when the whole history is in.
    */
   earlierBefore?: number;
+  /** The server's `replay_complete` was applied: the status is the session's own, not the replay's. */
+  replayed?: boolean;
   /** The chat's goal as its latest `goal_updated` left it (null: cleared); undefined until one arrives. */
-  goal?: { text: string; state: 'on' | 'paused' | 'aborted' | 'realized'; outcome?: string; stoppedAt?: string; agent?: 'claude-code' | 'codex' } | null;
+  goal?: ChatGoal | null;
   error?: string;
   currentState?: string;
   /** Emitter name of the root agent; anything else is a delegated child. */
@@ -337,10 +351,7 @@ function queuedMessageOf(value: unknown): QueuedMessage | undefined {
   };
 }
 
-function clip(text: string, max: number): string {
-  const flat = text.replace(/\s+/g, ' ').trim();
-  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
-}
+const clip = clipLine;
 
 /** Remove a dismissed notice from the transcript for good. */
 export function dismissNotice(state: ViewState, id: string): void {
@@ -382,6 +393,9 @@ export function seedFromSnapshot(snapshot: SessionSnapshotLike): ViewState {
   // (reconnect, surface move) can never leave it stuck on "Sending" after the
   // run has already finished, nor unlocked while a turn is still in flight.
   state.sending = state.status === 'running';
+  // A finished workflow's output: a run revived after a restart replays no
+  // `workflow_completed`, so the snapshot is the only place it is.
+  if (snapshot.result != null) state.workflowOutput = extractOutput(snapshot.result);
 
   // When the server has a persisted event log, the SSE replay carries the full
   // ordered transcript tree — subagent subtrees included — so we rebuild from
@@ -433,6 +447,71 @@ export function seedFromSnapshot(snapshot: SessionSnapshotLike): ViewState {
     }
   }
   return state;
+}
+
+/**
+ * Take a snapshot into a projection the stream may already have started.
+ * The snapshot request and the stream race: when the stream got there first
+ * (a window marker, early events, the end of the replay), what it set wins,
+ * and the snapshot fills in only what the stream cannot say: the session's
+ * identity, its title, a finished workflow's output, and its status until the
+ * replay's own end says otherwise. An untouched projection is simply seeded.
+ */
+export function mergeSnapshot(state: ViewState, snapshot: SessionSnapshotLike): ViewState {
+  const untouched =
+    state.entries.length === 0 && state.appliedSeqs.size === 0 && state.earlierBefore === undefined && !state.replayed;
+  if (untouched) return seedFromSnapshot(snapshot);
+  const seeded = seedFromSnapshot(snapshot);
+  state.sessionId = seeded.sessionId;
+  state.sessionType = seeded.sessionType;
+  state.iterative = seeded.iterative;
+  if (!state.title) state.title = seeded.title;
+  if (state.currentState === undefined) state.currentState = seeded.currentState;
+  if (state.workflowOutput === undefined) state.workflowOutput = seeded.workflowOutput;
+  if (!state.replayed) {
+    state.status = seeded.status;
+    state.sending = seeded.sending;
+  }
+  // A legacy session (no event log) is rebuilt from its messages, which the
+  // stream does not carry.
+  if (state.entries.length === 0 && seeded.entries.length > 0) {
+    state.entries = seeded.entries;
+    for (const key of seeded.seen) state.seen.add(key);
+    state.error ??= seeded.error;
+  }
+  return state;
+}
+
+/** A workflow's result, read: `__output` and `__successMessage` from its JSON, and the text as it came. */
+export interface WorkflowResult {
+  output: Record<string, unknown> | null;
+  successMessage: string | null;
+  raw: string;
+}
+
+/** Read `__output` / `__successMessage` from a workflow's result (a JSON string, or `{content}` holding one). */
+export function parseWorkflowResult(result: unknown): WorkflowResult | null {
+  if (result == null) return null;
+  const content =
+    typeof result === 'string'
+      ? result
+      : typeof (result as { content?: unknown }).content === 'string'
+        ? (result as { content: string }).content
+        : null;
+  if (!content) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return { output: null, successMessage: null, raw: content };
+  }
+  if (!parsed || typeof parsed !== 'object') return { output: null, successMessage: null, raw: content };
+  const object = parsed as Record<string, unknown>;
+  return {
+    output: object.__output && typeof object.__output === 'object' ? (object.__output as Record<string, unknown>) : null,
+    successMessage: typeof object.__successMessage === 'string' ? object.__successMessage : null,
+    raw: content,
+  };
 }
 
 function normaliseStatus(raw: string): LiveStatus {
@@ -595,6 +674,15 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       return state;
     }
 
+    // A model stream failed after part of its reply arrived and is being
+    // sent again: what that attempt streamed would otherwise stay above the
+    // retry's text.
+    case 'stream_reset': {
+      const source = optStr(data.source);
+      dropStreamedAttempt(state, source, rootStep(state, source ?? event.emitter));
+      return state;
+    }
+
     case 'message_assistant': {
       finaliseAssistant(state, {
         content: str(data.content),
@@ -683,13 +771,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         hasRootSteps(state) ? ROOT_CONTAINER : null,
         optStr(data.source) ?? event.emitter,
       );
-      if (!call) return state;
-      const failed = data.error != null && data.error !== '';
-      call.status = failed ? 'error' : 'done';
-      if (failed) call.error = data.error;
-      else call.result = data.result;
-      const truncated = cutShort(data.truncated);
-      if (truncated) call.truncated = truncated;
+      if (call) settleToolCall(call, data);
       return state;
     }
 
@@ -836,6 +918,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       if ('goal' in data) state.goal = (data.goal as ViewState['goal']) ?? null;
       if (Array.isArray(data.queued)) state.queued = data.queued.map(queuedMessageOf).filter((q): q is QueuedMessage => q !== undefined);
       if (!str(data.status)) return state;
+      state.replayed = true;
       state.status = normaliseStatus(str(data.status));
       state.sending = state.status === 'running';
       // A question the log left open (a restart cut it off) is not waiting any
@@ -901,10 +984,12 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
     // ---- human input ----
 
     case 'human_input_required': {
+      const kind = optStr(data.kind);
       state.awaitingInput = {
         prompt: str(data.prompt),
         options: Array.isArray(data.options) ? (data.options as HumanInputOption[]) : [],
         executionId: str(data.executionId),
+        ...(kind ? { kind } : {}),
       };
       state.status = 'waiting-input';
       state.sending = false;
@@ -991,13 +1076,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         'subworkflow',
         optStr(data.source),
       );
-      if (!call) return state;
-      const failed = data.error != null && data.error !== '';
-      call.status = failed ? 'error' : 'done';
-      if (failed) call.error = data.error;
-      else call.result = data.result;
-      const truncated = cutShort(data.truncated);
-      if (truncated) call.truncated = truncated;
+      if (call) settleToolCall(call, data);
       return state;
     }
 
@@ -1093,13 +1172,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         persona,
         optStr(data.source),
       );
-      if (!call) return state;
-      const failed = data.error != null && data.error !== '';
-      call.status = failed ? 'error' : 'done';
-      if (failed) call.error = data.error;
-      else call.result = data.result;
-      const truncated = cutShort(data.truncated);
-      if (truncated) call.truncated = truncated;
+      if (call) settleToolCall(call, data);
       return state;
     }
 
@@ -1192,12 +1265,15 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
     case 'token_usage_updated': {
       if (str(data.kind) === 'calibration_sample') return state;
       const usage = (data.usage ?? {}) as Record<string, unknown>;
+      const model = optStr(usage.model);
       state.usage = {
         inputTokens: num(usage.inputTokens) ?? undefined,
         outputTokens: num(usage.outputTokens) ?? undefined,
         totalTokens: num(usage.totalTokens) ?? undefined,
         maxContextSize: num(data.maxContextSize),
         usagePercent: num(data.usagePercent),
+        ...(model ? { model } : {}),
+        updatedAt: optStr(usage.timestamp) ?? ts,
       };
       return state;
     }
@@ -1241,6 +1317,34 @@ function streamingBubble(
 }
 
 type Assistant = Extract<Entry, { kind: 'assistant' }>;
+
+/**
+ * Drop the reasoning and text the current attempt streamed into its bubble:
+ * everything after the bubble's last tool round, or all of it before the
+ * first. Finished entries stay. A bubble left with nothing is removed, so
+ * the retry's deltas open a fresh one where they arrive.
+ */
+function dropStreamedAttempt(state: ViewState, source: string | undefined, path: GroupPath | undefined): void {
+  for (let i = state.entries.length - 1; i >= 0; i--) {
+    const entry = state.entries[i];
+    if (entry.kind === 'user') return;
+    if (entry.kind !== 'assistant' || entry.source !== source || !samePath(entry.path, path)) continue;
+    if (!entry.streaming) return;
+    let cut = entry.segments.length;
+    while (cut > 0 && entry.segments[cut - 1].kind !== 'tools') cut--;
+    const dropped = entry.segments.splice(cut);
+    const textOf = (kind: 'text' | 'thinking') =>
+      dropped.map((s) => (s.kind === kind ? s.text : '')).join('');
+    const kept = (kind: 'text' | 'thinking') =>
+      entry.segments.map((s) => (s.kind === kind ? s.text : '')).join('');
+    const text = textOf('text');
+    const thinking = textOf('thinking');
+    entry.content = entry.content.endsWith(text) ? entry.content.slice(0, entry.content.length - text.length) : kept('text');
+    entry.thinking = entry.thinking.endsWith(thinking) ? entry.thinking.slice(0, entry.thinking.length - thinking.length) : kept('thinking');
+    if (entry.segments.length === 0 && entry.tools.length === 0 && !entry.content && !entry.thinking) state.entries.splice(i, 1);
+    return;
+  }
+}
 
 /** Append streamed reasoning to the trailing thinking segment, or open one. */
 function appendThinkingSegment(entry: Assistant, delta: string): void {
@@ -1465,6 +1569,14 @@ export function stepMeter(
   return { completed: info.completed ?? info.iterations, total: info.total };
 }
 
+/** A box's title: the label the model registered for its key, else the key's last segment. */
+export function groupLabel(state: ViewState, key: string): string {
+  const label = state.groupLabels[key];
+  if (label !== undefined) return label;
+  const slash = key.lastIndexOf('/');
+  return slash === -1 ? key : key.slice(slash + 1);
+}
+
 /**
  * Whether a group deserves a box of its own. A lone iteration is a wrapper with
  * nothing to distinguish it, so renderers hide it and show its contents directly
@@ -1683,8 +1795,13 @@ function finaliseAssistant(
   }
 
   // Nothing streamed (or a different source) — append a fresh bubble, but
-  // don't duplicate an identical one we already hold.
-  const key = transcriptKey('assistant', final.content, final.ts);
+  // don't duplicate an identical one we already hold. The source and path are
+  // part of the key: two parallel runs may finish with the same words in the
+  // same second, and each run's answer belongs in its own box.
+  const where = `${final.source ?? ''}|${final.path?.join('/') ?? ''}`;
+  const key = where === '|'
+    ? transcriptKey('assistant', final.content, final.ts)
+    : `${transcriptKey('assistant', final.content, final.ts)}:${where}`;
   if (state.seen.has(key)) return;
   state.seen.add(key);
   const segments: Segment[] = [];
@@ -1708,6 +1825,31 @@ function clearStreaming(state: ViewState): void {
   for (const entry of state.entries) {
     if (entry.kind === 'assistant') entry.streaming = false;
   }
+}
+
+/** A tool call's result (or error) came in. */
+function settleToolCall(call: ToolCallEntry, data: Record<string, unknown>): void {
+  const failed = data.error != null && data.error !== '';
+  call.status = failed ? 'error' : 'done';
+  if (failed) call.error = data.error;
+  else call.result = data.result;
+  const truncated = cutShort(data.truncated);
+  if (truncated) call.truncated = truncated;
+}
+
+const TOOL_CALL_EVENTS = new Set(['tool_call', 'tool_call_requested', 'subagent_tool_call']);
+
+/**
+ * What a tool row shows once the event it was cut from is read whole
+ * (`GET /:id/events/:seq`): a call's arguments, or a result.
+ */
+export function wholePayloadOf(event: SessionEventLike): { args?: unknown; result?: unknown } {
+  const data = (event.data ?? {}) as Record<string, unknown>;
+  if (TOOL_CALL_EVENTS.has(event.type)) {
+    const nested = (data.toolCall ?? {}) as Record<string, unknown>;
+    return { args: data.arguments ?? data.args ?? nested.arguments };
+  }
+  return { result: data.result };
 }
 
 function cutShort(value: unknown): { length: number; seq: number } | undefined {
@@ -1828,7 +1970,7 @@ function findToolCall(
  * Workflow terminators carry `output` as a JSON blob of the final state
  * params; a failed run buries its message in one of a few conventional keys.
  */
-function embeddedError(output: string): string | undefined {
+export function embeddedError(output: string): string | undefined {
   if (!output) return undefined;
   try {
     const parsed = JSON.parse(output) as Record<string, unknown>;
@@ -1853,8 +1995,13 @@ function extractOutput(result: unknown): string | undefined {
   }
 }
 
-/** Parallel subagents are emitted as `<state>__<label>`; show the label. */
-function prettyEmitter(emitter: string): string {
+/**
+ * An emitter's name for display. Parallel subagents are emitted as
+ * `<state>__<label>` (shown as the label), a parallel Foreach element as
+ * `<graph>__foreach_<gateway>#<i>` (shown as "<gateway> #<i+1>"), and a state
+ * on its own connection inside one as `<element>:<role>`.
+ */
+export function prettyEmitter(emitter: string): string {
   // `<element>:<role>` reads as "reviewAngles #2 · primary".
   const element = elementOf(emitter);
   if (element) return `${prettyEmitter(element)} · ${emitter.slice(element.length + 1)}`;
@@ -2063,10 +2210,7 @@ function attachmentList(value: unknown): SessionAttachment[] {
   return out;
 }
 
-function shorten(text: string, max: number): string {
-  const oneLine = text.replace(/\s+/g, ' ').trim();
-  return oneLine.length > max ? `${oneLine.slice(0, max - 1)}…` : oneLine;
-}
+const shorten = clipLine;
 
 function optStr(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;

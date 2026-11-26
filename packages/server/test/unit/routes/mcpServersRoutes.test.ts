@@ -4,6 +4,7 @@ import request from 'supertest';
 
 
 import { createMcpServersRouter } from '../../../src/routes/mcpServersRoutes.js';
+import { storedValuePlaceholder } from '../../../src/services/mcp-secrets.js';
 
 const wrapperMocks = vi.hoisted(() => ({
   initializeClientsFromConfig: vi.fn(),
@@ -221,6 +222,68 @@ describe('mcpServersRoutes', () => {
         .send({ name: 'bad-runtime', command: 'node' });
       expect(res.status).toBe(500);
       expect(wrapperMocks.close).toHaveBeenCalledOnce();
+    });
+  });
+  describe('env and header values', () => {
+    const stored = {
+      name: 'gh', command: 'node', env: { GITHUB_TOKEN: 'ghp_secret', EMPTY: '' },
+    };
+    const remote = { name: 'remote', type: 'http', url: 'https://mcp.example.com/mcp', headers: { Authorization: 'Bearer tok' } };
+    const envPlaceholder = storedValuePlaceholder('gh', 'env', 'GITHUB_TOKEN');
+    const headerPlaceholder = storedValuePlaceholder('remote', 'headers', 'Authorization');
+
+    beforeEach(() => {
+      Mocked.getServer.mockImplementation(async (name: string) => (name === 'gh' ? stored : name === 'remote' ? remote : null));
+    });
+
+    test('a list and a read show each saved value as its placeholder', async () => {
+      Mocked.listServers.mockResolvedValue([stored, remote]);
+      const list = await request(buildApp()).get('/api/mcp-servers');
+      expect(list.body.servers).toEqual([
+        { ...stored, env: { GITHUB_TOKEN: envPlaceholder, EMPTY: '' } },
+        { ...remote, headers: { Authorization: headerPlaceholder } },
+      ]);
+      expect(JSON.stringify(list.body)).not.toMatch(/ghp_secret|Bearer tok/);
+      const one = await request(buildApp()).get('/api/mcp-servers/remote');
+      expect(one.body.server.headers).toEqual({ Authorization: headerPlaceholder });
+    });
+
+    test('an update echoing a placeholder keeps the value, a new value replaces it, null removes the map', async () => {
+      Mocked.updateServer.mockImplementation(async (_name: string, updates: Record<string, unknown>) => ({ ...stored, ...updates }));
+      const kept = await request(buildApp()).put('/api/mcp-servers/gh')
+        .send({ env: { GITHUB_TOKEN: envPlaceholder, MODE: 'fast' } });
+      expect(kept.status).toBe(200);
+      expect(Mocked.updateServer).toHaveBeenLastCalledWith('gh', { env: { GITHUB_TOKEN: 'ghp_secret', MODE: 'fast' } });
+      expect(kept.body.server.env).toEqual({ GITHUB_TOKEN: envPlaceholder, MODE: storedValuePlaceholder('gh', 'env', 'MODE') });
+
+      await request(buildApp()).put('/api/mcp-servers/gh').send({ env: { GITHUB_TOKEN: 'ghp_new' } });
+      expect(Mocked.updateServer).toHaveBeenLastCalledWith('gh', { env: { GITHUB_TOKEN: 'ghp_new' } });
+
+      await request(buildApp()).put('/api/mcp-servers/gh').send({ env: null, command: 'node2' });
+      expect(Mocked.updateServer).toHaveBeenLastCalledWith('gh', { env: null, command: 'node2' });
+
+      await request(buildApp()).put('/api/mcp-servers/gh').send({ command: 'node3' });
+      expect(Mocked.updateServer).toHaveBeenLastCalledWith('gh', { command: 'node3' });
+    });
+
+    test('a placeholder copies the value into a new server or a test, and one with nothing on file is a 400', async () => {
+      Mocked.validateServerConfig.mockReturnValue({ isValid: true, errors: [] });
+      Mocked.createServer.mockImplementation(async (config: Record<string, unknown>) => config);
+      const created = await request(buildApp()).post('/api/mcp-servers')
+        .send({ name: 'remote-copy', type: 'http', url: 'https://mcp.example.com/mcp', headers: { Authorization: headerPlaceholder } });
+      expect(created.status).toBe(201);
+      expect(Mocked.createServer).toHaveBeenCalledWith(expect.objectContaining({ headers: { Authorization: 'Bearer tok' } }));
+      expect(created.body.server.headers).toEqual({ Authorization: storedValuePlaceholder('remote-copy', 'headers', 'Authorization') });
+
+      await request(buildApp()).post('/api/mcp-servers/test').send({ name: 'gh', command: 'node', env: { GITHUB_TOKEN: envPlaceholder } });
+      expect(wrapperMocks.initializeClientsFromConfig).toHaveBeenCalledWith({
+        servers: [expect.objectContaining({ env: { GITHUB_TOKEN: 'ghp_secret' } })],
+      });
+
+      const gone = await request(buildApp()).put('/api/mcp-servers/gh')
+        .send({ env: { OTHER: storedValuePlaceholder('gh', 'env', 'MISSING') } });
+      expect(gone.status).toBe(400);
+      expect(gone.body.error).toMatch(/'MISSING' saved with MCP server 'gh' is not available/);
     });
   });
 });

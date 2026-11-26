@@ -1,6 +1,6 @@
 /* The filter takes what the row has left; the sort menu keeps its label; both wrap under 360px. */
 .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
-.filter, .sort { box-sizing: border-box; min-width: 0; min-height: 40px; padding: 8px 10px; border: 1px solid var(--border-color); border-radius: 10px; background: var(--bg-primary); color: var(--text-primary); font: inherit; font-size: 16px; }
+.filter, .sort { box-sizing: border-box; min-width: 0; min-height: 40px; padding: 8px 10px; border: 1px solid var(--border-color); border-radius: var(--radius-lg); background: var(--bg-primary); color: var(--text-primary); font: inherit; font-size: 16px; }
 .filter { flex: 1 1 140px; }
 .sort { flex: 0 1 auto; max-width: 100%; cursor: pointer; }
 .filter:focus-visible, .sort:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
@@ -8,5 +8,5 @@
 
 /* Touch screens (the phone) keep 40px targets and a 16px font; elsewhere the controls are toolbar-sized. */
 @media not all and (pointer: coarse) {
-  .filter, .sort { min-height: 28px; padding: 3px 8px; border-radius: 6px; font-size: var(--fs-sm); }
+  .filter, .sort { min-height: 28px; padding: 3px 8px; border-radius: var(--radius-sm); font-size: var(--fs-sm); }
 }

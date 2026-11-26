@@ -1,9 +1,9 @@
+import { DELIVERABLE_SORTS } from '@syndatis-agent/api-client';
 import { describe, expect, it } from 'vitest';
 import type * as vscode from 'vscode';
 
 import { deliverableItems } from '../../src/commands/artifacts';
 import {
-  DELIVERABLE_SORTS,
   rememberedSort,
   rememberSort,
   sortChoices,

@@ -1,10 +1,12 @@
-import { isConnectionActive, isTextConnection } from '@syndatis-agent/core/types/connection';
+import { usableTextConnections } from '@syndatis-agent/core/types/connection';
 import type { ExecutionSettings } from '@syndatis-agent/session-view';
 import React, { useEffect, useState } from 'react';
 
 import { getConnections, getSelfImprovementInfo, listProjects, startSelfImprovement, type ConnectionConfig, type ProjectWithTasks, type SelfImprovementRequest } from '../lib/api';
+import { GENERAL_PROJECT_ID } from '../lib/workspace-scope';
 
 import ExecutionSelector from './ExecutionSelector';
+import ModalBackdrop from './ModalBackdrop';
 import styles from './SelfImprovementForm.module.css';
 
 export function improvementFormError(input: SelfImprovementRequest): string | undefined {
@@ -12,6 +14,16 @@ export function improvementFormError(input: SelfImprovementRequest): string | un
   if (!input.connectionId) return 'Choose a native connection.';
   if (!input.projectId || !input.taskId) return 'Choose a project and task.';
   return undefined;
+}
+
+const samePath = (a: string | undefined, b: string): boolean =>
+  !!a && a.replace(/\/+$/, '') === b.replace(/\/+$/, '');
+
+/** The project the run is filed under at first: the one tied to the repository it improves, else General. */
+export function defaultImprovementProject(projects: ProjectWithTasks[], directory: string): ProjectWithTasks | undefined {
+  return projects.find((row) => samePath(row.defaultDirectory, directory))
+    ?? projects.find((row) => row.id === GENERAL_PROJECT_ID)
+    ?? projects[0];
 }
 
 export default function SelfImprovementForm({ onCreated, onClose }: { onCreated: (id: string) => void; onClose: () => void }) {
@@ -31,9 +43,9 @@ export default function SelfImprovementForm({ onCreated, onClose }: { onCreated:
     let alive = true;
     Promise.all([getConnections(), listProjects(), getSelfImprovementInfo()]).then(([all, registry, info]) => {
       if (!alive) return;
-      setConnections(all.filter((connection) => isTextConnection(connection) && isConnectionActive(connection)));
+      setConnections(usableTextConnections(all));
       setProjects(registry);
-      const project = registry.find((row) => row.id === 'syndatis-agent') ?? registry.find((row) => row.id === 'general') ?? registry[0];
+      const project = defaultImprovementProject(registry, info.directory);
       setProjectId(project?.id ?? '');
       setTaskId(project?.tasks[0]?.id ?? '');
       setDirectory(info.directory);
@@ -51,8 +63,8 @@ export default function SelfImprovementForm({ onCreated, onClose }: { onCreated:
     catch (err) { setError(err instanceof Error ? err.message : String(err)); }
     finally { setBusy(false); }
   };
-  return <div className="modal-backdrop" onClick={() => { if (!busy) onClose(); }}>
-    <form className={styles.form} role="dialog" aria-modal="true" aria-labelledby="improvement-title" onClick={(event) => event.stopPropagation()} onSubmit={(event) => void submit(event)}>
+  return <ModalBackdrop onDismiss={onClose} disabled={busy}>
+    <form className={styles.form} role="dialog" aria-modal="true" aria-labelledby="improvement-title" onSubmit={(event) => void submit(event)}>
       <h2 id="improvement-title">Self-improvement</h2>
       <p>Review recent sessions and improve the agent. The run stays in your session list, where you can pause or resume it.</p>
       <label>Mode<select value={mode} onChange={(event) => setMode(event.target.value as typeof mode)} disabled={busy}>
@@ -84,5 +96,5 @@ export default function SelfImprovementForm({ onCreated, onClose }: { onCreated:
       {error && <p role="alert" className={styles.error}>{error}</p>}
       <div className={styles.actions}><button type="button" disabled={busy} onClick={onClose}>Cancel</button><button type="submit" disabled={busy || !directory}>{busy ? 'Starting…' : 'Start self-improvement'}</button></div>
     </form>
-  </div>;
+  </ModalBackdrop>;
 }

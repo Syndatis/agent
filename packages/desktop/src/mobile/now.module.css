@@ -1,27 +1,28 @@
 /* The phone's home ("Now"), its tab bar, task cards and bottom sheets. */
 
-/* The palette; the tab bar sits outside .app (MobileApp draws it), so it takes it too. */
+/* The palette: the shared tokens (index.css) under the phone's names. The tab
+   bar sits outside .app (MobileApp draws it), so it takes them too. */
 .app,
 .tabbar {
-  --m-bg: #f2f4f7;
-  --m-card: #ffffff;
-  --m-ink: #15232b;
-  --m-muted: #56656f;
-  --m-faint: #8794a0;
-  --m-line: #e5e9ee;
-  --m-brand: #fd7d24;
-  --m-brand-ink: #c2550a;
-  --m-slate: #1d323e;
-  --m-run: #2a78d6;
-  --m-run-soft: #e8f1fc;
-  --m-need: #b26b00;
-  --m-need-soft: #fff2dc;
-  --m-pause: #5d6d78;
-  --m-pause-soft: #eef1f4;
-  --m-ok: #1f7a46;
-  --m-ok-soft: #e7f5ec;
-  --m-err: #b3261e;
-  --m-shadow: 0 1px 2px rgba(16, 24, 40, 0.05), 0 6px 18px rgba(16, 24, 40, 0.07);
+  --m-bg: var(--bg-app);
+  --m-card: var(--bg-primary);
+  --m-ink: var(--text-primary);
+  --m-muted: var(--text-secondary);
+  --m-faint: var(--text-muted);
+  --m-line: var(--border-color);
+  --m-brand: var(--primary);
+  --m-brand-ink: var(--primary-dark);
+  --m-slate: var(--secondary);
+  --m-run: var(--status-run);
+  --m-run-soft: var(--status-run-bg);
+  --m-need: var(--status-need);
+  --m-need-soft: var(--status-need-bg);
+  --m-pause: var(--status-pause);
+  --m-pause-soft: var(--status-pause-bg);
+  --m-ok: var(--status-ok);
+  --m-ok-soft: var(--status-ok-bg);
+  --m-err: var(--status-err);
+  --m-shadow: var(--shadow-md);
 }
 .app {
   display: flex;
@@ -127,8 +128,8 @@
 .round svg { width: 20px; height: 20px; }
 .round:active { background: rgba(255, 255, 255, 0.24); }
 .round:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
-.roundBrand { background: var(--m-brand); color: #23180f; box-shadow: 0 3px 10px rgba(253, 125, 36, 0.4); }
-.roundBrand:active { background: #ef6e17; }
+.roundBrand { background: var(--m-brand); color: var(--on-primary); box-shadow: 0 3px 10px rgba(253, 125, 36, 0.4); }
+.roundBrand:active { background: var(--primary-hover); }
 
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 10px; }
 .stat {
@@ -366,8 +367,8 @@
 .btn:active { background: var(--m-bg); }
 .btn:disabled { opacity: 0.55; }
 .btn:focus-visible { outline: 2px solid var(--m-brand); outline-offset: 2px; }
-.btnBrand { background: var(--m-brand); border-color: var(--m-brand); color: #23180f; }
-.btnBrand:active { background: #ef6e17; }
+.btnBrand { background: var(--m-brand); border-color: var(--m-brand); color: var(--on-primary); }
+.btnBrand:active { background: var(--primary-hover); }
 /* A card's buttons are its footer: one bar across the bottom edge, split by
  * hairlines, always last (an error line reads above it). */
 .card > .actions {

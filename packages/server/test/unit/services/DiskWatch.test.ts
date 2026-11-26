@@ -7,7 +7,9 @@ import express from 'express';
 import request from 'supertest';
 
 import { createDiskRouter } from '../../../src/routes/diskRoutes.js';
+import { errorHandler } from '../../../src/server/errorHandler.js';
 import { DiskWatch, sessionManagerDiskRuns, type DiskCleanupRuns } from '../../../src/services/DiskWatch.js';
+import { sessionManagerRuns } from '../../../src/services/KnowledgeConsolidation.js';
 
 vi.mock('../../../src/routes/auth.js', () => ({ requireAuth: (_req: unknown, _res: unknown, next: () => void) => next() }));
 
@@ -87,6 +89,27 @@ describe('DiskWatch', () => {
     } finally { h.close(); }
   });
 
+  test('"Clean up now" on a low disk starts one cleanup, also when asked twice at once', async () => {
+    const h = harness();
+    try {
+      const [first, second] = await Promise.allSettled([h.watch.cleanupNow(), h.watch.cleanupNow()]);
+      expect(h.runs.start).toHaveBeenCalledTimes(1);
+      expect(first).toMatchObject({ status: 'fulfilled', value: { trigger: 'manual', sessionId: 'wf_1' } });
+      expect(second).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: expect.stringMatching(/already running/) }) });
+      // A scheduled check meanwhile starts nothing beside it.
+      await h.watch.check();
+      expect(h.runs.start).toHaveBeenCalledTimes(1);
+    } finally { h.close(); }
+  });
+
+  test('a check and "Clean up now" at the same moment start one cleanup between them', async () => {
+    const h = harness();
+    try {
+      await Promise.allSettled([h.watch.check(), h.watch.cleanupNow()]);
+      expect(h.runs.start).toHaveBeenCalledTimes(1);
+    } finally { h.close(); }
+  });
+
   test('a cleanup that cannot start says why, and its record survives a restart', async () => {
     const h = harness({ connection: { error: 'The connection is deactivated.' } });
     try {
@@ -106,19 +129,33 @@ describe('/api/disk', () => {
     app.use(express.json());
     app.use('/api/disk', createDiskRouter(h.watch, async (patch) => {
       if ((patch as { thresholdPercent?: number }).thresholdPercent === 90) throw new Error("Disk setting 'thresholdPercent' must be a number from 0.1 to 50.");
+      if ((patch as { thresholdPercent?: number }).thresholdPercent === 7) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
       saved.push(patch);
       return { ...DEFAULT_DISK_CONFIG };
     }));
+    app.use(errorHandler);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       expect((await request(app).post('/api/disk/check')).body.disks[0]).toMatchObject({ low: false });
-      expect((await request(app).put('/api/disk/config').send({ thresholdPercent: 90 })).status).toBe(400);
+      expect((await request(app).put('/api/disk/config').send({ thresholdPercent: 90 })).body).toEqual({ error: "Disk setting 'thresholdPercent' must be a number from 0.1 to 50." });
+      // A setting it could not write is the server's failure, not the request's.
+      expect((await request(app).put('/api/disk/config').send({ thresholdPercent: 7 })).status).toBe(507);
       expect((await request(app).put('/api/disk/config').send({ thresholdPercent: 8 })).status).toBe(200);
       expect(saved).toEqual([{ thresholdPercent: 8 }]);
       expect((await request(app).post('/api/disk/cleanup').send({})).status).toBe(201);
-      expect((await request(app).post('/api/disk/cleanup').send({})).status).toBe(409);
+      expect((await request(app).post('/api/disk/cleanup').send({})).body).toEqual({ error: 'A disk cleanup is already running.' });
       expect((await request(app).post('/api/disk/cleanup').send({ device: 7 })).status).toBe(400);
     } finally { h.close(); }
   });
+});
+
+test('the consolidation pass refuses a CLI connection too', async () => {
+  const get = vi.spyOn(ConnectionService, 'getConnection').mockImplementation(async (id) => (
+    id === 'cli' ? { id, name: 'Codex', provider: 'codex' } : { id, name: 'Text', provider: 'openai' }) as never);
+  const runs = sessionManagerRuns({ createWorkflowSession: vi.fn(), getSession: () => null });
+  expect(await runs.resolveConnection('cli')).toEqual({ error: "The connection 'Codex' runs a CLI and cannot run the consolidation workflow: pick a text connection." });
+  expect(await runs.resolveConnection('text')).toEqual({ id: 'text' });
+  get.mockRestore();
 });
 
 test('a cleanup is never started on a CLI connection: a workflow cannot run on one', async () => {

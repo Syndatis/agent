@@ -1,7 +1,7 @@
 import fs from 'fs';
 import { Readable } from 'stream';
 
-import OpenAI from 'openai';
+import OpenAI, { toFile } from 'openai';
 
 import {
   BaseSpeechToText,
@@ -15,6 +15,8 @@ import {
   TTSOptions,
   SynthesisResult
 } from '../SpeechInterfaces.js';
+
+import { audioExtension, audioMimeType } from './audio-mime.js';
 
 /**
 * OpenAI Speech-to-Text provider implementation
@@ -56,41 +58,7 @@ export class OpenAISpeechToText extends BaseSpeechToText {
    * @returns Transcription result
    */
   async transcribe(audioFilePath: string, options?: STTOptions): Promise<TranscriptionResult> {
-    try {
-      // Create a readable stream from the file
-      const file = fs.createReadStream(audioFilePath);
-      
-      // Prepare the transcription parameters
-      const transcriptionParams: OpenAI.Audio.TranscriptionCreateParams = {
-        file: file,
-        model: options?.model || this.config.defaultModel || 'whisper-1',
-        response_format: 'json',
-        temperature: 0
-      };
-      
-      // Add optional parameters if provided
-      if (options?.language || this.config.defaultLanguage) {
-        transcriptionParams.language = options?.language || this.config.defaultLanguage;
-      }
-      
-      // Add prompt from speech contexts if provided
-      if (options?.speechContexts && options.speechContexts.length > 0) {
-        transcriptionParams.prompt = options.speechContexts.map(ctx => ctx.phrases.join(' ')).join(' ');
-      }
-      
-      // Perform the transcription with retry logic
-      const response = await this.withRetry(async () => {
-        return await this.openai.audio.transcriptions.create(transcriptionParams);
-      });
-      
-      // Map OpenAI API response to TranscriptionResult format
-      return {
-        text: response.text,
-        confidence: undefined // OpenAI doesn't provide confidence scores
-      };
-    } catch (error) {
-      throw new Error(`OpenAI transcription failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
+    return this.transcribeBuffer(await fs.promises.readFile(audioFilePath), audioMimeType(audioFilePath), options);
   }
   
   /**
@@ -105,8 +73,10 @@ export class OpenAISpeechToText extends BaseSpeechToText {
       // For Node.js, we need to create a file-like object that the OpenAI library can work with
       // We'll create a temporary file and then read it as a stream
       // Prepare the transcription parameters with the buffer as a file stream
+      // A named file: the API tells the format by the file name's extension.
+      const file = await toFile(audioBuffer, `audio.${audioExtension(mimeType)}`, { type: mimeType });
       const transcriptionParams: OpenAI.Audio.TranscriptionCreateParams = {
-        file: new Blob([new Uint8Array(audioBuffer)], { type: mimeType }) as any,
+        file,
         model: options?.model || this.config.defaultModel || 'whisper-1',
         response_format: 'json',
         temperature: 0
@@ -135,26 +105,6 @@ export class OpenAISpeechToText extends BaseSpeechToText {
     } catch (error) {
       throw new Error(`OpenAI transcription from buffer failed: ${error instanceof Error ? error.message : String(error)}`);
     }
-  }
-  
-  /**
-   * Get file extension from MIME type
-   * @param mimeType - MIME type of the audio file
-   * @returns File extension
-   */
-  private getFileExtension(mimeType: string): string {
-    const mimeToExtension: Record<string, string> = {
-      'audio/wav': 'wav',
-      'audio/x-wav': 'wav',
-      'audio/mp3': 'mp3',
-      'audio/mpeg': 'mp3',
-      'audio/flac': 'flac',
-      'audio/ogg': 'ogg',
-      'audio/webm': 'webm',
-      'audio/aac': 'aac'
-    };
-    
-    return mimeToExtension[mimeType] || 'tmp';
   }
 }
 
@@ -294,21 +244,3 @@ export class OpenAITextToSpeech extends BaseTextToSpeech {
     return Math.min(Math.max(rate, 0.25), 4.0);
   }
 }
-
-// File interface for browser-like environments
-interface File {
-  readonly size: number;
-  readonly type: string;
-  readonly name: string;
-  arrayBuffer(): Promise<ArrayBuffer>;
-  slice(start?: number, end?: number, contentType?: string): Blob;
-  stream(): ReadableStream;
-  text(): Promise<string>;
-}
-
-// Simple File constructor for Node.js environments
-declare const File: {
-  new (bits: BlobPart[], name: string, options?: FilePropertyBag): File;
-};
-
-type BlobPart = BufferSource | Blob | string;

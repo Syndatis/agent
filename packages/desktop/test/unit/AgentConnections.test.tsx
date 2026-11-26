@@ -237,7 +237,8 @@ describe('ConnectionForm for a CLI connection', () => {
     await waitFor(() => expect(onSave).toHaveBeenCalled());
     const saved = onSave.mock.calls[0][0] as Record<string, unknown>;
     expect(saved).toEqual({
-      id: expect.stringMatching(/^my-claude-/),
+      // A new connection goes without an id: the server makes one.
+      id: '',
       name: 'My Claude',
       provider: 'claude-code',
       model: 'haiku',

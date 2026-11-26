@@ -23,7 +23,7 @@ const reasoningOnly = () => stream([{ reasoning_content: 'thinking about it '.re
 /** An executor whose provider answers with `replies` in order, recording each request's messages. */
 function scripted(replies: unknown[], resultWords = 20) {
   const executor = new OpenAILLMExecutor('http://127.0.0.1:1/v1', 'test-key');
-  (executor as any).MAX_RETRIES = 0;
+  executor.setRetryPolicy({ maxRetries: 0, initialDelay: 0, maxDelay: 0, backoffMultiplier: 1, useJitter: false });
   (executor as any).streamStallTimeoutMs = 60_000;
   (executor as any).streamFirstChunkTimeoutMs = 60_000;
   executor.setAutoPerformTool(true);

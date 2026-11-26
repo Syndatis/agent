@@ -17,6 +17,7 @@ import {
   type ModelProvider,
   type PersonaConfig,
 } from '../api/types';
+import { errorText, showError } from '../log';
 import type { ServerLink } from '../server-link';
 import { describeMcpTest } from '../webview/forms/mcp-fields';
 
@@ -118,8 +119,17 @@ export class FormPanel {
   private async onMessage(msg: unknown): Promise<void> {
     if (typeof msg !== 'object' || msg === null || !('type' in msg)) return;
     const message = msg as { type: string; [k: string]: unknown };
-    const client = this.link.client;
-    if (!client) return;
+    if (message.type === 'cancel') {
+      this.panel.dispose();
+      return;
+    }
+    // The webview has already shown "Saving…" / "Testing…": with the link
+    // down, it is told why nothing happened rather than left waiting.
+    const client = this.link.client ?? (message.type === 'ready' ? undefined : await this.link.requireClient());
+    if (!client) {
+      this.refuse(message.type, `not connected to the server (${this.link.current.status})`);
+      return;
+    }
 
     switch (message.type) {
       case 'ready':
@@ -145,11 +155,23 @@ export class FormPanel {
           provider: string;
           baseUrl?: string;
           apiKey?: string;
+          connectionId?: string;
         });
         return;
+    }
+  }
 
-      case 'cancel':
-        this.panel.dispose();
+  /** Answer a webview request that cannot be sent, in the shape the webview waits for. */
+  private refuse(type: string, reason: string): void {
+    switch (type) {
+      case 'save':
+        this.post({ type: 'saveFailed', message: `Could not save: ${reason}.` });
+        return;
+      case 'test':
+        this.post({ type: 'testResult', ok: false, message: `Could not test: ${reason}.` });
+        return;
+      case 'fetchModels':
+        this.post({ type: 'models', error: reason });
         return;
     }
   }
@@ -220,9 +242,8 @@ export class FormPanel {
       vscode.window.showInformationMessage(`Saved ${label(this.kind)} “${nameOf(value)}”.`);
       this.panel.dispose();
     } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
-      this.post({ type: 'saveFailed', message: detail });
-      vscode.window.showErrorMessage(`Syndatis: could not save — ${detail}`);
+      this.post({ type: 'saveFailed', message: errorText(err) });
+      showError('save', err);
     }
   }
 
@@ -244,17 +265,13 @@ export class FormPanel {
         this.post({ type: 'testResult', ok: result.ok, message: describeMcpTest(result) });
       }
     } catch (err) {
-      this.post({
-        type: 'testResult',
-        ok: false,
-        message: err instanceof Error ? err.message : String(err),
-      });
+      this.post({ type: 'testResult', ok: false, message: errorText(err) });
     }
   }
 
   private async fetchModels(
     client: SyndatisClient,
-    req: { provider: string; baseUrl?: string; apiKey?: string },
+    req: { provider: string; baseUrl?: string; apiKey?: string; connectionId?: string },
   ): Promise<void> {
     if (!MODEL_LISTING_PROVIDERS.includes(req.provider as ModelProvider)) {
       this.post({
@@ -264,16 +281,15 @@ export class FormPanel {
       return;
     }
     try {
+      // A saved connection is named by `connectionId`: the server uses the key it holds.
       const models = await client.fetchModels(req.provider as ModelProvider, {
         baseUrl: req.baseUrl,
         providerApiKey: req.apiKey,
+        connectionId: req.connectionId,
       });
       this.post({ type: 'models', models: models.map((m) => m.id) });
     } catch (err) {
-      this.post({
-        type: 'models',
-        error: err instanceof Error ? err.message : String(err),
-      });
+      this.post({ type: 'models', error: errorText(err) });
     }
   }
 

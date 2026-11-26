@@ -1,4 +1,4 @@
-import type { TodoElement, TodoNote, TodoSnapshot } from '../../src/api/todo-types';
+import type { TodoElement, TodoNote, TodoSnapshot } from '../../src/api/types';
 
 const actor = { kind: 'agent' as const, id: 'a1', label: 'Coder' };
 

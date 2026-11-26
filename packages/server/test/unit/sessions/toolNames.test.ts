@@ -1,7 +1,7 @@
 /**
- * A chat has one tool per name. A chat that had attached Serena next to the
- * code-structure plugin was rebuilt after a restart with two `find_symbol`
- * tools, and the gateway refused every turn ("duplicate tool name").
+ * A chat has one tool per name: an MCP server whose tool has a plugin tool's
+ * name (`find_symbol`) must not add it twice when the chat is rebuilt, since
+ * gateways refuse a request with a duplicate tool name.
  */
 import { ConnectionService } from '@syndatis-agent/core/services';
 
@@ -12,6 +12,7 @@ const tool = (name: string, from: string) => ({ name, description: from, paramet
 vi.mock('@syndatis-agent/core/services', () => ({
   ConnectionService: { getConnection: vi.fn(), createExecutor: vi.fn(), getDefaultConnectionId: vi.fn() },
   ConnectionInactiveError: class extends Error {},
+  McpService: { readServers: () => [] },
   getWorkspaceRegistry: () => ({
     resolveScope: (scope?: { projectId?: string; taskId?: string }) => ({ projectId: scope?.projectId ?? 'general', taskId: scope?.taskId ?? 'general:default' }),
     getProject: (id: string) => ({ id, name: id }),

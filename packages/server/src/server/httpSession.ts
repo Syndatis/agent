@@ -37,6 +37,9 @@ export function configureHttpSession(
     cookie: {
       secure: env.NODE_ENV === 'production',
       httpOnly: true,
+      // Strict would not help: SameSite compares sites, and every port of one
+      // host is the same site. requireAuth refuses a cookie-only write from
+      // another site or port instead (`crossSiteRefusal`).
       sameSite: 'lax',
       maxAge: 1000 * 60 * 60 * 24 * 7,
     },

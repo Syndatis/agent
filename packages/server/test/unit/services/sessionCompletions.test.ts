@@ -26,6 +26,23 @@ test('completion timestamps are stable across duplicate coding done events and r
   expect(state.finishedAt).toBe(new Date(5000).toISOString());
 });
 
+test('a stopped or paused turn, or one a restart cut off, is no completion', () => {
+  let state: CompletionState = { seq: 0, running: false, error: false };
+  const event = (seq: number, type: string, data: Record<string, unknown> = {}) => {
+    state = completionEvent(state, seq, { type, data, timestamp: new Date(seq * 1000).toISOString() });
+  };
+  event(1, 'message_user');
+  event(2, 'turn_ended', { status: 'error', stopped: true });
+  expect(state.finishedAt).toBeUndefined();
+  expect(state.running).toBe(false);
+  event(3, 'message_user');
+  event(4, 'done', { status: 'idle', stopped: true });
+  expect(state.finishedAt).toBeUndefined();
+  event(5, 'message_user');
+  event(6, 'done', { status: 'idle' });
+  expect(state.finishedAt).toBe(new Date(6000).toISOString());
+});
+
 test('persisted completions survive closing the store and are separate from metadata updates', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'completion-'));
   let store = new ChatHistoryStore(join(dir, 'chat.db'));

@@ -5,8 +5,11 @@ import Person from '@mui/icons-material/Person';
 import Settings from '@mui/icons-material/Settings';
 import { PersonaConfig } from '@syndatis-agent/core/services/PersonaService';
 import { ConnectionConfig } from '@syndatis-agent/core/types/connection';
-import React, { useState } from 'react';
+import React from 'react';
 
+import { useBusyIds } from '../hooks/useBusyIds';
+
+import EntityList from './EntityList';
 import styles from './PersonaList.module.css';
 
 export interface PersonaListProps {
@@ -17,7 +20,9 @@ export interface PersonaListProps {
   onDuplicate: (personaId: string) => Promise<void>;
   onCreateNew: () => void;
   isLoading?: boolean;
+  /** A failed load or action, shown over the list. */
   error?: string | null;
+  onDismissError?: () => void;
 }
 
 const PersonaList: React.FC<PersonaListProps> = ({
@@ -29,50 +34,16 @@ const PersonaList: React.FC<PersonaListProps> = ({
   onCreateNew,
   isLoading = false,
   error = null,
+  onDismissError,
 }) => {
-  const [deletingPersonas, setDeletingPersonas] = useState<Set<string>>(new Set());
-  const [duplicatingPersonas, setDuplicatingPersonas] = useState<Set<string>>(new Set());
+  const deleting = useBusyIds();
+  const duplicating = useBusyIds();
+  const shown = personas.filter((persona) => persona && persona.id);
 
-  const handleDeletePersona = async (personaId: string) => {
-    const persona = personas.find((p) => p.id === personaId);
-    if (!persona) return;
-
-    const confirmDelete = window.confirm(
-      `Are you sure you want to delete "${persona.name}"? This action cannot be undone.`,
-    );
-    if (!confirmDelete) return;
-
-    setDeletingPersonas((prev) => new Set(prev).add(personaId));
-    try {
-      await onDelete(personaId);
-    } catch (err) {
-      console.error('Failed to delete persona:', err);
-      alert('Failed to delete persona. Please try again.');
-    } finally {
-      setDeletingPersonas((prev) => {
-        const newSet = new Set(prev);
-        newSet.delete(personaId);
-        return newSet;
-      });
-    }
-  };
-
-  const handleDuplicatePersona = async (personaId: string) => {
-    if (duplicatingPersonas.has(personaId)) return;
-
-    setDuplicatingPersonas((prev) => new Set(prev).add(personaId));
-    try {
-      await onDuplicate(personaId);
-    } catch (err) {
-      console.error('Failed to duplicate persona:', err);
-      alert('Failed to duplicate persona. Please try again.');
-    } finally {
-      setDuplicatingPersonas((prev) => {
-        const newSet = new Set(prev);
-        newSet.delete(personaId);
-        return newSet;
-      });
-    }
+  const handleDeletePersona = (persona: PersonaConfig) => {
+    if (deleting.has(persona.id)) return;
+    if (!window.confirm(`Are you sure you want to delete "${persona.name}"? This action cannot be undone.`)) return;
+    void deleting.run(persona.id, () => onDelete(persona.id));
   };
 
   const getConnectionInfo = (persona: PersonaConfig) => {
@@ -95,49 +66,26 @@ const PersonaList: React.FC<PersonaListProps> = ({
   const getPersonaTypeColor = (persona: PersonaConfig) =>
     hasTools(persona) ? styles.personaTypeTool : styles.personaTypeStandard;
 
-  if (isLoading) {
-    return (
-      <div className={styles.container}>
-        <div className={styles.loading}>Loading personas...</div>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className={styles.container}>
-        <div className={styles.error}>{error}</div>
-      </div>
-    );
-  }
-
   return (
-    <div className={styles.container}>
-      <div className={styles.header}>
-        <h2 className={styles.title}>Personas</h2>
-        <button onClick={onCreateNew} className={styles.createButton} disabled={isLoading}>
-          + New Persona
-        </button>
-      </div>
-
-      {personas.length === 0 ? (
-        <div className={styles.emptyState}>
-          <div className={styles.emptyStateIcon}>
-            <Person style={{ fontSize: 48 }} />
-          </div>
-          <h3 className={styles.emptyStateTitle}>No personas yet</h3>
-          <p className={styles.emptyStateDescription}>
-            Create your first persona to get started with AI assistants.
-          </p>
-          <button onClick={onCreateNew} className={styles.emptyStateButton}>
-            Create Persona
-          </button>
-        </div>
-      ) : (
+    <EntityList
+      styles={styles}
+      title="Personas"
+      createLabel="+ New Persona"
+      onCreateNew={onCreateNew}
+      loading={isLoading}
+      loadingLabel="Loading personas..."
+      error={error}
+      onDismissError={onDismissError}
+      empty={shown.length === 0}
+      emptyState={{
+        icon: <Person style={{ fontSize: 48 }} />,
+        title: 'No personas yet',
+        description: 'Create your first persona to get started with AI assistants.',
+        buttonLabel: 'Create Persona',
+      }}
+    >
         <div className={styles.personaList}>
-          {personas
-            .filter((persona) => persona && persona.id)
-            .map((persona) => {
+          {shown.map((persona) => {
               const connection = getConnectionInfo(persona);
               const personaType = getPersonaType(persona);
 
@@ -171,24 +119,24 @@ const PersonaList: React.FC<PersonaListProps> = ({
                         <Edit fontSize="small" />
                       </button>
                       <button
-                        onClick={() => handleDuplicatePersona(persona.id)}
-                        disabled={duplicatingPersonas.has(persona.id)}
+                        onClick={() => void duplicating.run(persona.id, () => onDuplicate(persona.id))}
+                        disabled={duplicating.has(persona.id)}
                         className={styles.actionButton}
                         title="Duplicate persona"
                       >
-                        {duplicatingPersonas.has(persona.id) ? (
+                        {duplicating.has(persona.id) ? (
                           '...'
                         ) : (
                           <ContentCopy fontSize="small" />
                         )}
                       </button>
                       <button
-                        onClick={() => handleDeletePersona(persona.id)}
-                        disabled={deletingPersonas.has(persona.id)}
+                        onClick={() => handleDeletePersona(persona)}
+                        disabled={deleting.has(persona.id)}
                         className={`${styles.actionButton} ${styles.deleteButton}`}
                         title="Delete persona"
                       >
-                        {deletingPersonas.has(persona.id) ? '...' : <Delete fontSize="small" />}
+                        {deleting.has(persona.id) ? '...' : <Delete fontSize="small" />}
                       </button>
                     </div>
                   </div>
@@ -251,8 +199,7 @@ const PersonaList: React.FC<PersonaListProps> = ({
               );
             })}
         </div>
-      )}
-    </div>
+    </EntityList>
   );
 };
 

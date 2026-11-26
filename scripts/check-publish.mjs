@@ -1,46 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gunzipSync } from 'node:zlib';
 
-function listTarGz(archivePath) {
-  const archive = gunzipSync(readFileSync(archivePath));
-  const files = [];
-  for (let offset = 0; offset + 512 <= archive.length;) {
-    const header = archive.subarray(offset, offset + 512);
-    if (header.every((byte) => byte === 0)) break;
-    const readText = (start, length) =>
-      header.subarray(start, start + length).toString('utf8').replace(/\0.*$/, '');
-    const name = readText(0, 100);
-    const prefix = readText(345, 155);
-    const size = Number.parseInt(readText(124, 12).trim() || '0', 8);
-    files.push(prefix ? `${prefix}/${name}` : name);
-    offset += 512 + Math.ceil(size / 512) * 512;
-  }
-  return files;
-}
-
-function readTarGzFile(archivePath, target) {
-  const archive = gunzipSync(readFileSync(archivePath));
-  for (let offset = 0; offset + 512 <= archive.length;) {
-    const header = archive.subarray(offset, offset + 512);
-    if (header.every((byte) => byte === 0)) break;
-    const readText = (start, length) =>
-      header.subarray(start, start + length).toString('utf8').replace(/\0.*$/, '');
-    const name = readText(0, 100);
-    const prefix = readText(345, 155);
-    const fullName = prefix ? `${prefix}/${name}` : name;
-    const size = Number.parseInt(readText(124, 12).trim() || '0', 8);
-    const contentOffset = offset + 512;
-    if (fullName === target) {
-      return archive.subarray(contentOffset, contentOffset + size).toString('utf8');
-    }
-    offset = contentOffset + Math.ceil(size / 512) * 512;
-  }
-  return null;
-}
+import { isApplication, isProprietary, licenseFailures, listPackages, readTarGz } from './lib/workspace-packages.mjs';
 
 function workspaceDependencies(manifest) {
   const unresolved = [];
@@ -91,37 +55,25 @@ function packedTargetExists(files, target) {
 }
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const packageRoot = path.join(root, 'packages');
-const packageDirs = readdirSync(packageRoot, { withFileTypes: true })
-  .filter((entry) => entry.isDirectory())
-  .map((entry) => path.join(packageRoot, entry.name))
-  .filter((dir) => {
-    try { readFileSync(path.join(dir, 'package.json')); return true; } catch { return false; }
-  });
 
 const failures = [];
 const packed = [];
-for (const dir of packageDirs) {
-  const manifest = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8'));
-  const relative = path.relative(root, dir);
-  const proprietary = manifest.name === '@syndatis-agent/syndatis';
-
-  if (proprietary) {
-    if (manifest.private !== true) failures.push(`${relative}: proprietary package must be private`);
-    if (manifest.license !== 'UNLICENSED') failures.push(`${relative}: proprietary package must be UNLICENSED`);
+const skipped = [];
+for (const pkg of listPackages(root)) {
+  const { dir, manifest, relative } = pkg;
+  failures.push(...licenseFailures(pkg));
+  if (isProprietary(pkg)) continue;
+  // An application ships as its own bundle; marked private, npm never takes it.
+  if (isApplication(pkg) && manifest.private === true) {
+    skipped.push(manifest.name);
     continue;
   }
 
-  if (manifest.license !== 'MIT') failures.push(`${relative}: publishable package must use MIT`);
-  if (manifest.private === true) failures.push(`${relative}: publishable package must not be private`);
-
   // A VS Code extension ships as a .vsix built by vsce, never through npm, so
   // `pnpm pack` and an npm `files` allowlist say nothing about what it
-  // distributes. Worse, vsce refuses to package at all when a `files`
-  // property coexists with .vscodeignore — which is exactly how the
-  // extension went unpackageable for weeks while this gate stayed green.
-  // Validate it with the tool that produces its artifact instead, applying
-  // the same forbidden-file rules to that listing.
+  // distributes, and vsce refuses to package at all when a `files` property
+  // coexists with .vscodeignore. Validate it with the tool that produces its
+  // artifact instead, applying the same forbidden-file rules to that listing.
   if (typeof manifest.engines?.vscode === 'string') {
     if (Array.isArray(manifest.files)) {
       failures.push(`${relative}: a VS Code extension must not declare npm "files" — vsce refuses to package alongside .vscodeignore`);
@@ -177,12 +129,11 @@ for (const dir of packageDirs) {
       );
       const archive = readdirSync(packDir).find((file) => file.endsWith('.tgz'));
       if (!archive) throw new Error('pnpm pack produced no archive');
-      const archivePath = path.join(packDir, archive);
-      const files = listTarGz(archivePath)
-        .map((file) => file.replace(/^package\//, ''));
-      const packedManifestText = readTarGzFile(archivePath, 'package/package.json');
-      if (!packedManifestText) throw new Error('pack omitted package.json');
-      const packedManifest = JSON.parse(packedManifestText);
+      const contents = readTarGz(path.join(packDir, archive));
+      const files = [...contents.keys()].map((file) => file.replace(/^package\//, ''));
+      const packedManifestBytes = contents.get('package/package.json');
+      if (!packedManifestBytes) throw new Error('pack omitted package.json');
+      const packedManifest = JSON.parse(packedManifestBytes.toString('utf8'));
       const unresolved = workspaceDependencies(packedManifest);
       if (unresolved.length > 0) {
         failures.push(`${relative}: packed manifest contains unresolved workspace dependencies: ${unresolved.join(', ')}`);
@@ -223,6 +174,9 @@ if (failures.length > 0) {
   console.error('Publish checks failed:\n' + failures.map((failure) => `- ${failure}`).join('\n'));
   process.exitCode = 1;
 } else {
-  console.log(`Publish checks passed (${packed.length} publishable packages; proprietary package excluded).`);
+  console.log(
+    `Publish checks passed (${packed.length} publishable packages; proprietary package excluded`
+      + `${skipped.length ? `; private applications not packed: ${skipped.join(', ')}` : ''}).`,
+  );
   for (const line of packed) console.log(`- ${line}`);
 }

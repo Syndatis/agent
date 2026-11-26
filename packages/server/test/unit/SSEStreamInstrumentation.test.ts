@@ -127,6 +127,25 @@ describe('SSEStreamInstrumentation replay buffer', () => {
     expect(parseFrames(res.writes)).toEqual([{ id: 2, type: 'subworkflow_tool_call' }]);
   });
 
+  test('an event without a time is stamped as it is recorded, so a replay shows when it happened', () => {
+    vi.useFakeTimers({ now: new Date('2026-11-26T10:00:00.000Z') });
+    try {
+      const sse = new SSEStreamInstrumentation();
+      sse.emit(ev('state_changed', { toState: 'a' }));
+      vi.setSystemTime(new Date('2026-11-26T10:05:00.000Z'));
+      sse.emitToClient('run', ev('state_changed', { toState: 'b' }));
+      sse.emitToClient('run', { type: 'notice', data: {}, timestamp: '2026-11-25T09:00:00.000Z' });
+      sse.emitToClient('run', ev('token', { delta: 'x' }));
+      expect(sse.exportLog().map(({ event }) => event.timestamp)).toEqual([
+        '2026-11-26T10:00:00.000Z',
+        '2026-11-26T10:05:00.000Z',
+        '2026-11-25T09:00:00.000Z',
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test('emitToAll records the event once, not once per client', () => {
     const sse = new SSEStreamInstrumentation();
     const a = fakeRes();
@@ -187,3 +206,70 @@ describe('SSEStreamInstrumentation replay buffer', () => {
     expect(buffered).toEqual(['t7', 't8', 't9', 't10', 't11']);
   });
 });
+
+describe('SSEStreamInstrumentation: clients that leave', () => {
+  /** A response whose connection can be dropped, as Node reports it: `destroyed`, a `close` event, and a `write` that returns false instead of throwing. */
+  function droppableRes() {
+    const handlers: Array<() => void> = [];
+    const res = {
+      writes: [] as string[],
+      destroyed: false,
+      writableEnded: false,
+      write(chunk: string) { if (!res.destroyed) res.writes.push(chunk); return !res.destroyed; },
+      once(event: string, fn: () => void) { if (event === 'close') handlers.push(fn); },
+      drop() { res.destroyed = true; for (const fn of handlers.splice(0)) fn(); },
+    };
+    return res;
+  }
+
+  test('a response already closed is not registered', async () => {
+    const sse = new SSEStreamInstrumentation();
+    const res = droppableRes();
+    res.drop();
+    await sse.registerClient('s', res, { replayFilter: () => true });
+    expect(sse.clientCount('s')).toBe(0);
+  });
+
+  test('a client is removed when its connection closes', async () => {
+    const sse = new SSEStreamInstrumentation();
+    const res = droppableRes();
+    await sse.registerClient('s', res);
+    expect(sse.clientCount('s')).toBe(1);
+    res.drop();
+    expect(sse.clientCount('s')).toBe(0);
+  });
+
+  test('a destroyed socket counts as gone even though write does not throw', async () => {
+    const sse = new SSEStreamInstrumentation();
+    const res = droppableRes();
+    await sse.registerClient('s', res);
+    res.destroyed = true; // no close event delivered
+    sse.emitToClient('s', ev('subworkflow_tool_call', { id: 't1' }));
+    expect(sse.clientCount('s')).toBe(0);
+  });
+
+  test('a client that leaves while stored events are being read is dropped', async () => {
+    const sse = new SSEStreamInstrumentation(2);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    sse.attachJournal({
+      record: () => {},
+      readOlder: async (after, before) => {
+        await gate;
+        const out: Array<{ seq: number; event: any }> = [];
+        for (let seq = after + 1; seq < before; seq++) out.push({ seq, event: ev('subworkflow_tool_call', { id: `t${seq}` }) });
+        return out;
+      },
+    });
+    for (let i = 0; i < 6; i++) sse.emitToClient('s', ev('subworkflow_tool_call', { id: `t${i}` }));
+    sse.markPersisted(6);
+    const res = droppableRes();
+    const replay = sse.registerClient('s', res, { replayFilter: () => true });
+    res.drop();
+    release();
+    await replay;
+    expect(sse.clientCount('s')).toBe(0);
+    expect(res.writes).toHaveLength(0);
+  });
+});
+

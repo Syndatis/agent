@@ -4,9 +4,8 @@
  * The streaming watchdog gives a local model minutes before the first token,
  * because prefill on a large context genuinely takes that long on consumer
  * hardware. A hosted gateway gets no such benefit of the doubt: one that has
- * sent nothing for two minutes is not prefilling, it is down — and waiting ten
- * minutes for it, three times over, is how a dead provider once held a chat
- * for half an hour with nothing on screen.
+ * sent nothing for two minutes is not prefilling, it is down, and every minute
+ * waited on it is a minute of a blank turn.
  *
  * Local means loopback, a private or link-local address, a bare host name, or
  * a name under a LAN-only suffix. Anything that cannot be parsed is treated

@@ -7,20 +7,18 @@
  * waits for the login to leave `waiting`, cancelling it on the server when
  * the user cancels here.
  */
-import type { AgentLogin, AgentStatusReport } from '@syndatis-agent/session-view';
+import { agentName, type AgentLogin, type AgentStatusReport } from '@syndatis-agent/session-view';
 import * as vscode from 'vscode';
 
 import type { ConnectionConfig } from '../api/types';
+import { showError } from '../log';
 import type { ServerLink } from '../server-link';
+import { isCodingProvider } from '../session-capabilities';
 
-import { agentName, openLink } from './session-actions';
+import { openLink } from './session-actions';
 
 const LOGIN_POLL_MS = 2_000;
 const LOGIN_TIMEOUT_MS = 10 * 60_000;
-
-export function isAgentProvider(provider: string | undefined): provider is 'claude-code' | 'codex' {
-  return provider === 'claude-code' || provider === 'codex';
-}
 
 /** The status as lines: the binary, the account, each usage window. */
 export function describeAgentStatus(report: AgentStatusReport): string[] {
@@ -51,7 +49,7 @@ export function describeAgentStatus(report: AgentStatusReport): string[] {
 export async function showAgentStatus(link: ServerLink, connection: ConnectionConfig | undefined): Promise<void> {
   const client = await link.requireClient();
   if (!client || !connection) return;
-  if (!isAgentProvider(connection.provider)) {
+  if (!isCodingProvider(connection.provider)) {
     vscode.window.showInformationMessage(`“${connection.name}” is not a Claude Code or Codex connection.`);
     return;
   }
@@ -143,7 +141,3 @@ async function signIn(link: ServerLink, connection: ConnectionConfig, existing?:
   }
 }
 
-function showError(action: string, err: unknown): void {
-  const detail = err instanceof Error ? err.message : String(err);
-  vscode.window.showErrorMessage(`Syndatis: could not ${action} — ${detail}`);
-}

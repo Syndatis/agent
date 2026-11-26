@@ -2,10 +2,11 @@ import type { HookCallback, Options, PreToolUseHookInput } from '@anthropic-ai/c
 import { guidelineNotice, withGuidelines, type GuidedInstruction } from '@syndatis-agent/core/agents/delegation-guidelines';
 import { runWithSessionContext } from '@syndatis-agent/core/lib/session-context';
 import type { SubagentHost, SubagentNotice } from '@syndatis-agent/core/lib/subagent-host';
-import { SkillContext } from '@syndatis-agent/core/plugins/builtin/knowledge-base/skills-context';
+import { renderRepoSkillCatalogue, SkillContext } from '@syndatis-agent/core/plugins/builtin/knowledge-base/skills-context';
 import { renderSkillCatalogue, skillCatalogue } from '@syndatis-agent/core/plugins/builtin/knowledge-base/skills-selection';
-import { runWithWorkspaceScope } from '@syndatis-agent/core/services';
+import { runWithWorkspaceScope, settleWithin } from '@syndatis-agent/core/services';
 import { getKnowledgeConfig, openKnowledgeBase, type KnowledgeAccess, type KnowledgeBase } from '@syndatis-agent/core/services/knowledge/index';
+import { approvedRepoSkills } from '@syndatis-agent/core/services/repo-skills/index';
 import type { WorkspaceScope } from '@syndatis-agent/core/services/workspace/index';
 
 import { KNOWLEDGE_MCP_NAME } from '../KnowledgeMcpBridge.js';
@@ -34,7 +35,7 @@ const BRIEFING_BUDGET_MS = 75_000;
 type AskModel = NonNullable<SubagentHost['askModel']>;
 type OpenKnowledge = () => Promise<KnowledgeAccess>;
 
-export interface SubagentBriefingOptions {
+interface SubagentBriefingOptions {
   /** What every subagent is told, once, at its start: the rules and the knowledge instructions. */
   context: string;
   scope: WorkspaceScope;
@@ -53,19 +54,14 @@ export interface SubagentBriefingOptions {
   budgetMs?: number;
 }
 
-export interface SubagentBrief {
+interface SubagentBrief {
   prompt: string;
   notes: SubagentNotice[];
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+/** A plain object (not an array, not null). */
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function within<T>(work: Promise<T>, ms: number): Promise<T | undefined> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), ms); });
-  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
 }
 
 function plural(n: number, one: string, many: string): string {
@@ -115,8 +111,10 @@ export class SubagentBriefing {
   }
 
   readonly onSubagentStart: HookCallback = async () => {
-    const catalogue = await within(this.catalogue(), 10_000).catch(() => undefined);
-    const additionalContext = [this.options.context, catalogue].filter(Boolean).join('\n\n');
+    const catalogue = await settleWithin(this.catalogue(), 10_000).catch(() => undefined);
+    const repository = renderRepoSkillCatalogue(approvedRepoSkills(this.options.workingDirectory));
+    const skills = [catalogue, repository].filter(Boolean).join('\n\n');
+    const additionalContext = [this.options.context, skills && `<knowledge-skills>\n${skills}\n</knowledge-skills>`].filter(Boolean).join('\n\n');
     if (!additionalContext) return { continue: true };
     return { hookSpecificOutput: { hookEventName: 'SubagentStart', additionalContext } };
   };
@@ -130,7 +128,7 @@ export class SubagentBriefing {
     // A call sent again after a refusal carries its briefing already.
     if (!prompt.trim() || /\n## (Guidelines for this assignment|Relevant knowledge)\n/.test(prompt)) return { continue: true };
     const budget = this.options.budgetMs ?? BRIEFING_BUDGET_MS;
-    const brief = await within(this.brief(prompt), budget).catch(() => undefined);
+    const brief = await settleWithin(this.brief(prompt), budget).catch(() => undefined);
     if (!brief) {
       this.options.notice(id, { level: 'warning', message: `Started without its guidelines and relevant knowledge: looking them up took over ${Math.round(budget / 1000)} s.` });
       return { continue: true };
@@ -172,7 +170,7 @@ export class SubagentBriefing {
     if (!kb) return undefined;
     const { scope } = this.options;
     const { skills } = await skillCatalogue(kb as KnowledgeBase, { projectId: scope.projectId, taskId: scope.taskId });
-    return skills.length ? `<knowledge-skills>\n${renderSkillCatalogue(skills)}\n</knowledge-skills>` : undefined;
+    return renderSkillCatalogue(skills);
   }
 
   /** Removes the skill files materialized for the run's subagents. */

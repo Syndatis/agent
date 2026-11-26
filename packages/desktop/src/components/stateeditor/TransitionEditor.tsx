@@ -1,16 +1,16 @@
 import type { TransitionConfig } from '@syndatis-agent/core/types';
-import React, { useState, useCallback } from 'react';
-
+import React, { useState } from 'react';
 
 import Select from '../Select';
 import styles from '../StateEditor.module.css';
+
+import { useEditableList } from './useEditableList';
 
 interface TransitionEditorProps {
   transitions: TransitionConfig[];
   onChange: (transitions: TransitionConfig[]) => void;
   existingStates: string[];
   showConditions?: boolean;
-  disabled?: boolean;
 }
 
 export const TransitionEditor: React.FC<TransitionEditorProps> = ({
@@ -18,75 +18,35 @@ export const TransitionEditor: React.FC<TransitionEditorProps> = ({
   onChange,
   existingStates,
   showConditions = false,
-  disabled = false,
 }) => {
-  const [expandedIndex, setExpandedIndex] = useState<number | null>(null);
-  const [showMappings, setShowMappings] = useState<Record<number, boolean>>({});
+  const list = useEditableList(transitions, onChange);
 
-  const addTransition = useCallback(() => {
-    if (disabled) return;
-    const newTransition: TransitionConfig = {
+  const addTransition = () =>
+    list.add({
       name: `transition_${transitions.length + 1}`,
       target: existingStates[0] || '',
       llmVisible: true,
-    };
-    onChange([...transitions, newTransition]);
-    setExpandedIndex(transitions.length);
-  }, [transitions, existingStates, onChange, disabled]);
+    });
 
-  const updateTransition = useCallback(
-    (index: number, updates: Partial<TransitionConfig>) => {
-      if (disabled) return;
-      const updated = transitions.map((t, i) => (i === index ? { ...t, ...updates } : t));
-      onChange(updated);
-    },
-    [transitions, onChange, disabled]
-  );
+  const addParameterMapping = (index: number, sourceParam: string, targetParam: string) => {
+    if (!sourceParam.trim() || !targetParam.trim()) return;
+    const mappings = { ...(transitions[index].parameterMappings || {}), [targetParam]: sourceParam };
+    list.update(index, { parameterMappings: mappings });
+  };
 
-  const removeTransition = useCallback(
-    (index: number) => {
-      if (disabled) return;
-      onChange(transitions.filter((_, i) => i !== index));
-      if (expandedIndex === index) {
-        setExpandedIndex(null);
-      }
-    },
-    [transitions, expandedIndex, onChange, disabled]
-  );
-
-  const addParameterMapping = useCallback(
-    (index: number, sourceParam: string, targetParam: string) => {
-      if (disabled || !sourceParam.trim() || !targetParam.trim()) return;
-      const transition = transitions[index];
-      const mappings = { ...(transition.parameterMappings || {}), [targetParam]: sourceParam };
-      updateTransition(index, { parameterMappings: mappings });
-    },
-    [transitions, updateTransition, disabled]
-  );
-
-  const removeParameterMapping = useCallback(
-    (index: number, targetParam: string) => {
-      if (disabled) return;
-      const transition = transitions[index];
-      const mappings = { ...transition.parameterMappings };
-      delete mappings[targetParam];
-      updateTransition(index, {
-        parameterMappings: Object.keys(mappings).length > 0 ? mappings : undefined,
-      });
-    },
-    [transitions, updateTransition, disabled]
-  );
+  const removeParameterMapping = (index: number, targetParam: string) => {
+    const mappings = { ...transitions[index].parameterMappings };
+    delete mappings[targetParam];
+    list.update(index, {
+      parameterMappings: Object.keys(mappings).length > 0 ? mappings : undefined,
+    });
+  };
 
   return (
     <div className={styles.transitionEditor}>
       <label className={styles.transitionEditorLabel}>
         Transitions
-        <button
-          type="button"
-          onClick={addTransition}
-          disabled={disabled}
-          className={styles.addButton}
-        >
+        <button type="button" onClick={addTransition} className={styles.addButton}>
           + Add Transition
         </button>
       </label>
@@ -100,10 +60,10 @@ export const TransitionEditor: React.FC<TransitionEditorProps> = ({
           <div key={index} className={styles.transitionItem}>
             <div
               className={styles.transitionHeader}
-              onClick={() => setExpandedIndex(expandedIndex === index ? null : index)}
+              onClick={() => list.toggle(index)}
             >
               <span className={styles.expandToggle}>
-                {expandedIndex === index ? '▼' : '▶'}
+                {list.expanded === index ? '▼' : '▶'}
               </span>
               <span className={styles.transitionName}>{transition.name}</span>
               <span className={styles.transitionArrow}>→</span>
@@ -113,25 +73,25 @@ export const TransitionEditor: React.FC<TransitionEditorProps> = ({
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  removeTransition(index);
+                  list.remove(index);
                 }}
-                disabled={disabled}
                 className={styles.removeButton}
+                aria-label={`Remove transition ${transition.name}`}
+                title="Remove transition"
               >
                 &times;
               </button>
             </div>
 
-            {expandedIndex === index && (
+            {list.expanded === index && (
               <div className={styles.transitionDetails}>
                 <label>
                   Name (tool name if LLM visible):
                   <input
                     type="text"
                     value={transition.name}
-                    onChange={(e) => updateTransition(index, { name: e.target.value })}
+                    onChange={(e) => list.update(index, { name: e.target.value })}
                     placeholder="transition_name"
-                    disabled={disabled}
                   />
                 </label>
 
@@ -139,10 +99,9 @@ export const TransitionEditor: React.FC<TransitionEditorProps> = ({
                   Target State:
                   <Select
                     value={transition.target}
-                    onChange={(v) => updateTransition(index, { target: v })}
+                    onChange={(v) => list.update(index, { target: v })}
                     options={existingStates.map((s) => ({ value: s, label: s }))}
                     placeholder="Select target state"
-                    disabled={disabled}
                     emptyLabel="No states defined"
                   />
                 </label>
@@ -153,10 +112,9 @@ export const TransitionEditor: React.FC<TransitionEditorProps> = ({
                     type="text"
                     value={transition.description || ''}
                     onChange={(e) =>
-                      updateTransition(index, { description: e.target.value || undefined })
+                      list.update(index, { description: e.target.value || undefined })
                     }
                     placeholder="Description shown to LLM"
-                    disabled={disabled}
                   />
                 </label>
 
@@ -164,8 +122,7 @@ export const TransitionEditor: React.FC<TransitionEditorProps> = ({
                   <input
                     type="checkbox"
                     checked={transition.llmVisible ?? true}
-                    onChange={(e) => updateTransition(index, { llmVisible: e.target.checked })}
-                    disabled={disabled}
+                    onChange={(e) => list.update(index, { llmVisible: e.target.checked })}
                   />
                   Visible to LLM (as transition tool)
                 </label>
@@ -176,11 +133,10 @@ export const TransitionEditor: React.FC<TransitionEditorProps> = ({
                     <textarea
                       value={transition.condition || ''}
                       onChange={(e) =>
-                        updateTransition(index, { condition: e.target.value || undefined })
+                        list.update(index, { condition: e.target.value || undefined })
                       }
                       placeholder="result.exitCode === 0"
                       rows={2}
-                      disabled={disabled}
                     />
                     <div className={styles.helpText}>
                       Has access to <code>result</code> (provider result) and <code>params</code>
@@ -193,11 +149,9 @@ export const TransitionEditor: React.FC<TransitionEditorProps> = ({
                   <button
                     type="button"
                     className={styles.collapseToggle}
-                    onClick={() =>
-                      setShowMappings((prev) => ({ ...prev, [index]: !prev[index] }))
-                    }
+                    onClick={() => list.toggleFlag(index)}
                   >
-                    {showMappings[index] ? '▼' : '▶'} Parameter Mappings
+                    {list.flag(index) ? '▼' : '▶'} Parameter Mappings
                     {transition.parameterMappings &&
                       Object.keys(transition.parameterMappings).length > 0 && (
                         <span className={styles.badge}>
@@ -206,7 +160,7 @@ export const TransitionEditor: React.FC<TransitionEditorProps> = ({
                       )}
                   </button>
 
-                  {showMappings[index] && (
+                  {list.flag(index) && (
                     <div className={styles.mappingsContent}>
                       {transition.parameterMappings &&
                         Object.entries(transition.parameterMappings).map(
@@ -218,7 +172,6 @@ export const TransitionEditor: React.FC<TransitionEditorProps> = ({
                               <button
                                 type="button"
                                 onClick={() => removeParameterMapping(index, targetParam)}
-                                disabled={disabled}
                                 className={styles.removeButton}
                               >
                                 &times;
@@ -229,7 +182,6 @@ export const TransitionEditor: React.FC<TransitionEditorProps> = ({
 
                       <ParameterMappingInput
                         onAdd={(source, target) => addParameterMapping(index, source, target)}
-                        disabled={disabled}
                       />
                     </div>
                   )}
@@ -248,8 +200,7 @@ export const TransitionEditor: React.FC<TransitionEditorProps> = ({
  */
 const ParameterMappingInput: React.FC<{
   onAdd: (sourceParam: string, targetParam: string) => void;
-  disabled?: boolean;
-}> = ({ onAdd, disabled }) => {
+}> = ({ onAdd }) => {
   const [source, setSource] = useState('');
   const [target, setTarget] = useState('');
 
@@ -268,7 +219,6 @@ const ParameterMappingInput: React.FC<{
         value={source}
         onChange={(e) => setSource(e.target.value)}
         placeholder="Source param"
-        disabled={disabled}
       />
       <span className={styles.mappingArrow}>→</span>
       <input
@@ -276,12 +226,11 @@ const ParameterMappingInput: React.FC<{
         value={target}
         onChange={(e) => setTarget(e.target.value)}
         placeholder="Target param"
-        disabled={disabled}
       />
       <button
         type="button"
         onClick={handleAdd}
-        disabled={disabled || !source.trim() || !target.trim()}
+        disabled={!source.trim() || !target.trim()}
       >
         Add
       </button>
@@ -289,4 +238,3 @@ const ParameterMappingInput: React.FC<{
   );
 };
 
-export default TransitionEditor;

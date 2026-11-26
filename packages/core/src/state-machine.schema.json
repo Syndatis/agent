@@ -43,7 +43,8 @@
     },
     "timeout": {
       "type": "integer",
-      "description": "Global timeout in milliseconds"
+      "deprecated": true,
+      "description": "Not used: a workflow run has no global timeout. maxIterations bounds a run."
     },
     "tags": {
       "type": "array",
@@ -99,7 +100,7 @@
     "HistoryMode": {
       "type": "string",
       "enum": ["clear", "retain", "spawn"],
-      "description": "History management mode: clear (fresh start), retain (keep history), spawn (isolated subagent)"
+      "description": "History management mode: clear (fresh start on entering the state), retain (keep history). spawn is accepted for older definitions and behaves as retain; it does not isolate the state."
     },
     "StateType": {
       "type": "string",
@@ -180,7 +181,8 @@
     },
     "SpawnConfig": {
       "type": "object",
-      "description": "Spawn configuration for isolated subagent execution",
+      "deprecated": true,
+      "description": "Not used by the runtime. To run a workflow in isolation use a Subagent state.",
       "properties": {
         "inheritParams": {
           "type": "array",
@@ -415,11 +417,12 @@
         },
         "maxRetries": {
           "type": "integer",
-          "description": "Maximum retries on error"
+          "deprecated": true,
+          "description": "Not used by the runtime. For a retry path, use errorTransition."
         },
         "timeout": {
           "type": "integer",
-          "description": "Timeout in milliseconds"
+          "description": "HumanInTheLoop states only: how long to wait for the human, in milliseconds. Other states ignore it."
         },
         "spawnConfig": { "$ref": "#/definitions/SpawnConfig" }
       },
@@ -695,16 +698,17 @@
                 "type": "object",
                 "properties": {
                   "label": { "type": "string", "description": "Short label used in progress output." },
-                  "connectionId": { "type": "string", "description": "Connection id or ${param} reference resolved against parent params." },
+                  "connectionId": { "type": "string", "description": "Connection id or ${param} reference resolved against parent params. Omitted, the agent runs on the workflow's default connection." },
                   "abilities": {
                     "type": "array",
                     "items": { "$ref": "#/definitions/AbilityIdentifier" },
                     "description": "Abilities granted to this agent. For a read-only phase, declare only read abilities."
                   },
                   "prompt": { "type": "string", "description": "Prompt with ${paramName} substitution driving this agent's work." },
-                  "outputKey": { "type": "string", "description": "Parent stateParams key to write this agent's findings under." }
+                  "outputKey": { "type": "string", "description": "Parent stateParams key to write this agent's findings under." },
+                  "optional": { "type": "boolean", "default": false, "description": "Skip this agent, instead of failing the state, when its connectionId does not resolve or names a deactivated connection. Its outputKey still gets a note saying it was skipped." }
                 },
-                "required": ["label", "connectionId", "prompt", "outputKey"]
+                "required": ["label", "prompt", "outputKey"]
               }
             },
             "targetState": {

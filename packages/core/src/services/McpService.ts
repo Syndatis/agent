@@ -1,19 +1,25 @@
 import * as fs from 'fs';
-import { randomUUID } from 'node:crypto';
 import * as path from 'path';
 
+import { writeFileAtomic } from '../lib/atomic-write.js';
 import { redactUrl, TRANSPORT_NAMES, transportKindOf } from '../lib/mcp-transport.js';
 import type { McpConfig, McpServerConfig, McpServerValidation } from '../types/mcp.js';
 
+import { conflictError, invalidInput, withErrorContext } from './client-error.js';
 import { FileService } from './FileService.js';
+import { applyRecordUpdates, type RecordUpdates } from './merge-updates.js';
+
+/** An update to a configured server: a field left out is kept, a field set to null is removed. */
+export type McpServerUpdates = RecordUpdates<McpServerConfig>;
+
+/** The fields only one kind of transport reads; a switch drops the other kind's. */
+const STDIO_FIELDS = ['command', 'args', 'env'] as const;
+const REMOTE_FIELDS = ['url', 'headers'] as const;
 
 /**
  * Service for managing MCP server configurations stored in
- * ~/.synagent/mcp.json (standard Cursor format).
- *
- * Ported from the electron-app ipcHandlers.ts inline implementation
- * as part of the Phase 1b server-parity work — lives in core so the
- * HTTP server, CLI, and any other consumer can share one implementation.
+ * ~/.synagent/mcp.json. It lives in core so the HTTP server, the CLI and
+ * any other consumer share one implementation.
  */
 export class McpService {
   static getMcpConfigPath(): string {
@@ -36,16 +42,15 @@ export class McpService {
       const content = await fs.promises.readFile(configPath, 'utf-8');
       parsed = JSON.parse(content) as McpConfig | null;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to load MCP configuration: ${message}`);
+      throw withErrorContext(`Failed to load MCP configuration`, error);
     }
     // Nothing in it to lose: read as empty, written properly by the next save.
     if (parsed === null || (typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length === 0)) {
       return { servers: [] };
     }
-    // Anything else without a `servers` array is refused like a syntax error,
-    // and left as it is: this used to overwrite it with an empty config, so one
-    // bad edit (a Cursor-style `mcpServers` map, say) lost every server and env.
+    // Anything else without a `servers` array is refused like a syntax error
+    // and left as it is: overwriting it with an empty config would lose every
+    // server and env after one bad edit (a Cursor-style `mcpServers` map, say).
     if (typeof parsed !== 'object' || !Array.isArray(parsed.servers)) {
       const found = typeof parsed !== 'object' || Array.isArray(parsed)
         ? (Array.isArray(parsed) ? 'an array' : typeof parsed)
@@ -70,21 +75,26 @@ export class McpService {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
-    const target = await fs.promises.realpath(configPath).catch(() => configPath);
-    const tmp = `${target}.${randomUUID()}.tmp`;
     try {
-      const handle = await fs.promises.open(tmp, 'wx', 0o600);
-      try {
-        await handle.writeFile(JSON.stringify(config, null, 2), 'utf-8');
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-      await fs.promises.rename(tmp, target);
+      await writeFileAtomic(configPath, JSON.stringify(config, null, 2), { mode: 0o600 });
     } catch (error) {
-      await fs.promises.rm(tmp, { force: true }).catch(() => undefined);
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to save MCP configuration: ${message}`);
+      throw withErrorContext(`Failed to save MCP configuration`, error);
+    }
+  }
+
+  /**
+   * The configured servers, read without side effects: a missing, unreadable
+   * or malformed mcp.json reads as no servers and is never written, and an
+   * entry without a string `name` is skipped. For callers that only pick from
+   * the list (a chat's `mcp_attach`, a workflow's ability match).
+   */
+  static readServers(): McpServerConfig[] {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.getMcpConfigPath(), 'utf-8')) as { servers?: unknown } | null;
+      const servers = parsed && Array.isArray(parsed.servers) ? parsed.servers as McpServerConfig[] : [];
+      return servers.filter((s) => typeof s?.name === 'string');
+    } catch {
+      return [];
     }
   }
 
@@ -102,7 +112,7 @@ export class McpService {
 
   static async getServer(name: string): Promise<McpServerConfig | null> {
     if (!name || typeof name !== 'string') {
-      throw new Error('Server name is required and must be a string');
+      throw invalidInput('Server name is required and must be a string');
     }
     const config = await this.loadConfig();
     return config.servers.find((s) => s.name === name) ?? null;
@@ -111,12 +121,12 @@ export class McpService {
   static async createServer(serverConfig: McpServerConfig): Promise<McpServerConfig> {
     const validation = this.validateServerConfig(serverConfig);
     if (!validation.isValid) {
-      throw new Error(`Server validation failed: ${validation.errors.join(', ')}`);
+      throw invalidInput(`Server validation failed: ${validation.errors.join(', ')}`);
     }
 
     const config = await this.loadConfig();
     if (config.servers.some((s) => s.name === serverConfig.name)) {
-      throw new Error(`MCP server with name '${serverConfig.name}' already exists`);
+      throw conflictError(`MCP server with name '${serverConfig.name}' already exists`);
     }
 
     config.servers.push(serverConfig);
@@ -124,27 +134,39 @@ export class McpService {
     return serverConfig;
   }
 
+  /**
+   * Change a configured server. A field set to null is removed; a switch
+   * between stdio and a remote transport (http, sse) also removes the fields
+   * only the old transport reads (command, args and env, or url and
+   * headers), so a server moved to http does not keep its old command.
+   */
   static async updateServer(
     name: string,
-    updates: Partial<McpServerConfig>,
+    updates: McpServerUpdates,
   ): Promise<McpServerConfig | null> {
     if (!name || typeof name !== 'string') {
-      throw new Error('Server name is required and must be a string');
+      throw invalidInput('Server name is required and must be a string');
     }
 
     const config = await this.loadConfig();
     const idx = config.servers.findIndex((s) => s.name === name);
     if (idx === -1) return null;
 
-    const merged = { ...config.servers[idx], ...updates };
+    const current = config.servers[idx];
+    const merged = applyRecordUpdates(current, updates);
+    const before = transportKindOf(current.type);
+    const after = transportKindOf(merged.type);
+    if (before !== null && after !== null && (before === 'stdio') !== (after === 'stdio')) {
+      for (const field of after === 'stdio' ? REMOTE_FIELDS : STDIO_FIELDS) delete merged[field];
+    }
 
     const validation = this.validateServerConfig(merged);
     if (!validation.isValid) {
-      throw new Error(`Server validation failed: ${validation.errors.join(', ')}`);
+      throw invalidInput(`Server validation failed: ${validation.errors.join(', ')}`);
     }
 
     if (updates.name && updates.name !== name && config.servers.some((s) => s.name === updates.name)) {
-      throw new Error(`Cannot rename server: MCP server with name '${updates.name}' already exists`);
+      throw conflictError(`Cannot rename server: MCP server with name '${updates.name}' already exists`);
     }
 
     config.servers[idx] = merged;
@@ -154,7 +176,7 @@ export class McpService {
 
   static async deleteServer(name: string): Promise<boolean> {
     if (!name || typeof name !== 'string') {
-      throw new Error('Server name is required and must be a string');
+      throw invalidInput('Server name is required and must be a string');
     }
     const config = await this.loadConfig();
     const idx = config.servers.findIndex((s) => s.name === name);
@@ -167,7 +189,7 @@ export class McpService {
 
   static async duplicateServer(name: string, newName?: string): Promise<McpServerConfig | null> {
     if (!name || typeof name !== 'string') {
-      throw new Error('Server name is required and must be a string');
+      throw invalidInput('Server name is required and must be a string');
     }
 
     const config = await this.loadConfig();
@@ -176,7 +198,7 @@ export class McpService {
 
     const targetName = newName ?? `${name}-copy`;
     if (config.servers.some((s) => s.name === targetName)) {
-      throw new Error(`Cannot duplicate server: MCP server with name '${targetName}' already exists`);
+      throw conflictError(`Cannot duplicate server: MCP server with name '${targetName}' already exists`);
     }
 
     const duplicated: McpServerConfig = {

@@ -1,7 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 
+import { initSSE, isClosed, sendSSE } from '../server/sse.js';
 import { isTodoListAddress, type TodoInvalidation, type TodoService } from '../services/TodoService.js';
-import { initSSE } from '../types/external-agent.js';
 
 import { requireAuth } from './auth.js';
 
@@ -77,60 +77,43 @@ export function createTodosRouter(todos: TodoService): Router {
     return null;
   };
 
-  router.get('/', async (req, res, next) => {
-    try {
+  router.get('/', async (req, res) => {
+    const sessionId = sessionOf(req, res);
+    if (!sessionId) return;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(await todos.snapshotFor(sessionId));
+  });
+
+  router.get('/scopes', async (req, res) => {
+    const sessionId = sessionOf(req, res);
+    if (!sessionId) return;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(await todos.scopesFor(sessionId));
+  });
+
+  router.get('/list', async (req, res) => {
+    const lists = listsOf(req, res);
+    if (lists === null) return;
+    if (lists?.length !== 1) { res.status(400).json({ error: 'Name one list: ?list=<address>.' }); return; }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(await todos.snapshot(lists[0]));
+  });
+
+  router.get('/stream', async (req, res) => {
+    let lists = listsOf(req, res);
+    if (lists === null) return;
+    if (!lists) {
       const sessionId = sessionOf(req, res);
       if (!sessionId) return;
-      res.setHeader('Cache-Control', 'no-store');
-      res.json(await todos.snapshotFor(sessionId));
-    } catch (err) {
-      next(err);
+      lists = [(await todos.listFor(sessionId)).list];
     }
-  });
-
-  router.get('/scopes', async (req, res, next) => {
-    try {
-      const sessionId = sessionOf(req, res);
-      if (!sessionId) return;
-      res.setHeader('Cache-Control', 'no-store');
-      res.json(await todos.scopesFor(sessionId));
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.get('/list', async (req, res, next) => {
-    try {
-      const lists = listsOf(req, res);
-      if (lists === null) return;
-      if (lists?.length !== 1) { res.status(400).json({ error: 'Name one list: ?list=<address>.' }); return; }
-      res.setHeader('Cache-Control', 'no-store');
-      res.json(await todos.snapshot(lists[0]));
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.get('/stream', async (req, res, next) => {
-    let opening: TodoInvalidation[];
-    try {
-      let lists = listsOf(req, res);
-      if (lists === null) return;
-      if (!lists) {
-        const sessionId = sessionOf(req, res);
-        if (!sessionId) return;
-        lists = [(await todos.listFor(sessionId)).list];
-      }
-      opening = [];
-      for (const list of lists) opening.push({ list, rev: await todos.revision(list) });
-    } catch (err) {
-      next(err);
-      return;
-    }
+    const opening: TodoInvalidation[] = [];
+    for (const list of lists) opening.push({ list, rev: await todos.revision(list) });
+    // A client that left during those reads has had its `close` already:
+    // subscribing now would keep a subscription and a ping timer for good.
+    if (isClosed(res)) return;
     initSSE(res);
-    const send = (change: TodoInvalidation) => {
-      if (!res.writableEnded) res.write(`data: ${JSON.stringify({ list: change.list, rev: change.rev })}\n\n`);
-    };
+    const send = (change: TodoInvalidation) => { sendSSE(res, { list: change.list, rev: change.rev }); };
     let closed = false;
     const unsubscribe: Array<() => void> = [];
     const close = () => {
@@ -146,7 +129,6 @@ export function createTodosRouter(todos: TodoService): Router {
     // Subscribed before the opening lines are written: a write landing between
     // the two is announced as well, and a client drops what is not newer.
     for (const { list } of opening) unsubscribe.push(todos.subscribe(list, send, end));
-    req.on('close', close);
     res.on('close', close);
     for (const change of opening) send(change);
   });

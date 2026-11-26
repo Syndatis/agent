@@ -7,7 +7,7 @@
   padding: 14px 16px;
   border: 1px solid var(--success-border);
   border-left: 3px solid var(--success-text);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: var(--success-bg);
   color: var(--text-primary);
 }

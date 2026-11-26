@@ -5,6 +5,7 @@ import {
   describeMcpTest,
   mcpServerFields,
   parseHeaderLines,
+  savedMcpValues,
   transportOf,
 } from '../../src/webview/forms/mcp-fields';
 
@@ -33,6 +34,23 @@ describe('mcpServerFields', () => {
     const text = field.format!({ Authorization: 'Bearer ${T}', 'X-A': '1' });
     expect(text).toBe('Authorization: Bearer ${T}\nX-A: 1');
     expect(field.parse!(text)).toEqual({ Authorization: 'Bearer ${T}', 'X-A': '1' });
+  });
+
+  it('shows saved values as unchanged, sends them back as their placeholders, and refuses text typed onto one', () => {
+    const token = '********stored-value:gh:env:TOKEN';
+    const auth = '********stored-value:web:headers:Authorization';
+    const env = mcpServerFields('stdio', savedMcpValues({ env: { TOKEN: token } })).find((f) => f.key === 'env')!;
+    const text = env.format!({ TOKEN: token, MODE: 'fast' });
+    expect(text).toBe('TOKEN=(saved value, unchanged)\nMODE=fast');
+    expect(env.parse!(text)).toEqual({ TOKEN: token, MODE: 'fast' });
+    expect(env.check!(text)).toBeUndefined();
+    expect(env.parse!('TOKEN=ghp_new')).toEqual({ TOKEN: 'ghp_new' });
+    expect(env.check!('TOKEN=(saved value, unchanged)x')).toBe('TOKEN: replace all of "(saved value, unchanged)" with the new value, or leave it as it is.');
+    expect(env.check!('OTHER=(saved value, unchanged)')).toBe('OTHER has no saved value: enter its value.');
+
+    const headers = mcpServerFields('http', savedMcpValues({ headers: { Authorization: auth } })).find((f) => f.key === 'headers')!;
+    expect(headers.format!({ Authorization: auth })).toBe('Authorization: (saved value, unchanged)');
+    expect(headers.parse!('Authorization: (saved value, unchanged)')).toEqual({ Authorization: auth });
   });
 });
 

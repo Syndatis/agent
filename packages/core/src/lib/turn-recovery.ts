@@ -1,16 +1,15 @@
 import type { Message, ToolCall } from '../classes/LLMExecutor.js';
 
-import { COMPACTION_SUMMARY_PREFIX } from './token-counting/TikTokenService.js';
+import { isCompactionSummary } from './token-counting/TikTokenService.js';
 
 /**
  * Recovery after a reply that carried neither text nor a tool call, in the
  * middle of a turn that has already done work.
  *
- * Retrying from the start of the turn threw that work away: a model whose
- * reasoning filled the window after eighteen messages of tool rounds was sent
- * its original prompt again, with its edits on disk and no record of them,
- * and reread everything (SACB, Ornith 1.5, 2026-11-21). The retry resumes at
- * the last point the history is whole instead, and says what happened.
+ * Retrying from the start of the turn would throw that work away: the model
+ * would get its original prompt again, with its edits on disk and no record
+ * of them. The retry resumes at the last point the history is whole instead,
+ * and says what happened.
  */
 
 type LooseMessage = Message & { tool_calls?: ToolCall[]; tool_call_id?: string };
@@ -20,10 +19,6 @@ const FILE_EDIT_TOOLS = new Set(['fs_write', 'fs_edit']);
 
 /** How many edited files the note names before it counts the rest. */
 const MAX_LISTED_FILES = 20;
-
-function isCompactionSummary(message: Message): boolean {
-  return message.role === 'user' && typeof message.content === 'string' && message.content.startsWith(COMPACTION_SUMMARY_PREFIX);
-}
 
 /**
  * Where a turn that begins at `from` can resume: just past its last tool

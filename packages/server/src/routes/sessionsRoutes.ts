@@ -1,32 +1,26 @@
+import { ACCEPTED_ATTACHMENT_TYPES, ATTACHMENT_LIMITS, base64Bytes } from '@syndatis-agent/session-view';
 import type { Request } from 'express';
 import { Router } from 'express';
 
+import { badRequest, conflict, HttpError, notFound } from '../server/http-error.js';
+import { initSSE, isClosed, sendSSE } from '../server/sse.js';
 import { executionSettings, validateCodingSettings } from '../services/execution-settings.js';
+import { withPersonaDefaults } from '../services/persona-chat-params.js';
 import { ChatSession } from '../sessions/ChatSession.js';
 import { CodingSession } from '../sessions/CodingSession.js';
 import { isDeliveryMode } from '../sessions/delivery-queue.js';
 import { codingRequestProblem, SessionRequestError } from '../sessions/session-request-error.js';
 import { SessionConflictError } from '../sessions/Session.js';
 import type { SessionManager } from '../sessions/SessionManager.js';
-import { initSSE } from '../types/external-agent.js';
+import { WorkflowSession } from '../sessions/WorkflowSession.js';
 
 import { requireAuth } from './auth.js';
 
-/** Attachment MIME types the chat message route accepts. */
-const ALLOWED_ATTACHMENT_MIME = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/gif',
-  'image/webp',
-  'audio/wav',
-  'audio/mpeg',
-  'audio/mp3',
-  'audio/webm',
-  'audio/ogg',
-]);
-const MAX_ATTACHMENTS = 10;
-const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
-const MAX_ATTACHMENT_TOTAL_BYTES = 20 * 1024 * 1024;
+/** Attachment MIME types the chat message route accepts: the clients check the same list. */
+const ALLOWED_ATTACHMENT_MIME = new Set(ACCEPTED_ATTACHMENT_TYPES);
+const MAX_ATTACHMENTS = ATTACHMENT_LIMITS.files;
+const MAX_ATTACHMENT_BYTES = ATTACHMENT_LIMITS.fileBytes;
+const MAX_ATTACHMENT_TOTAL_BYTES = ATTACHMENT_LIMITS.totalBytes;
 
 /** Validate the `attachments` array of a chat message. Never throws. */
 export function validateAttachments(value: unknown): { ok: boolean; error?: string } {
@@ -50,8 +44,7 @@ export function validateAttachments(value: unknown): { ok: boolean; error?: stri
         error: `Unsupported attachment type '${String(a.mimeType)}'. Allowed: ${[...ALLOWED_ATTACHMENT_MIME].join(', ')}.`,
       };
     }
-    // base64 length → decoded bytes (padding-aware enough for a cap).
-    const bytes = Math.floor((a.data.length * 3) / 4);
+    const bytes = base64Bytes(a.data);
     if (bytes > MAX_ATTACHMENT_BYTES) {
       return { ok: false, error: `Attachment '${String(a.name ?? a.mimeType)}' exceeds the ${MAX_ATTACHMENT_BYTES / 1024 / 1024}MB per-file limit.` };
     }
@@ -64,286 +57,189 @@ export function validateAttachments(value: unknown): { ok: boolean; error?: stri
 }
 
 /**
- * Unified /api/agent-sessions endpoints (Phase 2).
+ * The /api/agent-sessions endpoints: live chat, coding and workflow sessions.
+ * Mounted there rather than at /api/sessions, which is the auth login
+ * (express-session).
  *
- * Owns live chat and workflow execution sessions.
- *
- * Name note: mounted at /api/agent-sessions rather than /api/sessions
- * because the pre-existing POST /api/sessions creates an auth
- * (express-session) login — a different concept that several clients
- * still hit. Consolidation is scheduled for Phase 5 when electron-app
- * is retired and the auth login can be renamed.
+ * Express 5 hands a rejected handler to the last error handler, which answers
+ * an error carrying a 4xx `status` (`SessionRequestError`, `HttpError`) with
+ * its message, so handlers throw rather than catch.
  */
 export function createSessionsRouter(manager: SessionManager): Router {
   const router = Router();
   router.use(requireAuth);
 
-  router.post('/', async (req, res, next) => {
+  /** The session, live or brought back from the store (an idle one may have left memory), or 404. */
+  const sessionOr404 = async (id: string) => {
+    const session = await manager.getOrResumeSession(id);
+    if (!session) throw notFound(`Session '${id}' not found.`);
+    return session;
+  };
+
+  router.post('/', async (req, res) => {
+    const { type, ...params } = req.body ?? {};
+    if (!type || typeof type !== 'string') throw badRequest('type is required: "chat" | "workflow" | "coding".');
     try {
-      const { type, ...params } = req.body ?? {};
-      if (!type || typeof type !== 'string') {
-        res.status(400).json({ error: 'type is required: "chat" | "workflow" | "coding".' });
-        return;
+      if (type === 'coding') validateCodingSettings(params.provider, params);
+      else executionSettings(params);
+    } catch (error) { throw badRequest((error as Error).message); }
+    let sessionId: string;
+    switch (type) {
+      case 'chat':
+        sessionId = await manager.createChatSession(await withPersonaDefaults(params));
+        break;
+      case 'coding': {
+        const problem = codingRequestProblem(params);
+        if (problem) throw badRequest(problem);
+        sessionId = await manager.createCodingSession(params);
+        break;
       }
-      try {
-        if (type === 'coding') validateCodingSettings(params.provider, params);
-        else executionSettings(params);
-      } catch (error) { res.status(400).json({ error: (error as Error).message }); return; }
-      let sessionId: string;
-      switch (type) {
-        case 'chat':
-          sessionId = await manager.createChatSession(params);
-          break;
-        case 'coding': {
-          const problem = codingRequestProblem(params);
-          if (problem) {
-            res.status(400).json({ error: problem });
-            return;
-          }
-          sessionId = await manager.createCodingSession(params);
-          break;
-        }
-        case 'workflow':
-          sessionId = await manager.createWorkflowSession(params);
-          break;
-        default:
-          res.status(400).json({ error: `Unknown session type '${type}'.` });
-          return;
-      }
-      res.status(201).json({ sessionId });
-    } catch (err) {
-      // A directory that is not there, an unknown project: the caller's to
-      // fix, so it is told what, not "An internal server error occurred."
-      if (err instanceof SessionRequestError) {
-        res.status(400).json({ error: err.message });
-        return;
-      }
-      next(err);
+      case 'workflow':
+        sessionId = await manager.createWorkflowSession(params);
+        break;
+      default:
+        throw badRequest(`Unknown session type '${type}'.`);
     }
+    res.status(201).json({ sessionId });
   });
 
-  router.get('/overview', async (req, res, next) => {
-    try {
-      res.json(await manager.overview.get(
-        typeof req.query.projectId === 'string' ? req.query.projectId : undefined,
-        typeof req.query.taskId === 'string' ? req.query.taskId : undefined,
-      ));
-    } catch (error) { next(error); }
+  router.get('/overview', async (req, res) => {
+    res.json(await manager.overview.get(
+      typeof req.query.projectId === 'string' ? req.query.projectId : undefined,
+      typeof req.query.taskId === 'string' ? req.query.taskId : undefined,
+    ));
   });
 
   router.get('/', (_req, res) => {
     res.status(200).json({ sessions: manager.listSessions() });
   });
 
-  router.get('/:id', async (req, res, next) => {
-    try {
-      // Try in-memory first; fall back to rehydrating from sqlite history
-      // so a chat opened from the sidebar after a server restart works.
-      const session = manager.getSession(req.params.id) ?? await manager.getOrResumeSession(req.params.id);
-      if (!session) {
-        res.status(404).json({ error: `Session '${req.params.id}' not found.` });
-        return;
-      }
-      res.status(200).json({ session: session.getSnapshot() });
-    } catch (err) {
-      next(err);
-    }
+  router.get('/:id', async (req, res) => {
+    // A chat opened from the sidebar after a restart is brought back from the store.
+    const session = await sessionOr404(req.params.id);
+    res.status(200).json({ session: session.getSnapshot() });
   });
 
-  router.post('/:id/messages', async (req, res, next) => {
+  router.post('/:id/messages', async (req, res) => {
+    const session = await sessionOr404(req.params.id);
+    const { content, options, attachments, delivery } = req.body ?? {};
+    // A message to a busy chat: `queue` (sent when it comes to rest) or
+    // `steer` (into the running turn). Ignored by an idle one, which starts a turn.
+    if (delivery !== undefined && !isDeliveryMode(delivery)) throw badRequest('delivery must be "queue" or "steer".');
+    const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
+    if (typeof content !== 'string' || (!content.trim() && !hasAttachments)) {
+      throw badRequest('content must be a non-empty string (or attach a file).');
+    }
+    const attachmentCheck = validateAttachments(attachments);
+    if (!attachmentCheck.ok) throw badRequest(attachmentCheck.error ?? 'Invalid attachments.');
+    const refusal = session.messageRefusal(delivery);
+    if (refusal) throw conflict(refusal);
+    // Never taken from the request: only a reflection chat's own nudge says it came from one.
+    const { from: _from, ...requested } = (options && typeof options === 'object' ? options : {}) as Record<string, unknown>;
+    // Run asynchronously — return 202 once we've accepted the message.
+    // The actual response arrives via SSE (message_assistant / done).
+    const sendOptions = { ...requested, ...(delivery ? { delivery } : {}) };
     try {
-      const session = manager.getSession(req.params.id) ?? await manager.getOrResumeSession(req.params.id);
-      if (!session) {
-        res.status(404).json({ error: `Session '${req.params.id}' not found.` });
-        return;
-      }
-      const { content, options, attachments, delivery } = req.body ?? {};
-      // A message to a busy chat: `queue` (sent when it comes to rest) or
-      // `steer` (into the running turn). Ignored by an idle one, which starts a turn.
-      if (delivery !== undefined && !isDeliveryMode(delivery)) {
-        res.status(400).json({ error: 'delivery must be "queue" or "steer".' });
-        return;
-      }
-      const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
-      if (typeof content !== 'string' || (!content.trim() && !hasAttachments)) {
-        res.status(400).json({ error: 'content must be a non-empty string (or attach a file).' });
-        return;
-      }
-      const attachmentCheck = validateAttachments(attachments);
-      if (!attachmentCheck.ok) {
-        res.status(400).json({ error: attachmentCheck.error });
-        return;
-      }
-      const refusal = session.messageRefusal(delivery);
-      if (refusal) {
-        res.status(409).json({ error: refusal });
-        return;
-      }
-      // Never taken from the request: only a reflection chat's own nudge says it came from one.
-      const { from: _from, ...requested } = (options && typeof options === 'object' ? options : {}) as Record<string, unknown>;
-      // Run asynchronously — return 202 once we've accepted the message.
-      // The actual response arrives via SSE (message_assistant / done).
-      const sendOptions = { ...requested, ...(delivery ? { delivery } : {}) };
       void session.sendMessage(content, hasAttachments ? attachments : undefined, Object.keys(sendOptions).length ? sendOptions : undefined).catch((err) => {
         console.warn(`[sessionsRoutes] sendMessage error for ${session.id}:`, err);
       });
-      // Written to by the user: a task paused on the dashboard is running again.
-      void manager.dashboard?.clearPause(session.id);
-      res.status(202).json({ accepted: true });
     } catch (err) {
-      if (err instanceof SessionConflictError) { res.status(409).json({ error: err.message }); return; }
-      next(err);
+      throw err instanceof SessionConflictError ? conflict(err.message) : err;
     }
+    // Written to by the user: a task paused on the dashboard is running again.
+    void manager.dashboard?.clearPause(session.id);
+    res.status(202).json({ accepted: true });
   });
 
   // Open a reflection chat on a session (services/reflection.ts): a native
   // chat that reads the session and its whole log and can nudge it.
-  router.post('/:id/reflect', async (req, res, next) => {
+  router.post('/:id/reflect', async (req, res) => {
+    const { connectionId, model, effort, title } = req.body ?? {};
+    if ([connectionId, model, effort, title].some((v) => v !== undefined && typeof v !== 'string')) {
+      throw badRequest('connectionId, model, effort and title, when given, must be strings.');
+    }
     try {
-      const { connectionId, model, effort, title } = req.body ?? {};
-      if ([connectionId, model, effort, title].some((v) => v !== undefined && typeof v !== 'string')) {
-        res.status(400).json({ error: 'connectionId, model, effort and title, when given, must be strings.' });
-        return;
-      }
       const sessionId = await manager.createChatSession({
         reflectionOf: req.params.id,
         ...(connectionId ? { connectionId } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(title ? { title } : {}),
       });
       res.status(201).json({ sessionId });
     } catch (err) {
-      if (err instanceof SessionRequestError) { res.status(404).json({ error: err.message }); return; }
-      const status = (err as { status?: number }).status;
-      if (status && status >= 400 && status < 500) { res.status(status).json({ error: (err as Error).message }); return; }
-      next(err);
+      // The session to reflect on is not there.
+      throw err instanceof SessionRequestError ? notFound(err.message) : err;
     }
   });
 
   // The reflection chats opened on a session, newest first.
-  router.get('/:id/reflections', async (req, res, next) => {
-    try {
-      res.json({ reflections: await manager.listReflections(req.params.id) });
-    } catch (err) {
-      next(err);
-    }
+  router.get('/:id/reflections', async (req, res) => {
+    res.json({ reflections: await manager.listReflections(req.params.id) });
   });
 
   // Take back a message a busy chat is still holding (queued, or a steer not yet delivered).
-  router.delete('/:id/queue/:queueId', async (req, res, next) => {
-    try {
-      const session = manager.getSession(req.params.id);
-      if (!session) {
-        res.status(404).json({ error: `Session '${req.params.id}' is not running.` });
-        return;
-      }
-      if (!session.cancelQueued(req.params.queueId)) {
-        res.status(404).json({ error: 'That message is no longer waiting: it was delivered, or cannot be taken back.' });
-        return;
-      }
-      res.json({ ok: true, queued: session.queuedMessages() });
-    } catch (err) {
-      next(err);
+  router.delete('/:id/queue/:queueId', (req, res) => {
+    const session = manager.getSession(req.params.id);
+    if (!session) throw notFound(`Session '${req.params.id}' is not running.`);
+    if (!session.cancelQueued(req.params.queueId)) {
+      throw notFound('That message is no longer waiting: it was delivered, or cannot be taken back.');
     }
+    res.json({ ok: true, queued: session.queuedMessages() });
   });
 
   // A top-level chat's goal: set it, change its state, or clear it (state "off").
   // On a Claude Code or Codex chat it is the CLI's own /goal (sessions/coding-goal.ts).
-  router.put('/:id/goal', async (req, res, next) => {
-    try {
-      const session = manager.getSession(req.params.id) ?? await manager.getOrResumeSession(req.params.id);
-      if (!session) {
-        res.status(404).json({ error: `Session '${req.params.id}' not found.` });
-        return;
-      }
-      if (!(session instanceof ChatSession) && !(session instanceof CodingSession)) {
-        res.status(400).json({ error: 'Only a chat can have a goal.' });
-        return;
-      }
-      const { state, text } = req.body ?? {};
-      if (!['on', 'paused', 'aborted', 'realized', 'off'].includes(state) || (text !== undefined && typeof text !== 'string')) {
-        res.status(400).json({ error: 'state must be one of on, paused, aborted, realized, off; text, when given, a string.' });
-        return;
-      }
-      try {
-        res.json({ goal: await session.setGoal({ state, text }, 'user') });
-      } catch (err) {
-        // Claude Code takes /goal between turns only.
-        res.status(err instanceof SessionConflictError ? 409 : 400).json({ error: (err as Error).message });
-      }
-    } catch (err) {
-      next(err);
+  router.put('/:id/goal', async (req, res) => {
+    const session = await sessionOr404(req.params.id);
+    if (!(session instanceof ChatSession) && !(session instanceof CodingSession)) throw badRequest('Only a chat can have a goal.');
+    const { state, text } = req.body ?? {};
+    if (!['on', 'paused', 'aborted', 'realized', 'off'].includes(state) || (text !== undefined && typeof text !== 'string')) {
+      throw badRequest('state must be one of on, paused, aborted, realized, off; text, when given, a string.');
     }
+    let goal;
+    try {
+      goal = await session.setGoal({ state, text }, 'user');
+    } catch (err) {
+      // Claude Code takes /goal between turns only.
+      throw new HttpError(err instanceof SessionConflictError ? 409 : 400, (err as Error).message);
+    }
+    // A CLI chat's goal turned on starts work at once (Claude Code's /goal, a
+    // Codex goal run): a task paused on the dashboard is running again. A
+    // native chat's goal waits for a reminder, which a paused task does not get.
+    if (session instanceof CodingSession && state === 'on') void manager.dashboard?.clearPause(session.id);
+    res.json({ goal });
   });
 
   router.post('/:id/input', async (req, res) => {
-    // An idle session may have left memory; bring it back rather than 404.
-    const session = manager.getSession(req.params.id) ?? await manager.getOrResumeSession(req.params.id);
-    if (!session) {
-      res.status(404).json({ error: `Session '${req.params.id}' not found.` });
-      return;
-    }
+    const session = await sessionOr404(req.params.id);
     const { option, params } = req.body ?? {};
-    if (!option || typeof option !== 'string') {
-      res.status(400).json({ error: 'option must be a non-empty string.' });
-      return;
-    }
-    const ok = session.provideInput(option, params);
-    if (!ok) {
-      res.status(409).json({
-        error: 'Session does not currently accept input (not awaiting input).',
-      });
-      return;
-    }
+    if (!option || typeof option !== 'string') throw badRequest('option must be a non-empty string.');
+    if (!session.provideInput(option, params)) throw conflict('Session does not currently accept input (not awaiting input).');
     res.status(200).json({ ok: true });
   });
 
-  router.post('/:id/resume', async (req, res, next) => {
-    try {
-      // Make sure the session is live (or revived) before resuming.
-      // getOrResumeSession is idempotent: a live session is returned
-      // unchanged; a persisted-only workflow is rehydrated.
-      const session = await manager.getOrResumeSession(req.params.id);
-      if (!session) {
-        res.status(404).json({ error: `Session '${req.params.id}' not found.` });
-        return;
-      }
-      if (session.type !== 'workflow') {
-        res.status(400).json({ error: 'Only workflow sessions can be resumed.' });
-        return;
-      }
-      const ok = await manager.resumeWorkflow(req.params.id);
-      if (!ok) {
-        res.status(409).json({
-          error:
-            'Workflow is not resumable (already running, already completed, or no snapshot was persisted).',
-        });
-        return;
-      }
-      res.status(200).json({ ok: true });
-    } catch (err) {
-      next(err);
+  router.post('/:id/resume', async (req, res) => {
+    // Live, or a stored workflow brought back, before it is resumed.
+    const session = await sessionOr404(req.params.id);
+    if (session.type !== 'workflow') throw badRequest('Only workflow sessions can be resumed.');
+    // A run started during this boot has a session id of its own; the
+    // workflow manager knows it by its execution id.
+    const executionId = session instanceof WorkflowSession ? session.executionId : req.params.id;
+    if (!(await manager.resumeWorkflow(executionId))) {
+      throw conflict('Workflow is not resumable (already running, already completed, or no snapshot was persisted).');
     }
+    // Resumed by the user: a task paused on the dashboard is running again.
+    void manager.dashboard?.clearPause(session.id);
+    res.status(200).json({ ok: true });
   });
 
-  router.post('/:id/compact', async (req, res, next) => {
-    try {
-      // An idle session may have left memory; bring it back rather than 404.
-      const session = manager.getSession(req.params.id) ?? await manager.getOrResumeSession(req.params.id);
-      if (!session) {
-        res.status(404).json({ error: `Session '${req.params.id}' not found.` });
-        return;
-      }
-      const compactable = session as unknown as {
-        compactNow?: () => Promise<{ ok: boolean; message: string }>;
-      };
-      if (typeof compactable.compactNow !== 'function') {
-        res.status(400).json({ error: 'Only chat sessions support on-demand compaction.' });
-        return;
-      }
-      const result = await compactable.compactNow();
-      res.status(result.ok ? 200 : 409).json(result);
-    } catch (err) {
-      next(err);
-    }
+  router.post('/:id/compact', async (req, res) => {
+    const session = await sessionOr404(req.params.id);
+    const compactable = session as unknown as {
+      compactNow?: () => Promise<{ ok: boolean; message: string }>;
+    };
+    if (typeof compactable.compactNow !== 'function') throw badRequest('Only chat sessions support on-demand compaction.');
+    const result = await compactable.compactNow();
+    // `error` as well as `message`: clients read a refusal's reason from `error`.
+    res.status(result.ok ? 200 : 409).json(result.ok ? result : { ...result, error: result.message });
   });
 
   /**
@@ -352,117 +248,71 @@ export function createSessionsRouter(manager: SessionManager): Router {
    * A running chat's turn is stopped and it carries on on the new connection;
    * `note` is passed on to it.
    */
-  router.patch('/:id/connection', async (req, res, next) => {
-    try {
-      const { connectionId, model, effort, note } = req.body ?? {};
-      if (connectionId !== undefined && (typeof connectionId !== 'string' || !connectionId.trim())) {
-        res.status(400).json({ error: 'connectionId is required.' });
-        return;
-      }
-      // null for model or effort means "none chosen": the CLI's (or the connection's) default.
-      if (model !== undefined && model !== null && typeof model !== 'string') {
-        res.status(400).json({ error: 'model must be a string, or null for the default.' });
-        return;
-      }
-      if (note !== undefined && typeof note !== 'string') {
-        res.status(400).json({ error: 'note must be a string.' });
-        return;
-      }
-      try { executionSettings({ model: model ?? undefined, effort: effort ?? undefined }); } catch (error) { res.status(400).json({ error: (error as Error).message }); return; }
-      const result = await manager.switchChatConnection(req.params.id, connectionId?.trim(), model, note, effort);
-      if (!result.ok) {
-        res.status(result.status).json({ error: result.error });
-        return;
-      }
-      res.status(200).json(result);
-    } catch (err) {
-      next(err);
+  router.patch('/:id/connection', async (req, res) => {
+    const { connectionId, model, effort, note } = req.body ?? {};
+    if (connectionId !== undefined && (typeof connectionId !== 'string' || !connectionId.trim())) {
+      throw badRequest('connectionId is required.');
     }
+    // null for model or effort means "none chosen": the CLI's (or the connection's) default.
+    if (model !== undefined && model !== null && typeof model !== 'string') throw badRequest('model must be a string, or null for the default.');
+    if (note !== undefined && typeof note !== 'string') throw badRequest('note must be a string.');
+    try { executionSettings({ model: model ?? undefined, effort: effort ?? undefined }); } catch (error) { throw badRequest((error as Error).message); }
+    const result = await manager.switchChatConnection(req.params.id, connectionId?.trim(), model, note, effort);
+    if (!result.ok) throw new HttpError(result.status, result.error);
+    res.status(200).json(result);
   });
 
   router.post('/:id/interrupt', async (req, res) => {
-    // An idle session may have left memory; bring it back rather than 404.
-    const session = manager.getSession(req.params.id) ?? await manager.getOrResumeSession(req.params.id);
-    if (!session) {
-      res.status(404).json({ error: `Session '${req.params.id}' not found.` });
-      return;
-    }
+    const session = await sessionOr404(req.params.id);
     const { reason } = req.body ?? {};
     session.interrupt(reason);
     res.status(200).json({ ok: true });
   });
 
   router.delete('/:id', async (req, res) => {
-    const deleted = await manager.deleteSession(req.params.id);
-    if (!deleted) {
-      res.status(404).json({ error: `Session '${req.params.id}' not found.` });
-      return;
-    }
+    if (!(await manager.deleteSession(req.params.id))) throw notFound(`Session '${req.params.id}' not found.`);
     res.status(204).end();
   });
 
   /** A collapsed subagent run's steps, for its box: `?from=<seq>&to=<seq>` from the `collapsed` mark on its `subagent_finished`. */
-  router.get('/:id/runs/:runId/events', async (req, res, next) => {
-    try {
-      const from = Number(req.query.from);
-      const to = Number(req.query.to);
-      if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from) {
-        res.status(400).json({ error: 'from and to (event seqs) are required, from <= to.' });
-        return;
-      }
-      res.json(await manager.readRunEvents(req.params.id, req.params.runId, from, to));
-    } catch (err) {
-      next(err);
+  router.get('/:id/runs/:runId/events', async (req, res) => {
+    const from = Number(req.query.from);
+    const to = Number(req.query.to);
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from) {
+      throw badRequest('from and to (event seqs) are required, from <= to.');
     }
+    res.json(await manager.readRunEvents(req.params.id, req.params.runId, from, to));
+  });
+
+  // What came before a windowed replay: the `turns` user turns before
+  // `before`, as an outline, oldest first, and whether there is more.
+  router.get('/:id/earlier', async (req, res) => {
+    const before = Number(req.query.before);
+    const turns = req.query.turns === undefined ? 10 : Number(req.query.turns);
+    if (!Number.isInteger(before) || before < 1 || !Number.isInteger(turns) || turns < 1 || turns > 200) {
+      throw badRequest('before must be a positive integer, turns 1–200.');
+    }
+    const cap = typeof req.query.events === 'string' && /^\d+$/.test(req.query.events) ? Math.max(50, parseInt(req.query.events, 10)) : undefined;
+    res.json(await manager.readEarlier(req.params.id, before, turns, cap));
   });
 
   /** One event whole: a tool result or argument an outline cut short. */
-  // What came before a windowed replay: the `turns` user turns before
-  // `before`, as an outline, oldest first, and whether there is more.
-  router.get('/:id/earlier', async (req, res, next) => {
-    try {
-      const before = Number(req.query.before);
-      const turns = req.query.turns === undefined ? 10 : Number(req.query.turns);
-      if (!Number.isInteger(before) || before < 1 || !Number.isInteger(turns) || turns < 1 || turns > 200) {
-        res.status(400).json({ error: 'before must be a positive integer, turns 1–200.' });
-        return;
-      }
-      const cap = typeof req.query.events === 'string' && /^\d+$/.test(req.query.events) ? Math.max(50, parseInt(req.query.events, 10)) : undefined;
-      res.json(await manager.readEarlier(req.params.id, before, turns, cap));
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  router.get('/:id/events/:seq', async (req, res, next) => {
-    try {
-      const seq = Number(req.params.seq);
-      if (!Number.isInteger(seq) || seq < 1) {
-        res.status(400).json({ error: 'seq must be a positive integer.' });
-        return;
-      }
-      const event = await manager.readEvent(req.params.id, seq);
-      if (!event) {
-        res.status(404).json({ error: `No event ${seq} in '${req.params.id}'.` });
-        return;
-      }
-      res.json(event);
-    } catch (err) {
-      next(err);
-    }
+  router.get('/:id/events/:seq', async (req, res) => {
+    const seq = Number(req.params.seq);
+    if (!Number.isInteger(seq) || seq < 1) throw badRequest('seq must be a positive integer.');
+    const event = await manager.readEvent(req.params.id, seq);
+    if (!event) throw notFound(`No event ${seq} in '${req.params.id}'.`);
+    res.json(event);
   });
 
   router.get('/:id/stream', async (req: Request, res) => {
     // Resume from history if needed — the SSE subscribe call usually
     // arrives a beat after the snapshot fetch, but when the user
     // refreshes mid-session it can race ahead.
-    const sessionId = typeof req.params.id === 'string' ? req.params.id : req.params.id[0];
-    const session = await manager.getOrResumeSession(sessionId);
-    if (!session) {
-      res.status(404).json({ error: `Session '${sessionId}' not found.` });
-      return;
-    }
+    const session = await sessionOr404(typeof req.params.id === 'string' ? req.params.id : req.params.id[0]);
 
+    // The client may have left while the session was being loaded.
+    if (isClosed(res)) return;
     initSSE(res);
 
     // Replay buffered history so late-connecting clients catch up — this is
@@ -480,22 +330,18 @@ export function createSessionsRouter(manager: SessionManager): Router {
       typeof lastEventId === 'string' && /^\d+$/.test(lastEventId)
         ? parseInt(lastEventId, 10)
         : 0;
-    const onClose = () => {
-      // Only THIS connection — other tabs viewing the session live on.
-      session.sseInstrumentation.unregisterClient(session.id, res);
-    };
-    req.on('close', onClose);
-    res.on('close', onClose);
-
     // `outline=1`: subagent runs collapsed to their start and end, the
     // running and latest ones whole, long tool results cut (replay-outline.ts).
     const outline = req.query.outline === '1' ? await manager.replayOutline(session.id) : undefined;
-    // `window=<n>`: a fresh open replays only the last n user turns (a long
-    // Codex chat was 19,000 events and 10 MB even in outline, which a phone
-    // took minutes to take in); `GET /:id/earlier` gives what came before.
+    // `window=<n>`: a fresh open replays only the last n user turns, since a
+    // long chat with no subagent runs to collapse stays large even in
+    // outline; `GET /:id/earlier` gives what came before.
     const turns = typeof req.query.window === 'string' && /^\d+$/.test(req.query.window) ? parseInt(req.query.window, 10) : 0;
     const cap = typeof req.query.windowEvents === 'string' && /^\d+$/.test(req.query.windowEvents) ? Math.max(50, parseInt(req.query.windowEvents, 10)) : undefined;
     const windowFrom = turns > 0 && replaySince === 0 ? await manager.replayWindowStart(session.id, turns, cap) : undefined;
+    // A client gone during those reads must not be registered: its `close`
+    // has fired already. registerClient removes the client when it closes later.
+    if (isClosed(res)) return;
 
     // The replay reads older events from the store, so it is awaited: what
     // follows must arrive after it, not in the middle of the history.
@@ -519,9 +365,7 @@ export function createSessionsRouter(manager: SessionManager): Router {
     // input form. Sourced from the authoritative pending-input map.
     // Emitted last so it wins over any stale state in the replayed history.
     const pendingInputEvent = manager.getPendingHumanInputEvent(session.id);
-    if (pendingInputEvent && !res.writableEnded) {
-      res.write(`data: ${JSON.stringify(pendingInputEvent)}\n\n`);
-    }
+    if (pendingInputEvent) sendSSE(res, pendingInputEvent);
   });
 
   return router;

@@ -9,10 +9,11 @@
 import React, { useEffect, useState } from 'react';
 
 import { useServerRestart } from '../components/ServerRestartButton';
-import { probeServer, setApiKey, setServerUrl } from '../lib/api';
+import { checkServer, describeLoginFailure, login, setApiKey, setServerUrl } from '../lib/api';
 import { errorText } from '../lib/error-text';
+import { readSetting, writeSetting } from '../lib/local-setting';
 import { hasWebRecognition, type SpeechAvailability, type SpeechBackend } from '../lib/speech';
-import { rememberSurface } from '../lib/surface';
+import { isTauri, rememberSurface } from '../lib/surface';
 
 import styles from './mobile.module.css';
 import { MANAGE_ENTRIES, type ManageKind } from './MobileManage';
@@ -21,24 +22,15 @@ import now from './now.module.css';
 export const SPEECH_LANGUAGE_KEY = 'syndatis.mobile.speechLanguage';
 export const WEB_DICTATION_KEY = 'syndatis.mobile.webDictation';
 
-function read(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
 export function readSpeechLanguage(): string {
-  return read(SPEECH_LANGUAGE_KEY) ?? '';
+  return readSetting(SPEECH_LANGUAGE_KEY) ?? '';
 }
 
 /** Whether the user opted in to dictating in the browser (on the device only). */
 export function readWebDictation(): boolean {
-  return read(WEB_DICTATION_KEY) === '1';
+  return readSetting(WEB_DICTATION_KEY) === '1';
 }
 
-const inApp = () => (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== undefined;
 
 /** One sentence on how dictation works right now. */
 export function describeSpeech(speech: SpeechBackend | null, availability: SpeechAvailability | null): { ok: boolean; text: string } {
@@ -92,25 +84,34 @@ export const MobileSettings: React.FC<{
     try {
       new URL(trimmed);
     } catch {
-      setProbe('Enter a full URL, e.g. http://192.168.0.10:4040');
+      setProbe('Enter a full URL, e.g. http://192.0.2.10:4040');
       return;
     }
     setBusy(true);
     setProbe(null);
-    const ok = await probeServer(trimmed);
-    if (!ok) {
-      setProbe('No Syndatis server answered at that address.');
+    // Through Rust on the phone, like every other request: the webview may
+    // refuse a LAN address the app itself reaches.
+    const reachable = await checkServer(trimmed);
+    if (!reachable.ok) {
+      setProbe(reachable.reason);
       setBusy(false);
       return;
     }
     setServerUrl(trimmed);
-    if (key.trim()) {
-      setApiKey(key.trim());
+    const typed = key.trim();
+    if (typed) {
       try {
-        localStorage.setItem('syndatis.apiKey', key.trim());
-      } catch {
-        // non-fatal
+        await login(typed);
+      } catch (err) {
+        // Keep what worked: the previous address and key.
+        if (serverUrl) setServerUrl(serverUrl);
+        const stored = readSetting('syndatis.apiKey');
+        if (stored) setApiKey(stored);
+        setProbe(describeLoginFailure(err, trimmed));
+        setBusy(false);
+        return;
       }
+      writeSetting('syndatis.apiKey', typed);
     }
     setBusy(false);
     setProbe('Saved.');
@@ -133,7 +134,7 @@ export const MobileSettings: React.FC<{
   };
 
   const status = describeSpeech(speech, availability);
-  const app = inApp();
+  const app = isTauri();
 
   return (
     <div className={now.app} data-testid="mobile-settings">
@@ -149,7 +150,7 @@ export const MobileSettings: React.FC<{
                 type="url"
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
-                placeholder="http://192.168.0.10:4040"
+                placeholder="http://192.0.2.10:4040"
                 autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}

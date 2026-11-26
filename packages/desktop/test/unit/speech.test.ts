@@ -35,6 +35,17 @@ function fakeBridge(available = true) {
 }
 
 describe('native backend', () => {
+  it('takes a start the user cancelled before listening began as ended, not failed', async () => {
+    const f = fakeBridge();
+    (f.bridge.invoke as ReturnType<typeof vi.fn>).mockImplementation(async (command: string) => {
+      if (command === 'plugin:speech|start') throw { message: 'Dictation was cancelled.', code: 'cancelled' };
+      return undefined;
+    });
+    await expect(createNativeBackend(f.bridge).start({}, () => {})).resolves.toBeUndefined();
+    (f.bridge.invoke as ReturnType<typeof vi.fn>).mockImplementation(async () => { throw { message: 'Microphone permission was denied.', code: 'permission-denied' }; });
+    await expect(createNativeBackend(f.bridge).start({}, () => {})).rejects.toMatchObject({ code: 'permission-denied' });
+  });
+
   it('reports what the plugin reports', async () => {
     expect(await createNativeBackend(fakeBridge(true).bridge).availability()).toMatchObject({ available: true, onDevice: true, mode: 'on-device' });
     expect(await createNativeBackend(fakeBridge(false).bridge).availability()).toMatchObject({ available: false });

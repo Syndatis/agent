@@ -22,12 +22,6 @@ export abstract class BaseProviderExecutor<T extends Provider = Provider> {
    * Execute the provider and return a result.
    */
   abstract execute(provider: T, context: ProviderContext): Promise<ProviderResult>;
-
-  /**
-   * Validate the provider configuration.
-   * Returns an error message if invalid, null if valid.
-   */
-  abstract validate(provider: T): string | null;
 }
 
 /**
@@ -99,23 +93,6 @@ export class ProviderExecutorFactory {
     return executor.execute(provider, context);
   }
 
-  /**
-   * Validate a provider configuration.
-   */
-  static async validate(provider: Provider): Promise<string | null> {
-    const executor = await this.getExecutor(provider);
-    return executor.validate(provider);
-  }
-
-  /**
-   * Reset cached executors (for testing).
-   */
-  static reset(): void {
-    this.restExecutor = null;
-    this.executableExecutor = null;
-    this.expressionExecutor = null;
-    this.externalExecutors.clear();
-  }
 }
 
 /**

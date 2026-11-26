@@ -17,7 +17,7 @@
  * - "shell:exec" - execute shell commands
  * - "internet:search" - search the web
  * - "internet:fetch" - fetch web pages
- * - "state_machine:run" - run subagent state machines
+ * - "skill:subagent" - delegate to persona subagents
  */
 export type AbilityIdentifier = string;
 
@@ -30,65 +30,6 @@ export type AbilityIdentifier = string;
  * - "*" - matches everything
  */
 export type AbilityPattern = string;
-
-/**
- * Well-known ability namespaces
- */
-export const ABILITY_NAMESPACES = {
-  /** File system operations */
-  FILE: 'file',
-  /** Shell/command execution */
-  SHELL: 'shell',
-  /** Internet/network operations */
-  INTERNET: 'internet',
-  /** State machine/agent operations */
-  STATE_MACHINE: 'state_machine',
-  /** Database operations */
-  DATABASE: 'database',
-  /** Memory/storage operations */
-  MEMORY: 'memory',
-} as const;
-
-/**
- * Well-known abilities
- */
-export const ABILITIES = {
-  // File abilities
-  FILE_READ: 'file:read',
-  FILE_WRITE: 'file:write',
-  // Surgical find/replace edit (fs_edit), distinct from whole-file FILE_WRITE.
-  // Wired by the file-system builtin plugin (file:edit → fs_edit); declared
-  // here so it is discoverable alongside the rest of the file family.
-  FILE_EDIT: 'file:edit',
-  FILE_DELETE: 'file:delete',
-  FILE_SEARCH: 'file:search',
-  FILE_LIST: 'file:list',
-
-  // Shell abilities
-  SHELL_EXEC: 'shell:exec',
-
-  // Internet abilities
-  INTERNET_SEARCH: 'internet:search',
-  INTERNET_FETCH: 'internet:fetch',
-  INTERNET_SCRAPE: 'internet:scrape',
-
-  // State machine abilities (built-in)
-  STATE_MACHINE_SEARCH: 'state_machine:search',
-  STATE_MACHINE_RUN: 'state_machine:run',
-
-  // Database abilities
-  DATABASE_QUERY: 'database:query',
-  DATABASE_WRITE: 'database:write',
-
-  // Workflow-memory abilities (built-in, see workflow-memory.ts)
-  // memory:write   → memory_set tool
-  // memory:remove  → memory_remove + memory_clear tools
-  // (memory reads use the $memory()/$memory("key") prompt template syntax,
-  //  not a tool, so memory:read is unused at present.)
-  MEMORY_READ: 'memory:read',
-  MEMORY_WRITE: 'memory:write',
-  MEMORY_REMOVE: 'memory:remove',
-} as const;
 
 /**
  * Mapping from an ability to specific tools that provide it.
@@ -185,38 +126,3 @@ export function hasMatchingAbility(
   );
 }
 
-/**
- * Get all abilities that match a pattern from a list.
- *
- * @param pattern - The pattern to match
- * @param abilities - List of abilities to filter
- * @returns Abilities that match the pattern
- */
-export function filterAbilitiesByPattern(
-  pattern: AbilityPattern,
-  abilities: AbilityIdentifier[]
-): AbilityIdentifier[] {
-  return abilities.filter(ability => matchesAbility(ability, pattern));
-}
-
-/**
- * Validate an ability identifier format.
- *
- * @param ability - The ability to validate
- * @returns true if the ability has valid format (namespace:action)
- */
-export function isValidAbilityFormat(ability: string): boolean {
-  // Must contain at least one colon
-  if (!ability.includes(':')) {
-    return false;
-  }
-
-  // Must not start or end with colon
-  if (ability.startsWith(':') || ability.endsWith(':')) {
-    return false;
-  }
-
-  // Parts must not be empty
-  const parts = ability.split(':');
-  return parts.every(part => part.length > 0);
-}

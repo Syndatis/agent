@@ -1,8 +1,8 @@
 .container { display: grid; gap: 10px; margin: 8px 0 18px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(155px, 1fr)); gap: 12px; }
 .container label { display: flex; flex-direction: column; gap: 7px; font-size: 13px; font-weight: 600; color: var(--text-primary, #e6e6e6); }
-.container select, .container input { width: 100%; box-sizing: border-box; min-height: 40px; padding: 9px 11px; border: 1px solid var(--border-color, #39414e); border-radius: 8px; background: var(--bg-primary, #fff); color: inherit; font: inherit; }
-.container select:focus-visible, .container input:focus-visible { outline: 2px solid var(--primary, #80b9f5); outline-offset: 2px; }
+.container select, .container input { width: 100%; box-sizing: border-box; min-height: 40px; padding: 9px 11px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-primary); color: inherit; font: inherit; font-weight: 400; }
+.container select:focus-visible, .container input:focus-visible { outline: none; border-color: var(--primary); box-shadow: var(--focus-ring); }
 .container select:disabled, .container input:disabled { opacity: .6; }
 .hint { font-size: 12px; line-height: 1.5; color: var(--text-secondary, #9da8b8); margin: 0; }
 /* Off touch screens the touch-sized controls above are oversized: match the
@@ -11,6 +11,6 @@
   .container { gap: 6px; margin: 0; }
   .grid { gap: 12px 20px; }
   .container label { gap: 4px; font-size: var(--fs-sm); font-weight: 700; color: var(--text-secondary); }
-  .container select, .container input { min-height: 30px; padding: 5px 9px; border-radius: var(--radius-sm); font-size: var(--fs-base); color: var(--text-primary); }
+  .container select, .container input { min-height: var(--control-h); padding: 5px 9px; border-radius: var(--control-radius); font-size: var(--fs-base); font-weight: 400; color: var(--text-primary); }
   .hint { font-size: var(--fs-xs); line-height: 1.4; }
 }

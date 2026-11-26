@@ -19,6 +19,7 @@ import type { KnowledgeEntry, KnowledgeScopeSummary } from '../api/types';
 import { logError, logInfo } from '../log';
 import type { ServerLink } from '../server-link';
 
+import { attempt } from './fetch-result';
 import {
   buildEntryRows,
   buildScopeRows,
@@ -42,6 +43,8 @@ const SHOW_SUPERSEDED_KEY = 'syndatis.knowledge.showSuperseded';
  * ask, so the number documents the intent rather than raising the ceiling.
  */
 const ENTRY_LIMIT = 50;
+
+const LOG_PREFIX = 'Knowledge view';
 
 export class KnowledgeScopeItem extends vscode.TreeItem {
   constructor(readonly row: ScopeRow) {
@@ -237,6 +240,7 @@ export class KnowledgeTreeProvider
           scope: element.row.summary.scope,
           scopeId: element.row.summary.scopeId,
         }),
+        LOG_PREFIX,
       );
       return render(buildTypeRows(element.row.key, topics), element.row.summary);
     }
@@ -257,6 +261,7 @@ export class KnowledgeTreeProvider
           limit: ENTRY_LIMIT,
           includeSuperseded: this.showSuperseded,
         }),
+        LOG_PREFIX,
       );
       return render(buildEntryRows(element.row.key, entries), element.scope);
     }
@@ -269,9 +274,9 @@ export class KnowledgeTreeProvider
       logError('Knowledge view: could not read the engine status', err);
       return undefined;
     });
-    const scopes = status?.available === false
-      ? { items: [] as KnowledgeScopeSummary[] }
-      : await attempt('scopes', () => client.listKnowledgeScopes());
+    const scopes: KnowledgeFetch<KnowledgeScopeSummary> = status?.available === false
+      ? { items: [] }
+      : await attempt('scopes', () => client.listKnowledgeScopes(), LOG_PREFIX);
 
     logInfo(
       `Knowledge view: available=${status?.available ?? 'unknown'} | ` +
@@ -309,16 +314,6 @@ function render(rows: KnowledgeRow[], scope?: KnowledgeScopeSummary): KnowledgeT
         return new KnowledgeNoticeItem(row.message, row.detail);
     }
   });
-}
-
-async function attempt<T>(label: string, run: () => Promise<T[]>): Promise<KnowledgeFetch<T>> {
-  try {
-    return { items: await run() };
-  } catch (err) {
-    const error = err instanceof Error ? err.message : String(err);
-    logError(`Knowledge view: could not fetch ${label}`, err);
-    return { items: [], error };
-  }
 }
 
 function icon(spec: IconSpec): vscode.ThemeIcon {

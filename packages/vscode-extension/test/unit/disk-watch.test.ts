@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import type { DiskStatus } from '../../src/api/workspace-types';
+import type { DiskStatus } from '../../src/api/types';
 import { diskAlert, settingRows } from '../../src/disk/disk-watch';
 
 const config = {

@@ -1,10 +1,10 @@
 /**
  * @vitest-environment jsdom
  *
- * The disk-space alert and its panel. On 2026-11-09 a full root disk reached
- * the user only as "An internal server error occurred."
+ * The disk-space alert and its panel, which name a low disk and what its
+ * cleanup does rather than leaving the user with a bare server error.
  */
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -86,5 +86,27 @@ describe('DiskSpacePanel', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Clean up now' }));
     await waitFor(() => expect(onOpenSession).toHaveBeenCalledWith('wf_2'));
+  });
+
+  it('drops a failed reading once a later poll succeeds, and keeps a failed action', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      api.getConnections.mockResolvedValue([]);
+      api.getDiskStatus.mockRejectedValueOnce(new Error('Failed to reach server')).mockResolvedValue(status());
+      api.saveDiskSettings.mockRejectedValue(new Error('thresholdPercent must be at most 50'));
+      render(<DiskSpacePanel onClose={vi.fn()} />);
+      await screen.findByText('Failed to reach server');
+
+      await act(async () => { vi.advanceTimersByTime(10_000); });
+      await screen.findByText(/300.0 GB free/);
+      expect(screen.queryByText('Failed to reach server')).toBeNull();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+      await screen.findByText('thresholdPercent must be at most 50');
+      await act(async () => { vi.advanceTimersByTime(10_000); });
+      expect(screen.getByText('thresholdPercent must be at most 50')).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

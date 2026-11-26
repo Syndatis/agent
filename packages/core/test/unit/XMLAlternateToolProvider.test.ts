@@ -223,3 +223,22 @@ describe("XMLAlternateToolProvider", () => {
                 }
             ]);
         });
+
+describe('XML tool calls inside prose', () => {
+    const tools = [{ name: 'search', description: 'd', parameters: [{ name: 'query', type: 'string', required: true }], executor: async () => '' }];
+    it('finds a call in text that is not XML, and leaves that text as written', async () => {
+        const provider = new XMLAlternateToolProvider();
+        for (const [message, rest] of [
+            ['The function returns a List<String>. <search query="java generics" />', 'The function returns a List<String>.'],
+            ['If a < b then search: <search query="cats" />', 'If a < b then search:'],
+            ['Use &lt;b&gt; tags. <search query="x > y" />', 'Use &lt;b&gt; tags.'],
+        ] as const) {
+            const [text, calls] = await provider.extractToolCalls(message, tools);
+            expect(calls).toHaveLength(1);
+            expect(text).toBe(rest);
+        }
+        const [plain, none] = await provider.extractToolCalls('Plain answer with a <br> tag and no tool call.', tools);
+        expect(none).toEqual([]);
+        expect(plain).toBe('Plain answer with a <br> tag and no tool call.');
+    });
+});

@@ -1,21 +1,15 @@
 import fs from 'fs';
-import { Readable } from 'stream';
 
 import { GoogleGenerativeAI } from '@google/generative-ai';
-import { TextToSpeechClient } from '@google-cloud/text-to-speech';
 
-import {
-  BaseSpeechToText,
-  BaseTextToSpeech
-} from '../BaseSpeechClasses.js';
+import { BaseSpeechToText } from '../BaseSpeechClasses.js';
 import {
   STTConfig,
   STTOptions,
   TranscriptionResult,
-  TTSConfig,
-  TTSOptions,
-  SynthesisResult
 } from '../SpeechInterfaces.js';
+
+import { GoogleTextToSpeech } from './GoogleProvider.js';
 
 /**
  * Gemini Speech-to-Text provider implementation
@@ -59,7 +53,7 @@ export class GeminiSpeechToText extends BaseSpeechToText {
       
       // Get the model to use
       const model = this.genai.getGenerativeModel({
-        model: options?.model || this.config.defaultModel || 'gemini-1.5-flash'
+        model: options?.model || this.config.defaultModel || 'gemini-2.5-flash'
       });
       
       // Prepare the prompt for transcription
@@ -107,7 +101,7 @@ export class GeminiSpeechToText extends BaseSpeechToText {
     try {
       // Get the model to use
       const model = this.genai.getGenerativeModel({
-        model: options?.model || this.config.defaultModel || 'gemini-1.5-flash'
+        model: options?.model || this.config.defaultModel || 'gemini-2.5-flash'
       });
       
       // Prepare the prompt for transcription
@@ -192,135 +186,11 @@ export class GeminiSpeechToText extends BaseSpeechToText {
 }
 
 /**
-* Gemini Text-to-Speech provider implementation
- * Uses the Google Generative AI API for speech synthesis
- *
- * Note: As of current knowledge, Gemini doesn't have native TTS capabilities.
- * This implementation follows the architectural design but throws an appropriate
- * error message indicating the limitation.
+ * Gemini Text-to-Speech: Google Cloud Text-to-Speech under the Gemini name
+ * (the Generative AI API has no synthesis endpoint of its own).
  */
-export class GeminiTextToSpeech extends BaseTextToSpeech {
-  private client: TextToSpeechClient;
-  
-  /**
-   * Create a new GeminiTextToSpeech instance
-   * @param config - Configuration for the Gemini TTS provider
-   */
-  constructor(config: TTSConfig) {
-    super(config);
-    
-    // Initialize the Google Cloud Text-to-Speech client with API key and other configuration
-    this.client = new TextToSpeechClient({
-      key: config.apiKey,
-      apiEndpoint: config.baseUrl
-    });
-  }
-  
-  /**
-   * Get the name of the TTS provider
-   * @returns Provider name
-   */
+export class GeminiTextToSpeech extends GoogleTextToSpeech {
   getName(): string {
     return 'Gemini Text-to-Speech';
   }
-  
-  /**
-   * Synthesize speech from text
-   *
-   * @param text - Text to synthesize
-   * @param options - Synthesis options including:
-   *   - language: Language code for the text (e.g., 'en-US', 'es-ES')
-   *   - voice: Voice to use for synthesis
-   *   - model: Model to use for synthesis
-   *   - audioEncoding: Audio encoding format for the output
-   *   - speakingRate: Speaking rate/speed (0.25-4.0)
-   *   - pitch: Pitch adjustment (-20.0-20.0)
-   *   - volumeGainDb: Volume gain in decibels
-   *   - sampleRateHertz: Sample rate for the output audio in Hertz
-   *   - effectsProfileId: Effects profile IDs for specific device optimizations
-   * @returns Synthesis result
-   * @throws Error when Gemini doesn't support TTS capabilities
-   */
-  async synthesize(text: string, options?: TTSOptions): Promise<SynthesisResult> {
-    try {
-      // Prepare the synthesis input
-      const input = { text: text };
-      
-      // Prepare the voice configuration
-      const voice = {
-        languageCode: options?.language || this.config.defaultLanguage || 'en-US',
-        name: options?.voice || this.config.defaultVoice,
-        ssmlGender: 'NEUTRAL' as const
-      };
-      
-      // Prepare the audio configuration
-      const audioConfig = {
-        audioEncoding: options?.audioEncoding as any || 'MP3',
-        speakingRate: options?.speakingRate,
-        pitch: options?.pitch,
-        volumeGainDb: options?.volumeGainDb,
-        sampleRateHertz: options?.sampleRateHertz,
-        effectsProfileId: options?.effectsProfileId
-      };
-      
-      // Create the synthesis request
-      const request = {
-        input: input,
-        voice: voice,
-        audioConfig: audioConfig
-      };
-      
-      // Perform the synthesis with retry logic
-      const result = await this.withRetry(async () => {
-        return await this.client.synthesizeSpeech(request);
-      });
-      
-      // Check if audio content exists
-      const response = result[0];
-      if (!response.audioContent) {
-        throw new Error('No audio content in response');
-      }
-      
-      // Map Google Cloud API response to SynthesisResult format
-      return {
-        audioContent: Buffer.from(response.audioContent as Uint8Array),
-        mimeType: this.getAudioMimeType(audioConfig.audioEncoding)
-      };
-    } catch (error) {
-      throw new Error(`Gemini synthesis failed: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-  
-  /**
-   * Get MIME type for audio encoding
-   * @param encoding - Audio encoding
-   * @returns MIME type
-   */
-  private getAudioMimeType(encoding: string | null | undefined): string {
-    switch (encoding) {
-      case 'MP3':
-        return 'audio/mpeg';
-      case 'LINEAR16':
-        return 'audio/wav';
-      case 'OGG_OPUS':
-        return 'audio/ogg';
-      case 'MULAW':
-        return 'audio/basic';
-      case 'ALAW':
-        return 'audio/alaw';
-      default:
-        return 'audio/mpeg';
-    }
-  }
-  
-  /**
-   * Stream synthesized speech
-   * @param text - Text to synthesize
-   * @param options - Synthesis options
-   * @returns Readable stream of audio data
-   */
-  async synthesizeStream(_text: string, _options?: TTSOptions): Promise<Readable> {
-    throw new Error('Streaming synthesis not implemented for Gemini Text-to-Speech');
-  }
-
 }

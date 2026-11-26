@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest';
 import {
   applySessionEvent,
   initialSessionViewState,
-  prettyEmitter,
   seedSessionViewState,
 } from '../../src/components/sessionEventReducer.js';
 import type { SessionEvent } from '../../src/lib/api.js';
@@ -18,39 +17,19 @@ function event(type: string, data: Record<string, unknown> = {}, emitter?: strin
 }
 
 describe('desktop session event projection', () => {
-  it('keeps a coding turn active across intermediate messages and permission answers until done', () => {
+  it('gives each log row the time its event carries, not the time it was replayed', () => {
     let state = initialSessionViewState();
-    for (const next of [
-      event('session_status', { status: 'running' }),
-      event('message_assistant', { content: 'I will inspect the files.' }),
-      event('session_status', { status: 'running' }),
-      event('human_input_required', { prompt: 'Run tests?', options: [] }),
-      event('human_input_received'),
-      event('session_status', { status: 'running' }),
-    ]) state = applySessionEvent(state, next);
-    expect(state).toMatchObject({ liveStatus: 'running', sending: true, awaitingInput: false });
-    state = applySessionEvent(state, event('done', { status: 'completed' }));
-    expect(state).toMatchObject({ liveStatus: 'completed', sending: false });
+    for (const [toState, timestamp] of [['plan', '2026-11-26T10:00:00.000Z'], ['build', '2026-11-26T10:07:30.000Z']]) {
+      state = applySessionEvent(state, { ...event('state_changed', { toState }, 'root'), timestamp });
+    }
+    expect(state.execLog.map((row) => row.timestamp.toISOString())).toEqual(['2026-11-26T10:00:00.000Z', '2026-11-26T10:07:30.000Z']);
   });
 
-  it('seeds a running snapshot as locked and does not let a stale seed undo a terminal event', () => {
-    const running = seedSessionViewState(initialSessionViewState(), {
-      currentState: 'research',
-      status: 'running',
-    });
-
-    expect(running.currentState).toBe('research');
-    expect(running.visitedStates).toEqual(new Set(['research']));
-    expect(running.liveStatus).toBe('running');
-    expect(running.sending).toBe(true);
-
-    const completed = applySessionEvent(running, event('done'));
-    const lateSeed = seedSessionViewState(completed, {
-      currentState: 'research',
-      status: 'running',
-    });
-    expect(lateSeed.liveStatus).toBe('completed');
-    expect(lateSeed.sending).toBe(false);
+  it('seeds the current state from a snapshot and keeps the states already visited', () => {
+    let state = applySessionEvent(initialSessionViewState(), event('state_changed', { toState: 'plan' }, 'root'));
+    state = seedSessionViewState(state, { currentState: 'research' });
+    expect(state.currentState).toBe('research');
+    expect(state.visitedStates).toEqual(new Set(['plan', 'research']));
   });
 
   it('updates graph panes only from the root emitter while attributing child log rows', () => {
@@ -113,6 +92,19 @@ describe('desktop session event projection', () => {
     });
   });
 
+  it('labels a finished row from its result, as the transcript does', () => {
+    let state = applySessionEvent(
+      initialSessionViewState(),
+      event('tool_call_requested', { id: 'todo-1', name: 'todo_add', arguments: { items: [{ title: 'Write the report' }] } }),
+    );
+    expect(state.execLog[0].content).toBe('Add to the TODO: Write the report');
+    state = applySessionEvent(
+      state,
+      event('tool_call_finished', { id: 'todo-1', name: 'todo_add', result: JSON.stringify({ ok: false, error: 'not bound' }) }),
+    );
+    expect(state.execLog[0]).toMatchObject({ content: 'Add to the TODO (refused): Write the report', resultStatus: 'done' });
+  });
+
   it('marks a paired tool row as failed and keeps the error payload', () => {
     let state = applySessionEvent(
       initialSessionViewState(),
@@ -152,102 +144,65 @@ describe('desktop session event projection', () => {
     expect(state.memory).toEqual({});
   });
 
-  it('tracks human-input lifecycle and session status', () => {
+  it('logs a question and keeps the reason a run was interrupted for the banner', () => {
     let state = applySessionEvent(initialSessionViewState(), event('human_input_required', {
       prompt: 'Choose a route',
       executionId: 'exec-1',
       options: [{ name: 'safe', label: 'Safe route' }],
     }));
-    expect(state).toMatchObject({
-      awaitingInput: true,
-      sending: false,
-      liveStatus: 'waiting-input',
-      humanInput: {
-        prompt: 'Choose a route',
-        executionId: 'exec-1',
-      },
-    });
-
-    state = applySessionEvent(state, event('human_input_received'));
-    expect(state).toMatchObject({ awaitingInput: false, humanInput: null, liveStatus: 'running' });
+    expect(state.execLog.at(-1)).toMatchObject({ type: 'human-input', content: 'Choose a route' });
 
     state = applySessionEvent(state, event('workflow_interrupted', { reason: 'stopped' }));
-    expect(state).toMatchObject({ liveStatus: 'interrupted', sending: false, error: 'stopped' });
+    expect(state.error).toBe('stopped');
+    state = applySessionEvent(state, event('workflow_started'));
+    expect(state.error).toBeNull();
   });
 
-  it('captures workflow output from live events and snapshots', () => {
-    const payload = JSON.stringify({ __output: { report: 'ready' }, __successMessage: 'Done' });
-    const live = applySessionEvent(
+  it("logs a workflow's final response from its `output`, and raises the error it carries", () => {
+    const done = applySessionEvent(
       initialSessionViewState(),
-      event('workflow_completed', { result: { content: payload } }),
+      event('agent_response', { finalState: 'end', output: '{"summary":"ok"}' }, 'root'),
     );
-    expect(live.workflowOutput).toEqual({
-      output: { report: 'ready' },
-      successMessage: 'Done',
-      raw: payload,
-    });
+    expect(done.execLog.at(-1)).toMatchObject({ type: 'llm-response', content: '{"summary":"ok"}' });
+    expect(done.error).toBeNull();
 
-    const seeded = seedSessionViewState(initialSessionViewState(), {
-      result: { content: 'plain text' },
-      status: 'completed',
-    });
-    expect(seeded.workflowOutput).toEqual({ output: null, successMessage: null, raw: 'plain text' });
+    const failed = applySessionEvent(
+      initialSessionViewState(),
+      event('agent_response', { output: JSON.stringify({ __error: 'no sources found' }) }, 'root'),
+    );
+    expect(failed.execLog.at(-1)).toMatchObject({ type: 'error', content: 'no sources found' });
+    expect(failed.error).toBe('no sources found');
   });
 
-  it('records calibrated token usage but ignores calibration samples', () => {
-    const untouched = applySessionEvent(initialSessionViewState(), event('token_usage_updated', {
-      kind: 'calibration_sample',
-      usage: { totalTokens: 10 },
-    }));
-    expect(untouched.tokenUsage).toBeNull();
+  it('a workflow that starts with a Foreach keeps its root and its graph while elements report progress', () => {
+    let state = applySessionEvent(
+      initialSessionViewState(),
+      event('agent_start', { initialState: 'chunk_loop' }, 'workflow-reviewer'),
+    );
+    expect(state).toMatchObject({ rootEmitter: 'workflow-reviewer', currentState: 'chunk_loop' });
 
-    const state = applySessionEvent(untouched, event('token_usage_updated', {
-      usage: {
-        inputTokens: 70,
-        outputTokens: 10,
-        totalTokens: 80,
-        model: 'model-a',
-        timestamp: '2026-08-19T12:00:01.000Z',
-      },
-      maxContextSize: 100,
-    }));
-    expect(state.tokenUsage).toEqual({
-      inputTokens: 70,
-      outputTokens: 10,
-      totalTokens: 80,
-      maxContextSize: 100,
-      percentage: 80,
-      model: 'model-a',
-      updatedAt: '2026-08-19T12:00:01.000Z',
-    });
+    state = applySessionEvent(
+      state,
+      event('agent_progress', { event: 'foreach_progress', state: 'review_chunk', completed: 1, total: 3 }, 'foreach:chunk_loop'),
+    );
+    expect(state.rootEmitter).toBe('workflow-reviewer');
+    expect(state.currentState).toBe('chunk_loop');
+    expect(state.execLog.at(-1)).toMatchObject({ type: 'info', content: 'review_chunk: 1 of 3 done' });
+    expect(state.execLog.some((row) => row.type === 'state-change')).toBe(false);
+
+    state = applySessionEvent(state, event('state_changed', { toState: 'summarise', stateParams: { n: 3 } }, 'workflow-reviewer'));
+    expect(state.currentState).toBe('summarise');
+    expect(state.visitedStates).toEqual(new Set(['chunk_loop', 'summarise']));
+    expect(state.stateParams).toEqual({ n: 3 });
   });
 
-  it('normalizes nested emitter labels', () => {
-    expect(prettyEmitter('root__planner__reviewer')).toBe('reviewer');
-    expect(prettyEmitter('root')).toBe('root');
-  });
-
-  it('a running chat whose replay lands before its snapshot stays running (the replay end says so)', () => {
-    let state = initialSessionViewState();
-    for (const next of [
-      event('message_user', { content: 'first' }),
-      event('done', { status: 'idle' }),
-      event('message_user', { content: 'second' }),
-      event('replay_complete', { replayed: 3, since: 0, status: 'running' }),
-    ]) state = applySessionEvent(state, next);
-    state = seedSessionViewState(state, { status: 'running' });
-    expect(state.liveStatus).toBe('running');
-    expect(state.sending).toBe(true);
-  });
-
-  it('a settled status is not overridden by an older snapshot, and a failed last turn unlocks', () => {
-    let state = applySessionEvent(initialSessionViewState(), event('message_user', { content: 'go' }));
-    state = applySessionEvent(state, event('replay_complete', { replayed: 1, since: 0, status: 'error' }));
-    expect(state.sending).toBe(false);
-    state = seedSessionViewState(state, { status: 'running' });
-    expect(state.liveStatus).toBe('error');
-    expect(state.sending).toBe(false);
-    expect(state.execLog).toHaveLength(applySessionEvent(initialSessionViewState(), event('message_user', { content: 'go' })).execLog.length);
+  it("names a delegated row's agent as the transcript names its box", () => {
+    let state = applySessionEvent(initialSessionViewState(), event('state_changed', { toState: 'review' }, 'root'));
+    for (const emitter of ['root__planner__reviewer', 'root__foreach_reviewAngles#2', 'root__foreach_reviewAngles#2:primary']) {
+      state = applySessionEvent(state, event('tool_call_requested', { id: emitter, name: 'fs_read', arguments: { path: 'a.ts' } }, emitter));
+    }
+    expect(state.execLog.filter((row) => row.toolPair).map((row) => row.agent)).toEqual([
+      'reviewer', 'reviewAngles #3', 'reviewAngles #3 · primary',
+    ]);
   });
 });
-

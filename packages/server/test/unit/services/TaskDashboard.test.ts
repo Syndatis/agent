@@ -51,6 +51,13 @@ interface Fake {
   updatedAt?: string;
   events?: SessionWireEvent[];
   messages?: Array<{ role: string; content: string; timestamp: string }>;
+  /** A workflow session's run, when its id differs from the session's. */
+  executionId?: string;
+  iterative?: boolean;
+  /** Stop takes effect later: the session still reads busy right after interrupt(). */
+  slowStop?: boolean;
+  /** What messageRefusal('queue') answers. */
+  refusal?: string;
 }
 
 /** A stand-in session manager over fake live sessions. */
@@ -60,7 +67,8 @@ function manager(fakes: Fake[]) {
     const session = {
       id: fake.id,
       get status() { return fake.status; },
-      interrupt: vi.fn(() => { order.push(fake.id); fake.status = 'interrupted'; }),
+      interrupt: vi.fn(() => { order.push(fake.id); if (!fake.slowStop) fake.status = 'interrupted'; }),
+      messageRefusal: vi.fn((_delivery?: string) => fake.refusal ?? null),
       sendMessage: vi.fn(async (_content: string) => {}),
       getHead() { return this.getSnapshot(); },
       getSnapshot: () => ({
@@ -75,7 +83,9 @@ function manager(fakes: Fake[]) {
           ...(fake.coordinator ? { coordinator: true } : {}),
           ...(fake.provider ? { externalProvider: fake.provider } : {}),
           ...(fake.directory ? { projectDirectory: fake.directory } : {}),
-          messageCount: fake.messages?.length ?? 0,
+          ...(fake.type === 'workflow'
+            ? { iterative: fake.iterative === true, ...(fake.executionId ? { executionId: fake.executionId } : {}) }
+            : { messageCount: fake.messages?.length ?? 0 }),
         },
       }),
       lastAssistantText: () => (fake.messages ?? []).findLast((m) => m.role === 'assistant' && m.content)?.content,
@@ -205,15 +215,32 @@ describe('pause and resume', () => {
     expect(await dashboard.isPaused('root')).toBe(false);
   });
 
-  it('a task running again is no longer paused; one still running cannot be resumed', async () => {
+  it('a busy task stays paused until something restarts it and clears the pause; one still running cannot be resumed', async () => {
     const fakes = working();
     const m = manager(fakes);
     const dashboard = new TaskDashboard(m as never, store);
     await dashboard.pause('root', NOW);
     fakes[0].status = 'running';
     await expect(dashboard.resume('root')).rejects.toMatchObject({ status: 409 });
-    expect((await dashboard.get(24, NOW)).running.map((t) => t.id)).toEqual(['root']);
+    // Busy is not enough: only a path that restarts it (a message, a nudge, a CLI goal) clears the pause.
+    const later = await dashboard.get(24, NOW + 10 * 60_000);
+    expect(later.paused.map((t) => t.id)).toEqual(['root']);
+    expect(later.running).toEqual([]);
+    await dashboard.clearPause('root');
+    expect((await dashboard.get(24, NOW + 10 * 60_000)).running.map((t) => t.id)).toEqual(['root']);
     expect(await store.listPauses()).toEqual([]);
+  });
+
+  it('a task still winding down from the pause keeps its record', async () => {
+    const m = manager([{ id: 'root', status: 'running', provider: 'codex', slowStop: true, title: 'Codex task' }]);
+    const dashboard = new TaskDashboard(m as never, store);
+    await dashboard.pause('root', NOW);
+    for (const at of [NOW + 2_000, NOW + 5 * 60_000]) {
+      const data = await dashboard.get(24, at);
+      expect(data.paused.map((t) => t.id)).toEqual(['root']);
+      expect(data.running).toEqual([]);
+    }
+    expect(await store.listPauses()).toHaveLength(1);
   });
 
   it('only a top-level session can be paused', async () => {
@@ -227,6 +254,52 @@ describe('pause and resume', () => {
     await dashboard.pause('exec_1', NOW);
     expect(await dashboard.resume('exec_1')).toEqual({ accepted: true });
     expect(m.resumeWorkflow).toHaveBeenCalledWith('exec_1');
+  });
+
+  it('a workflow run started this boot is resumed by its execution id, not its session id', async () => {
+    const m = manager([{ id: 'sess_wf', type: 'workflow', executionId: 'exec_2', status: 'running', title: 'Review run' }]);
+    const dashboard = new TaskDashboard(m as never, store);
+    await dashboard.pause('sess_wf', NOW);
+    expect(await dashboard.resume('sess_wf')).toEqual({ accepted: true });
+    expect(m.resumeWorkflow).toHaveBeenCalledWith('exec_2');
+    expect(await store.listPauses()).toEqual([]);
+  });
+
+  it('an iterative workflow is resumed as a run first, and keeps its pause when it can take nothing', async () => {
+    const fakes: Fake[] = [{ id: 'sess_it', type: 'workflow', iterative: true, executionId: 'exec_3', status: 'running', title: 'Coding council' }];
+    const m = manager(fakes);
+    const dashboard = new TaskDashboard(m as never, store);
+    await dashboard.pause('sess_it', NOW);
+    expect(await dashboard.resume('sess_it')).toEqual({ accepted: true });
+    expect(m.resumeWorkflow).toHaveBeenCalledWith('exec_3');
+    expect(m.sessions.get('sess_it')!.sendMessage).not.toHaveBeenCalled();
+
+    // Not resumable as a run, and not waiting for a message: refused, still paused.
+    m.resumeWorkflow.mockResolvedValueOnce(false);
+    fakes[0].status = 'interrupted';
+    fakes[0].refusal = 'The workflow is not waiting for a message right now.';
+    await dashboard.pause('sess_it', NOW);
+    await expect(dashboard.resume('sess_it')).rejects.toMatchObject({ status: 409, message: 'The workflow is not waiting for a message right now.' });
+    expect(await dashboard.isPaused('sess_it')).toBe(true);
+
+    // Waiting for its next message: the resume note is that message.
+    m.resumeWorkflow.mockResolvedValueOnce(false);
+    fakes[0].refusal = undefined;
+    const { message } = await dashboard.resume('sess_it');
+    expect(m.sessions.get('sess_it')!.sendMessage).toHaveBeenCalledWith(message);
+    expect(await dashboard.isPaused('sess_it')).toBe(false);
+  });
+
+  it('an iterative workflow that refuses the resume message is paused again', async () => {
+    const fakes: Fake[] = [{ id: 'sess_it', type: 'workflow', iterative: true, executionId: 'exec_4', status: 'interrupted', title: 'Coding council' }];
+    const m = manager(fakes);
+    m.resumeWorkflow.mockResolvedValue(false);
+    const dashboard = new TaskDashboard(m as never, store);
+    await store.savePause('sess_it', at(1), { sessionId: 'sess_it', title: 'Coding council', reason: 'user', stopped: [], pausedAt: at(1) });
+    m.sessions.get('sess_it')!.sendMessage.mockRejectedValueOnce(new Error('Iterative workflow is not awaiting input right now'));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await dashboard.resume('sess_it');
+    await vi.waitFor(async () => expect(await dashboard.isPaused('sess_it')).toBe(true));
   });
 
   it('a stopping server records what was running, and keeps what the user paused', async () => {
@@ -306,6 +379,20 @@ describe('timeline', () => {
     expect(end).toBeLessThanOrEqual(NOW - 55 * 60_000);
   });
 
+  it('a workflow run started this boot is one row: its live session, with its stored scope and title', async () => {
+    const project = getWorkspaceRegistry().createProject({ name: 'Review' });
+    const m = manager([{ id: 'sess_wf', type: 'workflow', executionId: 'exec_live', status: 'running' }]);
+    const workflows = { listRecentWorkflows: async () => [{
+      executionId: 'exec_live', workflowPath: 'adversarial-review', title: 'Review the parser', status: 'running' as const,
+      startTime: at(60), updatedAt: at(1), projectId: project.id, taskId: `${project.id}:default`,
+    }] };
+    const data = await new TaskDashboard(m as never, store, workflows as never).get(24, NOW);
+    const rows = data.timeline.lanes.flatMap((l) => l.rows);
+    expect(rows.map((r) => `${r.id}:${r.state}`)).toEqual(['sess_wf:running']);
+    expect(rows[0]).toMatchObject({ title: 'Review the parser', projectId: project.id });
+    expect(data.running.map((t) => t.id)).toEqual(['sess_wf']);
+  });
+
   it('marks a knowledge consolidation run as maintenance, for the timeline to leave out', async () => {
     const run = (id: string, workflowPath: string) => ({
       executionId: id, workflowPath, title: id, status: 'completed' as const, startTime: at(120), updatedAt: at(90),
@@ -361,6 +448,36 @@ describe('status report', () => {
     expect(digest).not.toContain('LLM call started');
     expect(digest).toMatch(/## Running under it: "Collect PR172 results"[\s\S]*says: Both runs still in progress\./);
     expect((await dashboard.get(24, NOW)).running[0].report).toEqual(report);
+  });
+
+  it("reads a workflow task's own steps: states, tool calls, what its agents said", async () => {
+    const m = manager([{ id: 'wf', type: 'workflow', status: 'running', title: 'Nightly review', events: [
+      { type: 'agent_start', emitter: 'review', data: { initialState: 'plan' }, timestamp: at(30) },
+      { type: 'tool_call_requested', emitter: 'review', data: { id: 't1', name: 'fs_read', arguments: { wfDescription: 'Read the parser' } }, timestamp: at(29) },
+      { type: 'tool_call_finished', emitter: 'review', data: { toolCall: { id: 't1' }, result: 'export function parse() {}' }, timestamp: at(29) },
+      { type: 'agent_progress', emitter: 'review', data: { fromState: 'plan', toState: 'review', transition: 'planned' }, timestamp: at(20) },
+      { type: 'agent_message', emitter: 'review__foreach_review#0', data: { content: 'Angle 0 found a bug.' }, timestamp: at(10) },
+    ] }]);
+    const digest = await new TaskDashboard(m as never, store).digest('wf', NOW);
+    expect(digest).toContain('→ fs_read: Read the parser → ok: export function parse() {}');
+    expect(digest).toContain('step: plan → review (planned)');
+    expect(digest).toContain('(review__foreach_review#0) says: Angle 0 found a bug.');
+  });
+
+  it('a report that takes too long stops its request', async () => {
+    vi.spyOn(ConnectionService, 'getDefaultExecutorConnectionId').mockResolvedValue('default');
+    vi.spyOn(ConnectionService, 'getConnection').mockResolvedValue({ id: 'default', name: 'Slow', model: 'm' } as never);
+    let signal: AbortSignal | undefined;
+    const requestOneShot = vi.fn((_s: string, _u: string, _n: number, given?: AbortSignal) => {
+      signal = given;
+      return new Promise<string>(() => {});
+    });
+    const interrupt = vi.fn();
+    vi.spyOn(ConnectionService, 'createExecutor').mockResolvedValue({ requestOneShot, interrupt } as never);
+    const dashboard = new TaskDashboard(manager([{ id: 'root', status: 'running' }]) as never, store, undefined, 20);
+    await expect(dashboard.statusReport('root')).rejects.toMatchObject({ status: 504 });
+    expect(signal?.aborted).toBe(true);
+    expect(interrupt).toHaveBeenCalled();
   });
 
   it('says so when no default connection is set', async () => {

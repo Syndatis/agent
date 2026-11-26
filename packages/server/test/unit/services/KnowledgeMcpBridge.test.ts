@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { Server as HttpServer } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { tmpdir } from 'node:os';
@@ -12,15 +12,18 @@ import * as knowledgePlugin from '@syndatis-agent/core/plugins/builtin/knowledge
 import { setDeliverableLinkProvider } from '@syndatis-agent/core/services';
 import { configureKnowledgeBase, resolveKnowledgeConfig, setKnowledgeStoreForTests, openKnowledgeBase, closeKnowledgeBase, KNOWLEDGE_OBJECT_TYPE } from '@syndatis-agent/core/services/knowledge/index';
 import type { KnowledgeStore, StoreObject, StoreRelation } from '@syndatis-agent/core/services/knowledge/types';
+import { applyRepoSkillReview, pendingRepoSkills, REPO_SKILL_CHOICES } from '@syndatis-agent/core/services/repo-skills/index';
 import { WorkspaceRegistry, setWorkspaceRegistry } from '@syndatis-agent/core/services/workspace/index';
 import express from 'express';
 import request from 'supertest';
 
 import { createDeliverablesRouter } from '../../../src/routes/deliverablesRoutes.js';
 import { createServerListener } from '../../../src/server/listener.js';
+import { ChatHistoryStore } from '../../../src/services/ChatHistoryStore.js';
 import { runCodingAgent } from '../../../src/services/coding/runner.js';
 import { DeliverableLinker } from '../../../src/services/DeliverableLinks.js';
 import { BRIDGE_ANSWER_MAX_CHARS, capAnswer, KnowledgeMcpBridge, knowledgeMcpBridge, KNOWLEDGE_MCP_PATH, resolveKnowledgeMcpUrl, type KnowledgeMcpLease } from '../../../src/services/KnowledgeMcpBridge.js';
+import { CodingSession } from '../../../src/sessions/CodingSession.js';
 
 let directory: string;
 let bridge: KnowledgeMcpBridge;
@@ -194,10 +197,8 @@ test.each(['codex', 'claude-code'])('%s can update and curate knowledge through 
 });
 
 test('a coding tool publishes a file, another run lists it, and the returned link serves it without a login', async () => {
-  const manager = {
-    getSession: (id: string) => ({ getSnapshot: () => ({ id, type: 'chat', metadata: { projectDirectory: directory } }) }),
-    getOrResumeSession: async () => null,
-  };
+  const session = (id: string) => ({ getSnapshot: () => ({ id, type: 'chat', metadata: { projectDirectory: directory } }) });
+  const manager = { getSession: session, getOrResumeSession: async (id: string) => session(id) };
   const linker = new DeliverableLinker(manager as never, 'bridge-deliverables-test', () => new URL(endpoint).origin);
   setDeliverableLinkProvider(linker);
   app.use('/api/deliverables', createDeliverablesRouter(linker));
@@ -394,6 +395,44 @@ test('only advertises secure remote endpoints and requires a complete TLS config
     expect(() => resolveKnowledgeMcpUrl({ SYNDATIS_KB_MCP_URL: url })).toThrow();
   }
   expect(() => createServerListener(app, { SYNDATIS_TLS_CERT_FILE: '/missing' })).toThrow('both');
+});
+
+test.each(['codex', 'claude-code'] as const)('%s delegate can list, read and apply a shared and a native-folder skill by their listed IDs', async (provider) => {
+  vi.stubEnv('SYNDATIS_REPO_SKILLS_FILE', join(directory, 'approvals.json'));
+  const folder = join(directory, provider === 'codex' ? '.agents' : '.claude', 'skills', 'local-check');
+  mkdirSync(folder, { recursive: true });
+  const file = join(folder, 'SKILL.md');
+  writeFileSync(file, '---\nname: local-check\ndescription: Check this project.\n---\nRead the local marker.');
+  applyRepoSkillReview(pendingRepoSkills(directory), REPO_SKILL_CHOICES.all);
+  const shared = await call(await connect(issue()), 'skill_add', { name: 'shared-check', summary: 'Check a shared result.',
+    when: 'When checking a result.', keywords: 'verify', body: 'Read the shared marker.', scope: 'global' });
+  const history = new ChatHistoryStore(join(directory, 'chat.db'));
+  await history.initialize();
+  const session = new CodingSession('skill-delegate', { provider, projectId: 'general', taskId: 'general:default',
+    projectDirectory: directory, parentSessionId: 'parent', access: 'workspace-write' }, history, undefined, async (run) => {
+    const lease = bridge.issue({ provider, projectId: 'general', taskId: 'general:default', projectDirectory: directory, sessionId: run.sessionId! });
+    grants.push(lease);
+    expect(lease.instructions).toContain('call skill_list');
+    const client = await connect(lease);
+    const listed = await call(client, 'skill_list');
+    expect(listed.skills).toEqual([expect.objectContaining({ id: shared.id })]);
+    expect(listed.repositorySkills).toEqual([expect.objectContaining({ name: 'local-check' })]);
+    const repoId = listed.repositorySkills[0].id;
+    expect((await call(client, 'skill_use', { id: '/shared-check' })).instruction).toContain('Read the shared marker.');
+    expect((await call(client, 'skill_use', { id: '/local-check' })).instruction).toContain('Read the local marker.');
+    for (const [id, body] of [[shared.id, 'Read the shared marker.'], [repoId, 'Read the local marker.']]) {
+      expect((await call(client, 'skill_read', { id })).skill.body).toContain(body);
+      expect(await call(client, 'skill_use', { id })).toMatchObject({ ok: true, instruction: expect.stringContaining(body) });
+    }
+    writeFileSync(file, 'Changed since approval.');
+    expect((await call(client, 'skill_list')).repositorySkills).toBeUndefined();
+    expect(await call(client, 'skill_use', { id: repoId })).toMatchObject({ ok: false });
+  });
+  try {
+    await session.sendMessage('Check what procedures are available.');
+    expect(session.getSnapshot().error).toBeUndefined();
+    expect(session.status).toBe('completed');
+  } finally { await session.shutdown(); await history.close(); }
 });
 
 test('skill tools preserve scoped filing and explicit use over the coding MCP bridge', async () => {

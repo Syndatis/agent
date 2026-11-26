@@ -10,11 +10,18 @@
 import * as vscode from 'vscode';
 
 import type { SyndatisClient } from '../api/client';
-import { RECLAIM_KINDS, type DiskConfig, type DiskReading, type DiskStatus, type ReclaimKind } from '../api/workspace-types';
+import type { DiskConfig, DiskReading, DiskStatus, ReclaimKind } from '../api/types';
 import { pickDirectory } from '../commands/server-files';
 import { formatSize } from '../commands/session-actions';
-import { logInfo } from '../log';
+import { errorText, logInfo, showError } from '../log';
 import type { ServerLink } from '../server-link';
+
+/** What a disk cleanup may remove (core `services/disk-space.ts`), as the settings name it. */
+const RECLAIM_KINDS: ReadonlyArray<{ kind: ReclaimKind; label: string }> = [
+  { kind: 'build-trees', label: 'Build trees git ignores' },
+  { kind: 'scratch-logs', label: 'Scratch and log folders' },
+  { kind: 'work-artifacts', label: 'Working-directory artifacts' },
+];
 
 const POLL_INTERVAL_MS = 5 * 60_000;
 
@@ -29,7 +36,7 @@ function cleanupRunning(status: string): boolean {
   return status === 'running' || status === 'waiting-input';
 }
 
-export function diskLine(disk: DiskReading): string {
+function diskLine(disk: DiskReading): string {
   return `${disk.mount}: ${disk.freePercent.toFixed(1)}% free (${formatSize(disk.freeBytes)} of ${formatSize(disk.totalBytes)})`;
 }
 
@@ -88,7 +95,7 @@ export class DiskWatch implements vscode.Disposable {
       this.last = status ?? (await client.getDiskStatus());
     } catch (err) {
       // A server without the route, or a measurement that failed: say nothing.
-      logInfo(`Disk status unavailable: ${err instanceof Error ? err.message : String(err)}`);
+      logInfo(`Disk status unavailable: ${errorText(err)}`);
       this.item.hide();
       return undefined;
     }
@@ -267,9 +274,4 @@ async function askSetting(client: SyndatisClient, key: SettingKey, config: DiskC
       return raw === undefined ? undefined : { [key]: Number(raw) };
     }
   }
-}
-
-function showError(action: string, err: unknown): void {
-  const detail = err instanceof Error ? err.message : String(err);
-  vscode.window.showErrorMessage(`Syndatis: could not ${action} — ${detail}`);
 }

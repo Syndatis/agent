@@ -8,15 +8,14 @@
  * read when its box is opened (`GET /:id/runs/:runId/events`), and a cut tool
  * result or argument when it is asked for (`GET /:id/events/:seq`).
  *
- * Opening a session replayed its whole log, delegates' steps included: one
- * chat held 248k events (437 MB), 99% of it inside subagent runs, and the
- * phone took minutes to show anything (2026-10-25). The hidden steps are
- * skipped in SQL by their type, so their text is never read either.
+ * A long chat's log is mostly its delegates' steps, so replaying it whole
+ * made opening it slow, on a phone most of all. The hidden steps are skipped
+ * in SQL by their type, so their text is never read either.
  */
 import type { BufferedEvent, SessionWireEvent } from '../instrumentation/event-log.js';
 
 /** A run's own steps: what a collapsed run leaves out. */
-export const RUN_STEP_TYPES = ['subagent_tool_call', 'subagent_tool_result', 'subagent_message', 'subagent_transition', 'subagent_progress'];
+const RUN_STEP_TYPES = ['subagent_tool_call', 'subagent_tool_result', 'subagent_message', 'subagent_transition', 'subagent_progress'];
 /** Characters of a tool result, or of one argument, an outline sends. */
 export const OUTLINE_TEXT_CHARS = 4_000;
 /** Steps a run's box loads at most; earlier ones are counted, not sent. */

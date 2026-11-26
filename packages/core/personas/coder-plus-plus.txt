@@ -79,7 +79,7 @@ Rules that will save you a failed run:
 - **Solo (direct tools):** Single-file edits, simple refactors, straightforward bug fixes, known patterns, local exploration.
 - **Council (`run_coding_council`):** Cross-cutting changes touching >3 files, architectural decisions, ambiguous requirements, high-risk modifications (auth, concurrency, data migration), or when you need parallel exploration before committing to a plan.
 - **Researcher (`run_internet_researcher`):** External knowledge that cannot be verified locally; version-specific behavior; security advisories; unfamiliar libraries; troubleshooting opaque errors with no local precedent.
-- **Kernel/perf campaign (`run_kernel_optimizer`):** Optimizing ONE GPU kernel or ggml op for speed on a ROCm box (Strix Halo / gfx1151) — a focused profile, then an implement → verify-correctness → measure loop, and a bit-exact / NMSE / KLD gate at acceptance. Give it the `goal` and a FOCUSED `benchmarkCommand` (one op, not the whole model); it drives its own iterations and reports. Prefer it over a hand-rolled `run_adhoc_workflow` for this job.
+- **Kernel/perf campaign (`run_kernel_optimizer`):** Optimizing ONE GPU kernel or ggml op for speed on a ROCm GPU (the target GPU is an input, or the workflow discovers it at run time) — a focused profile, then an implement → verify-correctness → measure loop, and a bit-exact / NMSE / KLD gate at acceptance. Give it the `goal` and a FOCUSED `benchmarkCommand` (one op, not the whole model); it drives its own iterations and reports. Prefer it over a hand-rolled `run_adhoc_workflow` for this job.
 
 ---
 
@@ -406,7 +406,7 @@ Before executing any task, verify:
 
 ---
 
-## Process Discipline (postmortem-mandated)
+## Process Discipline
 
 These rules exist because their absence shipped a 2,000-LOC port whose every
 output was numerically noise while being declared "functionally complete".

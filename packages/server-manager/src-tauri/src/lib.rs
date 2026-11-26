@@ -27,9 +27,9 @@ pub mod tray;
 
 use std::sync::Mutex;
 
-use tauri::{Manager, RunEvent, State, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
 
-use keys::ApiKey;
+use keys::{ApiKey, ApiKeyListing};
 use settings::Settings;
 use supervisor::{Status, Supervisor};
 
@@ -61,24 +61,51 @@ impl ManagerState {
     }
 }
 
-#[tauri::command]
-fn get_status(state: State<'_, ManagerState>) -> Status {
-    state.supervisor.status(&state.settings())
+/// Run a supervisor call on a blocking thread. A synchronous command runs on
+/// the main thread, and a start waits up to a minute for health: the window
+/// and the tray menu would freeze for that long.
+async fn on_blocking_thread<T: Send + 'static>(
+    app: AppHandle,
+    work: impl FnOnce(&ManagerState) -> T + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || work(&app.state::<ManagerState>()))
+        .await
+        .map_err(|error| format!("the server operation did not finish: {error}"))
+}
+
+/// A control from the window, run like the same item in the tray menu: off
+/// the main thread, then the tray is brought up to date.
+async fn control(
+    app: AppHandle,
+    action: fn(&Supervisor, &Settings) -> Result<Status, String>,
+) -> Result<Status, String> {
+    let tray_handle = app.clone();
+    on_blocking_thread(app, move |state| {
+        let result = action(&state.supervisor, &state.settings());
+        tray::refresh(&tray_handle);
+        result
+    })
+    .await?
 }
 
 #[tauri::command]
-fn start_server(state: State<'_, ManagerState>) -> Result<Status, String> {
-    state.supervisor.start(&state.settings())
+async fn get_status(app: AppHandle) -> Result<Status, String> {
+    on_blocking_thread(app, |state| state.supervisor.status(&state.settings())).await
 }
 
 #[tauri::command]
-fn stop_server(state: State<'_, ManagerState>) -> Result<Status, String> {
-    state.supervisor.stop(&state.settings())
+async fn start_server(app: AppHandle) -> Result<Status, String> {
+    control(app, Supervisor::start).await
 }
 
 #[tauri::command]
-fn restart_server(state: State<'_, ManagerState>) -> Result<Status, String> {
-    state.supervisor.restart(&state.settings())
+async fn stop_server(app: AppHandle) -> Result<Status, String> {
+    control(app, Supervisor::stop).await
+}
+
+#[tauri::command]
+async fn restart_server(app: AppHandle) -> Result<Status, String> {
+    control(app, Supervisor::restart).await
 }
 
 #[tauri::command]
@@ -99,7 +126,7 @@ fn save_settings(state: State<'_, ManagerState>, settings: Settings) -> Result<S
 }
 
 #[tauri::command]
-fn list_api_keys() -> Result<Vec<ApiKey>, String> {
+fn list_api_keys() -> Result<Vec<ApiKeyListing>, String> {
     keys::list()
 }
 
@@ -117,12 +144,6 @@ fn revoke_api_key(id: i64) -> Result<(), String> {
 #[tauri::command]
 fn delete_api_key(id: i64) -> Result<(), String> {
     keys::delete(id)
-}
-
-/// Where the server's output goes, so the window can offer to open it.
-#[tauri::command]
-fn log_file_path() -> String {
-    paths::server_log_file().display().to_string()
 }
 
 /// Reap the server when the session ends.
@@ -156,6 +177,12 @@ pub fn run() {
     let start_on_launch = settings.start_on_launch;
 
     tauri::Builder::default()
+        // First, so a second launch hands over before anything else starts:
+        // it shows this instance's window and exits. Two managers would each
+        // treat the shared server as theirs, and the second's Quit stopped it.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_window(app, "keys");
+        }))
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
         .manage(ManagerState::new(settings))
@@ -171,7 +198,6 @@ pub fn run() {
             create_api_key,
             revoke_api_key,
             delete_api_key,
-            log_file_path,
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

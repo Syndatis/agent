@@ -25,11 +25,19 @@ export type RepoSkillDir = (typeof REPO_SKILL_DIRS)[number];
 export const REPO_SKILL_LIMITS = Object.freeze({
   /** Skills read per project directory and kind of folder. */
   skillsPerDir: 64,
-  /** Files walked in one skill's folder. */
+  /** Files checked in one skill's folder; the rest are hashed by size and time. */
   files: 200,
+  /** Folder depth checked; deeper files are hashed by size and time. */
   depth: 8,
-  /** A file over this is hashed by size and time and reported as not checked. */
+  /**
+   * Entries that go into a skill's hash at all. A folder with more cannot be
+   * bound to a hash, so it is never approved at its current contents.
+   */
+  entries: 10_000,
+  /** A file over this is reported as not checked; it is still hashed whole. */
   fileBytes: 1024 * 1024,
+  /** A file over this is hashed by size and time only. */
+  hashBytes: 64 * 1024 * 1024,
   /** Bytes checked per skill; the rest is reported as not checked. */
   scanBytes: 4 * 1024 * 1024,
   name: 64,
@@ -56,8 +64,13 @@ export interface RepoSkill {
   body: string;
   /** Other files in the folder, relative to it. */
   files: string[];
-  /** SHA-256 over every path and byte in the folder. */
+  /**
+   * SHA-256 over every path in the folder, with the bytes of each checked
+   * file and the size, time and mode of the others.
+   */
   hash: string;
+  /** False when the folder had more entries than the hash covers: no approval can hold. */
+  complete: boolean;
   scan: ScanReport;
 }
 
@@ -91,25 +104,47 @@ export function parseSkillMarkdown(text: string): Frontmatter {
   return { name: values.name, description: values.description, body: source.slice(match[0].length).trim() };
 }
 
-interface WalkedFile { rel: string; abs: string; size: number; mtimeMs: number; mode: number; link?: string }
+interface WalkedFile {
+  rel: string; abs: string; size: number; mtimeMs: number; mode: number; link?: string;
+  /** Past the file or depth limit: hashed by size and time, never read. */
+  unchecked?: boolean;
+}
 
-/** Every file under the folder, without following links, within the walk limits. */
-function walk(root: string, findings: ScanFinding[]): WalkedFile[] {
+interface Walk { files: WalkedFile[]; complete: boolean }
+
+/**
+ * Every file under the folder, without following links. Files past the
+ * file or depth limit are still listed, marked unchecked, so a change to
+ * one changes the hash; past `entries` the walk stops and is incomplete.
+ */
+function walk(root: string, findings: ScanFinding[]): Walk {
   const out: WalkedFile[] = [];
+  let checked = 0;
+  let entriesSeen = 0;
+  let complete = true;
+  let tooMany = false;
   const visit = (dir: string, rel: string, depth: number) => {
     let entries: fs.Dirent[];
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
+      if (!complete) return;
       if (SKIPPED.has(entry.name) || entry.name.endsWith('.pyc')) continue;
       const relPath = rel ? `${rel}/${entry.name}` : entry.name;
       const abs = path.join(dir, entry.name);
-      if (out.length >= REPO_SKILL_LIMITS.files) {
-        findings.push({ severity: 'medium', rule: 'too-many-files', title: `More than ${REPO_SKILL_LIMITS.files} files; the rest were not checked`, file: relPath });
+      if (++entriesSeen > REPO_SKILL_LIMITS.entries) {
+        complete = false;
+        findings.push({ severity: 'high', rule: 'too-many-entries', title: `More than ${REPO_SKILL_LIMITS.entries} entries; the folder cannot be bound to a hash, so it cannot be approved`, file: relPath });
         return;
       }
+      const beyond = depth > REPO_SKILL_LIMITS.depth;
       let stat: fs.Stats;
       try { stat = fs.lstatSync(abs); } catch { continue; }
+      const unchecked = relPath !== 'SKILL.md' && (beyond || checked >= REPO_SKILL_LIMITS.files);
+      if (unchecked && !beyond && !stat.isDirectory() && !tooMany) {
+        tooMany = true;
+        findings.push({ severity: 'medium', rule: 'too-many-files', title: `More than ${REPO_SKILL_LIMITS.files} files; the rest were not checked`, file: relPath });
+      }
       if (stat.isSymbolicLink()) {
         let link = '';
         try { link = fs.readlinkSync(abs); } catch { /* unreadable link */ }
@@ -120,18 +155,44 @@ function walk(root: string, findings: ScanFinding[]): WalkedFile[] {
           file: relPath, excerpt: `→ ${link}` });
         out.push({ rel: relPath, abs, size: 0, mtimeMs: stat.mtimeMs, mode: stat.mode, link });
       } else if (stat.isDirectory()) {
-        if (depth >= REPO_SKILL_LIMITS.depth) {
+        if (depth === REPO_SKILL_LIMITS.depth) {
           findings.push({ severity: 'medium', rule: 'too-deep', title: 'Folder nested too deep; its contents were not checked', file: relPath });
-        } else {
-          visit(abs, relPath, depth + 1);
         }
+        visit(abs, relPath, depth + 1);
       } else if (stat.isFile()) {
-        out.push({ rel: relPath, abs, size: stat.size, mtimeMs: stat.mtimeMs, mode: stat.mode });
+        if (!unchecked) checked++;
+        out.push({ rel: relPath, abs, size: stat.size, mtimeMs: stat.mtimeMs, mode: stat.mode, ...(unchecked ? { unchecked } : {}) });
       }
     }
   };
   visit(root, '', 0);
-  return out;
+  // A walk cut short may have stopped before SKILL.md: it is still the skill.
+  if (!complete && !out.some((f) => f.rel === 'SKILL.md')) {
+    try {
+      const abs = path.join(root, 'SKILL.md');
+      const stat = fs.lstatSync(abs);
+      if (stat.isFile()) out.push({ rel: 'SKILL.md', abs, size: stat.size, mtimeMs: stat.mtimeMs, mode: stat.mode });
+    } catch { /* gone meanwhile */ }
+  }
+  return { files: out, complete };
+}
+
+/** A file's bytes into the hash, read in chunks so a large one is never held whole. */
+function hashFileContents(hash: ReturnType<typeof createHash>, file: string): boolean {
+  let fd: number;
+  try { fd = fs.openSync(file, 'r'); } catch { return false; }
+  try {
+    const buffer = Buffer.allocUnsafe(1024 * 1024);
+    for (;;) {
+      const read = fs.readSync(fd, buffer, 0, buffer.length, null);
+      if (read === 0) return true;
+      hash.update(buffer.subarray(0, read));
+    }
+  } catch {
+    return false;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 const EXECUTABLE_MAGIC: Array<[string, Buffer]> = [
@@ -153,9 +214,9 @@ export function readRepoSkill(directory: string, kind: RepoSkillDir, labelBase: 
   const skillFile = path.join(realDirectory, 'SKILL.md');
   if (!fs.existsSync(skillFile)) return null;
   const walkFindings: ScanFinding[] = [];
-  const files = walk(realDirectory, walkFindings);
+  const { files, complete } = walk(realDirectory, walkFindings);
   if (!files.some((f) => f.rel === 'SKILL.md' && !f.link)) return null;
-  const signature = JSON.stringify([directory, files.map((f) => [f.rel, f.size, f.mtimeMs, f.mode, f.link ?? ''])]);
+  const signature = JSON.stringify([directory, complete, files.map((f) => [f.rel, f.size, f.mtimeMs, f.mode, f.link ?? ''])]);
   const cached = cache.get(realDirectory);
   if (cached?.signature === signature) return cached.skill;
 
@@ -169,8 +230,11 @@ export function readRepoSkill(directory: string, kind: RepoSkillDir, labelBase: 
   for (const file of files) {
     hash.update(`${file.rel}\0`);
     if (file.link !== undefined) { hash.update(`link\0${file.link}\0`); continue; }
+    if (file.unchecked) { hash.update(`unchecked\0${file.size}\0${file.mtimeMs}\0${file.mode}\0`); continue; }
     if (file.size > REPO_SKILL_LIMITS.fileBytes) {
-      hash.update(`large\0${file.size}\0${file.mtimeMs}\0`);
+      hash.update(`large\0${file.size}\0`);
+      const whole = file.size <= REPO_SKILL_LIMITS.hashBytes && hashFileContents(hash, file.abs);
+      if (!whole) hash.update(`metadata\0${file.mtimeMs}\0${file.mode}\0`);
       findings.push({ severity: 'medium', rule: 'too-large', title: `Over ${REPO_SKILL_LIMITS.fileBytes / 1024 / 1024} MiB; contents not checked`, file: file.rel });
       continue;
     }
@@ -211,8 +275,9 @@ export function readRepoSkill(directory: string, kind: RepoSkillDir, labelBase: 
     kind,
     label: path.relative(labelBase, directory) || '.',
     body: parsed.body,
-    files: files.filter((f) => f.rel !== 'SKILL.md').map((f) => f.rel),
+    files: files.filter((f) => f.rel !== 'SKILL.md' && !f.unchecked).map((f) => f.rel),
     hash: hash.digest('hex'),
+    complete,
     scan: summarize(findings),
   };
   if (cache.size >= CACHE_SIZE) cache.delete(cache.keys().next().value!);

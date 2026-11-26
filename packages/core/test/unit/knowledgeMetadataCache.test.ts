@@ -1,21 +1,18 @@
 /**
- * What is on file is read from the engine once and kept in process: the topic
- * index and the scope summary used to fetch every row whole (36 MB at 6,000
- * entries) on each call, and the prompt's index made that call once a minute
- * per scope. The base's own writes keep the copy current; a reconnect or a
- * failed write makes it read again.
+ * What is on file is read from the engine once and kept in process, so the
+ * topic index and the scope summary never fetch every row whole. The base's
+ * own writes keep the copy current; a reconnect or a failed write makes it
+ * read again.
  */
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { GrizabellaClient } from '../../src/services/knowledge/GrizabellaClient.js';
-import {
-  KNOWLEDGE_OBJECT_TYPE,
-  KNOWLEDGE_OBJECT_TYPE_V1,
-  KnowledgeBase,
-} from '../../src/services/knowledge/KnowledgeBase.js';
+import { engineLockPath, GrizabellaClient } from '../../src/services/knowledge/GrizabellaClient.js';
+import { KNOWLEDGE_OBJECT_TYPE, KnowledgeBase } from '../../src/services/knowledge/KnowledgeBase.js';
 import type { StoreObject } from '../../src/services/knowledge/types.js';
 
 import { InMemoryKnowledgeStore } from './knowledgeStoreFake.js';
@@ -139,22 +136,6 @@ describe('the metadata cache', () => {
     expect(store.calls.findObjects).toBe(3);
   });
 
-  it('is the first read of a base still carrying pre-scope rows, not a second one', async () => {
-    await store.createObjectType({ name: KNOWLEDGE_OBJECT_TYPE_V1, properties: [] });
-    await store.upsertObject({
-      id: 'legacy-1', object_type_name: KNOWLEDGE_OBJECT_TYPE_V1,
-      properties: { type: 'library', subtype: 'ml', topic: 'ggml', title: 'Old', content: 'Old claim.', status: 'active', version: 1 },
-    });
-    const reads: Array<{ type: string; filter: Record<string, unknown> }> = [];
-    const read = store.findObjects.bind(store);
-    store.findObjects = async (type, filter, limit) => { reads.push({ type, filter }); return read(type, filter, limit); };
-    expect((await kb.topics()).map((t) => t.topic)).toEqual(['ggml']);
-    expect(reads).toEqual([
-      { type: KNOWLEDGE_OBJECT_TYPE_V1, filter: {} },
-      { type: KNOWLEDGE_OBJECT_TYPE, filter: {} },
-    ]);
-  });
-
   it("reads the reader's own knowledge by scope, not the whole base", async () => {
     await kb.add(claim({ title: 'global' }));
     await kb.add(claim({ title: 'project', scope: 'project', scopeId: rpg.projectId }));
@@ -171,10 +152,26 @@ describe('the metadata cache', () => {
 describe('the engine client', () => {
   const server = path.join(path.dirname(fileURLToPath(import.meta.url)), '../fixtures/big-answer-mcp-server.mjs');
   let client: GrizabellaClient | undefined;
+  let dir: string;
+  let dbPath: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kb-engine-'));
+    dbPath = path.join(dir, 'db');
+  });
   afterEach(async () => {
     await client?.close();
     client = undefined;
+    fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  const alive = (pid: number) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   /** Stand in for the engine's tool calls; `projects` says whether it takes `properties` (0.8.1). */
   function engine(c: GrizabellaClient, projects: boolean): Array<Record<string, unknown>> {
@@ -210,7 +207,7 @@ describe('the engine client', () => {
   });
 
   it('counts its connections, so a cache knows when the engine was reconnected', async () => {
-    client = new GrizabellaClient({ command: process.execPath, args: [server], dbPath: 'unused', env: { BIG_ANSWER_BYTES: '1024' } });
+    client = new GrizabellaClient({ command: process.execPath, args: [server], dbPath, env: { BIG_ANSWER_BYTES: '1024' } });
     expect(client.connectionEpoch()).toBe(0);
     await client.listObjectTypes();
     await client.listObjectTypes();
@@ -218,6 +215,35 @@ describe('the engine client', () => {
     await client.close();
     await client.listObjectTypes();
     expect(client.connectionEpoch()).toBe(2);
+  }, 60_000);
+
+  it('stops an engine that was still starting when it was closed, instead of leaving it running unowned', async () => {
+    const pidFile = path.join(dir, 'engine.pid');
+    client = new GrizabellaClient({ command: process.execPath, args: [server], dbPath, env: { BIG_ANSWER_BYTES: '1024', PID_FILE: pidFile } });
+    const starting = client.connect();
+    await client.close();
+    await expect(starting).rejects.toThrow(/closed while its engine was starting/);
+    const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+    expect(alive(pid)).toBe(false);
+    expect(client.connectionEpoch()).toBe(0);
+    expect(fs.existsSync(engineLockPath(dbPath))).toBe(false);
+    // The client still works afterwards.
+    expect(await client.listObjectTypes()).toHaveLength(1);
+  }, 60_000);
+
+  it('refuses to start a second engine on a database another live process runs one on', async () => {
+    const lock = engineLockPath(dbPath);
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.ppid, token: 'theirs', at: new Date().toISOString() }));
+    client = new GrizabellaClient({ command: process.execPath, args: [server], dbPath, env: { BIG_ANSWER_BYTES: '1024' } });
+    await expect(client.listObjectTypes()).rejects.toThrow(`Another process (pid ${process.ppid}) runs the knowledge engine`);
+    expect(JSON.parse(fs.readFileSync(lock, 'utf8')).token).toBe('theirs');
+
+    // A lock left by a process that is gone is taken over, and given up on close.
+    fs.writeFileSync(lock, JSON.stringify({ pid: 2_147_483_646, token: 'dead', at: new Date().toISOString() }));
+    expect(await client.listObjectTypes()).toHaveLength(1);
+    expect(JSON.parse(fs.readFileSync(lock, 'utf8')).pid).toBe(process.pid);
+    await client.close();
+    expect(fs.existsSync(lock)).toBe(false);
   }, 60_000);
 });
 

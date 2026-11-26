@@ -6,17 +6,16 @@
  *   { "<key>": <value>, "<key2>": <value2>, ... }
  *
  * The object-record sibling of `record_ids`. Designed so an LLM only
- * ever REPORTS one entry (e.g. one post's record via an Operation
- * state's transition parameter) — the read-modify-write of the whole
- * file stays server-side here, never model work. This is the fix for
- * the classic "model rewrites the entire growing file on every item"
- * anti-pattern: serialising an ever-larger file as a streamed tool-call
- * argument eventually overruns the model's output-token budget and
- * truncates mid-string, so the write can never complete and the agent
- * loops on it forever. One bounded entry per call never truncates.
+ * ever REPORTS one entry (e.g. one item's record via an Operation
+ * state's transition parameter) and the read-modify-write of the whole
+ * file stays here: a model that rewrites an ever-growing file as one
+ * streamed tool-call argument eventually runs out of output tokens
+ * mid-write, while one bounded entry per call always fits.
  *
  * Use from a Decision.decisionProvider / Foreach.collectionProvider as a
  * `{ type: 'harness', tool: 'record_entry', args: { ... } }` provider.
+ * Calls on the same file are serialised, so a parallel Foreach can record
+ * one entry per element.
  *
  * Operations:
  * - set    — merge value into the object at `key` (file created on
@@ -27,16 +26,18 @@
  * - count  — return the number of keys in the file (0 if it is missing).
  *
  * `value` may arrive as a real object/array (passed straight through),
- * as a JSON string (e.g. an object substituted via `${post_record}`,
+ * as a JSON string (e.g. an object substituted via `${item_record}`,
  * which the param substitution JSON-stringifies), or as a plain scalar
- * string (e.g. a date marker `${post_datetime}`). JSON-looking strings
- * are parsed; everything else is stored verbatim.
+ * string (e.g. a date `${item_date}`). JSON-looking strings are parsed;
+ * everything else is stored verbatim.
  */
 
 import { promises as fs } from 'node:fs';
-import path from 'node:path';
 
 import type { Tool } from '@syndatis-agent/core/classes/LLMExecutor';
+
+import { withFileLock, writeFileAtomic } from '../lib/atomic-file.js';
+import { harnessPath } from '../lib/working-directory.js';
 
 type JsonObject = Record<string, unknown>;
 
@@ -58,17 +59,10 @@ async function readObject(file: string): Promise<JsonObject> {
   return parsed as JsonObject;
 }
 
-async function writeObject(file: string, obj: JsonObject): Promise<void> {
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp`;
-  await fs.writeFile(tmp, JSON.stringify(obj, null, 2) + '\n', 'utf8');
-  await fs.rename(tmp, file);
-}
-
 /**
  * Interpret the reported value. Objects/arrays pass through. Strings
  * that look like JSON (`{`/`[`) are parsed — that is the common case,
- * since substituting an object param (`${post_record}`) renders it as a
+ * since substituting an object param (`${item_record}`) renders it as a
  * JSON string. A parse failure (or a non-JSON-looking string such as a
  * date) is stored verbatim.
  */
@@ -95,12 +89,12 @@ export function createRecordEntryTool(): Tool {
   return {
     name: 'record_entry',
     description:
-      'Deterministically merge ONE key→value entry into a JSON object file ({ "<key>": <value>, ... }), atomically (read-modify-write via a tmp file + rename). The object-record sibling of record_ids: the LLM reports a single entry, storage stays server-side so it NEVER rewrites the whole file (which truncates large streamed writes mid-string and loops forever). op=set (default) writes file[key]=value (overwrites → resume-safe); op=get reads file[key]; op=count returns the number of keys. value may be a JSON object/array, a JSON string, or a plain scalar string — JSON-looking strings are parsed, everything else is stored verbatim.',
+      'Deterministically merge ONE key→value entry into a JSON object file ({ "<key>": <value>, ... }), atomically (read-modify-write via a temporary file + rename; calls on one file run one at a time). The object-record sibling of record_ids: the LLM reports a single entry and storage stays server-side, so the model never rewrites the whole file (a large streamed write runs out of output tokens mid-string). op=set (default) writes file[key]=value (overwrites → resume-safe); op=get reads file[key]; op=count returns the number of keys. value may be a JSON object/array, a JSON string, or a plain scalar string — JSON-looking strings are parsed, everything else is stored verbatim.',
     parameters: [
       {
         name: 'file',
         type: 'string',
-        description: 'Path of the JSON object store ({ "<key>": <value>, ... }). Created on demand by op=set.',
+        description: 'Path of the JSON object store ({ "<key>": <value>, ... }), absolute or relative to the run\'s working directory. Created on demand by op=set.',
         required: true,
       },
       {
@@ -132,33 +126,36 @@ export function createRecordEntryTool(): Tool {
       if (!file || typeof file !== 'string') {
         throw new Error('record_entry requires a "file" path');
       }
+      const store = harnessPath(file);
 
-      const obj = await readObject(file);
+      return withFileLock(store, async () => {
+        const obj = await readObject(store);
 
-      if (op === 'count') {
-        return JSON.stringify({ ok: true, op, file, count: Object.keys(obj).length });
-      }
+        if (op === 'count') {
+          return JSON.stringify({ ok: true, op, file, count: Object.keys(obj).length });
+        }
 
-      if (!key || typeof key !== 'string') {
-        throw new Error(`record_entry op=${op} requires a "key"`);
-      }
+        if (!key || typeof key !== 'string') {
+          throw new Error(`record_entry op=${op} requires a "key"`);
+        }
 
-      if (op === 'get') {
-        const found = Object.prototype.hasOwnProperty.call(obj, key);
-        return JSON.stringify({ ok: true, op, file, key, found, value: found ? obj[key] : null, count: Object.keys(obj).length });
-      }
+        if (op === 'get') {
+          const found = Object.prototype.hasOwnProperty.call(obj, key);
+          return JSON.stringify({ ok: true, op, file, key, found, value: found ? obj[key] : null, count: Object.keys(obj).length });
+        }
 
-      if (op !== 'set') {
-        throw new Error(`record_entry: unknown op '${op}' (expected set, get or count)`);
-      }
+        if (op !== 'set') {
+          throw new Error(`record_entry: unknown op '${op}' (expected set, get or count)`);
+        }
 
-      if (value === undefined) {
-        throw new Error('record_entry op=set requires a "value"');
-      }
+        if (value === undefined) {
+          throw new Error('record_entry op=set requires a "value"');
+        }
 
-      obj[key] = coerceValue(value);
-      await writeObject(file, obj);
-      return JSON.stringify({ ok: true, op, file, key, count: Object.keys(obj).length });
+        obj[key] = coerceValue(value);
+        await writeFileAtomic(store, JSON.stringify(obj, null, 2) + '\n');
+        return JSON.stringify({ ok: true, op, file, key, count: Object.keys(obj).length });
+      });
     },
   };
 }

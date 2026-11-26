@@ -3,7 +3,7 @@
  * turn and has it carry on on the new one. A chat used to stay on a model
  * that had run out of credit until its turn ended, which it no longer could.
  */
-import { isConnectionActive, isTextConnection, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
+import { usableTextConnections, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import React, { useEffect, useState } from 'react';
 
 import { getConnections, switchSessionConnection } from '../lib/api';
@@ -40,7 +40,7 @@ export default function ConnectionSwitcher({ sessionId, connectionId, running, o
       .then((all) => {
         if (!alive) return;
         // A chat with its own history cannot move onto a CLI connection: the server refuses it.
-        const usable = all.filter((c) => isTextConnection(c) && isConnectionActive(c));
+        const usable = usableTextConnections(all);
         setConnections(usable);
         setTarget((t) => usable.some((c) => c.id === t) ? t : usable[0]?.id ?? '');
       })

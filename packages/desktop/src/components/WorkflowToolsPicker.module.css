@@ -116,7 +116,7 @@
   background: var(--primary-hover);
   border: 1px solid var(--primary);
   border-radius: var(--radius-md);
-  color: #fff;
+  color: var(--on-primary);
   padding: 5px 14px;
   font-size: var(--fs-base);
   font-weight: 600;

@@ -15,13 +15,14 @@ import {
   type StateType,
   type TransitionConfig,
   type HumanOption,
-  type OperationStateConfig,
-  type ParallelSubagentsStateConfig,
-  type SubagentStateConfig,
   type WorkflowParameter,
 } from '../types/state-machine.js';
 
+import { applyRecordUpdates, type RecordUpdates } from './merge-updates.js';
+import { getOutgoingEdges, hasTargetState, normalizeHumanOption, STATE_TYPE_COLORS } from './workflow-graph.js';
 import { WorkflowService } from './WorkflowService.js';
+
+export { getOutgoingEdges, hasTargetState, normalizeHumanOption, type OutgoingEdge } from './workflow-graph.js';
 
 export interface EditResult {
   success: boolean;
@@ -50,16 +51,8 @@ function findState(config: StateGraphConfig, name: string): StateConfig | undefi
 }
 
 /**
- * Public alias of `ensureDefaults` so callers outside this module (e.g.
- * the editor session, when loading a draft from disk) can backfill the
- * fields the strict `isStateGraphConfig` guard requires. Idempotent.
- */
-export function normalizeStateConfig(state: StateConfig): StateConfig {
-  return ensureDefaults(state);
-}
-
-/**
- * Apply `normalizeStateConfig` to every state. Used when seeding a draft
+ * Backfill, on every state, the fields the strict `isStateGraphConfig`
+ * guard requires (idempotent). Used when seeding a draft
  * so the LLM never starts a session with a configuration that already
  * fails `isStateGraphConfig` (which would mean Save is disabled before
  * the user even types anything).
@@ -73,7 +66,7 @@ export function normalizeStateGraphConfig(config: StateGraphConfig): StateGraphC
     ...config,
     ...(typeof version === 'number' ? { version: String(version) } : {}),
     description: config.description ?? '',
-    states: config.states.map((s) => normalizeStateConfig(s)),
+    states: config.states.map((s) => ensureDefaults(s)),
   };
 }
 
@@ -115,27 +108,12 @@ function ensureDefaults(state: StateConfig): StateConfig {
         ...state,
         description,
         prompt: state.prompt ?? '',
-        // Coerce loose option shapes that the LLM editor sometimes
-        // produces: a `target` field instead of `transition`, and a
-        // missing `name` (synthesised from `label`). Without this the
-        // factory wires up `target: undefined` transitions and the
-        // workflow blows up at validation time with a confusing
-        // "Transition target 'undefined' from state 'X'" error.
+        // Loose option shapes (a `target` for `transition`, no `name`) are
+        // read through normalizeHumanOption, so the factory never wires a
+        // `target: undefined` transition.
         options: (state.options ?? []).map((opt) => {
-          const loose = opt as unknown as Record<string, unknown>;
-          const transition =
-            typeof opt.transition === 'string' && opt.transition.length > 0
-              ? opt.transition
-              : typeof loose.target === 'string'
-                ? (loose.target as string)
-                : '';
-          const name =
-            typeof opt.name === 'string' && opt.name.length > 0
-              ? opt.name
-              : typeof opt.label === 'string'
-                ? opt.label
-                : transition || 'option';
-          return { ...opt, name, transition };
+          const { transition, name } = normalizeHumanOption(opt);
+          return { ...opt, name: name || transition || 'option', transition };
         }),
       };
     case 'Operation':
@@ -165,10 +143,7 @@ function ensureDefaults(state: StateConfig): StateConfig {
       return { ...state, description };
     default:
       // A missing or misspelt type: keep the state as written, so the
-      // validator can name it. Returning nothing left a hole in the states
-      // array, and validation crashed on it ("Cannot read properties of
-      // undefined (reading 'name')"), which a chat took for SimpleTask
-      // being broken.
+      // validator can name it rather than crash on a hole in the array.
       return { ...(state as StateConfig), description };
   }
 }
@@ -210,7 +185,7 @@ export function addState(
 
 export function updateState(
   current: StateGraphConfig,
-  args: { name: string; updates: Partial<StateConfig> & { type?: StateType } },
+  args: { name: string; updates: RecordUpdates<StateConfig> & { type?: StateType } },
 ): EditResult {
   const next = clone(current);
   const idx = next.states.findIndex((s) => s.name === args.name);
@@ -219,7 +194,11 @@ export function updateState(
   // Renames have to be applied across initialState and any transition
   // targets so the graph stays consistent.
   const updates = args.updates ?? {};
-  const newName = typeof updates.name === 'string' ? updates.name : args.name;
+  for (const key of ['name', 'type'] as const) {
+    if (updates[key] === null) return fail(current, `Cannot remove '${key}' from state '${args.name}'`);
+  }
+  const newName = typeof updates.name === 'string' ? updates.name.trim() : args.name;
+  if (!newName) return fail(current, `Cannot rename '${args.name}' to a blank name`);
   if (newName !== args.name) {
     if (next.states.some((s) => s.name === newName)) {
       return fail(current, `Cannot rename to '${newName}': state already exists`);
@@ -245,7 +224,8 @@ export function updateState(
       if (hasTargetState(s) && s.targetState === args.name) s.targetState = newName;
     }
   }
-  next.states[idx] = ensureDefaults({ ...next.states[idx], ...updates, name: newName } as StateConfig);
+  // A field left out is kept; a field set to null is removed (merge-updates).
+  next.states[idx] = ensureDefaults({ ...applyRecordUpdates(next.states[idx], updates as RecordUpdates<StateConfig>), name: newName } as StateConfig);
   return ok(next, `Updated state '${newName}'`);
 }
 
@@ -291,11 +271,20 @@ export function addTransition(
   const state = findState(next, args.fromState);
   if (!state) return fail(current, `State '${args.fromState}' not found`);
   const t = args.transition as TransitionConfig & HumanOption;
-  if (!t || !t.target) {
-    return fail(current, 'transition.target is required');
+  if (!t || typeof t !== 'object') return fail(current, 'transition is required and must be an object');
+  // A HumanInTheLoop option names its target `transition`; `target` is accepted on every state.
+  const target = (typeof t.target === 'string' ? t.target.trim() : '') ||
+    (state.type === 'HumanInTheLoop' ? normalizeHumanOption(t).transition.trim() : '');
+  if (!target) {
+    return fail(current, state.type === 'HumanInTheLoop' ? 'transition.transition (or target) is required' : 'transition.target is required');
   }
-  if (!findState(next, t.target)) {
-    return fail(current, `Target state '${t.target}' does not exist`);
+  if (!findState(next, target)) {
+    return fail(current, `Target state '${target}' does not exist`);
+  }
+  const named = state.type === 'SimpleTask' || state.type === 'Decision' || state.type === 'HumanInTheLoop';
+  const name = typeof t.name === 'string' ? t.name.trim() : '';
+  if (named && !name && !(state.type === 'HumanInTheLoop' && t.label)) {
+    return fail(current, 'transition.name is required');
   }
 
   switch (state.type) {
@@ -306,8 +295,8 @@ export function addTransition(
         return fail(current, `Transition '${t.name}' already exists on '${state.name}'`);
       }
       state.transitions.push({
-        name: t.name,
-        target: t.target,
+        name,
+        target,
         description: t.description,
         llmVisible: t.llmVisible,
         condition: t.condition,
@@ -318,14 +307,15 @@ export function addTransition(
     }
     case 'HumanInTheLoop': {
       state.options = state.options ?? [];
-      if (state.options.some((o) => o.name === t.name)) {
-        return fail(current, `Option '${t.name}' already exists on '${state.name}'`);
+      const optionName = name || t.label;
+      if (state.options.some((o) => o.name === optionName)) {
+        return fail(current, `Option '${optionName}' already exists on '${state.name}'`);
       }
       state.options.push({
-        name: t.name,
-        label: t.label ?? t.name,
+        name: optionName,
+        label: t.label ?? optionName,
         description: t.description,
-        transition: t.target,
+        transition: target,
         requiredParams: t.requiredParams,
         parameterMappings: t.parameterMappings as Record<string, string> | undefined,
       });
@@ -333,14 +323,14 @@ export function addTransition(
     }
     case 'Foreach': {
       const slot = args.foreachSlot ?? 'repeat';
-      if (slot === 'repeat') state.repeatTransition = t.target;
-      else state.finishTransition = t.target;
+      if (slot === 'repeat') state.repeatTransition = target;
+      else state.finishTransition = target;
       break;
     }
     case 'Operation':
     case 'Subagent':
     case 'ParallelSubagents': {
-      state.targetState = t.target;
+      state.targetState = target;
       break;
     }
     case 'End':
@@ -356,21 +346,45 @@ export function updateTransition(
   const next = clone(current);
   const state = findState(next, args.fromState);
   if (!state) return fail(current, `State '${args.fromState}' not found`);
-  const u = args.updates ?? {};
-  if (u.target && !findState(next, u.target)) {
-    return fail(current, `Target state '${u.target}' does not exist`);
+  const u = { ...(args.updates ?? {}) };
+  // A HumanInTheLoop option's target is its `transition`; either spelling works.
+  if (state.type === 'HumanInTheLoop' && u.target === undefined && typeof u.transition === 'string') {
+    u.target = u.transition;
+  }
+  delete (u as { transition?: unknown }).transition;
+  if (u.target !== undefined) {
+    if (typeof u.target !== 'string' || !u.target.trim()) {
+      return fail(current, 'updates.target cannot be blank; use delete_transition to remove the edge');
+    }
+    u.target = u.target.trim();
+    if (!findState(next, u.target)) return fail(current, `Target state '${u.target}' does not exist`);
+  }
+  if (u.name !== undefined) {
+    if (typeof u.name !== 'string' || !u.name.trim()) return fail(current, 'updates.name cannot be blank');
+    u.name = u.name.trim();
   }
   switch (state.type) {
     case 'SimpleTask':
     case 'Decision': {
-      const t = (state.transitions ?? []).find((tt) => tt.name === args.transitionName);
+      const transitions = state.transitions ?? [];
+      const t = transitions.find((tt) => tt.name === args.transitionName);
       if (!t) return fail(current, `Transition '${args.transitionName}' not found`);
+      if (u.name && u.name !== t.name && transitions.some((tt) => tt.name === u.name)) {
+        return fail(current, `Transition '${u.name}' already exists on '${state.name}'`);
+      }
       Object.assign(t, u);
       break;
     }
     case 'HumanInTheLoop': {
-      const o = (state.options ?? []).find((oo) => oo.name === args.transitionName);
+      const options = state.options ?? [];
+      const o = options.find((oo) => oo.name === args.transitionName);
       if (!o) return fail(current, `Option '${args.transitionName}' not found`);
+      if (u.name && u.name !== o.name) {
+        if (options.some((oo) => oo.name === u.name)) {
+          return fail(current, `Option '${u.name}' already exists on '${state.name}'`);
+        }
+        o.name = u.name;
+      }
       if (u.target) o.transition = u.target;
       if (u.label) o.label = u.label;
       if (u.description !== undefined) o.description = u.description;
@@ -424,15 +438,39 @@ export function setInitialState(current: StateGraphConfig, args: { name: string 
   return ok(next, `Initial state set to '${args.name}'`);
 }
 
-export function setWorkflowMetadata(
-  current: StateGraphConfig,
-  args: Partial<Pick<StateGraphConfig,
-    'name' | 'description' | 'version' | 'tags' | 'allowTrustedExpressions' | 'defaultHistoryMode' | 'maxIterations' | 'timeout' | 'metadata'
-    | 'inputParameters' | 'outputParameters' | 'delegates'
-  >>,
-): EditResult {
+/** The top-level fields `set_workflow_metadata` may change; states and the initial state have tools of their own. */
+const METADATA_FIELDS = [
+  'name', 'description', 'version', 'tags', 'allowTrustedExpressions', 'defaultHistoryMode', 'maxIterations',
+  'timeout', 'metadata', 'inputParameters', 'outputParameters', 'delegates', 'iterative', 'descriptiveModeDefault',
+  'persistentMemory', 'defaultParams',
+] as const;
+
+type MetadataUpdate = Partial<Pick<StateGraphConfig, (typeof METADATA_FIELDS)[number]>>;
+
+export function setWorkflowMetadata(current: StateGraphConfig, args: MetadataUpdate): EditResult {
+  const input = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
+  const unknown = Object.keys(input).filter(
+    (key) => input[key] !== undefined && !(METADATA_FIELDS as readonly string[]).includes(key),
+  );
+  if (unknown.length > 0) {
+    return fail(
+      current,
+      `set_workflow_metadata cannot set ${unknown.map((k) => `"${k}"`).join(', ')}; it sets ${METADATA_FIELDS.join(', ')}. ` +
+        'States, transitions and the initial state have their own tools.',
+    );
+  }
   const next = clone(current);
-  Object.assign(next, args);
+  const target = next as unknown as Record<string, unknown>;
+  for (const key of METADATA_FIELDS) {
+    if (input[key] === undefined) continue;
+    if (key === 'inputParameters' || key === 'outputParameters') {
+      const validated = validateParamArray(input[key]);
+      if (typeof validated === 'string') return fail(current, `${key}: ${validated}`);
+      target[key] = validated;
+    } else {
+      target[key] = input[key];
+    }
+  }
   return ok(next, 'Workflow metadata updated');
 }
 
@@ -497,7 +535,9 @@ export function setOutputParameters(
   return ok(next, `Set ${validated.length} output parameter(s)`);
 }
 
-const PARAM_TYPES = new Set(['string', 'number', 'boolean', 'object', 'array', 'connection']);
+const PARAM_TYPE_LIST = ['string', 'number', 'boolean', 'object', 'array', 'connection', 'projectDirectory'] as const;
+const PARAM_TYPES = new Set<string>(PARAM_TYPE_LIST);
+const PARAM_TYPE_TEXT = PARAM_TYPE_LIST.join('|');
 
 function validateParamArray(input: unknown): WorkflowParameter[] | string {
   if (!Array.isArray(input)) return 'parameters must be an array';
@@ -512,7 +552,7 @@ function validateParamArray(input: unknown): WorkflowParameter[] | string {
     seen.add(name);
     const type = typeof p.type === 'string' ? p.type : '';
     if (!PARAM_TYPES.has(type)) {
-      return `parameter '${name}': type must be one of string|number|boolean|object|array|connection (got '${type}')`;
+      return `parameter '${name}': type must be one of ${PARAM_TYPE_TEXT} (got '${type}')`;
     }
     const entry: WorkflowParameter = {
       name,
@@ -522,6 +562,12 @@ function validateParamArray(input: unknown): WorkflowParameter[] | string {
     if (typeof p.required === 'boolean') entry.required = p.required;
     if ('defaultValue' in p) entry.defaultValue = p.defaultValue;
     if (typeof p.multiline === 'boolean') entry.multiline = p.multiline;
+    if (Array.isArray(p.enum)) {
+      if (!p.enum.every((v) => typeof v === 'string' || typeof v === 'number')) {
+        return `parameter '${name}': enum must be a list of strings or numbers`;
+      }
+      entry.enum = p.enum as (string | number)[];
+    }
     if (typeof p.label === 'string') entry.label = p.label;
     if (typeof p.placeholder === 'string') entry.placeholder = p.placeholder;
     out.push(entry);
@@ -546,7 +592,7 @@ export const TOOL_DESCRIPTORS: ToolDescriptor[] = [
     name: 'add_state',
     description: 'Append a new state to the workflow. The state must have a unique name and a known type. The `state` object accepts every field for its type (see `update_state` for the per-type field list).',
     parameters: [
-      { name: 'state', type: 'object', description: 'StateConfig payload. Always: type, name, description. Plus per type — SimpleTask: prompt, abilities[], transitions[]. Decision: mode("auto"|"manual"), decisionProvider (auto) | decisionPrompt+abilities (manual), transitions[]. Foreach: collectionProvider, iteratorParam, indexParam?, repeatTransition, finishTransition. HumanInTheLoop: prompt, options[], defaultOption?, notifications?, conversationId?, mode?("select"|"form"), cacheResponses?. Operation: prompt, requiredTransition, requiredParams[], targetState, abilities?. Subagent: workflowId, inputMappings?, returnParams?, outputMappings?, connectionId?, targetState. ParallelSubagents: agents[] (each {label, prompt, outputKey, abilities?, connectionId?, optional?}), targetState, maxChildIterations?. End: outputParams?, successMessage?. Any state also: historyMode?("clear"|"retain"|"spawn"), errorTransition? (prefer set_error_transition).', required: true },
+      { name: 'state', type: 'object', description: 'StateConfig payload. Always: type, name, description. Plus per type — SimpleTask: prompt, abilities[], transitions[]. Decision: mode("auto"|"manual"), decisionProvider (auto) | decisionPrompt+abilities (manual), transitions[]. Foreach: collectionProvider, iteratorParam, indexParam?, repeatTransition, finishTransition. HumanInTheLoop: prompt, options[], defaultOption?, notifications?, conversationId?, mode?("select"|"form"), cacheResponses?. Operation: prompt, requiredTransition, requiredParams[], targetState, abilities?. Subagent: workflowId, inputMappings?, returnParams?, outputMappings?, connectionId?, targetState. ParallelSubagents: agents[] (each {label, prompt, outputKey, abilities?, connectionId?, optional?}), targetState, maxChildIterations?. End: outputParams?, successMessage?. Any state also: historyMode?("clear"|"retain"), errorTransition? (prefer set_error_transition).', required: true },
       { name: 'setAsInitial', type: 'boolean', description: 'Mark this state as the initial state', required: false },
     ],
   },
@@ -555,7 +601,7 @@ export const TOOL_DESCRIPTORS: ToolDescriptor[] = [
     description: 'Patch an existing state by merging `updates` into it. Renames cascade across initialState and any transition targets. Use this to set any per-type field that lacks a dedicated tool.',
     parameters: [
       { name: 'name', type: 'string', description: 'Current name of the state to modify', required: true },
-      { name: 'updates', type: 'object', description: 'Partial StateConfig fields to merge in. Settable fields by type — SimpleTask: prompt, abilities[], transitions[]. Decision: mode, decisionProvider, decisionPrompt, abilities[], transitions[]. Foreach: collectionProvider, iteratorParam, indexParam, repeatTransition, finishTransition. HumanInTheLoop: prompt, options[], defaultOption, notifications[], conversationId, mode, cacheResponses. Operation: prompt, requiredTransition, requiredParams[], targetState, abilities[]. Subagent: workflowId, inputMappings, returnParams[], outputMappings, connectionId, targetState. ParallelSubagents: agents[], targetState, maxChildIterations. End: outputParams[], successMessage. Any state: historyMode("clear"|"retain"|"spawn"), errorTransition (or use set_error_transition). NOTE: per-state `timeout` only applies to HumanInTheLoop; `maxRetries`/`spawnConfig` are not honored by the runtime — do not set them.', required: true },
+      { name: 'updates', type: 'object', description: 'Partial StateConfig fields to merge in; a field left out is kept, a field set to null is removed. Settable fields by type — SimpleTask: prompt, abilities[], transitions[]. Decision: mode, decisionProvider, decisionPrompt, abilities[], transitions[]. Foreach: collectionProvider, iteratorParam, indexParam, repeatTransition, finishTransition. HumanInTheLoop: prompt, options[], defaultOption, notifications[], conversationId, mode, cacheResponses. Operation: prompt, requiredTransition, requiredParams[], targetState, abilities[]. Subagent: workflowId, inputMappings, returnParams[], outputMappings, connectionId, targetState. ParallelSubagents: agents[], targetState, maxChildIterations. End: outputParams[], successMessage. Any state: historyMode("clear"|"retain"), errorTransition (or use set_error_transition). NOTE: per-state `timeout` only applies to HumanInTheLoop; `maxRetries`/`spawnConfig` are not honored by the runtime — do not set them.', required: true },
     ],
   },
   {
@@ -615,11 +661,11 @@ export const TOOL_DESCRIPTORS: ToolDescriptor[] = [
       { name: 'version', type: 'string', description: 'Semver string', required: false },
       { name: 'tags', type: 'array', description: 'Tag strings', required: false },
       { name: 'allowTrustedExpressions', type: 'boolean', description: 'Allow trusted:true expression/decision providers to run with full Node access. Required whenever any provider sets trusted:true (untrusted expressions already have JSON/Math/Array — they do NOT need this).', required: false },
-      { name: 'defaultHistoryMode', type: 'string', description: 'Default LLM-history mode for states: clear | retain | spawn', required: false },
+      { name: 'defaultHistoryMode', type: 'string', description: 'Default LLM-history mode for states: clear | retain', required: false },
       { name: 'maxIterations', type: 'number', description: 'The run budget — max state/LLM steps before the run stops (default 100). This is the ONLY run bound (the global `timeout` field is not enforced). Each Foreach item consumes iterations, so raise this for large collections.', required: false },
       { name: 'delegates', type: 'array', description: 'Whitelist of child-workflow ids (filename stems under ~/.synagent/workflows/) the LLM may invoke via the delegate() tool. Required to make the skill:delegate ability usable.', required: false },
       { name: 'metadata', type: 'object', description: 'Additional metadata bag', required: false },
-      { name: 'inputParameters', type: 'array', description: 'Declared workflow inputs — array of { name, type: string|number|boolean|object|array, description?, required?, defaultValue?, multiline?, label?, placeholder? }. Pass [] to clear. Use set_input_parameters to manage these in isolation.', required: false },
+      { name: 'inputParameters', type: 'array', description: `Declared workflow inputs — array of { name, type: ${PARAM_TYPE_TEXT}, description?, required?, defaultValue?, multiline?, enum?, label?, placeholder? }. Pass [] to clear. Use set_input_parameters to manage these in isolation.`, required: false },
       { name: 'outputParameters', type: 'array', description: 'Declared workflow outputs — same shape as inputParameters. End states pick a subset via their outputParams filter.', required: false },
     ],
   },
@@ -627,7 +673,7 @@ export const TOOL_DESCRIPTORS: ToolDescriptor[] = [
     name: 'set_input_parameters',
     description: 'Replace the declared input-parameters array. These define what callers (test-run form, CLI runner, Subagent host) MUST or MAY supply when starting the workflow — they are NOT auto-extracted from prompt placeholders. Use this when you want to expose explicit inputs and stop the runner from guessing from `${...}` references.',
     parameters: [
-      { name: 'parameters', type: 'array', description: 'Array of WorkflowParameter — each: { name, type: string|number|boolean|object|array|connection, description?, required?, defaultValue?, multiline?, label?, placeholder? }. Use type "connection" for a param holding a connection id — runners render it as a picker of the available connections. Pass [] to clear declarations and revert to template-extraction behaviour.', required: true },
+      { name: 'parameters', type: 'array', description: `Array of WorkflowParameter — each: { name, type: ${PARAM_TYPE_TEXT}, description?, required?, defaultValue?, multiline?, enum?, label?, placeholder? }. Use type "connection" for a param holding a connection id — runners render it as a picker of the available connections; use "projectDirectory" for the working-directory param — runners render a directory picker and fill it from the caller's project directory. enum (a list of values) makes runners offer exactly those values. Pass [] to clear declarations and revert to template-extraction behaviour.`, required: true },
     ],
   },
   {
@@ -659,54 +705,6 @@ export const EDIT_FUNCTIONS: Record<string, EditFn> = {
 // Graph traversal helpers (used by view tools and dangling-state detection)
 // ---------------------------------------------------------------------------
 
-export interface OutgoingEdge {
-  target: string;
-  /** Human-friendly label: transition name, "repeat"/"finish", "complete", "<option>". */
-  label: string;
-  /** Where this edge lives on the state config (for view_transition lookup). */
-  source: 'transition' | 'option' | 'foreachRepeat' | 'foreachFinish' | 'targetState' | 'errorTransition';
-}
-
-/**
- * The state types whose one exit is `targetState`. Every place that follows
- * or rewrites edges goes through this: ParallelSubagents was missing from the
- * hand-written lists, so the ad-hoc validator refused every definition using
- * it as a dead end, and the editor's rename/delete left its edge dangling.
- */
-export function hasTargetState(
-  state: StateConfig,
-): state is OperationStateConfig | SubagentStateConfig | ParallelSubagentsStateConfig {
-  return state.type === 'Operation' || state.type === 'Subagent' || state.type === 'ParallelSubagents';
-}
-
-export function getOutgoingEdges(state: StateConfig): OutgoingEdge[] {
-  const edges: OutgoingEdge[] = [];
-  const sa = state as unknown as Record<string, unknown>;
-  const transitions = sa.transitions as TransitionConfig[] | undefined;
-  if (Array.isArray(transitions)) {
-    for (const t of transitions) {
-      if (t?.target) edges.push({ target: t.target, label: t.name ?? t.target, source: 'transition' });
-    }
-  }
-  if (state.type === 'HumanInTheLoop' && Array.isArray(state.options)) {
-    for (const opt of state.options as HumanOption[]) {
-      if (opt?.transition) edges.push({ target: opt.transition, label: opt.name ?? opt.label ?? opt.transition, source: 'option' });
-    }
-  }
-  if (state.type === 'Foreach') {
-    const repeat = (state as unknown as { repeatTransition?: string }).repeatTransition;
-    const finish = (state as unknown as { finishTransition?: string }).finishTransition;
-    if (repeat) edges.push({ target: repeat, label: 'repeat', source: 'foreachRepeat' });
-    if (finish) edges.push({ target: finish, label: 'finish', source: 'foreachFinish' });
-  }
-  if (hasTargetState(state) && state.targetState) {
-    edges.push({ target: state.targetState, label: 'complete', source: 'targetState' });
-  }
-  const errorTransition = sa.errorTransition as string | undefined;
-  if (errorTransition) edges.push({ target: errorTransition, label: 'error', source: 'errorTransition' });
-  return edges;
-}
-
 /**
  * GraphViz DOT representation of the workflow. Useful in the TUI editor
  * (`/dot` command) and anywhere else a static rendering is needed. Each
@@ -715,16 +713,6 @@ export function getOutgoingEdges(state: StateConfig): OutgoingEdge[] {
  * the output to `dot -Tsvg -o graph.svg` (or `xdot`) to view.
  */
 export function buildGraphDot(config: StateGraphConfig): string {
-  const colorByType: Record<string, string> = {
-    SimpleTask: '#4299e1',
-    Foreach: '#9f7aea',
-    Decision: '#f6ad55',
-    HumanInTheLoop: '#48bb78',
-    Operation: '#ed64a6',
-    Subagent: '#7c5fc2',
-    ParallelSubagents: '#5a67d8',
-    End: '#fc8181',
-  };
   const safe = (id: string) => `"${id.replace(/"/g, '\\"')}"`;
   const escapeLabel = (s: string) =>
     s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
@@ -737,7 +725,7 @@ export function buildGraphDot(config: StateGraphConfig): string {
   lines.push(`  labelloc=t; label=${safe(config.name ?? 'workflow')};`);
   for (const state of config.states ?? []) {
     const type = (state as unknown as { type: string }).type ?? 'SimpleTask';
-    const fill = colorByType[type] ?? '#cbd5e0';
+    const fill = (STATE_TYPE_COLORS as Record<string, string>)[type] ?? '#cbd5e0';
     const isInitial = state.name === config.initialState;
     const penwidth = isInitial ? 3 : 1;
     const label = `${state.name}\\n[${type}]${isInitial ? '\\n(initial)' : ''}`;

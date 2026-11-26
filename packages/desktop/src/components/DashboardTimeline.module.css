@@ -1,5 +1,5 @@
 .timeline {
-  --tl-active: #2a78d6;
+  --tl-active: var(--status-run);
   --tl-push: var(--secondary);
   --tl-grid: var(--border-light);
   --tl-grid-day: var(--border-hover);
@@ -7,7 +7,8 @@
   position: relative;
   background: var(--bg-primary);
   border: 1px solid var(--border-color);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
   padding: 14px 16px 12px;
 }
 
@@ -15,14 +16,14 @@
 .controls h3 { margin: 0; font-size: 14px; font-weight: 700; }
 .legend { display: flex; gap: 14px; flex: 1; color: var(--text-secondary); font-size: 11px; flex-wrap: wrap; }
 .legend span { display: inline-flex; align-items: center; gap: 6px; }
-.legendSpan { display: inline-block; width: 18px; height: 8px; border-radius: 4px; background: var(--tl-active); }
+.legendSpan { display: inline-block; width: 18px; height: 8px; border-radius: var(--radius-sm); background: var(--tl-active); }
 .legendLive { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--tl-active); box-shadow: 0 0 0 3px #2a78d633; }
 .legendPush { display: inline-block; width: 8px; height: 8px; background: var(--tl-push); transform: rotate(45deg); }
 
-.maintenance { border: 1px solid var(--border-color); border-radius: 6px; padding: 4px 10px; font-size: 12px; background: var(--bg-primary); color: var(--text-secondary); cursor: pointer; }
+.maintenance { border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 4px 10px; font-size: 12px; background: var(--bg-primary); color: var(--text-secondary); cursor: pointer; }
 .maintenance[aria-pressed='true'] { background: var(--secondary); color: var(--text-inverse); }
 .maintenance:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
-.ranges { display: inline-flex; border: 1px solid var(--border-color); border-radius: 6px; overflow: hidden; }
+.ranges { display: inline-flex; border: 1px solid var(--border-color); border-radius: var(--radius-sm); overflow: hidden; }
 .ranges button { border: 0; border-radius: 0; padding: 4px 10px; font-size: 12px; background: var(--bg-primary); color: var(--text-secondary); cursor: pointer; }
 .ranges button + button { border-left: 1px solid var(--border-color); }
 .ranges button[aria-pressed='true'] { background: var(--secondary); color: var(--text-inverse); }
@@ -59,7 +60,7 @@ button.label:focus-visible { outline: 2px solid var(--primary); outline-offset: 
 
 .span {
   position: absolute; top: 7px; height: 8px; min-width: 4px; padding: 0;
-  border: 0; border-radius: 4px; background: var(--tl-active); cursor: pointer;
+  border: 0; border-radius: var(--radius-sm); background: var(--tl-active); cursor: pointer;
 }
 .span:hover, .span:focus-visible { box-shadow: 0 0 0 2px var(--bg-primary), 0 0 0 4px var(--tl-active); outline: none; }
 .spanLive::after {
@@ -78,7 +79,7 @@ button.label:focus-visible { outline: 2px solid var(--primary); outline-offset: 
 .pushDeleted { background: var(--bg-primary); border-color: var(--tl-push); }
 .push:hover, .push:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 
-.state { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: var(--neutral-dark); }
+.state { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; background: var(--border-hover); }
 .state[data-state='running'] { background: var(--tl-active); }
 .state[data-state='needs-input'] { background: var(--warning); }
 .state[data-state='paused'] { border-radius: 1px; background: linear-gradient(to right, var(--warning) 0 35%, transparent 35% 65%, var(--warning) 65%); }
@@ -90,7 +91,7 @@ button.label:focus-visible { outline: 2px solid var(--primary); outline-offset: 
 .tip {
   position: absolute; z-index: 5; transform: translate(-50%, calc(-100% - 8px)); pointer-events: none;
   display: flex; flex-direction: column; gap: 2px; width: max-content; max-width: 320px; padding: 7px 10px;
-  background: var(--bg-primary); border: 1px solid var(--border-color); border-radius: 6px;
+  background: var(--bg-primary); border: 1px solid var(--border-color); border-radius: var(--radius-sm);
   box-shadow: 0 6px 24px #12222b26; font-size: 11px; color: var(--text-secondary);
 }
 .tip[data-align='start'] { transform: translate(-12px, calc(-100% - 8px)); }

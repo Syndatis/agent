@@ -60,7 +60,7 @@ export function parseGoalCommand(content: string): { state: 'on' | 'paused' | 'o
 // ---- Claude Code -------------------------------------------------------------
 
 /** A `goal_status` attachment of a Claude Code transcript, as the CLI writes it. */
-export interface ClaudeGoalStatus {
+interface ClaudeGoalStatus {
   condition: string;
   met: boolean;
   /** The check found the condition impossible. */
@@ -167,7 +167,7 @@ export function goalCheckReason(feedback: string, condition: string | undefined)
 
 // ---- Codex -------------------------------------------------------------------
 
-export type CodexGoalStatus = 'active' | 'paused' | 'blocked' | 'usageLimited' | 'budgetLimited' | 'complete';
+type CodexGoalStatus = 'active' | 'paused' | 'blocked' | 'usageLimited' | 'budgetLimited' | 'complete';
 /** A thread goal as `codex app-server` answers it. */
 export interface CodexThreadGoal { objective: string; status: CodexGoalStatus; tokensUsed?: number; timeUsedSeconds?: number }
 export type CodexGoalMethod = 'thread/goal/get' | 'thread/goal/set' | 'thread/goal/clear';

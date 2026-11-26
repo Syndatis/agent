@@ -6,6 +6,7 @@ import { readFileSync, existsSync, readdirSync } from 'fs';
 import { basename, dirname, resolve } from 'path';
 
 import { StateBasedAgentFactory, HumanInputHandler } from '@syndatis-agent/core/agents';
+import { mcpServersForWorkflow, persistentMemoryKeyFor, workflowUsesAbilities } from '@syndatis-agent/core/agents/workflow-launch';
 import { LLMExecutor, StreamingChunk } from '@syndatis-agent/core/classes/LLMExecutor';
 import { MCPClientWrapper } from '@syndatis-agent/core/classes/MCPClientWrapper';
 import { FileInstrumentation } from '@syndatis-agent/core/lib/FileInstrumentation';
@@ -17,105 +18,28 @@ import {
 } from '@syndatis-agent/core/lib/instrumentation';
 import { resolveProjectWorkingDirectory } from '@syndatis-agent/core/lib/working-directory';
 import { getNativePluginLoader } from '@syndatis-agent/core/plugins';
-import { FileService, WorkflowService, WorkflowMemoryStore, normalizeStateGraphConfig } from '@syndatis-agent/core/services';
+import { FileService, WorkflowService, normalizeStateGraphConfig } from '@syndatis-agent/core/services';
+import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import type { StateGraphConfig } from '@syndatis-agent/core/types/state-machine';
 import { registerHarnessProvider } from '@syndatis-agent/harness';
 import chalk from 'chalk';
-import inquirer from 'inquirer';
 
 import type { WorkflowExecutionResult, ObserverCallbacks, CLIConfig } from '../types/index.js';
 
-/**
- * Create a CLI-based human input handler using inquirer
- */
+import { askHumanInput } from './prompts.js';
+
+/** Human input for an in-process run, asked at the terminal. */
 function createCLIHumanInputHandler(): HumanInputHandler {
   return {
-    async requestInput(
-      prompt: string,
-      options: Array<{
-        name: string;
-        label: string;
-        description?: string;
-        requiredParams?: Array<{ name: string; type: string; label: string; required?: boolean }>;
-      }>,
-      timeout?: number,
-      defaultOption?: string
-    ): Promise<{ option: string; params?: Record<string, unknown> }> {
+    async requestInput(prompt, options, _timeout, defaultOption) {
       console.log(chalk.cyan('\n' + '='.repeat(60)));
       console.log(chalk.cyan('📋 Human Input Required'));
-      console.log(chalk.cyan('='.repeat(60)));
-      console.log('\n' + prompt + '\n');
-
-      // Single-option HITL state (e.g. form-mode collapsed by the
-      // factory): skip the redundant pick prompt and go straight to
-      // required-param collection. Otherwise present the choice list.
-      let selectedOption: string;
-      let selectedConfig: typeof options[number] | undefined;
-      if (options.length === 1) {
-        selectedConfig = options[0];
-        selectedOption = selectedConfig.name;
-      } else {
-        const choices = options.map((opt, index) => ({
-          name: `${index + 1}. ${opt.label}${opt.description ? ` - ${opt.description}` : ''}`,
-          value: opt.name,
-          short: opt.label,
-        }));
-        const defaultIndex = defaultOption
-          ? options.findIndex((o) => o.name === defaultOption)
-          : 0;
-        const answers = await inquirer.prompt({
-          type: 'select',
-          name: 'selectedOption',
-          message: 'Please select an option:',
-          choices,
-          default: defaultIndex >= 0 ? defaultIndex : 0,
-        });
-        selectedOption = answers.selectedOption as string;
-        selectedConfig = options.find((o) => o.name === selectedOption);
-      }
-      const params: Record<string, unknown> = {};
-
-      // If the option has required params, prompt for them. `text` type
-      // opens an editor (multi-line); other types use a single-line
-      // input. `boolean` collects a yes/no via confirm.
-      if (selectedConfig?.requiredParams && selectedConfig.requiredParams.length > 0) {
-        console.log(chalk.yellow('\nPlease provide the following information:\n'));
-
-        for (const param of selectedConfig.requiredParams) {
-          const promptType =
-            param.type === 'text'
-              ? 'editor'
-              : param.type === 'boolean'
-                ? 'confirm'
-                : 'input';
-          const paramAnswer = await inquirer.prompt({
-            type: promptType as 'input' | 'editor' | 'confirm',
-            name: 'value',
-            message: `${param.label}:`,
-            validate:
-              promptType === 'confirm'
-                ? undefined
-                : (input: unknown) => {
-                    if (param.required && (!input || String(input).trim() === '')) {
-                      return `${param.label} is required`;
-                    }
-                    return true;
-                  },
-          });
-          if (param.type === 'number') {
-            params[param.name] = Number(paramAnswer.value);
-          } else if (param.type === 'boolean') {
-            params[param.name] = Boolean(paramAnswer.value);
-          } else {
-            params[param.name] = paramAnswer.value;
-          }
-        }
-      }
-
-      console.log(chalk.green(`\n✓ Selected: ${selectedConfig?.label || selectedOption}\n`));
+      console.log(chalk.cyan('='.repeat(60)) + '\n');
+      const answer = await askHumanInput({ prompt, options, defaultOption });
+      const chosen = options.find((option) => option.name === answer.option);
+      console.log(chalk.green(`\n✓ Selected: ${chosen?.label || answer.option}\n`));
       console.log(chalk.cyan('='.repeat(60) + '\n'));
-
-      return { option: selectedOption, params: Object.keys(params).length > 0 ? params : undefined };
+      return answer;
     },
 
     async notify(channel: string, message: string): Promise<void> {
@@ -124,14 +48,35 @@ function createCLIHumanInputHandler(): HumanInputHandler {
   };
 }
 
+/** A name with no path separator and no `.json`: a registry id (`~/.synagent/workflows/<id>.json`). */
+export function isRegistryWorkflowId(ref: string): boolean {
+  return !ref.includes('/') && !ref.includes('\\') && !ref.endsWith('.json');
+}
+
+/** A workflow found by `resolveWorkflow`: its registry id, or the file it was read from. */
+export interface ResolvedWorkflow {
+  id?: string;
+  path?: string;
+  config: StateGraphConfig;
+}
+
+/**
+ * The persistent-memory key of a run, as the server keys it: the registry id,
+ * or a file's own `id` (else its file name). Memory kept under the workflow's
+ * name by earlier versions is copied to that key once.
+ */
+export function persistentMemoryKey(workflow: ResolvedWorkflow, projectFolder: string | undefined): Promise<string | undefined> {
+  const { config } = workflow;
+  if (!config.persistentMemory) return Promise.resolve(undefined);
+  return persistentMemoryKeyFor(config, workflow.id ?? workflow.path ?? config.name, projectFolder);
+}
+
 export class WorkflowRunner {
   private config: CLIConfig;
 
   constructor(config?: Partial<CLIConfig>) {
     this.config = {
       workflowsDir: config?.workflowsDir || resolve(process.cwd(), 'workflows'),
-      defaultLlmProvider: config?.defaultLlmProvider,
-      defaultModel: config?.defaultModel,
     };
     // Idempotent: ensures the 'harness' Provider variant resolves when
     // a workflow references one (e.g. report_architecture in a Decision).
@@ -139,48 +84,45 @@ export class WorkflowRunner {
   }
 
   /**
-   * Load a workflow by registry id or file path.
-   *
-   * Lookup order:
-   *   1. If the input has no path separators and no .json suffix, try
-   *      WorkflowService (~/.synagent/workflows/<id>.json).
-   *   2. Fall back to <workflowsDir>/<input> as a JSON file.
-   *
-   * The registry auto-migrates the bundled CLI workflows on first call,
-   * so users with no per-host customisation never notice the change;
-   * users who customised packages/cli/workflows/ keep working since the
-   * filesystem fallback still resolves their paths.
+   * Find a workflow by registry id, by file (under `workflowsDir`, then as
+   * given, from the current directory), or by the name `list` shows. Throws
+   * naming the workflows there are.
    */
-  async loadWorkflow(workflowPath: string): Promise<StateGraphConfig> {
-    const looksLikeRegistryId =
-      !workflowPath.includes('/') &&
-      !workflowPath.includes('\\') &&
-      !workflowPath.endsWith('.json');
-    if (looksLikeRegistryId) {
-      const registryHit = await WorkflowService.getWorkflow(workflowPath);
-      if (registryHit) return registryHit;
+  async resolveWorkflow(ref: string, byName = true): Promise<ResolvedWorkflow> {
+    if (isRegistryWorkflowId(ref)) {
+      const hit = await WorkflowService.getWorkflow(ref);
+      if (hit) return { id: ref, config: hit };
     }
-
-    const fullPath = resolve(this.config.workflowsDir, workflowPath);
-    if (!existsSync(fullPath)) {
-      throw new Error(
-        `Workflow not found: '${workflowPath}'. Tried registry id and ${fullPath}.`,
-      );
+    for (const path of [resolve(this.config.workflowsDir, ref), resolve(ref)]) {
+      if (existsSync(path)) return { path, config: JSON.parse(readFileSync(path, 'utf-8')) as StateGraphConfig };
     }
+    const workflows = await this.listWorkflows();
+    const named = byName ? workflows.find((w) => w.name === ref) : undefined;
+    if (named) return this.resolveWorkflow(named.path, false);
+    const available = workflows.map((w) => `  - ${w.name} (${w.path})`).join('\n');
+    throw new Error(`Workflow not found: '${ref}'.${available ? `\nAvailable workflows:\n${available}` : ''}`);
+  }
 
-    const content = readFileSync(fullPath, 'utf-8');
-    return JSON.parse(content) as StateGraphConfig;
+  /** The workflow's config, found as `resolveWorkflow` finds it. */
+  async loadWorkflow(ref: string): Promise<StateGraphConfig> {
+    return (await this.resolveWorkflow(ref)).config;
   }
 
   /**
    * Run a workflow with given parameters
    */
   async runWorkflow(
-    workflowPath: string,
+    workflow: string | ResolvedWorkflow,
     executor: LLMExecutor,
     params: Record<string, unknown>,
     callbacks?: ObserverCallbacks,
     runOptions: {
+      /**
+       * The connection `executor` runs on. A `parallel: true` Foreach sizes
+       * its pool from it and a ParallelSubagents agent naming no connection
+       * runs on it; without one every such loop runs one element at a time.
+       */
+      connection?: ConnectionConfig;
       /**
        * Opt-in transcript logging (--log-file). `true` logs to
        * ~/.synagent/logs/<workflow>-<timestamp>/transcript.jsonl; a string is the
@@ -202,19 +144,13 @@ export class WorkflowRunner {
       // instead of `transition`, or are missing `name`) don't trip
       // the StateMachineAgent's transition-target validation. The
       // desktop editor already normalizes on load — mirror it here.
-      const workflowConfig = normalizeStateGraphConfig(
-        await this.loadWorkflow(workflowPath),
-      );
+      const resolved = typeof workflow === 'string' ? await this.resolveWorkflow(workflow) : workflow;
+      const workflowConfig = normalizeStateGraphConfig(resolved.config);
 
-      // Create executor and agent instrumentations from callbacks.
-      // The agent instrumentation is parameterised on the workflow name
-      // so child agents spawned via the `delegate` tool — whose
-      // AgentProgress events flow through the same compound
-      // instrumentation — do not corrupt the top-level state-tracking
-      // callbacks. Without the filter, an observer running `--verbose`
-      // would print transitions for the child workflow (`route_format`,
-      // `produce_short`, …) interleaved with the parent's, suggesting
-      // the parent jumped into states it doesn't even own.
+      // Create executor and agent instrumentations from callbacks. The agent
+      // instrumentation takes the workflow name so that transitions of child
+      // agents spawned by the `delegate` tool, which flow through the same
+      // compound instrumentation, are not reported as the parent's.
       const executorInstrumentation = this.createExecutorInstrumentation(callbacks);
       const agentInstrumentation = this.createAgentInstrumentation(
         callbacks,
@@ -252,20 +188,14 @@ export class WorkflowRunner {
         ? new CompoundInstrumentation(instrumentations)
         : undefined;
 
-      // Check if workflow states require abilities (i.e., need MCP tools)
-      const usesAbilities = workflowConfig.states?.some((state: any) => 
-        state.abilities && Array.isArray(state.abilities) && state.abilities.length > 0
-      );
-
-      // Initialize MCP clients + native plugins if abilities are used
-      // (both populate the same global AbilityRegistry). The
-      // "Initializing..." chatter used to land in the user's terminal
-      // before the workflow even began streaming — drop it. The
-      // wrapper's own console output is gated by SYNDATIS_DEBUG_MCP=1.
-      if (usesAbilities) {
+      // Native plugins and the MCP servers the workflow's abilities call
+      // for, as the server starts them (both populate the same global
+      // AbilityRegistry). Quietly: the wrapper's own console output is gated
+      // by SYNDATIS_DEBUG_MCP=1.
+      if (workflowUsesAbilities(workflowConfig)) {
         await getNativePluginLoader();
-        const mcpWrapper = new MCPClientWrapper(); // Load all servers from mcp.json
-        await mcpWrapper.initializeClients();
+        const mcpServers = mcpServersForWorkflow(workflowConfig);
+        if (mcpServers.length > 0) await new MCPClientWrapper(mcpServers).initializeClients();
       }
 
       // Create state-based agent — the factory passes instrumentation
@@ -285,9 +215,7 @@ export class WorkflowRunner {
           ? runOptions.descriptiveMode
           : workflowConfig.descriptiveModeDefault === true || workflowConfig.iterative === true;
       // Cross-run persistent memory key (iterative workflows only).
-      const persistentMemoryKey = workflowConfig.persistentMemory
-        ? WorkflowMemoryStore.computeKey(workflowConfig.name, workflowConfig.persistentMemory, projectWorkingDir) ?? undefined
-        : undefined;
+      const memoryKey = await persistentMemoryKey({ ...resolved, config: workflowConfig }, projectWorkingDir);
 
       const agent = factory.createAgent(workflowConfig, {
         executor,
@@ -298,7 +226,8 @@ export class WorkflowRunner {
         // --project-folder), not the CLI process cwd.
         workingDirectory: projectWorkingDir,
         descriptiveMode,
-        persistentMemoryKey,
+        persistentMemoryKey: memoryKey,
+        defaultConnection: runOptions.connection,
       });
 
       // Wire streaming chunks (reasoning + content) through to caller
@@ -333,7 +262,6 @@ export class WorkflowRunner {
         finalState: result.content as string,
         outputParams,
         duration,
-        iterations: 0,
       };
     } catch (error) {
       const duration = Date.now() - startTime;
@@ -344,7 +272,6 @@ export class WorkflowRunner {
         success: false,
         error: error instanceof Error ? error.message : String(error),
         duration,
-        iterations: 0,
       };
     }
   }
@@ -367,9 +294,8 @@ export class WorkflowRunner {
         switch (event.type) {
           case InstrumentationEventType.ToolCallRequested:
             if (data && data.name) {
-              // Tool name only — long argument JSON used to swamp the
-              // terminal. Callers that want the args can hook
-              // onToolCall(name, data) themselves.
+              // The name is what is printed; the arguments ride along
+              // for callers that want them.
               callbacks?.onToolCall?.(data.name, data);
             }
             break;

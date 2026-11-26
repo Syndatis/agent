@@ -12,13 +12,22 @@ import {
   type ArtifactMeta,
   type ArtifactScope,
 } from '@syndatis-agent/core/services';
-import { Router, type Request, type Response } from 'express';
+import { Router, type Request } from 'express';
 
 import type { ArtifactLinker } from '../services/ArtifactLinks.js';
 
 import { requireAuth } from './auth.js';
-import { isNotFound, isWithin, resolveExistingWithin } from './projectFilesRoutes.js';
-import { CSP_HOST, directoryPage, escapeHtml, htmlPage, sendGeneratedPage, sendRawFile } from './rawFile.js';
+import {
+  CSP_HOST,
+  escapeHtml,
+  hasBadSegment,
+  htmlPage,
+  isNotFound,
+  redirectWithSlash,
+  resolveExistingWithin,
+  sendGeneratedPage,
+  serveConfinedPath,
+} from './rawFile.js';
 
 function firstHeaderValue(value: string | string[] | undefined): string {
   const raw = Array.isArray(value) ? value[0] : value;
@@ -87,86 +96,69 @@ export function scriptPage(meta: ArtifactMeta, script: string): string {
   return htmlPage(meta.name, `<div id="app"></div><script>window.ARTIFACT = ${info};</script><script src="${escapeHtml(encodePath(script))}"${type}></script>`);
 }
 
-function redirectWithSlash(req: Request, res: Response): void {
-  const query = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
-  res.redirect(301, `${req.baseUrl}${req.path}/${query}`);
-}
-
 export function createArtifactsRouter(linker: ArtifactLinker): Router {
   const router = Router();
 
-  router.get('/', requireAuth, async (req, res, next) => {
-    try {
-      const scope = queryString(req, 'scope');
-      if (scope && !ARTIFACT_SCOPES.includes(scope as ArtifactScope)) {
-        res.status(400).json({ error: '`scope` is task, project or global.' });
-        return;
-      }
-      const requested = Number(req.query.limit);
-      const limit = Number.isInteger(requested) && requested > 0 ? Math.min(requested, LIST_LIMIT) : 50;
-      const handles = await listArtifacts({
-        scope: scope as ArtifactScope | undefined,
-        projectId: queryString(req, 'projectId'),
-        taskId: queryString(req, 'taskId'),
-      });
-      const artifacts = await Promise.all(handles.slice(0, limit).map(async (h) => {
-        const href = linker.href(h.meta);
-        return { ...h.meta, ...(await summarizeArtifact(h)), path: h.files, href, url: linker.url(href) };
-      }));
-      res.status(200).json({
-        artifacts,
-        ...(handles.length > limit ? { truncated: true, total: handles.length } : {}),
-      });
-    } catch (err) {
-      next(err);
+  router.get('/', requireAuth, async (req, res) => {
+    const scope = queryString(req, 'scope');
+    if (scope && !ARTIFACT_SCOPES.includes(scope as ArtifactScope)) {
+      res.status(400).json({ error: '`scope` is task, project or global.' });
+      return;
     }
+    const requested = Number(req.query.limit);
+    const limit = Number.isInteger(requested) && requested > 0 ? Math.min(requested, LIST_LIMIT) : 50;
+    const handles = await listArtifacts({
+      scope: scope as ArtifactScope | undefined,
+      projectId: queryString(req, 'projectId'),
+      taskId: queryString(req, 'taskId'),
+    });
+    const artifacts = await Promise.all(handles.slice(0, limit).map(async (h) => {
+      const href = linker.href(h.meta);
+      return { ...h.meta, ...(await summarizeArtifact(h)), path: h.files, href, url: linker.url(href) };
+    }));
+    res.status(200).json({
+      artifacts,
+      ...(handles.length > limit ? { truncated: true, total: handles.length } : {}),
+    });
   });
 
-  router.get('/files', requireAuth, async (req, res, next) => {
-    try {
-      const id = queryString(req, 'id');
-      if (!id) {
-        res.status(400).json({ error: 'Query param `id` is required.' });
-        return;
-      }
-      const handle = await getArtifact(id);
-      if (!handle) {
-        res.status(404).json({ error: `No artifact '${id}'.` });
-        return;
-      }
-      const { files, truncated } = await listArtifactFiles(handle);
-      const href = linker.href(handle.meta);
-      res.status(200).json({
-        ...handle.meta,
-        path: handle.files,
-        href,
-        url: linker.url(href),
-        files: files.map((f) => {
-          const fileHref = linker.href(handle.meta, f.path);
-          return { ...f, href: fileHref, url: linker.url(fileHref) };
-        }),
-        ...(truncated ? { truncated: true } : {}),
-      });
-    } catch (err) {
-      next(err);
+  router.get('/files', requireAuth, async (req, res) => {
+    const id = queryString(req, 'id');
+    if (!id) {
+      res.status(400).json({ error: 'Query param `id` is required.' });
+      return;
     }
+    const handle = await getArtifact(id);
+    if (!handle) {
+      res.status(404).json({ error: `No artifact '${id}'.` });
+      return;
+    }
+    const { files, truncated } = await listArtifactFiles(handle);
+    const href = linker.href(handle.meta);
+    res.status(200).json({
+      ...handle.meta,
+      path: handle.files,
+      href,
+      url: linker.url(href),
+      files: files.map((f) => {
+        const fileHref = linker.href(handle.meta, f.path);
+        return { ...f, href: fileHref, url: linker.url(fileHref) };
+      }),
+      ...(truncated ? { truncated: true } : {}),
+    });
   });
 
-  router.delete('/', requireAuth, async (req, res, next) => {
-    try {
-      const id = queryString(req, 'id');
-      if (!id) {
-        res.status(400).json({ error: 'Query param `id` is required.' });
-        return;
-      }
-      if (!(await deleteArtifact(id))) {
-        res.status(404).json({ error: `No artifact '${id}'.` });
-        return;
-      }
-      res.status(200).json({ deleted: id });
-    } catch (err) {
-      next(err);
+  router.delete('/', requireAuth, async (req, res) => {
+    const id = queryString(req, 'id');
+    if (!id) {
+      res.status(400).json({ error: 'Query param `id` is required.' });
+      return;
     }
+    if (!(await deleteArtifact(id))) {
+      res.status(404).json({ error: `No artifact '${id}'.` });
+      return;
+    }
+    res.status(200).json({ deleted: id });
   });
 
   router.get('/:artifactId/:token{/*rest}', async (req, res, next) => {
@@ -177,7 +169,7 @@ export function createArtifactsRouter(linker: ArtifactLinker): Router {
         return;
       }
       const rest = (req.params as { rest?: string[] }).rest ?? [];
-      if (rest.some((s) => s === '..' || s === '.' || s.includes('\0') || s.includes('/') || s.includes('\\'))) {
+      if (hasBadSegment(rest)) {
         res.status(400).json({ error: 'Bad path.' });
         return;
       }
@@ -195,8 +187,6 @@ export function createArtifactsRouter(linker: ArtifactLinker): Router {
         .map((o) => `${o}${base}`)
         .join(' ');
       const serve = { scripts: meta.scripts === true || req.query.scripts === '1', connectSrc };
-      const listing = (title: string, entries: Parameters<typeof directoryPage>[1]) =>
-        sendGeneratedPage(req, res, 'index.html', directoryPage(title, entries), { connectSrc });
 
       if (!rest.length) {
         if (!req.path.endsWith('/')) {
@@ -239,56 +229,13 @@ export function createArtifactsRouter(linker: ArtifactLinker): Router {
             return;
           }
         }
-        if (!(await fs.stat(files).catch(() => null))) {
-          listing(meta.name, []);
-          return;
-        }
       }
 
-      const target = rest.length ? await resolveExistingWithin(files, path.join(files, ...rest)) : files;
-      if (!target || !isWithin(files, target)) {
-        res.status(403).json({ error: 'Path is outside the artifact.' });
-        return;
-      }
-      const stat = await fs.stat(target);
-      if (stat.isDirectory()) {
-        // Relative links on the page need the folder's URL to end in a slash.
-        if (!req.path.endsWith('/')) {
-          redirectWithSlash(req, res);
-          return;
-        }
-        const index = await resolveExistingWithin(files, path.join(target, 'index.html')).catch((err) => {
-          if (isNotFound(err)) return undefined;
-          throw err;
-        });
-        if (index === null) {
-          res.status(403).json({ error: 'Index is outside the artifact.' });
-          return;
-        }
-        if (index && await fs.stat(index).then((s) => s.isFile(), () => false)) {
-          await sendRawFile(req, res, index, serve);
-          return;
-        }
-        const dirents = await fs.readdir(target, { withFileTypes: true });
-        const entries = await Promise.all(dirents
-          .filter((d) => (d.isDirectory() || d.isFile()) && !d.name.startsWith('.artifact-'))
-          .map(async (d) => ({
-            name: d.name,
-            type: d.isDirectory() ? 'dir' as const : 'file' as const,
-            size: d.isFile() ? (await fs.stat(path.join(target, d.name)).catch(() => null))?.size : undefined,
-          })));
-        entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));
-        listing(rest.length ? `${meta.name} / ${rest.join('/')}` : meta.name, entries);
-        return;
-      }
-      if (!stat.isFile()) {
-        res.status(400).json({ error: 'Path is not a regular file.' });
-        return;
-      }
-      await sendRawFile(req, res, target, {
-        ...serve,
-        download: req.query.download === '1',
-        renderMarkdown: req.query.raw !== '1',
+      await serveConfinedPath(req, res, files, rest, {
+        what: 'the artifact',
+        title: meta.name,
+        serve,
+        hide: (name) => name.startsWith('.artifact-'),
       });
     } catch (err) {
       if (isNotFound(err)) res.status(404).json({ error: 'No such file in this artifact.' });

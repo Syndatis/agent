@@ -5,7 +5,7 @@
  * a new chat starts, the launch goes through the chat path so the connection
  * is recorded, and executor and connection never contradict each other.
  */
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
@@ -32,7 +32,7 @@ vi.mock('../../src/lib/api', async (importOriginal) => ({
   getMcpServers: async () => [{ name: 'files' }],
   getNativePlugins: async () => [],
   listWorkflows: async () => [],
-  getProjectRoot: async () => '/devel/checkout',
+  getProjectRoot: async () => '/work/checkout',
   listProjects: async () => [general],
   createAgentSession: (params: unknown) => createSessionSpy(params),
 }));
@@ -137,7 +137,25 @@ describe('AgentSessionLauncher with CLI connections', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create session' }));
     await waitFor(() => expect(createSessionSpy).toHaveBeenCalled());
     expect(createSessionSpy.mock.calls[0][0]).toEqual({
-      type: 'coding', provider: 'claude-code', access: 'read-only', projectDirectory: '/devel/checkout', projectId: 'general', taskId: 'general:default', title: undefined,
+      type: 'coding', provider: 'claude-code', access: 'read-only', projectDirectory: '/work/checkout', projectId: 'general', taskId: 'general:default', title: undefined,
+    });
+  });
+
+  test('a persona chat sends the persona alone, for the server to fill in', async () => {
+    starred = null;
+    render(<AgentSessionLauncher onCreated={() => {}} />);
+    await waitFor(() => expect(select('Connection').value).toBe('conn-1'));
+    const pick = async (trigger: HTMLElement, option: string) => {
+      fireEvent.click(trigger);
+      const item = await screen.findByRole('option', { name: option });
+      await act(async () => { fireEvent.mouseDown(item); });
+    };
+    await pick(await screen.findByRole('button', { name: /Custom — pick a system prompt/ }), 'Persona — use a saved persona');
+    await pick(document.getElementById('persona-picker')!, 'Coder');
+    fireEvent.click(screen.getByRole('button', { name: 'Create session' }));
+    await waitFor(() => expect(createSessionSpy).toHaveBeenCalled());
+    expect(createSessionSpy.mock.calls[0][0]).toEqual({
+      type: 'chat', connectionId: 'conn-1', personaId: 'coder', projectDirectory: '/work/checkout', title: undefined, projectId: 'general', taskId: 'general:default',
     });
   });
 });

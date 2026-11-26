@@ -24,7 +24,7 @@ import { getNativePluginLoader } from '@syndatis-agent/core/plugins';
 import chalk from 'chalk';
 import { Command } from 'commander';
 
-import { ClaudeCodeRunner } from '../lib/claude-code-runner.js';
+import { ClaudeCodeRunner, DEFAULT_ALLOWED_TOOLS } from '../lib/claude-code-runner.js';
 import { selectExecutor } from '../lib/connection-picker.js';
 import { InteractiveSession } from '../lib/interactive-session.js';
 import { OpenCodeRunner } from '../lib/opencode-runner.js';
@@ -41,8 +41,8 @@ export function createChatCommand(): Command {
     .option('--cwd <path>', 'Working directory for the agent')
     .option('-m, --model <model>', 'Model to use. For OpenCode, use "provider/model" format (e.g. anthropic/claude-3-5-sonnet-20241022). For Claude Code, use model ID (e.g. claude-sonnet-4-20250514)')
     .option('--system-prompt <prompt>', 'Custom system prompt')
-    .option('--allowed-tools <tools>', 'Comma-separated list of allowed tools')
-    .option('--permission-mode <mode>', 'Permission mode: default, acceptEdits, bypassPermissions, dontAsk')
+    .option('--allowed-tools <tools>', `Comma-separated tools Claude Code may run without asking (default: ${DEFAULT_ALLOWED_TOOLS.join(', ')}; name Bash or Edit to allow a shell or edits)`)
+    .option('--permission-mode <mode>', 'Permission mode: default (the default), acceptEdits, bypassPermissions, dontAsk')
     .option('--max-turns <n>', 'Maximum agentic turns', parseInt)
     .option('--max-budget <usd>', 'Maximum budget in USD', parseFloat)
     .option('--resume-session <id>', 'Resume a previous Claude Code session by ID')
@@ -101,6 +101,11 @@ export function createChatCommand(): Command {
 
           const result = await runOneShot(agentType as AgentType, chatOptions);
 
+          // Quiet mode streams nothing: the answer is the output, for piping.
+          if (chatOptions.quiet && result.success && result.resultText) {
+            process.stdout.write(result.resultText.endsWith('\n') ? result.resultText : `${result.resultText}\n`);
+          }
+
           if (!result.success) {
             if (result.error) {
               console.error(chalk.red(`\n❌ ${result.error}\n`));
@@ -152,8 +157,13 @@ async function runOneShot(agentType: AgentType, options: ChatOptions): Promise<C
       return runner.run(options);
     }
     case 'opencode': {
+      // The OpenCode server this starts is a child of the CLI: stop it before exiting.
       const runner = new OpenCodeRunner();
-      return runner.run(options);
+      try {
+        return await runner.run(options);
+      } finally {
+        await runner.shutdown();
+      }
     }
     case 'core': {
       return runCoreAgent(options);

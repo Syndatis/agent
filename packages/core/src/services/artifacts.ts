@@ -29,7 +29,11 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
+import { isAtomicWriteTemp, writeFileAtomic } from '../lib/atomic-write.js';
+import { getExplicitWorkingDirectory } from '../lib/working-directory.js';
+
 import { FileService } from './FileService.js';
+import { isWithin, rejectSymlinksBelow } from './path-confinement.js';
 import type { WorkspaceScope } from './workspace/types.js';
 import { defaultTaskId, GENERAL_PROJECT_ID, slugify } from './workspace/WorkspaceRegistry.js';
 
@@ -126,25 +130,13 @@ export function artifactPlaceFor(scope: ArtifactScope, name: string, workspace?:
   return place;
 }
 
-function within(root: string, child: string): boolean {
-  const rel = path.relative(root, child);
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
-}
-
 /** Refuse `target` if it leaves `root` or any existing component below `root` is a symlink. */
 export async function rejectArtifactSymlinks(root: string, target: string, options: { skipLast?: boolean } = {}): Promise<void> {
-  if (!within(root, target)) throw new Error('Path leaves the artifact.');
-  const parts = path.relative(root, target).split(path.sep).filter(Boolean);
-  if (options.skipLast) parts.pop();
-  let current = root;
-  for (const part of parts) {
-    current = path.join(current, part);
-    const stat = await fs.lstat(current).catch((err: NodeJS.ErrnoException) => {
-      if (err.code === 'ENOENT') return null;
-      throw err;
-    });
-    if (stat?.isSymbolicLink()) throw new Error('Symlinks are not allowed in artifacts.');
-  }
+  await rejectSymlinksBelow(root, target, {
+    skipLast: options.skipLast,
+    outside: 'Path leaves the artifact.',
+    symlink: 'Symlinks are not allowed in artifacts.',
+  });
 }
 
 /**
@@ -171,14 +163,9 @@ async function resolveRoot(create: boolean): Promise<string | null> {
   });
 }
 
+/** Replace `target` whole; a symlink planted at the path is replaced, never followed. */
 async function writeAtomic(target: string, data: Buffer | string): Promise<void> {
-  const temporary = path.join(path.dirname(target), `${TEMP_PREFIX}${randomUUID()}.tmp`);
-  try {
-    await fs.writeFile(temporary, data, { flag: 'wx' });
-    await fs.rename(temporary, target);
-  } finally {
-    await fs.rm(temporary, { force: true });
-  }
+  await writeFileAtomic(target, data, { followSymlinks: false });
 }
 
 function str(value: unknown): string | undefined {
@@ -187,17 +174,29 @@ function str(value: unknown): string | undefined {
 
 /** The stored record, with the place taken from where it is (the path is the truth). */
 async function readMeta(dir: string, place: ArtifactPlace): Promise<ArtifactMeta | null> {
+  const record = await readMetaRecord(dir, place);
+  return typeof record === 'object' ? record : null;
+}
+
+/**
+ * The stored record, `'missing'` when there is none, or `'damaged'` when
+ * the file is there but unreadable (a hand edit, a write cut short).
+ */
+async function readMetaRecord(dir: string, place: ArtifactPlace): Promise<ArtifactMeta | 'missing' | 'damaged'> {
   const metaPath = path.join(dir, ARTIFACT_META_FILE);
   const stat = await fs.lstat(metaPath).catch(() => null);
-  if (!stat?.isFile()) return null;
+  if (!stat) return 'missing';
+  if (!stat.isFile()) return 'damaged';
   let raw: Record<string, unknown>;
   try {
-    raw = JSON.parse(await fs.readFile(metaPath, 'utf8')) as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(await fs.readFile(metaPath, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'damaged';
+    raw = parsed as Record<string, unknown>;
   } catch {
-    return null;
+    return 'damaged';
   }
   const createdAt = str(raw.createdAt);
-  if (!createdAt) return null;
+  if (!createdAt) return 'damaged';
   return {
     id: artifactIdOf(place),
     ...placeOf(place),
@@ -291,7 +290,9 @@ export async function createArtifact(input: {
   const place = artifactPlaceFor(input.scope, name, input.workspace);
   const folder = (await folderOf(place, true))!;
   await fs.mkdir(folder.files, { recursive: true });
-  const existing = await readMeta(folder.dir, place);
+  const record = await readMetaRecord(folder.dir, place);
+  if (record === 'damaged') throw damagedMetaError(place, folder.dir);
+  const existing = record === 'missing' ? null : record;
   if (existing) {
     const handle = { meta: existing, ...folder };
     const { by, description, entry, scripts } = input;
@@ -324,18 +325,28 @@ export async function createArtifact(input: {
     if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
     const raced = await readMeta(folder.dir, place);
     if (raced) return { handle: { meta: raced, ...folder }, created: false };
-    throw err;
+    throw damagedMetaError(place, folder.dir);
   } finally {
     await fs.rm(temporary, { force: true });
   }
   return { handle: { meta, ...folder }, created: true };
 }
 
-/** Delete a whole artifact. False when there was none. */
+function damagedMetaError(place: ArtifactPlace, dir: string): Error {
+  return new Error(
+    `Artifact ${artifactIdOf(place)} has a damaged ${ARTIFACT_META_FILE} (${path.join(dir, ARTIFACT_META_FILE)}); ` +
+      'fix that file, or delete the artifact and create it again.',
+  );
+}
+
+/** Delete a whole artifact, also one whose metadata is damaged. False when there was none. */
 export async function deleteArtifact(id: string): Promise<boolean> {
-  const handle = await getArtifact(id);
-  if (!handle) return false;
-  await fs.rm(handle.dir, { recursive: true, force: true });
+  const place = parseArtifactId(id);
+  if (!place) return false;
+  const folder = await folderOf(place, false);
+  if (!folder) return false;
+  if ((await readMetaRecord(folder.dir, place)) === 'missing') return false;
+  await fs.rm(folder.dir, { recursive: true, force: true });
   return true;
 }
 
@@ -376,6 +387,7 @@ export async function copyIntoArtifact(
   const stat = await fs.stat(source).catch(() => null);
   if (!stat) throw new Error(`\`source\` "${source}" does not exist.`);
   const realFrom = await fs.realpath(source);
+  await refusePrivateSource(realFrom);
   if (stat.isFile()) {
     if (relative === '.') throw new Error('A file needs a `path` inside the artifact.');
     if (stat.size > MAX_ARTIFACT_FILE_BYTES) throw new Error(`\`source\` exceeds the ${MAX_ARTIFACT_FILE_BYTES / (1024 * 1024)} MB limit of an artifact file.`);
@@ -384,11 +396,12 @@ export async function copyIntoArtifact(
   }
   if (!stat.isDirectory()) throw new Error(`\`source\` "${source}" is not a file or folder.`);
   const target = relative === '.' ? handle.files : targetIn(handle, relative);
-  if (within(realFrom, handle.dir) || within(realFrom, target)) throw new Error('`source` holds this artifact; copy a narrower folder.');
+  if (isWithin(realFrom, handle.dir) || isWithin(realFrom, target)) throw new Error('`source` holds this artifact; copy a narrower folder.');
   await rejectArtifactSymlinks(handle.dir, target);
   await fs.mkdir(path.dirname(target), { recursive: true });
   const staging = path.join(path.dirname(target), `${TEMP_PREFIX}${randomUUID()}.tmp`);
   const retired = path.join(path.dirname(target), `${TEMP_PREFIX}${randomUUID()}.old`);
+  let swapped = false;
   try {
     await fs.cp(realFrom, staging, {
       recursive: true,
@@ -401,13 +414,38 @@ export async function copyIntoArtifact(
     });
     const present = await fs.lstat(target).catch(() => null);
     if (present) await fs.rename(target, retired);
-    await fs.rename(staging, target);
+    try {
+      await fs.rename(staging, target);
+      swapped = true;
+    } finally {
+      // The copy could not take its place: put the old content back.
+      if (!swapped && present) await fs.rename(retired, target).catch(() => undefined);
+    }
   } finally {
     await fs.rm(staging, { recursive: true, force: true });
     await fs.rm(retired, { recursive: true, force: true });
   }
   await updateArtifact(handle, { by: options.by });
   return { path: target, folder: true };
+}
+
+/**
+ * Refuse a source in the user's private settings folder (connection keys,
+ * `.env`, server tokens), or one that holds it: an artifact link opens
+ * without signing in. A session working inside that folder (the dashboard
+ * chat) may still copy from its own working directory.
+ */
+async function refusePrivateSource(realFrom: string): Promise<void> {
+  const configured = FileService.getSynagentDir();
+  const privateDir = await fs.realpath(configured).catch(() => path.resolve(configured));
+  if (isWithin(realFrom, privateDir) && realFrom !== privateDir && !isWithin(privateDir, realFrom)) {
+    throw new Error('`source` holds the private settings folder (~/.synagent); copy a narrower folder.');
+  }
+  if (!isWithin(privateDir, realFrom)) return;
+  const explicit = getExplicitWorkingDirectory();
+  const workingDir = explicit ? await fs.realpath(explicit).catch(() => null) : null;
+  if (workingDir && workingDir !== privateDir && isWithin(privateDir, workingDir) && isWithin(workingDir, realFrom)) return;
+  throw new Error('`source` is in the private settings folder (~/.synagent), which holds connection keys; copy from the working directory instead.');
 }
 
 /** Remove a file or folder inside an artifact. False when nothing was there. */
@@ -433,35 +471,79 @@ export interface ArtifactRead {
   content: string;
   encoding: 'utf8' | 'base64';
   size: number;
+  /** Where this part starts; a text part starts on a character, so it may be a little past the offset asked for. */
   offset: number;
+  /** Bytes in this part. */
+  length: number;
   truncated: boolean;
+  /** Where the next part starts, when there is one. */
+  nextOffset?: number;
 }
 
-/** Read part of one file: text when it is text, base64 otherwise. */
+/** Read part of one file: text when it is UTF-8 text, base64 otherwise. */
 export async function readArtifactFile(handle: ArtifactHandle, relative: string, options: { offset?: number; maxBytes?: number } = {}): Promise<ArtifactRead> {
   const target = targetIn(handle, relative);
   await rejectArtifactSymlinks(handle.files, target);
   const stat = await fs.stat(target).catch(() => null);
   if (!stat) throw new Error(`"${relative}" does not exist in this artifact.`);
   if (!stat.isFile()) throw new Error(`"${relative}" is a folder; list it with artifact_list.`);
-  const offset = Math.max(0, Math.min(Math.floor(options.offset ?? 0), stat.size));
-  const length = Math.max(0, Math.min(options.maxBytes ?? 200_000, stat.size - offset));
-  const buffer = Buffer.alloc(length);
+  const asked = Math.max(0, Math.min(Math.floor(options.offset ?? 0), stat.size));
+  const wanted = Math.max(0, Math.min(options.maxBytes ?? 200_000, stat.size - asked));
+  // Three bytes either side, so a part can be moved onto character boundaries.
+  const start = Math.max(0, asked - 3);
+  const buffer = Buffer.alloc(Math.min(wanted + (asked - start) + 3, stat.size - start));
   const file = await fs.open(target, 'r');
+  let read: number;
   try {
-    await file.read(buffer, 0, length, offset);
+    ({ bytesRead: read } = await file.read(buffer, 0, buffer.length, start));
   } finally {
     await file.close();
   }
-  const text = buffer.toString('utf8');
-  const binary = buffer.subarray(0, 8192).includes(0) || text.includes('�');
+  const window = buffer.subarray(0, read);
+  const from = asked - start;
+  const to = Math.min(from + wanted, window.length);
+  const text = utf8Part(window, from, to, start + window.length >= stat.size);
+  const part = text ?? { begin: from, end: to, content: window.subarray(from, to).toString('base64') };
+  const offset = start + part.begin;
+  const length = part.end - part.begin;
+  const truncated = offset + length < stat.size;
   return {
-    content: binary ? buffer.toString('base64') : text,
-    encoding: binary ? 'base64' : 'utf8',
+    content: text ? text.content : part.content,
+    encoding: text ? 'utf8' : 'base64',
     size: stat.size,
     offset,
-    truncated: offset + length < stat.size,
+    length,
+    truncated,
+    ...(truncated ? { nextOffset: offset + length } : {}),
   };
+}
+
+const isContinuation = (byte: number) => (byte & 0xc0) === 0x80;
+
+/**
+ * Bytes `from`..`to` of `window` as text, moved onto character boundaries
+ * (forward at the start, back at the end unless the file ends there), or
+ * null when they are not UTF-8 text (a NUL, or an invalid sequence).
+ */
+function utf8Part(window: Buffer, from: number, to: number, endsFile: boolean): { begin: number; end: number; content: string } | null {
+  let begin = from;
+  while (begin < to && begin - from < 3 && isContinuation(window[begin])) begin++;
+  let end = to;
+  if (end < window.length || !endsFile) {
+    while (end > begin && to - end < 3 && isContinuation(window[end] ?? 0)) end--;
+  }
+  // A part too small for one character takes the whole character.
+  if (end === begin && to > begin) {
+    end = Math.min(begin + 1, window.length);
+    while (end < window.length && isContinuation(window[end])) end++;
+  }
+  const bytes = window.subarray(begin, end);
+  if (bytes.subarray(0, 8192).includes(0)) return null;
+  try {
+    return { begin, end, content: new TextDecoder('utf-8', { fatal: true }).decode(bytes) };
+  } catch {
+    return null;
+  }
 }
 
 /** The files of an artifact (or of one folder in it), by path; symlinks and half-written files left out. */
@@ -479,7 +561,7 @@ export async function listArtifactFiles(handle: ArtifactHandle, options: { under
         truncated = true;
         return;
       }
-      if (e.name.startsWith(TEMP_PREFIX)) continue;
+      if (e.name.startsWith(TEMP_PREFIX) || isAtomicWriteTemp(e.name)) continue;
       const full = path.join(dir, e.name);
       if (e.isDirectory()) await walk(full);
       else if (e.isFile()) {

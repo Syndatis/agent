@@ -1,20 +1,10 @@
 /** How the dashboard words times, task kinds and summaries, on the desktop and the phone. */
 import type { DashboardTask } from '@syndatis-agent/session-view';
 
+export { relativeTime } from '@syndatis-agent/session-view';
+
 export const KIND_LABELS: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', chat: 'Chat', workflow: 'Workflow' };
 export const STATE_LABELS: Record<DashboardTask['state'], string> = { running: 'Running', 'needs-input': 'Needs input', paused: 'Paused' };
-
-/** "4 min ago", "3 h ago", "2 days ago". */
-export function relativeTime(value: string, now = Date.now()): string {
-  const at = Date.parse(value);
-  if (Number.isNaN(at)) return '';
-  const minutes = Math.max(0, Math.round((now - at) / 60_000));
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${minutes} min ago`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 48) return `${hours} h ago`;
-  return `${Math.round(hours / 24)} days ago`;
-}
 
 /** A message's Markdown as one line of plain text, for a two-line summary (identifiers keep their underscores). */
 export function plainSummary(text: string): string {

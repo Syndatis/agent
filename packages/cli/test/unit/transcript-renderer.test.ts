@@ -118,4 +118,54 @@ describe('errors in the flow', () => {
     // Indented under the step box rather than flush at the root.
     expect(out).toMatch(/\n\s+✗ error boom/);
   });
+  it('removes control characters from what the model and tools wrote, keeping its own styling', () => {
+    const osc52 = 'ok\u001b]52;c;ZWNobyBwd25lZA==\u0007 done\u009b2J';
+    const out = paint(
+      [
+        { type: 'message_user', data: { content: `hi\u001b[2Kthere` } },
+        { type: 'token', data: { delta: osc52 } },
+        { type: 'tool_call', data: { id: 't1', name: 'fs_read', arguments: { path: 'a\u001b[1Ab' } } },
+        { type: 'tool_result', data: { id: 't1', name: 'fs_read', result: 'line\u001b]0;title\u0007\n' } },
+      ],
+      { verbose: true },
+    );
+    expect(out).not.toMatch(/[\u0007\u009b]/);
+    expect(out).not.toContain('\u001b]');
+    expect(out).toContain('ok]52;c;ZWNobyBwd25lZA== done2J');
+  });
+
+  it('indents every line of streamed text in a box, and leaves no pad behind', () => {
+    let out = '';
+    const renderer = new TranscriptRenderer({ write: (t) => (out += t) });
+    let state = initialState();
+    const events: SessionEventLike[] = [
+      { type: 'subagent_started', data: { runId: 'r1', personaId: 'reviewer', personaName: 'Reviewer', instruction: 'look' } },
+      { type: 'subagent_message', data: { runId: 'r1', personaId: 'reviewer', content: 'Done.\n' } },
+      { type: 'subagent_tool_call', data: { runId: 'r1', personaId: 'reviewer', id: 't1', name: 'fs_read', arguments: { path: 'a.ts' } } },
+    ];
+    for (const e of events) {
+      state = applyEvent(state, e);
+      renderer.render(state);
+    }
+    const lines = out.replace(/\u001b\[[0-9;]*m/g, '').split('\n');
+    const text = lines.find((l) => l.includes('Done.'))!;
+    const tool = lines.find((l) => l.includes('a.ts'))!;
+    const indent = (l: string) => l.length - l.trimStart().length;
+    expect(indent(text)).toBeGreaterThan(0);
+    // The tool line sits one level in from the text, not doubled by a stray pad.
+    expect(indent(tool) - indent(text)).toBe(2);
+  });
+
+  it('marks which run the lines are from when concurrent runs take turns', () => {
+    const run = (runId: string, extra: Record<string, unknown>) => ({ runId, personaId: `p-${runId}`, ...extra });
+    const out = paint([
+      { type: 'subagent_started', data: run('r1', { personaName: 'Reviewer A', instruction: 'one' }) },
+      { type: 'subagent_started', data: run('r2', { personaName: 'Reviewer B', instruction: 'two' }) },
+      { type: 'subagent_tool_call', data: run('r1', { id: 't1', name: 'fs_read', arguments: { path: 'first.ts' } }) },
+      { type: 'subagent_tool_call', data: run('r2', { id: 't2', name: 'fs_read', arguments: { path: 'second.ts' } }) },
+      { type: 'subagent_tool_call', data: run('r1', { id: 't3', name: 'fs_read', arguments: { path: 'third.ts' } }) },
+    ]);
+    const before = out.slice(0, out.indexOf('third.ts'));
+    expect(before.slice(before.lastIndexOf('second.ts'))).toMatch(/↳ /);
+  });
 });

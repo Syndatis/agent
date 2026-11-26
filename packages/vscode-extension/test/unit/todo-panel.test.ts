@@ -4,9 +4,9 @@
  * one toggle per element and closed until opened; a closed element's
  * children are folded; blockers and outcomes are shown by title and text.
  */
+import type { TodoSyncState } from '@syndatis-agent/session-view';
 import { describe, expect, it } from 'vitest';
 
-import type { TodoSyncState } from '../../src/todo/todo-sync';
 import { todoButtonLabel, todoPanelHtml, type TodoPanelUi } from '../../src/webview/session/todo-panel';
 
 import { element, note, snapshot } from './todo-fixtures';

@@ -1,11 +1,30 @@
-import type { CodingSessionParams, WorkStatusFields } from '@syndatis-agent/session-view';
+import type {
+  AgentAuthStatus,
+  CodingSessionParams,
+  ExecutionSettings,
+  SessionEvent,
+  WorkspaceActivity,
+  WorkStatusFields,
+} from '@syndatis-agent/session-view';
 export type {
+  CompletionNotice,
   SessionAttachment,
   SessionEvent,
   SessionMessage,
   SessionSnapshot,
   SessionStatus,
   SessionType,
+  TodoActor,
+  TodoElement,
+  TodoFlags,
+  TodoInvalidation,
+  TodoLegacyTasks,
+  TodoNote,
+  TodoPrerequisite,
+  TodoScopeEntry,
+  TodoScopeKind,
+  TodoSnapshot,
+  TodoStatus,
 } from '@syndatis-agent/session-view';
 
 export interface ConnectionConfig {
@@ -86,7 +105,18 @@ export interface McpServerConfig {
   metadata?: Record<string, unknown>;
 }
 
-export interface ModelId { id: string }
+/** A listed model; `reasoning` when the provider's listing says whether it reasons (Mistral). */
+export interface ModelId { id: string; reasoning?: boolean }
+
+/** How an MCP server is reached; `streamable-http` is the same as `http`. */
+export type McpTransport = 'stdio' | 'http' | 'sse';
+
+/** The transport a stored MCP server config uses. */
+export function transportOf(config: Pick<McpServerConfig, 'type'>): McpTransport {
+  if (config.type === 'http' || config.type === 'streamable-http') return 'http';
+  if (config.type === 'sse') return 'sse';
+  return 'stdio';
+}
 
 export interface RecentChatSummary {
   sessionId: string;
@@ -104,6 +134,23 @@ export interface RecentChatSummary {
   parentSessionId?: string;
   /** A reflection chat: the session it reflects on, titled as it was when the reflection opened. */
   reflectionOf?: { id: string; title: string };
+}
+
+/** A stored workflow run, as `GET /api/workflow-history/sessions` lists it. */
+export interface RecentWorkflowSummary {
+  executionId: string;
+  workflowPath: string;
+  status: 'running' | 'paused' | 'completed' | 'error' | 'interrupted';
+  title?: string | null;
+  currentState?: string | null;
+  startTime: string;
+  updatedAt?: string | null;
+  summary?: string;
+  /** The project and task it is filed under; absent or null on rows predating them. */
+  projectId?: string | null;
+  taskId?: string | null;
+  /** The session that started it, when another one did. */
+  parentSessionId?: string | null;
 }
 
 /**
@@ -164,8 +211,20 @@ export interface ProjectWithTasks extends Project {
 export interface ScopeDeletionResult {
   deleted: { projectIds: string[]; taskIds: string[] };
   knowledgeDeleted: number;
+  /** A project's rules; absent when a task was deleted. */
+  rulesDeleted?: number;
+  artifactsDeleted?: number;
+  todosDeleted?: number;
+  /** Lists kept whole because a run that can still come back is bound into them. */
+  todosKept?: Array<{ list: string; at?: string; neededBy?: string[] }>;
   sessionsReassigned: number;
   movedTo: WorkspaceScope;
+  /** How many requests the deletion took, when it was finished by sending it again. */
+  attempts?: number;
+  /** An earlier attempt ended without its outcome on file, so these counts miss what it removed. */
+  countsIncomplete?: boolean;
+  /** Finished, but the journal could not be updated: send the same DELETE once more. */
+  recordError?: string;
 }
 
 export interface ScopeChanges extends WorkStatusFields {
@@ -174,9 +233,9 @@ export interface ScopeChanges extends WorkStatusFields {
   archived?: boolean;
 }
 
-export interface WorkflowRegistryEntry {
+export interface WorkflowRegistryEntry<W = StateGraphConfig> {
   id: string;
-  config: StateGraphConfig;
+  config: W;
 }
 
 export interface NativePluginManifest {
@@ -209,7 +268,14 @@ export type CreateSessionParams =
       connectionId?: string;
       model?: string;
       effort?: string;
+      /** Persona this chat runs as; delegation policy is resolved server-side. */
       personaId?: string;
+      /**
+       * Let this chat spawn any configured persona (orchestrator included).
+       * Subagent access is fail-closed by default; a persona-less chat that is
+       * meant to orchestrate must opt in here.
+       */
+      allowAllSubagents?: boolean;
       systemPrompt?: string;
       title?: string;
       projectDirectory?: string;
@@ -263,4 +329,605 @@ export const ALL_PROVIDERS = [
 
 export interface RequestOptions {
   providerApiKey?: string;
+}
+
+/**
+ * An update to a stored record (core `services/merge-updates.ts`): a key left
+ * out keeps its stored value, and a key set to `null` removes the field.
+ */
+export type RecordUpdates<T> = { [K in keyof T]?: T[K] | null };
+
+/**
+ * The record types a {@link SyndatisClient} reads and writes. The defaults
+ * are the wire shapes declared here; a client that holds richer definitions
+ * of the same JSON (the desktop and the CLI use core's) names those instead.
+ */
+export interface ClientRecords {
+  connection: object;
+  persona: object;
+  workflow: object;
+}
+
+export interface WireRecords {
+  connection: ConnectionConfig;
+  persona: PersonaConfig;
+  workflow: StateGraphConfig;
+}
+
+/** `POST /api/sessions`: the login. `sessionCookie` is for clients that cannot read `Set-Cookie`. */
+export interface LoginResponse {
+  sessionId: string;
+  sessionCookie?: string;
+}
+
+// ---- connections ----
+
+/** Which input modalities a connection's model accepts, as probed (core `types/connection.ts`). */
+export interface ConnectionModalities {
+  image?: boolean;
+  audio?: boolean;
+  /** When the answer was last established (ISO-8601). */
+  probedAt?: string;
+  source?: 'probe' | 'catalog' | 'manual';
+  /** The provider's own words when the answer was "no". */
+  detail?: string;
+}
+
+/**
+ * `POST /api/connections/test`: a model connection is sent a request; a
+ * Claude Code or Codex connection is asked whether its CLI is signed in.
+ */
+export interface ConnectionTestResult {
+  success: boolean;
+  error?: string;
+  response?: string;
+  modalities?: ConnectionModalities;
+  auth?: AgentAuthStatus;
+}
+
+/**
+ * The default native connection: what workflows, personas and one-shot
+ * requests run on. `id` is the one chosen (null if none); `effectiveId` is
+ * the one used, and `source` says why.
+ */
+export interface NativeDefault {
+  id: string | null;
+  effectiveId: string | null;
+  source: 'native' | 'starred' | 'environment' | 'first-active' | 'none';
+}
+
+/**
+ * The prefix of the value a connection read gives out in place of its saved
+ * API key (`********stored-key:<id>`). Sent back, or left out, it keeps the
+ * saved key; it is never a key itself.
+ */
+export const STORED_KEY_PREFIX = '********stored-key:';
+
+/** Whether `value` is the placeholder a connection read gives out for its saved key. */
+export function isStoredKeyPlaceholder(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith(STORED_KEY_PREFIX);
+}
+
+// ---- MCP servers ----
+
+/**
+ * The prefix of the value an MCP server read gives out in place of each saved
+ * `env` or `headers` value (`********stored-value:<server>:<env|headers>:<key>`).
+ * Sent back, it keeps the saved value; it is never a value itself.
+ */
+export const STORED_VALUE_PREFIX = '********stored-value:';
+
+/** Whether `value` is the placeholder an MCP server read gives out for a saved env or header value. */
+export function isStoredValuePlaceholder(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith(STORED_VALUE_PREFIX);
+}
+
+/** What a form shows in place of a saved MCP env or header value. */
+export const SAVED_VALUE_TEXT = '(saved value, unchanged)';
+
+/**
+ * An `env` or `headers` map as a form shows it: each saved value as
+ * {@link SAVED_VALUE_TEXT}. `saved` keeps the placeholders by key, for
+ * {@link withSavedValues} to put back.
+ */
+export function showSavedValues(values: Record<string, string> | undefined): {
+  shown: Record<string, string>;
+  saved: Record<string, string>;
+} {
+  const shown: Record<string, string> = {};
+  const saved: Record<string, string> = {};
+  for (const [key, value] of Object.entries(values ?? {})) {
+    if (isStoredValuePlaceholder(value)) saved[key] = value;
+    shown[key] = isStoredValuePlaceholder(value) ? SAVED_VALUE_TEXT : value;
+  }
+  return { shown, saved };
+}
+
+/**
+ * An `env` or `headers` map from a form: a value still reading
+ * {@link SAVED_VALUE_TEXT} goes back as the placeholder it stood for, so the
+ * saved value is kept. `problems` names each entry that must not be sent:
+ * text typed around the saved value (neither the old value nor a new one), or
+ * the text under a name that had no saved value. Those stay in `values` as
+ * typed, so the form can show them again; a form sends nothing while
+ * `problems` has any.
+ */
+export function withSavedValues(values: Record<string, string>, saved: Record<string, string>): {
+  values: Record<string, string>;
+  problems: string[];
+} {
+  const out: Record<string, string> = {};
+  const problems: string[] = [];
+  for (const [key, value] of Object.entries(values)) {
+    const restored = value === SAVED_VALUE_TEXT && Object.hasOwn(saved, key);
+    out[key] = restored ? saved[key] : value;
+    if (restored) continue;
+    if (value === SAVED_VALUE_TEXT) problems.push(`${key} has no saved value: enter its value.`);
+    else if (value.includes(SAVED_VALUE_TEXT)) problems.push(`${key}: replace all of "${SAVED_VALUE_TEXT}" with the new value, or leave it as it is.`);
+  }
+  return { values: out, problems };
+}
+
+/** `POST /api/mcp-servers/test` when the server connected; a failure is a 502 carrying the reason. */
+export interface McpTestResult {
+  ok: boolean;
+  toolCount?: number;
+  transport?: McpTransport;
+}
+
+// ---- agent sessions ----
+
+/** A reflection chat opened on a session, as `GET /:id/reflections` lists it. */
+export interface ReflectionSummary {
+  id: string;
+  title: string;
+  status: string;
+  updatedAt: string;
+  createdAt: string;
+}
+
+/**
+ * A change of a chat's connection, model or effort (`PATCH /:id/connection`).
+ * `null` puts a model or an effort back to its default; a key left out (or
+ * an empty string) is unchanged.
+ */
+export interface ConnectionSwitch {
+  model?: string | null;
+  effort?: string | null;
+  note?: string;
+}
+
+export interface ConnectionSwitchResult {
+  ok: true;
+  connectionId?: string;
+  model?: string;
+  effort?: string;
+  continued: boolean;
+}
+
+/** One stored event of a session, with its sequence number. */
+export interface StoredSessionEvent {
+  seq: number;
+  event: SessionEvent;
+}
+
+/** `GET /api/agent-sessions/overview`: every project, and the activity of the sessions filed under them. */
+export interface WorkspaceOverviewData {
+  generatedAt: string;
+  projects: ProjectWithTasks[];
+  sessions: WorkspaceActivity[];
+  historyLimits: { chats: number; workflows: number };
+  historyMayBeTruncated: boolean;
+}
+
+/** A deletion that stopped part-way; the same DELETE finishes it. */
+export interface PendingDeletion {
+  kind: 'project' | 'task';
+  id: string;
+  name: string;
+  attempts?: number;
+}
+
+
+// ---- deliverables (files runs publish for the user) ----
+
+export interface DeliverableEntry {
+  /** Path inside the deliverables folder, `/`-separated. */
+  path: string;
+  size: number;
+  modified: string;
+  /** Server path of its link; the link itself needs no credential. */
+  href: string;
+  /** The link on the address the server knows itself by. */
+  url: string;
+}
+
+export interface DeliverablesList {
+  folder: string;
+  folderHref: string;
+  folderUrl: string;
+  entries: DeliverableEntry[];
+  truncated?: boolean;
+}
+
+export interface RecentDeliverable extends DeliverableEntry {
+  /** A folder at the top of a deliverables folder (an HTML page with its assets), linked as a whole. */
+  isDir: boolean;
+  /** The working directory whose folder holds it, and the project and session it is filed under. */
+  directory: string;
+  projectId: string;
+  sessionId: string;
+}
+
+export interface RecentDeliverables {
+  folders: Array<{ directory: string; projectId: string; sessionId: string; count: number; folderHref: string; folderUrl: string }>;
+  entries: RecentDeliverable[];
+  truncated?: boolean;
+  total?: number;
+}
+
+// ---- artifacts (folders runs keep up to date for the user) ----
+
+export type ArtifactScope = 'task' | 'project' | 'global';
+
+export interface ArtifactSummary {
+  /** `global:<slug>`, `project:<projectId>:<slug>` or `task:<projectId>:<taskSlug>:<slug>`. */
+  id: string;
+  name: string;
+  scope: ArtifactScope;
+  projectId?: string;
+  taskId?: string;
+  description?: string;
+  /** The file it opens with (a page, or a script run in a generated page). */
+  entry?: string;
+  createdAt: string;
+  updatedAt: string;
+  fileCount: number;
+  size: number;
+  /** Its newest change: a file's, or the record's. */
+  modified: string;
+  /** Where it is kept on the server's disk. */
+  path: string;
+  /** Server path of its display link; the link itself needs no credential. */
+  href: string;
+  url: string;
+}
+
+export interface ArtifactList {
+  artifacts: ArtifactSummary[];
+  truncated?: boolean;
+  total?: number;
+}
+
+export interface ArtifactFiles {
+  id: string;
+  name: string;
+  href: string;
+  url: string;
+  files: Array<{ path: string; size: number; modified: string; href: string; url: string }>;
+  truncated?: boolean;
+}
+
+// ---- disk space ----
+
+/** What a disk cleanup may remove (core `services/disk-space.ts`). */
+export type ReclaimKind = 'build-trees' | 'scratch-logs' | 'work-artifacts';
+
+/** `~/.synagent/disk.json`: when a disk counts as low, and what its cleanup may remove. */
+export interface DiskConfig {
+  enabled: boolean;
+  thresholdPercent: number;
+  checkMinutes: number;
+  paths: string[];
+  workingDirectories: boolean;
+  kinds: ReclaimKind[];
+  minAgeMinutes: number;
+  cooldownMinutes: number;
+  connectionId?: string;
+}
+
+/** The disk settings to save: only those given; `connectionId: null` means the default connection. */
+export type DiskConfigPatch = Partial<Omit<DiskConfig, 'connectionId'>> & { connectionId?: string | null };
+
+export interface DiskReading {
+  device: string;
+  mount: string;
+  paths: string[];
+  totalBytes: number;
+  freeBytes: number;
+  freePercent: number;
+  low: boolean;
+}
+
+export interface DiskCleanupRecord {
+  device: string;
+  mount: string;
+  trigger: 'auto' | 'manual';
+  startedAt: string;
+  sessionId?: string;
+  error?: string;
+  /** The run's session status; 'gone' once the server unloaded it, 'not started' when it never ran. */
+  status: string;
+}
+
+export interface DiskStatus {
+  enabled: boolean;
+  checkedAt?: string;
+  config: DiskConfig;
+  disks: DiskReading[];
+  cleanups: DiskCleanupRecord[];
+  error?: string;
+}
+
+// ---- project files (the server's file system) ----
+
+export interface ProjectFileEntry {
+  name: string;
+  path: string;
+  type: 'dir' | 'file';
+  size?: number;
+}
+
+export interface ProjectListResult {
+  path: string;
+  parent: string;
+  entries: ProjectFileEntry[];
+}
+
+export type ProjectReadResult =
+  | { kind: 'text'; content: string; language: string }
+  | { kind: 'image'; mime: string; dataUrl: string }
+  | { kind: 'unsupported'; reason: 'binary' | 'too-large'; size: number };
+
+// ---- the server itself ----
+
+/** `GET /api/health`, which needs no credential. Older servers leave out the boot fields. */
+export interface ServerHealth {
+  status: string;
+  pid?: number;
+  bootId?: string;
+  /** The boot this one replaced when the server restarted itself. */
+  previousBootId?: string;
+  startedAt?: string;
+  uptimeSeconds?: number;
+  version?: string;
+  host?: string;
+  port?: number;
+  managed?: boolean;
+  todos?: Record<string, unknown>;
+}
+
+/** `GET /api/system/status`. */
+export interface RestartStatus {
+  bootId: string;
+  startedAt?: string;
+  pending: boolean;
+}
+
+/** `POST /api/system/restart`: the server answers before it goes. */
+export interface ServerRestart {
+  bootId: string;
+  scheduledAt: string;
+  method: string;
+}
+
+export interface HardwareHolder {
+  id: string;
+  resource: string;
+  sessionId: string;
+  slots: number;
+  label?: string;
+  acquiredAt: string;
+  title?: string;
+  heldMs: number;
+}
+
+export interface HardwareWaiter {
+  sessionId: string;
+  resource: string;
+  slots: number;
+  label?: string;
+  /** 1-based place in the grant order for this resource. */
+  position: number;
+  waitingMs: number;
+  title?: string;
+}
+
+/** One queued resource (the GPU, the NPU): who holds it, for how long, and who waits. */
+export interface HardwareQueueStatus {
+  resource: string;
+  capacity: number;
+  inUse: number;
+  holders: HardwareHolder[];
+  waiters: HardwareWaiter[];
+}
+
+// ---- workflow editor ----
+
+export interface WorkflowEditorMessage {
+  role: 'user' | 'assistant' | 'system' | 'tool';
+  content: string;
+  timestamp: string;
+}
+
+export interface WorkflowValidation {
+  isValid: boolean;
+  issues: string[];
+}
+
+export interface WorkflowEditorSnapshot<W = StateGraphConfig> {
+  id: string;
+  status: 'idle' | 'running' | 'error';
+  createdAt: string;
+  updatedAt: string;
+  draft: W;
+  baseWorkflowId?: string;
+  connectionId: string;
+  messages: WorkflowEditorMessage[];
+  validation: WorkflowValidation;
+}
+
+export interface WorkflowEditResult<W = StateGraphConfig> {
+  success: boolean;
+  config: W;
+  message?: string;
+  error?: string;
+  validation: WorkflowValidation;
+}
+
+export interface WorkflowTestRun {
+  params?: Record<string, unknown>;
+  title?: string;
+  connectionId?: string;
+  model?: string;
+  effort?: string;
+}
+
+// ---- self-improvement ----
+
+export interface SelfImprovementRequest {
+  mode: 'general' | 'targeted';
+  goals?: string;
+  connectionId: string;
+  projectId: string;
+  taskId: string;
+  claude?: ExecutionSettings;
+  codex?: ExecutionSettings;
+}
+
+// ---- knowledge base (core `services/knowledge/types.ts`) ----
+
+/** Where a claim is valid, and therefore who can read it. */
+export type KnowledgeScope = 'global' | 'project' | 'task';
+
+/** How well the claim was checked when it was written. */
+export type KnowledgeConfidence = 'verified' | 'likely' | 'unverified';
+
+/**
+ * - `active`: the current claim on its subject.
+ * - `superseded`: replaced or retired; kept as history, not listed by default.
+ * - `conflict`: two positions nobody could settle from evidence, which the
+ *   user owes a decision on.
+ */
+export type KnowledgeStatus = 'active' | 'superseded' | 'conflict';
+
+export interface KnowledgeEntry {
+  id: string;
+  scope: KnowledgeScope;
+  /** The project id or task id the scope names; absent for global. */
+  scopeId?: string;
+  /**
+   * What kind of entry: `library`, `tool`, `api`, `hardware`, `convention`,
+   * `project`, `dataset`, `record`, or one written by its own tools
+   * (`activity-log`, `guideline`, `skill`, `skill-file`).
+   */
+  type: string;
+  /**
+   * `general` for what agents write now (older entries carry theirs as a
+   * `subtype:<x>` tag); the activity log keeps its project id here, a
+   * guideline its area.
+   */
+  subtype: string;
+  /** The subject itself: `ggml`, `d3`, `cmake`… */
+  topic: string;
+  title: string;
+  /** The claim in full: what is true, for which version, with what caveats. */
+  content: string;
+  /** How it was established: sources, files, commands, observations. */
+  evidence?: string;
+  confidence: KnowledgeConfidence;
+  status: KnowledgeStatus;
+  /** For a `conflict` entry: the two positions, and what would settle them. */
+  conflictNote?: string;
+  tags: string[];
+  /** Who wrote it: a persona id, `chat`, or a workflow name. */
+  origin?: string;
+  /** Provenance only: a directory is not a project. */
+  workingDirectory?: string;
+  version: number;
+  supersededBy?: string;
+  /** Free-form note, e.g. why an entry was retired. */
+  note?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KnowledgeTopic {
+  type: string;
+  subtype: string;
+  topic: string;
+  /** Live entries (active + conflict). */
+  count: number;
+  conflicts: number;
+  updatedAt: string;
+}
+
+/**
+ * One scope that holds knowledge, as `/scopes` reports it: core's
+ * `ScopeSummary` plus what the user calls the scope and whether the project
+ * or task it names still exists. An orphaned scope's entries are live.
+ */
+export interface KnowledgeScopeSummary {
+  scope: KnowledgeScope;
+  /** Absent for global. */
+  scopeId?: string;
+  name: string;
+  entries: number;
+  conflicts: number;
+  /** Near-duplicate clusters the nightly sweep found here that await review (absent from older servers). */
+  duplicates?: number;
+  /** Most recent write in this scope. */
+  updatedAt: string;
+  orphaned: boolean;
+}
+
+/** An entry's place in the version history and in any unsettled conflict. */
+export interface KnowledgeRelations {
+  /** Newer entries that replaced this one. */
+  supersededBy: string[];
+  /** Older entries this one replaced. */
+  supersedes: string[];
+  /** For a conflict entry, the positions it holds. */
+  conflictsWith: string[];
+}
+
+/** `GET /api/knowledge/status`: whether the engine is reachable at all. */
+export interface KnowledgeAvailability {
+  available: boolean;
+  /** Why not, in the server's own words. */
+  error?: string;
+}
+
+/** Narrowing for `GET /api/knowledge/entries`. */
+export interface KnowledgeEntryQuery {
+  type?: string;
+  subtype?: string;
+  topic?: string;
+  scope?: KnowledgeScope;
+  scopeId?: string;
+  /** Free text: a question, matched by meaning rather than by substring. */
+  q?: string;
+  limit?: number;
+  includeSuperseded?: boolean;
+}
+
+/** The body of `PATCH /api/knowledge/entries/:id`. A reason is required. */
+export interface KnowledgeEntryChanges {
+  reason: string;
+  title?: string;
+  content?: string;
+  evidence?: string;
+  type?: string;
+  subtype?: string;
+  topic?: string;
+  scope?: KnowledgeScope;
+  scopeId?: string;
+}
+
+/** Narrowing for `GET /api/knowledge/topics`. */
+export interface KnowledgeTopicFilter {
+  type?: string;
+  subtype?: string;
+  scope?: KnowledgeScope;
+  scopeId?: string;
 }

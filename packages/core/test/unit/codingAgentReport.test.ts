@@ -1,8 +1,8 @@
 /**
  * A coding agent's report is saved where the CALLER can read it, and a long
- * one comes back as its start plus that path. Returned whole, a 150 KB Codex
- * report overflowed the tool-result budget and the chat spent its next turns
- * trying to page the spill (session sess_1000000000000_00000000).
+ * one comes back as its start plus that path. Returned whole, a long report
+ * overflows the tool-result budget and the caller spends its next turns
+ * paging the spill.
  */
 import { promises as fs } from 'node:fs';
 import os from 'node:os';

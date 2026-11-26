@@ -3,12 +3,13 @@
  * connection: the title, the working directory, the model and effort a
  * Claude Code or Codex chat runs on, and the session itself (delete).
  */
-import type { ExecutorModelCatalog, TaskExecutor } from '@syndatis-agent/session-view';
+import type { TaskExecutor } from '@syndatis-agent/session-view';
 import React, { useEffect, useState } from 'react';
 
 import AgentSettingsSwitcher, { type AgentSettings } from '../components/AgentSettingsSwitcher';
+import { useExecutorModels } from '../hooks/useExecutorModels';
 import { isAbsolutePath, runsOnLabel } from '../lib/agent-labels';
-import { deleteAgentSession, generateChatTitle, getExecutorModels, setChatTitle, setSessionWorkingDirectory } from '../lib/api';
+import { deleteAgentSession, generateChatTitle, setChatTitle, setSessionWorkingDirectory } from '../lib/api';
 import { errorText } from '../lib/error-text';
 
 import styles from './mobile.module.css';
@@ -165,17 +166,9 @@ export const AgentModelEditor: React.FC<{
   effort?: string;
   running: boolean;
 }> = ({ sessionId, provider, model, effort, running }) => {
-  const [catalog, setCatalog] = useState<ExecutorModelCatalog | null>(null);
+  const catalog = useExecutorModels(provider);
   const [changing, setChanging] = useState(false);
   const [settings, setSettings] = useState<AgentSettings | null>(null);
-  useEffect(() => {
-    let alive = true;
-    setCatalog(null);
-    getExecutorModels(provider)
-      .then((next) => { if (alive) setCatalog(next); })
-      .catch(() => { if (alive) setCatalog({ models: [], efforts: [], warning: "Could not load the CLI's models; enter a model ID." }); });
-    return () => { alive = false; };
-  }, [provider]);
   useEffect(() => { setSettings(null); setChanging(false); }, [sessionId]);
   const current = settings ?? { model, effort };
 

@@ -26,40 +26,35 @@ interface BuildSystemPattern {
 
 /**
  * Language detection patterns.
- * Order matters: check specific patterns first before generic ones.
+ * Configuration files decide the language, in this order; directories are
+ * consulted only when no configuration file matched, and only directory
+ * layouts that belong to one language are listed (a bare `src/` says nothing).
  */
 const LANGUAGE_PATTERNS: LanguagePattern[] = [
   {
     language: 'typescript',
     files: ['tsconfig.json'],
-    directories: ['src'],
+    directories: [],
   },
   {
     language: 'javascript',
     files: ['package.json', 'webpack.config.js', 'vite.config.js'],
-    directories: ['src'],
+    directories: [],
   },
   {
     language: 'python',
     files: ['pyproject.toml', 'setup.py', 'requirements.txt', 'poetry.lock'],
-    directories: ['src', 'tests'],
+    directories: [],
   },
   {
     language: 'java',
     files: ['pom.xml', 'build.gradle', 'build.gradle.kts', 'ant.xml'],
     directories: ['src/main/java', 'src/test/java'],
   },
-  // C++ before C: CMakeLists.txt and Makefile are ambiguous between the
-  // two languages, and cpp is the safer default for build-tool-driven
-  // projects. Only fall through to bare 'c' for .c-only setups.
+  // CMakeLists.txt and Makefile do not tell C from C++; cpp is reported for both.
   {
     language: 'cpp',
     files: ['CMakeLists.txt', 'Makefile', '*.vcxproj', 'BUILD.gn'],
-    directories: ['src', 'include', 'lib'],
-  },
-  {
-    language: 'c',
-    files: [],
     directories: [],
   },
 ];
@@ -73,9 +68,10 @@ const BUILD_SYSTEM_PATTERNS: BuildSystemPattern[] = [
   // fallback, and they apply to typescript projects too.
   { buildSystem: 'pnpm', files: ['pnpm-lock.yaml', 'pnpm-lock.yml', 'pnpmfile.cjs'] },
   { buildSystem: 'bun', files: ['bun.lockb', 'bun.lock'] },
-  { buildSystem: 'npm', files: ['package.json'] },
+  // Every turbo repository has a package.json, so turbo goes before npm.
   { buildSystem: 'turbo', files: ['turbo.json', 'turbo.yaml'] },
-  
+  { buildSystem: 'npm', files: ['package.json'] },
+
   // Python build systems
   { buildSystem: 'uv', files: ['uv.lock', 'pyproject.toml'], language: 'python' },
   
@@ -95,10 +91,9 @@ const BUILD_SYSTEM_PATTERNS: BuildSystemPattern[] = [
  * Check if a file matches a pattern (supports globs).
  */
 function matchesFilePattern(filePath: string, pattern: string): boolean {
-  // Handle glob patterns like *.vcxproj
-  if (pattern.includes('*')) {
-    const globPattern = pattern.replace('*', '');
-    return filePath.includes(globPattern);
+  // Handle suffix patterns like *.vcxproj
+  if (pattern.startsWith('*')) {
+    return filePath.endsWith(pattern.slice(1));
   }
   return filePath === pattern;
 }
@@ -133,53 +128,44 @@ export function detectArchitecture(directory: string): ArchitectureReport {
     const entries = readdirSync(directory);
     const entriesSet = new Set(entries);
 
-    // Detect language
-    for (const pattern of LANGUAGE_PATTERNS) {
-      if (language !== null) {
-        continue; // Already found a language
+    // Detect language: configuration files first, directory layouts as a fallback
+    const hasEntry = (file: string): boolean => entries.some((entry) => matchesFilePattern(entry, file));
+    const hasDirectory = (dir: string): boolean => existsSync(join(directory, dir));
+    const byFiles = LANGUAGE_PATTERNS.find((pattern) => pattern.files.some(hasEntry));
+    const detected = byFiles ?? LANGUAGE_PATTERNS.find((pattern) => pattern.directories.some(hasDirectory));
+
+    if (detected) {
+      language = detected.language;
+      details.detectedBy = byFiles ? detected.files.filter(hasEntry) : detected.directories.filter(hasDirectory);
+
+      // Try to read package.json for more details
+      if (entriesSet.has('package.json')) {
+        try {
+          const packageJsonPath = join(directory, 'package.json');
+          const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf-8'));
+          if (packageJson.name) {
+            details.projectName = packageJson.name;
+          }
+          if (packageJson.scripts) {
+            details.scripts = Object.keys(packageJson.scripts);
+          }
+        } catch {
+          // Ignore JSON parse errors
+        }
       }
 
-      // Check for matching files
-      const hasFiles = pattern.files.some((file) => {
-        return entries.some((entry) => matchesFilePattern(entry, file));
-      });
-
-      // Check for matching directories
-      const hasDirectories = pattern.directories.some((dir) => entriesSet.has(dir));
-
-      if (hasFiles || hasDirectories) {
-        language = pattern.language;
-        details.detectedBy = pattern.files.filter(f => entries.some((entry) => matchesFilePattern(entry, f)));
-        
-        // Try to read package.json for more details
-        if (entriesSet.has('package.json')) {
-          try {
-            const packageJsonPath = join(directory, 'package.json');
-            const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf-8'));
-            if (packageJson.name) {
-              details.projectName = packageJson.name;
-            }
-            if (packageJson.scripts) {
-              details.scripts = Object.keys(packageJson.scripts);
-            }
-          } catch {
-            // Ignore JSON parse errors
+      // Try to read pyproject.toml for Python
+      if (entriesSet.has('pyproject.toml')) {
+        try {
+          const pyprojectPath = join(directory, 'pyproject.toml');
+          const content = readFileSync(pyprojectPath, 'utf-8');
+          if (content.includes('[project]')) {
+            details.buildBackend = 'setuptools';
+          } else if (content.includes('[tool.poetry]')) {
+            details.buildBackend = 'poetry';
           }
-        }
-        
-        // Try to read pyproject.toml for Python
-        if (entriesSet.has('pyproject.toml')) {
-          try {
-            const pyprojectPath = join(directory, 'pyproject.toml');
-            const content = readFileSync(pyprojectPath, 'utf-8');
-            if (content.includes('[project]')) {
-              details.buildBackend = 'setuptools';
-            } else if (content.includes('[tool.poetry]')) {
-              details.buildBackend = 'poetry';
-            }
-          } catch {
-            // Ignore read errors
-          }
+        } catch {
+          // Ignore read errors
         }
       }
     }
@@ -294,6 +280,7 @@ export function getLintCommand(language: Language | null, buildSystem: BuildSyst
     if (buildSystem === 'npm') return 'npm run lint';
     if (buildSystem === 'pnpm') return 'pnpm run lint';
     if (buildSystem === 'bun') return 'bun run lint';
+    if (buildSystem === 'turbo') return 'turbo run lint';
     return 'eslint .';
   }
 

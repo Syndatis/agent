@@ -1,0 +1,337 @@
+import { mkdirSync, rmSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+import { ConnectionService, McpService, WorkspaceRegistry, getWorkspaceScope, setWorkspaceRegistry } from '@syndatis-agent/core/services';
+import { open, type Database } from 'sqlite';
+import sqlite3 from 'sqlite3';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
+
+const mcp = vi.hoisted(() => ({
+  initialize: vi.fn(async () => undefined),
+  close: vi.fn(async () => undefined),
+  constructor: vi.fn(),
+}));
+
+vi.mock('@syndatis-agent/core/classes/MCPClientWrapper', () => ({
+  MCPClientWrapper: vi.fn(function MockMcpWrapper(names: string[]) {
+    mcp.constructor(names);
+    return { initializeClients: mcp.initialize, close: mcp.close };
+  }),
+}));
+
+/** What each fake agent does when the run executes it. */
+type Behaviour = (options: AgentOptions) => Promise<unknown>;
+type AgentOptions = Record<string, any>;
+const agents = vi.hoisted(() => ({
+  created: [] as Array<{ options: AgentOptions; agent: any }>,
+  behaviour: undefined as undefined | ((options: AgentOptions) => Promise<unknown>),
+}));
+
+vi.mock('@syndatis-agent/core/agents/StateBasedAgentFactory', () => ({
+  StateBasedAgentFactory: vi.fn(function MockFactory() {
+    return {
+      createAgent: (_config: unknown, options: AgentOptions) => {
+        let interrupted = false;
+        const agent = {
+          getCurrentState: () => 'work',
+          getName: () => 'wf',
+          toJSON: () => JSON.stringify({ state: 'work' }),
+          fromJSON: vi.fn(async () => undefined),
+          execute: vi.fn(async () => {
+            if (interrupted) throw Object.assign(new Error('interrupted'), { name: 'WorkflowInterruptedError' });
+            return agents.behaviour ? agents.behaviour(options) : { done: true };
+          }),
+          requestInterrupt: vi.fn(() => { interrupted = true; }),
+          clearInterrupt: vi.fn(() => { interrupted = false; }),
+        };
+        agents.created.push({ options, agent });
+        return agent;
+      },
+    };
+  }),
+}));
+
+import { ChatHistoryStore } from '../../src/services/ChatHistoryStore.js';
+import { SessionStore } from '../../src/services/SessionStore.js';
+import { WorkflowManager } from '../../src/services/WorkflowManager.js';
+
+const scratch = fileURLToPath(new URL(`../../../../.synagent/scratch/workflow-manager-tests/${process.pid}/`, import.meta.url));
+
+const usesAbilities = {
+  name: 'wf',
+  initialState: 'work',
+  states: [{ name: 'work', type: 'SimpleTask', abilities: ['file:read'], transitions: [] }],
+};
+
+let db: Database;
+let store: SessionStore;
+let registry: WorkspaceRegistry;
+let transcripts: string[];
+
+function manager(config: unknown = usesAbilities): WorkflowManager {
+  const m = new WorkflowManager({ provider: 'openai', id: 'conn-1' });
+  m.setSessionStore(store);
+  const internals = m as unknown as {
+    loadWorkflowConfig: (path: string) => Promise<unknown>;
+    createExecutor: () => Promise<unknown>;
+    createTranscriptSink: (id: string) => unknown;
+  };
+  vi.spyOn(internals, 'loadWorkflowConfig').mockResolvedValue(config);
+  vi.spyOn(McpService, 'readServers').mockReturnValue([{ name: 'files' }]);
+  vi.spyOn(internals, 'createExecutor').mockResolvedValue({ getName: () => 'exec' });
+  // The transcript file would be written under ~/.synagent/logs.
+  vi.spyOn(internals, 'createTranscriptSink').mockImplementation((id: string) => {
+    transcripts.push(id);
+    return { emit() {} };
+  });
+  return m;
+}
+
+async function settled(m: WorkflowManager, id: string): Promise<string> {
+  await vi.waitFor(() => expect(m.getExecutionStatus(id)?.status).not.toBe('running'));
+  // The run's finally (persist, MCP release) runs after the status flips.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  return m.getExecutionStatus(id)!.status;
+}
+
+function fakeRes() {
+  const writes: string[] = [];
+  return { writes, write: (chunk: string) => { writes.push(chunk); return true; } };
+}
+
+beforeAll(() => {
+  mkdirSync(scratch, { recursive: true });
+});
+
+afterAll(() => {
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+beforeEach(async () => {
+  vi.clearAllMocks();
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  agents.created.length = 0;
+  agents.behaviour = undefined;
+  transcripts = [];
+  db = await open({ filename: ':memory:', driver: sqlite3.Database });
+  store = new SessionStore(db);
+  await store.initialize();
+  registry = new WorkspaceRegistry(`${scratch}workspace-${Math.random().toString(36).slice(2)}.json`);
+  setWorkspaceRegistry(registry);
+});
+
+afterEach(async () => {
+  setWorkspaceRegistry(null);
+  await db.close();
+  vi.restoreAllMocks();
+});
+
+describe('WorkflowManager: human input of concurrent runs', () => {
+  test('a run that waits for input while another starts keeps its request, and each answer reaches its own run', async () => {
+    agents.behaviour = (options) => options.humanInputHandler.requestInput('continue?', [{ name: 'go', label: 'Go' }]);
+    const m = manager();
+    const a = await m.startWorkflow('wf', {});
+    await vi.waitFor(() => expect(m.isAwaitingInput(a)).toBe(true));
+    const b = await m.startWorkflow('wf', {});
+    await vi.waitFor(() => expect(m.isAwaitingInput(b)).toBe(true));
+
+    expect(m.getPendingHumanInputEvent(a)?.data.executionId).toBe(a);
+    expect(m.getPendingHumanInputEvent(b)?.data.executionId).toBe(b);
+    // A's request reached A's stream, not B's.
+    const typesOn = (id: string) => m.getExecutionStatus(id)!.sseInstrumentation.getRecentEvents()
+      .map((event) => (event as { type: string }).type);
+    expect(typesOn(a).filter((t) => t === 'human_input_required')).toHaveLength(1);
+    expect(typesOn(b).filter((t) => t === 'human_input_required')).toHaveLength(1);
+
+    expect(m.provideHumanInput(b, 'go')).toBe(true);
+    expect(await settled(m, b)).toBe('completed');
+    expect(m.isAwaitingInput(a)).toBe(true);
+    expect(m.provideHumanInput(a, 'go')).toBe(true);
+    expect(await settled(m, a)).toBe('completed');
+  });
+});
+
+describe('WorkflowManager: what a run is built with', () => {
+  test('a new run logs its transcript by default and stores that, and its agent gets the run scope', async () => {
+    const project = registry.createProject({ name: 'Proj A' });
+    const scope = registry.resolveScope({ projectId: project.id });
+    const m = manager();
+    const id = await m.startWorkflow('wf', {}, { workspaceScope: scope });
+    await settled(m, id);
+    expect(transcripts).toEqual([id]);
+    expect((await store.getWorkflow(id))?.logToFile).toBe(true);
+    expect(agents.created[0].options.workspaceScope).toEqual(scope);
+  });
+
+  test('a run revived after a restart keeps its scope and transcript, and resuming it runs in that scope', async () => {
+    const project = registry.createProject({ name: 'Proj B' });
+    const task = registry.createTask({ projectId: project.id, name: 'Task one' });
+    const scope = { projectId: project.id, taskId: task.id };
+    let seenScope: unknown;
+    agents.behaviour = async () => { seenScope = getWorkspaceScope(); throw new Error('provider failed'); };
+    const first = manager();
+    const id = await first.startWorkflow('wf', {}, { workspaceScope: scope });
+    expect(await settled(first, id)).toBe('error');
+
+    // A new process: the run is rebuilt from its row.
+    agents.created.length = 0;
+    transcripts = [];
+    mcp.constructor.mockClear();
+    const second = manager();
+    const revived = await second.hydrateExecutionFromRow(id);
+    expect(revived?.status).toBe('error');
+    expect(agents.created[0].options.workspaceScope).toEqual(scope);
+    expect(transcripts).toEqual([id]);
+    // Opening a stored run brings up no MCP servers.
+    expect(mcp.constructor).not.toHaveBeenCalled();
+
+    agents.behaviour = async () => { seenScope = getWorkspaceScope(); return { ok: true }; };
+    expect(await second.resumeWorkflow(id)).toBe(true);
+    expect(await settled(second, id)).toBe('completed');
+    // Resuming rebuilt the runtime with its MCP servers, on the same stream.
+    expect(mcp.constructor).toHaveBeenCalledWith(['files']);
+    expect(agents.created).toHaveLength(2);
+    expect(agents.created[1].options.workspaceScope).toEqual(scope);
+    expect(agents.created[1].agent.fromJSON).toHaveBeenCalled();
+    expect(second.getExecutionStatus(id)?.sseInstrumentation).toBe(revived!.sseInstrumentation);
+    expect(seenScope).toEqual(scope);
+  });
+
+  test('a finished run reopened after a restart replays its output', async () => {
+    agents.behaviour = async () => ({ __output: { summary: 'done' } });
+    const first = manager();
+    const id = await first.startWorkflow('wf', {});
+    expect(await settled(first, id)).toBe('completed');
+
+    const revived = await manager().hydrateExecutionFromRow(id);
+    const completed = revived!.sseInstrumentation.getRecentEvents()
+      .find((event) => (event as { type: string }).type === 'workflow_completed') as { data: { result: unknown } } | undefined;
+    expect(completed?.data.result).toEqual({ __output: { summary: 'done' } });
+  });
+});
+
+describe('WorkflowManager: a run\'s stored events', () => {
+  test('are stored as it runs; revived after a restart it replays them, numbers on, and stores nothing it re-announces', async () => {
+    const events = new ChatHistoryStore(`${scratch}events-${Math.random().toString(36).slice(2)}.db`);
+    await events.initialize();
+    try {
+      agents.behaviour = async (options) => {
+        options.instrumentation.emit({ type: 'agent_message', data: { content: 'read the parser' } });
+        return { __output: { summary: 'done' } };
+      };
+      const first = manager();
+      first.setEventStore(events);
+      const id = await first.startWorkflow('wf', {});
+      expect(await settled(first, id)).toBe('completed');
+      await first.flushRunEvents(id);
+      const stored = await events.readEventTail(id, 100);
+      expect(stored.map((b) => b.event.type)).toEqual(expect.arrayContaining(['agent_message', 'workflow_completed']));
+
+      const second = manager();
+      second.setEventStore(events);
+      const revived = await second.hydrateExecutionFromRow(id);
+      const log = revived!.sseInstrumentation.exportLog();
+      expect(log.slice(0, stored.length)).toEqual(stored);
+      // The restored state follows, numbered on; the run's own completion is not announced twice.
+      const restored = log.slice(stored.length);
+      expect(restored.length).toBeGreaterThan(0);
+      expect(restored[0].seq).toBeGreaterThan(stored.at(-1)!.seq);
+      expect(log.filter((b) => b.event.type === 'workflow_completed')).toHaveLength(1);
+      await second.flushRunEvents(id);
+      expect(await events.readEventTail(id, 100)).toHaveLength(stored.length);
+
+      // A client opening it is replayed the stored log.
+      const res = fakeRes();
+      await revived!.sseInstrumentation.registerClient(id, res, { replaySince: 0, replayFilter: () => true });
+      expect(res.writes.filter((w) => w.startsWith('id: ')).length).toBe(log.length);
+
+      // Deleted, it takes its events with it.
+      expect(await second.deleteExecution(id)).toBe(true);
+      expect(await events.readEventTail(id, 100)).toEqual([]);
+    } finally {
+      await events.close();
+    }
+  });
+
+  test('a run a chat mirrors (onEvent) is not stored twice', async () => {
+    const events = new ChatHistoryStore(`${scratch}events-${Math.random().toString(36).slice(2)}.db`);
+    await events.initialize();
+    try {
+      const m = manager();
+      m.setEventStore(events);
+      const id = await m.startWorkflow('wf', {}, { onEvent: () => {} });
+      expect(await settled(m, id)).toBe('completed');
+      await m.flushRunEvents(id);
+      expect(await events.readEventTail(id, 100)).toEqual([]);
+    } finally {
+      await events.close();
+    }
+  });
+});
+
+describe('WorkflowManager: the end of a run', () => {
+  test('a stop reaches the viewers registered under the session id', async () => {
+    agents.behaviour = (options) => options.humanInputHandler.requestInput('wait', [{ name: 'go', label: 'Go' }]);
+    const m = manager();
+    const id = await m.startWorkflow('wf', {});
+    await vi.waitFor(() => expect(m.isAwaitingInput(id)).toBe(true));
+    const res = fakeRes();
+    await m.getExecutionStatus(id)!.sseInstrumentation.registerClient('sess_test_1', res);
+
+    expect(m.cancelWorkflow(id, 'stopped by user')).toBe(true);
+    expect(res.writes.some((w) => w.includes('workflow_interrupted'))).toBe(true);
+    expect(await settled(m, id)).toBe('interrupted');
+    // An interrupted run keeps its MCP clients for a resume.
+    expect(mcp.close).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['completed', async () => ({ ok: true })],
+    ['error', async () => { throw new Error('boom'); }],
+  ] as Array<[string, Behaviour]>)('a %s run closes its MCP clients', async (status, behaviour) => {
+    agents.behaviour = behaviour;
+    const m = manager();
+    const id = await m.startWorkflow('wf', {});
+    expect(await settled(m, id)).toBe(status);
+    expect(mcp.close).toHaveBeenCalledOnce();
+    expect(m.getExecutionStatus(id)?.mcpWrapper).toBeUndefined();
+  });
+
+  test('an aborted request is a failure with its own message, not an interrupt', async () => {
+    agents.behaviour = async () => { throw new DOMException('This operation was aborted', 'AbortError'); };
+    const m = manager();
+    const id = await m.startWorkflow('wf', {});
+    expect(await settled(m, id)).toBe('error');
+    expect(m.getExecutionStatus(id)?.error).toBe('This operation was aborted');
+  });
+
+  test('an iterative run stopped and resumed gets a new progress narrator', async () => {
+    vi.spyOn(ConnectionService, 'getDefaultExecutorConnectionId').mockResolvedValue('default-conn' as never);
+    agents.behaviour = (options) => options.humanInputHandler.requestInput('next?', [{ name: 'ask', label: 'Ask' }]);
+    const m = manager({ ...usesAbilities, iterative: true });
+    const id = await m.startWorkflow('wf', {});
+    await vi.waitFor(() => expect(m.isAwaitingInput(id)).toBe(true));
+    const firstNarrator = m.getExecutionStatus(id)!.narrator!;
+    m.cancelWorkflow(id);
+    await settled(m, id);
+    expect(firstNarrator.isStopped).toBe(true);
+
+    expect(await m.resumeWorkflow(id)).toBe(true);
+    await vi.waitFor(() => expect(m.isAwaitingInput(id)).toBe(true));
+    const secondNarrator = m.getExecutionStatus(id)!.narrator!;
+    expect(secondNarrator).not.toBe(firstNarrator);
+    expect(secondNarrator.isStopped).toBe(false);
+    m.cancelWorkflow(id);
+    await settled(m, id);
+  });
+
+  test('deleting reports whether there was anything to delete', async () => {
+    const m = manager();
+    const id = await m.startWorkflow('wf', {});
+    await settled(m, id);
+    expect(await m.deleteExecution(id)).toBe(true);
+    expect(await m.deleteExecution(id)).toBe(false);
+    expect(await m.deleteExecution('exec_unknown')).toBe(false);
+  });
+});

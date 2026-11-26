@@ -1,8 +1,8 @@
 import { ConnectionConfig } from '@syndatis-agent/core/types';
-import React, { useState, useEffect } from 'react';
+import { usableTextConnections } from '@syndatis-agent/core/types/connection';
+import React, { useState, useEffect, useMemo } from 'react';
 
-
-import { generateSystemPrompt } from '../lib/api';
+import { generateSystemPrompt, getDefaultNativeConnection } from '../lib/api';
 
 import Select from './Select';
 import styles from './SystemPromptGenerator.module.css';
@@ -34,11 +34,25 @@ const SystemPromptGenerator: React.FC<SystemPromptGeneratorProps> = ({
     error: null,
   });
 
+  // Generating runs an executor: Claude Code, Codex and deactivated
+  // connections cannot. The default native connection is picked first.
+  const usable = useMemo(
+    () => usableTextConnections(connections),
+    [connections],
+  );
   useEffect(() => {
-    if (connections.length > 0 && !selectedConnectionId) {
-      setSelectedConnectionId(connections[0].id);
-    }
-  }, [connections, selectedConnectionId]);
+    if (usable.some((c) => c.id === selectedConnectionId)) return;
+    let alive = true;
+    getDefaultNativeConnection()
+      .then((d) => d?.effectiveId ?? null, () => null)
+      .then((id) => {
+        if (!alive) return;
+        setSelectedConnectionId((usable.find((c) => c.id === id) ?? usable[0])?.id ?? '');
+      });
+    return () => {
+      alive = false;
+    };
+  }, [usable, selectedConnectionId]);
 
   const handleGenerate = async () => {
     if (!query.trim() || !selectedConnectionId || generationState.isGenerating) return;
@@ -119,7 +133,7 @@ const SystemPromptGenerator: React.FC<SystemPromptGeneratorProps> = ({
             id="connection"
             value={selectedConnectionId}
             onChange={setSelectedConnectionId}
-            options={connections.map((c) => ({ value: c.id, label: `${c.name} (${c.provider})` }))}
+            options={usable.map((c) => ({ value: c.id, label: `${c.name} (${c.provider})` }))}
             disabled={isLoading || generationState.isGenerating}
             emptyLabel="No connections configured"
           />

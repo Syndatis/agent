@@ -20,6 +20,8 @@
 
 import React, { useState } from 'react';
 
+import { prettyJson } from '../lib/format';
+
 import styles from './WorkflowOutputModal.module.css';
 
 interface WorkflowOutputModalProps {
@@ -44,15 +46,7 @@ interface WorkflowOutputModalProps {
   onClose: () => void;
 }
 
-function stringify(value: unknown): string {
-  if (value === undefined || value === null) return '';
-  if (typeof value === 'string') return value;
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
-}
+const stringify = (value: unknown): string => prettyJson(value);
 
 const CopyButton: React.FC<{ text: string; label?: string }> = ({ text, label }) => {
   const [copied, setCopied] = useState(false);

@@ -11,64 +11,12 @@
  * stacking a new one, and the box carries the engine's X-of-Y meter — so a
  * 49-source sweep is one metered box, not 49 boxes.
  */
-import {
-  isGroupVisible,
-  stepMeter,
-  type Entry,
-  type GroupPath,
-  type ViewState,
-} from '@syndatis-agent/session-view';
+import { groupLabel, stepMeter, type Entry, type ViewState } from '@syndatis-agent/session-view';
 import React from 'react';
 
 import styles from './AgentSessionView.module.css';
 import { groupKind, outlineKindLabel } from './outline';
-
-/** A group box, or a leaf entry, in document order. */
-type Node = { kind: 'group'; key: string; children: Node[] } | { kind: 'entry'; entry: Entry };
-
-/**
- * Fold entries into a group tree. Entries are already in transcript order and a
- * group's entries are contiguous (a subagent blocks while it runs), so a single
- * pass that descends each entry's path is enough — no sorting, no lookahead.
- */
-export function buildTree(state: ViewState, entries: Entry[]): Node[] {
-  const root: Node[] = [];
-  const groups = new Map<string, Node & { kind: 'group' }>();
-
-  for (const entry of entries) {
-    // Skip the group levels the model marks as chrome (a lone iteration).
-    const path = ((entry as { path?: GroupPath }).path ?? []).filter((key) =>
-      isGroupVisible(state, key),
-    );
-    let siblings = root;
-    for (const key of path) {
-      let group = groups.get(key);
-      if (!group) {
-        group = { kind: 'group', key, children: [] };
-        groups.set(key, group);
-        siblings.push(group);
-      }
-      siblings = group.children;
-    }
-    siblings.push({ kind: 'entry', entry });
-  }
-
-  // A state can be entered and produce nothing (a gateway, or a step still
-  // spinning up). Those boxes still belong on screen — passing THROUGH a state
-  // is information — so add any step that no entry created, at the end of its
-  // container. Steps with content keep their true position from the pass above;
-  // only the empties are appended, in the order they were entered.
-  for (const info of Object.values(state.stepInfo)) {
-    if (groups.has(info.key)) continue;
-    const container = info.key.slice(0, info.key.length - info.state.length - 1);
-    const parent = groups.get(container);
-    if (!parent) continue;
-    const group: Node & { kind: 'group' } = { kind: 'group', key: info.key, children: [] };
-    groups.set(info.key, group);
-    parent.children.push(group);
-  }
-  return root;
-}
+import { buildTree, countLeaves, nodeKey, type TreeNode as Node } from './transcript-tree-model';
 
 export interface TranscriptTreeProps {
   state: ViewState;
@@ -176,7 +124,7 @@ const GroupBox: React.FC<{
   // inside a collapsed ancestor is already mounted when the scroll effect runs.
   const collapsed = collapsedGroups.has(node.key);
   const toggle = () => onToggle(node.key);
-  const label = state.groupLabels[node.key] ?? deriveLabel(node.key);
+  const label = groupLabel(state, node.key);
   const meter = stepMeter(state, node.key);
   // Name what the box is — a subagent, a workflow, a state, a loop iteration,
   // a role — so a delegated run reads as distinct from the main chat's turns.
@@ -249,22 +197,6 @@ const GroupBox: React.FC<{
     </div>
   );
 };
-
-/** Entries anywhere beneath a group, for the plain child tally. */
-function countLeaves(node: Node): number {
-  if (node.kind === 'entry') return 1;
-  return node.children.reduce((n, c) => n + countLeaves(c), 0);
-}
-
-function nodeKey(node: Node): string {
-  return node.kind === 'group' ? `g:${node.key}` : `e:${node.entry.id}`;
-}
-
-/** Fallback title for a group with no registered label. */
-function deriveLabel(key: string): string {
-  const slash = key.lastIndexOf('/');
-  return slash === -1 ? key : key.slice(slash + 1);
-}
 
 function pct(completed: number, total: number): number {
   if (total <= 0) return 0;

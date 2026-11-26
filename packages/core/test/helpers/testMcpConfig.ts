@@ -21,26 +21,26 @@ const __dirname = path.dirname(__filename);
 /** Absolute path to `packages/core/src/tools`. */
 const TOOLS_DIR = path.resolve(__dirname, '..', '..', 'src', 'tools');
 
-function tsNodeStdioServer(name: string, scriptRelToToolsDir: string, env?: Record<string, string>): MCPServerConfig {
+function tsNodeStdioServer(name: string, script: string, env?: Record<string, string>): MCPServerConfig {
   return {
     name,
     type: 'stdio',
     command: 'npx',
-    args: ['ts-node', '--esm', path.join(TOOLS_DIR, scriptRelToToolsDir)],
+    args: ['ts-node', '--esm', script],
     ...(env ? { env } : {}),
   };
 }
 
-/** WikipediaScraper running from `packages/core/src/tools/wikipedia_scraper_mcp_server.ts`. */
+/** WikipediaScraper, a test server kept beside this file. */
 export function wikipediaScraperServer(): MCPServerConfig {
-  return tsNodeStdioServer('WikipediaScraper', 'wikipedia_scraper_mcp_server.ts');
+  return tsNodeStdioServer('WikipediaScraper', path.join(__dirname, 'wikipedia_scraper_mcp_server.ts'));
 }
 
 /** PythonSandbox running from `packages/core/src/tools/python_sandbox_mcp_server.ts`. */
 export function pythonSandboxServer(mountDir?: string): MCPServerConfig {
   return tsNodeStdioServer(
     'python-sandbox-server',
-    'python_sandbox_mcp_server.ts',
+    path.join(TOOLS_DIR, 'python_sandbox_mcp_server.ts'),
     mountDir ? { PYTHON_SANDBOX_MOUNT_DIR: mountDir } : undefined,
   );
 }

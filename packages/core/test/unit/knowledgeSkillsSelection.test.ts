@@ -69,8 +69,9 @@ describe('skill selection and prompt context', () => {
     const kb = await base(); const s = await writeSkill(kb, input); const semantic = scores({ [s.id]: .9 });
     const c = context(); const notice = vi.fn(); const options = { workingDirectory: dir, visibleTo: a, notice };
     const first = await c.prepare('GPU profiling', options); const reads = store.calls.getObject;
-    expect(await c.prepare('GPU profiling', options)).toBe(first);
-    expect(c.delta).toBe(''); expect(semantic).toHaveBeenCalledTimes(1); expect(store.calls.getObject).toBe(reads);
+    const again = await c.prepareTurn('GPU profiling', options);
+    expect(again.section).toBe(first);
+    expect(again.delta).toBe(''); expect(semantic).toHaveBeenCalledTimes(1); expect(store.calls.getObject).toBe(reads);
     expect(notice).toHaveBeenCalledTimes(1); expect(first.split(input.body)).toHaveLength(2);
     const one = appendKnowledgeContext('System', a, { protocol: false, skills: first }).prompt;
     expect(appendKnowledgeContext(one, a, { protocol: false, skills: first }).prompt).toBe(one);

@@ -59,3 +59,16 @@ describe('SessionStore — parent_session_id (session tree)', () => {
     }
   });
 });
+
+test('a stored workflow run can be renamed and re-filed', async () => {
+  const db = await open({ filename: ':memory:', driver: sqlite3.Database });
+  try {
+    const store = new SessionStore(db);
+    await store.initialize();
+    await store.upsertWorkflow({ executionId: 'exec_test_1', workflowPath: 'wf', params: '{}', status: 'completed', startTime: new Date().toISOString(), projectId: 'proj-a', taskId: 'proj-a:default' });
+    await store.updateWorkflowStatus('exec_test_1', { title: 'Renamed' });
+    await store.updateWorkflowStatus('exec_test_1', { projectId: 'proj-b', taskId: 'proj-b:task-1' });
+    const row = await store.getWorkflow('exec_test_1');
+    expect(row).toMatchObject({ title: 'Renamed', projectId: 'proj-b', taskId: 'proj-b:task-1', status: 'completed' });
+  } finally { await db.close(); }
+});

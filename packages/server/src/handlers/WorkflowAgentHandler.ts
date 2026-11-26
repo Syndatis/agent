@@ -4,13 +4,12 @@ import { AgentConfig } from '@syndatis-agent/core/types/agent';
 import { NextFunction, Request, Response } from 'express';
 
 import { AgentBackendType } from '../core/AgentHandler.js';
+import { initSSE, writeSSE } from '../server/sse.js';
 import type { SessionStore } from '../services/SessionStore.js';
 import { WorkflowManager, ConnectionConfig } from '../services/WorkflowManager.js';
 import {
   HandoffContext,
   SummaryResult,
-  initSSE,
-  writeSSE,
 } from '../types/external-agent.js';
 
 import { AgentHandlerBase } from './AgentHandlerBase.js';

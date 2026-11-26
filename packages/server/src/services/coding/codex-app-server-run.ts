@@ -6,8 +6,7 @@
  * every goal change from any other process ("thread … already has an active
  * writer", codex-cli 0.171), so a goal could not be paused or cleared
  * mid-turn; and exec cannot take input into a running turn. Through the
- * process that owns the thread (checked live on 0.171, probes in
- * `.claude/codex-goal/`):
+ * process that owns the thread (checked live on codex-cli 0.171):
  * - `thread/goal/set` / `clear` work mid-turn, and the turn carries on;
  * - `turn/steer {threadId, input, expectedTurnId}` adds input to the running
  *   turn (Codex's own steer);
@@ -19,11 +18,11 @@
  * starts the next turn when the running one ends, as Codex's TUI does.
  */
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { createInterface } from 'node:readline';
 
 import { reapChild, withParentDeathSignal } from '@syndatis-agent/core/lib/child-reaper';
 
 import type { CodexGoalMethod, CodexThreadGoal } from '../../sessions/coding-goal.js';
+import { CodexRpcPeer } from '../agent/codex-app-server.js';
 import { KNOWLEDGE_MCP_NAME, KNOWLEDGE_MCP_TOKEN_ENV } from '../KnowledgeMcpBridge.js';
 
 import { DEFAULT_CODING_MODELS } from './defaults.js';
@@ -32,7 +31,7 @@ import { codexSkillOverrides } from './repo-skills.js';
 import type { CodingEmitter, CodingInputItem, CodingLease, CodingRun, PermissionRequest } from './runner.js';
 import { CODEX_PLAN_OFF, CodexPlanWatch } from './todo.js';
 
-export interface CodexGoalAnswer { goal?: CodexThreadGoal | null; cleared?: boolean }
+interface CodexGoalAnswer { goal?: CodexThreadGoal | null; cleared?: boolean }
 
 /** What a live Codex run lets its session do while it runs. */
 export interface CodexRunControl {
@@ -46,7 +45,7 @@ export interface CodexRunControl {
 export interface CodexGoalStart { objective?: string; status: 'active' }
 
 /** How long after a turn ends a continuation of the app-server's own may take to start before the run ends. */
-export const CODEX_CONTINUATION_GRACE_MS = 3_000;
+const CODEX_CONTINUATION_GRACE_MS = 3_000;
 /** The grace, which tests shorten (SYNDATIS_CODEX_GRACE_MS). */
 function continuationGraceMs(): number {
   const set = Number(process.env.SYNDATIS_CODEX_GRACE_MS);
@@ -56,94 +55,33 @@ function continuationGraceMs(): number {
 /** How long a run started for a goal waits for the app-server to start its turn before asking for one. */
 const GOAL_START_WAIT_MS = 5_000;
 /** The first line of Codex's own continuation prompt (its `goals/continuation.md`). */
-export const CODEX_CONTINUE_PROMPT = 'Continue working toward the active thread goal.';
+const CODEX_CONTINUE_PROMPT = 'Continue working toward the active thread goal.';
 
-const MAX_LINE = 4_000_000;
-
-/** One JSON-RPC peer over a child's stdio: requests both ways, and notifications. */
-class AppServerPeer {
-  private seq = 0;
-  private readonly pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void; timer?: NodeJS.Timeout }>();
-  private closedWith?: Error;
-
-  constructor(
-    private readonly child: ChildProcessWithoutNullStreams,
-    private readonly onNotification: (method: string, params: any) => void,
-    private readonly onRequest: (method: string, params: any) => Promise<unknown>,
-    private readonly onFailure: (error: Error) => void,
-  ) {
-    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    lines.on('line', (line) => {
-      if (!line.trim()) return;
-      if (line.length > MAX_LINE) { this.fail(new Error('Codex sent a message over the 4 MB limit.')); return; }
-      let message: any;
-      try { message = JSON.parse(line); } catch { this.fail(new Error('Codex app-server sent invalid JSON.')); return; }
-      if (message.id !== undefined && message.method === undefined) {
-        const waiting = this.pending.get(message.id);
-        if (!waiting) return;
-        this.pending.delete(message.id);
-        if (waiting.timer) clearTimeout(waiting.timer);
-        if (message.error) waiting.reject(new Error(String(message.error.message ?? 'Codex app-server request failed.')));
-        else waiting.resolve(message.result);
-      } else if (message.id !== undefined) {
-        void this.onRequest(message.method, message.params).then(
-          (result) => this.write({ id: message.id, result }),
-          (error: unknown) => this.write({ id: message.id, error: { code: -32601, message: error instanceof Error ? error.message : String(error) } }),
-        );
-      } else if (typeof message.method === 'string') {
-        try { this.onNotification(message.method, message.params ?? {}); } catch (error) { this.fail(error instanceof Error ? error : new Error(String(error))); }
-      }
-    });
-    child.stdin.on('error', () => this.fail(new Error('Codex app-server input closed.')));
-    // Without this a failed spawn (a working directory that is gone, no
-    // binary) is an uncaught exception, which takes the whole server down.
-    child.on('error', (error: NodeJS.ErrnoException) => this.fail(new Error(`Could not start Codex (${error.code ?? error.message}).`)));
-    child.on('exit', (code, sig) => this.fail(new Error(`Codex app-server exited (${code ?? sig}).`)));
-  }
-
-  request<T = any>(method: string, params: unknown, timeoutMs = 30_000): Promise<T> {
-    if (this.closedWith) return Promise.reject(this.closedWith);
-    return new Promise((resolve, reject) => {
-      const id = ++this.seq;
-      const timer = timeoutMs > 0 ? setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`Codex app-server did not answer ${method} within ${Math.round(timeoutMs / 1000)} s.`));
-      }, timeoutMs) : undefined;
-      this.pending.set(id, { resolve, reject, timer });
-      this.write({ id, method, params });
-    });
-  }
-
-  notify(method: string, params: unknown): void {
-    this.write({ method, params });
-  }
-
-  private write(message: unknown): void {
-    if (this.closedWith) return;
-    try { this.child.stdin.write(JSON.stringify(message) + '\n'); } catch { /* the exit handler reports it */ }
-  }
-
-  fail(error: Error): void {
-    if (this.closedWith) return;
-    this.closedWith = error;
-    for (const waiting of this.pending.values()) { if (waiting.timer) clearTimeout(waiting.timer); waiting.reject(error); }
-    this.pending.clear();
-    this.onFailure(error);
-  }
-
-  get closed(): boolean { return this.closedWith !== undefined; }
+/**
+ * The run's settings as Codex config overrides, the same for `codex exec`
+ * and `codex app-server`; each adds its subcommand, its transport flags and
+ * the model its own way.
+ */
+export function codexConfigOverrides(run: CodingRun, knowledge?: CodingLease): string[] {
+  const args = ['-c', 'approval_policy="on-request"', '-c', 'approvals_reviewer="auto_review"', '-c', `sandbox_mode="${run.access ?? 'read-only'}"`];
+  if (run.effort) args.push('-c', `model_reasoning_effort=${JSON.stringify(run.effort)}`);
+  // Codex's own plan tool is switched off when the run has the TODO: one plan, not two.
+  if (run.todo) args.push('-c', CODEX_PLAN_OFF);
+  // The fixed TODO protocol goes to Codex as developer instructions: Codex
+  // puts them in a `developer` message ahead of the user's input, on a first
+  // run and on a resumed one (codex-cli 0.169). They replace a
+  // `developer_instructions` set in the user's own Codex config for this run;
+  // `-c` has no way to add to one.
+  if (knowledge?.developerInstructions) args.push('-c', `developer_instructions=${JSON.stringify(knowledge.developerInstructions)}`);
+  // Repository skills Codex would list by itself but the user has not approved.
+  args.push(...codexSkillOverrides(run));
+  if (knowledge?.url) args.push('-c', `mcp_servers.${KNOWLEDGE_MCP_NAME}={url=${JSON.stringify(knowledge.url)},bearer_token_env_var="${KNOWLEDGE_MCP_TOKEN_ENV}",enabled=true,required=true,startup_timeout_sec=30,tool_timeout_sec=${CODING_AGENT_CALL_TIMEOUT_MS / 1000},default_tools_approval_mode="approve"}`);
+  return args;
 }
 
 /** The `codex app-server` command line: the run's settings as config overrides. */
 export function codexAppServerArgs(run: CodingRun, knowledge?: CodingLease): string[] {
-  const args = ['app-server', '-c', 'approval_policy="on-request"', '-c', 'approvals_reviewer="auto_review"', '-c', `sandbox_mode="${run.access ?? 'read-only'}"`];
-  if (run.effort) args.push('-c', `model_reasoning_effort=${JSON.stringify(run.effort)}`);
-  if (run.todo) args.push('-c', CODEX_PLAN_OFF);
-  if (knowledge?.developerInstructions) args.push('-c', `developer_instructions=${JSON.stringify(knowledge.developerInstructions)}`);
-  args.push(...codexSkillOverrides(run));
-  if (knowledge?.url) args.push('-c', `mcp_servers.${KNOWLEDGE_MCP_NAME}={url=${JSON.stringify(knowledge.url)},bearer_token_env_var="${KNOWLEDGE_MCP_TOKEN_ENV}",enabled=true,required=true,startup_timeout_sec=30,tool_timeout_sec=${CODING_AGENT_CALL_TIMEOUT_MS / 1000},default_tools_approval_mode="approve"}`);
-  args.push('-c', `model=${JSON.stringify(run.model ?? DEFAULT_CODING_MODELS.codex)}`);
-  return args;
+  return ['app-server', ...codexConfigOverrides(run, knowledge), '-c', `model=${JSON.stringify(run.model ?? DEFAULT_CODING_MODELS.codex)}`];
 }
 
 /** A thread item's type as exec named it (`commandExecution` → `command_execution`), which the transcript knows. */
@@ -205,8 +143,15 @@ export async function runCodexAppServer(
     finish();
   };
 
-  const peer = new AppServerPeer(child, (method, params) => notification(method, params), (method, params) => serverRequest(method, params),
-    (error) => end(failure ? undefined : new Error(`${error.message}${stderr.trim() ? ` ${stderr.trim().slice(-2000)}` : ''}`)));
+  const peer = new CodexRpcPeer(child, {
+    onNotification: (method, params) => notification(method, params),
+    onRequest: (method, params) => serverRequest(method, params),
+    onFailure: (error) => end(failure ? undefined : new Error(`${error.message}${stderr.trim() ? ` ${stderr.trim().slice(-2000)}` : ''}`)),
+  });
+  // Without this a failed spawn (a working directory that is gone, no
+  // binary) is an uncaught exception, which takes the whole server down.
+  child.on('error', (error: NodeJS.ErrnoException) => peer.fail(new Error(`Could not start Codex (${error.code ?? error.message}).`)));
+  child.on('exit', (code, sig) => peer.fail(new Error(`Codex app-server exited (${code ?? sig}).`)));
 
   /** Messages whose turn/start failed once: tried again after the next turn, then handed back. */
   const retried = new Set<CodingInputItem>();
@@ -353,7 +298,9 @@ export async function runCodexAppServer(
   /** What Codex asks of us: approvals go to the user's permission handler; questions are declined. */
   const serverRequest = async (method: string, params: any): Promise<unknown> => {
     if (method === 'item/commandExecution/requestApproval' || method === 'execCommandApproval') {
-      const ok = await permission('command_execution', { command: params.command ?? params.command?.join?.(' '), cwd: params.cwd, reason: params.reason });
+      // The legacy execCommandApproval sends the command as an argv array.
+      const command = Array.isArray(params.command) ? params.command.join(' ') : params.command;
+      const ok = await permission('command_execution', { command, cwd: params.cwd, reason: params.reason });
       return { decision: ok ? 'accept' : 'decline' };
     }
     if (method === 'item/fileChange/requestApproval' || method === 'applyPatchApproval') {
@@ -389,8 +336,7 @@ export async function runCodexAppServer(
   };
 
   try {
-    await peer.request('initialize', { clientInfo: { name: 'syndatis-agent', version: '1.0.0' }, capabilities: {} }, 20_000);
-    peer.notify('initialized', {});
+    await peer.initialize(20_000);
     const threadParams = {
       cwd: run.projectDirectory, model: run.model ?? DEFAULT_CODING_MODELS.codex,
       sandbox: run.access ?? 'read-only', approvalPolicy: 'on-request',

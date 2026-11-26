@@ -74,8 +74,8 @@ export class DelegatingAgentHandler extends BaseAgentHandler {
         id: 'local-whisper-stt',
         name: 'Local Faster Whisper STT',
         provider: 'faster-whisper',
+        // The model path comes from WHISPER_MODEL_PATH, read where audio is transcribed.
         metadata: {
-          modelPath: process.env.WHISPER_MODEL_PATH || '/home/dev/whisper.cpp/models/ggml-large-v3-turbo-q5_0.bin',
           defaultLanguage: 'auto'
         }
       });
@@ -90,9 +90,8 @@ export class DelegatingAgentHandler extends BaseAgentHandler {
     next: NextFunction
   ): Promise<void> {
     try {
-      const { agentInstanceId } = req.params;
       const { parameters, attachments } = req.body;
-      const agent = this.getAgentInstance(typeof agentInstanceId === 'string' ? agentInstanceId : agentInstanceId[0]);
+      const agent = this.getAgentInstance(this.resolveInstanceId(req));
 
       if (!agent) {
         res.status(404).json({ error: "Agent instance not found." });

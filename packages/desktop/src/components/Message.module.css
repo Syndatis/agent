@@ -33,21 +33,6 @@
   border-bottom-left-radius: var(--radius-sm);
 }
 
-.system {
-  background-color: transparent;
-  color: var(--text-muted);
-  text-align: center;
-  font-size: var(--fs-sm);
-}
-
-.error {
-  background-color: var(--error-bg);
-  color: var(--error-text);
-  border: 1px solid var(--error-border);
-  text-align: left;
-  font-weight: 600;
-}
-
 .messageText {
   /* Keep markdown layout neutral; no heavy theming */
   max-width: 100%;
@@ -111,8 +96,9 @@
 }
 
 .messageText a {
-  color: var(--primary);
+  color: var(--primary-dark);
   text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .messageText > :first-child {
@@ -179,26 +165,6 @@
 .tableWrapper {
   overflow-x: auto;
   max-width: 100%;
-}
-
-.actionsContainer {
-  margin-top: 10px;
-  display: flex;
-  gap: 8px;
-}
-
-.actionButton {
-  padding: 5px 12px;
-  border: none;
-  background-color: var(--primary);
-  color: #ffffff;
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-base);
-  cursor: pointer;
-}
-
-.actionButton:hover {
-  background-color: var(--primary-dark);
 }
 
 /* Thinking block — quiet, collapsible reasoning trace */
@@ -276,8 +242,7 @@
 }
 
 /* Accessibility improvements */
-.thinkingHeader:focus,
-.actionButton:focus {
+.thinkingHeader:focus {
   outline: 2px solid var(--primary);
   outline-offset: 2px;
 }

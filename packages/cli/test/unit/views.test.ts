@@ -1,3 +1,4 @@
+import type { DiskStatus } from '@syndatis-agent/api-client';
 import type { DashboardData, DashboardTask } from '@syndatis-agent/session-view';
 import chalk from 'chalk';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -14,7 +15,6 @@ import {
   formatNativeDefault,
   resolveDashboardTask,
 } from '../../src/lib/views';
-import type { DiskStatus } from '../../src/lib/wire-types';
 
 beforeAll(() => {
   chalk.level = 0;
@@ -144,6 +144,7 @@ describe('hardware queue and connections', () => {
     expect(text).toContain('held by "LTX run" sess_a for 1 h 7 min · bench');
     expect(text).toContain('waiting #1: "Tests" sess_b for 2 min');
     expect(text).toMatch(/npu .*\n {2}free/);
+    expect(formatHardwareQueue([])).toBe('Nothing has been queued for a resource since the server started.\n');
   });
 
   it('says what the default native connection is and why', () => {
@@ -154,7 +155,7 @@ describe('hardware queue and connections', () => {
   it('waits for a new boot id after a restart', async () => {
     const boots = ['old', 'old', 'new'];
     const client = { getHealth: async () => ({ status: 'ok', bootId: boots.shift() }) };
-    await expect(waitForNewBoot(client, 'old', 1_000, 1)).resolves.toBe('new');
+    await expect(waitForNewBoot(client, 'old', 1_000, 1)).resolves.toMatchObject({ bootId: 'new' });
     await expect(waitForNewBoot({ getHealth: async () => ({ status: 'ok', bootId: 'old' }) }, 'old', 20, 5)).rejects.toThrow('did not come back');
   });
 });

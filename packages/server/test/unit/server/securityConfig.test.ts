@@ -1,5 +1,11 @@
+import cors from 'cors';
+import express from 'express';
+import request from 'supertest';
+
 import {
+  corsOptions,
   createCorsOriginPolicy,
+  isTrustedOrigin,
   resolveServerHost,
   resolveSessionSecret,
   resolveTrustProxy,
@@ -54,5 +60,30 @@ describe('server security configuration', () => {
     await expect(allowsOrigin('https://trusted.example', env)).resolves.toBe(true);
     await expect(allowsOrigin('tauri://localhost', env)).resolves.toBe(true);
     await expect(allowsOrigin(undefined, env)).resolves.toBe(true);
+  });
+
+  test('lets the Tauri shell send the provider key header to model discovery', async () => {
+    const app = express();
+    app.use(cors(corsOptions({ NODE_ENV: 'test' })));
+    app.get('/api/models/openai', (_req, res) => res.json({ models: [] }));
+    const preflight = await request(app)
+      .options('/api/models/openai')
+      .set('Origin', 'tauri://localhost')
+      .set('Access-Control-Request-Method', 'GET')
+      .set('Access-Control-Request-Headers', 'x-api-key,x-provider-api-key');
+    expect(preflight.headers['access-control-allow-origin']).toBe('tauri://localhost');
+    expect(preflight.headers['access-control-allow-headers']).toMatch(/x-provider-api-key/);
+
+    const stranger = await request(app)
+      .options('/api/models/openai')
+      .set('Origin', 'http://127.0.0.1:8000')
+      .set('Access-Control-Request-Method', 'POST');
+    expect(stranger.headers['access-control-allow-origin']).toBeUndefined();
+  });
+
+  test('names the trusted cross-origin callers', () => {
+    expect(isTrustedOrigin('tauri://localhost', {})).toBe(true);
+    expect(isTrustedOrigin('https://app.example.com/', { CORS_ALLOWED_ORIGINS: 'https://app.example.com' })).toBe(true);
+    expect(isTrustedOrigin('http://127.0.0.1:8000', {})).toBe(false);
   });
 });

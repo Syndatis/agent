@@ -62,6 +62,7 @@ test.each([
     process.stdout.write(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:prompt}})+'\\n');
     process.stdout.write(JSON.stringify({type:'turn.completed'})+'\\n');
   });`);
+  vi.stubEnv('SYNDATIS_CODEX_GPU_INSTRUCTIONS', '1');
   const events: Array<{ type: string; data: { content?: string } }> = [];
   const prompt = 'Read the authorized host over SSH. Do not change either machine. Stop if review denies access.';
   await runCodingAgent({ ...run, access, providerSessionId, prompt }, (e) => events.push(e as never),
@@ -75,6 +76,19 @@ test.each([
   // The sandbox has no /dev/kfd: GPU commands escalate rather than conclude the machine has no GPU.
   expect(input).toContain('/dev/kfd and /dev/dri do not exist inside it');
   expect(input.endsWith(`User assignment:\n${prompt}`)).toBe(true);
+});
+
+test('the GPU paragraph is left out where it does not apply', async () => {
+  binary(`let prompt=''; process.stdin.on('data', b=>prompt+=b); process.stdin.on('end', ()=>{
+    process.stdout.write(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:prompt}})+'\\n');
+    process.stdout.write(JSON.stringify({type:'turn.completed'})+'\\n');
+  });`);
+  vi.stubEnv('SYNDATIS_CODEX_GPU_INSTRUCTIONS', '0');
+  const events: Array<{ type: string; data: { content?: string } }> = [];
+  await runCodingAgent({ ...run, prompt: 'Summarise the README.' }, (e) => events.push(e as never), async () => false, new AbortController().signal);
+  const input = events.find((e) => e.type === 'message_assistant')!.data.content!;
+  expect(input).toContain('Desktop-managed remote connections are not automatically attached');
+  expect(input).not.toContain('/dev/kfd');
 });
 
 test("the user's rules head Codex's input, before the knowledge instructions", async () => {

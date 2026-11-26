@@ -8,12 +8,18 @@
  */
 import { randomUUID } from 'node:crypto';
 
+import { conflictError, invalidInput, notFoundError } from '../client-error.js';
+
 import { MetadataCachingStore } from './MetadataCache.js';
 import { SKILL_FILE_TYPE, SKILL_TYPE, skillMetadata, skillSearchText } from './skill-format.js';
 import {
-  checkClaimContent,
+  checkClaimFields,
   DEFAULT_SUBTYPE,
+  filingKey,
+  INTERNAL_TYPES,
   KNOWLEDGE_TYPES,
+  LIVE_STATUSES,
+  NON_CLAIM_TYPES,
   RECORD_TYPE,
   recordHint,
   resolveAgentType,
@@ -41,32 +47,29 @@ import type {
   RelatedEntry,
   ScopeSummary,
   ScopeVisibility,
+  StoreEmbeddingDef,
   StoreObject,
+  StoreObjectTypeDef,
   StorePropertyDef,
   StoreRelation,
+  StoreRelationTypeDef,
 } from './types.js';
 
 /**
  * The scoped schema. Grizabella creates an object type once and cannot add a
- * column to it later, so giving entries a scope meant a new type — and a
- * migration, since the old one holds knowledge worth keeping. Everything
- * written before scopes existed migrates in as `global`, which is what it
- * effectively was.
+ * column to it later, so the schema that gave entries a scope is a type of
+ * its own, `V2`; the names stay as they are, since a store holds them.
  */
 export const KNOWLEDGE_OBJECT_TYPE = 'KnowledgeEntryV2';
 export const KNOWLEDGE_EMBEDDING = 'KnowledgeEntryV2_search';
 export const SUPERSEDES_RELATION = 'SUPERSEDES_V2';
 export const CONFLICTS_WITH_RELATION = 'CONFLICTS_WITH_V2';
-/** The pre-scope schema, read once to migrate it and never written to again. */
-export const KNOWLEDGE_OBJECT_TYPE_V1 = 'KnowledgeEntry';
-export const SUPERSEDES_RELATION_V1 = 'SUPERSEDES';
-export const CONFLICTS_WITH_RELATION_V1 = 'CONFLICTS_WITH';
 /** Grizabella's own default; changing it later invalidates every stored vector. */
 export const DEFAULT_EMBEDDING_MODEL = 'huggingface/mixedbread-ai/mxbai-embed-large-v1';
 
 /**
- * Calibrated on the live base (2026-10-21, mxbai-embed-large-v1, 4,800
- * vectors): the best hit for a question the base can answer sat at relevance
+ * Calibrated for mxbai-embed-large-v1 on a base of a few thousand entries:
+ * the best hit for a question the base can answer sits at relevance
  * 0.77–0.88, for an unrelated one (cooking, tax law, election statistics) at
  * 0.53–0.67; within an answer, hits past ~0.74 stop being about the subject.
  * The engine stores every vector at norm 17.42 and searches by squared L2, so
@@ -76,39 +79,11 @@ export const DEFAULT_MIN_RELEVANCE = 0.74;
 export const DEFAULT_SIMILARITY_SCALE = 607.15;
 
 /**
- * The activity log: what sessions did and when, filed as
- * `activity-log/<projectId>/<taskId>`. A record, not a claim — so an agent's
- * untyped query, the topic index and consolidation leave it out (it would
- * crowd claims out of every answer, and a hundred entries on one task are a
- * log, not a conflict). Asking for the type, or the owner's view, shows it.
- */
-export const ACTIVITY_LOG_TYPE = 'activity-log';
-
-/**
- * Guidelines: standing instructions for delegated work ("in an optimization
- * run, test only the kernels the change touches"), added to a subagent's
- * instruction when they fit it (agents/delegation-guidelines). Instructions,
- * not claims — kept out of the same places as the activity log.
- */
-export const GUIDELINE_TYPE = 'guideline';
-
-/**
- * The types that are not claims: untyped queries, the topic index and
- * consolidation skip them. Records (taxonomy.RECORD_TYPE) are among them: a
- * campaign's dated measurements are a log of one moment each, not claims to
- * crowd answers with or to group as conflicts.
- */
-const NON_CLAIM_TYPES = new Set([ACTIVITY_LOG_TYPE, GUIDELINE_TYPE, RECORD_TYPE, SKILL_TYPE, SKILL_FILE_TYPE]);
-
-/** Types written only by their own tools, never compared with what an agent files through kb_add. */
-const INTERNAL_TYPES = new Set([ACTIVITY_LOG_TYPE, GUIDELINE_TYPE, SKILL_TYPE, SKILL_FILE_TYPE]);
-
-/**
  * Whether a read that did not name a type should skip the non-claim types
  * (the activity log, guidelines, records). The owner's view shows everything;
  * `includeRecords` lets records through with the claims.
  */
-export function hidesActivity(
+function hidesActivity(
   query: { type?: string; includeAllScopes?: boolean; includeRecords?: boolean },
 ): (entry: Pick<KnowledgeEntry, 'type'>) => boolean {
   if (query.type?.trim() || query.includeAllScopes) return () => true;
@@ -123,7 +98,7 @@ export function isClaim(entry: Pick<KnowledgeEntry, 'type'>): boolean {
 
 const CONFIDENCES: KnowledgeConfidence[] = ['verified', 'likely', 'unverified'];
 const SCOPES: KnowledgeScope[] = ['global', 'project', 'task'];
-const LIVE: KnowledgeStatus[] = ['active', 'conflict'];
+const LIVE = LIVE_STATUSES;
 const DEFAULT_QUERY_LIMIT = 8;
 const MAX_QUERY_LIMIT = 50;
 /** What the user's own view may pull back; see `KnowledgeQuery.includeAllScopes`. */
@@ -134,14 +109,14 @@ const NEAR_DUPLICATE_NEIGHBOURS = 3;
 /** Topic groups a survey returns with their entries; the rest are counted. */
 const MAX_CONFLICT_GROUPS = 40;
 /**
- * .synagent/artifacts/kb-audit-2026-11-14/report.md, section 5, measured
- * 42 ancestor nodes and 357 merge revisions. 64 reads cover that depth with
- * headroom; 128 is the hard
- * work ceiling. kb_get separately fits serialized answers below the bridge's
- * 40,000-character cap, since metadata and relation reasons have no size bound.
+ * Entries read by one provenance walk. A long-lived claim that has been merged
+ * and corrected many times reaches a few dozen ancestors; 64 reads cover that
+ * with headroom, and 128 is the hard ceiling. kb_get separately fits its
+ * answers below the bridge's 40,000-character cap, since metadata and
+ * relation reasons have no size bound.
  */
-export const DEFAULT_HISTORY_NODES = 64;
-export const MAX_HISTORY_NODES = 128;
+const DEFAULT_HISTORY_NODES = 64;
+const MAX_HISTORY_NODES = 128;
 
 /**
  * Grizabella's vector table holds only the embedding, not the object's
@@ -155,23 +130,73 @@ const SUPERSEDED_SEARCH_TEXT = '[superseded]';
 
 /**
  * The duplicate probe on an agent's kb_add, in the relevance units kb_query
- * reports. Measured on the live base (2026-10-24, 80 kb_adds re-asked through
- * /api/knowledge/entries, i.e. KnowledgeBase.query with the same scale): 14
- * had an older entry at 0.92 or above, mostly the same claim twice; 43 at
- * 0.85 or above, mostly successive measurements of one campaign. The first
- * are refused, the second accepted with the neighbours named.
+ * reports. An older entry at 0.92 or above is almost always the same claim
+ * written twice, and the write is refused; from 0.85 it is mostly another
+ * measurement of the same campaign, and the write is accepted with the
+ * neighbours named.
  */
-export const DUPLICATE_RELEVANCE = 0.92;
-export const RELATED_RELEVANCE = 0.85;
+const DUPLICATE_RELEVANCE = 0.92;
+const RELATED_RELEVANCE = 0.85;
 /**
  * The probe asks with the first 400 characters of title + content, the shape
  * the thresholds above were measured with; asked another way, the scores move
  * and the thresholds no longer mean what was measured.
  */
-export const DUPLICATE_PROBE_CHARS = 400;
+const DUPLICATE_PROBE_CHARS = 400;
 const DUPLICATE_PROBE_LIMIT = 5;
 /** An override's `difference` has to say something; "different" does not. */
 const MIN_DIFFERENCE_CHARS = 20;
+
+const textProperty = (name: string, extra: Partial<StorePropertyDef> = {}): StorePropertyDef => ({
+  name,
+  data_type: 'TEXT',
+  is_nullable: true,
+  ...extra,
+});
+
+const OBJECT_TYPE_DEFINITION: StoreObjectTypeDef = {
+  name: KNOWLEDGE_OBJECT_TYPE,
+  description: 'A claim the agents established, filed by type / subtype / topic.',
+  properties: [
+    textProperty('type', { is_nullable: false, is_indexed: true }),
+    textProperty('subtype', { is_nullable: false, is_indexed: true }),
+    textProperty('topic', { is_nullable: false, is_indexed: true }),
+    textProperty('title', { is_nullable: false }),
+    textProperty('content', { is_nullable: false }),
+    textProperty('search_text', { is_nullable: false, description: 'title + content, what the embedding is built from' }),
+    textProperty('evidence'),
+    textProperty('confidence', { is_nullable: false }),
+    textProperty('status', { is_nullable: false, is_indexed: true }),
+    textProperty('conflict_note'),
+    textProperty('tags'),
+    textProperty('origin'),
+    textProperty('scope', { is_nullable: false, is_indexed: true, description: "'global' | 'project' | 'task'" }),
+    textProperty('scope_id', { is_indexed: true, description: 'project id or task id; empty for global' }),
+    textProperty('working_directory', { description: 'where it was learned — provenance, not scope' }),
+    { name: 'version', data_type: 'INTEGER', is_nullable: false },
+    textProperty('superseded_by'),
+    textProperty('note'),
+    textProperty('created_at', { is_nullable: false }),
+    textProperty('updated_at', { is_nullable: false }),
+  ],
+};
+
+const RELATION_TYPE_DEFINITIONS: StoreRelationTypeDef[] = [
+  {
+    name: SUPERSEDES_RELATION,
+    description: 'The source entry replaces the target entry.',
+    source_object_type_names: [KNOWLEDGE_OBJECT_TYPE],
+    target_object_type_names: [KNOWLEDGE_OBJECT_TYPE],
+    properties: [textProperty('reason')],
+  },
+  {
+    name: CONFLICTS_WITH_RELATION,
+    description: 'The source (a consolidated conflict entry) carries the target as one unsettled position.',
+    source_object_type_names: [KNOWLEDGE_OBJECT_TYPE],
+    target_object_type_names: [KNOWLEDGE_OBJECT_TYPE],
+    properties: [textProperty('note')],
+  },
+];
 
 export interface KnowledgeBaseOptions {
   embeddingModel?: string;
@@ -181,6 +206,14 @@ export interface KnowledgeBaseOptions {
 
 /** The widest a relevance-gated search looks before giving up on finding more. */
 const MAX_SIMILAR_FETCH = 800;
+/** How long a failed semantic search keeps the base on keyword matching before it is tried again. */
+const SIMILARITY_RETRY_MS = 5 * 60_000;
+/**
+ * Rows a keyword fallback reads per scope and status: it ranks by word
+ * overlap, so it needs the text, and without a bound one question would
+ * read every row of the base.
+ */
+const MAX_KEYWORD_SCAN = 1_000;
 
 export interface ResolveInput {
   winnerId: string;
@@ -212,9 +245,16 @@ export interface FlagConflictInput {
 
 export class KnowledgeBase {
   private schemaReady: Promise<void> | null = null;
-  /** A failed semantic search falls back until the engine connection changes. */
+  /**
+   * A failed semantic search falls back to keyword matching until the engine
+   * connection changes or SIMILARITY_RETRY_MS have passed. A transient
+   * failure (a timeout, a locked database) does not set it.
+   */
   private similarityUnavailable = false;
   private similarityFailureEpoch: number | undefined;
+  private similarityRetryAt = 0;
+  /** Creating an embedding definition the store turned out to lack; reset when it fails, so a later search tries again. */
+  private embeddingRepair: Promise<boolean> | null = null;
   /** Every write goes through it, which is what keeps the topic index current without re-reading the base. */
   private readonly store: MetadataCachingStore;
 
@@ -230,13 +270,70 @@ export class KnowledgeBase {
   }
 
   private canSearchByMeaning(): boolean {
-    if (this.similarityUnavailable && this.store.connectionEpoch() !== this.similarityFailureEpoch) {
+    if (
+      this.similarityUnavailable &&
+      (this.store.connectionEpoch() !== this.similarityFailureEpoch || Date.now() >= this.similarityRetryAt)
+    ) {
       this.similarityUnavailable = false;
     }
     return !this.similarityUnavailable;
   }
 
-  /** Create the object type, relation types and embedding once per store. */
+  /** A semantic search failed: this question falls back, and unless the failure was transient, so do the next ones for a while. */
+  private similarityFailed(err: unknown): void {
+    const message = err instanceof Error ? err.message : String(err);
+    const transient = isTransientStoreError(message);
+    console.warn(
+      `[knowledge-base] semantic search failed${transient ? '' : ', falling back to keyword matching for a while'}: ${message}`,
+    );
+    if (transient) return;
+    this.similarityUnavailable = true;
+    this.similarityFailureEpoch = this.store.connectionEpoch();
+    this.similarityRetryAt = Date.now() + SIMILARITY_RETRY_MS;
+  }
+
+  /**
+   * The store's nearest objects to a text. A store found to lack the
+   * embedding definition (a first start that failed after creating the
+   * object type) is given it, and asked once more.
+   */
+  private async findSimilar(text: string, limit: number): Promise<StoreObject[]> {
+    try {
+      return await this.store.findSimilar(KNOWLEDGE_EMBEDDING, text, limit);
+    } catch (err) {
+      if (!isMissingEmbedding(err) || !(await this.repairEmbedding())) throw err;
+      return this.store.findSimilar(KNOWLEDGE_EMBEDDING, text, limit);
+    }
+  }
+
+  private repairEmbedding(): Promise<boolean> {
+    this.embeddingRepair ??= this.store.createEmbeddingDefinition(this.embeddingDefinition()).then(
+      () => {
+        console.warn(
+          `[knowledge-base] created the missing embedding definition ${KNOWLEDGE_EMBEDDING}; ` +
+          'entries are searchable by meaning once they are written again.',
+        );
+        return true;
+      },
+      (err: unknown) => {
+        this.embeddingRepair = null;
+        console.warn(
+          `[knowledge-base] could not create the embedding definition ${KNOWLEDGE_EMBEDDING}: ` +
+          `${err instanceof Error ? err.message : String(err)}`,
+        );
+        return false;
+      },
+    );
+    return this.embeddingRepair;
+  }
+
+  /**
+   * Create what the schema lacks: the object type, the relation types and the
+   * embedding definition. Each start checks the relation types again, so a
+   * first start cut short after the object type is finished by the next one;
+   * an embedding definition cannot be listed, so a missing one is created
+   * when a search finds it missing.
+   */
   async ensureSchema(): Promise<void> {
     if (!this.schemaReady) {
       this.schemaReady = this.createSchema().catch((err) => {
@@ -249,133 +346,33 @@ export class KnowledgeBase {
 
   private async createSchema(): Promise<void> {
     const types = await this.store.listObjectTypes();
-    if (!types.includes(KNOWLEDGE_OBJECT_TYPE)) await this.createTypes();
-    // Idempotent and resumable: it skips what is already across, so a
-    // migration cut short half way finishes on the next start.
-    if (types.includes(KNOWLEDGE_OBJECT_TYPE_V1)) await this.migrateFromV1();
+    const fresh = !types.includes(KNOWLEDGE_OBJECT_TYPE);
+    if (fresh) await this.store.createObjectType(OBJECT_TYPE_DEFINITION);
+    await this.ensureRelationTypes();
+    if (fresh) await this.store.createEmbeddingDefinition(this.embeddingDefinition());
   }
 
-  private async createTypes(): Promise<void> {
-    const text = (name: string, extra: Partial<StorePropertyDef> = {}): StorePropertyDef => ({
-      name,
-      data_type: 'TEXT',
-      is_nullable: true,
-      ...extra,
-    });
-    await this.store.createObjectType({
-      name: KNOWLEDGE_OBJECT_TYPE,
-      description: 'A claim the agents established, filed by type / subtype / topic.',
-      properties: [
-        text('type', { is_nullable: false, is_indexed: true }),
-        text('subtype', { is_nullable: false, is_indexed: true }),
-        text('topic', { is_nullable: false, is_indexed: true }),
-        text('title', { is_nullable: false }),
-        text('content', { is_nullable: false }),
-        text('search_text', { is_nullable: false, description: 'title + content, what the embedding is built from' }),
-        text('evidence'),
-        text('confidence', { is_nullable: false }),
-        text('status', { is_nullable: false, is_indexed: true }),
-        text('conflict_note'),
-        text('tags'),
-        text('origin'),
-        text('scope', { is_nullable: false, is_indexed: true, description: "'global' | 'project' | 'task'" }),
-        text('scope_id', { is_indexed: true, description: 'project id or task id; empty for global' }),
-        text('working_directory', { description: 'where it was learned — provenance, not scope' }),
-        { name: 'version', data_type: 'INTEGER', is_nullable: false },
-        text('superseded_by'),
-        text('note'),
-        text('created_at', { is_nullable: false }),
-        text('updated_at', { is_nullable: false }),
-      ],
-    });
-    await this.store.createRelationType({
-      name: SUPERSEDES_RELATION,
-      description: 'The source entry replaces the target entry.',
-      source_object_type_names: [KNOWLEDGE_OBJECT_TYPE],
-      target_object_type_names: [KNOWLEDGE_OBJECT_TYPE],
-      properties: [text('reason')],
-    });
-    await this.store.createRelationType({
-      name: CONFLICTS_WITH_RELATION,
-      description: 'The source (a consolidated conflict entry) carries the target as one unsettled position.',
-      source_object_type_names: [KNOWLEDGE_OBJECT_TYPE],
-      target_object_type_names: [KNOWLEDGE_OBJECT_TYPE],
-      properties: [text('note')],
-    });
-    await this.store.createEmbeddingDefinition({
+  private async ensureRelationTypes(): Promise<void> {
+    const known = await this.store.listRelationTypes?.().catch(() => undefined);
+    for (const def of RELATION_TYPE_DEFINITIONS) {
+      if (known?.includes(def.name)) continue;
+      try {
+        await this.store.createRelationType(def);
+      } catch (err) {
+        // Another process created it first, or the store could not list them.
+        if (!/already exists/i.test(err instanceof Error ? err.message : String(err))) throw err;
+      }
+    }
+  }
+
+  private embeddingDefinition(): StoreEmbeddingDef {
+    return {
       name: KNOWLEDGE_EMBEDDING,
       object_type_name: KNOWLEDGE_OBJECT_TYPE,
       source_property_name: 'search_text',
       embedding_model: this.options.embeddingModel ?? DEFAULT_EMBEDDING_MODEL,
       description: 'Semantic index over title + content.',
-    });
-  }
-
-  /**
-   * Copy the pre-scope entries in as global knowledge, with their history
-   * links. Best-effort per entry: one unreadable row (or a graph tier that is
-   * down) must not stop the rest from coming across, because the alternative
-   * is a base that looks empty.
-   */
-  private async migrateFromV1(): Promise<void> {
-    const legacy = await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE_V1, {});
-    if (legacy.length === 0) return;
-    // The metadata cache's first read, which the topic index needs anyway: the
-    // full fetch this used to make ran on every start while V1 rows remain.
-    const present = new Set((await this.store.metadata()).keys());
-    let copied = 0;
-    let failed = 0;
-    for (const obj of legacy) {
-      if (present.has(String(obj.id))) continue;
-      try {
-        const entry: KnowledgeEntry = {
-          ...fromObject(obj),
-          scope: 'global',
-          scopeId: undefined,
-          // V1 called it `project`, and it always meant the directory.
-          workingDirectory: optionalText(strProp(obj, 'project')),
-        };
-        await this.store.upsertObject(toObject(entry));
-        copied += 1;
-      } catch (err) {
-        failed += 1;
-        console.warn(
-          `[knowledge-base] could not migrate entry ${obj.id}: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
-    }
-    if (copied === 0 && failed === 0) return;
-    console.warn(
-      `[knowledge-base] migrated ${copied} pre-scope entr${copied === 1 ? 'y' : 'ies'} as global` +
-      `${failed > 0 ? `; ${failed} could not be read` : ''}.`,
-    );
-    for (const obj of legacy) {
-      if (present.has(String(obj.id))) continue;
-      await this.migrateRelations(String(obj.id));
-    }
-  }
-
-  /** Carry one entry's history links into the scoped relation types. */
-  private async migrateRelations(id: string): Promise<void> {
-    const pairs: Array<[string, string]> = [
-      [SUPERSEDES_RELATION_V1, SUPERSEDES_RELATION],
-      [CONFLICTS_WITH_RELATION_V1, CONFLICTS_WITH_RELATION],
-    ];
-    for (const [from, to] of pairs) {
-      try {
-        const relations = await this.store.findRelations({
-          relationType: from,
-          sourceId: id,
-          objectType: KNOWLEDGE_OBJECT_TYPE_V1,
-        });
-        for (const r of relations) {
-          await this.store.addRelation({ ...r, id: randomUUID(), relation_type_name: to });
-        }
-      } catch {
-        // History links are secondary; the claims themselves are already across.
-        return;
-      }
-    }
+    };
   }
 
   // ---- reading -------------------------------------------------------------
@@ -509,8 +506,10 @@ export class KnowledgeBase {
     if (query.scopeId?.trim()) filter.scope_id = query.scopeId.trim();
     const scoped = scopeFilter(query);
     const shown = hidesActivity(query);
-    const visible = (e: KnowledgeEntry) => scoped(e) && shown(e) && (!query.ownOnly || e.scope !== 'global');
-    const statuses: KnowledgeStatus[] = query.includeSuperseded ? ['active', 'conflict', 'superseded'] : LIVE;
+    const inWindow = (e: KnowledgeEntry) => (!query.createdFrom || e.createdAt >= query.createdFrom)
+      && (!query.createdTo || e.createdAt <= query.createdTo) && (!query.tag || e.tags.includes(query.tag));
+    const visible = (e: KnowledgeEntry) => scoped(e) && shown(e) && (!query.ownOnly || e.scope !== 'global') && inWindow(e);
+    const statuses: readonly KnowledgeStatus[] = query.includeSuperseded ? ['active', 'conflict', 'superseded'] : LIVE;
 
     if (query.text?.trim()) {
       const text = query.text.trim();
@@ -521,15 +520,10 @@ export class KnowledgeBase {
           // A store without a working similarity search (an older engine, a
           // missing embedding model) still holds the entries: fall back to
           // word overlap so a question is never answered with nothing.
-          this.similarityUnavailable = true;
-          this.similarityFailureEpoch = this.store.connectionEpoch();
-          console.warn(
-            `[knowledge-base] semantic search unavailable, falling back to keyword matching: ` +
-            `${err instanceof Error ? err.message : String(err)}`,
-          );
+          this.similarityFailed(err);
         }
       }
-      const objects = await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, filter);
+      const objects = await this.keywordCandidates(query, filter, statuses);
       return objects
         .map(fromObject)
         .filter((e) => visible(e) && statuses.includes(e.status))
@@ -540,8 +534,8 @@ export class KnowledgeBase {
         .map(({ e }) => e);
     }
 
-    // The reader's own knowledge with no other filter used to be a fetch of
-    // every row; it is two equality reads.
+    // The reader's own knowledge with no other filter is two equality reads,
+    // not a fetch of every row.
     const objects = query.ownOnly && Object.keys(filter).length === 0
       ? await this.ownObjects(query.visibleTo)
       : await this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, filter);
@@ -550,6 +544,30 @@ export class KnowledgeBase {
       .filter((e) => visible(e) && statuses.includes(e.status))
       .sort(byRecency)
       .slice(0, limit);
+  }
+
+  /**
+   * The rows a keyword fallback ranks: the statuses asked for, in the scopes
+   * the reader can see (or the one the query names), at most MAX_KEYWORD_SCAN
+   * per scope and status.
+   */
+  private async keywordCandidates(
+    query: KnowledgeQuery,
+    filter: Record<string, string>,
+    statuses: readonly KnowledgeStatus[],
+  ): Promise<StoreObject[]> {
+    const wheres: Array<Record<string, string>> = [];
+    if (filter.scope || filter.scope_id || query.includeAllScopes) {
+      wheres.push({});
+    } else {
+      if (!query.ownOnly) wheres.push({ scope: 'global' });
+      if (query.visibleTo?.projectId) wheres.push({ scope: 'project', scope_id: query.visibleTo.projectId });
+      if (query.visibleTo?.taskId) wheres.push({ scope: 'task', scope_id: query.visibleTo.taskId });
+    }
+    const reads = wheres.flatMap((where) =>
+      statuses.map((status) => this.store.findObjects(KNOWLEDGE_OBJECT_TYPE, { ...filter, ...where, status }, MAX_KEYWORD_SCAN)),
+    );
+    return (await Promise.all(reads)).flat();
   }
 
   /** The rows filed under the reader's own project and task. */
@@ -577,7 +595,7 @@ export class KnowledgeBase {
     const scale = this.options.similarityScale ?? DEFAULT_SIMILARITY_SCALE;
     let fetch = Math.min(limit * SIMILARITY_OVERFETCH + SIMILARITY_OVERFETCH_FLOOR, MAX_QUERY_LIMIT * SIMILARITY_OVERFETCH);
     for (;;) {
-      const candidates = (await this.store.findSimilar(KNOWLEDGE_EMBEDDING, text, fetch)).map((o) => withRelevance(o, scale));
+      const candidates = (await this.findSimilar(text, fetch)).map((o) => withRelevance(o, scale));
       const kept = candidates.filter((e) => keep(e) && (minRelevance === undefined || e.relevance === undefined || e.relevance >= minRelevance));
       const farthest = candidates.at(-1)?.relevance;
       const done = minRelevance === undefined
@@ -717,9 +735,9 @@ export class KnowledgeBase {
   // ---- writing -------------------------------------------------------------
 
   /**
-   * File an entry as given. The owner's API, the internal writers (activity
-   * log, guidelines, merges) and the migration come in here; an agent's
-   * kb_add goes through {@link addChecked}.
+   * File an entry as given. The owner's API and the internal writers
+   * (activity log, guidelines, merges) come in here; an agent's kb_add goes
+   * through {@link addChecked}.
    */
   async add(input: NewKnowledgeEntry): Promise<KnowledgeEntry> {
     await this.ensureSchema();
@@ -754,10 +772,8 @@ export class KnowledgeBase {
    * unless the writer names that entry and says how the new claim differs,
    * which is recorded on the new one. A record that close is named in a hint
    * instead. Entries close but not that close are named in the answer, and
-   * so is an existing topic the new one nearly matches.
-   *
-   * Over half of the claims written in the two weeks to 2026-10-24 had an
-   * older entry at relevance 0.85 or above, and nothing told the writer.
+   * so is an existing topic the new one nearly matches: without that, agents
+   * file the same claim again and again without being told.
    */
   async addChecked(input: NewKnowledgeEntry, options: AgentWriteOptions = {}): Promise<AgentAddResult> {
     await this.ensureSchema();
@@ -765,12 +781,12 @@ export class KnowledgeBase {
     const topic = normaliseKey(input.topic, 'topic');
     const title = requireText(input.title, 'title');
     const content = requireText(input.content, 'content');
-    checkClaimContent(content);
+    checkClaimFields({ title, content, evidence: input.evidence });
 
     const near = await this.nearEntries(title, content, options.visibleTo);
     // A record is hidden from an untyped question, so the writer may never
     // have seen one this close: it is named in the answer, and only a claim
-    // refuses. 11 refusals in the week to 2026-11-01 named a record.
+    // refuses.
     const close = near.filter((e) => e.relevance >= DUPLICATE_RELEVANCE);
     const duplicates = close.filter((e) => e.type !== RECORD_TYPE);
     const records = close.filter((e) => e.type === RECORD_TYPE);
@@ -842,7 +858,7 @@ export class KnowledgeBase {
       next.type = resolved.type;
       if (resolved.asked !== resolved.type) hints.push(`Filed as type '${resolved.type}' (you passed '${resolved.asked}').`);
     }
-    if (changes.content !== undefined) checkClaimContent(changes.content);
+    checkClaimFields({ title: changes.title, content: changes.content, evidence: changes.evidence });
     if (changes.topic !== undefined) {
       const topicHint = await this.topicSuggestion(normaliseKey(changes.topic, 'topic'), options.visibleTo);
       if (topicHint) hints.push(topicHint);
@@ -875,7 +891,7 @@ export class KnowledgeBase {
     }
   }
 
-  /** "Did you mean `strix-llama.cpp` (27 entries)?" for a topic new to the writer that nearly matches one on file. */
+  /** "Did you mean `rocm-llama.cpp` (27 entries)?" for a topic new to the writer that nearly matches one on file. */
   private async topicSuggestion(topic: string, visibleTo: ScopeVisibility | undefined): Promise<string | undefined> {
     let known: KnowledgeTopic[];
     try {
@@ -901,9 +917,9 @@ export class KnowledgeBase {
   async update(id: string, changes: KnowledgeEntryChanges, reason: string, origin?: string): Promise<KnowledgeEntry> {
     await this.ensureSchema();
     const old = await this.get(id);
-    if (!old) throw new Error(`No knowledge entry with id ${id}.`);
+    if (!old) throw notFoundError(`No knowledge entry with id ${id}.`);
     if (old.status === 'superseded') {
-      throw new Error(
+      throw conflictError(
         `Entry ${id} is superseded${old.supersededBy ? ` by ${old.supersededBy}` : ''}; update the current version instead.`,
       );
     }
@@ -941,7 +957,7 @@ export class KnowledgeBase {
   async retire(id: string, reason: string): Promise<KnowledgeEntry> {
     await this.ensureSchema();
     const entry = await this.get(id);
-    if (!entry) throw new Error(`No knowledge entry with id ${id}.`);
+    if (!entry) throw notFoundError(`No knowledge entry with id ${id}.`);
     if (entry.status === 'superseded') return entry;
     const retired: KnowledgeEntry = {
       ...entry,
@@ -962,9 +978,8 @@ export class KnowledgeBase {
    * under different topics (the same fact recorded twice under two names).
    *
    * Grouping needs only where entries are filed, so it works from the
-   * metadata and reads in full only the entries it returns or probes with.
-   * It used to fetch every row of the base, text and history included: 36 MB
-   * per call by October 2026.
+   * metadata and reads in full only the entries it returns or probes with,
+   * never every row of the base.
    */
   async findConflictCandidates(
     scope: { type?: string; subtype?: string; topic?: string; scope?: KnowledgeScope; visibleTo?: ScopeVisibility } = {},
@@ -1000,11 +1015,7 @@ export class KnowledgeBase {
       if (!e || !LIVE.includes(e.status)) continue;
       let neighbours: StoreObject[];
       try {
-        neighbours = await this.store.findSimilar(
-          KNOWLEDGE_EMBEDDING,
-          e.title + '\n' + e.content,
-          NEAR_DUPLICATE_NEIGHBOURS + SIMILARITY_OVERFETCH_FLOOR,
-        );
+        neighbours = await this.findSimilar(e.title + '\n' + e.content, NEAR_DUPLICATE_NEIGHBOURS + SIMILARITY_OVERFETCH_FLOOR);
       } catch {
         break; // a store without working embeddings still yields the metadata groups
       }
@@ -1014,7 +1025,7 @@ export class KnowledgeBase {
         const other = byId.get(String(n.id));
         if (!other || other.id === e.id || other.type !== e.type) continue; // byId holds live entries in scope only
         taken += 1;
-        if (other.type === e.type && other.topic === e.topic) continue; // already a group
+        if (other.topic === e.topic) continue; // already a group
         const pair = [e.id, other.id].sort().join('|');
         if (seenPairs.has(pair)) continue;
         seenPairs.add(pair);
@@ -1035,19 +1046,41 @@ export class KnowledgeBase {
     return out;
   }
 
-  /** One entry is right: it stays (active), the others are superseded by it. */
+  /**
+   * One entry is right: it stays (active), the others are superseded by it.
+   * Everything is checked before anything is written: the winner and every
+   * loser must be live, and a loser may only be replaced by a winner its
+   * readers can see (a project's claim cannot supersede a global one, or
+   * every other project would lose it).
+   */
   async resolve(input: ResolveInput): Promise<KnowledgeEntry> {
     await this.ensureSchema();
     const winner = await this.get(input.winnerId);
-    if (!winner) throw new Error(`No knowledge entry with id ${input.winnerId}.`);
+    if (!winner) throw notFoundError(`No knowledge entry with id ${input.winnerId}.`);
+    if (winner.status === 'superseded') {
+      throw new Error(
+        `Entry ${winner.id} is already superseded${winner.supersededBy ? ` by ${winner.supersededBy}` : ''}; ` +
+        'resolve with the current version.',
+      );
+    }
     const reason = requireText(input.reason, 'reason');
-    for (const loserId of input.loserIds) {
+    const losers: KnowledgeEntry[] = [];
+    for (const loserId of new Set(input.loserIds)) {
       if (loserId === winner.id) continue;
       const loser = await this.get(loserId);
-      if (!loser) throw new Error(`No knowledge entry with id ${loserId}.`);
-      await this.supersede(loser, winner.id, reason);
+      if (!loser) throw notFoundError(`No knowledge entry with id ${loserId}.`);
+      if (loser.status === 'superseded') throw new Error(`Entry ${loserId} is already superseded.`);
+      if (!reachesReadersOf(winner, loser)) {
+        throw new Error(
+          `Entry ${loserId} (${scopeLabel(loser)}) is read where ${winner.id} (${scopeLabel(winner)}) is not, ` +
+          'so it cannot be superseded by it: those readers would lose the claim. Pick a winner at least as widely ' +
+          'visible, or re-file one of them with kb_update first.',
+        );
+      }
+      losers.push(loser);
     }
-    if (winner.status !== 'active') {
+    for (const loser of losers) await this.supersede(loser, winner.id, reason);
+    if (winner.status === 'conflict') {
       const settled: KnowledgeEntry = {
         ...winner,
         status: 'active',
@@ -1143,12 +1176,12 @@ export class KnowledgeBase {
     const entries: KnowledgeEntry[] = [];
     for (const id of unique) {
       const e = await this.get(id);
-      if (!e) throw new Error(`No knowledge entry with id ${id}.`);
+      if (!e) throw notFoundError(`No knowledge entry with id ${id}.`);
       if (e.status === 'superseded') throw new Error(`Entry ${id} is already superseded.`);
       const first = entries[0];
       if (first && (first.scope !== e.scope || first.scopeId !== e.scopeId)) {
         throw new Error(
-          `Entries ${first.id} (${describeScope(first)}) and ${id} (${describeScope(e)}) are in different scopes, ` +
+          `Entries ${first.id} (${scopeLabel(first)}) and ${id} (${scopeLabel(e)}) are in different scopes, ` +
           'so they are not duplicates of each other. Re-file one with kb_update first if they really are the same claim.',
         );
       }
@@ -1295,10 +1328,10 @@ export function fromObject(obj: StoreObject): KnowledgeEntry {
     conflictNote: s('conflict_note'),
     tags: normaliseTags(s('tags')?.split(',')),
     origin: s('origin'),
-    // A row from the pre-scope schema has neither column; it was global.
+    // A row with no readable scope is treated as global, the widest reading.
     scope: normaliseStoredScope(s('scope')),
     scopeId: s('scope_id'),
-    workingDirectory: s('working_directory') ?? s('project'),
+    workingDirectory: s('working_directory'),
     version: Number(p.version ?? 1) || 1,
     supersededBy: s('superseded_by'),
     note: s('note'),
@@ -1314,15 +1347,15 @@ function nowIso(): string {
 }
 
 /** Metadata keys are matched exactly, so they are stored in one canonical form. */
-export function normaliseKey(value: string | undefined, field: string): string {
-  const key = (value ?? '').trim().toLowerCase().replace(/\s+/g, '-');
-  if (!key) throw new Error(`\`${field}\` is required.`);
+function normaliseKey(value: string | undefined, field: string): string {
+  const key = filingKey(value ?? '');
+  if (!key) throw invalidInput(`\`${field}\` is required.`);
   return key;
 }
 
 function requireText(value: string | undefined, field: string): string {
   const text = (value ?? '').trim();
-  if (!text) throw new Error(`\`${field}\` is required.`);
+  if (!text) throw invalidInput(`\`${field}\` is required.`);
   return text;
 }
 
@@ -1363,14 +1396,14 @@ export function resolveScope(
   const value = scope ? normaliseScope(scope) : 'global';
   if (value === 'global') return { scope: 'global', scopeId: undefined };
   const id = (scopeId ?? '').trim();
-  if (!id) throw new Error(`\`scopeId\` is required for ${value} scope — which ${value} does this apply to?`);
+  if (!id) throw invalidInput(`\`scopeId\` is required for ${value} scope — which ${value} does this apply to?`);
   return { scope: value, scopeId: id };
 }
 
 function normaliseScope(value: string): KnowledgeScope {
   const v = value.trim().toLowerCase();
   if (!(SCOPES as string[]).includes(v)) {
-    throw new Error(`\`scope\` must be one of ${SCOPES.join(', ')} (got '${value}').`);
+    throw invalidInput(`\`scope\` must be one of ${SCOPES.join(', ')} (got '${value}').`);
   }
   return v as KnowledgeScope;
 }
@@ -1400,8 +1433,23 @@ export function scopeFilter(query: {
   };
 }
 
-function describeScope(entry: KnowledgeEntry): string {
-  return entry.scopeId ? `${entry.scope} ${entry.scopeId}` : entry.scope;
+/** Where an entry is filed, for a person: `project my-rpg-engine`, `global` (`sep` ':' gives `project:my-rpg-engine`). */
+export function scopeLabel(entry: Pick<KnowledgeEntry, 'scope' | 'scopeId'>, sep = ' '): string {
+  return entry.scopeId ? `${entry.scope}${sep}${entry.scopeId}` : entry.scope;
+}
+
+/**
+ * Whether every reader of `loser` can also read `winner`. A global winner
+ * reaches everyone; a project's reaches that project and its tasks; a task's
+ * reaches that task alone.
+ */
+function reachesReadersOf(winner: Pick<KnowledgeEntry, 'scope' | 'scopeId'>, loser: Pick<KnowledgeEntry, 'scope' | 'scopeId'>): boolean {
+  if (winner.scope === 'global') return true;
+  if (winner.scope === 'project') {
+    if (loser.scope === 'project') return loser.scopeId === winner.scopeId;
+    return loser.scope === 'task' && !!winner.scopeId && (loser.scopeId ?? '').startsWith(`${winner.scopeId}:`);
+  }
+  return loser.scope === 'task' && loser.scopeId === winner.scopeId;
 }
 
 /** What a writer is told when records on file read nearly like its new entry; records never refuse a write. */
@@ -1414,9 +1462,15 @@ function recordNeighbourHint(records: RelatedEntry[], type: string): string {
       'changed or what makes it general.';
 }
 
-function strProp(obj: StoreObject, key: string): string | undefined {
-  const v = obj.properties?.[key];
-  return typeof v === 'string' && v.length > 0 ? v : undefined;
+/** A store error that says nothing about whether it can search: the next question should try again. */
+function isTransientStoreError(message: string): boolean {
+  return /timed? ?out|timeout|locked|busy|ECONNRESET|EPIPE|temporarily/i.test(message);
+}
+
+/** The store has no embedding definition by that name (Grizabella: "EmbeddingDefinition '<name>' not found"). */
+function isMissingEmbedding(err: unknown): boolean {
+  const message = err instanceof Error ? err.message : String(err);
+  return /EmbeddingDefinition\b.*\bnot found|unknown embedding/i.test(message);
 }
 
 function metadataFilter(scope: { type?: string; subtype?: string; topic?: string }): Record<string, string> {
@@ -1431,15 +1485,6 @@ function metadataFilter(scope: { type?: string; subtype?: string; topic?: string
 function matches(entry: Pick<KnowledgeEntry, 'type' | 'subtype' | 'topic' | 'scopeId'>, filter: Record<string, string>): boolean {
   const fields = entry as unknown as Record<string, unknown>;
   return Object.entries(filter).every(([k, v]) => fields[k === 'scope_id' ? 'scopeId' : k] === v);
-}
-
-/** A SQL-style predicate for the vector store: `type = 'x' AND status IN ('a','b')`. */
-export function filterCondition(filter: Record<string, string | string[]>): string {
-  const quote = (v: string) => `'${v.replace(/'/g, "''")}'`;
-  const clauses = Object.entries(filter).map(([k, v]) =>
-    Array.isArray(v) ? `${k} IN (${v.map(quote).join(',')})` : `${k} = ${quote(v)}`,
-  );
-  return clauses.join(' AND ');
 }
 
 /** Fraction of the query's words (3+ letters) that appear in the text. */

@@ -9,8 +9,7 @@ import { createRecordEntryTool } from '../../src/tools/RecordEntryTool.js';
 /**
  * record_entry is the object-record sibling of record_ids: it merges ONE
  * key→value entry into a JSON object file server-side, so an LLM never
- * has to rewrite the whole (growing) file — the anti-pattern that
- * truncates large streamed tool calls mid-string and loops forever.
+ * has to rewrite the whole (growing) file.
  */
 const tool = createRecordEntryTool();
 const tmp: string[] = [];
@@ -32,20 +31,20 @@ afterEach(async () => {
 describe('record_entry', () => {
   it('creates the file and stores a scalar string value', async () => {
     const file = tmpFile();
-    const res = JSON.parse(resultText(await tool.executor({ file, key: 'pfbid1', value: 'Wednesday, June 10, 2026 at 7:54 AM' })));
+    const res = JSON.parse(resultText(await tool.executor({ file, key: 'item-1', value: 'Wednesday, June 10, 2026 at 7:54 AM' })));
     expect(res.ok).toBe(true);
     expect(res.count).toBe(1);
     const stored = JSON.parse(await fs.readFile(file, 'utf8'));
-    expect(stored).toEqual({ pfbid1: 'Wednesday, June 10, 2026 at 7:54 AM' });
+    expect(stored).toEqual({ 'item-1': 'Wednesday, June 10, 2026 at 7:54 AM' });
   });
 
-  it('parses a JSON-string value into structure (the ${post_record} case)', async () => {
+  it('parses a JSON-string value into structure (the ${item_record} case)', async () => {
     const file = tmpFile();
-    const record = { datetime: 'x', title: 't', content: 'c', type: 'text_post', links: ['http://a'], url: 'http://p/posts/1' };
-    await tool.executor({ file, key: 'pfbidA', value: JSON.stringify(record) });
+    const record = { datetime: 'x', title: 't', content: 'c', type: 'note', links: ['https://example.com/a'], url: 'https://example.com/items/1' };
+    await tool.executor({ file, key: 'item-a', value: JSON.stringify(record) });
     const stored = JSON.parse(await fs.readFile(file, 'utf8'));
-    expect(stored.pfbidA).toEqual(record);
-    expect(Array.isArray(stored.pfbidA.links)).toBe(true);
+    expect(stored['item-a']).toEqual(record);
+    expect(Array.isArray(stored['item-a'].links)).toBe(true);
   });
 
   it('accepts a value that is already an object', async () => {
@@ -90,6 +89,17 @@ describe('record_entry', () => {
   it('requires file, and key for set/get', async () => {
     await expect(tool.executor({ key: 'a', value: 'v' })).rejects.toThrow(/file/);
     await expect(tool.executor({ file: tmpFile(), value: 'v' })).rejects.toThrow(/key/);
+  });
+
+  it('keeps every entry when calls on one file overlap, and leaves no temporary file', async () => {
+    const file = tmpFile();
+    const keys = Array.from({ length: 20 }, (_, i) => `k${i}`);
+    const results = await Promise.allSettled(keys.map((key) => tool.executor({ file, key, value: key })));
+    expect(results.filter((r) => r.status === 'rejected')).toEqual([]);
+    const stored = JSON.parse(await fs.readFile(file, 'utf8'));
+    expect(Object.keys(stored).sort()).toEqual([...keys].sort());
+    const leftovers = (await fs.readdir(path.dirname(file))).filter((name) => name.includes(path.basename(file)) && name.endsWith('.tmp'));
+    expect(leftovers).toEqual([]);
   });
 
   it('refuses a store that is a JSON array rather than an object', async () => {

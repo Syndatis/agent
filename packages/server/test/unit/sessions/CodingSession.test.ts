@@ -370,3 +370,35 @@ test('retains prepared skills and records input once when a live run closes duri
     expect(session.sseInstrumentation.getRecentEvents(100).filter((e) => e.type === 'executor_notice' && (e.data as any).kind === 'skill_applied')).toHaveLength(1);
   } finally { knowledge.setKnowledgeStoreForTests(null); }
 });
+
+test('the working directory moves from the next run on, except while a run is live or a Claude Code conversation exists', async () => {
+  const other = mkdtempSync(join(tmpdir(), 'coding-session-other-'));
+  try {
+    const directories: string[] = [];
+    let release: (() => void) | undefined;
+    const codex = make('wd-codex', async (run, emit) => {
+      directories.push(run.projectDirectory);
+      emit({ type: 'provider_session', data: { id: 'thread-1' } });
+      if (directories.length === 1) await new Promise<void>((resolve) => { release = resolve; });
+    });
+    const first = codex.sendMessage('First');
+    await vi.waitFor(() => expect(release).toBeDefined());
+    expect(() => codex.setWorkingDirectory(other)).toThrow(/running/);
+    release!();
+    await first;
+    // A Codex thread resumes in any directory.
+    codex.setWorkingDirectory(other);
+    await codex.sendMessage('Second');
+    expect(directories).toEqual([dir, other]);
+
+    const claude = make('wd-claude', async (_run, emit) => { emit({ type: 'provider_session', data: { id: 'claude-1' } }); }, 'read-only', 'claude-code');
+    claude.setWorkingDirectory(other);
+    expect(claude.params.projectDirectory).toBe(other);
+    claude.setWorkingDirectory(dir);
+    await claude.sendMessage('Go');
+    expect(() => claude.setWorkingDirectory(other)).toThrow(/keeps this conversation/);
+    expect(claude.params.projectDirectory).toBe(dir);
+  } finally {
+    rmSync(other, { recursive: true, force: true });
+  }
+});

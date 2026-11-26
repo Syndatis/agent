@@ -118,6 +118,21 @@ describe('ProjectFolderView previews', () => {
     await waitFor(() => expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:http://app/report.html'));
   });
 
+  test('Refresh lists an open folder again, so a file an agent just wrote there shows', async () => {
+    const dir = { name: 'out', path: `${ROOT}/out`, type: 'dir' as const, size: 0 };
+    api.listProjectFiles.mockImplementation(async (path: string) => (path === ROOT
+      ? { path: ROOT, parent: '/work', entries: [dir] }
+      : { path, parent: ROOT, entries: [file('a.txt', `${ROOT}/out`)] }));
+    render(<ProjectFolderView root={ROOT} sessionId="s1" />);
+    fireEvent.click(await screen.findByRole('button', { name: /out$/ }));
+    expect(await screen.findByRole('button', { name: /a\.txt$/ })).toBeTruthy();
+    api.listProjectFiles.mockImplementation(async (path: string) => (path === ROOT
+      ? { path: ROOT, parent: '/work', entries: [dir] }
+      : { path, parent: ROOT, entries: [file('a.txt', `${ROOT}/out`), file('b.txt', `${ROOT}/out`)] }));
+    fireEvent.click(screen.getByTitle('Refresh'));
+    expect(await screen.findByRole('button', { name: /b\.txt$/ })).toBeTruthy();
+  });
+
   test('opening project HTML in a tab preserves the sandbox in a wrapper document', async () => {
     const opened = vi.spyOn(window, 'open').mockReturnValue(null);
     URL.createObjectURL = vi.fn(() => 'blob:http://app/wrapper');
@@ -238,6 +253,19 @@ describe('ProjectFolderView deliverables', () => {
     // Its images resolve against the link.
     expect(container.querySelector('img')!.getAttribute('src')).toBe(`http://srv${TOKEN_PATH}/chart.png`);
     expect(screen.getByTitle(/Copy link/)).toBeTruthy();
+  });
+
+  test("a previewed deliverable shows images from its own folder only, never another host's", async () => {
+    api.listProjectFiles.mockResolvedValue({ path: FOLDER, parent: ROOT, entries: [file('summary.md', FOLDER)] });
+    api.getDeliverableLink.mockResolvedValue({ href: `${TOKEN_PATH}/summary.md`, url: '' });
+    api.readProjectFile.mockResolvedValue({
+      kind: 'text', language: 'markdown',
+      content: '![chart](chart.png)\n\n![pixel](https://tracker.example/x.png)\n\n![other](/api/deliverables/s2/tok2/x.png)',
+    });
+    const { container } = render(<ProjectFolderView root={ROOT} sessionId="s1" />);
+    await open('summary.md');
+    await waitFor(() => expect(container.querySelector('img')).not.toBeNull());
+    expect([...container.querySelectorAll('img')].map((img) => img.getAttribute('src'))).toEqual([`http://srv${TOKEN_PATH}/chart.png`]);
   });
 
   test('the Deliverables mode sorts and filters, shows each file\'s age, and remembers the sort', async () => {

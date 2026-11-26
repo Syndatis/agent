@@ -11,7 +11,7 @@ import { transcribeAudioTool } from '../../src/tools/speech';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const validAudioFilePath = path.resolve(__dirname, '..', 'docs', 'reptilianie.wav');
+const validAudioFilePath = path.resolve(__dirname, '..', 'docs', 'speech-sample.wav');
 
 // Mock the ConnectionService
 vi.mock('../../src/services/ConnectionService', () => {
@@ -26,10 +26,10 @@ vi.mock('../../src/services/ConnectionService', () => {
 const mockSTT = {
   getName: vi.fn().mockReturnValue('Mock STT Provider'),
   transcribe: vi.fn().mockResolvedValue({ 
-    text: 'Przybyłem dzisiaj tutaj do Was, aby przejąć kontrolę nad Waszymi mózgami' 
+    text: 'Hello, this is a short recording for the speech to text test.' 
   }),
   transcribeBuffer: vi.fn().mockResolvedValue({ 
-    text: 'Przybyłem dzisiaj tutaj do Was, aby przejąć kontrolę nad Waszymi mózgami' 
+    text: 'Hello, this is a short recording for the speech to text test.' 
   })
 };
 
@@ -43,10 +43,10 @@ describe('Speech Processing Integration', () => {
     // Re-arm the module-level stubs that `restoreAllMocks()` wiped.
     mockSTT.getName.mockReturnValue('Mock STT Provider');
     mockSTT.transcribe.mockResolvedValue({
-      text: 'Przybyłem dzisiaj tutaj do Was, aby przejąć kontrolę nad Waszymi mózgami',
+      text: 'Hello, this is a short recording for the speech to text test.',
     });
     mockSTT.transcribeBuffer.mockResolvedValue({
-      text: 'Przybyłem dzisiaj tutaj do Was, aby przejąć kontrolę nad Waszymi mózgami',
+      text: 'Hello, this is a short recording for the speech to text test.',
     });
   });
 
@@ -67,7 +67,7 @@ describe('Speech Processing Integration', () => {
       const result = await speechService.transcribe('/path/to/audio.wav');
       
       // Verify the result
-      expect(result.text).toBe('Przybyłem dzisiaj tutaj do Was, aby przejąć kontrolę nad Waszymi mózgami');
+      expect(result.text).toBe('Hello, this is a short recording for the speech to text test.');
       expect(mockSTT.transcribe).toHaveBeenCalledWith('/path/to/audio.wav', undefined);
     });
   });
@@ -96,7 +96,7 @@ describe('Speech Processing Integration', () => {
       const parsedResult = JSON.parse(result);
       
       // Verify the result
-      expect(parsedResult.text).toBe('Przybyłem dzisiaj tutaj do Was, aby przejąć kontrolę nad Waszymi mózgami');
+      expect(parsedResult.text).toBe('Hello, this is a short recording for the speech to text test.');
     });
 
     it('should handle errors gracefully', async () => {

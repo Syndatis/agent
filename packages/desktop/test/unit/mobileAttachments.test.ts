@@ -16,7 +16,7 @@ import {
   readAttachment,
   REENCODE_BYTES,
   splitAttachments,
-} from '../../src/mobile/attachments';
+} from '../../src/lib/attachments';
 
 const MB = 1024 * 1024;
 const sized = (name: string, type: string, size: number) => ({ name, type, size });

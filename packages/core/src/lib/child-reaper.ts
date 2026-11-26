@@ -6,7 +6,7 @@
  * answer:
  *
  * 1. **We close the client normally.** The SDK closes the pipes; a well-behaved
- *    server exits on EOF, but not every one does (grizabella-mcp does not).
+ *    server exits on EOF, but not every one does.
  *    {@link reapChild} signals it and escalates.
  * 2. **We are terminated.** Node's default SIGTERM handler exits immediately
  *    and runs nothing, so the child is simply abandoned. The server installs

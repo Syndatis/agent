@@ -1,0 +1,28 @@
+/* The error banner over a registry list: its text and a dismiss button. */
+.banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.bannerText {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dismiss {
+  flex-shrink: 0;
+  border: none;
+  background: none;
+  color: inherit;
+  font-size: var(--fs-md);
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.dismiss:hover {
+  opacity: 1;
+}

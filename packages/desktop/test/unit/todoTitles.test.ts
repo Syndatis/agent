@@ -2,9 +2,9 @@
  * Titles for tool-call labels when more than one TODO list is loaded: an id
  * is looked up in the list the call was about, and in no other.
  */
+import { todoCallList, todoTitlesByList } from '@syndatis-agent/session-view';
 import { describe, expect, it } from 'vitest';
 
-import { todoCallList, todoTitlesByList } from '../../src/lib/todo-tree';
 
 import { element, PROJECT_LIST, snapshot, TASK_LIST, todoId } from './todoFixtures';
 

@@ -1,10 +1,11 @@
-import StateMachineAgent, {
-  AgentState,
-  evaluateParameterMapping,
-} from '../../src/agents/StateMachineAgent';
+import StateMachineAgent, { AgentState } from '../../src/agents/StateMachineAgent';
+import { evaluateParameterMapping as evaluateMapping } from '../../src/agents/workflow-expressions';
 import BaseLLMExecutor from '../../src/classes/BaseLLMExecutor';
 import { Response } from '../../src/classes/LLMExecutor';
 import { substituteParams } from '../../src/types/provider';
+
+const evaluateParameterMapping = (expression: string, params: Map<string, unknown>, result: unknown, value: unknown) =>
+  evaluateMapping(expression, params, result, value, { trusted: false });
 
 // Mock executor
 class MockExecutor extends BaseLLMExecutor {
@@ -245,20 +246,20 @@ describe('StateMachineAgent - parameterMapping expression evaluation', () => {
   // works.)
   // -------------------------------------------------------------
   describe('evaluateParameterMapping helper', () => {
-    test('bare JS form: result.<key> extracts from the decision value', () => {
+    test('bare JS form: result.<key> extracts from the decision value', async () => {
       const params = new Map<string, unknown>();
-      const decisionResult = { runId: '20260515-abc123', runFolder: '/tmp/optruns/20260515-abc123' };
-      expect(evaluateParameterMapping('result.runId', params, decisionResult, undefined))
+      const decisionResult = { runId: '20260515-abc123', runFolder: '/work/optruns/20260515-abc123' };
+      expect(await evaluateParameterMapping('result.runId', params, decisionResult, undefined))
         .toBe('20260515-abc123');
-      expect(evaluateParameterMapping('result.runFolder', params, decisionResult, undefined))
-        .toBe('/tmp/optruns/20260515-abc123');
+      expect(await evaluateParameterMapping('result.runFolder', params, decisionResult, undefined))
+        .toBe('/work/optruns/20260515-abc123');
     });
 
-    test('template-literal form: ${result.<key>} interpolates into a string', () => {
+    test('template-literal form: ${result.<key>} interpolates into a string', async () => {
       const params = new Map<string, unknown>();
       const decisionResult = { stderr: 'undefined reference to `foo`', error: null };
       expect(
-        evaluateParameterMapping(
+        await evaluateParameterMapping(
           "Build error: ${result.stderr || result.error || 'Unknown error'}",
           params,
           decisionResult,
@@ -267,10 +268,10 @@ describe('StateMachineAgent - parameterMapping expression evaluation', () => {
       ).toBe('Build error: undefined reference to `foo`');
     });
 
-    test('bare JS form: params.get(...) arithmetic still works', () => {
+    test('bare JS form: params.get(...) arithmetic still works', async () => {
       const params = new Map<string, unknown>([['iterationCount', '3']]);
       expect(
-        evaluateParameterMapping(
+        await evaluateParameterMapping(
           "parseInt(params.get('iterationCount') || '0') + 1",
           params,
           undefined,
@@ -279,14 +280,14 @@ describe('StateMachineAgent - parameterMapping expression evaluation', () => {
       ).toBe(4);
     });
 
-    test('template fallback fires when bare JS would be a syntax error', () => {
+    test('template fallback fires when bare JS would be a syntax error', async () => {
       // A plain English string is not valid JS — try as a template
       // literal (no `${...}`), and that just returns the string as-is.
       const params = new Map<string, unknown>();
-      expect(evaluateParameterMapping('just text', params, undefined, undefined)).toBe('just text');
+      expect(await evaluateParameterMapping('just text', params, undefined, undefined)).toBe('just text');
     });
 
-    test('literal fallback preserves the verbatim expression when neither parse works', () => {
+    test('literal fallback preserves the verbatim expression when neither parse works', async () => {
       // Contrived: an expression that throws under both bare-JS eval
       // and template-literal eval should fall back to the literal
       // text so a broken parameterMapping is at least debuggable in
@@ -295,14 +296,14 @@ describe('StateMachineAgent - parameterMapping expression evaluation', () => {
       // Mismatched braces — template fallback also fails to parse.
       const broken = 'oops `${unterminated';
       // Just make sure it doesn't throw and returns *something*.
-      const out = evaluateParameterMapping(broken, params, undefined, undefined);
+      const out = await evaluateParameterMapping(broken, params, undefined, undefined);
       expect(typeof out).toBe('string');
     });
 
-    test('result accessor returns undefined when the decision had no output', () => {
+    test('result accessor returns undefined when the decision had no output', async () => {
       const params = new Map<string, unknown>();
       // `result?.runId` should evaluate to undefined, not throw.
-      expect(evaluateParameterMapping('result?.runId', params, undefined, undefined))
+      expect(await evaluateParameterMapping('result?.runId', params, undefined, undefined))
         .toBeUndefined();
     });
   });

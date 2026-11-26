@@ -33,13 +33,28 @@ function fromQuery(): Surface | undefined {
   }
 }
 
-/** The Tauri shell running on a phone or tablet OS. */
+/** The Tauri shell, desktop or mobile: `invoke()` is available. */
+export function isTauri(): boolean {
+  return Boolean((globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__);
+}
+
+/**
+ * The Tauri shell running on a phone or tablet OS. Told by the user agent:
+ * the shape of `__TAURI_INTERNALS__` is not a public contract.
+ */
 export function isTauriMobile(): boolean {
-  if (typeof window === 'undefined') return false;
-  const tauri = (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !== undefined;
-  if (!tauri) return false;
-  const ua = navigator.userAgent || '';
+  if (!isTauri()) return false;
+  const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
   return /android/i.test(ua) || /iphone|ipad|ipod/i.test(ua);
+}
+
+/**
+ * The desktop Tauri shell, the only one that starts or joins a server itself
+ * (`get_server_url`). On a phone the webview runs with no server of its own,
+ * and the user names one in FirstRunSetup.
+ */
+export function isTauriDesktop(): boolean {
+  return isTauri() && !isTauriMobile();
 }
 
 /** A browser on a phone-sized, touch-first screen. */

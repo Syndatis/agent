@@ -26,3 +26,10 @@ test('an unreadable expression has no next time', () => {
     expect(nextCronFire(bad, at(2026, 10, 5, 12, 0))).toBeUndefined();
   }
 });
+
+test('a recurring schedule searched from a minute back matches the slot that just fired; from that slot, the next one', () => {
+  // A */5 wakeup fired at 12:00 and its turn ended at 12:00:40: a minute back is 11:59:40.
+  const ended = new Date(at(2026, 10, 5, 12, 0).getTime() + 40_000);
+  expect(nextCronFire('*/5 * * * *', new Date(ended.getTime() - 60_000))).toEqual(at(2026, 10, 5, 12, 0));
+  expect(nextCronFire('*/5 * * * *', at(2026, 10, 5, 12, 0))).toEqual(at(2026, 10, 5, 12, 5));
+});

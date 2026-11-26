@@ -1,11 +1,11 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
-import { resolveDeliverablesDir, type DeliverableLink, type DeliverableLinkProvider } from '@syndatis-agent/core/services';
+import { isWithin, resolveDeliverablesDir, type DeliverableLink, type DeliverableLinkProvider } from '@syndatis-agent/core/services';
 
-import { isWithin, sessionProjectRoot } from '../routes/projectFilesRoutes.js';
-import type { SessionManager } from '../sessions/SessionManager.js';
+import { sessionProjectRoot, type SessionLookup } from '../routes/projectFilesRoutes.js';
+
+import { encodeRelativeHref, signLinkToken, verifyLinkToken } from './link-tokens.js';
 
 /**
  * Links to deliverables (see core `services/deliverables.ts`).
@@ -25,13 +25,11 @@ export const DELIVERABLES_ROUTE = '/api/deliverables';
 const MAX_PARENT_HOPS = 4;
 
 export function deliverableToken(secret: string, sessionId: string): string {
-  return createHmac('sha256', secret).update(`deliverables:${sessionId}`).digest('base64url').slice(0, 32);
+  return signLinkToken(secret, 'deliverables', sessionId);
 }
 
 export function verifyDeliverableToken(secret: string, sessionId: string, token: string): boolean {
-  const expected = Buffer.from(deliverableToken(secret, sessionId));
-  const presented = Buffer.from(token);
-  return expected.length === presented.length && timingSafeEqual(expected, presented);
+  return verifyLinkToken(secret, 'deliverables', sessionId, token);
 }
 
 /**
@@ -47,9 +45,7 @@ export function resolvePublicBaseUrl(env: NodeJS.ProcessEnv = process.env): stri
 
 /** The path (no origin) of a deliverable link; `relative` is inside the folder, `/`-separated. */
 export function deliverableHref(secret: string, sessionId: string, relative: string, isDir = false): string {
-  const segments = relative.split('/').filter(Boolean).map(encodeURIComponent);
-  const tail = segments.join('/') + (isDir && segments.length ? '/' : '');
-  return `${DELIVERABLES_ROUTE}/${encodeURIComponent(sessionId)}/${deliverableToken(secret, sessionId)}/${tail}`;
+  return `${DELIVERABLES_ROUTE}/${encodeURIComponent(sessionId)}/${deliverableToken(secret, sessionId)}/${encodeRelativeHref(relative, isDir)}`;
 }
 
 export interface DeliverablesFolder {
@@ -58,8 +54,6 @@ export interface DeliverablesFolder {
   /** Real path of the folder (it may not exist yet). */
   folder: string;
 }
-
-type SessionLookup = Pick<SessionManager, 'getSession' | 'getOrResumeSession'>;
 
 export class DeliverableLinker implements DeliverableLinkProvider {
   constructor(
@@ -70,7 +64,7 @@ export class DeliverableLinker implements DeliverableLinkProvider {
 
   /** The deliverables folder of a session's project directory, or why there is none. */
   async folderFor(sessionId: string): Promise<{ ok: true; folder: string } | { ok: false; status: number; error: string }> {
-    const root = await sessionProjectRoot(this.manager as SessionManager, sessionId);
+    const root = await sessionProjectRoot(this.manager, sessionId);
     if (!root.ok) return root;
     try {
       return { ok: true, folder: await resolveDeliverablesDir(root.root) };
@@ -82,19 +76,21 @@ export class DeliverableLinker implements DeliverableLinkProvider {
   /**
    * The session (this one or an ancestor: a workflow run has no directory of
    * its own, the chat that started it does) whose deliverables folder holds
-   * `absolutePath`, and the path inside that folder.
+   * `absolutePath`, and the path inside that folder. A session whose folder
+   * cannot be read (its directory is gone) is passed over for its parent.
    */
   async locate(sessionId: string, absolutePath: string): Promise<(DeliverablesFolder & { relative: string; isDir: boolean }) | null> {
     const real = await fs.realpath(absolutePath).catch(() => null);
     if (!real) return null;
-    const isDir = (await fs.stat(real)).isDirectory();
+    const stat = await fs.stat(real).catch(() => null);
+    if (!stat) return null;
     let id: string | undefined = sessionId;
     for (let hop = 0; id && hop <= MAX_PARENT_HOPS; hop++) {
-      const found = await this.folderFor(id);
-      if (found.ok && isWithin(found.folder, real)) {
-        return { sessionId: id, folder: found.folder, relative: path.relative(found.folder, real).split(path.sep).join('/'), isDir };
+      const found = await this.folderFor(id).catch(() => null);
+      if (found?.ok && isWithin(found.folder, real)) {
+        return { sessionId: id, folder: found.folder, relative: path.relative(found.folder, real).split(path.sep).join('/'), isDir: stat.isDirectory() };
       }
-      const session = this.manager.getSession(id) ?? await this.manager.getOrResumeSession(id);
+      const session = await this.manager.getOrResumeSession(id).catch(() => null);
       const parent = session?.getSnapshot().metadata?.parentSessionId;
       id = typeof parent === 'string' && parent !== id ? parent : undefined;
     }

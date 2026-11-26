@@ -37,6 +37,22 @@ export interface SessionAttachment {
   name?: string;
 }
 
+/**
+ * What `POST /api/agent-sessions/:id/messages` accepts as attachments (the
+ * server's `validateAttachments` applies the same rules), for a client to
+ * check before it sends.
+ */
+export const ATTACHMENT_LIMITS = { files: 10, fileBytes: 8 * 1024 * 1024, totalBytes: 20 * 1024 * 1024 } as const;
+export const ACCEPTED_IMAGE_TYPES: readonly string[] = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+export const ACCEPTED_AUDIO_TYPES: readonly string[] = ['audio/wav', 'audio/mpeg', 'audio/mp3', 'audio/webm', 'audio/ogg'];
+export const ACCEPTED_ATTACHMENT_TYPES: readonly string[] = [...ACCEPTED_IMAGE_TYPES, ...ACCEPTED_AUDIO_TYPES];
+
+/** Bytes a base64 string decodes to. */
+export function base64Bytes(b64: string): number {
+  const pad = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+  return Math.floor((b64.length * 3) / 4) - pad;
+}
+
 export interface SessionMessage {
   role: 'user' | 'assistant' | 'system' | 'tool';
   content: string;

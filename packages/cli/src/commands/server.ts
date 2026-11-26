@@ -5,11 +5,13 @@
  *   server restart    restart it, and wait for the new boot to answer
  *   server queue      the hardware queue: who holds the GPU (or NPU), who waits
  */
+import { waitForNewBoot as waitForServerBoot, type ServerHealth } from '@syndatis-agent/api-client';
 import chalk from 'chalk';
 import { Command } from 'commander';
 
 import type { ServerClient } from '../lib/server-client.js';
 import { clientFor, confirmed, print, runAction, withServerOptions, type ServerOptions } from '../lib/server-command.js';
+import { followRestart } from '../lib/server-discovery.js';
 import { formatDuration, formatHardwareQueue } from '../lib/views.js';
 
 export function createServerCommand(): Command {
@@ -47,7 +49,9 @@ export function createServerCommand(): Command {
       print(`Restart scheduled (${ticket.method}).\n`);
       if (options.wait === false) return;
       const fresh = await waitForNewBoot(client, ticket.bootId);
-      print(chalk.green(`Back up: boot ${fresh}.\n`));
+      // A server this CLI started keeps its token across the restart; point the claim at the new boot.
+      await followRestart(await client.url(), ticket.bootId, fresh).catch(() => false);
+      print(chalk.green(`Back up: boot ${fresh.bootId}.\n`));
     });
   });
 
@@ -66,18 +70,12 @@ export function createServerCommand(): Command {
   return new Command('server').description('The server: status, restart, hardware queue').addCommand(status).addCommand(restart).addCommand(queue);
 }
 
-/** Poll `/api/health` until a boot other than `oldBoot` answers. */
+/** Poll `/api/health` until a boot other than `oldBoot` answers, and return its health. */
 export async function waitForNewBoot(
   client: Pick<ServerClient, 'getHealth'>,
   oldBoot: string,
   timeoutMs = 90_000,
   intervalMs = 1_000,
-): Promise<string> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, intervalMs));
-    const health = await client.getHealth().catch(() => undefined);
-    if (health?.bootId && health.bootId !== oldBoot) return health.bootId;
-  }
-  throw new Error(`the server did not come back within ${Math.round(timeoutMs / 1000)} s.`);
+): Promise<ServerHealth & { bootId: string }> {
+  return waitForServerBoot((signal) => client.getHealth(signal), oldBoot, { timeoutMs, intervalMs });
 }

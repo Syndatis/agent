@@ -36,6 +36,7 @@ import {
   formatAbilityCatalogue,
   formatHarnessCatalogue,
   normalizeStateGraphConfig,
+  runWithAutoValidation,
   type EditResult,
 } from '@syndatis-agent/core/services';
 import type { StateGraphConfig } from '@syndatis-agent/core/types';
@@ -50,8 +51,6 @@ import {
   StreamingRenderer,
   shouldShowReasoning,
 } from '../lib/streaming-renderer.js';
-
-const MAX_AUTO_VALIDATION_ROUNDS = 3;
 
 interface EditorState {
   draft: StateGraphConfig;
@@ -204,12 +203,20 @@ async function runRepl(executor: LLMExecutor, editor: EditorState): Promise<void
       const raw = await ask(chalk.bold.cyan('editor> '));
       const input = raw.trim();
       if (!input) continue;
-      if (input.startsWith('/')) {
-        const action = await handleSlashCommand(input, executor, editor, ask);
-        if (action === 'quit') return;
-        continue;
+      // A failed turn (the provider refusing after its retries, say) is
+      // reported and the editor carries on: the draft is only in memory, and
+      // leaving here would lose it without the save prompt /quit offers.
+      try {
+        if (input.startsWith('/')) {
+          const action = await handleSlashCommand(input, executor, editor, ask);
+          if (action === 'quit') return;
+          continue;
+        }
+        await sendChatMessage(executor, editor, input);
+      } catch (error) {
+        console.error(chalk.red(`  ✗ ${error instanceof Error ? error.message : String(error)}`));
+        if (editor.dirty) console.error(chalk.dim('  The draft keeps every edit made so far; /save writes it.'));
       }
-      await sendChatMessage(executor, editor, input);
     }
   } finally {
     rl.close();
@@ -348,46 +355,31 @@ async function sendChatMessage(
   editor: EditorState,
   content: string,
 ): Promise<void> {
-  // Auto-validation loop mirrors the server's WorkflowEditorSession.sendMessage:
-  // after each turn, check for dangling states; if any, ask the LLM to fix.
-  let prompt = content;
-  let lastDangling: string[] = [];
-  for (let round = 0; round < MAX_AUTO_VALIDATION_ROUNDS; round++) {
-    executor.setSystemPrompt(buildPrompt(editor.draft));
-    process.stdout.write((round === 0 ? '\n[assistant]\n' : '\n[assistant — auto-correction]\n'));
-    const renderer = new StreamingRenderer(executor, {
-      showReasoning: shouldShowReasoning(),
-    });
-    const response = await renderer.run(prompt);
-    // If nothing streamed (some providers send the whole response on done),
-    // dump the final content so the user sees the assistant turn.
-    if (!renderer.hasPrintedContent() && response.content) {
-      process.stdout.write(response.content);
-      process.stdout.write('\n');
-    }
-
-    const dangling = findDanglingStates(editor.draft);
-    if (dangling.length === 0) break;
-    const noProgress =
-      lastDangling.length === dangling.length && lastDangling.every((n, i) => n === dangling[i]);
-    lastDangling = dangling;
-    const isFinal = round === MAX_AUTO_VALIDATION_ROUNDS - 1;
-    if (isFinal || noProgress) {
+  // After each turn, states left unreachable are sent back to the model to fix, as the server's editor does.
+  await runWithAutoValidation(content, {
+    runTurn: async (prompt, round) => {
+      executor.setSystemPrompt(buildPrompt(editor.draft));
+      process.stdout.write(round === 0 ? '\n[assistant]\n' : '\n[assistant — auto-correction]\n');
+      const renderer = new StreamingRenderer(executor, {
+        showReasoning: shouldShowReasoning(),
+      });
+      const response = await renderer.run(prompt);
+      // If nothing streamed (some providers send the whole response on done),
+      // dump the final content so the user sees the assistant turn.
+      if (!renderer.hasPrintedContent() && response.content) {
+        process.stdout.write(response.content);
+        process.stdout.write('\n');
+      }
+    },
+    getDraft: () => editor.draft,
+    onDangling: ({ dangling, round, stopping }) => {
       console.log(
         chalk.yellow(
-          `  ⚠ Auto-validation: ${dangling.length} state(s) still unreachable (${dangling.join(', ')}). Stopping after ${round + 1} round(s).`,
+          stopping
+            ? `  ⚠ Auto-validation: ${dangling.length} state(s) still unreachable (${dangling.join(', ')}). Stopping after ${round + 1} round(s).`
+            : `  ⚠ Auto-validation: ${dangling.length} dangling state(s) (${dangling.join(', ')}); asking the model to fix.`,
         ),
       );
-      break;
-    }
-    console.log(
-      chalk.yellow(
-        `  ⚠ Auto-validation: ${dangling.length} dangling state(s) (${dangling.join(', ')}); asking the model to fix.`,
-      ),
-    );
-    prompt =
-      `Auto-validation: after your last response the workflow has the following states unreachable from '${editor.draft.initialState}': ${dangling.join(', ')}. ` +
-      `Either wire them up with appropriate transitions (use add_transition / update_state / view_graph_outline as needed) or remove them with delete_state if they were left over. ` +
-      `If they are intentionally orphaned mid-edit, just say so explicitly and I will stop pinging you about it.`;
-  }
+    },
+  });
 }

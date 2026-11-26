@@ -7,6 +7,7 @@ import request from 'supertest';
 
 
 import { createPromptsRouter } from '../../../src/routes/promptsRoutes.js';
+import { errorHandler } from '../../../src/server/errorHandler.js';
 
 vi.mock('@syndatis-agent/core/services', () => ({
   ConnectionService: {
@@ -35,6 +36,7 @@ function buildApp(authenticated = true): express.Application {
   };
   app.use(stubSession);
   app.use('/api/prompts', createPromptsRouter());
+  app.use(errorHandler);
   return app;
 }
 
@@ -66,6 +68,15 @@ describe('promptsRoutes', () => {
         .post('/api/prompts/generate')
         .send({ query: 'q', connectionId: 'c', mcpServers: 'bad' });
       expect(res.status).toBe(400);
+    });
+
+    test('400 when an mcpServers item is not a string, with the reason', async () => {
+      const res = await request(buildApp())
+        .post('/api/prompts/generate')
+        .send({ query: 'q', connectionId: 'c', mcpServers: ['fetch', 3] });
+      expect(res.status).toBe(400);
+      expect(res.body).toEqual({ error: 'mcpServers must be an array of strings if provided.' });
+      expect(MockedConn.getConnection).not.toHaveBeenCalled();
     });
 
     test('404 when connection does not exist', async () => {

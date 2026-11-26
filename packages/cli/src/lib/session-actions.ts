@@ -6,7 +6,7 @@
  */
 import { resolve } from 'node:path';
 
-import type { GoalState, SessionSnapshot, TaskExecutor, ViewState } from '@syndatis-agent/session-view';
+import { goalAgentOf, goalMoves, type GoalMove, type GoalState, type SessionSnapshot, type TaskExecutor, type ViewState } from '@syndatis-agent/session-view';
 import chalk from 'chalk';
 
 import type { ServerClient } from './server-client.js';
@@ -48,8 +48,8 @@ export interface SessionMeta {
 export function sessionMeta(snapshot: Pick<SessionSnapshot, 'metadata'> | undefined): SessionMeta {
   const m = (snapshot?.metadata ?? {}) as Record<string, unknown>;
   const text = (key: string) => (typeof m[key] === 'string' && m[key] ? (m[key] as string) : undefined);
-  const provider = text('executor') ?? text('externalProvider') ?? text('provider');
-  const executor: TaskExecutor = provider === 'claude-code' || provider === 'codex' ? provider : 'syndatis';
+  // The coding CLI behind the chat, read as every client reads it.
+  const executor: TaskExecutor = goalAgentOf(m) ?? 'syndatis';
   return {
     connectionId: text('connectionId'),
     model: text('model'),
@@ -109,10 +109,35 @@ export function parseGoalArgs(raw: string): GoalCommand {
   return { kind: 'change', change: { state: 'on', text } };
 }
 
+/** Which of `goalMoves` a change is, given the goal it changes. */
+export function goalMoveOf(change: { state: GoalState | 'off'; text?: string }, current: { state: GoalState } | null | undefined): GoalMove {
+  if (change.state === 'on' && change.text) return current ? 'edit' : 'start';
+  return change.state;
+}
+
+const MOVE_WORDS: Record<GoalMove, string> = {
+  start: 'set', edit: 'set', on: 'resume', paused: 'pause', realized: 'done', aborted: 'abort', off: 'off',
+};
+
 export async function goalAction(client: SessionActionClient, sessionId: string, raw: string): Promise<string> {
   const command = parseGoalArgs(raw);
-  if (command.kind === 'show') {
-    return formatGoal(sessionMeta(await client.getSession(sessionId)).goal);
+  const snapshot = await client.getSession(sessionId);
+  const meta = sessionMeta(snapshot);
+  if (command.kind === 'show') return formatGoal(meta.goal);
+  // Refused here, as the other clients refuse it: a move the chat's goal does
+  // not have (Claude Code's has no pause, Codex's no abort, none yet has no state).
+  const agent = goalAgentOf(snapshot?.metadata as Record<string, unknown> | undefined);
+  const allowed = goalMoves(meta.goal ?? null, agent);
+  const move = goalMoveOf(command.change, meta.goal);
+  // Clearing is always open, a goal or none.
+  if (move !== 'off' && !allowed.includes(move)) {
+    const where = agent === 'claude-code' ? 'A Claude Code' : agent === 'codex' ? 'A Codex' : 'This';
+    const words = [...new Set(allowed.map((m) => MOVE_WORDS[m]))].join(', ');
+    throw new Error(
+      meta.goal
+        ? `${where} chat's goal, ${meta.goal.state}, cannot take '/goal ${MOVE_WORDS[move]}'. It can: ${words}.`
+        : `the chat has no goal to ${MOVE_WORDS[move]}; set one with /goal <text>.`,
+    );
   }
   const goal = await client.setGoal(sessionId, command.change);
   return goal ? formatGoal(goal) : 'Goal cleared.\n';
@@ -169,12 +194,21 @@ export function resolveConnectionRef<T extends ConnectionRow>(connections: T[], 
 }
 
 /**
- * `/connection` lists the connections, marking the chat's; `/connection
- * <id|name> [note…]` moves the chat there. A running turn is stopped and the
- * chat carries on there, given the note.
+ * `/connection <id|name> [note…]` as typed: the connection (quoted if it
+ * holds a space) and the rest of the line, as written, for the note.
  */
-export async function connectionAction(client: SessionActionClient, sessionId: string, raw: string): Promise<string> {
-  const [ref, ...noteWords] = splitArgs(raw);
+export function splitConnectionArgs(raw: string): { ref: string; note: string } {
+  const match = /^\s*(?:"([^"]*)"|'([^']*)'|(\S+))\s*([\s\S]*)$/.exec(raw);
+  if (!match) return { ref: '', note: '' };
+  return { ref: match[1] ?? match[2] ?? match[3] ?? '', note: match[4].trim() };
+}
+
+/**
+ * No `ref` lists the connections, marking the chat's; a `ref` (id or name)
+ * moves the chat there. A running turn is stopped and the chat carries on
+ * there, given the note.
+ */
+export async function connectionAction(client: SessionActionClient, sessionId: string, ref: string, noteText = ''): Promise<string> {
   const [connections, snapshot, starred] = await Promise.all([
     client.listConnections(),
     client.getSession(sessionId),
@@ -194,7 +228,7 @@ export async function connectionAction(client: SessionActionClient, sessionId: s
   }
   const target = resolveConnectionRef(connections, ref);
   if (target.active === false) throw new Error(`Connection '${target.id}' is deactivated; activate it first (connections activate ${target.id}).`);
-  const note = noteWords.join(' ').trim() || undefined;
+  const note = noteText.trim() || undefined;
   const result = await client.switchConnection(sessionId, { connectionId: target.id, ...(note ? { note } : {}) });
   return `Moved to ${result.connectionId ?? target.id}${result.model ? ` (model ${result.model})` : ''}.` +
     `${result.continued ? ' The running turn was stopped; the chat carries on there.' : ' It applies from the next turn.'}\n`;

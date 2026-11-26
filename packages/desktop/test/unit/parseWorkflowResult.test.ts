@@ -10,9 +10,9 @@
  * collapsing useful data.
  */
 
+import { parseWorkflowResult } from '@syndatis-agent/session-view';
 import { describe, test, expect } from 'vitest';
 
-import { parseWorkflowResult } from '../../src/components/sessionEventReducer';
 
 describe('parseWorkflowResult', () => {
   test('returns null for nullish input', () => {

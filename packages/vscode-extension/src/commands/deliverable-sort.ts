@@ -1,52 +1,17 @@
 /**
- * Sort orders for the deliverable pickers (a session's, a project's). The
- * same orders as the desktop client's lists (`packages/desktop/src/lib/
- * deliverable-sort.ts`); an extension cannot import another package's source,
- * so the comparators are repeated here. Filtering is the quick pick's own:
- * typing narrows the rows by name, date and directory.
+ * Sort orders for the deliverable pickers (a session's, a project's): api-client's
+ * orders and comparators, the ones the desktop lists use. What is kept here
+ * is the extension's: the choice remembered in globalState and the quick-pick
+ * rows that change it. Filtering is the quick pick's own: typing narrows the
+ * rows by name, date and directory.
  */
+import { DELIVERABLE_SORTS, isDeliverableSort, type DeliverableSort } from '@syndatis-agent/api-client';
 import * as vscode from 'vscode';
 
-export type DeliverableSort = 'newest' | 'oldest' | 'name' | 'name-desc' | 'largest';
-
-export const DELIVERABLE_SORTS: ReadonlyArray<{ value: DeliverableSort; label: string }> = [
-  { value: 'newest', label: 'Newest first' },
-  { value: 'oldest', label: 'Oldest first' },
-  { value: 'name', label: 'Name A→Z' },
-  { value: 'name-desc', label: 'Name Z→A' },
-  { value: 'largest', label: 'Largest first' },
-];
+export { sortDeliverables, type DeliverableSort } from '@syndatis-agent/api-client';
 
 /** Which picker a sort belongs to; each remembers its own. */
 export type DeliverableSurface = 'recent' | 'session';
-
-interface Sortable { path: string; modified: string; size: number }
-
-function time(iso: string): number {
-  const at = Date.parse(iso);
-  return Number.isNaN(at) ? -Infinity : at;
-}
-
-const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-const byName = (a: Sortable, b: Sortable) => collator.compare(a.path, b.path) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-const byNewest = (a: Sortable, b: Sortable) => time(b.modified) - time(a.modified);
-
-const COMPARATORS: Record<DeliverableSort, (a: Sortable, b: Sortable) => number> = {
-  newest: byNewest,
-  oldest: (a, b) => time(a.modified) - time(b.modified),
-  name: byName,
-  'name-desc': (a, b) => byName(b, a),
-  largest: (a, b) => b.size - a.size || byNewest(a, b),
-};
-
-/** A sorted copy; ties keep the server's order. */
-export function sortDeliverables<T extends Sortable>(items: readonly T[], sort: DeliverableSort): T[] {
-  return [...items].sort(COMPARATORS[sort] ?? byNewest);
-}
-
-export function isDeliverableSort(value: unknown): value is DeliverableSort {
-  return DELIVERABLE_SORTS.some((s) => s.value === value);
-}
 
 const memoryKey = (surface: DeliverableSurface) => `syndatis.deliverables.${surface}.sort`;
 

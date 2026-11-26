@@ -126,6 +126,8 @@ export interface FindFilesResult {
   count: number;
   /** Search directory */
   searchDirectory: string;
+  /** Set when the search stopped at maxResults; more files may match */
+  truncated?: boolean;
 }
 
 /**
@@ -190,7 +192,7 @@ export interface CurlResult {
 export interface RunCommandOptions {
   /** Command to execute */
   command: string;
-  /** Working directory */
+  /** Working directory, absolute or relative to the run's working directory (the default) */
   directory?: string;
   /** Arguments to pass to the command */
   args?: string[];

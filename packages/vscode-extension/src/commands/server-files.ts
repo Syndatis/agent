@@ -12,7 +12,8 @@
 import * as vscode from 'vscode';
 
 import type { SyndatisClient } from '../api/client';
-import type { ProjectListResult } from '../api/workspace-types';
+import type { ProjectListResult } from '../api/types';
+import { showError } from '../log';
 
 /** Whether the server answers on this machine, so its paths are this machine's paths. */
 export function isLoopbackServer(serverUrl: string): boolean {
@@ -162,7 +163,7 @@ export async function browseSessionFiles(client: SyndatisClient, sessionId: stri
   }
 }
 
-export async function openServerFile(client: SyndatisClient, sessionId: string, path: string): Promise<void> {
+async function openServerFile(client: SyndatisClient, sessionId: string, path: string): Promise<void> {
   if (isLoopbackServer(client.server)) {
     const uri = vscode.Uri.file(path);
     try {
@@ -190,9 +191,4 @@ export async function openServerFile(client: SyndatisClient, sessionId: string, 
   } catch (err) {
     showError(`open ${path}`, err);
   }
-}
-
-function showError(action: string, err: unknown): void {
-  const detail = err instanceof Error ? err.message : String(err);
-  vscode.window.showErrorMessage(`Syndatis: could not ${action} — ${detail}`);
 }

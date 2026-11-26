@@ -3,6 +3,7 @@
  * and task they are filed under, newest first inside each group. A group's
  * heading opens its project's page; every project is on the Projects tab.
  */
+import { serverTimeMs } from '@syndatis-agent/session-view';
 import React, { useEffect, useMemo, useState } from 'react';
 
 import { ReflectionMark, type ReflectionTarget } from '../components/Reflection';
@@ -50,8 +51,8 @@ export function toRows(chats: RecentChatSummary[], workflows: RecentWorkflowSumm
       id: w.executionId,
       kind: 'workflow' as const,
       title: w.title?.trim() || w.workflowPath.split('/').pop()?.replace(/\.json$/, '') || 'Workflow',
-      projectId: GENERAL_PROJECT_ID,
-      taskId: defaultTaskId(GENERAL_PROJECT_ID),
+      projectId: w.projectId || GENERAL_PROJECT_ID,
+      taskId: w.taskId || defaultTaskId(w.projectId || GENERAL_PROJECT_ID),
       status: w.status,
       updatedAt: w.updatedAt ?? w.startTime,
     })),
@@ -182,12 +183,10 @@ export const MobileSessions: React.FC<{
 /**
  * Milliseconds since the epoch, 0 when unreadable (so it sorts last).
  * SQLite's own timestamps ("2026-11-24 20:17:47.667") are UTC but carry no
- * zone, which `Date.parse` reads as local time: an hour off in Warsaw.
+ * zone, which `Date.parse` reads as local time.
  */
 export function timeValue(iso: string | undefined): number {
-  if (!iso) return 0;
-  const sqlite = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(iso);
-  return Date.parse(sqlite ? `${iso.replace(' ', 'T')}Z` : iso) || 0;
+  return serverTimeMs(iso);
 }
 
 /** "5 min ago", "3 h ago", a date past a week. */

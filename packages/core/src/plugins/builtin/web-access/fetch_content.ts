@@ -3,9 +3,10 @@ import { isIP } from 'node:net';
 import type { Tool } from '../../../classes/LLMExecutor.js';
 
 import type { WebAccessConfig } from './config.js';
+import { fetchText } from './http.js';
 import { clampInt } from './number-utils.js';
 
-export interface FetchContentResponse {
+interface FetchContentResponse {
   url: string;
   contentType: string;
   content: string;
@@ -48,29 +49,18 @@ export function createFetchContentTool(getConfig: () => WebAccessConfig): Tool {
         const reason = err instanceof Error ? err.message : `Invalid URL: ${url}`;
         return JSON.stringify(errorResponse(url, reason));
       }
-      if (!target) {
-        return JSON.stringify(errorResponse(url, `Invalid URL: ${url}`));
-      }
       const maxChars = clampInt(params.maxChars, 1_000, 1_000_000, DEFAULT_MAX_CHARS);
 
       try {
         const headers: Record<string, string> = { accept: 'text/markdown, text/plain;q=0.9' };
         if (cfg.jinaApiKey) headers.authorization = `Bearer ${cfg.jinaApiKey}`;
 
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), cfg.fetchTimeoutMs!);
-        let res: Response;
-        try {
-          res = await fetch(`https://r.jina.ai/${target.href}`, { headers, signal: controller.signal });
-        } finally {
-          clearTimeout(timer);
-        }
-
+        const res = await fetchText(`https://r.jina.ai/${target.href}`, cfg.fetchTimeoutMs!, { headers });
         if (!res.ok) {
-          return JSON.stringify(errorResponse(url, `Jina Reader returned HTTP ${res.status}: ${await res.text().catch(() => '')}`));
+          return JSON.stringify(errorResponse(url, `Jina Reader returned HTTP ${res.status}: ${res.body}`));
         }
-        const contentType = res.headers.get('content-type') ?? 'text/markdown';
-        const body = await res.text();
+        const contentType = res.contentType ?? 'text/markdown';
+        const body = res.body;
         const truncated = body.length > maxChars;
         const content = truncated ? body.slice(0, maxChars) : body;
 

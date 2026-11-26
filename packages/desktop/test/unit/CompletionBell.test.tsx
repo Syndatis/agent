@@ -73,7 +73,7 @@ test('the panel closes on Escape and on a click outside it, not on one inside it
   render(<CompletionBell onOpen={() => {}} />);
   const button = screen.getByRole('button', { name: 'Notifications, 0 unread' });
   fireEvent.click(button);
-  const panel = screen.getByRole('dialog', { name: 'Finished sessions' });
+  const panel = screen.getByRole('dialog', { name: 'Notifications' });
   fireEvent.mouseDown(panel);
   expect(screen.queryByRole('dialog')).toBeTruthy();
   fireEvent.keyDown(document, { key: 'Escape' });

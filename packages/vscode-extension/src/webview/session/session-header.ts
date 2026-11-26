@@ -4,9 +4,9 @@
  * goal pill reads, when the TODO pane is on screen, and what a whole event
  * read back for a cut tool call holds.
  */
-import type { SessionEventLike, ViewState } from '@syndatis-agent/session-view';
+import type { SessionEventLike, TodoSyncState, ViewState } from '@syndatis-agent/session-view';
 
-import type { TodoSyncState } from '../../todo/todo-sync';
+import { goalStateLabel, sessionCapabilities, sessionFacts } from '../../session-capabilities';
 
 /** The parts of a snapshot's metadata the header reads. */
 export interface SessionMeta {
@@ -29,25 +29,21 @@ export interface HeaderFacts {
   showCompact: boolean;
 }
 
-const LIVE = new Set(['running', 'waiting-input']);
-
+/** The header's controls, from the same rules as the session's Actions menu. */
 export function headerFacts(state: Pick<ViewState, 'sessionType' | 'status' | 'goal'>, meta: SessionMeta): HeaderFacts {
-  const external = typeof meta.externalProvider === 'string' && meta.externalProvider !== '';
-  const topLevel = !(typeof meta.parentSessionId === 'string' && meta.parentSessionId !== '');
-  const chat = state.sessionType === 'chat';
+  const caps = sessionCapabilities(sessionFacts({ id: '', type: state.sessionType, status: state.status, metadata: meta }));
   const snapshotGoal = meta.goal && typeof meta.goal === 'object' ? (meta.goal as GoalView) : null;
   return {
-    showGoal: chat && topLevel && (!external || meta.externalProvider === 'claude-code' || meta.externalProvider === 'codex'),
+    showGoal: caps.goal,
     goal: state.goal !== undefined ? state.goal : snapshotGoal,
-    showResume: state.sessionType === 'workflow' && !LIVE.has(state.status) && state.status !== 'completed',
-    showCompact: chat && !external,
+    showResume: caps.resume,
+    showCompact: caps.compact,
   };
 }
 
 /** "Set goal", "Goal · on", "Goal · on hold" (stopped mid-turn), "Goal · realized". */
 export function goalPillLabel(goal: GoalView | null): string {
-  if (!goal) return 'Set goal';
-  return `Goal · ${goal.state === 'on' && goal.stoppedAt ? 'on hold' : goal.state}`;
+  return goal ? `Goal · ${goalStateLabel(goal)}` : 'Set goal';
 }
 
 /**

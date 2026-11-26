@@ -60,8 +60,8 @@ describe('run_coding_agent', () => {
       emit: () => {},
       runCodingAgent: async (req) => { seen = req; return { ok: true, report: 'done' }; },
     };
-    await run(host, { provider: 'codex', instruction: 'bench it', directory: '/home/dev/llama.cpp.glm53-fixes' });
-    expect(seen).toMatchObject({ directory: '/home/dev/llama.cpp.glm53-fixes' });
+    await run(host, { provider: 'codex', instruction: 'bench it', directory: '/work/repo-worktree' });
+    expect(seen).toMatchObject({ directory: '/work/repo-worktree' });
     seen = undefined;
     const out = await run(host, { provider: 'codex', instruction: 'bench it', directory: 'llama.cpp' });
     expect(out).toMatchObject({ ok: false, error: expect.stringContaining('absolute') });

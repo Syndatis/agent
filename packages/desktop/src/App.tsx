@@ -1,4 +1,3 @@
-
 import React, { useCallback, useEffect, useState, lazy, Suspense } from 'react';
 
 import './App.css';
@@ -6,9 +5,12 @@ import AgentSessionLauncher, { type LauncherMode } from './components/AgentSessi
 import AgentSessionView from './components/AgentSessionView';
 import ApiKeyManager from './components/ApiKeyManager';
 import FirstRunSetup from './components/FirstRunSetup';
+import ModalBackdrop from './components/ModalBackdrop';
+import { PermissionApprovalsProvider } from './components/PermissionApprovals';
 import SelfImprovementForm from './components/SelfImprovementForm';
 import Sidebar from './components/Sidebar';
 import WorkspaceHub from './components/WorkspaceHub';
+import { useDiscardGuard } from './hooks/useDiscardGuard';
 import {
   createAgentSession,
   ensureLoggedIn,
@@ -25,17 +27,16 @@ import { initialViewFromLinks, readProjectLink, readSessionLink, updateDashboard
 import { isTauriMobile, resolveSurface } from './lib/surface';
 import MobileApp from './mobile/MobileApp';
 
+const PermissionSettings = lazy(() => import('./components/PermissionSettings'));
 const ConnectionEditor = lazy(() => import('./components/ConnectionEditor'));
 const MCPServerEditor = lazy(() => import('./components/MCPServerEditor'));
 const PersonaEditorWrapper = lazy(() => import('./components/PersonaEditorWrapper'));
 const TaskDashboard = lazy(() => import('./components/TaskDashboard'));
 const WorkflowEditor = lazy(() => import('./components/WorkflowEditor'));
 
-// ViewMode: which root view the main panel is showing. 'session' is
-// the unified AgentSessionView (Phase 3d); 'launcher' is the creation
-// wizard. The pre-3d AgentSelector → ServerClientInterface flow was
-// retired during Phase 5 when electron-app was deleted. 'workspace' is a
-// project's overview (or all projects'); 'dashboard' is every task's.
+// ViewMode: which root view the main panel is showing. 'session' is the
+// unified AgentSessionView; 'launcher' is the creation wizard; 'workspace'
+// is a project's overview (or all projects'); 'dashboard' is every task's.
 type ViewMode = 'launcher' | 'session' | 'workspace' | 'dashboard';
 
 // FirstRunState describes whether the webapp still needs the user to
@@ -71,6 +72,9 @@ export function App() {
   // "chat" button). Cleared for the generic New Chat, which restores the
   // launcher's remembered scope instead.
   const [launcherScope, setLauncherScope] = useState<WorkspaceScope | undefined>(undefined);
+  // Bumped by every request to open the launcher, which remounts it: "New
+  // chat" while it shows the Workflow tab opens a fresh launcher on Chat.
+  const [launcherOpenings, setLauncherOpenings] = useState(0);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(initialSessionId);
   useEffect(() => {
     if (surface !== 'desktop') return;
@@ -83,6 +87,7 @@ export function App() {
   const [showConnectionEditor, setShowConnectionEditor] = useState(false);
   const [showPersonaEditor, setShowPersonaEditor] = useState(false);
   const [showMcpEditor, setShowMcpEditor] = useState(false);
+  const [showPermissions, setShowPermissions] = useState(false);
   const [showApiKeyManager, setShowApiKeyManager] = useState(false);
   const [chatListVersion, setChatListVersion] = useState(0);
   // Bumped when the Connection Editor closes so the (persistently mounted)
@@ -163,6 +168,7 @@ export function App() {
   const openLauncher = useCallback((mode: LauncherMode) => {
     setLauncherScope(undefined);
     setLauncherMode(mode);
+    setLauncherOpenings((n) => n + 1);
     setActiveSessionId(null);
     setViewMode('launcher');
   }, []);
@@ -173,6 +179,7 @@ export function App() {
   const openScopedChat = useCallback((scope: WorkspaceScope) => {
     setLauncherScope(scope);
     setLauncherMode('chat');
+    setLauncherOpenings((n) => n + 1);
     setActiveSessionId(null);
     setViewMode('launcher');
   }, []);
@@ -222,12 +229,28 @@ export function App() {
     [openScopedChat, handleOpenSession],
   );
 
+  // A registry editor with unsaved edits in its form asks before the
+  // backdrop, Escape or its × throws them away.
+  const connectionGuard = useDiscardGuard('Close the connection editor and discard your unsaved changes?');
+  const personaGuard = useDiscardGuard('Close the persona editor and discard your unsaved changes?');
+  const mcpGuard = useDiscardGuard('Close the MCP server editor and discard your unsaved changes?');
+  const { confirmDiscard: mayCloseConnections } = connectionGuard;
+  const { confirmDiscard: mayClosePersonas } = personaGuard;
+  const { confirmDiscard: mayCloseMcp } = mcpGuard;
+
   // Closing the Connection Editor may have added/edited/removed connections;
   // bump the version so the launcher (mounted behind the modal) re-fetches.
   const closeConnectionEditor = useCallback(() => {
+    if (!mayCloseConnections()) return;
     setShowConnectionEditor(false);
     setConnectionsVersion((v) => v + 1);
-  }, []);
+  }, [mayCloseConnections]);
+  const closePersonaEditor = useCallback(() => {
+    if (mayClosePersonas()) setShowPersonaEditor(false);
+  }, [mayClosePersonas]);
+  const closeMcpEditor = useCallback(() => {
+    if (mayCloseMcp()) setShowMcpEditor(false);
+  }, [mayCloseMcp]);
 
   // Before the main shell paints, settle the server-URL question. In
   // Tauri this resolves synchronously to 'ready' so nothing below runs.
@@ -256,11 +279,11 @@ export function App() {
     return <div className="App" />;
   }
   if (surface === 'mobile') {
-    return <MobileApp />;
+    return <PermissionApprovalsProvider><MobileApp /></PermissionApprovalsProvider>;
   }
 
   return (
-    <div className="App">
+    <PermissionApprovalsProvider><div className="App">
       <div className="ContentContainer">
         <div className="SidebarContainer">
           <Sidebar
@@ -277,6 +300,7 @@ export function App() {
             onOpenPersonaEditor={() => setShowPersonaEditor(true)}
             onOpenMcpEditor={() => setShowMcpEditor(true)}
             onOpenApiKeyManager={() => setShowApiKeyManager(true)}
+            onOpenPermissions={() => setShowPermissions(true)}
             onOpenWorkflowRunner={() => openLauncher('workflow')}
             chatListVersion={chatListVersion}
           />
@@ -290,6 +314,7 @@ export function App() {
           {viewMode === 'workspace' && <WorkspaceHub onOpenSession={handleOpenSession} projectId={workspaceProjectId} onNewChat={(scope) => void startScopedChat(scope)} />}
           {viewMode === 'launcher' && (
             <AgentSessionLauncher
+              key={launcherOpenings}
               initialMode={launcherMode}
               initialScope={launcherScope}
               connectionsVersion={connectionsVersion}
@@ -309,79 +334,87 @@ export function App() {
             />
           )}
 
-          {showWorkflowEditor && (
-            <div className="modal-backdrop" onClick={() => setShowWorkflowEditor(false)}>
-              <div className="state-editor-modal" onClick={(e) => e.stopPropagation()}>
-                <WorkflowEditor onClose={() => setShowWorkflowEditor(false)} />
-              </div>
-            </div>
-          )}
+          {/* The editor draws its own backdrop, so every way out ends its server session. */}
+          {showWorkflowEditor && <WorkflowEditor onClose={() => setShowWorkflowEditor(false)} />}
 
           {showConnectionEditor && (
-            <div className="modal-backdrop" onClick={closeConnectionEditor}>
-              <div className="connection-editor-modal" onClick={(e) => e.stopPropagation()}>
+            <ModalBackdrop onDismiss={closeConnectionEditor}>
+              <div className="connection-editor-modal">
                 <ConnectionEditor
                   onClose={closeConnectionEditor}
                   initialMode="list"
+                  onDirtyChange={connectionGuard.setDirty}
                 />
                 <button
                   className="editor-close-button"
                   onClick={closeConnectionEditor}
                   title="Close"
+                  aria-label="Close"
                 >
                   ×
                 </button>
               </div>
-            </div>
+            </ModalBackdrop>
           )}
 
           {showPersonaEditor && (
-            <div className="modal-backdrop" onClick={() => setShowPersonaEditor(false)}>
-              <div className="persona-editor-modal" onClick={(e) => e.stopPropagation()}>
-                <PersonaEditorWrapper onClose={() => setShowPersonaEditor(false)} />
+            <ModalBackdrop onDismiss={closePersonaEditor}>
+              <div className="persona-editor-modal">
+                <PersonaEditorWrapper onClose={closePersonaEditor} onDirtyChange={personaGuard.setDirty} />
                 <button
                   className="editor-close-button"
-                  onClick={() => setShowPersonaEditor(false)}
+                  onClick={closePersonaEditor}
                   title="Close"
+                  aria-label="Close"
                 >
                   ×
                 </button>
               </div>
-            </div>
+            </ModalBackdrop>
           )}
 
           {showMcpEditor && (
-            <div className="modal-backdrop" onClick={() => setShowMcpEditor(false)}>
-              <div className="mcp-editor-modal" onClick={(e) => e.stopPropagation()}>
-                <MCPServerEditor onClose={() => setShowMcpEditor(false)} initialMode="list" />
+            <ModalBackdrop onDismiss={closeMcpEditor}>
+              <div className="mcp-editor-modal">
+                <MCPServerEditor onClose={closeMcpEditor} initialMode="list" onDirtyChange={mcpGuard.setDirty} />
                 <button
                   className="editor-close-button"
-                  onClick={() => setShowMcpEditor(false)}
+                  onClick={closeMcpEditor}
                   title="Close"
+                  aria-label="Close"
                 >
                   ×
                 </button>
               </div>
-            </div>
+            </ModalBackdrop>
           )}
 
+          {showPermissions && <ModalBackdrop onDismiss={() => setShowPermissions(false)}>
+            <div className="connection-editor-modal" role="dialog" aria-label="Permission settings">
+              <PermissionSettings onClose={() => setShowPermissions(false)} />
+              <button className="editor-close-button" onClick={() => setShowPermissions(false)} title="Close" aria-label="Close">
+                ×
+              </button>
+            </div>
+          </ModalBackdrop>}
           {showApiKeyManager && (
-            <div className="modal-backdrop" onClick={() => setShowApiKeyManager(false)}>
-              <div className="connection-editor-modal api-key-modal" onClick={(e) => e.stopPropagation()}>
+            <ModalBackdrop onDismiss={() => setShowApiKeyManager(false)}>
+              <div className="connection-editor-modal api-key-modal">
                 <ApiKeyManager />
                 <button
                   className="editor-close-button"
                   onClick={() => setShowApiKeyManager(false)}
                   title="Close"
+                  aria-label="Close"
                 >
                   ×
                 </button>
               </div>
-            </div>
+            </ModalBackdrop>
           )}
           </Suspense>
         </div>
       </div>
-    </div>
+    </div></PermissionApprovalsProvider>
   );
 }

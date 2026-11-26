@@ -35,7 +35,8 @@ const RECENT_STEPS = 6;
 /** The opening of a summary message, which marks it as derived rather than a turn. */
 export const COMPACTION_SUMMARY_PREFIX = '[Compacted conversation history';
 
-function isCompactionSummary(message: Message): boolean {
+/** A summary compaction wrote, as opposed to a turn the user wrote. */
+export function isCompactionSummary(message: Message): boolean {
   return message.role === 'user' && typeof message.content === 'string' && message.content.startsWith(COMPACTION_SUMMARY_PREFIX);
 }
 
@@ -57,33 +58,13 @@ function canAnchor(message: Message | undefined): message is Message {
 }
 
 /**
- * Move a cut point so the tail does not begin on a tool result.
- *
- * A tail starting on one has been severed from the `tool_calls` that
- * requested it, which strict providers reject. There are two ways to avoid
- * that, and the direction matters enormously:
- *
- * - Backwards, pulling the assistant turn into the tail. Correct, but a
- *   single assistant turn can issue dozens of calls, so the tail swallows the
- *   whole run. Observed in the wild at 150 consecutive tool results: the cut
- *   rewound past all of them, the tail became the entire history, and
- *   compaction shrank a 214k-token conversation by nothing at all.
- * - Forwards, pushing the whole assistant+results group into the summarised
- *   middle. Also never orphans anything, and it makes the tail SMALLER, which
- *   is the safe direction when the point of the exercise is to fit a budget.
- *
- * Forwards it is. The tail can end up empty when the conversation ends inside
- * a tool run; that is fine — the anchor and the summary still carry the
- * thread, and the caller appends the pending prompt after them.
- */
-/**
  * What a message puts on the wire: its text, its reasoning (every executor
  * sends an assistant turn's thinking back) and each tool call's name and
- * arguments. Leaving the reasoning out undercounted a long DeepSeek chat by
- * half: 1.9M characters of it took a request that read as 500k tokens past
- * the 1M window, and nothing compacted. Counting the text alone missed the bulk of
- * a coding turn — a file written through a tool call is all arguments — so a
- * history could read as fitting while its calls carried a third of it.
+ * arguments. Leaving the reasoning out can undercount a reasoning model's
+ * history by half, so a request past the window reads as fitting and nothing
+ * compacts. Counting the text alone misses the bulk of a coding turn (a
+ * file written through a tool call is all arguments), so a history can read
+ * as fitting while its calls carry a third of it.
  */
 function wireText(message: Message): string {
   let text = 'content' in message && typeof message.content === 'string' ? message.content : '';
@@ -97,6 +78,25 @@ function wireText(message: Message): string {
   return text;
 }
 
+/**
+ * Move a cut point so the tail does not begin on a tool result.
+ *
+ * A tail starting on one has been severed from the `tool_calls` that
+ * requested it, which strict providers reject. There are two ways to avoid
+ * that, and the direction matters enormously:
+ *
+ * - Backwards, pulling the assistant turn into the tail. Correct, but a
+ *   single assistant turn can issue dozens of calls, so the tail swallows the
+ *   whole run: after a long run of results the cut rewinds past all of them,
+ *   the tail becomes the entire history, and compaction removes nothing.
+ * - Forwards, pushing the whole assistant+results group into the summarised
+ *   middle. Also never orphans anything, and it makes the tail SMALLER, which
+ *   is the safe direction when the point of the exercise is to fit a budget.
+ *
+ * Forwards it is. The tail can end up empty when the conversation ends inside
+ * a tool run; that is fine — the anchor and the summary still carry the
+ * thread, and the caller appends the pending prompt after them.
+ */
 function snapPastToolResults(messages: Message[], index: number): number {
   let cut = index;
   while (cut < messages.length && messages[cut]?.role === 'tool') cut++;
@@ -134,37 +134,6 @@ export class TikTokenService implements TokenService {
     }
   }
   
-  // Model context size mappings
-  private readonly MODEL_CONTEXT_SIZES: Record<string, number> = {
-    'gpt-3.5-turbo': 4096,
-    'gpt-3.5-turbo-16k': 16384,
-    'gpt-4': 8192,
-    'gpt-4-32k': 32768,
-    'gpt-4-turbo': 128000,
-    'gpt-4o': 128000,
-    'gpt-4o-mini': 128000,
-    'claude-3-5-sonnet-20241022': 200000,
-    'claude-3-5-haiku-20241022': 200000,
-    'claude-3-opus-20240229': 200000,
-    'claude-3-sonnet-20240229': 200000,
-    'claude-3-haiku-20240307': 200000,
-    'gemini-2.0-flash-001': 1000000,
-    'gemini-1.5-pro': 1000000,
-    'gemini-1.5-flash': 1000000,
-    // Mistral's models API, 2026-11 (the Mistral executor also asks it at run time).
-    'mistral-large-latest': 262144,
-    'mistral-medium-latest': 262144,
-    'mistral-small-latest': 262144,
-    'magistral-medium-latest': 262144,
-    'magistral-small-latest': 262144,
-    'codestral-latest': 256000,
-    'ministral-8b-latest': 262144,
-    'ministral-3b-latest': 131072,
-    'llama-3.1-70b-versatile': 131072,
-    'llama-3.1-8b-instant': 131072,
-    'llama-3-70b-8192': 8192,
-    'llama-3-8b-8192': 8192
-  };
   
   // Token overhead for different message roles (based on OpenAI ChatCompletions API)
   private readonly ROLE_TOKEN_OVERHEAD: Record<string, number> = {
@@ -172,9 +141,7 @@ export class TikTokenService implements TokenService {
     'user': 3,
     'assistant': 4,
     'tool': 3,
-    'function': 3,
-    'agentrequest': 3,
-    'agentresult': 3
+    'function': 3
   };
 
   /**
@@ -240,8 +207,6 @@ export class TikTokenService implements TokenService {
    * in the length of a single regex piece — one giant delimiter-free run
    * (a data URI or minified JS inside fetched web content) turns encode()
    * into an hours-long synchronous loop that blocks the entire event loop.
-   * (Observed in production: the server pegged one core inside
-   * bytePairMerge for 79 minutes and stopped accepting connections.)
    *
    * Every caller of countTokens is an ESTIMATOR (context-limit checks,
    * truncation planning, usage badges), so slight inaccuracy is fine but
@@ -286,28 +251,6 @@ export class TikTokenService implements TokenService {
     const text = wireText(message);
     if (!text) return 0;
     return this.getRoleTokenOverhead(message.role) + await this.countTokens(text, model);
-  }
-
-  /**
-   * Check if the tokenizer supports a specific model
-   */
-  supportsModel(model: string): boolean {
-    return Object.keys(this.MODEL_CONTEXT_SIZES).some(pattern => 
-      model.toLowerCase().includes(pattern.toLowerCase())
-    );
-  }
-
-  /**
-   * Get the maximum context size for a model
-   */
-  getMaxContextSize(model: string): number | null {
-    // Find exact match or closest match
-    for (const [modelPattern, contextSize] of Object.entries(this.MODEL_CONTEXT_SIZES)) {
-      if (model.toLowerCase().includes(modelPattern.toLowerCase())) {
-        return contextSize;
-      }
-    }
-    return null; // Unknown model
   }
 
   /**

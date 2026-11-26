@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 
+import { useDismissOnOutsidePointer } from '../hooks/useDismissOnOutsidePointer';
+
 import styles from './Select.module.css';
 
 export interface SelectOption {
@@ -54,16 +56,7 @@ const Select: React.FC<SelectProps> = ({
   }, []);
 
   // Click outside dismisses the menu.
-  useEffect(() => {
-    if (!open) return;
-    const onDocMouseDown = (e: MouseEvent) => {
-      if (wrapperRef.current && !wrapperRef.current.contains(e.target as Node)) {
-        close();
-      }
-    };
-    document.addEventListener('mousedown', onDocMouseDown);
-    return () => document.removeEventListener('mousedown', onDocMouseDown);
-  }, [open, close]);
+  useDismissOnOutsidePointer(wrapperRef, open, close);
 
   // When opening, highlight the currently-selected option (or first).
   useEffect(() => {

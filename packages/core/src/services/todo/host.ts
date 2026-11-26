@@ -186,6 +186,15 @@ export async function assignDelegate(options: {
             const element = current.elements.find((e) => e.id === bound.elementId);
             return { run: delegateTodoRun(bound.list, { id: options.actorId, label, runId }, bound.elementId, caller.scope.readableLists), ...(element ? { element: { id: element.id, title: element.title } } : {}) };
         }
+        // A sub-delegate may do no more than its caller: a caller bound before an
+        // operation existed passes that narrower grant on.
+        let ops = DELEGATE_OPERATIONS;
+        if (caller.scope.requireBinding) {
+            const own = caller.actor.runId ? await store.binding(caller.actor.runId) : undefined;
+            if (!own || own.list !== list) return { run: run(), error: 'No assignment binding for the caller; cannot delegate outside an assigned subtree.' };
+            ops = DELEGATE_OPERATIONS.filter((op) => own.ops.includes(op));
+            if (!ops.length) return { run: run(), error: 'The caller\'s own binding grants no operation to pass on.' };
+        }
         const by: TodoActor = { kind: 'system', id: 'delegation', label: `${caller.actor.label} (delegation)` };
         const scope: TodoScope = { defaultList: list, writableLists: [list], requireBinding: false };
         const describe = (result: Extract<TodoResult, { ok: false }>): string => result.errors.map((e) => e.error).join('; ');
@@ -197,7 +206,7 @@ export async function assignDelegate(options: {
                 return { run: run(), error: `"${target.title}" is outside your own assignment; delegate an element inside it.` };
             }
             if (isClosed(target.status)) return { run: run(), error: `"${target.title}" is ${target.status}; reopen it or name an open element.` };
-            const result = await applyHostTodoCommands(scope, by, { list, receipt: `delegate:${runId}`, items: [{ type: 'bind', runId, ref: target.id, ops: DELEGATE_OPERATIONS }] });
+            const result = await applyHostTodoCommands(scope, by, { list, receipt: `delegate:${runId}`, items: [{ type: 'bind', runId, ref: target.id, ops }] });
             return result.ok ? { run: run(target.id), element: { id: target.id, title: target.title } } : { run: run(), error: describe(result) };
         }
         const base = assignmentTitle(options.titles, label);
@@ -210,7 +219,7 @@ export async function assignDelegate(options: {
             for (let n = 2; taken.has(title.toLocaleLowerCase()); n += 1) title = `${base.slice(0, 104)} (${label.slice(0, 6)} ${n})`.slice(0, 120);
             const result = await applyHostTodoCommands(scope, by, { list, receipt: `delegate:${runId}:${attempt}`, items: [
                 { type: 'add', title, parent: caller.assignment ?? null, ...(options.details ? { details: options.details.slice(0, 2000) } : {}) },
-                { type: 'bind', runId, ref: title, ops: DELEGATE_OPERATIONS },
+                { type: 'bind', runId, ref: title, ops },
             ] });
             if (result.ok) return { run: run(result.added[0].id), element: result.added[0] };
             error = describe(result);

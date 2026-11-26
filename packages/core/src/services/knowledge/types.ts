@@ -234,6 +234,12 @@ export interface KnowledgeQuery {
    * ranks both in one search.
    */
   includeRecords?: boolean;
+  /** Only entries created at or after this ISO time. Applied before `limit`. */
+  createdFrom?: string;
+  /** Only entries created at or before this ISO time. Applied before `limit`. */
+  createdTo?: string;
+  /** Only entries carrying this exact tag (`session:<id>`). Applied before `limit`. */
+  tag?: string;
   limit?: number;
   includeSuperseded?: boolean;
 }
@@ -376,10 +382,12 @@ export interface KnowledgeStore {
   findRelations(query: RelationQuery): Promise<StoreRelation[]>;
   /**
    * Nearest objects to `queryText` under an embedding definition, most similar
-   * first. `filterCondition` is a SQL-style predicate over the object's
-   * properties (`status = 'active' AND type = 'library'`).
+   * first. Unfiltered: the engine's vector table holds no properties to
+   * filter on, so callers fetch more than they need and filter here.
    */
-  findSimilar(embeddingName: string, queryText: string, limit: number, filterCondition?: string): Promise<StoreObject[]>;
+  findSimilar(embeddingName: string, queryText: string, limit: number): Promise<StoreObject[]>;
+  /** The relation types defined. Optional; without it the schema check creates them and ignores "already exists". */
+  listRelationTypes?(): Promise<string[]>;
   /**
    * Every object of a type with only these properties: what the in-process
    * metadata cache is read from. Optional; without it the cache reads

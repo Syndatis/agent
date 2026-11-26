@@ -33,6 +33,7 @@ import {
 import chalk from 'chalk';
 
 import { loadAttachments, toWireAttachments, formatBytes, type LoadedAttachment } from './attachments.js';
+import { parseParamValue } from './prompts.js';
 import type { ServerClient } from './server-client.js';
 import {
   artifactsAction,
@@ -46,11 +47,13 @@ import {
   parseTodoArgs,
   sessionMeta,
   splitArgs,
+  splitConnectionArgs,
   statusText,
   titleAction,
   todoAction,
   type SessionActionClient,
 } from './session-actions.js';
+import { terminalSafe, terminalSafeStyled } from './terminal-safe.js';
 import { todoCountsLine } from './todo-view.js';
 import { TranscriptRenderer } from './transcript-renderer.js';
 
@@ -474,14 +477,21 @@ export class SessionRepl {
     const option = request.options.find((o) => o.name === choice)!;
     const params: Record<string, unknown> = {};
     for (const param of option.requiredParams ?? []) {
-      const value = await this.readForInput(`${param.label ?? param.name}: `, (raw) =>
-        raw.trim() || !param.required ? raw : undefined,
-      );
+      // Asked again until the answer is a value of the declared type.
+      const value = await this.readForInput(`${param.label ?? param.name}${param.type ? ` (${param.type})` : ''}: `, (raw) => {
+        if (!raw.trim()) return param.required ? undefined : raw;
+        try {
+          parseParamValue(param.type, raw);
+          return raw;
+        } catch {
+          return undefined;
+        }
+      });
       if (value === undefined) return;
-      if (value !== '') params[param.name] = coerce(value);
+      if (value.trim() !== '') params[param.name] = parseParamValue(param.type, value);
     }
     try {
-      await this.client.provideInput(this.sessionId, { option: choice, ...(Object.keys(params).length ? { params } : {}) });
+      await this.client.provideInput(this.sessionId, choice, Object.keys(params).length ? params : undefined);
     } catch (error) {
       this.io.write(chalk.red(`could not answer: ${errorText(error)}\n`));
     }
@@ -575,7 +585,7 @@ export class SessionRepl {
     const name = (space === -1 ? line : line.slice(0, space)).toLowerCase();
     const rest = space === -1 ? '' : line.slice(space + 1).trim();
     const id = this.sessionId;
-    const out = (text: string) => this.io.write(text);
+    const out = (text: string) => this.io.write(terminalSafeStyled(text));
     try {
       switch (name) {
         case '/quit':
@@ -603,9 +613,11 @@ export class SessionRepl {
           out(await compactAction(this.client, id));
           break;
         case '/connection':
-        case '/conn':
-          out(await connectionAction(this.client, id, rest));
+        case '/conn': {
+          const { ref, note } = splitConnectionArgs(rest);
+          out(await connectionAction(this.client, id, ref, note));
           break;
+        }
         case '/model':
           out(await modelAction(this.client, id, rest));
           break;
@@ -720,7 +732,7 @@ export class SessionRepl {
     const { event } = await this.client.getSessionEvent(this.sessionId, seq);
     const data = (event.data ?? {}) as Record<string, unknown>;
     const body = data.result ?? data.error ?? data.arguments ?? data.content ?? data;
-    this.io.write(`${typeof body === 'string' ? body : JSON.stringify(body, null, 2)}\n`);
+    this.io.write(`${terminalSafe(typeof body === 'string' ? body : JSON.stringify(body, null, 2))}\n`);
   }
 }
 
@@ -754,15 +766,6 @@ function toggle(raw: string, current: boolean): boolean {
   if (word === 'on' || word === 'yes') return true;
   if (word === 'off' || word === 'no') return false;
   return !current;
-}
-
-/** Turn a typed answer into the obvious JSON scalar, leaving prose alone. */
-export function coerce(raw: string): unknown {
-  const t = raw.trim();
-  if (t === 'true') return true;
-  if (t === 'false') return false;
-  if (t !== '' && /^-?\d+(\.\d+)?$/.test(t)) return Number(t);
-  return raw;
 }
 
 function errorText(error: unknown): string {

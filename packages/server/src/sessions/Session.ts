@@ -116,7 +116,7 @@ export abstract class Session {
     return false;
   }
 
-  /** Save whatever is not saved yet, before the session leaves memory. */
+  /** Save whatever is not saved yet, before the session leaves memory; a save that fails throws. */
   async flush(): Promise<void> {}
 
   protected touch(status?: SessionStatus): void {
@@ -181,11 +181,17 @@ export abstract class Session {
     options?: Record<string, unknown>,
   ): Promise<void>;
   abstract interrupt(reason?: string): void;
-  abstract shutdown(): Promise<void>;
+  /**
+   * Close the session. `unloading`: it leaves memory to be rebuilt from the
+   * store (SessionManager.unloadIdleSessions); a last save that fails then
+   * throws before anything is closed, so the session can stay loaded.
+   */
+  abstract shutdown(options?: ShutdownOptions): Promise<void>;
 
   /**
-   * Provide a human-in-the-loop response. Default implementation is a
-   * no-op that returns false — only WorkflowSession uses this.
+   * Answer the question the session is waiting on (a workflow's
+   * HumanInTheLoop state, a chat's permission prompt or repository-skill
+   * review). The default refuses: the session asks nothing.
    */
   provideInput(_option: string, _params?: Record<string, unknown>): boolean {
     return false;
@@ -193,3 +199,5 @@ export abstract class Session {
 }
 
 export class SessionConflictError extends Error {}
+
+export interface ShutdownOptions { unloading?: boolean }

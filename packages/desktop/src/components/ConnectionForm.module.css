@@ -164,22 +164,42 @@
 
 .button {
   @apply transition-colors disabled:opacity-50 disabled:cursor-not-allowed;
-  padding: 6px 14px;
-  border-radius: var(--radius-md);
-  font-size: var(--fs-base);
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--control-h);
+  box-sizing: border-box;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: var(--control-radius);
+  font-size: var(--btn-font-size);
+  font-weight: var(--btn-font-weight);
 }
 
-.testButton {
-  @apply bg-[var(--primary)] hover:bg-[var(--primary-dark)] text-white;
-}
-
+/* Test and Cancel are secondary; Save is the form's one primary action. */
+.testButton,
 .cancelButton {
-  @apply bg-[var(--bg-tertiary)] hover:bg-[var(--bg-hover)] text-[var(--text-primary)];
+  background: var(--btn-secondary-bg);
+  border-color: var(--btn-secondary-border);
+  color: var(--btn-secondary-text);
+}
+
+.testButton:hover:not(:disabled),
+.cancelButton:hover:not(:disabled) {
+  background: var(--btn-secondary-bg-hover);
+  border-color: var(--btn-secondary-border-hover);
 }
 
 .saveButton {
-  @apply bg-[var(--success-text)] hover:bg-[var(--success-text)] text-white;
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+  font-weight: 700;
+}
+
+.saveButton:hover:not(:disabled) {
+  background: var(--btn-primary-bg-hover);
+  border-color: var(--btn-primary-bg-hover);
 }
 
 /* Custom scrollbar for the form container */

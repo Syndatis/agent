@@ -17,9 +17,9 @@
 
 .toolbarButton {
   background: var(--primary);
-  color: white;
+  color: var(--on-primary);
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   padding: 6px 12px;
   cursor: pointer;
   transition: background 0.2s;
@@ -39,13 +39,13 @@
   margin-left: 20px;
   padding: 5px 10px;
   background: rgba(229, 62, 62, 0.1);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
 }
 
 .stateNode {
   background: var(--bg-secondary);
   border: 2px solid var(--primary);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   padding: 10px;
   width: 220px;
   box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
@@ -73,7 +73,7 @@
 .typeBadge {
   font-size: 0.7em;
   padding: 2px 6px;
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   color: var(--text-primary);
   font-weight: bold;
   text-transform: uppercase;
@@ -82,7 +82,7 @@
 .initialBadge {
   font-size: 0.7em;
   padding: 2px 6px;
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   color: white;
   font-weight: bold;
   background: var(--success-text);
@@ -104,7 +104,7 @@
 .transitionNode {
   background: var(--bg-secondary);
   border: 2px solid var(--primary);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   padding: 10px;
   width: 150px;
   box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
@@ -154,7 +154,7 @@
 .stateModal {
   background: var(--bg-secondary);
   padding: 16px;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
   width: 400px;
   max-width: 90%;
@@ -199,7 +199,7 @@
   padding: 6px 9px;
   margin-top: 4px;
   border: 1px solid var(--border-color);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   font-size: var(--fs-base);
   background: var(--bg-primary);
   color: var(--text-primary);
@@ -220,14 +220,14 @@
 .modalActions button {
   padding: 6px 14px;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   font-weight: 500;
 }
 
 .modalActions button:first-child {
   background-color: var(--primary);
-  color: white;
+  color: var(--on-primary);
 }
 
 .modalActions button:first-child:hover {
@@ -250,7 +250,7 @@
   background: white;
   padding: 15px;
   border: 1px solid #ccc;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   box-shadow: 0 2px 10px rgba(0,0,0,0.2);
   z-index: 10000;
 }
@@ -259,7 +259,7 @@
   position: absolute;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   box-shadow: 0 2px 10px rgba(0,0,0,0.3);
   z-index: 10001;
   min-width: 150px;
@@ -340,7 +340,7 @@
   font-size: 1.2rem;
   cursor: pointer;
   padding: 5px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   transition: all 0.2s;
 }
 
@@ -367,7 +367,7 @@
 .classDescription {
   background: rgba(6, 153, 25, 0.1);
   border: 1px solid var(--primary);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   padding: 8px;
   margin: 8px 0;
   font-size: 0.9em;
@@ -406,7 +406,7 @@
 .workflowStateModal {
   background: var(--bg-secondary);
   padding: 16px;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
   width: 600px;
   max-width: 95%;
@@ -451,7 +451,7 @@
 
 .modalTab.active {
   background: var(--primary);
-  color: white;
+  color: var(--on-primary);
 }
 
 .modalTabContent {
@@ -461,7 +461,7 @@
 .validationErrors {
   background: rgba(229, 62, 62, 0.1);
   border: 1px solid var(--error-border);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   padding: 8px;
   margin-bottom: 12px;
 }
@@ -475,7 +475,7 @@
 .typeDescription {
   background: rgba(253, 125, 36, 0.1);
   border: 1px solid var(--primary);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   padding: 8px;
   margin: 8px 0;
   font-size: 0.9em;
@@ -484,7 +484,7 @@
 
 .primaryButton {
   background-color: var(--primary) !important;
-  color: white !important;
+  color: var(--on-primary) !important;
 }
 
 .primaryButton:hover {
@@ -511,7 +511,7 @@
   padding: 8px;
   background: var(--bg-primary);
   border: 1px solid var(--border-color);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   margin-bottom: 8px;
 }
 
@@ -525,9 +525,9 @@
   display: inline-flex;
   align-items: center;
   background: var(--primary);
-  color: white;
+  color: var(--on-primary);
   padding: 4px 8px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   font-size: 0.85em;
   gap: 6px;
 }
@@ -558,16 +558,16 @@
   padding: 6px 10px;
   background: var(--bg-primary);
   border: 1px solid var(--border-color);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   color: var(--text-primary);
 }
 
 .customAbilityInput button {
   padding: 6px 12px;
   background: var(--primary);
-  color: white;
+  color: var(--on-primary);
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
 }
 
@@ -578,7 +578,7 @@
 
 .abilityCategories {
   border: 1px solid var(--border-color);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
 }
 
@@ -625,7 +625,7 @@
   align-items: center;
   padding: 6px 8px;
   margin: 2px 0;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   color: var(--text-secondary);
 }
@@ -693,7 +693,7 @@
 .typeButton.active {
   background: var(--primary);
   border-color: var(--primary);
-  color: white;
+  color: var(--on-primary);
 }
 
 .typeButton:hover:not(.active) {
@@ -705,7 +705,7 @@
 .restProvider {
   background: var(--bg-primary);
   border: 1px solid var(--border-color);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   padding: 12px;
 }
 
@@ -732,7 +732,7 @@
   margin-top: 4px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   color: var(--text-primary);
   font-size: 0.9em;
 }
@@ -765,7 +765,7 @@
 .collapsibleSection {
   margin-top: 12px;
   border: 1px solid var(--border-color);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
 }
 
 .collapseToggle {
@@ -787,9 +787,9 @@
 
 .badge {
   background: var(--primary);
-  color: white;
+  color: var(--on-primary);
   padding: 2px 6px;
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   font-size: 0.75em;
   margin-left: 8px;
 }
@@ -805,7 +805,7 @@
   gap: 8px;
   padding: 6px 8px;
   background: var(--bg-secondary);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   margin-bottom: 6px;
 }
 
@@ -833,16 +833,16 @@
   padding: 6px 8px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   color: var(--text-primary);
 }
 
 .addKeyValue button {
   padding: 6px 12px;
   background: var(--primary);
-  color: white;
+  color: var(--on-primary);
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
 }
 
@@ -870,7 +870,7 @@
   background: var(--success-text);
   color: white;
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   font-size: 0.85em;
 }
@@ -892,14 +892,14 @@
   text-align: center;
   background: var(--bg-primary);
   border: 1px dashed var(--border-color);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
 }
 
 .transitionList,
 .optionList,
 .paramList {
   border: 1px solid var(--border-color);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
 }
 
@@ -960,16 +960,16 @@
   background: #805ad5;
   color: var(--text-primary);
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   font-size: 0.7em;
   font-weight: 500;
 }
 
 .paramBadge {
   background: var(--primary);
-  color: white;
+  color: var(--on-primary);
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   font-size: 0.7em;
 }
 
@@ -977,7 +977,7 @@
   background: #38b2ac;
   color: var(--text-primary);
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   font-size: 0.7em;
   font-family: monospace;
 }
@@ -986,7 +986,7 @@
   background: var(--danger);
   color: white;
   padding: 2px 6px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   font-size: 0.7em;
 }
 
@@ -1040,7 +1040,7 @@
   margin-top: 4px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   color: var(--text-primary);
   font-size: 0.9em;
 }
@@ -1060,7 +1060,7 @@
   gap: 8px;
   padding: 6px 8px;
   background: var(--bg-secondary);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   margin-bottom: 6px;
 }
 
@@ -1090,16 +1090,16 @@
   padding: 6px 8px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   color: var(--text-primary);
 }
 
 .addMapping button {
   padding: 6px 12px;
   background: var(--primary);
-  color: white;
+  color: var(--on-primary);
   border: none;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
 }
 
@@ -1126,7 +1126,7 @@
 .requiredParams {
   margin-top: 12px;
   border: 1px solid var(--border-color);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   overflow: hidden;
 }
 
@@ -1158,7 +1158,7 @@
   padding: 6px 8px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   color: var(--text-primary);
   font-size: 0.85em;
 }
@@ -1221,7 +1221,7 @@
   padding: 8px 12px;
   background: var(--bg-primary);
   border: 1px solid var(--border-color);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   font-size: 0.9em;
   color: var(--text-secondary);
 }

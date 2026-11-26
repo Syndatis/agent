@@ -1,6 +1,8 @@
 import * as fs from 'fs/promises';
+import * as os from 'os';
 import * as path from 'path';
 
+import { isWithin } from '@syndatis-agent/core/services';
 import type { Request, Response } from 'express';
 import { micromark } from 'micromark';
 import { gfm, gfmHtml } from 'micromark-extension-gfm';
@@ -16,7 +18,36 @@ import { gfm, gfmHtml } from 'micromark-extension-gfm';
  * unless the caller asks for them, and even then the origin stays opaque.
  * PDF is the exception because Chromium refuses to run its viewer in a
  * sandboxed document; `nosniff` keeps it from being read as anything else.
+ *
+ * The project-file, deliverable and artifact routes share the confinement
+ * here: a requested path is resolved to its real path and must stay inside
+ * the root it was asked under.
  */
+
+/** Expand a leading `~` and resolve to an absolute, normalized path. */
+export function resolveAbs(p: string): string {
+  const expanded = p.startsWith('~')
+    ? path.join(os.homedir(), p.slice(1))
+    : p;
+  return path.resolve(expanded);
+}
+
+/**
+ * The real path of `requestedPath` (absolute, `~`-relative, or relative to
+ * `root`) when it lies inside `root`, else null. Throws ENOENT when it does
+ * not exist.
+ */
+export async function resolveExistingWithin(root: string, requestedPath: string): Promise<string | null> {
+  const target = await fs.realpath(path.isAbsolute(requestedPath) || requestedPath.startsWith('~')
+    ? resolveAbs(requestedPath)
+    : path.resolve(root, requestedPath));
+  return isWithin(root, target) ? target : null;
+}
+
+export function isNotFound(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR' || (err as { status?: unknown } | null)?.status === 404;
+}
 
 /** Extension → content type for raw serving. Text types carry a charset. */
 const RAW_MIME_BY_EXT: Record<string, string> = {
@@ -191,5 +222,86 @@ export async function sendRawFile(req: Request, res: Response, file: string, opt
       if (err && !res.headersSent) reject(err);
       else resolve();
     });
+  });
+}
+
+/** Whether a token link's path segments could step outside its folder or name a path of their own. */
+export function hasBadSegment(segments: string[]): boolean {
+  return segments.some((s) => s === '..' || s === '.' || s.includes('\0') || s.includes('/') || s.includes('\\'));
+}
+
+/** The same URL with a trailing slash: relative links on a folder's page resolve against it. */
+export function redirectWithSlash(req: Request, res: Response): void {
+  const query = req.originalUrl.includes('?') ? req.originalUrl.slice(req.originalUrl.indexOf('?')) : '';
+  res.redirect(301, `${req.baseUrl}${req.path}/${query}`);
+}
+
+export interface ConfinedServeOptions {
+  /** What a refusal says the path is outside of (`the deliverables folder`). */
+  what: string;
+  /** The listing's title at the root; a subfolder's adds its path. */
+  title: string;
+  /** How every file and generated page goes out. */
+  serve: Pick<RawServeOptions, 'scripts' | 'connectSrc'>;
+  /** Entries a listing leaves out. */
+  hide?: (name: string) => boolean;
+}
+
+/**
+ * Serve `rest` (path segments, already checked with `hasBadSegment`) inside
+ * `root`, the folder a token link opens: a file as itself, a folder as its
+ * index.html or else a listing. A root that does not exist yet lists as
+ * empty. A missing path below it throws ENOENT, for the caller to answer 404.
+ */
+export async function serveConfinedPath(req: Request, res: Response, root: string, rest: string[], options: ConfinedServeOptions): Promise<void> {
+  const { serve } = options;
+  const title = rest.length ? `${options.title} / ${rest.join('/')}` : options.title;
+  if (!rest.length && !(await fs.stat(root).catch(() => null))) {
+    sendGeneratedPage(req, res, 'index.html', directoryPage(title, []), { connectSrc: serve.connectSrc });
+    return;
+  }
+  const target = rest.length ? await resolveExistingWithin(root, path.join(root, ...rest)) : root;
+  if (!target || !isWithin(root, target)) {
+    res.status(403).json({ error: `Path is outside ${options.what}.` });
+    return;
+  }
+  const stat = await fs.stat(target);
+  if (stat.isDirectory()) {
+    if (!req.path.endsWith('/')) {
+      redirectWithSlash(req, res);
+      return;
+    }
+    const index = await resolveExistingWithin(root, path.join(target, 'index.html')).catch((err) => {
+      if (isNotFound(err)) return undefined;
+      throw err;
+    });
+    if (index === null) {
+      res.status(403).json({ error: `Index is outside ${options.what}.` });
+      return;
+    }
+    if (index && await fs.stat(index).then((s) => s.isFile(), () => false)) {
+      await sendRawFile(req, res, index, serve);
+      return;
+    }
+    const dirents = await fs.readdir(target, { withFileTypes: true });
+    const entries = await Promise.all(dirents
+      .filter((d) => (d.isDirectory() || d.isFile()) && !options.hide?.(d.name))
+      .map(async (d) => ({
+        name: d.name,
+        type: d.isDirectory() ? 'dir' as const : 'file' as const,
+        size: d.isFile() ? (await fs.stat(path.join(target, d.name)).catch(() => null))?.size : undefined,
+      })));
+    entries.sort((a, b) => (a.type === b.type ? a.name.localeCompare(b.name) : a.type === 'dir' ? -1 : 1));
+    sendGeneratedPage(req, res, 'index.html', directoryPage(title, entries), { connectSrc: serve.connectSrc });
+    return;
+  }
+  if (!stat.isFile()) {
+    res.status(400).json({ error: 'Path is not a regular file.' });
+    return;
+  }
+  await sendRawFile(req, res, target, {
+    ...serve,
+    download: req.query.download === '1',
+    renderMarkdown: req.query.raw !== '1',
   });
 }

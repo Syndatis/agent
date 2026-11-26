@@ -82,4 +82,31 @@ describe('WorkflowProgressNarrator', () => {
     expect(sse2.emitToAll).not.toHaveBeenCalled();
     n2.stop();
   });
+
+  it('stops a summary request that runs past its timeout and clears the timer', async () => {
+    vi.useFakeTimers();
+    try {
+      const interrupt = vi.fn();
+      Mocked.createDefaultExecutor.mockResolvedValue({
+        setSystemPrompt: vi.fn(),
+        execute: vi.fn(() => new Promise(() => {})),
+        interrupt,
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const sse = fakeSse();
+      const narrator = new WorkflowProgressNarrator('e3', { name: 'w', iterative: true }, {}, sse);
+      narrator.start();
+      for (let i = 0; i < 10; i++) narrator.onEvent(toolCall(`t${i}`));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(interrupt).toHaveBeenCalledOnce();
+      expect(sse.emitToAll).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('summary failed'), 'narration timed out');
+      narrator.stop();
+      expect(narrator.isStopped).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      warn.mockRestore();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

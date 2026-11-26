@@ -1,10 +1,7 @@
 /**
- * Reasoning that loops teaches the model to loop. A step whose reasoning
- * repeats "Let me write the response." 156 times, sent back with the history,
- * made the next steps loop as badly: replaying one such context, the steps
- * reasoned 67–82% in repeats (one looped for 20k characters and answered
- * nothing); with each kept step's repeats removed, 0–3%, and every one went
- * straight to its tool calls (sess_1000000000000_00000000, 2026-10-13).
+ * Reasoning that loops teaches the model to loop: a step whose reasoning
+ * repeats one sentence over and over, sent back with the history, makes the
+ * next steps loop as badly, and with the repeats removed they do not.
  *
  * So the reasoning sent back keeps every step's trace, minus sentences that
  * repeat earlier in the same step. Stored histories keep the original.

@@ -1,45 +1,26 @@
 /**
- * Where a delegated run's deliverable ends up on disk. Reports used to exist
- * ONLY as a tool-result string — consumed once by the model and destroyed by
- * the next context condensation (the audiogen postmortem: 4/4 researcher
- * reports effectively lost, then re-derived by hand). Every workflow report,
- * and every persona subagent's `finalize` report, is auto-saved under
- * `<project>/.synagent/reports/`; a workflow caller can ALSO direct a copy to
- * a meaningful repo path.
+ * Where a delegated run's deliverable ends up on disk. A report that exists
+ * only as a tool result is read once by the model and gone at the next
+ * context condensation, so every workflow report, and every persona
+ * subagent's `finalize` report, is saved under `<project>/.synagent/reports/`;
+ * a workflow caller can also direct a copy to a repo path.
  */
 import * as fs from 'fs';
 import * as path from 'path';
 
+import { resolveInsideRoot } from '../services/path-confinement.js';
+
 export function resolveProjectPath(rootDir: string, requested: string): string {
-  const root = fs.existsSync(rootDir) ? fs.realpathSync(rootDir) : path.resolve(rootDir);
-  const candidate = path.resolve(root, requested);
-  const relative = path.relative(root, candidate);
-  if (relative.startsWith('..') || path.isAbsolute(relative)) {
-    throw new Error(`path must be inside the project directory: ${requested}`);
-  }
-  let ancestor = candidate;
-  while (!fs.existsSync(ancestor)) {
-    const parent = path.dirname(ancestor);
-    if (parent === ancestor) break;
-    ancestor = parent;
-  }
-  if (fs.existsSync(ancestor)) {
-    const real = fs.realpathSync(ancestor);
-    const realRelative = path.relative(root, real);
-    if (realRelative.startsWith('..') || path.isAbsolute(realRelative)) {
-      throw new Error(`path must stay inside the project directory (symlink escape): ${requested}`);
-    }
-  }
-  return candidate;
+  return resolveInsideRoot(rootDir, requested, {
+    outside: `path must be inside the project directory: ${requested}`,
+    symlink: `path must stay inside the project directory (symlink escape): ${requested}`,
+  });
 }
 
 /**
- * Persist a workflow report to disk. Reports used to exist ONLY as the tool
- * result string — consumed once by the model and destroyed by the next
- * context condensation (the audiogen postmortem: 4/4 researcher reports
- * effectively lost, then re-derived by hand). Every report is now
- * auto-saved under `<project>/.synagent/reports/`, and the model can ALSO
- * direct a copy to a meaningful repo path via `save_report_to`.
+ * Persist a workflow report to disk, under `<project>/.synagent/reports/`
+ * (see above); the model can also direct a copy to a repo path via
+ * `save_report_to`.
  *
  * Returns the saved paths (project-relative) and a validation error for a
  * rejected `save_report_to` (outside the project) — the auto-save still

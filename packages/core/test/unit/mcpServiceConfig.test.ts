@@ -94,4 +94,23 @@ describe('McpService config file', () => {
     expect(fs.lstatSync(file).isSymbolicLink()).toBe(true);
     expect(JSON.parse(fs.readFileSync(real, 'utf8')).servers).toEqual([server]);
   });
+  test('an update keeps the fields it leaves out and removes the ones it sends as null', async () => {
+    await McpService.saveConfig({ servers: [{ ...server, abilities: { 'file:read': ['read'] } }] });
+    const updated = await McpService.updateServer('files', { args: ['-y', 'y'], env: null });
+    expect(updated).toEqual({ name: 'files', type: 'stdio', command: 'npx', args: ['-y', 'y'], abilities: { 'file:read': ['read'] } });
+    expect((await McpService.getServer('files'))).not.toHaveProperty('env');
+  });
+
+  test('a switch between stdio and a remote transport drops the old transport\'s fields', async () => {
+    await McpService.saveConfig({ servers: [server] });
+    const remote = await McpService.updateServer('files', { type: 'http', url: 'https://mcp.example.com/mcp', headers: { Authorization: 'Bearer ${TOKEN}' } });
+    expect(remote).toEqual({ name: 'files', type: 'http', url: 'https://mcp.example.com/mcp', headers: { Authorization: 'Bearer ${TOKEN}' } });
+
+    // http -> sse is still remote: url and headers stay.
+    expect(await McpService.updateServer('files', { type: 'sse' })).toMatchObject({ type: 'sse', url: 'https://mcp.example.com/mcp' });
+
+    const local = await McpService.updateServer('files', { type: 'stdio', command: 'node', args: ['server.js'] });
+    expect(local).toEqual({ name: 'files', type: 'stdio', command: 'node', args: ['server.js'] });
+    expect(await McpService.getServer('files')).toEqual(local);
+  });
 });

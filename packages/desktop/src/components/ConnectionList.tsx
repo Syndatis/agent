@@ -3,20 +3,21 @@ import ContentCopy from '@mui/icons-material/ContentCopy';
 import Delete from '@mui/icons-material/Delete';
 import Edit from '@mui/icons-material/Edit';
 import Error from '@mui/icons-material/Error';
-import PlayArrow from '@mui/icons-material/PlayArrow';
 import PushPin from '@mui/icons-material/PushPin';
 import PushPinOutlined from '@mui/icons-material/PushPinOutlined';
 import RadioButtonUnchecked from '@mui/icons-material/RadioButtonUnchecked';
 import Star from '@mui/icons-material/Star';
 import StarBorder from '@mui/icons-material/StarBorder';
-import { ConnectionConfig, ConnectionStatus, isAgentProvider, isConnectionActive, isLLMProvider, isTextConnection } from '@syndatis-agent/core/types/connection';
-import React, { useState, useEffect } from 'react';
+import { ConnectionConfig, isAgentProvider, isConnectionActive, isLLMProvider, isTextConnection } from '@syndatis-agent/core/types/connection';
+import React, { useState } from 'react';
 
+import { useBusyIds } from '../hooks/useBusyIds';
 import { agentName } from '../lib/agent-labels';
 import type { NativeDefault } from '../lib/api';
 
 import AgentConnectionStatus from './AgentConnectionStatus';
 import styles from './ConnectionList.module.css';
+import EntityList from './EntityList';
 
 export interface ConnectionListProps {
   connections: ConnectionConfig[];
@@ -26,7 +27,9 @@ export interface ConnectionListProps {
   onTest?: (connection: ConnectionConfig) => Promise<{ success: boolean; error?: string; response?: string }>;
   onCreateNew: () => void;
   isLoading?: boolean;
+  /** A failed load or action, shown over the list. */
   error?: string | null;
+  onDismissError?: () => void;
   /** Id of the connection currently starred as the server default (or null). */
   defaultConnectionId?: string | null;
   /** Star/unstar a connection as the server default. */
@@ -40,9 +43,9 @@ export interface ConnectionListProps {
 }
 
 /**
- * One line saying what workflows, personas and one-shot requests run on. When
- * nothing usable is chosen it names the fallback, which is how an
- * out-of-credit connection came to answer every title (2026-11-16).
+ * One line saying what workflows, personas and one-shot requests run on.
+ * When nothing usable is chosen it names the fallback, so a connection that
+ * is only used by default is not mistaken for a chosen one.
  */
 export function nativeDefaultLine(nativeDefault: NativeDefault, connections: ConnectionConfig[]): string {
   const name = (id: string | null) => (id ? connections.find((c) => c.id === id)?.name ?? id : '');
@@ -63,10 +66,7 @@ export function nativeDefaultLine(nativeDefault: NativeDefault, connections: Con
   }
 }
 
-interface ConnectionWithStatus extends ConnectionConfig {
-  status: ConnectionStatus;
-  testResult?: { success: boolean; error?: string; response?: string };
-}
+type TestResult = { success: boolean; error?: string; response?: string };
 
 const ConnectionList: React.FC<ConnectionListProps> = ({
   connections,
@@ -77,114 +77,40 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
   onCreateNew,
   isLoading = false,
   error = null,
+  onDismissError,
   defaultConnectionId = null,
   onSetDefault,
   onSetActive,
   nativeDefault = null,
   onSetNativeDefault,
 }) => {
-  const [connectionsWithStatus, setConnectionsWithStatus] = useState<ConnectionWithStatus[]>([]);
-  const [testingConnections, setTestingConnections] = useState<Set<string>>(new Set());
-  const [deletingConnections, setDeletingConnections] = useState<Set<string>>(new Set());
-  const [duplicatingConnections, setDuplicatingConnections] = useState<Set<string>>(new Set());
+  const [testResults, setTestResults] = useState<Record<string, TestResult>>({});
+  const testing = useBusyIds();
+  const deleting = useBusyIds();
+  const duplicating = useBusyIds();
+  const shown = connections.filter((c) => isLLMProvider(c.provider));
 
-  useEffect(() => {
-    const filtered = connections
-      .map((conn) => ({ ...conn, status: ConnectionStatus.INACTIVE as ConnectionStatus }))
-      .filter((v) => isLLMProvider(v.provider));
-    setConnectionsWithStatus(filtered);
-  }, [connections]);
-
-  const handleTestConnection = async (connection: ConnectionConfig) => {
-    if (!onTest || testingConnections.has(connection.id)) return;
-
-    setTestingConnections((prev) => new Set(prev).add(connection.id));
-
-    try {
-      const result = await onTest(connection);
-      setConnectionsWithStatus((prev) =>
-        prev.map((conn) => (conn.id === connection.id ? { ...conn, testResult: result } : conn)),
-      );
-    } catch {
-      setConnectionsWithStatus((prev) =>
-        prev.map((conn) =>
-          conn.id === connection.id
-            ? { ...conn, testResult: { success: false, error: 'Test failed' } }
-            : conn,
-        ),
-      );
-    } finally {
-      setTestingConnections((prev) => {
-        const newSet = new Set(prev);
-        newSet.delete(connection.id);
-        return newSet;
-      });
-    }
+  const handleTestConnection = (connection: ConnectionConfig) => {
+    if (!onTest) return;
+    void testing.run(connection.id, async () => {
+      const result = await onTest(connection).catch((): TestResult => ({ success: false, error: 'Test failed' }));
+      setTestResults((prev) => ({ ...prev, [connection.id]: result }));
+    });
   };
 
-  const handleDeleteConnection = async (connectionId: string) => {
-    if (deletingConnections.has(connectionId)) return;
+  const handleDeleteConnection = (connection: ConnectionConfig) => {
+    if (deleting.has(connection.id)) return;
+    if (!window.confirm(`Are you sure you want to delete "${connection.name}"? This action cannot be undone.`)) return;
+    void deleting.run(connection.id, () => onDelete(connection.id));
+  };
 
-    const connection = connections.find((c) => c.id === connectionId);
-    if (!connection) return;
-
-    const confirmDelete = window.confirm(
-      `Are you sure you want to delete "${connection.name}"? This action cannot be undone.`,
+  const getStatusIcon = (result: TestResult | undefined) => {
+    if (!result) return <RadioButtonUnchecked className={styles.statusIconInactive} />;
+    return result.success ? (
+      <CheckCircle className={styles.statusIconSuccess} />
+    ) : (
+      <Error className={styles.statusIconError} />
     );
-    if (!confirmDelete) return;
-
-    setDeletingConnections((prev) => new Set(prev).add(connectionId));
-    try {
-      await onDelete(connectionId);
-    } catch (err) {
-      console.error('Failed to delete connection:', err);
-      alert('Failed to delete connection. Please try again.');
-    } finally {
-      setDeletingConnections((prev) => {
-        const newSet = new Set(prev);
-        newSet.delete(connectionId);
-        return newSet;
-      });
-    }
-  };
-
-  const handleDuplicateConnection = async (connectionId: string) => {
-    if (duplicatingConnections.has(connectionId)) return;
-
-    setDuplicatingConnections((prev) => new Set(prev).add(connectionId));
-    try {
-      await onDuplicate(connectionId);
-    } catch (err) {
-      console.error('Failed to duplicate connection:', err);
-      alert('Failed to duplicate connection. Please try again.');
-    } finally {
-      setDuplicatingConnections((prev) => {
-        const newSet = new Set(prev);
-        newSet.delete(connectionId);
-        return newSet;
-      });
-    }
-  };
-
-  const getStatusIcon = (connection: ConnectionWithStatus) => {
-    if (connection.testResult) {
-      return connection.testResult.success ? (
-        <CheckCircle className={styles.statusIconSuccess} />
-      ) : (
-        <Error className={styles.statusIconError} />
-      );
-    }
-
-    switch (connection.status) {
-      case ConnectionStatus.ACTIVE:
-        return <CheckCircle className={styles.statusIconActive} />;
-      case ConnectionStatus.CONNECTING:
-        return <PlayArrow className={styles.statusIconConnecting} />;
-      case ConnectionStatus.ERROR:
-        return <Error className={styles.statusIconError} />;
-      default:
-        return <RadioButtonUnchecked className={styles.statusIconInactive} />;
-    }
   };
 
   const getProviderColor = (provider: string) => {
@@ -205,31 +131,24 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
     }
   };
 
-  if (isLoading) {
-    return (
-      <div className={styles.container}>
-        <div className={styles.loading}>Loading connections...</div>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className={styles.container}>
-        <div className={styles.error}>{error}</div>
-      </div>
-    );
-  }
-
   return (
-    <div className={styles.container}>
-      <div className={styles.header}>
-        <h2 className={styles.title}>Connections</h2>
-        <button onClick={onCreateNew} className={styles.createButton} disabled={isLoading}>
-          + New Connection
-        </button>
-      </div>
-      {nativeDefault && (
+    <EntityList
+      styles={styles}
+      title="Connections"
+      createLabel="+ New Connection"
+      onCreateNew={onCreateNew}
+      loading={isLoading}
+      loadingLabel="Loading connections..."
+      error={error}
+      onDismissError={onDismissError}
+      empty={shown.length === 0}
+      emptyState={{
+        icon: '🔌',
+        title: 'No connections yet',
+        description: 'Create your first connection to get started with AI providers.',
+        buttonLabel: 'Create Connection',
+      }}
+      notice={nativeDefault && (
         <div
           className={`${styles.nativeDefaultLine} ${nativeDefault.source === 'native' ? '' : styles.nativeDefaultFallback}`}
           data-testid="native-default-line"
@@ -237,21 +156,11 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
           {nativeDefaultLine(nativeDefault, connections)}
         </div>
       )}
-
-      {connectionsWithStatus.length === 0 ? (
-        <div className={styles.emptyState}>
-          <div className={styles.emptyStateIcon}>🔌</div>
-          <h3 className={styles.emptyStateTitle}>No connections yet</h3>
-          <p className={styles.emptyStateDescription}>
-            Create your first connection to get started with AI providers.
-          </p>
-          <button onClick={onCreateNew} className={styles.emptyStateButton}>
-            Create Connection
-          </button>
-        </div>
-      ) : (
+    >
         <div className={styles.connectionList}>
-          {connectionsWithStatus.map((connection) => (
+          {shown.map((connection) => {
+            const testResult = testResults[connection.id];
+            return (
             <div
               key={connection.id}
               className={`${styles.connectionCard} ${isConnectionActive(connection) ? '' : styles.connectionInactive}`}
@@ -259,7 +168,7 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
             >
               <div className={styles.connectionHeader}>
                 <div className={styles.connectionInfo}>
-                  {getStatusIcon(connection)}
+                  {getStatusIcon(testResult)}
                   <div className={styles.connectionDetails}>
                     <h3 className={styles.connectionName}>
                       {connection.name}
@@ -350,11 +259,11 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
                   {onTest && (
                     <button
                       onClick={() => handleTestConnection(connection)}
-                      disabled={testingConnections.has(connection.id)}
+                      disabled={testing.has(connection.id)}
                       className={styles.actionButton}
                       title="Test connection"
                     >
-                      {testingConnections.has(connection.id) ? '...' : 'Test'}
+                      {testing.has(connection.id) ? '...' : 'Test'}
                     </button>
                   )}
                   <button
@@ -365,35 +274,33 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
                     <Edit fontSize="small" />
                   </button>
                   <button
-                    onClick={() => handleDuplicateConnection(connection.id)}
-                    disabled={duplicatingConnections.has(connection.id)}
+                    onClick={() => void duplicating.run(connection.id, () => onDuplicate(connection.id))}
+                    disabled={duplicating.has(connection.id)}
                     className={styles.actionButton}
                     title="Duplicate connection"
                   >
-                    {duplicatingConnections.has(connection.id) ? '...' : <ContentCopy fontSize="small" />}
+                    {duplicating.has(connection.id) ? '...' : <ContentCopy fontSize="small" />}
                   </button>
                   <button
-                    onClick={() => handleDeleteConnection(connection.id)}
-                    disabled={deletingConnections.has(connection.id)}
+                    onClick={() => handleDeleteConnection(connection)}
+                    disabled={deleting.has(connection.id)}
                     className={`${styles.actionButton} ${styles.deleteButton}`}
                     title="Delete connection"
                   >
-                    {deletingConnections.has(connection.id) ? '...' : <Delete fontSize="small" />}
+                    {deleting.has(connection.id) ? '...' : <Delete fontSize="small" />}
                   </button>
                 </div>
               </div>
 
-              {connection.testResult && (
+              {testResult && (
                 <div
-                  className={`${styles.testResult} ${connection.testResult.success ? styles.testSuccess : styles.testError}`}
+                  className={`${styles.testResult} ${testResult.success ? styles.testSuccess : styles.testError}`}
                 >
                   {isAgentProvider(connection.provider)
-                    ? `${connection.testResult.success ? '✓' : '✗'} ${connection.testResult.response ?? connection.testResult.error ?? ''}`
-                    : connection.testResult.success
-                    ? `✓ Model replied${
-                        connection.testResult.response ? `: “${connection.testResult.response}”` : ''
-                      }`
-                    : `✗ ${connection.testResult.error}`}
+                    ? `${testResult.success ? '✓' : '✗'} ${testResult.response ?? testResult.error ?? ''}`
+                    : testResult.success
+                    ? `✓ Model replied${testResult.response ? `: “${testResult.response}”` : ''}`
+                    : `✗ ${testResult.error}`}
                 </div>
               )}
 
@@ -425,10 +332,10 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
                 </div>
               </div>
             </div>
-          ))}
+            );
+          })}
         </div>
-      )}
-    </div>
+    </EntityList>
   );
 };
 

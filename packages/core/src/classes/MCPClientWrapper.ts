@@ -1,6 +1,4 @@
-import * as fs from 'fs'; // Added for synchronous file operations
-import * as fsPromises from 'fs/promises';
-import * as os from 'os';
+import * as fs from 'fs';
 import * as _path from 'path';
 
 import { Client as MCPClient } from "@modelcontextprotocol/sdk/client/index.js";
@@ -18,8 +16,9 @@ import {
   transportKindOf,
   type McpTransportKind,
 } from '../lib/mcp-transport.js';
-import { startPythonSandboxIPCProxy } from '../lib/mcp_extra_ipc.js';
 import { getToolAbortSignal, toolAbortReason } from '../lib/tool-abort.js';
+import { toolMatchesAnyPattern, toolMatchesPattern } from '../lib/tool-patterns.js';
+import { parametersFromJsonSchema } from '../lib/tool-schema.js';
 import { FileService } from '../services/FileService.js';
 import type { AbilityMapping } from '../types/ability.js';
 
@@ -94,40 +93,7 @@ function safeInheritedEnvironment(): Record<string, string> {
   return env;
 }
 
-/**
- * Match a tool name against one of the entries in an ability's
- * tool-name list (the value array in mcp.json's `abilities` map).
- *
- * A `*` in the pattern matches any sequence (including empty). All
- * other characters are matched literally — the pattern is NOT a full
- * regex, just `*` as a wildcard, which is what every other tool /
- * shell glob convention does. Implemented by escaping non-`*`
- * characters before splicing in `.*`, so a `(`, `+`, or `.` in a
- * tool name doesn't accidentally turn into a regex metachar.
- *
- * Exported for unit tests; the runtime use site is `buildToolMap`.
- */
-export function toolMatchesPattern(toolName: string, pattern: string): boolean {
-  if (pattern === '*') return true;
-  if (!pattern.includes('*')) return pattern === toolName;
-  // Translate glob → regex: escape regex metachars except `*`, then
-  // replace `*` with `.*`. Anchored on both sides so `"foo_*"`
-  // doesn't accidentally match `prefix_foo_bar`.
-  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
-  return new RegExp(`^${escaped}$`).test(toolName);
-}
-
-/**
- * Returns true when the tool name matches any entry in the pattern
- * list, OR when the list is empty (legacy "all tools" sentinel). The
- * union semantics let workflows write things like
- * `["clear", "browser_*"]` to grant the ability to the special-case
- * tool plus the entire prefix family.
- */
-export function toolMatchesAnyPattern(toolName: string, patterns: string[]): boolean {
-  if (patterns.length === 0) return true;
-  return patterns.some((p) => toolMatchesPattern(toolName, p));
-}
+export { toolMatchesAnyPattern, toolMatchesPattern };
 
 /**
  * One entry of mcp.json. `type` picks the transport: `stdio` (the default)
@@ -155,7 +121,6 @@ export interface MCPConfig {
 export class MCPClientWrapper {
   private clients: Map<string, MCPClient> = new Map();
   private toolMap: Map<string, Tool[]> = new Map();
-  private pythonSandboxProxyTools = new Set<string>();
   private serverNamesFilter: string[] | undefined;
   /** Why a configured server has no client, for callers that must say so. */
   private connectErrors: Map<string, string> = new Map();
@@ -428,24 +393,9 @@ export class MCPClientWrapper {
 
     // Iterate directly over the toolsList array
     for (const toolInfo of toolsList) {
-      const parameters: Tool['parameters'] = [];
-
-      // Access inputSchema and properties based on user provided structure
-      if ((toolInfo as any).inputSchema && (toolInfo as any).inputSchema.properties) {
-        const requiredParams = (toolInfo as any).inputSchema.required || [];
-
-        for (const propName in (toolInfo as any).inputSchema.properties) {
-          if (Object.prototype.hasOwnProperty.call((toolInfo as any).inputSchema.properties, propName)) {
-            const prop = (toolInfo as any).inputSchema.properties[propName];
-            parameters.push({
-              name: propName,
-              type: prop.type,
-              description: prop.description,
-              required: requiredParams.includes(propName),
-            });
-          }
-        }
-      }
+      // Each property keeps its whole schema (items, enum, nested objects):
+      // an array parameter sent without `items` is refused by OpenAI.
+      const parameters = parametersFromJsonSchema((toolInfo as { inputSchema?: unknown }).inputSchema);
 
       const executor = async (params: Record<string, unknown>): Promise<string | ToolExecutionResult> => {
         const result = await this.executeTool(serverName, toolInfo.name, params, { signal: getToolAbortSignal() });
@@ -460,6 +410,9 @@ export class MCPClientWrapper {
         description: toolInfo.description,
         parameters: parameters,
         executor: executor,
+        // The server's own word that the tool changes nothing: read-only runs
+        // keep only such tools, and reads may overlap in a tool round.
+        ...((toolInfo as { annotations?: { readOnlyHint?: unknown } }).annotations?.readOnlyHint === true ? { readOnly: true } : {}),
       };
 
       tools.push(tool);
@@ -519,10 +472,6 @@ export class MCPClientWrapper {
     return this.clients;
   }
 
-  /** Exact server/tool pairs written into the sandbox's generated tool manifest. */
-  public canProxyToolToPythonSandbox(serverName: string, toolName: string): boolean {
-    return this.pythonSandboxProxyTools.has(JSON.stringify([serverName, toolName]));
-  }
 
   // Method to execute a tool using the new SDK's callTool method.
   //
@@ -644,131 +593,6 @@ export class MCPClientWrapper {
     return connected.client;
   }
 
-  /**
-   * Prepares the environment for the Python Sandbox IPC proxy.
-   * Creates a temporary directory, an empty external_tools.json,
-   * and starts the IPC proxy.
-   * @returns A promise that resolves to an object containing the IPC port,
-   *          the path to external_tools.json, a function to stop the IPC proxy,
-   *          and a function to clean up temporary resources.
-   */
-  public async preparePythonSandboxProxyEnvironment(): Promise<{
-    ipcPort: number;
-    ipcToken: string;
-    externalToolsJsonPath: string;
-    stopIPCProxy: () => Promise<void>;
-    cleanupTemporaryResources: () => Promise<void>;
-  }> {
-    // Create a unique temporary directory
-    const uniqueSuffix = `${Date.now()}-${Math.random().toString(36).substring(2, 15)}`;
-    const tempDirPath = _path.join(os.tmpdir(), `python-sandbox-ipc-${uniqueSuffix}`);
-    await fsPromises.mkdir(tempDirPath, { recursive: true });
-
-    // Define the path for external_tools.json
-    const externalToolsJsonPath = _path.join(tempDirPath, 'external_tools.json');
-
-    // Asynchronously write an empty JSON array to external_tools.json
-    await fsPromises.writeFile(externalToolsJsonPath, JSON.stringify([]));
-
-    // Start the Python Sandbox IPC Proxy
-    const { ipcPort, ipcToken, stop: stopIPCProxy } = await startPythonSandboxIPCProxy(this);
-
-    // Define an asynchronous cleanup function
-    const cleanupTemporaryResources = async (): Promise<void> => {
-      try {
-        await fsPromises.unlink(externalToolsJsonPath);
-      } catch (error) {
-        console.error(`Error deleting external_tools.json at ${externalToolsJsonPath}:`, error);
-        // Continue to attempt to remove the directory
-      }
-      try {
-        await fsPromises.rm(tempDirPath, { recursive: true, force: true });
-      } catch (error) {
-        console.error(`Error deleting temporary directory ${tempDirPath}:`, error);
-      }
-    };
-
-    return {
-      ipcPort,
-      ipcToken,
-      externalToolsJsonPath,
-      stopIPCProxy,
-      cleanupTemporaryResources,
-    };
-  }
-
-/**
-   * Finalizes the external tools configuration for the Python Sandbox.
-   * It gathers tool definitions from specified MCP servers and writes them
-   * to a JSON file.
-   * @param externalToolsJsonPath The path to the external_tools.json file.
-   * @param targetServerNames An array of server names whose tools should be included.
-   * @returns A promise that resolves when the operation is complete.
-   */
-  public async finalizeExternalToolsConfigForPythonSandbox(
-    externalToolsJsonPath: string,
-    targetServerNames: string[],
-    allowedToolNames?: string[] // New optional parameter
-  ): Promise<void> {
-    mcpDebug(`[MCPClientWrapper.finalizeExternalToolsConfigForPythonSandbox] Called with:`);
-    mcpDebug(`  externalToolsJsonPath: ${externalToolsJsonPath}`);
-    mcpDebug(`  targetServerNames: ${JSON.stringify(targetServerNames)}`);
-    mcpDebug(`  allowedToolNames: ${JSON.stringify(allowedToolNames)}`);
-
-    const finalToolDefinitions: Partial<Tool>[] = [];
-    const proxyTools = new Set<string>();
-
-    for (const serverName of targetServerNames) {
-      mcpDebug(`[MCPClientWrapper.finalizeExternalToolsConfigForPythonSandbox] Processing server: ${serverName}`);
-      const initialToolsForServer = this.getToolsForServer(serverName);
-      mcpDebug(`  Initial tools from getToolsForServer('${serverName}'): ${initialToolsForServer ? initialToolsForServer.length : 'undefined'} tools`);
-      if (initialToolsForServer) {
-        mcpDebug(`    Tool names: ${initialToolsForServer.map(t => t.name).join(', ')}`);
-      }
-
-      let toolsForThisServer = initialToolsForServer;
-
-      if (toolsForThisServer) {
-        // Filter tools if allowedToolNames is provided and has entries
-        if (allowedToolNames && allowedToolNames.length > 0) {
-          mcpDebug(`  Applying allowedToolNames filter: ${JSON.stringify(allowedToolNames)}`);
-          toolsForThisServer = toolsForThisServer.filter(tool => allowedToolNames.includes(tool.name));
-          mcpDebug(`    Tools after filtering: ${toolsForThisServer.length} tools`);
-          if (toolsForThisServer.length > 0) {
-            mcpDebug(`      Filtered tool names: ${toolsForThisServer.map(t => t.name).join(', ')}`);
-          }
-        } else {
-          mcpDebug(`  No allowedToolNames filter applied or allowedToolNames is empty.`);
-        }
-
-        const formattedTools = toolsForThisServer.map(tool => ({
-          name: tool.name,
-          description: tool.description,
-          parameters: tool.parameters, // Assuming parameters is already in the desired format
-          serverName: serverName, // Include serverName for context in the JSON
-        }));
-        mcpDebug(`    Formatted ${formattedTools.length} tools for server ${serverName}.`);
-        finalToolDefinitions.push(...formattedTools);
-        for (const tool of toolsForThisServer) {
-          proxyTools.add(JSON.stringify([serverName, tool.name]));
-        }
-      } else {
-        mcpDebug(`  No tools found or returned for server: ${serverName}`);
-      }
-    }
-    mcpDebug(`[MCPClientWrapper.finalizeExternalToolsConfigForPythonSandbox] finalToolDefinitions before stringify: ${JSON.stringify(finalToolDefinitions, null, 2)}`);
-
-    try {
-      const jsonData = JSON.stringify(finalToolDefinitions, null, 2);
-      await fsPromises.writeFile(externalToolsJsonPath, jsonData);
-      this.pythonSandboxProxyTools = proxyTools;
-      mcpDebug(`Final tool definitions written to ${externalToolsJsonPath}:`);
-      mcpDebug(jsonData);
-    } catch (error) {
-      console.error(`Error writing final tool definitions to ${externalToolsJsonPath}:`, error);
-      throw error; // Re-throw the error to indicate failure
-    }
-  }
   public async close(): Promise<void> {
     this.closed = true;
     // A reconnect still connecting closes its own client once it sees `closed`.
@@ -787,7 +611,6 @@ export class MCPClientWrapper {
     this.toolMap.clear();
     this.transportKinds.clear();
     this.remoteConfigs.clear();
-    this.pythonSandboxProxyTools.clear();
   }
 
   /** Count a call against its client, and close a retired client once its last call settles. */

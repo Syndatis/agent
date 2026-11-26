@@ -109,7 +109,7 @@ mod tests {
             host: "0.0.0.0".into(),
             port: 9999,
             node_bin: "/usr/local/bin/node".into(),
-            workspace_root: Some("/home/dev/syndatis-agent".into()),
+            workspace_root: Some("/opt/syndatis-agent".into()),
             start_on_launch: true,
             autostart: true,
         };

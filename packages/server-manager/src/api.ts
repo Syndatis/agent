@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 
-import type { ApiKey, Settings, Status } from './types';
+import type { ApiKey, ApiKeyListing, Settings, Status } from './types';
 
 export const getStatus = (): Promise<Status> => invoke('get_status');
 export const startServer = (): Promise<Status> => invoke('start_server');
@@ -12,13 +12,12 @@ export const getSettings = (): Promise<Settings> => invoke('get_settings');
 export const saveSettings = (settings: Settings): Promise<Settings> =>
   invoke('save_settings', { settings });
 
-export const listApiKeys = (): Promise<ApiKey[]> => invoke('list_api_keys');
+export const listApiKeys = (): Promise<ApiKeyListing[]> => invoke('list_api_keys');
 export const createApiKey = (description: string | null): Promise<ApiKey> =>
   invoke('create_api_key', { description });
 export const revokeApiKey = (id: number): Promise<void> => invoke('revoke_api_key', { id });
 export const deleteApiKey = (id: number): Promise<void> => invoke('delete_api_key', { id });
 
-export const logFilePath = (): Promise<string> => invoke('log_file_path');
 
 /** Status pushes from the tray poller, so the window never has to poll too. */
 export const onStatus = (handler: (status: Status) => void): Promise<UnlistenFn> =>

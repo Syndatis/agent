@@ -18,12 +18,15 @@ vi.mock('../../src/lib/api', async (importOriginal) => ({ ...(await importOrigin
 
 import RecentDeliverables from '../../src/components/RecentDeliverables';
 
+// One time for every row: two `Date.now()` calls a millisecond apart reorder the newest-first list.
+let fiveMinutesAgo = '';
 const entry = (path: string, directory: string, extra: Record<string, unknown> = {}) => ({
-  path, isDir: false, size: 2048, modified: new Date(Date.now() - 5 * 60_000).toISOString(),
+  path, isDir: false, size: 2048, modified: fiveMinutesAgo,
   href: `/api/deliverables/s1/tok/${path}`, url: '', directory, projectId: 'p1', sessionId: 's1', ...extra,
 });
 
 beforeEach(() => {
+  fiveMinutesAgo = new Date(Date.now() - 5 * 60_000).toISOString();
   api.listRecentDeliverables.mockResolvedValue({
     folders: [
       { directory: '/work/repo', projectId: 'p1', sessionId: 's1', count: 2, folderHref: '', folderUrl: '' },

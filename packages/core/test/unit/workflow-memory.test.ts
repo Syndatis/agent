@@ -234,10 +234,10 @@ describe('substituteMemoryRefsRecursive', () => {
     // refs render correctly.
     const m = new WorkflowMemory();
     m.set('greet', 'hello ${userName}');
-    const params = new Map<string, unknown>([['userName', 'piotr']]);
+    const params = new Map<string, unknown>([['userName', 'ada']]);
     expect(
       substituteMemoryRefsRecursive('${userName}: $memory("greet")', m, params),
-    ).toBe('piotr: hello piotr');
+    ).toBe('ada: hello ada');
   });
 
   test('missing keys render as the documented placeholder', () => {

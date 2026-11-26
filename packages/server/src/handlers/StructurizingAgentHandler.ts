@@ -32,12 +32,13 @@ export class StructurizingAgentHandler extends BaseAgentHandler implements Agent
 
   public async executeCommand(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const { agentInstanceId } = req.params;
+      const agentInstanceId = this.resolveInstanceId(req);
       if (!agentInstanceId) {
-        throw new Error('Agent instance ID is required');
+        res.status(400).json({ error: 'Agent instance ID is required' });
+        return;
       }
 
-      const agent = this.getAgentInstance(typeof agentInstanceId === 'string' ? agentInstanceId : agentInstanceId[0]);
+      const agent = this.getAgentInstance(agentInstanceId);
       if (!agent) {
         res.status(404).json({ error: 'Agent instance not found' });
         return;

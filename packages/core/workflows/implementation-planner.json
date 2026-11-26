@@ -1,6 +1,6 @@
 {
   "name": "implementation-planner",
-  "description": "Produce a written implementation plan with MEASURABLE per-module completion gates before any code is written. Explores the project read-only, drafts a module-by-module plan where every module carries a runnable acceptance command and a numeric/observable threshold, adversarially critiques its own gates (a gate the harness can't run yet is not a gate), and writes the result to docs/IMPLEMENTATION_PLAN-<slug>.md plus a gate checklist into the project's persistent notes. Born from the Dasheng postmortem: the same repo's planned June port (plan + parity gates) shipped correct; the unplanned July port shipped noise that was declared 'functionally complete'.",
+  "description": "Produce a written implementation plan with MEASURABLE per-module completion gates before any code is written. Explores the project read-only, drafts a module-by-module plan where every module carries a runnable acceptance command and a numeric/observable threshold, adversarially critiques its own gates (a gate the harness can't run yet is not a gate), and writes the result to docs/IMPLEMENTATION_PLAN-<slug>.md plus a gate checklist into the project's persistent notes. A port planned with parity gates ships correct; an unplanned one tends to ship noise declared 'functionally complete'.",
   "version": "1.0.0",
   "initialState": "explore",
   "defaultHistoryMode": "clear",

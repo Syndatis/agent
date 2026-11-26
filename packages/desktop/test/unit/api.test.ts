@@ -6,6 +6,7 @@ import type { SessionEvent } from '../../src/lib/api.js';
 
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
+  onopen: ((event: Event) => void) | null = null;
   onmessage: ((event: MessageEvent<string>) => void) | null = null;
   onerror: ((event: Event) => void) | null = null;
   closed = false;
@@ -143,6 +144,7 @@ describe('desktop API client', () => {
     expect(first.url).not.toContain('must-not-enter-url');
     expect(first.options).toEqual({ withCredentials: true });
 
+    first.onopen?.(new Event('open'));
     first.onmessage?.({ data: JSON.stringify({ type: 'message_assistant', data: { content: 'ok' } }), lastEventId: '42' } as MessageEvent<string>);
     expect(events[0]).toMatchObject({ type: 'message_assistant', seq: 42 });
 
@@ -156,6 +158,75 @@ describe('desktop API client', () => {
     unsubscribe();
     expect(FakeEventSource.instances[1].closed).toBe(true);
   });
+  test('a stream whose first ticket request fails is retried, not given up', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ ticket: 'ticket-1', expiresAt: 'later' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const api = await import('../../src/lib/api.js');
+    api.setServerUrl('https://example.test');
+    const onError = vi.fn();
+
+    const unsubscribe = await api.subscribeSession('s1', () => {}, onError);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(FakeEventSource.instances).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
+    expect(FakeEventSource.instances[0].url).toContain('stream_ticket=ticket-1');
+    unsubscribe();
+  });
+
+  test('a stream that will not open because its session is gone is not asked for again', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn<typeof fetch>(async (url) =>
+      String(url).endsWith('/api/stream-tickets')
+        ? new Response(JSON.stringify({ ticket: 't', expiresAt: 'later' }), { status: 200 })
+        : new Response(JSON.stringify({ error: 'Session not found' }), { status: 404 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const api = await import('../../src/lib/api.js');
+    api.setServerUrl('https://example.test');
+
+    await api.subscribeSession('deleted', () => {});
+    FakeEventSource.instances[0].onerror?.(new Event('error'));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(FakeEventSource.instances).toHaveLength(1);
+    // The ticket, then the one probe that read the 404 (with its own ticket).
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      '/api/stream-tickets', '/api/stream-tickets', '/api/agent-sessions/deleted/stream',
+    ]);
+  });
+
+  test('clears a field with null, ends a workflow editor with keepalive, and throws a refused compaction', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/compact')) return new Response(JSON.stringify({ ok: false, message: 'A turn is running.' }), { status: 409 });
+      return new Response(JSON.stringify({ connection: { id: 'c1' } }), { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const api = await import('../../src/lib/api.js');
+    api.setServerUrl('http://server.test');
+
+    await api.updateConnection('c1', { baseUrl: null, model: 'm' });
+    expect(JSON.parse(String(fetchMock.mock.calls.at(-1)?.[1]?.body))).toEqual({ baseUrl: null, model: 'm' });
+    await api.deleteWorkflowEditor('e1', { keepalive: true });
+    expect(fetchMock.mock.calls.at(-1)?.[1]).toMatchObject({ method: 'DELETE', keepalive: true });
+    await expect(api.compactSession('s1')).rejects.toMatchObject({ name: 'ApiError', status: 409, message: 'A turn is running.' });
+  });
+
+  test('keeps the chosen server and a typed key under their storage keys', async () => {
+    const api = await import('../../src/lib/api.js');
+    expect(api.getStoredServerUrl()).toBeNull();
+    api.setServerUrl('http://192.0.2.10:4040');
+    expect(localStorage.getItem(api.SERVER_URL_STORAGE_KEY)).toBe('http://192.0.2.10:4040');
+    expect(api.getStoredServerUrl()).toBe('http://192.0.2.10:4040');
+    api.storeApiKey('typed-key');
+    expect(localStorage.getItem(api.API_KEY_STORAGE_KEY)).toBe('typed-key');
+    api.clearStoredApiKey();
+    expect(localStorage.getItem(api.API_KEY_STORAGE_KEY)).toBeNull();
+  });
+
   test('reads a CLI connection\'s status, drives its sign-in, and changes a chat\'s model and effort alone', async () => {
     const login = { id: 'l 1', provider: 'codex', state: 'waiting', startedAt: '2026-11-15T10:00:00.000Z' };
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {

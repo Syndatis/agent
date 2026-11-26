@@ -8,10 +8,8 @@ import type { ConnectionConfig, ConnectionStatus } from '@syndatis-agent/core/ty
 export type { ConnectionConfig, ConnectionStatus };
 
 export interface CLIOptions {
-  workflowPath?: string;
   projectFolder?: string;
   taskDescription?: string;
-  params?: Record<string, unknown>;
   workflowParameters?: string; // JSON string of workflow-specific parameters
   connectionId?: string;
   verbose?: boolean;
@@ -31,7 +29,6 @@ export interface WorkflowExecutionResult {
   outputParams?: Record<string, unknown>;
   error?: string;
   duration: number;
-  iterations: number;
 }
 
 export interface ObserverCallbacks {
@@ -42,7 +39,6 @@ export interface ObserverCallbacks {
   onToolComplete?: (toolName: string) => void;
   onMessage?: (message: string) => void;
   onError?: (error: Error) => void;
-  onComplete?: (result: WorkflowExecutionResult) => void;
   /**
    * Streaming text token for the current LLM turn. Emitted directly to
    * the chunk handler installed on the StateMachineAgent so callers can
@@ -58,8 +54,6 @@ export interface ObserverCallbacks {
 
 export interface CLIConfig {
   workflowsDir: string;
-  defaultLlmProvider?: string;
-  defaultModel?: string;
 }
 
 // ---------------------------------------------------------------------------

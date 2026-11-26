@@ -1,10 +1,7 @@
 /**
- * A compaction has to reach its target. A long chat (2026-10-11) carried
- * 1.3M tokens against a 1M window: the trigger measured with the calibrated
- * counter, but the planner costed messages at content-length / 4 — no tool
- * calls, no calibration — so the whole history "fit" the 524K target. Five
- * compactions removed ~60 tokens each, and the provider then refused every
- * turn with a 400 nothing recognised as an overflow.
+ * A compaction has to reach its target: the planner must cost messages the
+ * way the trigger measures them (tool calls and calibration included), or the
+ * whole history "fits" the target and nothing is removed.
  */
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -129,7 +126,7 @@ describe('compaction reaches its target', () => {
 });
 
 describe('a refused request is compacted for when our estimate is past the window', () => {
-  test("StepFun's bare 400, words we know, and a 400 that is not about size", async () => {
+  test("a bare 400, words we know, and a 400 that is not about size", async () => {
     const probe = new Probe(5_000);
     probe.seed(codingChat(10));
     const invalid = Object.assign(new Error('400 The input you provided is invalid'), { status: 400 });

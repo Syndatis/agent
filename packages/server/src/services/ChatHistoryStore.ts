@@ -9,6 +9,24 @@ import { decodeEventLog, type BufferedEvent, type SessionWireEvent } from '../in
 import type { OutlineFilter } from '../sessions/replay-outline.js';
 
 import { completionEvent, type CompletionState, type SessionCompletion } from './session-completions.js';
+import { storedTimeIso } from './sqlite-time.js';
+
+/** SQLite's current time, as every row of chat_history stores it: UTC, no zone (see sqlite-time.ts). */
+const NOW = `STRFTIME('%Y-%m-%d %H:%M:%f', 'now')`;
+
+/** The id of a session's newest chat_history row; takes the session id as its one parameter. */
+const LATEST_ROW = `(SELECT id FROM chat_history WHERE session_id = ? ORDER BY created_at DESC, id DESC LIMIT 1)`;
+
+/** A session head's columns from a chat_history row (see `SessionHead`), all but `createdAt`. */
+const HEAD_COLUMNS = `session_id AS id,
+  COALESCE(json_extract(agent_config, '$.externalProvider'),
+    CASE WHEN json_extract(agent_config, '$.coordinator') = 1 THEN 'coordinator' ELSE 'chat' END) AS kind,
+  COALESCE(title, model_name, 'Chat') AS title,
+  COALESCE(project_id, 'general') AS projectId,
+  COALESCE(task_id, COALESCE(project_id, 'general') || ':default') AS taskId,
+  COALESCE(activity_status, 'idle') AS status, updated_at AS updatedAt,
+  json_extract(agent_config, '$.projectDirectory') AS projectDirectory,
+  json_extract(agent_config, '$.parentSessionId') AS parentSessionId`;
 
 /** Rows per INSERT: four parameters each, well under SQLite's variable limit. */
 const EVENT_INSERT_CHUNK = 200;
@@ -55,9 +73,11 @@ export interface ChatHistoryRecord {
   agentConfig?: Record<string, unknown> | null;
   messages: Array<Record<string, unknown>>;
   /**
-   * Serialized SSE event log (see instrumentation/event-log.ts). The full
-   * ordered transcript tree, replayed deterministically on resume. Optional
-   * so legacy rows and non-chat writers are unaffected.
+   * The legacy `event_log` column: a whole serialized event log (see
+   * instrumentation/event-log.ts) from before events were stored one per row
+   * in `session_events`. No writer sets it any more; an INSERT carrying it
+   * seeds such a row (tests of the migration do), and `migrateEventLog`
+   * moves it into `session_events` the first time the session is read.
    */
   eventLog?: string | null;
   /**
@@ -116,12 +136,10 @@ export interface ReflectionTarget {
 }
 
 /**
- * Persistent chat history store backed by sqlite.
- *
- * Ported from electron-app's lib/database/chatHistory.ts but keeps a
- * long-lived database connection rather than open/close per call. The
- * table layout is preserved exactly so the electron-app's existing
- * chat_history.db can be read by this implementation without migration.
+ * Persistent chat history store backed by sqlite (~/.synagent/chat_history.db),
+ * on one long-lived connection. Columns added since the table was first
+ * created are added in place by `initialize`, so an older database opens
+ * without a migration step.
  */
 export class ChatHistoryStore {
   private db: Database | undefined;
@@ -178,10 +196,8 @@ export class ChatHistoryStore {
     await this.db.exec(
       `CREATE INDEX IF NOT EXISTS idx_chat_scope ON chat_history (project_id, task_id)`,
     );
-    // A session's events, one row each, appended as they happen. The whole
-    // log used to be one JSON column rewritten on every save: a chat's 105 MB
-    // log was serialized again at each checkpoint, and the server kept it all
-    // in memory to do so.
+    // A session's events, one row each, appended as they happen, so a save
+    // never rewrites (or keeps in memory) a whole log.
     await this.db.exec(`
       CREATE TABLE IF NOT EXISTS session_events (
         session_id TEXT NOT NULL,
@@ -336,15 +352,7 @@ export class ChatHistoryStore {
     for (let i = 0; i < unique.length; i += EVENT_INSERT_CHUNK) {
       const chunk = unique.slice(i, i + EVENT_INSERT_CHUNK);
       const rows = await db.all<Array<Omit<SessionHead, 'goal' | 'reflectionOf'> & { projectDirectory: string | null; parentSessionId: string | null; goal: string | null; reflectionOf: string | null }>>(
-        `SELECT session_id AS id,
-           COALESCE(json_extract(agent_config, '$.externalProvider'),
-             CASE WHEN json_extract(agent_config, '$.coordinator') = 1 THEN 'coordinator' ELSE 'chat' END) AS kind,
-           COALESCE(title, model_name, 'Chat') AS title,
-           COALESCE(project_id, 'general') AS projectId,
-           COALESCE(task_id, COALESCE(project_id, 'general') || ':default') AS taskId,
-           COALESCE(activity_status, 'idle') AS status, updated_at AS updatedAt, created_at AS createdAt,
-           json_extract(agent_config, '$.projectDirectory') AS projectDirectory,
-           json_extract(agent_config, '$.parentSessionId') AS parentSessionId, goal,
+        `SELECT ${HEAD_COLUMNS}, created_at AS createdAt, goal,
            json_extract(agent_config, '$.reflectionOf') AS reflectionOf
          FROM chat_history WHERE session_id IN (${chunk.map(() => '?').join(', ')}) ORDER BY id ASC`,
         chunk,
@@ -354,6 +362,8 @@ export class ChatHistoryStore {
         const reflectionOf = parseReflectionTarget(rawReflection);
         heads.set(row.id, {
           ...rest,
+          updatedAt: storedTimeIso(row.updatedAt),
+          createdAt: storedTimeIso(row.createdAt),
           projectDirectory: row.projectDirectory ?? undefined,
           parentSessionId: row.parentSessionId ?? undefined,
           goal: parseGoal(row.goal),
@@ -399,13 +409,14 @@ export class ChatHistoryStore {
 
   /** The reflection chats opened on a session (agent_config.reflectionOf), newest first. */
   async listReflections(targetId: string): Promise<Array<{ id: string; title: string; status: string; updatedAt: string; createdAt: string }>> {
-    return this.assertReady().all(
+    const rows = await this.assertReady().all<Array<{ id: string; title: string; status: string; updatedAt: string; createdAt: string }>>(
       `SELECT session_id AS id, COALESCE(title, 'Reflection') AS title, COALESCE(activity_status, 'idle') AS status,
          MAX(updated_at) AS updatedAt, MIN(created_at) AS createdAt
        FROM chat_history WHERE json_extract(agent_config, '$.reflectionOf.id') = ?
        GROUP BY session_id ORDER BY updatedAt DESC LIMIT 50`,
       [targetId],
     );
+    return rows.map((row) => ({ ...row, updatedAt: storedTimeIso(row.updatedAt), createdAt: storedTimeIso(row.createdAt) }));
   }
 
   /**
@@ -415,7 +426,7 @@ export class ChatHistoryStore {
    */
   async listWorkingDirectories(): Promise<WorkingDirectory[]> {
     // SQLite takes the bare session_id from the row holding MAX(updated_at).
-    return this.assertReady().all<WorkingDirectory[]>(
+    const rows = await this.assertReady().all<WorkingDirectory[]>(
       `SELECT json_extract(agent_config, '$.projectDirectory') AS directory,
          COALESCE(project_id, 'general') AS projectId,
          session_id AS sessionId, MAX(updated_at) AS updatedAt
@@ -424,6 +435,7 @@ export class ChatHistoryStore {
        GROUP BY directory, projectId
        ORDER BY updatedAt DESC`,
     );
+    return rows.map((row) => ({ ...row, updatedAt: storedTimeIso(row.updatedAt) }));
   }
 
   /** Record (or replace) a paused task. The record is the caller's, stored as JSON. */
@@ -599,7 +611,10 @@ export class ChatHistoryStore {
   /**
    * Insert a new row when an agent_config is supplied (session creation),
    * or update the latest row's message_history when it is not (follow-up
-   * turns). Matches the ported electron-app semantics.
+   * turns). Writes go one at a time, and each is a single statement: a
+   * transaction on this shared connection would take in whatever other
+   * writer (event appends, a goal, a title) ran meanwhile, and roll it back
+   * with its own failure.
    */
   write(record: ChatHistoryRecord): Promise<void> {
     const next = this.writes.then(() => this.writeRecord(record));
@@ -620,6 +635,8 @@ export class ChatHistoryStore {
         : record.executorMessages === null
           ? null
           : JSON.stringify(record.executorMessages);
+    const activityStatus = record.activityStatus ?? null;
+    const externalState = record.externalState ? JSON.stringify(record.externalState) : null;
 
     // The spawning session has no column of its own; like projectDirectory it
     // lives inside agent_config, folded in on the INSERT write so a later
@@ -630,88 +647,50 @@ export class ChatHistoryStore {
           : record.agentConfig)
       : record.agentConfig;
 
-    await db.run('BEGIN TRANSACTION');
-    try {
-      if (agentConfig) {
-        await db.run(
-          `INSERT INTO chat_history (
-            session_id, model_name, endpoint, system_prompt, title, agent_config, message_history,
-            event_log, executor_history, project_id, task_id, created_at, updated_at
-          ) VALUES (
-            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-            STRFTIME('%Y-%m-%d %H:%M:%f', 'now'),
-            STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
-          )`,
-          [
-            record.sessionId,
-            record.modelName ?? null,
-            record.endpoint ?? null,
-            record.systemPrompt ?? null,
-            record.title ?? null,
-            JSON.stringify(agentConfig),
-            messages,
-            record.eventLog ?? null,
-            executorHistory ?? null,
-            record.projectId ?? null,
-            record.taskId ?? null,
-          ],
-        );
-      } else if (record.eventLog !== undefined) {
-        // Follow-up turn: refresh both the transcript and its event log so
-        // the persisted tree stays in lockstep with the messages.
-        await db.run(
-          `UPDATE chat_history
-             SET message_history = ?, event_log = ?,
-                 executor_history = COALESCE(?, executor_history),
-                 updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
-           WHERE id = (
-             SELECT id FROM chat_history
-             WHERE session_id = ?
-             ORDER BY created_at DESC, id DESC
-             LIMIT 1
-           )`,
-          [messages, record.eventLog, executorHistory ?? null, record.sessionId],
-        );
-      } else {
-        await db.run(
-          `UPDATE chat_history
-             SET message_history = ?,
-                 executor_history = COALESCE(?, executor_history),
-                 updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
-           WHERE id = (
-             SELECT id FROM chat_history
-             WHERE session_id = ?
-             ORDER BY created_at DESC, id DESC
-             LIMIT 1
-           )`,
-          [messages, executorHistory ?? null, record.sessionId],
-        );
-      }
-      if (record.activityStatus !== undefined || record.externalState !== undefined) {
-        await db.run(
-          `UPDATE chat_history SET activity_status = COALESCE(?, activity_status),
-             external_state = COALESCE(?, external_state)
-           WHERE id = (SELECT id FROM chat_history WHERE session_id = ? ORDER BY created_at DESC, id DESC LIMIT 1)`,
-          [record.activityStatus ?? null, record.externalState ? JSON.stringify(record.externalState) : null, record.sessionId],
-        );
-      }
-      await db.run('COMMIT');
-    } catch (err) {
-      await db.run('ROLLBACK');
-      throw err;
+    if (agentConfig) {
+      await db.run(
+        `INSERT INTO chat_history (
+          session_id, model_name, endpoint, system_prompt, title, agent_config, message_history,
+          event_log, executor_history, project_id, task_id, activity_status, external_state, created_at, updated_at
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+          ${NOW},
+          ${NOW}
+        )`,
+        [
+          record.sessionId,
+          record.modelName ?? null,
+          record.endpoint ?? null,
+          record.systemPrompt ?? null,
+          record.title ?? null,
+          JSON.stringify(agentConfig),
+          messages,
+          record.eventLog ?? null,
+          executorHistory ?? null,
+          record.projectId ?? null,
+          record.taskId ?? null,
+          activityStatus,
+          externalState,
+        ],
+      );
+      return;
     }
+    await db.run(
+      `UPDATE chat_history
+         SET message_history = ?,
+             executor_history = COALESCE(?, executor_history),
+             activity_status = COALESCE(?, activity_status),
+             external_state = COALESCE(?, external_state),
+             updated_at = ${NOW}
+       WHERE id = ${LATEST_ROW}`,
+      [messages, executorHistory ?? null, activityStatus, externalState, record.sessionId],
+    );
   }
 
-  /**
-   * Update just the title column for the latest row of a session.
-   * Used by the title-generation endpoint after an LLM-derived
-   * summary; doesn't touch the message history.
-   */
   /** Set or clear (null) a chat's goal, on its newest row. */
   async setGoal(sessionId: string, goal: ChatGoal | null): Promise<void> {
     await this.assertReady().run(
-      `UPDATE chat_history SET goal = ?
-       WHERE id = (SELECT id FROM chat_history WHERE session_id = ? ORDER BY created_at DESC, id DESC LIMIT 1)`,
+      `UPDATE chat_history SET goal = ? WHERE id = ${LATEST_ROW}`,
       [goal ? JSON.stringify(goal) : null, sessionId],
     );
   }
@@ -727,17 +706,10 @@ export class ChatHistoryStore {
     });
   }
 
+  /** Set the title on a session's newest row; the message history is untouched. */
   async setTitle(sessionId: string, title: string): Promise<void> {
-    const db = this.assertReady();
-    await db.run(
-      `UPDATE chat_history
-         SET title = ?, updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
-       WHERE id = (
-         SELECT id FROM chat_history
-         WHERE session_id = ?
-         ORDER BY created_at DESC, id DESC
-         LIMIT 1
-       )`,
+    await this.assertReady().run(
+      `UPDATE chat_history SET title = ?, updated_at = ${NOW} WHERE id = ${LATEST_ROW}`,
       [title, sessionId],
     );
   }
@@ -751,7 +723,7 @@ export class ChatHistoryStore {
     const db = this.assertReady();
     await db.run(
       `UPDATE chat_history
-         SET project_id = ?, task_id = ?, updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+         SET project_id = ?, task_id = ?, updated_at = ${NOW}
        WHERE session_id = ?`,
       [scope.projectId, scope.taskId, sessionId],
     );
@@ -767,7 +739,7 @@ export class ChatHistoryStore {
     await db.run(
       `UPDATE chat_history
          SET agent_config = json_set(COALESCE(agent_config, '{}'), '$.projectDirectory', ?),
-             updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+             updated_at = ${NOW}
        WHERE session_id = ?`,
       [directory, sessionId],
     );
@@ -782,7 +754,7 @@ export class ChatHistoryStore {
     await db.run(
       `UPDATE chat_history
          SET agent_config = json_set(COALESCE(agent_config, '{}'), '$.mcpServers', json(?)),
-             updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+             updated_at = ${NOW}
        WHERE session_id = ?`,
       [JSON.stringify(servers), sessionId],
     );
@@ -816,7 +788,7 @@ export class ChatHistoryStore {
       `UPDATE chat_history
          SET agent_config = ${config},
              model_name = ?, endpoint = ?,
-             updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+             updated_at = ${NOW}
        WHERE session_id = ?`,
       [to.connectionId, to.provider, ...(to.model ? [to.model] : []), to.modelName, to.endpoint, sessionId],
     );
@@ -835,7 +807,7 @@ export class ChatHistoryStore {
     const result = await this.assertReady().run(
       `UPDATE chat_history
          SET agent_config = ?, executor_history = ?, model_name = ?, endpoint = ?,
-             updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+             updated_at = ${NOW}
        WHERE session_id = ?`,
       [JSON.stringify(to.agentConfig), JSON.stringify(to.executorMessages), to.modelName, to.endpoint, sessionId],
     );
@@ -864,7 +836,7 @@ export class ChatHistoryStore {
     if (clauses.length === 0) return 0;
     const res = await db.run(
       `UPDATE chat_history
-         SET project_id = ?, task_id = ?, updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
+         SET project_id = ?, task_id = ?, updated_at = ${NOW}
        WHERE ${clauses.join(' OR ')}`,
       params,
     );
@@ -875,9 +847,9 @@ export class ChatHistoryStore {
   async deleteChat(sessionId: string): Promise<number> {
     const db = this.assertReady();
     const res = await db.run(`DELETE FROM chat_history WHERE session_id = ?`, [sessionId]);
-    await db.run(`DELETE FROM session_events WHERE session_id = ?`, [sessionId]);
-    await db.run(`DELETE FROM session_activity WHERE session_id = ?`, [sessionId]);
-    await db.run(`DELETE FROM task_pauses WHERE session_id = ?`, [sessionId]);
+    for (const table of ['session_events', 'session_activity', 'task_pauses', 'session_completions']) {
+      await db.run(`DELETE FROM ${table} WHERE session_id = ?`, [sessionId]);
+    }
     return (res as { changes?: number } | undefined)?.changes ?? 0;
   }
 
@@ -921,9 +893,7 @@ export class ChatHistoryStore {
     }>(
       `SELECT message_history, system_prompt, agent_config, title, event_log, executor_history,
               project_id, task_id, activity_status, external_state, goal, created_at, updated_at FROM chat_history
-         WHERE session_id = ?
-         ORDER BY created_at DESC, id DESC
-         LIMIT 1`,
+         WHERE id = ${LATEST_ROW}`,
       sessionId,
     );
     if (!row) {
@@ -954,6 +924,15 @@ export class ChatHistoryStore {
         console.error('[ChatHistoryStore] Failed to parse executor_history:', err);
       }
     }
+    let externalState: Record<string, unknown> | undefined;
+    if (row.external_state) {
+      try {
+        externalState = JSON.parse(row.external_state);
+      } catch (err) {
+        // A coding session resumes without its CLI thread rather than not at all.
+        console.error('[ChatHistoryStore] Failed to parse external_state:', err);
+      }
+    }
     return {
       messages,
       agentConfig,
@@ -962,10 +941,10 @@ export class ChatHistoryStore {
       eventLog: row.event_log ?? undefined,
       executorMessages,
       activityStatus: row.activity_status ?? undefined,
-      externalState: row.external_state ? JSON.parse(row.external_state) : undefined,
+      externalState,
       goal: parseGoal(row.goal),
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
+      createdAt: storedTimeIso(row.created_at),
+      updatedAt: storedTimeIso(row.updated_at),
       projectId: row.project_id ?? undefined,
       taskId: row.task_id ?? undefined,
     };
@@ -975,8 +954,7 @@ export class ChatHistoryStore {
     const db = this.assertReady();
     // The sessions tree lists every chat grouped by project and task, so this
     // cap is the hard ceiling on visible history — a chat past it is simply
-    // absent, with nothing to say why. It was 200 while the view showed one
-    // directory's chats.
+    // absent, with nothing to say why.
     const capped = Math.min(Math.max(1, limit), 2000);
     const rows = await db.all<Array<{
       session_id: string;
@@ -1017,8 +995,8 @@ export class ChatHistoryStore {
         modelName: r.model_name ?? undefined,
         systemPrompt: r.system_prompt ?? undefined,
         title: r.title ?? undefined,
-        createdAt: r.created_at,
-        updatedAt: r.updated_at,
+        createdAt: storedTimeIso(r.created_at),
+        updatedAt: storedTimeIso(r.updated_at),
         projectDirectory: projectDirectoryOf(r.agent_config),
         projectId: r.project_id ?? undefined,
         taskId: r.task_id ?? undefined,
@@ -1034,15 +1012,7 @@ export class ChatHistoryStore {
          SELECT *, ROW_NUMBER() OVER (PARTITION BY session_id ORDER BY updated_at DESC, id DESC) AS rank,
            MIN(created_at) OVER (PARTITION BY session_id) AS first_created
          FROM chat_history
-       ) SELECT session_id AS id,
-           COALESCE(json_extract(agent_config, '$.externalProvider'),
-             CASE WHEN json_extract(agent_config, '$.coordinator') = 1 THEN 'coordinator' ELSE 'chat' END) AS kind,
-           COALESCE(title, model_name, 'Chat') AS title,
-           COALESCE(project_id, 'general') AS projectId,
-           COALESCE(task_id, COALESCE(project_id, 'general') || ':default') AS taskId,
-           COALESCE(activity_status, 'idle') AS status, updated_at AS updatedAt, first_created AS createdAt,
-           json_extract(agent_config, '$.projectDirectory') AS projectDirectory,
-           json_extract(agent_config, '$.parentSessionId') AS parentSessionId,
+       ) SELECT ${HEAD_COLUMNS}, first_created AS createdAt,
            COALESCE((SELECT substr(json_extract(value, '$.content'), 1, 1200)
              FROM json_each(message_history)
              WHERE json_extract(value, '$.role') = 'assistant' AND json_extract(value, '$.content') != ''
@@ -1050,7 +1020,7 @@ export class ChatHistoryStore {
          FROM ranked WHERE rank = 1 ORDER BY updated_at DESC, id DESC LIMIT ?`,
       Math.min(Math.max(1, limit), 2000),
     );
-    return rows;
+    return rows.map((row) => ({ ...row, updatedAt: storedTimeIso(row.updatedAt), createdAt: storedTimeIso(row.createdAt) }));
   }
 
   async close(): Promise<void> {

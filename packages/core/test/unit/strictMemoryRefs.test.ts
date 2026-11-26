@@ -84,17 +84,5 @@ describe('strict $memory() references', () => {
       agent.getWorkflowMemory().set('draft_plan', 'THE DRAFT');
       await expect(agent.getPromptForState(agent.getStates()[0])).resolves.toBe('Draft: THE DRAFT');
     });
-
-    it('can be turned off for a genuinely optional reference', async () => {
-      const agent = agentWith('Draft: $memory("draft_plan")');
-      agent.setStrictMemoryRefs(false);
-      await expect(agent.getPromptForState(agent.getStates()[0])).resolves.toContain(
-        '*not available*',
-      );
-    });
-
-    it('is on by default', () => {
-      expect(agentWith('x').isStrictMemoryRefs()).toBe(true);
-    });
   });
 });

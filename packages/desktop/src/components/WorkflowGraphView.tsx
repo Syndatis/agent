@@ -1,11 +1,17 @@
 /**
- * WorkflowGraphView - Read-only ReactFlow visualization of a workflow.
- *
- * Ported from electron-app's WorkflowGraph; scope tightened to "view
- * what's currently running" (the full editor lives under stateeditor/).
+ * WorkflowGraphView - read-only ReactFlow view of a workflow graph. The run
+ * view highlights the current and visited states; the workflow editor opens
+ * a state's properties when one is clicked.
  */
 
-import React, { useEffect, useState, useMemo } from 'react';
+import {
+  getOutgoingEdges,
+  normalizeHumanOption,
+  STATE_TYPE_COLORS,
+  type OutgoingEdge,
+} from '@syndatis-agent/core/services/workflow-graph';
+import type { HumanOption, StateConfig, StateType } from '@syndatis-agent/core/types/state-machine';
+import React, { useEffect, useRef, useState, useMemo } from 'react';
 import ReactFlow, {
   Background,
   Controls,
@@ -15,6 +21,7 @@ import ReactFlow, {
   MarkerType,
   Node,
   Position,
+  type ReactFlowInstance,
 } from 'reactflow';
 
 import 'reactflow/dist/style.css';
@@ -81,8 +88,9 @@ const SideRouteEdge: React.FC<EdgeProps> = ({
               position: 'absolute',
               transform: `translate(-50%, -50%) translate(${d.laneX}px, ${labelY}px)`,
               fontSize: '10px',
-              color: '#a0aec0',
-              background: '#2d3748',
+              color: '#52616b',
+              background: '#ffffff',
+              border: '1px solid #e1e6eb',
               padding: '1px 4px',
               borderRadius: '3px',
               pointerEvents: 'all',
@@ -108,15 +116,44 @@ interface WorkflowGraphViewProps {
   onStateClick?: (stateName: string) => void;
 }
 
-const STATE_COLORS: Record<string, { bg: string; border: string }> = {
-  SimpleTask: { bg: '#2d3748', border: '#4299e1' },
-  Foreach: { bg: '#2d3748', border: '#9f7aea' },
-  Decision: { bg: '#2d3748', border: '#f6ad55' },
-  HumanInTheLoop: { bg: '#2d3748', border: '#48bb78' },
-  Operation: { bg: '#2d3748', border: '#ed64a6' },
-  Subagent: { bg: '#2d3748', border: '#7c5fc2' },
-  End: { bg: '#2d3748', border: '#fc8181' },
+
+/** Edge strokes by kind of edge, idle and leaving the active state. */
+const EDGE_STROKES: Record<OutgoingEdge['source'], { idle: string; active: string }> = {
+  transition: { idle: '#4a5568', active: '#48bb78' },
+  option: { idle: '#48bb78', active: '#68d391' },
+  targetState: { idle: '#ed64a6', active: '#f687b3' },
+  foreachRepeat: { idle: '#9f7aea', active: '#b794f4' },
+  foreachFinish: { idle: '#9f7aea', active: '#b794f4' },
+  errorTransition: { idle: '#e53e3e', active: '#e53e3e' },
 };
+
+/**
+ * A state's edges as core reads them, so the graph shows the edges the
+ * runtime follows. A HumanInTheLoop option is read the loose ways a model
+ * writes one (`target` for `transition`) and labelled with what the user sees.
+ */
+export function graphEdges(state: StateConfig): OutgoingEdge[] {
+  if (state.type !== 'HumanInTheLoop' || !Array.isArray(state.options)) return getOutgoingEdges(state);
+  const options = state.options.map((option: HumanOption) => {
+    const { transition, name } = normalizeHumanOption(option);
+    return { ...option, transition, name: option.label || name };
+  });
+  return getOutgoingEdges({ ...state, options });
+}
+
+/** The label drawn on an edge: Foreach edges and an Operation's exit read as the run does. */
+function edgeLabel(state: StateConfig, edge: OutgoingEdge): string {
+  switch (edge.source) {
+    case 'foreachRepeat':
+      return 'each';
+    case 'foreachFinish':
+      return 'done';
+    case 'targetState':
+      return (state as { requiredTransition?: string }).requiredTransition || 'complete';
+    default:
+      return edge.label;
+  }
+}
 
 const WorkflowGraphView: React.FC<WorkflowGraphViewProps> = ({
   config,
@@ -149,38 +186,11 @@ const WorkflowGraphView: React.FC<WorkflowGraphViewProps> = ({
     // `initialState` get placed in their own rightmost column so they
     // remain visible without distorting the main flow.
     // ------------------------------------------------------------------
+    const states = config.states as StateConfig[];
+    const edgesOf = new Map<string, OutgoingEdge[]>();
+    for (const s of states) edgesOf.set(s.name, graphEdges(s));
     const outgoing = new Map<string, string[]>();
-    for (const s of config.states) {
-      const targets: string[] = [];
-      if (Array.isArray(s.transitions)) {
-        for (const t of s.transitions) if (t?.target) targets.push(t.target);
-      }
-      if (Array.isArray(s.options)) {
-        for (const o of s.options) {
-          const tgt = o?.transition ?? o?.target;
-          if (tgt) targets.push(tgt);
-        }
-      }
-      if (
-        (s.type === 'Operation' || s.type === 'Subagent' || s.type === 'ParallelSubagents') &&
-        s.targetState
-      ) {
-        targets.push(s.targetState);
-      }
-      // Foreach states declare their forward edges out-of-band via
-      // `repeatTransition` (back to the loop body) and
-      // `finishTransition` (once the collection is exhausted). Without
-      // these in the reachability pass the whole downstream subgraph
-      // gets parked in the "unreachable" rightmost column and looks
-      // disjoint, even though the underlying state machine is
-      // perfectly connected.
-      if (s.type === 'Foreach') {
-        if (s.repeatTransition) targets.push(s.repeatTransition);
-        if (s.finishTransition) targets.push(s.finishTransition);
-      }
-      if (s.errorTransition) targets.push(s.errorTransition);
-      outgoing.set(s.name, targets);
-    }
+    for (const [name, list] of edgesOf) outgoing.set(name, list.map((e) => e.target));
 
     const start = config.initialState ?? config.states[0]?.name;
 
@@ -291,7 +301,7 @@ const WorkflowGraphView: React.FC<WorkflowGraphViewProps> = ({
     const nodePos = new Map<string, { x: number; y: number }>();
 
     const newNodes: Node[] = config.states.map((state: any) => {
-      const colors = STATE_COLORS[state.type] || STATE_COLORS.SimpleTask;
+      const typeColor = STATE_TYPE_COLORS[state.type as StateType] ?? STATE_TYPE_COLORS.SimpleTask;
       const isActive = currentState === state.name;
       const isVisited = visitedStates.has(state.name);
       const d = depth.get(state.name) ?? 0;
@@ -318,7 +328,7 @@ const WorkflowGraphView: React.FC<WorkflowGraphViewProps> = ({
                 <span className={styles.nodeName}>{state.name}</span>
                 <span
                   className={styles.typeBadge}
-                  style={{ backgroundColor: colors.border }}
+                  style={{ backgroundColor: typeColor }}
                 >
                   {state.type}
                 </span>
@@ -334,8 +344,8 @@ const WorkflowGraphView: React.FC<WorkflowGraphViewProps> = ({
           ),
         },
         style: {
-          background: isActive ? '#1c3a2a' : colors.bg,
-          border: `${isActive ? '3px' : '2px'} solid ${isActive ? '#48bb78' : colors.border}`,
+          background: isActive ? '#ecf7f0' : '#ffffff',
+          border: `${isActive ? '3px' : '2px'} solid ${isActive ? '#48bb78' : typeColor}`,
           borderRadius: '8px',
           padding: 0,
           width: nodeWidth,
@@ -389,96 +399,23 @@ const WorkflowGraphView: React.FC<WorkflowGraphViewProps> = ({
       dashed?: boolean;
     }
     const raw: RawEdge[] = [];
-    config.states.forEach((state: any) => {
+    for (const state of states) {
       const isFromActive = currentState === state.name;
-      if (Array.isArray(state.transitions)) {
-        state.transitions.forEach((transition: any, tIndex: number) => {
-          const stroke = isFromActive ? '#48bb78' : '#4a5568';
-          raw.push({
-            id: `${state.name}-${transition.target}-${tIndex}`,
-            source: state.name,
-            target: transition.target,
-            label: transition.name || '',
-            stroke,
-            strokeWidth: isFromActive ? 2 : 1.5,
-            animated: isFromActive,
-          });
-        });
-      }
-      if (state.type === 'HumanInTheLoop' && Array.isArray(state.options)) {
-        state.options.forEach((option: any, oIndex: number) => {
-          if (option.transition) {
-            const stroke = isFromActive ? '#68d391' : '#48bb78';
-            raw.push({
-              id: `${state.name}-${option.transition}-opt-${oIndex}`,
-              source: state.name,
-              target: option.transition,
-              label: option.label || option.name,
-              stroke,
-              strokeWidth: isFromActive ? 2 : 1.5,
-              animated: isFromActive,
-            });
-          }
-        });
-      }
-      if (
-        (state.type === 'Operation' || state.type === 'Subagent' || state.type === 'ParallelSubagents') &&
-        state.targetState
-      ) {
-        const stroke = isFromActive ? '#f687b3' : '#ed64a6';
+      (edgesOf.get(state.name) ?? []).forEach((edge, index) => {
+        const error = edge.source === 'errorTransition';
+        const strokes = EDGE_STROKES[edge.source];
         raw.push({
-          id: `${state.name}-${state.targetState}-op`,
+          id: `${state.name}-${edge.target}-${edge.source}-${index}`,
           source: state.name,
-          target: state.targetState,
-          label: state.requiredTransition || 'complete',
-          stroke,
-          strokeWidth: isFromActive ? 2 : 1.5,
-          animated: isFromActive,
+          target: edge.target,
+          label: edgeLabel(state, edge),
+          stroke: isFromActive ? strokes.active : strokes.idle,
+          strokeWidth: isFromActive && !error ? 2 : 1.5,
+          animated: isFromActive && !error,
+          dashed: error,
         });
-      }
-      // Foreach edges: `repeatTransition` is the loop-body destination
-      // (usually a back-edge / self-loop), `finishTransition` is the
-      // forward edge taken when the collection is exhausted. The
-      // purple/violet stroke matches the Foreach node colour from
-      // STATE_COLORS so the relationship is visually obvious.
-      if (state.type === 'Foreach') {
-        const foreachStroke = isFromActive ? '#b794f4' : '#9f7aea';
-        if (state.repeatTransition) {
-          raw.push({
-            id: `${state.name}-${state.repeatTransition}-repeat`,
-            source: state.name,
-            target: state.repeatTransition,
-            label: 'each',
-            stroke: foreachStroke,
-            strokeWidth: isFromActive ? 2 : 1.5,
-            animated: isFromActive,
-          });
-        }
-        if (state.finishTransition) {
-          raw.push({
-            id: `${state.name}-${state.finishTransition}-finish`,
-            source: state.name,
-            target: state.finishTransition,
-            label: 'done',
-            stroke: foreachStroke,
-            strokeWidth: isFromActive ? 2 : 1.5,
-            animated: isFromActive,
-          });
-        }
-      }
-      if (state.errorTransition) {
-        raw.push({
-          id: `${state.name}-${state.errorTransition}-err`,
-          source: state.name,
-          target: state.errorTransition,
-          label: 'error',
-          stroke: '#e53e3e',
-          strokeWidth: 1.5,
-          animated: false,
-          dashed: true,
-        });
-      }
-    });
+      });
+    }
 
     // Rightmost X any node occupies, used as the inner edge of the
     // side-lane column. Add a generous margin so the first lane
@@ -566,8 +503,8 @@ const WorkflowGraphView: React.FC<WorkflowGraphViewProps> = ({
             ...(e.dashed ? { strokeDasharray: '3,3' } : {}),
           },
           markerEnd: arrow(e.stroke),
-          labelStyle: { fontSize: '10px', fill: '#a0aec0' },
-          labelBgStyle: { fill: '#2d3748', fillOpacity: 0.8 },
+          labelStyle: { fontSize: '10px', fill: '#52616b' },
+          labelBgStyle: { fill: '#ffffff', fillOpacity: 0.9 },
         };
       }
 
@@ -603,8 +540,8 @@ const WorkflowGraphView: React.FC<WorkflowGraphViewProps> = ({
           ...(e.dashed ? { strokeDasharray: '3,3' } : {}),
         },
         markerEnd: arrow(e.stroke),
-        labelStyle: { fontSize: '10px', fill: '#a0aec0' },
-        labelBgStyle: { fill: '#2d3748', fillOpacity: 0.8 },
+        labelStyle: { fontSize: '10px', fill: '#52616b' },
+        labelBgStyle: { fill: '#ffffff', fillOpacity: 0.9 },
       };
     });
 
@@ -614,17 +551,43 @@ const WorkflowGraphView: React.FC<WorkflowGraphViewProps> = ({
 
   const edgeTypes = useMemo(() => EDGE_TYPES, []);
 
+  // `fitView` fits once, at the first render. The pane is sized after that
+  // (the inspector and the log open beside it), which left the graph cut off
+  // at the left edge; fit again whenever the pane changes size.
+  const flow = useRef<ReactFlowInstance | null>(null);
+  const wrapper = useRef<HTMLDivElement>(null);
+  const hasConfig = !!config;
+  useEffect(() => {
+    const el = wrapper.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => flow.current?.fitView({ padding: 0.12 }));
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [hasConfig]);
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => flow.current?.fitView({ padding: 0.12 }));
+    return () => cancelAnimationFrame(frame);
+  }, [nodes.length]);
+
   if (!config) {
     return <div className={styles.emptyGraph}>No workflow config available</div>;
   }
 
   return (
-    <div className={styles.graphWrapper}>
+    <div className={styles.graphWrapper} ref={wrapper}>
       <ReactFlow
         nodes={nodes}
         edges={edges}
         edgeTypes={edgeTypes}
         fitView
+        onInit={(instance) => { flow.current = instance; }}
         proOptions={{ hideAttribution: true }}
         nodesDraggable={false}
         nodesConnectable={false}
@@ -635,7 +598,7 @@ const WorkflowGraphView: React.FC<WorkflowGraphViewProps> = ({
         maxZoom={2}
         onNodeClick={onStateClick ? (_e, node) => onStateClick(node.id) : undefined}
       >
-        <Background color="#4a5568" gap={20} />
+        <Background color="#c5cdd5" gap={20} />
         <Controls showInteractive={false} />
       </ReactFlow>
     </div>

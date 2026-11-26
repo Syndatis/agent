@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { SessionRuntime } from '../../src/panels/session-runtime';
 
+import { fakeLink } from './fake-link';
+
 /**
  * The composer can send images and audio. The webview posts
  * `{type:'send', content, attachments}` with `attachments` in the wire shape
@@ -15,7 +17,7 @@ function harness() {
     subscribeSession: vi.fn(() => ({ close: vi.fn(), onEvent: vi.fn() })),
     sendMessage: vi.fn().mockResolvedValue(undefined),
   };
-  const link = { client } as any;
+  const link = fakeLink(client) as any;
   const posted: any[] = [];
   let receive: ((msg: unknown) => void) | undefined;
   const webview = {

@@ -1,4 +1,4 @@
-import type { DashboardTask } from '@syndatis-agent/session-view';
+import { goalStateLabel, type DashboardTask } from '@syndatis-agent/session-view';
 import React, { useEffect, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
@@ -33,8 +33,6 @@ function readClosedReports(): string[] {
     return [];
   }
 }
-
-export { plainSummary, relativeTime };
 
 export default function TaskDashboard({ onOpenSession, onOpenProject, onSelfImprovement }: Props) {
   const { data, error, hours, setHours: changeHours, refresh, busy, actionError, reports, askStatus: ask, pause, resume: resumeTaskNow } = useDashboard();
@@ -90,7 +88,7 @@ export default function TaskDashboard({ onOpenSession, onOpenProject, onSelfImpr
         </div>
         {task.goal && (
           <p className={styles.goal} data-state={task.goal.stoppedAt && task.goal.state === 'on' ? 'held' : task.goal.state}>
-            <strong>Goal · {task.goal.stoppedAt && task.goal.state === 'on' ? 'on hold' : task.goal.state}</strong> {task.goal.text}
+            <strong>Goal · {goalStateLabel(task.goal)}</strong> {task.goal.text}
           </p>
         )}
         {task.summary && <p className={styles.summary}>{plainSummary(task.summary)}</p>}

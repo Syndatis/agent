@@ -8,100 +8,42 @@
  * palette all run the same code. Without an argument a command acts on the
  * session on screen (the active editor tab, else the side panel).
  *
- * The decisions (what a session offers, which goal moves are open, what a
- * model change sends) are pure functions below the commands, for testing.
+ * What a session offers is decided in `session-capabilities.ts`, which the
+ * webview header shares. The menu and what a model change sends are pure
+ * functions below the commands, for testing.
  */
-import { goalDescription, goalMoves, type ChatGoal, type CodingProvider, type ExecutorModelCatalog, type GoalMove, type GoalState } from '@syndatis-agent/session-view';
+import {
+  agentName,
+  effortLabel,
+  goalDescription,
+  goalMoves,
+  type ChatGoal,
+  type ExecutorModelCatalog,
+  type GoalMove,
+  type GoalState,
+} from '@syndatis-agent/session-view';
 import * as vscode from 'vscode';
 
 import type { ReflectionSummary, SyndatisClient } from '../api/client';
 import type { SessionSnapshot } from '../api/types';
-import { logInfo } from '../log';
+import { errorText, logInfo, showError } from '../log';
 import { SessionRuntime } from '../panels/session-runtime';
 import type { ServerLink } from '../server-link';
+import {
+  goalStateLabel,
+  isCodingProvider,
+  isLiveStatus,
+  sessionCapabilities,
+  sessionFacts,
+  type SessionCapabilities,
+  type SessionFacts,
+} from '../session-capabilities';
 import { isTextProvider } from '../views/config-trees';
 
 import { pickSort, rememberedSort, rememberSort, sortDeliverables, sortRow } from './deliverable-sort';
 import { browseSessionFiles, pickDirectory } from './server-files';
 
 // ---- what a session offers -------------------------------------------------
-
-export interface SessionFacts {
-  id: string;
-  type: SessionSnapshot['type'];
-  status: string;
-  title: string;
-  /** `claude-code` or `codex` for a chat that drives a CLI. */
-  external?: string;
-  /** No session started it. Only a top-level chat can carry a goal. */
-  topLevel: boolean;
-  connectionId?: string;
-  model?: string;
-  effort?: string;
-  projectDirectory?: string;
-  goal: ChatGoal | null;
-  /** A reflection chat: the session it reflects on. */
-  reflectionOf?: { id: string; title: string };
-}
-
-function str(value: unknown): string | undefined {
-  return typeof value === 'string' && value ? value : undefined;
-}
-
-export function sessionFacts(snapshot: SessionSnapshot): SessionFacts {
-  const meta = (snapshot.metadata ?? {}) as Record<string, unknown>;
-  const goal = meta.goal && typeof meta.goal === 'object' ? (meta.goal as ChatGoal) : null;
-  const reflection = meta.reflectionOf as { id?: unknown; title?: unknown } | undefined;
-  const reflectionOf = reflection && str(reflection.id) ? { id: str(reflection.id)!, title: str(reflection.title) ?? '' } : undefined;
-  return {
-    id: snapshot.id,
-    type: snapshot.type,
-    status: snapshot.status,
-    title: snapshot.title?.trim() || snapshot.id,
-    external: str(meta.externalProvider),
-    topLevel: !str(meta.parentSessionId),
-    connectionId: str(meta.connectionId),
-    model: str(meta.model),
-    effort: str(meta.effort),
-    projectDirectory: str(meta.projectDirectory),
-    goal,
-    ...(reflectionOf ? { reflectionOf } : {}),
-  };
-}
-
-export interface SessionCapabilities {
-  goal: boolean;
-  changeConnection: boolean;
-  changeModel: boolean;
-  workingDirectory: boolean;
-  browseFiles: boolean;
-  deliverables: boolean;
-  resume: boolean;
-  compact: boolean;
-  /** Open a reflection chat on it: any session but a reflection itself (a run can be read, not nudged). */
-  reflect: boolean;
-}
-
-const LIVE = new Set(['running', 'waiting-input']);
-
-export function sessionCapabilities(facts: SessionFacts): SessionCapabilities {
-  const chat = facts.type === 'chat';
-  const native = chat && !facts.external;
-  return {
-    // On a Claude Code or Codex chat the goal is the CLI's own /goal.
-    goal: chat && facts.topLevel && (native || !!goalAgent(facts)),
-    // A chat with history of its own cannot move onto a CLI, nor off one.
-    changeConnection: native,
-    changeModel: chat && (facts.external === 'claude-code' || facts.external === 'codex'),
-    workingDirectory: native,
-    browseFiles: !!facts.projectDirectory,
-    deliverables: chat,
-    // The server refuses a completed or a running run; the button says so rather than failing.
-    resume: facts.type === 'workflow' && !LIVE.has(facts.status) && facts.status !== 'completed',
-    compact: native,
-    reflect: !facts.reflectionOf,
-  };
-}
 
 export interface SessionActionItem {
   command: string;
@@ -127,40 +69,17 @@ export function sessionActionItems(facts: SessionFacts, caps: SessionCapabilitie
   if (caps.deliverables) items.push({ command: 'syndatis.openDeliverable', label: '$(file-media) Deliverables…', description: 'files its runs published for you' });
   if (caps.compact) items.push({ command: 'syndatis.session.compact', label: '$(fold) Compact Context Now' });
   if (caps.reflect) items.push({ command: 'syndatis.session.reflect', label: '$(mirror) Reflect…', description: 'a chat that reads this session and can nudge it' });
+  items.push({ command: 'syndatis.renameSession', label: '$(edit) Rename…' });
+  if (caps.generateTitle) items.push({ command: 'syndatis.generateSessionTitle', label: '$(sparkle) Generate Title from Transcript' });
+  items.push({ command: 'syndatis.session.move', label: '$(arrow-right) Move to Another Task…' });
   items.push(
-    { command: 'syndatis.renameSession', label: '$(edit) Rename…' },
-    { command: 'syndatis.generateSessionTitle', label: '$(sparkle) Generate Title from Transcript' },
-    { command: 'syndatis.session.move', label: '$(arrow-right) Move to Another Task…' },
     { command: 'syndatis.openSessionInEditor', label: '$(link-external) Open in Editor Tab' },
     { command: 'syndatis.deleteSession', label: '$(trash) Delete…' },
   );
   return items;
 }
 
-/** The CLI behind an agent connection, as the user knows it. */
-export function agentName(provider: string | undefined): string {
-  return provider === 'claude-code' ? 'Claude Code' : provider === 'codex' ? 'Codex' : provider ?? '';
-}
-
-/** An effort level as the pickers name it. */
-export function effortLabel(effort: string): string {
-  return effort === 'xhigh' ? 'Extra high' : effort.charAt(0).toUpperCase() + effort.slice(1);
-}
-
 // ---- goals -----------------------------------------------------------------
-
-// The moves open from a goal's state are session-view's `goalMoves`, as the desktop's goal panel offers them.
-export { goalMoves, type GoalMove };
-
-/** "on hold" for a goal whose chat was stopped, else its state. */
-export function goalStateLabel(goal: Pick<ChatGoal, 'state' | 'stoppedAt'>): string {
-  return goal.state === 'on' && goal.stoppedAt ? 'on hold' : goal.state;
-}
-
-/** The CLI whose own /goal a chat's goal is: Claude Code or Codex; undefined for a native chat. */
-export function goalAgent(facts: Pick<SessionFacts, 'external'>): CodingProvider | undefined {
-  return facts.external === 'claude-code' || facts.external === 'codex' ? facts.external : undefined;
-}
 
 const GOAL_MOVE_LABELS: Record<GoalMove, string> = {
   start: '$(play) Start a goal…',
@@ -267,7 +186,7 @@ export async function editGoal(deps: SessionActionDeps, arg: SessionArg, extra?:
     return;
   }
   const goal = extra && extra.goal !== undefined ? ((extra.goal as ChatGoal | null) ?? null) : s.facts.goal;
-  const agent = goalAgent(s.facts);
+  const agent = isCodingProvider(s.facts.external) ? s.facts.external : undefined;
   const move = await vscode.window.showQuickPick(
     goalMoves(goal, agent).map((m) => ({ label: GOAL_MOVE_LABELS[m], move: m })),
     {
@@ -335,7 +254,7 @@ export async function changeConnection(deps: SessionActionDeps, arg: SessionArg)
     vscode.window.setStatusBarMessage('Nothing changed: it already runs there.', 4000);
     return;
   }
-  const running = LIVE.has(s.facts.status);
+  const running = isLiveStatus(s.facts.status);
   let note: string | undefined;
   if (running) {
     note = await vscode.window.showInputBox({
@@ -366,13 +285,13 @@ const CUSTOM_MODEL = '\u0000custom';
 export async function changeModel(deps: SessionActionDeps, arg: SessionArg): Promise<void> {
   const s = await resolve(deps, arg);
   if (!s) return;
-  if (!s.caps.changeModel || (s.facts.external !== 'claude-code' && s.facts.external !== 'codex')) {
+  if (!s.caps.changeModel || !isCodingProvider(s.facts.external)) {
     vscode.window.showInformationMessage('Only a Claude Code or Codex chat has a model and effort to change here.');
     return;
   }
   const provider = s.facts.external;
   const catalog = await s.client.getExecutorModels(provider, s.facts.connectionId).catch((err: unknown) => {
-    logInfo(`Model catalog of ${provider} failed: ${err instanceof Error ? err.message : String(err)}`);
+    logInfo(`Model catalog of ${provider} failed: ${errorText(err)}`);
     return null;
   });
   const current = { model: s.facts.model, effort: s.facts.effort };
@@ -484,8 +403,10 @@ export async function compactNow(deps: SessionActionDeps, arg: SessionArg): Prom
   const s = await resolve(deps, arg);
   if (!s) return;
   try {
+    // A refusal (mid-turn, nothing to summarise) comes back as `ok: false` with its reason.
     const result = await s.client.compactSession(s.facts.id);
-    vscode.window.showInformationMessage(result.message);
+    if (result.ok) vscode.window.showInformationMessage(result.message);
+    else vscode.window.showWarningMessage(result.message);
   } catch (err) {
     showError('compact the context', err);
   }
@@ -541,7 +462,6 @@ export async function reflectOn(deps: SessionActionDeps, arg: SessionArg): Promi
   }
 }
 
-/** A file a session's runs published, opened in the browser; the link carries its own credential. */
 /**
  * A session's deliverables, newest first unless the user sorted them
  * otherwise (the sort row; `memory` keeps the choice). Typing filters.
@@ -595,9 +515,4 @@ export function formatSize(bytes: number): string {
   if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
   if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
   return `${(bytes / 1024).toFixed(1)} KB`;
-}
-
-function showError(action: string, err: unknown): void {
-  const detail = err instanceof Error ? err.message : String(err);
-  vscode.window.showErrorMessage(`Syndatis: could not ${action} — ${detail}`);
 }

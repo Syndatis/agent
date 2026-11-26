@@ -30,15 +30,18 @@ import type {
   TimelineRow,
 } from '@syndatis-agent/session-view';
 
-import type { SessionWireEvent } from '../instrumentation/event-log.js';
 import { bootIdentity } from '../server/boot.js';
+import { HttpError } from '../server/http-error.js';
 import type { Session } from '../sessions/Session.js';
 import type { CreateChatSessionParams, SessionSnapshot } from '../sessions/types.js';
 
 import { ACTIVITY_BUCKET_MS, type ChatHistoryStore, type SessionHead } from './ChatHistoryStore.js';
+import { digestLine, fromBuffered, fromWire, timeline } from './event-lines.js';
 import { gitCommonDir, readPushes } from './git-pushes.js';
 import { RESTART_STATE_KEY } from './restart-resume.js';
 import type { SessionStore } from './SessionStore.js';
+import { storedTimeMs as ms } from './sqlite-time.js';
+import { executionIdOf } from './WorkspaceOverview.js';
 
 /** What the dashboard needs of the session manager. */
 export interface DashboardSessions {
@@ -49,9 +52,10 @@ export interface DashboardSessions {
   createChatSession(params: CreateChatSessionParams): Promise<string>;
 }
 
-export class DashboardError extends Error {
-  constructor(message: string, readonly status: number) {
-    super(message);
+/** A refusal of the dashboard's, shown with its message whatever its status (the 503 and 504 ones too). */
+export class DashboardError extends HttpError {
+  constructor(message: string, status: number) {
+    super(status, message, undefined, { expose: true });
   }
 }
 
@@ -74,6 +78,10 @@ interface Node {
   goal?: ChatGoal;
   /** The workflow a run executes. */
   workflow?: string;
+  /** A live workflow session's run, whose stored row is keyed by it. */
+  executionId?: string;
+  /** Whether a live session named its own project and task (a workflow session's head does not). */
+  scoped?: boolean;
 }
 
 interface Tree {
@@ -83,9 +91,9 @@ interface Tree {
 
 const BUSY = new Set(['running', 'waiting-input']);
 /**
- * Workflows the server runs as upkeep. The first weekly knowledge
- * consolidation started 25 runs in a night, one per project and task, and
- * buried the timeline (2026-10-25).
+ * Workflows the server runs as upkeep. A consolidation pass starts one run per
+ * project and task, enough to bury the timeline, so they are marked for it to
+ * leave out.
  */
 export const MAINTENANCE_WORKFLOWS = new Set(['knowledge-consolidator', 'disk-cleanup']);
 const isBusy = (node: Node): boolean => node.live && BUSY.has(node.status);
@@ -111,12 +119,6 @@ const clip = (text: string, max: number): string => {
   const flat = text.replace(/[^\S\n]+/g, ' ').replace(/ ?\n\s*/g, '\n').trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 };
-
-function ms(value: string | undefined | null): number {
-  if (!value) return 0;
-  const parsed = Date.parse(value.includes('T') ? value : `${value.replace(' ', 'T')}Z`);
-  return Number.isNaN(parsed) ? 0 : parsed;
-}
 
 const iso = (value: number | undefined): string => new Date(value || 0).toISOString();
 const stamp = (value: string | number | undefined): string =>
@@ -174,42 +176,6 @@ export function bucketSpans(buckets: number[], bucketMs = ACTIVITY_BUCKET_MS): A
   return spans;
 }
 
-/** One line per step a task took, for a model to read. */
-function describeEvent(event: SessionWireEvent): string | undefined {
-  const data = (event.data ?? {}) as Record<string, unknown>;
-  const at = event.timestamp ? `[${stamp(event.timestamp)}] ` : '';
-  const who = str(data.personaId) ? `(${String(data.personaId)}) ` : '';
-  const args = (value: unknown): string => {
-    if (typeof value === 'string') return clip(value, 240);
-    const record = (value ?? {}) as Record<string, unknown>;
-    return clip(str(record.wfDescription) ?? JSON.stringify(value ?? {}), 240);
-  };
-  switch (event.type) {
-    case 'message_user':
-      return `${at}user: ${clip(String(data.content ?? ''), 900)}`;
-    case 'message_assistant':
-      return `${at}assistant: ${clip(String(data.content ?? ''), 1500)}`;
-    case 'tool_call':
-      return `${at}→ ${String(data.name ?? 'tool')}: ${args(data.arguments)}`;
-    case 'tool_result':
-      return `${at}← ${String(data.name ?? 'tool')}: ${clip(String(data.result ?? data.error ?? ''), 300)}`;
-    case 'subagent_message':
-      return `${at}${who}says: ${clip(String(data.content ?? ''), 700)}`;
-    case 'subagent_tool_call':
-      return `${at}${who}→ ${String(data.name ?? 'tool')}: ${args(data.arguments)}`;
-    case 'subagent_started':
-      return `${at}started delegate "${clip(String(data.description ?? data.personaName ?? ''), 160)}" (${String(data.runId ?? '')})`;
-    case 'subagent_finished':
-      return `${at}delegate ${String(data.runId ?? '')} ${data.interrupted ? 'was interrupted' : data.ok === false ? `failed: ${clip(String(data.error ?? ''), 200)}` : 'finished'}`;
-    case 'notice':
-      return `${at}notice: ${clip(String(data.message ?? ''), 300)}`;
-    case 'prompt_execution_error':
-      return `${at}model call failed: ${clip(String(data.message ?? data.error ?? ''), 300)}`;
-    default:
-      return undefined;
-  }
-}
-
 /** The message a resumed task is sent: when it stopped, and where what ran under it stood. */
 export function resumeMessage(record: TaskPauseRecord | undefined, note?: string): string {
   const when = record ? `${record.pausedAt.slice(0, 16).replace('T', ' ')} UTC` : 'an earlier point';
@@ -238,6 +204,7 @@ export class TaskDashboard {
     private readonly sessions: DashboardSessions,
     private readonly store?: ChatHistoryStore,
     private readonly workflows?: SessionStore,
+    private readonly statusTimeoutMs = STATUS_TIMEOUT_MS,
   ) {}
 
   // ---- what there is ---------------------------------------------------------
@@ -264,6 +231,8 @@ export class TaskDashboard {
         summary: snapshot.error ? clip(snapshot.error, 600) : lastAssistant(live?.lastAssistantText()),
         goal: meta.goal as ChatGoal | undefined,
         workflow: str(meta.workflowPath),
+        executionId: executionIdOf(snapshot),
+        scoped: str(meta.projectId) !== undefined,
       });
     }
     return nodes;
@@ -306,12 +275,21 @@ export class TaskDashboard {
   private async addWorkflows(nodes: Map<string, Node>, from: number, now: number): Promise<void> {
     if (!this.workflows) return;
     const registry = getWorkspaceRegistry();
+    // A run started this boot is loaded under a session id of its own.
+    const byExecution = new Map<string, Node>();
+    for (const node of nodes.values()) if (node.executionId) byExecution.set(node.executionId, node);
     for (const run of await this.workflows.listRecentWorkflows(200)) {
       const start = ms(run.startTime);
       // Stored as running but not loaded is a run a restart cut off, months ago perhaps: it ended at its last update.
       const end = Math.max(start, ms(run.updatedAt ?? run.startTime));
-      const live = nodes.get(run.executionId);
+      const live = byExecution.get(run.executionId) ?? nodes.get(run.executionId);
       if (live) {
+        // What the live head does not carry comes from the stored row.
+        if (!live.scoped) Object.assign(live, registry.resolveScope({ projectId: run.projectId ?? undefined, taskId: run.taskId ?? undefined }));
+        live.parentId ??= run.parentSessionId ?? undefined;
+        if (live.title === live.id && run.title) live.title = run.title;
+        live.workflow ??= run.workflowPath;
+        if (!live.summary && run.summary) live.summary = clip(run.summary, 600);
         if (isBusy(live)) live.interval = [start, now];
         else if (end >= from) live.interval = [start, end];
         continue;
@@ -393,13 +371,11 @@ export class TaskDashboard {
     const running: DashboardTask[] = [];
     const paused: DashboardTask[] = [];
     for (const tree of trees.values()) {
+      // A pause lasts until something restarts the task and clears it (a
+      // message, Resume, workspace_send, a reflection's nudge, a CLI chat's
+      // goal); a task still winding down from the pause reads busy meanwhile.
       const pause = pauses.get(tree.root.id);
-      // Running again (the user wrote to it, or resumed it elsewhere): not paused any more.
-      if (pause && isBusy(tree.root)) {
-        pauses.delete(tree.root.id);
-        await this.store?.deletePause(tree.root.id).catch(() => {});
-      }
-      if (pauses.has(tree.root.id)) paused.push(this.task(tree, pause));
+      if (pause) paused.push(this.task(tree, pause));
       else if (tree.members.some(isBusy)) running.push(this.task(tree));
     }
     for (const [id, record] of pauses) {
@@ -622,7 +598,11 @@ export class TaskDashboard {
     return recorded;
   }
 
-  /** Resume a paused task: it is sent when it stopped and where what ran under it stood. */
+  /**
+   * Resume a paused task. A workflow run is resumed as a run; anything else is
+   * sent when it stopped and where what ran under it stood (an iterative run
+   * too, as its next message, when it cannot be resumed as a run).
+   */
   async resume(id: string, note?: string): Promise<{ accepted: true; message?: string }> {
     const record = (await this.pauses()).get(id);
     if (!record) throw new DashboardError(`'${id}' is not paused.`, 404);
@@ -630,10 +610,16 @@ export class TaskDashboard {
     if (!session) throw new DashboardError(`Session '${id}' not found.`, 404);
     if (BUSY.has(session.status)) throw new DashboardError('It is already running.', 409);
     const snapshot = session.getSnapshot();
-    if (snapshot.type === 'workflow' && snapshot.metadata?.iterative !== true) {
-      if (!(await this.sessions.resumeWorkflow(id))) throw new DashboardError('This workflow run cannot be resumed.', 409);
-      await this.store?.deletePause(id);
-      return { accepted: true };
+    const workflow = snapshot.type === 'workflow';
+    if (workflow) {
+      // The manager knows a run by its execution id, which a run started this boot does not share with its session.
+      if (await this.sessions.resumeWorkflow(executionIdOf(snapshot) ?? id)) {
+        await this.store?.deletePause(id);
+        return { accepted: true };
+      }
+      if (snapshot.metadata?.iterative !== true) throw new DashboardError('This workflow run cannot be resumed.', 409);
+      const refusal = session.messageRefusal('queue');
+      if (refusal) throw new DashboardError(refusal, 409);
     }
     const message = resumeMessage(record, note);
     const before = messageCount(session);
@@ -641,10 +627,12 @@ export class TaskDashboard {
     void session.sendMessage(message).catch(async (err) => {
       console.warn(`[TaskDashboard] resume ${id}:`, err);
       // A turn that failed before doing anything (only the resume message
-      // added; its gateway answering 429) leaves the task paused with its
-      // record, to be resumed again. Before, it was neither paused nor running.
+      // added, say a gateway answering 429) leaves the task paused with its
+      // record, to be resumed again. A workflow run that refused the message
+      // took nothing.
       const after = messageCount(session);
-      if (BUSY.has(session.status) || before === undefined || after === undefined || after > before + 1) return;
+      if (BUSY.has(session.status)) return;
+      if (!workflow && (before === undefined || after === undefined || after > before + 1)) return;
       await this.store?.savePause(id, record.pausedAt, record).catch(() => {});
     });
     return { accepted: true, message };
@@ -663,11 +651,10 @@ export class TaskDashboard {
 
   private async steps(node: Node, limit: number): Promise<string[]> {
     const live = this.sessions.getSession(node.id);
-    const events: SessionWireEvent[] = live
-      ? live.sseInstrumentation.getRecentEvents(600)
-      : ((await this.store?.readEventTail(node.id, 600).catch(() => [])) ?? []).map((e) => e.event);
-    const lines = events.map(describeEvent).filter((line): line is string => !!line);
-    return lines.slice(-limit);
+    const events = live
+      ? live.sseInstrumentation.getRecentEvents(600).map(fromWire)
+      : ((await this.store?.readEventTail(node.id, 600).catch(() => [])) ?? []).map(fromBuffered);
+    return timeline(events, 'steps').map(digestLine).slice(-limit);
   }
 
   /** The records a status report is written from. */
@@ -710,12 +697,18 @@ export class TaskDashboard {
     const connection = connectionId ? await ConnectionService.getConnection(connectionId) : undefined;
     if (!connection) throw new DashboardError('No default connection is set: star one in the Connection Editor.', 409);
     const executor = await ConnectionService.createExecutor(connection);
+    const abort = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new DashboardError('The status report took too long.', 504)), STATUS_TIMEOUT_MS);
+      timer = setTimeout(() => {
+        // Stop the request too: it would go on generating, at the user's cost, for an answer nobody reads.
+        abort.abort();
+        executor.interrupt?.('The status report took too long.');
+        reject(new DashboardError('The status report took too long.', 504));
+      }, this.statusTimeoutMs);
     });
     try {
-      const text = await Promise.race([ask(executor, STATUS_REPORT_PROMPT, digest), timeout]);
+      const text = await Promise.race([ask(executor, STATUS_REPORT_PROMPT, digest, abort.signal), timeout]);
       const report: TaskStatusReport = {
         text: text.replace(/<think>[\s\S]*?<\/think>/g, '').trim() || 'The model returned no report.',
         generatedAt: new Date().toISOString(),
@@ -789,8 +782,8 @@ function creditPush(rows: TimelineRow[], at: number): TimelineRow | undefined {
   return best?.row;
 }
 
-async function ask(executor: LLMExecutor, system: string, user: string): Promise<string> {
-  const oneShot = await executor.requestOneShot?.(system, user, 8000);
+async function ask(executor: LLMExecutor, system: string, user: string, signal?: AbortSignal): Promise<string> {
+  const oneShot = await executor.requestOneShot?.(system, user, 8000, signal);
   if (oneShot !== undefined) return oneShot;
   executor.setSystemPrompt(system);
   const response = await executor.execute(user);

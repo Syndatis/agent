@@ -150,6 +150,27 @@ describe('activity_query reach', () => {
   });
 });
 
+describe('activity_query search', () => {
+  it('a question answers the closest entries first, not the newest', async () => {
+    await logAs(llama, 'sess_a', 'Quantization kernel tuning for the matmul path');
+    for (let i = 0; i < 5; i++) await logAs(llama, `sess_n${i}`, `Rebased branch ${i} and fixed a flaky test`);
+    // Every entry shares a word with the question (its search text names the session), so all are hits.
+    const read = await runWithWorkspaceScope(general, () => run('activity_query', { question: 'session: quantization kernel tuning for the matmul path', limit: 3 }));
+    expect(read.ok).toBe(true);
+    expect(read.entries.length).toBe(3);
+    expect(read.entries[0].summary).toBe('Quantization kernel tuning for the matmul path');
+  });
+
+  it('finds one session\'s entries however many newer entries there are', async () => {
+    await logAs(lemonade, 'sess_first', 'The first step');
+    for (let i = 0; i < 500; i++) await logAs(lemonade, `sess_${i}`, `Step ${i}`);
+    const first = await runWithWorkspaceScope(general, () => run('activity_query', { sessionId: 'sess_first' }));
+    expect(first.entries.map((e: { summary: string }) => e.summary)).toEqual(['The first step']);
+    const none = await runWithWorkspaceScope(general, () => run('activity_query', { until: '2000-01-01' }));
+    expect(none.count).toBe(0);
+  }, 30_000);
+});
+
 describe('session_list and session_history', () => {
   const sessions: SessionSummary[] = [
     { id: 'sess_a', kind: 'codex', title: 'GLM bench', status: 'completed', projectId: 'llama-cpp', taskId: 'llama-cpp:glm-5-3', updatedAt: '2026-09-29T15:00:00Z', summary: 'done' },

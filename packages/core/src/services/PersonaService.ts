@@ -1,13 +1,24 @@
-import * as crypto from 'crypto';
 import * as fs from 'fs';
 
+import { conflictError, invalidInput, notFoundError, withErrorContext } from './client-error.js';
 import { ConnectionService } from './ConnectionService.js';
 import { FileService } from './FileService.js';
+import { configId } from './ids.js';
+import { JsonRegistry } from './json-registry.js';
+import { applyRecordUpdates, type RecordUpdates } from './merge-updates.js';
 import {
+  isConfigId,
   resolveContainedFilename,
-  resolveRegistryFile,
   writePrivateFile,
 } from './secure-files.js';
+
+/**
+ * Prompt files this service names (`<slug>-prompt-<hash>.txt`). Only those
+ * are deleted when a persona moves to a new prompt: a shipped prompt
+ * (`reviewer.txt`, provisioned by core's install script) or a file the user
+ * placed by hand is left where it is.
+ */
+const GENERATED_PROMPT_FILE = /(^|-)prompt-[0-9a-f]{6}\.txt$/;
 
 /**
  * Persona configuration interface
@@ -46,7 +57,7 @@ export interface PersonaConfig {
   allowedFileTypes?: string[];
 
   // Connection configuration - NEW FORMAT (preferred)
-  /** Reference to a connection configuration ID */
+  /** Reference to a connection configuration ID; empty (or absent) runs the persona on the default connection. */
   connectionId?: string;
 
   // Legacy inline configuration - DEPRECATED but supported
@@ -63,11 +74,19 @@ export interface PersonaConfig {
   metadata?: Record<string, unknown>;
 }
 
+/** An update to a stored persona: a field left out is kept, a field set to null is removed. */
+export type PersonaUpdates = RecordUpdates<PersonaConfig>;
+
 /**
  * Service for managing persona configurations
  * Provides high-level operations for persona CRUD operations and validation
  */
 export class PersonaService {
+  private static readonly personas = new JsonRegistry<PersonaConfig>(
+    () => FileService.getPersonasDir(),
+    'persona config',
+  );
+
   /**
    * Default file size limit for persona attachments (10MB)
    */
@@ -84,24 +103,25 @@ export class PersonaService {
    * @throws Error if validation fails or persona already exists
    */
   static async createPersona(config: PersonaConfig): Promise<PersonaConfig> {
+    config = withPersonaId(config);
     try {
       // Validate the persona configuration
       const validation = await this.validatePersona(config);
       if (!validation.isValid) {
-        throw new Error(`Persona validation failed: ${validation.errors.join(', ')}`);
+        throw invalidInput(`Persona validation failed: ${validation.errors.join(', ')}`);
       }
 
       // Check if persona ID already exists
       const existingConfig = await this.getPersona(config.id);
       if (existingConfig) {
-        throw new Error(`Persona with ID '${config.id}' already exists`);
+        throw conflictError(`Persona with ID '${config.id}' already exists`);
       }
 
       // Validate connection reference if provided
       if (config.connectionId) {
         const connectionExists = await this.validateConnectionReference(config.connectionId);
         if (!connectionExists) {
-          throw new Error(`Referenced connection '${config.connectionId}' does not exist`);
+          throw invalidInput(`Referenced connection '${config.connectionId}' does not exist`);
         }
       }
 
@@ -113,8 +133,7 @@ export class PersonaService {
 
       return completeConfig;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to create persona '${config.id}': ${message}`);
+      throw withErrorContext(`Failed to create persona '${config.id}'`, error);
     }
   }
 
@@ -126,13 +145,12 @@ export class PersonaService {
   static async getPersona(personaId: string): Promise<PersonaConfig | null> {
     try {
       if (!personaId || personaId.trim() === '') {
-        throw new Error('Persona ID cannot be empty');
+        throw invalidInput('Persona ID cannot be empty');
       }
 
       return await this.loadPersonaConfig(personaId);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to get persona '${personaId}': ${message}`);
+      throw withErrorContext(`Failed to get persona '${personaId}'`, error);
     }
   }
 
@@ -141,75 +159,50 @@ export class PersonaService {
    * @returns Promise resolving to an array of all persona configurations
    */
   static async listPersonas(): Promise<PersonaConfig[]> {
-    try {
-      const personaIds = await this.listPersonaFiles();
-      const personas: PersonaConfig[] = [];
-
-      for (const personaId of personaIds) {
-        try {
-          const config = await this.loadPersonaConfig(personaId);
-          if (config) {
-            personas.push(config);
-          }
-        } catch (error) {
-          console.warn(`Failed to load persona '${personaId}':`, error);
-          // Continue with other personas even if one fails
-        }
-      }
-
-      return personas;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to list personas: ${message}`);
-    }
+    return this.personas.list();
   }
 
   /**
    * Update an existing persona
    * @param personaId - The unique identifier of the persona to update
-   * @param updates - Partial persona configuration with the fields to update
+   * @param updates - Fields to change; a field left out is kept, a field set to null is removed
    * @returns Promise resolving to the updated persona configuration or null if not found
    */
   static async updatePersona(
     personaId: string,
-    updates: Partial<PersonaConfig>
+    updates: PersonaUpdates
   ): Promise<PersonaConfig | null> {
     try {
-      if (!personaId || personaId.trim() === '') {
-        throw new Error('Persona ID cannot be empty');
-      }
-
-      // Get the existing persona
       const existingConfig = await this.getPersona(personaId);
       if (!existingConfig) {
         return null;
       }
-
-      // Merge updates with existing configuration
-      const updatedConfig = { ...existingConfig, ...updates };
-
-      // Validate the updated configuration
-      const validation = await this.validatePersona(updatedConfig);
-      if (!validation.isValid) {
-        throw new Error(`Persona validation failed: ${validation.errors.join(', ')}`);
-      }
-
-      // Validate connection reference if provided
-      if (updatedConfig.connectionId) {
-        const connectionExists = await this.validateConnectionReference(updatedConfig.connectionId);
-        if (!connectionExists) {
-          throw new Error(`Referenced connection '${updatedConfig.connectionId}' does not exist`);
-        }
-      }
-
-      // Save the updated configuration
+      const updatedConfig = await this.mergeAndValidate(personaId, existingConfig, updates);
       await this.savePersonaConfig(personaId, updatedConfig);
-
       return updatedConfig;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to update persona '${personaId}': ${message}`);
+      throw withErrorContext(`Failed to update persona '${personaId}'`, error);
     }
+  }
+
+  /**
+   * `existing` with `updates` over it, validated. A null removes a field, and
+   * the id is the one the file is saved under, whatever the body says.
+   */
+  private static async mergeAndValidate(
+    personaId: string,
+    existing: PersonaConfig,
+    updates: PersonaUpdates,
+  ): Promise<PersonaConfig> {
+    if (!personaId || personaId.trim() === '') {
+      throw invalidInput('Persona ID cannot be empty');
+    }
+    const updated: PersonaConfig = { ...applyRecordUpdates(existing, updates), id: personaId };
+    const validation = await this.validatePersona(updated);
+    if (!validation.isValid) {
+      throw invalidInput(`Persona validation failed: ${validation.errors.join(', ')}`);
+    }
+    return updated;
   }
 
   /**
@@ -220,13 +213,12 @@ export class PersonaService {
   static async deletePersona(personaId: string): Promise<boolean> {
     try {
       if (!personaId || personaId.trim() === '') {
-        throw new Error('Persona ID cannot be empty');
+        throw invalidInput('Persona ID cannot be empty');
       }
 
       return await this.deletePersonaConfig(personaId);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to delete persona '${personaId}': ${message}`);
+      throw withErrorContext(`Failed to delete persona '${personaId}'`, error);
     }
   }
 
@@ -261,8 +253,8 @@ export class PersonaService {
       }
 
       // Validate persona ID format
-      if (personaConfig.id && !/^[a-zA-Z0-9_-]+$/.test(personaConfig.id)) {
-        errors.push('Persona ID must contain only alphanumeric characters, hyphens, and underscores');
+      if (personaConfig.id && !isConfigId(personaConfig.id)) {
+        errors.push('Persona ID must start with a letter or digit and contain only letters, digits, hyphens and underscores');
       }
 
       // Validate connection configuration
@@ -285,7 +277,7 @@ export class PersonaService {
 
       if (
         personaConfig.allowedSubagents !== undefined &&
-        personaConfig.allowedSubagents.some(id => typeof id !== 'string' || !/^[a-zA-Z0-9_-]+$/.test(id))
+        personaConfig.allowedSubagents.some(id => typeof id !== 'string' || !isConfigId(id))
       ) {
         errors.push('Allowed subagents must be valid persona IDs');
       }
@@ -316,66 +308,12 @@ export class PersonaService {
    * @returns A unique persona ID based on the name
    */
   static generatePersonaId(name: string): string {
-    if (!name || name.trim() === '') {
-      throw new Error('Persona name is required for ID generation');
-    }
-
-    // Create a base ID from the name
-    const baseId = name
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '');
-
-    // Add a short hash for uniqueness
-    const hash = crypto.createHash('md5')
-      .update(name + Date.now().toString())
-      .digest('hex')
-      .substring(0, 6);
-
-    return `${baseId}-${hash}`;
-  }
-
-  /**
-   * Check if a persona exists by ID
-   * @param personaId - The unique identifier of the persona
-   * @returns Promise resolving to true if persona exists, false otherwise
-   */
-  static async checkPersonaExists(personaId: string): Promise<boolean> {
-    try {
-      const persona = await this.getPersona(personaId);
-      return persona !== null;
-    } catch {
-      return false;
-    }
+    return configId(name, 'persona');
   }
 
   // ===============================================================================================
   // UTILITY METHODS
   // ===============================================================================================
-
-  /**
-   * Get persona summary information
-   * @param personaId - The unique identifier of the persona
-   * @returns Promise resolving to persona summary or null if not found
-   */
-  static async getPersonaSummary(personaId: string): Promise<{ id: string; name: string; description?: string; connectionId?: string } | null> {
-    try {
-      const config = await this.getPersona(personaId);
-      if (!config) {
-        return null;
-      }
-
-      return {
-        id: config.id,
-        name: config.name,
-        description: config.description,
-        connectionId: config.connectionId
-      };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to get persona summary for '${personaId}': ${message}`);
-    }
-  }
 
   /**
    * Export persona as JSON string
@@ -386,13 +324,12 @@ export class PersonaService {
     try {
       const config = await this.getPersona(personaId);
       if (!config) {
-        throw new Error(`Persona '${personaId}' not found`);
+        throw notFoundError(`Persona '${personaId}' not found`);
       }
 
       return JSON.stringify(config, null, 2);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to export persona '${personaId}': ${message}`);
+      throw withErrorContext(`Failed to export persona '${personaId}'`, error);
     }
   }
 
@@ -404,20 +341,20 @@ export class PersonaService {
   static async importPersona(personaData: string): Promise<PersonaConfig> {
     try {
       if (!personaData || personaData.trim() === '') {
-        throw new Error('Persona data cannot be empty');
+        throw invalidInput('Persona data cannot be empty');
       }
 
       let parsedConfig: unknown;
       try {
         parsedConfig = JSON.parse(personaData);
-      } catch (_parseError) {
-        throw new Error('Invalid JSON format in persona data: ' + JSON.stringify(_parseError));
+      } catch (parseError) {
+        throw invalidInput(`Invalid JSON format in persona data: ${parseError instanceof Error ? parseError.message : String(parseError)}`);
       }
 
       // Validate the parsed configuration
       const validation = await this.validatePersona(parsedConfig);
       if (!validation.isValid) {
-        throw new Error(`Invalid persona configuration: ${validation.errors.join(', ')}`);
+        throw invalidInput(`Invalid persona configuration: ${validation.errors.join(', ')}`);
       }
 
       const config = parsedConfig as PersonaConfig;
@@ -430,8 +367,7 @@ export class PersonaService {
 
       return await this.createPersona(config);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to import persona: ${message}`);
+      throw withErrorContext(`Failed to import persona`, error);
     }
   }
 
@@ -447,8 +383,7 @@ export class PersonaService {
         .filter(persona => persona.connectionId === connectionId)
         .map(persona => persona.id);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to get personas using connection '${connectionId}': ${message}`);
+      throw withErrorContext(`Failed to get personas using connection '${connectionId}'`, error);
     }
   }
 
@@ -472,104 +407,22 @@ export class PersonaService {
         return null;
       }
 
-      // Create a copy of the configuration
-      const duplicatedConfig = {
-        ...sourceConfig,
-        id: '', // Will be set by createPersona
-        name: newName || `${sourceConfig.name} (Copy)`
-      };
+      const name = newName || `${sourceConfig.name} (Copy)`;
+      const duplicatedConfig: PersonaConfig = { ...sourceConfig, id: this.generatePersonaId(name), name };
 
-      // Generate a new unique ID
-      duplicatedConfig.id = this.generatePersonaId(duplicatedConfig.name);
+      // The copy gets a prompt file of its own: sharing the original's meant
+      // that saving either one deleted the prompt the other runs on.
+      if (sourceConfig.promptFile) {
+        const prompt = await this.loadPromptFromFile(sourceConfig.promptFile);
+        if (prompt?.trim()) {
+          const { promptFile: _shared, ...rest } = duplicatedConfig;
+          return await this.createPersonaWithPromptFile({ ...rest, systemPrompt: prompt });
+        }
+      }
 
       return await this.createPersona(duplicatedConfig);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to duplicate persona '${personaId}': ${message}`);
-    }
-  }
-
-  /**
-   * Update persona's connection
-   * @param personaId - The unique identifier of the persona
-   * @param connectionId - The new connection ID to assign
-   * @returns Promise resolving to the updated persona configuration or null if not found
-   */
-  static async updatePersonaConnection(
-    personaId: string,
-    connectionId: string
-  ): Promise<PersonaConfig | null> {
-    try {
-      // Validate that the connection exists
-      const connectionExists = await this.validateConnectionReference(connectionId);
-      if (!connectionExists) {
-        throw new Error(`Connection '${connectionId}' does not exist`);
-      }
-
-      return await this.updatePersona(personaId, {
-        connectionId,
-        // Clear legacy connection fields when using connection reference
-        provider: undefined,
-        baseUrl: undefined,
-        apiKey: undefined,
-        model: undefined
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to update persona connection for '${personaId}': ${message}`);
-    }
-  }
-
-  /**
-   * Migrate legacy persona config format
-   * @param legacyConfig - The legacy persona configuration object
-   * @returns Promise resolving to the migrated persona configuration
-   */
-  static async migrateLegacyPersonaConfig(legacyConfig: any): Promise<PersonaConfig> {
-    try {
-      if (!legacyConfig || typeof legacyConfig !== 'object') {
-        throw new Error('Legacy configuration must be an object');
-      }
-
-      // Generate new persona ID if not provided
-      const personaId = legacyConfig.id || this.generatePersonaId(legacyConfig.name || 'migrated-persona');
-
-      // Migrate the configuration
-      const migratedConfig: PersonaConfig = {
-        id: personaId,
-        name: legacyConfig.name || 'Migrated Persona',
-        description: legacyConfig.description,
-        mcpServers: legacyConfig.mcpServers || [],
-        systemPrompt: legacyConfig.systemPrompt,
-        promptFile: legacyConfig.promptFile,
-        toolHandler: legacyConfig.toolHandler,
-        fileSizeLimit: legacyConfig.fileSizeLimit,
-        allowedFileTypes: legacyConfig.allowedFileTypes,
-
-        // Migrate legacy connection fields
-        provider: legacyConfig.provider || legacyConfig.config?.provider,
-        baseUrl: legacyConfig.baseUrl || legacyConfig.config?.baseUrl,
-        apiKey: legacyConfig.apiKey || legacyConfig.config?.apiKey,
-        model: legacyConfig.model || legacyConfig.config?.model,
-
-        metadata: {
-          ...legacyConfig.metadata,
-          migrated: true,
-          migrationDate: new Date().toISOString(),
-          originalConfig: legacyConfig
-        }
-      };
-
-      // Validate the migrated configuration
-      const validation = await this.validatePersona(migratedConfig);
-      if (!validation.isValid) {
-        throw new Error(`Migration failed validation: ${validation.errors.join(', ')}`);
-      }
-
-      return migratedConfig;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to migrate legacy persona configuration: ${message}`);
+      throw withErrorContext(`Failed to duplicate persona '${personaId}'`, error);
     }
   }
 
@@ -583,47 +436,11 @@ export class PersonaService {
    * @returns A unique filename for the prompt file
    */
   static generatePromptFileName(personaName: string): string {
-    const baseName = personaName
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '');
-
-    const hash = crypto.createHash('md5')
-      .update(personaName + Date.now().toString())
-      .digest('hex')
-      .substring(0, 6);
-
-    return `${baseName}-prompt-${hash}.txt`;
+    return `${configId(`${personaName} prompt`, 'prompt')}.txt`;
   }
 
-  /**
-   * Save a system prompt to a file for a persona
-   * @param personaId - The unique identifier of the persona
-   * @param prompt - The system prompt content
-   * @returns Promise resolving to the relative path of the saved prompt file
-   */
-  static async savePromptToFile(personaId: string, prompt: string): Promise<string> {
-    try {
-      // Get persona to determine name for filename
-      const persona = await this.getPersona(personaId);
-      if (!persona) {
-        throw new Error(`Persona '${personaId}' not found`);
-      }
-
-      // Generate unique filename
-      const fileName = this.generatePromptFileName(persona.name);
-      const promptsDir = FileService.getPromptsDir();
-      const filePath = resolveContainedFilename(promptsDir, fileName);
-
-      // Write prompt to file
-      await writePrivateFile(filePath, prompt);
-
-      // Return relative path from prompts directory
-      return fileName;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to save prompt file for persona '${personaId}': ${message}`);
-    }
+  private static promptFilePath(promptFileName: string): string {
+    return resolveContainedFilename(FileService.getPromptsDir(), promptFileName);
   }
 
   /**
@@ -633,8 +450,7 @@ export class PersonaService {
    */
   static async loadPromptFromFile(promptFileName: string): Promise<string | null> {
     try {
-      const promptsDir = FileService.getPromptsDir();
-      const filePath = resolveContainedFilename(promptsDir, promptFileName);
+      const filePath = this.promptFilePath(promptFileName);
 
       if (!fs.existsSync(filePath)) {
         return null;
@@ -654,8 +470,7 @@ export class PersonaService {
    */
   static async deletePromptFile(promptFileName: string): Promise<boolean> {
     try {
-      const promptsDir = FileService.getPromptsDir();
-      const filePath = resolveContainedFilename(promptsDir, promptFileName);
+      const filePath = this.promptFilePath(promptFileName);
 
       if (!fs.existsSync(filePath)) {
         return false;
@@ -670,90 +485,102 @@ export class PersonaService {
   }
 
   /**
-   * Create a persona with automatic prompt file management
+   * Create a persona with automatic prompt file management: a `systemPrompt`
+   * is saved to a prompt file of its own and the persona points at it.
+   * Nothing is written unless the persona is valid.
    * @param config - The persona configuration
    * @returns Promise resolving to the created persona configuration
    */
   static async createPersonaWithPromptFile(config: PersonaConfig): Promise<PersonaConfig> {
+    config = withPersonaId(config);
     try {
-      let processedConfig = { ...config };
-
-      // If systemPrompt is provided but no promptFile, prepare to save it after persona creation
-      let systemPromptToSave: string | undefined;
-      if (config.systemPrompt && !config.promptFile) {
-        systemPromptToSave = config.systemPrompt;
-        processedConfig.systemPrompt = undefined; // Clear it for now
+      if (!config.systemPrompt || config.promptFile) {
+        return await this.createPersona(config);
       }
-
-      // Create the persona first
-      const createdPersona = await this.createPersona(processedConfig);
-
-      // Now save the prompt file if we have a system prompt to save
-      if (systemPromptToSave) {
-        const promptFileName = await this.savePromptToFile(createdPersona.id, systemPromptToSave);
-        // Update the persona with the prompt file reference
-        const updatedPersona = await this.updatePersona(createdPersona.id, {
-          promptFile: promptFileName
-        });
-        return updatedPersona || createdPersona;
+      const { systemPrompt, ...rest } = config;
+      const validation = await this.validatePersona(rest);
+      if (!validation.isValid) {
+        throw invalidInput(`Persona validation failed: ${validation.errors.join(', ')}`);
       }
-
-      return createdPersona;
+      const promptFile = this.generatePromptFileName(config.name);
+      await writePrivateFile(this.promptFilePath(promptFile), systemPrompt);
+      try {
+        return await this.createPersona({ ...rest, promptFile });
+      } catch (error) {
+        await this.deletePromptFile(promptFile);
+        throw error;
+      }
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to create persona with prompt file: ${message}`);
+      throw withErrorContext(`Failed to create persona with prompt file`, error);
     }
   }
 
   /**
-   * Update a persona with automatic prompt file management
+   * Update a persona with automatic prompt file management. A `systemPrompt`
+   * goes to a new prompt file (an unchanged one keeps the file it is in); an
+   * empty or null one removes the prompt. The update is validated before
+   * anything is written, and the old prompt file is deleted only once the
+   * persona is saved, only when this service created it, and only when no
+   * other persona uses it.
    * @param personaId - The unique identifier of the persona to update
-   * @param updates - Partial persona configuration with the fields to update
+   * @param updates - Fields to change; a field set to null is removed
    * @returns Promise resolving to the updated persona configuration or null if not found
    */
   static async updatePersonaWithPromptFile(
     personaId: string,
-    updates: Partial<PersonaConfig>
+    updates: PersonaUpdates
   ): Promise<PersonaConfig | null> {
     try {
-      // Get existing persona to check current state
       const existingPersona = await this.getPersona(personaId);
       if (!existingPersona) {
         return null;
       }
 
-      let processedUpdates = { ...updates };
-
-      // Handle prompt changes
+      const processedUpdates: PersonaUpdates = { ...updates };
+      let newPrompt: { file: string; content: string } | undefined;
       if (updates.systemPrompt !== undefined) {
-        // New system prompt provided
-        if (updates.systemPrompt && updates.systemPrompt.trim()) {
-          // Save new prompt to file
-          const promptFileName = await this.savePromptToFile(personaId, updates.systemPrompt);
-          processedUpdates.systemPrompt = undefined;
-          processedUpdates.promptFile = promptFileName;
-
-          // Delete old prompt file if it exists
-          if (existingPersona.promptFile) {
-            await this.deletePromptFile(existingPersona.promptFile);
+        const text = updates.systemPrompt;
+        processedUpdates.systemPrompt = null;
+        if (text && text.trim()) {
+          const unchanged = existingPersona.promptFile
+            && (await this.loadPromptFromFile(existingPersona.promptFile)) === text;
+          if (!unchanged) {
+            const file = this.generatePromptFileName(updates.name || existingPersona.name);
+            newPrompt = { file, content: text };
+            processedUpdates.promptFile = file;
           }
         } else {
-          // Empty prompt - clear both prompt and file
-          processedUpdates.systemPrompt = undefined;
-          processedUpdates.promptFile = undefined;
-
-          // Delete old prompt file if it exists
-          if (existingPersona.promptFile) {
-            await this.deletePromptFile(existingPersona.promptFile);
-          }
+          processedUpdates.promptFile = null;
         }
       }
 
-      return await this.updatePersona(personaId, processedUpdates);
+      const updatedPersona = await this.mergeAndValidate(personaId, existingPersona, processedUpdates);
+
+      if (newPrompt) {
+        await writePrivateFile(this.promptFilePath(newPrompt.file), newPrompt.content);
+      }
+      try {
+        await this.savePersonaConfig(personaId, updatedPersona);
+      } catch (error) {
+        if (newPrompt) await this.deletePromptFile(newPrompt.file);
+        throw error;
+      }
+
+      if (existingPersona.promptFile && existingPersona.promptFile !== updatedPersona.promptFile) {
+        await this.releasePromptFile(existingPersona.promptFile, personaId);
+      }
+      return updatedPersona;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to update persona with prompt file: ${message}`);
+      throw withErrorContext(`Failed to update persona with prompt file`, error);
     }
+  }
+
+  /** Delete a prompt file a persona no longer uses, when this service created it and no other persona uses it. */
+  private static async releasePromptFile(promptFileName: string, personaId: string): Promise<void> {
+    if (!GENERATED_PROMPT_FILE.test(promptFileName)) return;
+    const personas = await this.listPersonas();
+    if (personas.some((persona) => persona.id !== personaId && persona.promptFile === promptFileName)) return;
+    await this.deletePromptFile(promptFileName);
   }
 
   /**
@@ -835,9 +662,11 @@ export class PersonaService {
       // Provider-specific validations
       await this.validateProviderSpecific(config, errors);
     }
-    // No connection configuration provided
-    else {
-      errors.push('Either connectionId or provider must be specified for persona connection');
+    // Neither: the persona runs on the default connection (the shipped
+    // personas have "connectionId": ""). Inline connection fields without a
+    // provider would be ignored, so they are refused.
+    else if ([config.baseUrl, config.apiKey, config.model].some(field => field !== undefined)) {
+      errors.push('baseUrl, apiKey and model need a provider (legacy connection configuration), or set a connectionId');
     }
 
     return errors;
@@ -858,17 +687,11 @@ export class PersonaService {
         if (!config.apiKey) {
           errors.push('OpenAI requires an API key');
         }
-        if (!config.model) {
-          config.model = 'gpt-3.5-turbo'; // Default model
-        }
         break;
 
       case 'anthropic':
         if (!config.apiKey) {
           errors.push('Anthropic requires an API key');
-        }
-        if (!config.model) {
-          config.model = 'claude-3-sonnet-20240229'; // Default model
         }
         break;
 
@@ -976,99 +799,20 @@ export class PersonaService {
     return true;
   }
 
-  /**
-   * Get the file path for a specific persona
-   * @param personaId - The unique identifier for the persona
-   * @param extension - Optional file extension (defaults to 'json')
-   * @returns The absolute path to the persona file
-   */
-  private static getPersonaFilePath(personaId: string, extension: string = 'json'): string {
-    const personasDir = FileService.getPersonasDir();
-    return resolveRegistryFile(personasDir, personaId, extension);
-  }
-
-  /**
-   * List all persona files in the personas directory
-   * @returns Promise resolving to an array of persona filenames
-   */
-  private static async listPersonaFiles(): Promise<string[]> {
-    try {
-      const personasDir = FileService.getPersonasDir();
-      const files = await fs.promises.readdir(personasDir);
-
-      // Filter for JSON files and remove the extension to get persona IDs
-      return files
-        .filter(file => file.endsWith('.json'))
-        .map(file => file.replace(/\.json$/, ''));
-    } catch (error) {
-      console.error('Error listing persona files:', error);
-      return [];
-    }
-  }
-
-  /**
-   * Save a persona configuration to file
-   * @param personaId - The unique identifier for the persona
-   * @param config - The persona configuration to save
-   * @throws Error if saving fails
-   */
   private static async savePersonaConfig(personaId: string, config: PersonaConfig): Promise<void> {
-    try {
-      const filePath = this.getPersonaFilePath(personaId);
-
-      // Write the configuration with proper formatting
-      await writePrivateFile(filePath, JSON.stringify(config, null, 2));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to save persona config for '${personaId}': ${message}`);
-    }
+    await this.personas.save(personaId, config);
   }
 
-  /**
-   * Load a persona configuration from file
-   * @param personaId - The unique identifier for the persona
-   * @returns Promise resolving to the persona config or null if not found
-   */
   private static async loadPersonaConfig(personaId: string): Promise<PersonaConfig | null> {
-    try {
-      const filePath = this.getPersonaFilePath(personaId);
-
-      // Check if file exists
-      if (!fs.existsSync(filePath)) {
-        return null;
-      }
-
-      // Read and parse the configuration
-      const content = await fs.promises.readFile(filePath, 'utf-8');
-      const config = JSON.parse(content);
-
-      return config;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to load persona config for '${personaId}': ${message}`);
-    }
+    return this.personas.load(personaId);
   }
 
-  /**
-   * Delete a persona configuration file
-   * @param personaId - The unique identifier for the persona
-   * @returns Promise resolving to true if deleted, false if not found
-   */
   private static async deletePersonaConfig(personaId: string): Promise<boolean> {
-    try {
-      const filePath = this.getPersonaFilePath(personaId);
-
-      // Check if file exists
-      if (!fs.existsSync(filePath)) {
-        return false;
-      }
-
-      // Delete the file
-      await fs.promises.unlink(filePath);
-      return true;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Failed to delete persona config for '${personaId}': ${message}`);
-    }
+    return this.personas.delete(personaId);
   }
+}
+
+/** `config` with an id made from its name when the client sent a name but no id. */
+function withPersonaId(config: PersonaConfig): PersonaConfig {
+  return !config.id?.trim() && config.name?.trim() ? { ...config, id: PersonaService.generatePersonaId(config.name) } : config;
 }

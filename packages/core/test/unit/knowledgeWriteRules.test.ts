@@ -32,7 +32,7 @@ async function run(name: string, args: Record<string, unknown>): Promise<Record<
   return JSON.parse(typeof result === 'string' ? result : result.content);
 }
 
-const mine = { projectId: 'strix', taskId: 'strix:mtp' };
+const mine = { projectId: 'gpu-lab', taskId: 'gpu-lab:mtp' };
 const other = { projectId: 'lemonade', taskId: 'lemonade:default' };
 const inMine = <T>(fn: () => Promise<T>) => runWithWorkspaceScope(mine, fn);
 
@@ -66,7 +66,7 @@ describe('all agent write routes', () => {
       .toMatchObject({ ok: false, error: expect.stringContaining('global entry') });
     expect((await getKnowledgeBase()!.get(entry.id))?.status).toBe('active');
     expect(await inMine(() => run('kb_update', { id: entry.id, scope: 'project', reason: 'Local evidence' })))
-      .toMatchObject({ ok: true, scope: 'project:strix' });
+      .toMatchObject({ ok: true, scope: 'project:gpu-lab' });
   });
 
   it.each(['kb_merge', 'kb_flag_conflict'])('%s validates before superseding any source', async (tool) => {
@@ -145,7 +145,7 @@ describe('a close add', () => {
   it('is filed, and the close entries are named', async () => {
     const first = await inMine(() => run('kb_add', original));
     const added = await inMine(() => run('kb_add', neighbour));
-    expect(added).toEqual({ ok: true, id: expect.any(String), path: 'library/ggml', scope: 'project:strix', related: [{ id: first.id, title: 'alpha bravo charlie', relevance: 0.88 }] });
+    expect(added).toEqual({ ok: true, id: expect.any(String), path: 'library/ggml', scope: 'project:gpu-lab', related: [{ id: first.id, title: 'alpha bravo charlie', relevance: 0.88 }] });
     // Something unrelated has no neighbours to name.
     expect(await inMine(() => run('kb_add', { type: 'tool', topic: 'cmake', title: 'cmake presets', content: TEN.split(' ').reverse().map((w) => `${w}x`).join(' ') })))
       .not.toHaveProperty('related');
@@ -156,11 +156,11 @@ describe('records', () => {
   it('are filed under the task, and kept out of claim answers unless asked for', async () => {
     const kb = getKnowledgeBase()!;
     const record = await inMine(() => run('kb_add', {
-      type: 'record', topic: 'strix-llama.cpp', title: 'MTP width sweep, 2026-10-23', content: 'width3 10.18 t/s, width5 8.37 t/s at 6aa81b88e.',
+      type: 'record', topic: 'rocm-llama.cpp', title: 'MTP width sweep, 2026-10-23', content: 'width3 10.18 t/s, width5 8.37 t/s at 6aa81b88e.',
     }));
-    expect(record).toMatchObject({ ok: true, path: 'record/strix-llama.cpp' });
+    expect(record).toMatchObject({ ok: true, path: 'record/rocm-llama.cpp' });
     expect(record).not.toHaveProperty('hint');
-    expect(await kb.get(record.id)).toMatchObject({ scope: 'task', scopeId: 'strix:mtp' });
+    expect(await kb.get(record.id)).toMatchObject({ scope: 'task', scopeId: 'gpu-lab:mtp' });
 
     const question = 'MTP width sweep 2026 width3 10.18 width5 8.37 6aa81b88e';
     expect((await inMine(() => run('kb_query', { question }))).count).toBe(0);
@@ -176,7 +176,7 @@ describe('records', () => {
     const record = await inMine(() => run('kb_add', { ...original, type: 'record' }));
     const claim = await inMine(() => run('kb_add', duplicate));
     expect(claim).toEqual({
-      ok: true, id: expect.any(String), path: 'library/ggml', scope: 'project:strix',
+      ok: true, id: expect.any(String), path: 'library/ggml', scope: 'project:gpu-lab',
       related: [{ id: record.id, title: 'alpha bravo charlie', relevance: 0.95 }],
       hint: `A record on file (\`${record.id}\`, "alpha bravo charlie") measured something close; a record is one run's ` +
         'result. If this is a standing claim, say in the content what changed or what makes it general.',
@@ -188,7 +188,7 @@ describe('records', () => {
     const first = await kb.add({ ...original, type: 'record', scope: 'task', scopeId: mine.taskId });
     const again = await inMine(() => run('kb_add', { ...duplicate, type: 'record' }));
     expect(again).toMatchObject({
-      ok: true, path: 'record/ggml', scope: 'task:strix:mtp',
+      ok: true, path: 'record/ggml', scope: 'task:gpu-lab:mtp',
       hint: expect.stringMatching(new RegExp(`^A record on file \\(\`${first.id}\`, "alpha bravo charlie"\\) measured something close; both are kept\\.`)),
     });
   });
@@ -211,11 +211,11 @@ describe('records', () => {
 
   it('a claim that reads like one is filed, with a hint to re-file it', async () => {
     const added = await inMine(() => run('kb_add', {
-      type: 'project', topic: 'strix-llama.cpp', title: 'Stage B native single samples', content: 'Measured 2026-10-23: 10.06 t/s, repeat 9.98 t/s.',
+      type: 'project', topic: 'rocm-llama.cpp', title: 'Stage B native single samples', content: 'Measured 2026-10-23: 10.06 t/s, repeat 9.98 t/s.',
     }));
     expect(added).toMatchObject({ ok: true, hint: expect.stringMatching(/^This reads like a record \(a date \(2026-10-23\)\)/) });
     const refiled = await inMine(() => run('kb_update', { id: added.id, type: 'record', scope: 'task', reason: 'A measurement, not a claim.' }));
-    expect(refiled).toMatchObject({ ok: true, path: 'record/strix-llama.cpp', supersedes: added.id });
+    expect(refiled).toMatchObject({ ok: true, path: 'record/rocm-llama.cpp', supersedes: added.id });
   });
 });
 
@@ -250,11 +250,11 @@ describe('the keys and the size', () => {
   it('a new topic close to one on file is pointed at it', async () => {
     const kb = getKnowledgeBase()!;
     for (const title of ['one', 'two', 'three']) {
-      await kb.add({ type: 'project', topic: 'strix-llama.cpp', title, content: `${title} fact about the fork`, scope: 'project', scopeId: mine.projectId });
+      await kb.add({ type: 'project', topic: 'rocm-llama.cpp', title, content: `${title} fact about the fork`, scope: 'project', scopeId: mine.projectId });
     }
-    const added = await inMine(() => run('kb_add', { type: 'project', topic: 'strix-llama-cpp', title: 'gfx1151 tuning', content: 'Unrelated words entirely.' }));
-    expect(added.hint).toBe("Topic 'strix-llama-cpp' is new; did you mean `strix-llama.cpp` (3 entries)? If so, re-file this entry with kb_update (topic).");
-    expect(await inMine(() => run('kb_add', { type: 'project', topic: 'strix-llama.cpp', title: 'four', content: 'Other words again.' })))
+    const added = await inMine(() => run('kb_add', { type: 'project', topic: 'rocm-llama-cpp', title: 'gfx1151 tuning', content: 'Unrelated words entirely.' }));
+    expect(added.hint).toBe("Topic 'rocm-llama-cpp' is new; did you mean `rocm-llama.cpp` (3 entries)? If so, re-file this entry with kb_update (topic).");
+    expect(await inMine(() => run('kb_add', { type: 'project', topic: 'rocm-llama.cpp', title: 'four', content: 'Other words again.' })))
       .not.toHaveProperty('hint');
   });
 });

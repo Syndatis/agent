@@ -10,16 +10,6 @@ export function formatUptime(seconds: number): string {
   return `${Math.floor(seconds)}s`;
 }
 
-/**
- * Show a key as its first and last few characters. Enough to tell two rows
- * apart and to match one against a client's configuration, without putting
- * a working credential on screen for anyone walking past.
- */
-export function maskKey(key: string): string {
-  if (key.length <= 14) return key;
-  return `${key.slice(0, 8)}…${key.slice(-4)}`;
-}
-
 /** ISO timestamp → local date and time, or the raw string if unparseable. */
 export function formatDate(iso: string): string {
   const date = new Date(iso);
@@ -59,9 +49,8 @@ export function stateDetail(status: Status): string {
   if (status.message) return status.message;
   if (status.health) {
     const summary = `pid ${status.health.pid} · up ${formatUptime(status.health.uptimeSeconds)} · server v${status.health.version}`;
-    // Worth saying: this one outlived the manager that started it, so its log
-    // is from that earlier launch.
-    return status.reclaimed ? `${summary} · reclaimed from an earlier launch` : summary;
+    // Worth saying: this app holds no child for it and stops it by pid.
+    return status.reclaimed ? `${summary} · reclaimed` : summary;
   }
   if (!status.canStart) {
     return 'No built Syndatis checkout found. Set the workspace folder in Settings, then run `pnpm build` there.';

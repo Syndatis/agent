@@ -27,9 +27,14 @@
     {
       "name": "format",
       "type": "string",
-      "description": "Output format. 'short' = one-paragraph summary. 'medium' = structured findings with code locations and symbol headers, no code bodies. 'long' = medium plus verbatim code snippets for each relevant symbol.",
+      "description": "Output format. 'short' = one-paragraph summary. 'medium' = structured findings with code locations and symbol headers, no code bodies. 'long' = medium plus verbatim code snippets for each relevant symbol. Any other value is treated as 'medium'.",
       "required": true,
-      "defaultValue": "medium"
+      "defaultValue": "medium",
+      "enum": [
+        "short",
+        "medium",
+        "long"
+      ]
     }
   ],
   "outputParameters": [
@@ -43,7 +48,7 @@
     {
       "name": "route_format",
       "type": "Decision",
-      "description": "Branch on the requested output format. Uses an expression provider that returns the `format` input parameter (lower-cased) so the conditions on each transition can route deterministically to the matching producer state.",
+      "description": "Branch on the requested output format. Uses an expression provider that returns the `format` input parameter (lower-cased) so the conditions on each transition can route deterministically to the matching producer state; any value other than 'short' or 'long' goes to the medium producer.",
       "mode": "auto",
       "decisionProvider": {
         "type": "expression",
@@ -66,8 +71,7 @@
         {
           "name": "to_medium",
           "target": "produce_medium",
-          "condition": "result === 'medium' || result === '' || result == null",
-          "description": "Route to the medium-format producer (default)."
+          "description": "Route to the medium-format producer (the default: 'medium', empty, or any unlisted value)."
         }
       ]
     },

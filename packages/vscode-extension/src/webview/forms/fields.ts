@@ -25,4 +25,6 @@ export interface Field {
   parse?: (raw: string) => unknown;
   /** Render the wire shape into textarea text. */
   format?: (v: unknown) => string;
+  /** What is wrong with the text as typed, shown as the field's error until it is fixed; saving waits for it. */
+  check?: (raw: string) => string | undefined;
 }

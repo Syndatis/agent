@@ -27,6 +27,7 @@ export class SessionPanel {
 
   private readonly disposables: vscode.Disposable[] = [];
   private readonly runtime: SessionRuntime;
+  private disposed = false;
 
   private constructor(
     private readonly panel: vscode.WebviewPanel,
@@ -110,11 +111,20 @@ export class SessionPanel {
     SessionPanel._onDidChangeSessions.dispose();
   }
 
+  /**
+   * Close the tab and stop its session. Runs once, whether the user closed
+   * the tab (`onDidDispose`) or a command closed it (the session moved to the
+   * side panel, or was deleted).
+   */
   dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
     SessionPanel.open.delete(this.sessionId);
     this.runtime.dispose();
     for (const d of this.disposables) d.dispose();
     this.disposables.length = 0;
+    // A no-op when the tab is what is closing; otherwise it takes the tab with it.
+    this.panel.dispose();
     SessionPanel._onDidChangeSessions.fire();
   }
 }

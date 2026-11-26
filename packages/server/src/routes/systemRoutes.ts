@@ -1,5 +1,6 @@
 import { Router } from 'express';
 
+import { badRequest } from '../server/http-error.js';
 import { RestartError, type ServerRestart } from '../services/ServerRestart.js';
 
 import { requireAuth } from './auth.js';
@@ -10,10 +11,7 @@ export function createSystemRouter(restart: ServerRestart): Router {
   router.get('/status', (_req, res) => res.json(restart.status()));
   for (const route of ['restart', 'reload']) {
     router.post('/' + route, async (req, res) => {
-      if (req.body?.buildCore !== undefined && typeof req.body.buildCore !== 'boolean') {
-        res.status(400).json({ error: 'buildCore must be a boolean.' });
-        return;
-      }
+      if (req.body?.buildCore !== undefined && typeof req.body.buildCore !== 'boolean') throw badRequest('buildCore must be a boolean.');
       try {
         const { commit, cancel, ...result } = await restart.prepare(route === 'reload' && req.body?.buildCore !== false);
         if (res.destroyed) { cancel(); return; }
@@ -21,10 +19,10 @@ export function createSystemRouter(restart: ServerRestart): Router {
         res.once('finish', commit);
         res.status(202).json(result);
       } catch (err) {
-        res.status(err instanceof RestartError ? err.status : 500).json({
-          error: err instanceof Error ? err.message : String(err),
-          ...(err instanceof RestartError && err.result ? err.result : {}),
-        });
+        // A refused restart says why, with the output of the check that
+        // failed; anything else is a server fault for the last error handler.
+        if (!(err instanceof RestartError)) throw err;
+        res.status(err.status).json({ error: err.message, ...(err.result ?? {}) });
       }
     });
   }

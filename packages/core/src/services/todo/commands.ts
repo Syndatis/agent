@@ -78,8 +78,11 @@ export async function applyCommands(store: TodoStore, scope: TodoScope, actor: T
                 if (!inSubtree(list.elements, e.id, binding.elementId, graph)) throw new Error(`Outside delegate subtree: "${e.title}"`);
                 if (ops.some(op => !binding.ops.includes(op))) throw new Error(`Unauthorized operation on "${e.title}": ${ops.join(', ')}`);
             };
-            const effect = (e: TodoElement, status: TodoElement['status'], cause: TodoElement, rollup = false) => {
-                if (!rollup) authorize(e, ['status']);
+            const mayChange = (e: TodoElement, ops: TodoOperation[]) => {
+                try { authorize(e, ops); return true; } catch { return false; }
+            };
+            const effect = (e: TodoElement, status: TodoElement['status'], cause: TodoElement) => {
+                authorize(e, ['status']);
                 const from = e.status;
                 e.status = status;
                 e.statusSince = new Date().toISOString();
@@ -194,7 +197,9 @@ export async function applyCommands(store: TodoStore, scope: TodoScope, actor: T
                         const descendants = list.elements.filter(child => child.id !== e.id && inSubtree(list.elements, child.id, e.id, graph));
                         if (e.status === 'in_progress') for (const parent of ancestors(list.elements, e.id, graph)) {
                             if (parent.status === 'postponed') break;
-                            if (['new', 'scoped', 'planned'].includes(parent.status)) effect(parent, 'in_progress', e, true);
+                            // An ancestor the actor may not change (another session's work, or
+                            // outside a delegate's subtree) keeps its status.
+                            if (['new', 'scoped', 'planned'].includes(parent.status) && mayChange(parent, ['status'])) effect(parent, 'in_progress', e);
                         }
                         if (e.status === 'rejected' || e.status === 'cancelled') for (const child of descendants.filter(child => !isClosed(child.status))) effect(child, hasWorkHistory(child) ? 'cancelled' : 'rejected', e);
                         if (e.status === 'postponed') for (const child of descendants.filter(child => child.status === 'in_progress')) effect(child, 'planned', e);
@@ -209,7 +214,8 @@ export async function applyCommands(store: TodoStore, scope: TodoScope, actor: T
                 } catch (error) {
                     list.elements = before;
                     graph = createGraphIndex(list.elements);
-                    if (error instanceof UnknownElementError && await tx.hasElementOutsideList(error.reference)) {
+                    // Only lists the caller may read are searched, so the answer tells it nothing about anyone else's.
+                    if (error instanceof UnknownElementError && await tx.hasElementOutsideList(error.reference, scope.readableLists ?? scope.writableLists)) {
                         error = new Error(`Element "${error.reference}" belongs to another list. Elements must belong to the selected list; cross-list prerequisites and moves are not supported.`);
                     }
                     fail(i, c.type === 'add' ? c.title : c.ref, error);
