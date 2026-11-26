@@ -4,12 +4,12 @@ import { type KnowledgeBase, scopeFilter } from '../../../services/knowledge/Kno
 import { SKILL_LIMITS, SKILL_TYPE } from '../../../services/knowledge/skill-format.js';
 import type { ScopeVisibility } from '../../../services/knowledge/types.js';
 
-import { listSkills, type Skill } from './skills-store.js';
+import { listSkills, readSkill, type Skill } from './skills-store.js';
 
-// CPU mxbai replay: 31 prompts, 12 TP / 0 FP / 1 FN at .72; see kb-skills/evidence/calibration.json.
-// Automatic selection requires a keyword match. A keyword-free path was tried and reverted (2026-11-19):
-// on the same replay it added no true positive at 0.74 through 0.8, and the worst non-gold, non-keyword
-// score was 0.73 — two hundredths under a 0.75 floor, on a five-skill prototype catalogue.
+// Calibrated on a CPU mxbai replay of 31 prompts: 12 TP / 0 FP / 1 FN at .72 (the replay set is
+// test/unit/fixtures/skillCalibration.json). Automatic selection also requires a keyword match: without
+// one, the same replay gained no true positive at 0.74 through 0.8, and the worst non-gold, non-keyword
+// score was 0.73, two hundredths under a 0.75 floor, on a five-skill prototype catalogue.
 export const SKILL_MIN_RELEVANCE = 0.72;
 // Memory budgets, not relevance estimates: bounded identical-prompt decisions and one search's results.
 export const SKILL_DECISION_CACHE_SIZE = 128;
@@ -33,12 +33,12 @@ export async function skillCatalogue(kb: KnowledgeBase, visibleTo?: ScopeVisibil
   return catalogue;
 }
 
-export function mentionsSkillTerm(prompt: string, term: string): boolean {
+function mentionsSkillTerm(prompt: string, term: string): boolean {
   const escaped = term.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`(?:^|[^a-z0-9_-])${escaped}(?=$|[^a-z0-9_-])`, 'i').test(prompt);
 }
 
-export function explicitlyNamesSkill(prompt: string, skill: Skill): boolean {
+function explicitlyNamesSkill(prompt: string, skill: Skill): boolean {
   return mentionsSkillTerm(prompt, skill.name) || mentionsSkillTerm(prompt, skill.name.replace(/-/g, ' '));
 }
 
@@ -49,7 +49,7 @@ export function renderSkillCatalogue(skills: Skill[]): string {
   let out = header;
   let shown = 0;
   for (const skill of skills) {
-    const row = `- ${skill.name}: ${skill.summary} When: ${skill.when}\n`;
+    const row = `- ${skill.name} (${skill.scope}, id ${skill.id}): ${skill.summary} When: ${skill.when}\n`;
     if (out.length + row.length + footer.length + 40 > SKILL_LIMITS.catalogue) break;
     out += row;
     shown++;
@@ -58,12 +58,22 @@ export function renderSkillCatalogue(skills: Skill[]): string {
 }
 
 export interface SkillSelection { skills: Skill[]; explicit: string[]; deferred: string[] }
+const priority = (s: Skill) => s.scope === 'task' ? 2 : s.scope === 'project' ? 1 : 0;
+export const isSharedSkillId = (s: string): boolean => /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(s);
+
+export async function readSkillByIdOrName(kb: KnowledgeBase, ref: string, visibleTo?: ScopeVisibility): Promise<Skill> {
+  if (isSharedSkillId(ref)) return readSkill(kb, ref, visibleTo);
+  const { skills } = await skillCatalogue(kb, visibleTo);
+  const match = skills.filter((s) => s.name === ref.toLowerCase()).sort((a, b) => priority(b) - priority(a))[0];
+  if (!match) throw new Error('Current skill is unavailable in this session scope.');
+  return readSkill(kb, match.id, visibleTo);
+}
+
 export async function selectSkills(kb: KnowledgeBase, prompt: string, catalogue: SkillCatalogue,
   visibleTo?: ScopeVisibility, decisions?: Map<string, SkillSelection>): Promise<SkillSelection> {
   const key = createHash('sha256').update(JSON.stringify([visibleTo, catalogue.fingerprint, prompt])).digest('hex');
   const cached = decisions?.get(key);
   if (cached) return cached;
-  const priority = (s: Skill) => s.scope === 'task' ? 2 : s.scope === 'project' ? 1 : 0;
   const position = (s: Skill) => {
     const positions = [s.name, s.name.replace(/-/g, ' ')].map((n) => prompt.toLowerCase().indexOf(n)).filter((i) => i >= 0);
     return Math.min(...positions);

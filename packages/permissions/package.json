@@ -1,0 +1,36 @@
+{
+  "name": "@syndatis-agent/permissions",
+  "version": "1.0.0",
+  "description": "Native tool permission packs and SystemOne risk review",
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./decision": {
+      "types": "./dist/decision.d.ts",
+      "import": "./dist/decision.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc --build",
+    "check-types": "tsc -p tsconfig.test.json --noEmit",
+    "test:unit": "vitest run test/unit",
+    "lint": "eslint -c ../../eslint.config.cjs src test"
+  },
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "dist",
+    "!**/*.map",
+    "!**/*.tsbuildinfo"
+  ],
+  "dependencies": {
+    "openai": "7.65.0"
+  }
+}

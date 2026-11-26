@@ -46,7 +46,8 @@
     "micromark-extension-gfm": "3.0.0",
     "openai": "^6.45.0",
     "sqlite": "^5.1.1",
-    "sqlite3": "^6.0.1"
+    "sqlite3": "^6.0.1",
+    "@syndatis-agent/permissions": "workspace:*"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",

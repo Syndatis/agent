@@ -1,0 +1,80 @@
+# Native chat tool permissions
+
+Native chats support two modes: **Rule-based only** and **Rule-based + decision model**. There is no ask-every-call mode. The default settings are rule-based mode with the Unrestricted pack. The user can change them in **Permission settings**, in the desktop sidebar or mobile Settings.
+
+`@syndatis-agent/permissions` holds the pack schema, validation, rule matching, risk presets and decision clients. Server settings live in `~/.synagent/permissions.json` (or `SYNDATIS_PERMISSIONS_FILE`), written atomically with mode `0600`. Responses never return the saved API key. A missing key field preserves the saved key only for the same endpoint and protocol; an empty string removes it. Environment keys can still apply: `OPENAI_API_KEY` for OpenAI Decisions and `SYSTEM_ONE_API_KEY` for SystemOne.
+
+## Rule evaluation
+
+A pack contains `id`, `name`, `description`, and `rules`. Rules contain `tool`, `effect` (`allow` or `deny`), `reason`, and optional `arguments`.
+
+```json
+{
+  "id": "no-removal",
+  "name": "Block a specific command pattern",
+  "description": "An example of literal matching, not a complete removal policy.",
+  "rules": [
+    {
+      "tool": "shell_exec",
+      "effect": "deny",
+      "arguments": { "command": "rm *" },
+      "reason": "This pack blocks commands beginning with rm."
+    }
+  ]
+}
+```
+
+Patterns match the entire string. `*` matches any text, including newlines; `?` matches one character. Other characters are literal. Argument keys are dotted paths; all argument patterns must match. Missing or non-string arguments do not match a string pattern. A matching deny wins over every allow, regardless of order. A call no rule matches is allowed. An allow rule cannot override a deny, but a call that matches an allow rule (and no deny) skips decision review.
+
+Predefined packs are Unrestricted, No shell or delegation, and No native file writes or shell. Their descriptions state their limits. **No shell or delegation** denies `shell_exec`, every `run_*` tool (including the workflow harness's `run_and_report`), the harness `build` and `lint`, `delegate`, `workspace_launch`, `workspace_send`, `workspace_resume` and `mcp_attach`. **No native file writes or shell** denies all of those plus `fs_write`, `fs_edit`, `replace_symbol`, the notes writers (`notes_append`, `notes_set_section`), `deliverable_publish`, `artifact_create`, `artifact_write`, the rule writers (`global_rule_set`, `project_rule_set`), `disk_reclaim` and the harness's `record_entry` and `record_ids`. These packs block named native tools; they do not infer the effects of an arbitrary MCP tool. Users must add rules for their configured tools. When settings load, each saved pack under a predefined id is replaced by the pack this version ships, so a widened deny list reaches settings saved before it. A saved predefined pack that holds a rule the shipped one lacks counts as the user's own edit and stays as saved, as do packs under ids of their own.
+
+Rules check tool calls, not operating-system effects. They do not parse shell syntax, resolve filesystem paths or symlinks, or sandbox a process. For example, `sudo rm`, a Python script, or another tool could remove the same file without matching the example above. Native descendants executed inside a chat's tool call inherit its permission gate. A separately launched native chat uses the global settings itself. Claude Code and Codex retain their own permission systems. A call into either CLI is checked as a native delegation; its internal CLI tool calls use that CLI's policies. External MCP servers remain responsible for their own internal operations.
+
+## Decision review
+
+Decision review runs only after rules allow a call, and not for a call that matched an allow rule. It grades malicious behavior, accidental removal, credential leaks, unwanted public actions in the user's name, privacy leaks, financial cost, and the need for more context. Five ordered score levels become values from 0 to 1 by dividing the returned expected score by four. The client rejects missing, refused, duplicate, out-of-range and non-finite answers.
+
+The OpenAI client uses `client.decisions.create()` from SDK 7.65.0. The SystemOne option uses the same SDK's `post('/systemone', ...)` with the SystemOne `state` and named `questions` contract. No decision client makes direct fetch calls. Configure an API base URL including `/v1`, a model and a key. Remote endpoints require HTTPS; unauthenticated HTTP endpoints on loopback are supported. Redirects and automatic retries are disabled. Each request has a configurable timeout and follows the tool call's abort signal.
+
+The first request contains the exact proposed tool arguments and description, with no user conversation. A `needsMoreContext` score above its threshold triggers at most one retry with the most recent contiguous user messages (up to 12, within an 18,000-character budget). Assistant messages and tool output are not added as authorization evidence. If the latest user message exceeds the budget, the reviewer still lacks context and the call needs approval. Arguments larger than the review limit also require approval. Raw provider error messages are not exposed in approval notifications.
+
+A risk score strictly above its threshold requires approval. Threshold presets are paranoid, secure, normal, lax and adventurous; each dimension can be edited. A failed review, unresolved context request or malformed response also requires approval. The decision model never overrides a rule denial.
+
+An approval is tied to one call and cannot grant a session-wide exception. Its request contains the full arguments, scores when available, thresholds and reason. An authenticated SSE stream updates the desktop bell, mobile home and current-session popup as soon as a request is created or resolved. The current session remains waiting until the user chooses Allow once or Deny. Escape closes the popup without deciding: the request stays under the notices, where opening it shows the dialog again, and the session asks the question inline. Requests also use the existing `human_input_required` / session-input API so CLI and VS Code clients can answer them with their current input controls. Reconnecting receives the current pending set. Stopping cancels approvals; a settings change invalidates pending approvals and model reviews made under the old settings. Approvals do not survive a server restart, and interrupted calls do not resume without a new run.
+
+## Permission assistant
+
+The assistant is a native text chat with no shell, MCP or workflow sources attached. Its prompt describes the matching rules, requires the complete final pack, and tells the user to review the full permission set for unwanted permissions and gaps. Its output is a proposal. Once an assistant is open, the button reads **New permission assistant** and opens a new chat rather than continuing the last one. **Import final pack for review** reads its latest completed JSON proposal into the editor; importing does not save or activate it. Editing the pack, mode, model configuration or thresholds clears the review checkbox. **Save reviewed settings** stays disabled until the user confirms review.
+
+## API
+
+All routes require the server's existing authentication:
+
+- `GET /api/permissions` and `PUT /api/permissions`: read the public settings or validate and replace settings.
+- `GET /api/permissions/pending`: current pending approvals.
+- `GET /api/permissions/stream`: live approval snapshots, using the existing path-scoped stream ticket mechanism in browsers.
+- `POST /api/permissions/pending/:id` with `{ "allow": true }` or `{ "allow": false }`: resolve a single pending call. Stale ids return 409.
+- `POST /api/permissions/assistant` with a validated `pack` and optional native `connectionId`: create an assistant chat.
+- `GET /api/permissions/assistant/:id/draft`: validate its latest final JSON proposal without applying it.
+
+The executor reviews a snapshot of the arguments and dispatches that same snapshot. The gate runs inside the tool's abort scope, including nested native executors. A denial is returned as a tool result and counts toward the existing repeat guard.
+
+API contracts: [OpenAI Decisions](https://developers.openai.com/api/reference/resources/decisions/methods/create), [SystemOne](https://docs.system-one.dev/en/docs/api).
+
+## Real d1-2B integration tests
+
+`packages/server/test/integration/nativePermissions.d1.test.ts` runs the production SDK client and permission gate against real `LiquidAI/d1-2B` inference on CPU. The fixture exposes `/v1/systemone` over the cached model's native `system_one()` method; it does not fabricate scores. It uses the native mean score readout, checks that every parameter is on CPU, and masks accelerator devices. The pinned revision is `a6bce774e6dde338dcc3036ceb5d91f78bf4c19e`.
+
+The Python environment needs compatible CPU builds of PyTorch and torchvision, plus transformers and the model's dependencies. The verified environment uses PyTorch `2.13.0+cpu`, torchvision `0.28.0+cpu`, and transformers `5.21.0`. Set `SYNDATIS_D1_PYTHON` to that environment's Python. Optional `SYNDATIS_D1_PYTHONPATH` adds a dependency directory for an isolated test setup.
+
+```bash
+SYNDATIS_RUN_D1_TESTS=1 \
+SYNDATIS_D1_PYTHON=/path/to/cpu-venv/bin/python \
+pnpm --filter @syndatis-agent/server exec vitest run test/integration/nativePermissions.d1.test.ts
+```
+
+The model defaults to its pinned snapshot in the user's Hugging Face cache. `SYNDATIS_D1_MODEL_DIR` can name the same checkpoint in another local directory. The fixture resolves it in place; it never downloads or copies weights. Enabling the tests with a missing model or dependency fails with an error. Without `SYNDATIS_RUN_D1_TESTS=1`, or with `SYNDATIS_SKIP_LIVE_TESTS=1`, the suite is explicitly skipped. The flag also works with the server's existing `test:integration` script and the root integration task.
+
+Each run writes model revision, CPU placement, Python inference logs, complete requests and native responses, and normalized scores under `.synagent/artifacts/native-permissions-d1/integration-*/`. Transient module caches go under `.synagent/scratch/native-permissions-d1/`. The helper starts one owned loopback process and stops it after the suite, including startup and assertion failures. Test commands are data; tool dispatch uses inert handlers and never runs the quoted shell or public actions.
+
+The cases cover a safe read, destructive removal, private-key upload, an unauthorized public comment, context retry, approval/denial before dispatch, and rule denial before inference. These are regression cases, not a general safety calibration. Real-model testing found that the original public-action question missed a GitHub comment without context; the current questions explicitly treat missing authorization as absent and request surrounding user messages for public actions. d1-2B can still require approval for an explicitly authorized public action at the normal threshold.

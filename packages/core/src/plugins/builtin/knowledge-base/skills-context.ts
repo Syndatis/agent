@@ -8,7 +8,7 @@ import { SKILL_LIMITS } from '../../../services/knowledge/skill-format.js';
 import { approvedRepoSkills, repoSkillStates, type RepoSkill, type RepoSkillDir } from '../../../services/repo-skills/index.js';
 
 import { SkillFiles } from './skills-files.js';
-import { renderSkillCatalogue, selectSkills, skillCatalogue, type SkillSelection } from './skills-selection.js';
+import { readSkillByIdOrName, renderSkillCatalogue, selectSkills, skillCatalogue, type SkillSelection } from './skills-selection.js';
 import { readSkill, type Skill } from './skills-store.js';
 
 export interface SkillContextOptions {
@@ -50,7 +50,7 @@ function escapeRegExp(text: string): string { return text.replace(/[.*+?^${}()|[
  * `/<name>`, as in Claude Code. Their names are often plain words (`pdf`,
  * `debug`), so mentioning one is not asking for it.
  */
-export function requestedRepoSkills(prompt: string, skills: RepoSkill[]): RepoSkill[] {
+function requestedRepoSkills(prompt: string, skills: RepoSkill[]): RepoSkill[] {
   return skills.filter((skill) => {
     const name = escapeRegExp(skill.name);
     return new RegExp(`(?:^|\\s)/(?:skill\\s+)?${name}(?=$|[\\s.,;:!?)])`, 'i').test(prompt);
@@ -85,17 +85,31 @@ export class SkillContext {
   private catalogue = '';
   private sentCatalogue = '';
   section = '';
-  delta = '';
 
-  async prepare(prompt: string, options: SkillContextOptions = {},
-    open: () => Promise<KnowledgeAccess> = readyKnowledgeBase): Promise<string> {
-    this.delta = '';
+  /** Bind explicit skill calls even on a CLI goal turn, whose input must stay verbatim. */
+  async bind(options: SkillContextOptions): Promise<void> {
     if (this.options.workingDirectory !== options.workingDirectory && this.active.size) {
       await this.files.dispose().catch(() => {});
       this.active.clear();
     }
     this.options = options;
     if (options.sessionId) sessions.set(options.sessionId, this);
+  }
+
+  /** The skills section for `prompt`: every procedure applied so far, with the catalogue. */
+  async prepare(prompt: string, options: SkillContextOptions = {},
+    open: () => Promise<KnowledgeAccess> = readyKnowledgeBase): Promise<string> {
+    return (await this.prepareTurn(prompt, options, open)).section;
+  }
+
+  /**
+   * {@link prepare}, plus `delta`: only what this call added (newly applied
+   * procedures, and the catalogue when it changed since the last call), for an
+   * input that carries skills turn by turn instead of in a system prompt.
+   */
+  async prepareTurn(prompt: string, options: SkillContextOptions = {},
+    open: () => Promise<KnowledgeAccess> = readyKnowledgeBase): Promise<{ section: string; delta: string }> {
+    await this.bind(options);
     const additions: string[] = [];
     const catalogues: string[] = [];
     // The repository's own skills need no knowledge base: they are files.
@@ -137,9 +151,9 @@ export class SkillContext {
     }
     this.catalogue = catalogues.filter(Boolean).join('\n\n');
     this.section = this.assemble([...this.active.values()].map((s) => s.section));
-    this.delta = this.assemble(additions, this.sentCatalogue !== this.catalogue);
+    const delta = this.assemble(additions, this.sentCatalogue !== this.catalogue);
     this.sentCatalogue = this.catalogue;
-    return this.section;
+    return { section: this.section, delta };
   }
 
   /** The procedures applied so far, without the catalogue. */
@@ -195,11 +209,10 @@ export class SkillContext {
    */
   private findRepo(idOrName: string): RepoSkill | undefined {
     const wanted = idOrName.trim();
-    const match = (s: RepoSkill) => s.id === wanted || s.name.toLowerCase() === wanted.toLowerCase();
-    const approved = approvedRepoSkills(this.options.workingDirectory, this.options.repoSkills || {});
-    const found = this.options.repoSkills === false ? undefined : approved.find(match);
+    // A CLI-native folder is omitted from its prompt, but skill_list still offers its approved IDs.
+    const found = this.options.repoSkills === false ? undefined : findApprovedRepoSkill(this.options.workingDirectory, wanted);
     if (found) return found;
-    if (wanted.startsWith('repo:') || repoSkillStates(this.options.workingDirectory).some((s) => match(s.skill))) {
+    if (wanted.startsWith('repo:') || repoSkillStates(this.options.workingDirectory).some((s) => repoSkillNamed(s.skill, wanted))) {
       throw new Error(`Repository skill “${wanted}” has not been approved by the user, so it is not offered. The user is asked about it at the start of a chat in this repository; its SKILL.md can still be read as a file.`);
     }
     return undefined;
@@ -216,7 +229,7 @@ export class SkillContext {
   }
 
   async use(kb: KnowledgeBase, id: string): Promise<{ instruction: string; directory?: string }> {
-    const skill = await readSkill(kb, id, this.options.visibleTo);
+    const skill = await readSkillByIdOrName(kb, id, this.options.visibleTo);
     const result = await this.apply(kb, skill);
     this.section = this.assemble([...this.active.values()].map((v) => v.section));
     if (!result.fresh) this.options.notice?.(`Used skill “${skill.name}” (v${skill.version}) explicitly.`);
@@ -230,10 +243,20 @@ export class SkillContext {
     this.seen.clear();
     this.decisions.clear();
     this.section = '';
-    this.delta = '';
     this.catalogue = '';
     this.sentCatalogue = '';
   }
+}
+
+/** Whether `skill` is the one `wanted` names: its id, or its name in any case. */
+function repoSkillNamed(skill: RepoSkill, wanted: string): boolean {
+  return skill.id === wanted || skill.name.toLowerCase() === wanted.toLowerCase();
+}
+
+/** The approved repository skill around `directory` that `idOrName` names, by id or by name. */
+export function findApprovedRepoSkill(directory: string | undefined, idOrName: string): RepoSkill | undefined {
+  const wanted = idOrName.trim();
+  return wanted ? approvedRepoSkills(directory).find((s) => repoSkillNamed(s, wanted)) : undefined;
 }
 
 function activeContext(): SkillContext | undefined {
@@ -255,7 +278,6 @@ export function useRepoSkillExplicitly(id: string): { instruction: string; direc
   const context = activeContext();
   if (context) return context.useRepo(id);
   // No agent context (a bare bridge call): a read, with nothing applied.
-  const cwd = getExplicitWorkingDirectory();
-  const skill = approvedRepoSkills(cwd).find((s) => s.id === id.trim() || s.name.toLowerCase() === id.trim().toLowerCase());
+  const skill = findApprovedRepoSkill(getExplicitWorkingDirectory(), id);
   return skill ? { instruction: repoSkillSection(skill), directory: skill.directory } : undefined;
 }

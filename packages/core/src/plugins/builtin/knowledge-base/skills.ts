@@ -5,7 +5,10 @@ import { SKILL_LIMITS } from '../../../services/knowledge/skill-format.js';
 import type { KnowledgeScope } from '../../../services/knowledge/types.js';
 import { approvedRepoSkills, type RepoSkill } from '../../../services/repo-skills/index.js';
 import { getWorkspaceScope } from '../../../services/workspace/index.js';
+import { compactFailure, compactSuccess } from '../tool-response.js';
 
+import { findApprovedRepoSkill } from './skills-context.js';
+import { isSharedSkillId, readSkillByIdOrName } from './skills-selection.js';
 import { listSkills, readSkill, readSkillFiles, writeSkill, type SkillFile } from './skills-store.js';
 
 export const SKILL_READ_TOOLS = ['skill_list', 'skill_read', 'skill_use'];
@@ -34,14 +37,13 @@ function repoSkills(): RepoSkill[] {
   try { return approvedRepoSkills(getExplicitWorkingDirectory()); } catch { return []; }
 }
 function findRepoSkill(id: string): RepoSkill | undefined {
-  const wanted = id.trim().toLowerCase();
-  return wanted ? repoSkills().find((s) => s.id === id.trim() || s.name.toLowerCase() === wanted) : undefined;
+  try { return findApprovedRepoSkill(getExplicitWorkingDirectory(), id); } catch { return undefined; }
 }
 function repoSkillRow(skill: RepoSkill) {
   return { id: skill.id, name: skill.name, summary: skill.description, path: `${skill.label}/SKILL.md`, source: 'repository' };
 }
 function fail(error: unknown): string {
-  return JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) });
+  return compactFailure(error instanceof Error ? error.message : String(error));
 }
 
 export function makeSkillTools(origin?: string): Tool[] {
@@ -51,9 +53,9 @@ export function makeSkillTools(origin?: string): Tool[] {
         if (!getKnowledgeConfig().skillsEnabled) throw new Error('Skills are disabled (skillsEnabled / SYNDATIS_KB_SKILLS_ENABLED).');
         const access = await openKnowledgeBase();
         if (!access.kb) throw new Error(access.error);
-        return JSON.stringify({ ok: true, ...await run(access.kb, args) as object });
+        return compactSuccess(await run(access.kb, args) as Record<string, unknown>);
       } catch (error) {
-        return JSON.stringify({ ok: false, error: error instanceof Error ? error.message : String(error) });
+        return fail(error);
       }
     };
   const fields: Tool['parameters'] = [
@@ -93,13 +95,14 @@ export function makeSkillTools(origin?: string): Tool[] {
   });
   return [write(false), write(true), {
     name: 'skill_list',
-    description: 'List this session’s current skills with their applicability (global, own project and task). Optional text searches names, summaries and applicability without an embedding or model call. Use pagination to discover everything, then skill_read or skill_use by id.',
+    readOnly: true,
+    description: 'Find shared skills (global, own project and task) and approved skills in this working directory. Search by name, /name or applicability. Pass a returned id to skill_read or skill_use.',
     parameters: [
       { name: 'query', type: 'string', description: 'Case-insensitive words to find in name, summary, applicability or keywords.', required: false },
       { name: 'page', type: 'integer', description: 'Page from 1; 20 skills per page.', required: false },
     ],
     executor: async (args: Record<string, unknown>): Promise<string> => {
-      const query = (text(args.query) ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+      const query = (text(args.query) ?? '').trim().toLowerCase().replace(/^\/(?:skill\s+)?/, '').split(/\s+/).filter(Boolean);
       // The repository's approved skills are files and need no knowledge base.
       const repo = repoSkills().filter((s) => query.every((q) => `${s.name} ${s.description}`.toLowerCase().includes(q))).map(repoSkillRow);
       const listed = JSON.parse(await wrap(async (kb) => {
@@ -113,26 +116,29 @@ export function makeSkillTools(origin?: string): Tool[] {
     },
   }, {
     name: 'skill_read',
+    readOnly: true,
     description: 'Read one current visible skill in full, including applicability, evidence and its file manifest. Files are not executed or materialized by reading. Use skill_use when the automatic selector missed a procedure you need.',
-    parameters: [{ name: 'id', type: 'string', description: 'Current skill id from skill_list or kb_query(type: skill), or a repository skill\'s id or name.', required: true }],
+    parameters: [{ name: 'id', type: 'string', description: 'Current skill id from skill_list, exact name, or /name.', required: true }],
     executor: async (args: Record<string, unknown>): Promise<string> => {
-      const repo = findRepoSkill(text(args.id) ?? '');
+      const ref = (text(args.id) ?? '').trim().replace(/^\//, '');
+      const repo = isSharedSkillId(ref) ? undefined : findRepoSkill(ref);
       if (repo) return JSON.stringify({ ok: true, skill: { ...repoSkillRow(repo), directory: repo.directory, files: repo.files, body: repo.body } });
-      return wrap(async (kb) => ({ skill: await readSkill(kb, text(args.id) ?? '', getWorkspaceScope()) }))(args);
+      return wrap(async (kb) => ({ skill: await readSkillByIdOrName(kb, ref, getWorkspaceScope()) }))(args);
     },
   }, {
     name: 'skill_use',
     description: 'Apply one current visible skill explicitly, even if automatic matching missed it. Returns its full instructions and materializes its text files in a run directory, with a visible notice. Never executes a file or grants tool permissions. Retired and superseded versions are refused.',
-    parameters: [{ name: 'id', type: 'string', description: 'Current skill id, or a repository skill\'s id or name.', required: true }],
+    parameters: [{ name: 'id', type: 'string', description: 'Current skill id from skill_list, exact name, or /name.', required: true }],
     executor: async (args: Record<string, unknown>): Promise<string> => {
       const { useRepoSkillExplicitly, useSkillExplicitly } = await import('./skills-context.js');
+      const ref = (text(args.id) ?? '').trim().replace(/^\//, '');
       try {
-        const repo = useRepoSkillExplicitly(text(args.id) ?? '');
+        const repo = isSharedSkillId(ref) ? undefined : useRepoSkillExplicitly(ref);
         if (repo) return JSON.stringify({ ok: true, ...repo });
       } catch (error) {
         return fail(error);
       }
-      return wrap(async (kb) => useSkillExplicitly(kb, text(args.id) ?? ''))(args);
+      return wrap(async (kb) => useSkillExplicitly(kb, ref))(args);
     },
   }];
 }

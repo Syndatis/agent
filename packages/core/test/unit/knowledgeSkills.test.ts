@@ -80,6 +80,19 @@ describe('skill storage and tools', () => {
     expect(await kb.query({ type: 'skill-file', visibleTo: a })).toEqual([]);
     await expect(readSkillFiles(kb, current, a)).rejects.toThrow('Current skill');
   });
+  it('resolves a shared name to the current skill in the narrowest visible scope', async () => {
+    const kb = await base();
+    const global = await writeSkill(kb, { ...input, scope: 'global', scopeId: undefined });
+    const project = await writeSkill(kb, input);
+    const task = await writeSkill(kb, { ...input, scope: 'task', scopeId: a.taskId });
+    for (const [scope, expected] of [[a, task], [{ ...a, taskId: 'a:two' }, project], [b, global]] as const) {
+      const read = await runWithWorkspaceScope(scope, () => call('skill_read', { id: `/${input.name}` }));
+      expect(read.skill.id).toBe(expected.id);
+    }
+    await kb.retire(task.id, 'Finished');
+    expect((await runWithWorkspaceScope(a, () => call('skill_read', { id: task.id }))).ok).toBe(false);
+    expect((await runWithWorkspaceScope(a, () => call('skill_read', { id: input.name }))).skill.id).toBe(project.id);
+  });
   it('defaults to project, requires a scope context, exposes honest read/write abilities and supports listing', async () => {
     const args = { ...input, keywords: input.keywords.join(','), files: JSON.stringify(input.files), scope: undefined, scopeId: undefined };
     expect((await call('skill_add', args)).error).toContain('no project scope');
@@ -87,6 +100,7 @@ describe('skill storage and tools', () => {
     expect(added).toMatchObject({ ok: true, scope: 'project', scopeId: 'a' });
     const listed = await runWithWorkspaceScope(a, () => call('skill_list', { query: 'artifact' }));
     expect(listed.skills).toEqual([expect.objectContaining({ id: added.id, when: input.when })]);
+    expect((await runWithWorkspaceScope(a, () => call('skill_list', { query: `/${input.name}` }))).skills).toEqual(listed.skills);
     expect((await runWithWorkspaceScope(b, () => call('skill_read', { id: added.id }))).ok).toBe(false);
     const plugin = createKnowledgeBasePlugin();
     expect(plugin.abilities['knowledge:read']).toEqual(expect.arrayContaining(['skill_list', 'skill_read', 'skill_use']));
