@@ -326,11 +326,12 @@ test('a CLI chat is named after its first reply on the default text connection; 
   const id = await manager.createChatSession({});
   const session = manager.getSession(id) as CodingSession;
   await session.sendMessage('The login test fails one run in ten. Fix it.');
-  await vi.waitFor(() => expect(session.getHead().title).toBe('Fix the flaky login test'));
+  // The head carries the title at once; the event goes out once it is saved.
+  await vi.waitFor(() => expect(session.sseInstrumentation.exportLog().some((e) => e.event.type === 'title_updated')).toBe(true));
+  expect(session.getHead().title).toBe('Fix the flaky login test');
   expect(create).toHaveBeenCalledOnce();
   expect(create).toHaveBeenCalledWith(expect.objectContaining({ id: 'text' }));
   expect((await store.getHistory(id)).title).toBe('Fix the flaky login test');
-  expect(session.sseInstrumentation.exportLog().some((e) => e.event.type === 'title_updated')).toBe(true);
 
   // A chat with a name of its own is not renamed.
   const named = await manager.createChatSession({ title: 'Login flake' });
