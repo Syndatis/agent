@@ -174,7 +174,7 @@ export interface FakeCodexRecord {
 }
 
 const FAKE_CODEX = `#!/usr/bin/env node
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 const plan = JSON.parse(readFileSync(process.env.TODO_FAKE_CODEX_PLAN, 'utf8'));
 let stdin = '';
@@ -193,7 +193,12 @@ async function rpc(method, params) {
 const parsed = (value) => { try { return JSON.parse(value); } catch { return value; } };
 const out = (event) => process.stdout.write(JSON.stringify(event) + '\\n');
 const record = { args, stdin, tools: [], results: [] };
-const save = () => writeFileSync(process.env.TODO_FAKE_CODEX_OUT, JSON.stringify(record));
+// Written aside and renamed: a test reads the record while this process runs.
+const save = () => {
+  const tmp = process.env.TODO_FAKE_CODEX_OUT + '.tmp';
+  writeFileSync(tmp, JSON.stringify(record));
+  renameSync(tmp, process.env.TODO_FAKE_CODEX_OUT);
+};
 out({ type: 'thread.started', thread_id: plan.thread ?? 'fake-codex-thread' });
 out({ type: 'turn.started' });
 record.tools = (await rpc('tools/list', {})).tools.filter((t) => t.name.startsWith('todo_')).map((t) => ({ name: t.name, _meta: t._meta }));

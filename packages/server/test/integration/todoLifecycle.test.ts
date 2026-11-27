@@ -407,6 +407,8 @@ describe('pause and resume', () => {
     const bench = await byTitle('Benchmark the scheduler', paused);
     expect(bench.status).toBe('in_progress');
     const delegate = bench.owner!.runId!;
+    // The store shows the add before the fake has recorded its result.
+    await until(() => first().results.length === 2, 15_000);
     expect(first().results).toHaveLength(2);
 
     await fx.manager.dashboard.pause(id);
