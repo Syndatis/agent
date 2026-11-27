@@ -345,6 +345,9 @@ export class ChatSession extends Session {
     executor.onSteerDelivered = (ids) => this.steersDelivered(ids);
     this.title = options.title;
     this.currentTitle = options.title;
+    // A title the chat starts with (typed at creation, or stored and resumed) is
+    // never replaced by the automatic one, which runs once per loaded session.
+    this.titlePinned = !!options.title?.trim();
     this.historyStore = options.historyStore;
     // Events go to the store as they happen; memory keeps a recent tail.
     if (this.historyStore) {
