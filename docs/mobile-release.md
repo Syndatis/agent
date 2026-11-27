@@ -61,7 +61,8 @@ pnpm android:build:debug --target aarch64
 - The APK lands at
   `src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk`
   (arm64-v8a only, despite the name). 0.0.12 and 0.0.13 built in 11–35 s
-  once the Rust side was cached, at about 48.8 MB.
+  once the Rust side was cached, at about 48.8 MB. The arm64 APK also runs on
+  an x86_64 emulator image through ARM translation, enough for a smoke test.
 
 Keep it, and its checksum, under the release's artifacts folder:
 
@@ -71,7 +72,7 @@ dst=.synagent/artifacts/mobile-release-X.Y.Z
 mkdir -p $dst
 cp packages/desktop/src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk \
    $dst/syndatis-agent-android-debug-X.Y.Z.apk
-sha256sum $dst/syndatis-agent-android-debug-X.Y.Z.apk > $dst/SHA256SUMS
+(cd $dst && sha256sum syndatis-agent-android-debug-X.Y.Z.apk > SHA256SUMS)   # bare file name, as earlier releases
 ```
 
 ## 4. Release notes
