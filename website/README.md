@@ -32,16 +32,7 @@ other personal data.
 
 ## Publishing on GitHub Pages
 
-GitHub Pages serves a site from the repository root, from a `/docs` folder, or
-through a GitHub Actions workflow. It cannot serve a folder named `website`
-directly, so pick one of:
-
-- an Actions workflow that uploads `website/` as the Pages artifact
-  (`actions/upload-pages-artifact` with `path: website`, then
-  `actions/deploy-pages`), with **Settings → Pages → Source** set to
-  **GitHub Actions**; or
-- moving these files into `/docs` and choosing **Deploy from a branch**, folder
-  `/docs`. The repository's `docs/` already holds the Markdown documentation,
-  so this means merging the two.
-
-No workflow is included yet.
+`.github/workflows/pages.yml` uploads `website/` as the Pages artifact and
+deploys it on every push to `main` that touches `website/`, or when run by
+hand. Before the first run, set **Settings → Pages → Source** to **GitHub
+Actions**. The job is skipped while the repository is private.
