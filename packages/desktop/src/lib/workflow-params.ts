@@ -73,3 +73,20 @@ export function coerceWorkflowParams(declared: ParamSpec[], typed: Record<string
   }
   return values;
 }
+
+/**
+ * The values last saved as a workflow's own (`defaultParams`, which the
+ * desktop launcher offers to keep after an iterative run's first launch), as
+ * text for the launcher's boxes. A declared parameter's `defaultValue` is not
+ * among them: a blank box already falls back to it.
+ */
+export function savedWorkflowParams(config: Pick<StateGraphConfig, 'defaultParams'> | undefined | null): Record<string, string> {
+  const saved = config?.defaultParams;
+  if (!saved || typeof saved !== 'object') return {};
+  const typed: Record<string, string> = {};
+  for (const [name, value] of Object.entries(saved)) {
+    if (value === undefined || value === null) continue;
+    typed[name] = typeof value === 'string' ? value : typeof value === 'number' || typeof value === 'boolean' ? String(value) : JSON.stringify(value, null, 2);
+  }
+  return typed;
+}

@@ -587,6 +587,10 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       // A message sent while the session was busy leaves the queue as it is delivered.
       const queueId = optStr(data.queueId);
       if (queueId) state.queued = state.queued.filter((q) => q.id !== queueId);
+      // A delivered message starts (or steers) a turn: the session works from
+      // here, also when its model calls a tool before it streams any text and
+      // nothing else says so (a turn started elsewhere, a queued message).
+      if (state.status !== 'waiting-input') state.status = 'running';
       const delivery: DeliveryMode | undefined = data.delivery === 'queue' || data.delivery === 'steer' ? data.delivery : undefined;
       const marks = { ...(delivery ? { delivery } : {}), ...(data.from === 'reflection' ? { from: 'reflection' as const } : {}) };
       // Settle the optimistic echo we appended when the user hit send. The

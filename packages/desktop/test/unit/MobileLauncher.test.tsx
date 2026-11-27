@@ -37,7 +37,7 @@ vi.mock('../../src/lib/api', async (importOriginal) => ({
 }));
 
 // Imported after vi.mock above so the launcher picks up the mocks.
-import { ApiError } from '../../src/lib/api';
+import { ApiError, listWorkflows } from '../../src/lib/api';
 import { directorySuggestions, MobileLauncher, refusesDirectory } from '../../src/mobile/MobileLauncher';
 
 const DIR_KEY = 'syndatis.mobile.projectDir';
@@ -136,5 +136,59 @@ describe('the persona a new chat starts on', () => {
     expect(defaultPersonaId(ps, 'gone')).toBe('orchestrator');
     expect(defaultPersonaId([{ id: 'adhoc-workflow-runner' }, { id: 'planner' }])).toBe('planner');
     expect(defaultPersonaId([])).toBe('');
+  });
+});
+
+describe('workflows from the phone', () => {
+  const workflows = [
+    { id: 'file-researcher', config: { name: 'File researcher', inputParameters: [{ name: 'filePath', type: 'string', label: 'File', required: true }] } },
+    {
+      id: 'echo', config: {
+        name: 'Echo iterative', iterative: true, defaultParams: { tone: 'dry', turns: 3 },
+        inputParameters: [{ name: 'tone', type: 'string', label: 'Tone', required: true }, { name: 'turns', type: 'number' }, { name: 'topic', type: 'string', required: true }],
+      },
+    },
+  ];
+  const workflowOptions = () => Array.from((screen.getByRole('combobox', { name: /workflow/i }) as HTMLSelectElement).options).map((o) => o.textContent);
+
+  it('lists runs under Workflow and iterative workflows under Iterative, and starts one as a chat', async () => {
+    vi.mocked(listWorkflows).mockResolvedValueOnce(workflows as unknown as Awaited<ReturnType<typeof listWorkflows>>);
+    const onCreated = vi.fn();
+    render(<MobileLauncher onCreated={onCreated} onCancel={() => {}} />);
+    await screen.findByRole('option', { name: 'Agent' });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Workflow' }));
+    expect(workflowOptions()).toEqual(['File researcher']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Iterative' }));
+    expect(workflowOptions()).toEqual(['Echo iterative']);
+    // The values last saved for it are typed in; a required one left blank is named.
+    expect((screen.getByLabelText('Tone *') as HTMLInputElement).value).toBe('dry');
+    fireEvent.click(screen.getByTestId('mobile-start'));
+    expect((await screen.findByTestId('mobile-launch-error')).textContent).toBe('Fill in: topic');
+    expect(create).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('topic *'), { target: { value: 'kernels' } });
+    fireEvent.click(screen.getByTestId('mobile-start'));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('sess_new'));
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'workflow', workflowId: 'echo', iterative: true, descriptiveMode: true,
+      params: { tone: 'dry', turns: 3, topic: 'kernels' },
+    }));
+  });
+
+  it('starts a plain run without the iterative flags', async () => {
+    vi.mocked(listWorkflows).mockResolvedValueOnce(workflows as unknown as Awaited<ReturnType<typeof listWorkflows>>);
+    const onCreated = vi.fn();
+    render(<MobileLauncher onCreated={onCreated} onCancel={() => {}} />);
+    await screen.findByRole('option', { name: 'Agent' });
+    fireEvent.click(screen.getByRole('button', { name: 'Workflow' }));
+    fireEvent.change(screen.getByLabelText('File *'), { target: { value: 'notes.txt' } });
+    fireEvent.click(screen.getByTestId('mobile-start'));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith('sess_new'));
+    const sent = create.mock.calls[0][0] as Record<string, unknown>;
+    expect(sent).toMatchObject({ type: 'workflow', workflowId: 'file-researcher', params: { filePath: 'notes.txt' } });
+    expect(sent.iterative).toBeUndefined();
+    expect(sent.descriptiveMode).toBeUndefined();
   });
 });

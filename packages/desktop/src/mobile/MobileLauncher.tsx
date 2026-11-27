@@ -1,6 +1,7 @@
 /**
  * Starting a session from a phone: a persona chat or a Claude Code / Codex
- * session in a directory, or a workflow with its parameters typed in. The
+ * session in a directory, or a workflow with its parameters typed in: a run,
+ * or an iterative workflow driven from the composer a request at a time. The
  * long-form launcher's custom prompt, MCP and plugin pickers are desktop
  * work; a persona carries all of that already.
  *
@@ -32,7 +33,7 @@ import {
 } from '../lib/api';
 import { errorText } from '../lib/error-text';
 import { readSetting, removeSetting, writeSetting } from '../lib/local-setting';
-import { coerceWorkflowParams, declaredWorkflowParams, isParamRequired, missingWorkflowParams, type WorkflowParameter } from '../lib/workflow-params';
+import { coerceWorkflowParams, declaredWorkflowParams, isParamRequired, missingWorkflowParams, savedWorkflowParams, type WorkflowParameter } from '../lib/workflow-params';
 import {
   defaultTaskId,
   readRememberedScope,
@@ -113,6 +114,13 @@ function rememberedPersona(): string | null {
   return readSetting(PERSONA_KEY);
 }
 
+export type LaunchKind = 'chat' | 'workflow' | 'iterative';
+
+/** The workflows a kind lists: Iterative the iterative ones, Workflow the rest, as the desktop launcher splits them. */
+export function workflowsFor(kind: LaunchKind, workflows: WorkflowRegistryEntry[]): WorkflowRegistryEntry[] {
+  return workflows.filter((w) => (w.config.iterative === true) === (kind === 'iterative'));
+}
+
 export const MobileLauncher: React.FC<{
   onCreated: (id: string) => void;
   onCancel: () => void;
@@ -124,7 +132,7 @@ export const MobileLauncher: React.FC<{
   const [executor, setExecutor] = useState<TaskExecutor>('syndatis');
   const [execution, setExecution] = useState<ExecutionSettings>({});
   const [access, setAccess] = useState<'read-only' | 'workspace-write'>('read-only');
-  const [mode, setMode] = useState<'chat' | 'workflow'>('chat');
+  const [mode, setMode] = useState<LaunchKind>('chat');
   const [title, setTitle] = useState('');
   const [projects, setProjects] = useState<ProjectWithTasks[]>([]);
   const [projectId, setProjectId] = useState('');
@@ -171,7 +179,6 @@ export const MobileLauncher: React.FC<{
       setPersonas(ps);
       setPersonaId(defaultPersonaId(ps, rememberedPersona()));
       setWorkflows(wfs);
-      setWorkflowId(wfs[0]?.id ?? '');
     });
     return () => {
       alive = false;
@@ -180,12 +187,24 @@ export const MobileLauncher: React.FC<{
 
   const project = projects.find((p) => p.id === projectId);
   const tasks = useMemo(() => visibleTasks(project), [project]);
-  const workflow = workflows.find((w) => w.id === workflowId);
+  const listed = useMemo(() => workflowsFor(mode, workflows), [mode, workflows]);
+  const workflow = listed.find((w) => w.id === workflowId);
   const wfParams = useMemo(() => declaredWorkflowParams(workflow?.config), [workflow]);
   const suggestions = useMemo(
     () => directorySuggestions({ projectId, projects, recent, refused }),
     [projectId, projects, recent, refused],
   );
+
+  /** A workflow to start from, with the values last saved for it typed in. */
+  const pickWorkflow = (next: WorkflowRegistryEntry | undefined) => {
+    setWorkflowId(next?.id ?? '');
+    setParams(savedWorkflowParams(next?.config));
+  };
+  // Workflow and Iterative list different workflows: each opens on its first.
+  const chooseMode = (next: LaunchKind) => {
+    setMode(next);
+    if (next !== 'chat' && !workflowsFor(next, workflows).some((w) => w.id === workflowId)) pickWorkflow(workflowsFor(next, workflows)[0]);
+  };
 
   const chooseProject = (next: string) => {
     setProjectId(next);
@@ -228,7 +247,7 @@ export const MobileLauncher: React.FC<{
         });
         writeSetting(PERSONA_KEY, personaId);
       } else {
-        if (!workflowId) throw new Error('Pick a workflow.');
+        if (!workflow) throw new Error('Pick a workflow.');
         // A working-directory parameter left blank takes the directory above.
         const typed = withDirectory(wfParams, params, dir);
         const missing = missingWorkflowParams(wfParams, typed);
@@ -237,12 +256,14 @@ export const MobileLauncher: React.FC<{
         id = await createAgentSession({
           type: 'workflow',
           ...execution,
-          workflowId,
+          workflowId: workflow.id,
           params: values,
           title: title.trim() || undefined,
           connectionId: connectionId || undefined,
           projectId,
           taskId,
+          // Each message to it is one iteration, its tool calls described in plain words.
+          ...(mode === 'iterative' ? { iterative: true, descriptiveMode: true } : {}),
         });
       }
       // Only what the server accepted is remembered for the next launch.
@@ -306,16 +327,24 @@ export const MobileLauncher: React.FC<{
       <div className={styles.scroll}>
         <div className={styles.form}>
           <div className={styles.segmented} role="group" aria-label="Kind">
-            <button type="button" className={styles.segment} aria-pressed={mode === 'chat'} onClick={() => setMode('chat')}>
+            <button type="button" className={styles.segment} aria-pressed={mode === 'chat'} onClick={() => chooseMode('chat')}>
               Chat
             </button>
             <button
               type="button"
               className={styles.segment}
               aria-pressed={mode === 'workflow'}
-              disabled={executor !== 'syndatis'} onClick={() => setMode('workflow')}
+              disabled={executor !== 'syndatis'} onClick={() => chooseMode('workflow')}
             >
               Workflow
+            </button>
+            <button
+              type="button"
+              className={styles.segment}
+              aria-pressed={mode === 'iterative'}
+              disabled={executor !== 'syndatis'} onClick={() => chooseMode('iterative')}
+            >
+              Iterative
             </button>
           </div>
           <label className={styles.field}>
@@ -367,21 +396,22 @@ export const MobileLauncher: React.FC<{
           ) : (
             <>
               <label className={styles.field}>
-                <span className={styles.label}>Workflow</span>
+                <span className={styles.label}>{mode === 'iterative' ? 'Iterative workflow' : 'Workflow'}</span>
                 <select
                   className={styles.select}
-                  value={workflowId}
-                  onChange={(e) => {
-                    setWorkflowId(e.target.value);
-                    setParams({});
-                  }}
+                  value={workflow?.id ?? ''}
+                  onChange={(e) => pickWorkflow(listed.find((w) => w.id === e.target.value))}
                 >
-                  {workflows.map((w) => (
+                  {!workflow && <option value="">{listed.length ? 'Pick a workflow' : 'No workflows'}</option>}
+                  {listed.map((w) => (
                     <option key={w.id} value={w.id}>
                       {(w.config as { name?: string }).name ?? w.id}
                     </option>
                   ))}
                 </select>
+                {mode === 'iterative' && (
+                  <span className={styles.hint}>It runs as a chat: each message you send is one request, and what it finds carries over to the next.</span>
+                )}
               </label>
               {wfParams.map((p) => (
                 <WorkflowParamField

@@ -1,6 +1,7 @@
 /**
  * The phone's home: what is going on right now. How many tasks run, need the
- * user or are paused; a card per task with its state, its goal, what it last
+ * user or are paused; tool calls waiting for approval, answered on their
+ * cards; a card per task with its state, its goal, what it last
  * said and what runs under it, and Status / Pause / Resume within thumb's
  * reach; the sessions that finished since the user last looked; what runs
  * published for the user (deliverables and artifacts); then the timeline of
@@ -13,7 +14,7 @@ import remarkGfm from 'remark-gfm';
 
 import DashboardTimeline from '../components/DashboardTimeline';
 import { diskAlert, useDiskStatus } from '../components/DiskSpaceAlert';
-import { PendingPermissionNotices } from '../components/PermissionApprovals';
+import { usePermissionApprovals } from '../components/PermissionApprovals';
 import RecentArtifacts from '../components/RecentArtifacts';
 import RecentDeliverables from '../components/RecentDeliverables';
 import { KIND_LABELS, plainSummary, relativeTime, STATE_LABELS, taskLabel } from '../lib/dashboard-format';
@@ -23,6 +24,7 @@ import type { DashboardState } from '../lib/useDashboard';
 
 import { PauseIcon, PlayIcon, PlusIcon, RefreshIcon, SparkIcon } from './icons';
 import { MicButton } from './MicButton';
+import { ApprovalCards, needYouCount } from './MobileApprovals';
 import styles from './now.module.css';
 import { Sheet } from './Sheet';
 import { useBackClose } from './useBackClose';
@@ -61,6 +63,8 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
   const needs = running.filter((t) => t.state === 'needs-input');
   const working = running.filter((t) => t.state !== 'needs-input');
   const paused = data?.paused ?? [];
+  const { pending: approvals } = usePermissionApprovals();
+  const needYou = needYouCount(running, approvals);
   const finished = completions?.rows ?? [];
   const projectName = (id: string) => data?.projects.find((p) => p.id === id)?.name ?? id;
 
@@ -156,13 +160,12 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
         </div>
         <div className={styles.stats}>
           <button type="button" className={styles.stat} data-kind="running" onClick={() => scrollTo('running')}><strong>{working.length}</strong><span><i />Running</span></button>
-          <button type="button" className={styles.stat} data-kind="needs" data-active={needs.length > 0} onClick={() => scrollTo('needs')}><strong>{needs.length}</strong><span><i />Need you</span></button>
+          <button type="button" className={styles.stat} data-kind="needs" data-active={needYou > 0} onClick={() => scrollTo(approvals.length > 0 ? 'approvals' : 'needs')}><strong>{needYou}</strong><span><i />Need you</span></button>
           <button type="button" className={styles.stat} data-kind="paused" onClick={() => scrollTo('paused')}><strong>{paused.length}</strong><span><i />Paused</span></button>
         </div>
       </header>
 
       <div className={styles.body}>
-        <PendingPermissionNotices onOpen={onOpenSession} />
         {error && (
           <div className={styles.alert} role="alert">
             {error}
@@ -176,6 +179,8 @@ export const MobileNow: React.FC<MobileNowProps> = ({ dashboard, onOpenSession, 
             {disk.lowest && <strong>{Math.floor(disk.lowest.freePercent)}%</strong>}
           </button>
         )}
+
+        <ApprovalCards onOpenSession={onOpenSession} />
 
         {needs.length > 0 && (
           <section className={styles.section} id="needs">

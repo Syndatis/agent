@@ -17,6 +17,7 @@
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 16px 0 0; }
 .dialog .actions { justify-content: flex-end; }
+.dialog .later { margin-right: auto; }
 .review { display: flex; align-items: flex-start; gap: 10px; line-height: 1.5; margin: 16px 0; }
 .warning { border-left: 3px solid var(--primary); padding-left: 12px; }
 .error { color: var(--error-text); }
@@ -26,6 +27,8 @@
 .arguments { max-height: 32vh; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; margin: 12px 0; padding: 12px; border: 1px solid var(--border-light); border-radius: var(--radius-md); background: var(--bg-secondary); font-family: var(--font-mono); font-size: var(--fs-code); }
 .scores { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
 .scores td, .scores th { padding: 6px; border-bottom: 1px solid var(--border-color); text-align: left; overflow-wrap: anywhere; }
+/* Numbers stay whole on a narrow screen; the risk names wrap instead. */
+.scores td + td, .scores th + th { white-space: nowrap; width: 1%; }
 .notice { display: flex; flex-direction: column; gap: 5px; margin: 12px 0; }
 .notice button { text-align: left; }
 .notice span { font-size: 0.85rem; }

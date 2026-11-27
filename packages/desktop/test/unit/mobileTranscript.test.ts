@@ -5,7 +5,7 @@
 import { applyEvent, initialState, visibleEntries, type ViewState } from '@syndatis-agent/session-view';
 import { describe, expect, it } from 'vitest';
 
-import { chatItems, delegationCount } from '../../src/mobile/MobileTranscript';
+import { chatItems, delegationCount, iterationReply } from '../../src/mobile/MobileTranscript';
 
 let seq = 0;
 function ev(type: string, data: Record<string, unknown>): any {
@@ -91,5 +91,40 @@ describe('chatItems', () => {
     ]);
     expect(chatItems(state, visibleEntries(state)).every((i) => i.kind === 'entry')).toBe(true);
     expect(delegationCount(state)).toBe(0);
+  });
+});
+
+describe('an iterative run', () => {
+  it('gives each request its own cards, so each answer stays below its request', () => {
+    const state = replay([
+      ev('agent_start', { initialState: 'awaitQuery' }),
+      ev('human_input_required', { prompt: 'What next?', options: [], executionId: 'x' }),
+    ]);
+    state.iterative = true;
+    const ask = (text: string, answer: string, from: string) => {
+      state.entries.push({ kind: 'user', id: `u-${text}`, ts: '', content: text } as never);
+      for (const e of [
+        ev('human_input_received', { option: 'ask', params: { query: text } }),
+        ev('agent_progress', { fromState: from, toState: 'reply', transition: 'ask' }),
+        ev('agent_message', { content: answer, state: 'reply' }),
+        ev('agent_progress', { fromState: 'reply', toState: 'awaitQuery', transition: 'done' }),
+        ev('human_input_required', { prompt: 'What next?', options: [], executionId: 'x' }),
+      ]) applyEvent(state, e);
+    };
+    ask('Say hello.', 'Hello!', 'awaitQuery');
+    ask('Say goodbye.', 'Goodbye!', 'awaitQuery');
+    const items = chatItems(state, visibleEntries(state));
+    expect(items.map((i) => (i.kind === 'entry' ? `${i.entry.kind}` : `card:${iterationReply(i.entries)?.content}`))).toEqual([
+      'user', 'card:Hello!', 'user', 'card:Goodbye!',
+    ]);
+  });
+});
+
+describe('iterationReply', () => {
+  it("is the last thing a step's agent said, for an iterative run's chat", () => {
+    const entry = (kind: string, content: string, id: string) => ({ kind, content, id, ts: '' }) as never;
+    expect(iterationReply([entry('assistant', 'Thinking it over.', 'a'), entry('tool', '', 't'), entry('assistant', 'Hello, phone!', 'b')])).toMatchObject({ id: 'b' });
+    expect(iterationReply([entry('assistant', 'Hello.', 'a'), entry('assistant', '  ', 'b')])).toMatchObject({ id: 'a' });
+    expect(iterationReply([entry('user', 'Hi', 'u')])).toBeUndefined();
   });
 });

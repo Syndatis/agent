@@ -64,3 +64,23 @@ describe('stream markers carry no seq of their own', () => {
     expect(state.sending).toBe(true);
   });
 });
+
+describe('a turn started while the session is open', () => {
+  it('reads running from its delivered message, before any text streams, until it is done', () => {
+    let state = apply(initialState(), 'replay_complete', { replayed: 3, status: 'idle' });
+    expect(state.status).toBe('idle');
+    // Queued from another client, a goal reminder or a reflection's nudge: no session_status arrives.
+    state = apply(state, 'message_user', { content: 'Run the tests.', timestamp: '2026-11-27T00:00:00Z', queueId: 'q1', delivery: 'queue' });
+    expect(state.status).toBe('running');
+    state = apply(state, 'tool_call', { id: 't1', name: 'shell_exec', arguments: { command: 'pnpm test' } });
+    expect(state.status).toBe('running');
+    state = apply(state, 'done', { status: 'idle' });
+    expect(state.status).toBe('idle');
+  });
+
+  it('leaves a question waiting: an answer typed as a message does not hide it', () => {
+    let state = apply(initialState(), 'human_input_required', { prompt: 'Which?', options: [], executionId: 'x' });
+    state = apply(state, 'message_user', { content: 'the second', timestamp: '2026-11-27T00:00:01Z' });
+    expect(state.status).toBe('waiting-input');
+  });
+});

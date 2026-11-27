@@ -94,12 +94,16 @@ export function PermissionApprovalsProvider({ children }: { children: React.Reac
     catch (err) { setDecideError(errorText(err)); }
     finally { setBusy(false); }
   };
-  // Escape closes the dialog without deciding, as other dialogs close; the
-  // call keeps waiting, listed under the notices and asked in its session.
-  const dismiss = (_event: unknown, reason: 'escapeKeyDown' | 'backdropClick') => {
-    if (reason !== 'escapeKeyDown' || !row) return;
+  // Escape (or Not now, where there is no Escape key: a phone) closes the
+  // dialog without deciding; the call keeps waiting, listed under the
+  // notices and asked in its session.
+  const later = () => {
+    if (!row) return;
     setDismissed(prev => new Set(prev).add(row.id));
     if (selected === row.id) select(undefined);
+  };
+  const dismiss = (_event: unknown, reason: 'escapeKeyDown' | 'backdropClick') => {
+    if (reason === 'escapeKeyDown') later();
   };
   return <ApprovalContext.Provider value={{ pending, dismissed, error, decide, openSession, show }}>
     {children}
@@ -114,6 +118,7 @@ export function PermissionApprovalsProvider({ children }: { children: React.Reac
         <p>Allow applies to this call once. Permission rules still apply.</p>
         {(decideError || error) && <p role="alert">{decideError || error}</p>}
         <div className={styles.actions}>
+          <button className={styles.later} disabled={busy} onClick={later} title="Close without deciding: the call keeps waiting, and its session asks again">Not now</button>
           <button autoFocus disabled={busy} onClick={() => void submit(false)}>Deny</button>
           <button className={styles.primary} disabled={busy || !!error} onClick={() => void submit(true)}>Allow once</button>
         </div>

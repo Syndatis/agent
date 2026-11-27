@@ -23,6 +23,7 @@ import { useDashboardChat } from '../lib/useDashboardChat';
 
 import { AskIcon, BackIcon, FolderIcon, NowIcon, SessionsIcon, SettingsIcon } from './icons';
 import styles from './mobile.module.css';
+import { needYouCount } from './MobileApprovals';
 import { MobileLauncher } from './MobileLauncher';
 import { MobileManage, type ManageKind } from './MobileManage';
 import { MobileNow } from './MobileNow';
@@ -182,8 +183,9 @@ export const MobileApp: React.FC<{ detectSpeech?: typeof detectSpeechBackend }> 
 
   const openSession = useCallback((id: string) => open({ name: 'session', id }), [open]);
   const usableSpeech = speechReady ? speech : null;
-  const needs = (dashboard.data?.running ?? []).filter((t) => t.state === 'needs-input').length;
-  const finished = completions.rows.length + approvals.pending.length;
+  // A pending approval waits on the user like a question; it has not finished.
+  const needs = needYouCount(dashboard.data?.running ?? [], approvals.pending);
+  const finished = completions.rows.length;
 
   if (opened) {
     return (

@@ -29,6 +29,7 @@ const earlierSpy = vi.fn(async (..._args: unknown[]) => ({
   more: false,
 }));
 let sendFails = false;
+let pushApprovals: ((s: { pending: unknown[] }) => void) | null = null;
 /** What the server answers for the session's TODO list. */
 let todoList: unknown = null;
 const todoSpy = vi.fn(async (_sessionId: string) => todoList ?? snapshot([], { list: 'session:sess-1' }));
@@ -91,11 +92,18 @@ vi.mock('../../src/lib/api', () => ({
   getEarlierEvents: (...args: unknown[]) => earlierSpy(...args),
   reflectOnSession: (id: string) => reflectSpy(id),
   listProjects: vi.fn(async () => []),
+  subscribePermissionApprovals: async (onSnapshot: (s: { pending: unknown[] }) => void) => {
+    pushApprovals = onSnapshot;
+    return () => {};
+  },
+  decidePermission: vi.fn(async () => ({ ok: true })),
 }));
 
 /* eslint-disable import-x/order -- deferred until after vi.mock() above */
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 
+import { PermissionApprovalsProvider } from '../../src/components/PermissionApprovals';
+import { getAgentSession } from '../../src/lib/api';
 import type { SpeechBackend, SpeechEvent } from '../../src/lib/speech';
 import { MobileSessionView } from '../../src/mobile/MobileSessionView';
 import { CHAT_PAGE } from '../../src/mobile/MobileTranscript';
@@ -166,6 +174,7 @@ afterEach(() => {
   sendFails = false;
   todoList = null;
   pushEvent = null;
+  pushApprovals = null;
   vi.restoreAllMocks();
 });
 
@@ -255,6 +264,7 @@ describe('MobileSessionView', () => {
     await act(async () => {
       push('message_user', { role: 'user', content: 'Refactor the parser.' });
       push('message_assistant', { content: 'Splitting it into three modules.' });
+      push('done', { status: 'idle' });
     });
     expect(screen.getByTestId('m-user').textContent).toContain('Refactor the parser.');
     expect(screen.getByTestId('m-assistant').textContent).toContain('three modules');
@@ -498,6 +508,79 @@ describe('MobileSessionView', () => {
       fireEvent.click(screen.getByLabelText('Stop the run'));
     });
     expect(interruptSpy).toHaveBeenCalledWith('sess-1', 'User interrupt');
+  });
+
+  it('drives an iterative workflow from the composer: no form for its question, and no files', async () => {
+    vi.mocked(getAgentSession).mockImplementationOnce(async (id: string) => ({
+      id, type: 'workflow', status: 'waiting-input', createdAt: '2026-11-27T00:00:00.000Z', updatedAt: '2026-11-27T00:00:00.000Z',
+      title: '', messages: [], metadata: { iterative: true, workflowId: 'echo-iterative', workflowConfig: { name: 'Echo iterative' } },
+    }) as unknown as Awaited<ReturnType<typeof getAgentSession>>);
+    await mount();
+    await act(async () => {
+      push('human_input_required', {
+        prompt: 'What next?',
+        options: [{ name: 'ask', label: 'Submit request', requiredParams: [{ name: 'query', type: 'text', label: 'Your request', required: true }] }],
+        executionId: 'wf-1',
+      });
+    });
+    expect(screen.queryByTestId('mobile-question')).toBeNull();
+    expect(screen.queryByTestId('m-attach')).toBeNull();
+    fireEvent.change(screen.getByTestId('mobile-composer'), { target: { value: 'Say hello' } });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('mobile-send'));
+    });
+    expect(sendSpy).toHaveBeenCalledWith('sess-1', 'Say hello');
+    // The iteration's answer sits in its step, and the chat shows it under the step's card.
+    await act(async () => {
+      push('human_input_received', {});
+      push('state_changed', { fromState: 'awaitQuery', toState: 'reply', state: 'reply' });
+      push('message_assistant', { content: 'Hello, phone!' });
+      push('human_input_required', { prompt: 'What next?', options: [{ name: 'ask', label: 'Submit request' }], executionId: 'wf-1' });
+    });
+    expect(screen.getByTestId('m-delegation')).toBeTruthy();
+    expect(screen.getByText('Hello, phone!')).toBeTruthy();
+    expect(screen.getByText('Echo iterative')).toBeTruthy();
+  });
+
+  it('asks a tool approval put off with Not now inline: tool, reason, arguments, then Allow once', async () => {
+    render(
+      <PermissionApprovalsProvider>
+        <MobileSessionView sessionId="sess-1" speech={null} showReasoning={false} onToggleReasoning={() => {}} onBack={() => {}} />
+      </PermissionApprovalsProvider>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const row = {
+      id: 'ap-1', sessionId: 'sess-1', sessionTitle: 'Parser refactor', reason: 'Risk thresholds exceeded: accidentalRemoval.',
+      tool: { name: 'shell_exec', arguments: { command: 'rm -f build.log' } },
+      scores: { malicious: 0, accidentalRemoval: 0.75, credentialLeak: 0, unwantedPublicActionInNameOfUser: 0, privacyLeak: 0, financialCost: 0, needsMoreContext: 0 },
+      thresholds: { malicious: 0.3, accidentalRemoval: 0.3, credentialLeak: 0.3, unwantedPublicActionInNameOfUser: 0.3, privacyLeak: 0.3, financialCost: 0.3, needsMoreContext: 0.4 },
+      createdAt: '2026-11-27T00:00:00.000Z',
+    };
+    await act(async () => {
+      push('replay_complete', { replayed: 0, since: 0 });
+      push('human_input_required', {
+        kind: 'tool-permission', executionId: 'sess-1', prompt: 'shell_exec\nRisk thresholds exceeded: accidentalRemoval.\n{}',
+        options: [{ name: 'permission:allow:ap-1', label: 'Allow once' }, { name: 'permission:deny:ap-1', label: 'Deny' }],
+      });
+      pushApprovals?.({ pending: [row] });
+    });
+    // The dialog asks first; the session does not ask twice.
+    expect(screen.getByRole('alertdialog')).toBeTruthy();
+    expect(screen.queryByTestId('mobile-question')).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    });
+    const question = await screen.findByTestId('mobile-question');
+    expect(question.textContent).toContain('Approve shell_exec?');
+    expect(within(question).getByLabelText('Arguments').textContent).toContain('rm -f build.log');
+    expect(question.textContent).toContain('accidentalRemoval 0.75 > 0.3');
+    await act(async () => {
+      fireEvent.click(within(question).getByRole('button', { name: 'Allow once' }));
+    });
+    expect(answerSpy).toHaveBeenCalledWith('sess-1', 'permission:allow:ap-1', undefined);
   });
 
   it("lists the session's deliverables in the Info tab, a folder as one row", async () => {

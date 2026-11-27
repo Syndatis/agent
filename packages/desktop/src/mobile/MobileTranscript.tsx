@@ -280,6 +280,9 @@ export function chatItems(state: ViewState, entries: Entry[]): ChatItem[] {
     const path = ((entry as { path?: GroupPath }).path ?? []).filter((k) => isGroupVisible(state, k));
     if (path.length === 0) {
       items.push({ kind: 'entry', entry });
+      // An iterative run visits the same states every iteration: each request
+      // starts new cards, so an answer stays below the request it answers.
+      if (state.iterative) cards.clear();
       continue;
     }
     const key = path[0];
@@ -292,6 +295,19 @@ export function chatItems(state: ViewState, entries: Entry[]): ChatItem[] {
     }
   }
   return items;
+}
+
+/**
+ * What an iteration of an iterative workflow answered: the last thing its
+ * agent said inside the step card, shown under the card so the run reads as
+ * the chat it is (each request, then its answer).
+ */
+export function iterationReply(entries: Entry[]): Extract<Entry, { kind: 'assistant' }> | undefined {
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i];
+    if (entry.kind === 'assistant' && entry.content.trim()) return entry;
+  }
+  return undefined;
 }
 
 /** Chat items drawn when a session opens; earlier ones come in pages as the user scrolls up. */
@@ -406,13 +422,16 @@ export const ChatList: React.FC<{
           </div>
         )}
       </div>
-      {items.slice(first).map((item, j) =>
-        item.kind === 'entry' ? (
-          <EntryRow key={item.entry.id} entry={item.entry} options={options} />
-        ) : (
-          <DelegationCard key={`${item.key}:${first + j}`} state={state} item={item} onOpen={onOpenDelegation} />
-        ),
-      )}
+      {items.slice(first).map((item, j) => {
+        if (item.kind === 'entry') return <EntryRow key={item.entry.id} entry={item.entry} options={options} />;
+        const reply = state.iterative ? iterationReply(item.entries) : undefined;
+        return (
+          <React.Fragment key={`${item.key}:${first + j}`}>
+            <DelegationCard state={state} item={item} onOpen={onOpenDelegation} />
+            {reply && <EntryRow entry={{ ...reply, path: undefined }} options={options} />}
+          </React.Fragment>
+        );
+      })}
     </>
   );
 };

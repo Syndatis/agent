@@ -6,7 +6,7 @@
 import type { StateGraphConfig } from '@syndatis-agent/core/types/state-machine';
 import { describe, expect, it } from 'vitest';
 
-import { coerceWorkflowParams, declaredWorkflowParams, missingWorkflowParams } from '../../src/lib/workflow-params';
+import { coerceWorkflowParams, declaredWorkflowParams, missingWorkflowParams, savedWorkflowParams } from '../../src/lib/workflow-params';
 import { withDirectory } from '../../src/mobile/MobileLauncher';
 
 const config: Pick<StateGraphConfig, 'inputParameters'> = {
@@ -49,5 +49,14 @@ describe('workflow parameters', () => {
     expect(coerceWorkflowParams(params, { query: 'q', maxTurns: '' })).toEqual({ query: 'q', maxTurns: 10 });
     expect(() => coerceWorkflowParams(params, { maxTurns: 'many' })).toThrow("Workflow parameter 'Max turns' must be a number");
     expect(() => coerceWorkflowParams(params, { angles: '[' })).toThrow(/must be valid JSON/);
+  });
+});
+
+describe('saved workflow values', () => {
+  it('types in what was saved as the workflow\'s own values, as text', () => {
+    expect(savedWorkflowParams({ defaultParams: { query: 'q', maxTurns: 4, dryRun: false, angles: ['a'], gone: null } }))
+      .toEqual({ query: 'q', maxTurns: '4', dryRun: 'false', angles: '[\n  "a"\n]' });
+    expect(savedWorkflowParams({})).toEqual({});
+    expect(savedWorkflowParams(undefined)).toEqual({});
   });
 });

@@ -12,7 +12,7 @@ import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useStat
 
 import ConnectionSwitcher, { type SwitchedConnection } from '../components/ConnectionSwitcher';
 import GoalControl from '../components/GoalControl';
-import { useApprovalSession, useAskedByApprovalDialog } from '../components/PermissionApprovals';
+import { useApprovalSession, useAskedByApprovalDialog, usePermissionApprovals } from '../components/PermissionApprovals';
 import ProjectDashboardLink from '../components/ProjectDashboardLink';
 import RecentArtifacts from '../components/RecentArtifacts';
 import { ReflectControl, ReflectionBanner, ReflectionMark, reflectionTargetOf } from '../components/Reflection';
@@ -29,6 +29,7 @@ import { scopeLabel } from '../lib/workspace-scope';
 import { AttachIcon, BackIcon } from './icons';
 import { MicButton } from './MicButton';
 import styles from './mobile.module.css';
+import { risksOver } from './MobileApprovals';
 import { ChatList, StepsTree, delegationCount, type TranscriptOptions } from './MobileTranscript';
 import { AgentModelEditor, DeleteSessionButton, DirectoryEditor, TitleEditor } from './SessionActions';
 import { SessionDeliverables } from './SessionDeliverables';
@@ -138,8 +139,14 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
   const running = state.status === 'running';
   // A chat takes messages while it works: queued, or steered into the running turn.
   const takesWhileBusy = stream.snapshot?.type === 'chat';
-  const title = titleOverride || renamed || stream.snapshot?.title?.trim() || (stream.snapshot?.type === 'workflow' ? 'Workflow' : 'Chat');
   const meta = (stream.snapshot?.metadata ?? {}) as Record<string, unknown>;
+  // An iterative workflow is a chat: the question it asks between iterations
+  // is answered from the composer, a request at a time.
+  const iterative = state.iterative || meta.iterative === true;
+  const asks = !!state.awaitingInput && !askedByApprovalDialog && !iterative;
+  const workflowName = (meta.workflowConfig as { name?: unknown } | undefined)?.name;
+  const title = titleOverride || renamed || stream.snapshot?.title?.trim()
+    || (stream.snapshot?.type === 'workflow' ? (typeof workflowName === 'string' && workflowName.trim()) || 'Workflow' : 'Chat');
   // A reflection chat: the session it reflects on, linked at the top of the chat.
   const reflectionTarget = reflectionTargetOf(meta);
   const directory = movedDir ?? (typeof meta.projectDirectory === 'string' && meta.projectDirectory ? meta.projectDirectory : undefined);
@@ -292,16 +299,20 @@ export const MobileSessionView: React.FC<MobileSessionViewProps> = ({
         </div>
       )}
 
-      {state.awaitingInput && !askedByApprovalDialog && <Question request={state.awaitingInput} onAnswer={stream.answer} />}
+      {asks && state.awaitingInput && (state.awaitingInput.kind === 'tool-permission'
+        ? <ApprovalQuestion request={state.awaitingInput} onAnswer={stream.answer} />
+        : <Question request={state.awaitingInput} onAnswer={stream.answer} />)}
 
       {tab === 'chat' && takesWhileBusy && state.queued.length > 0 && (
         <QueuedStrip queued={state.queued} onCancel={stream.cancelQueued} />
       )}
-      {tab === 'chat' && !state.awaitingInput && (
+      {tab === 'chat' && (!state.awaitingInput || iterative) && (
         <Composer
           disabled={stream.loading || stream.replaying}
           running={running}
           steerable={takesWhileBusy}
+          // A workflow takes text only: its messages become a question's answer.
+          attachable={stream.snapshot?.type !== 'workflow'}
           speech={speech}
           speechLanguage={speechLanguage}
           onSend={stream.send}
@@ -345,11 +356,13 @@ const Composer: React.FC<{
   running: boolean;
   /** A chat takes messages while it works; a workflow's composer waits instead. */
   steerable?: boolean;
+  /** Whether messages can carry files (a workflow's cannot). */
+  attachable?: boolean;
   speech: SpeechBackend | null;
   speechLanguage?: string;
   onSend: (text: string, attachments?: SessionAttachment[], delivery?: DeliveryMode) => Promise<boolean>;
   onStop: () => Promise<void>;
-}> = ({ disabled, running, steerable = false, speech, speechLanguage, onSend, onStop }) => {
+}> = ({ disabled, running, steerable = false, attachable = true, speech, speechLanguage, onSend, onStop }) => {
   const [draft, setDraft] = useState('');
   const [mode, setMode] = useState<DeliveryMode>('queue');
   const [interim, setInterim] = useState('');
@@ -479,17 +492,19 @@ const Composer: React.FC<{
         </div>
       )}
       <div className={styles.composer}>
-        <button
-          type="button"
-          className={styles.mic}
-          onClick={() => setAttachMenu((v) => !v)}
-          aria-expanded={attachMenu}
-          aria-label="Attach a photo, images or audio"
-          disabled={disabled}
-          data-testid="m-attach"
-        >
-          <AttachIcon />
-        </button>
+        {attachable && (
+          <button
+            type="button"
+            className={styles.mic}
+            onClick={() => setAttachMenu((v) => !v)}
+            aria-expanded={attachMenu}
+            aria-label="Attach a photo, images or audio"
+            disabled={disabled}
+            data-testid="m-attach"
+          >
+            <AttachIcon />
+          </button>
+        )}
         <textarea
           className={styles.textarea}
           data-interim={interim ? 'true' : undefined}
@@ -664,6 +679,41 @@ const Question: React.FC<{
           </button>
         </div>
       )}
+    </div>
+  );
+};
+
+/**
+ * A tool call waiting for approval, asked in the session once the dialog was
+ * put off: the tool, why the reviewer stopped it, its arguments and the risks
+ * over their thresholds, rather than the question's raw text. Without the
+ * approvals stream (nothing known about the call) it is the plain question.
+ */
+const ApprovalQuestion: React.FC<{
+  request: HumanInputRequest;
+  onAnswer: (option: string, params?: Record<string, unknown>) => Promise<void>;
+}> = ({ request, onAnswer }) => {
+  const { pending } = usePermissionApprovals();
+  const options = request.options ?? [];
+  const id = options.map((o) => /^permission:(?:allow|deny):(.+)$/.exec(o.name)?.[1]).find(Boolean);
+  const row = pending.find((r) => r.id === id);
+  if (!row) return <Question request={request} onAnswer={onAnswer} />;
+  const over = risksOver(row);
+  return (
+    <div className={styles.question} data-testid="mobile-question">
+      <div className={styles.questionPrompt}>
+        <strong>Approve {row.tool.name}?</strong>
+        <div>{row.reason}</div>
+        <pre className={styles.approvalArgs} aria-label="Arguments">{JSON.stringify(row.tool.arguments, null, 2)}</pre>
+        {over.length > 0 && <div className={styles.approvalRisks}>{over.map((r) => `${r.risk} ${r.score.toFixed(2)} > ${r.threshold}`).join(' · ')}</div>}
+      </div>
+      <div className={styles.options}>
+        {options.map((o) => (
+          <button key={o.name} type="button" className={styles.option} onClick={() => void onAnswer(o.name)}>
+            {o.label}
+          </button>
+        ))}
+      </div>
     </div>
   );
 };
