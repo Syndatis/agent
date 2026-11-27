@@ -1,8 +1,24 @@
+const fs = require('node:fs');
+const path = require('node:path');
+
 const ts = require('@typescript-eslint/eslint-plugin');
 const tsParser = require('@typescript-eslint/parser');
 const importPlugin = require('eslint-plugin-import-x');
 const reactHooks = require('eslint-plugin-react-hooks');
 const globals = require('globals');
+
+// typescript-eslint builds a program for each listed project until one holds
+// the file, so a package's lint names its own test config first: in glob order
+// the server's tests built six other packages' programs and exceeded a 2 GB heap.
+const ALL_TEST_PROJECTS = ["./packages/*/tsconfig.test.json", "./packages/vscode-extension/tsconfig.json"];
+function testProjects() {
+  const pkg = path.relative(path.join(__dirname, 'packages'), process.cwd()).split(path.sep)[0];
+  if (!pkg || pkg.startsWith('..')) return ALL_TEST_PROJECTS;
+  const own = ['tsconfig.test.json', 'tsconfig.json']
+    .map(name => `./packages/${pkg}/${name}`)
+    .find(file => fs.existsSync(path.join(__dirname, file)));
+  return own ? [own, ...ALL_TEST_PROJECTS] : ALL_TEST_PROJECTS;
+}
 
 // Base configuration for all TypeScript files
 const baseConfig = {
@@ -89,7 +105,7 @@ const testConfig = {
     // of asking projectService to pretend the files belong to production.
     parserOptions: {
       projectService: false,
-      project: ["./packages/*/tsconfig.test.json", "./packages/vscode-extension/tsconfig.json"],
+      project: testProjects(),
       tsconfigRootDir: __dirname,
     },
   },
