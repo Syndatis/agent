@@ -12,7 +12,7 @@ import { join, resolve } from 'node:path';
 import type { SessionEvent } from '@syndatis-agent/session-view';
 
 import { codexAppServerArgs, runCodexAppServer } from '../../../../src/services/coding/codex-app-server-run.js';
-import { CodingInput, type CodingLease, type CodingRun, type PermissionRequest } from '../../../../src/services/coding/runner.js';
+import { CodingInput, type AskQuestion, type CodingLease, type CodingRun, type PermissionRequest } from '../../../../src/services/coding/runner.js';
 
 const FAKE = resolve(__dirname, '../../../fixtures/fake-codex-app-server.mjs');
 let dir: string;
@@ -32,13 +32,13 @@ afterEach(() => {
 const lease = { instructions: 'KNOWLEDGE', token: 't', url: '', close: async () => {} } as unknown as CodingLease;
 const requests = () => readFileSync(logFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { method: string; params: Record<string, any> });
 
-function start(prompt: string | undefined, extra: Partial<CodingRun> = {}, permission: PermissionRequest = async () => true) {
+function start(prompt: string | undefined, extra: Partial<CodingRun> = {}, permission: PermissionRequest = async () => true, askQuestion?: AskQuestion) {
   const input = new CodingInput();
   if (prompt) input.push(prompt);
   const events: SessionEvent[] = [];
   const controller = new AbortController();
   const run = runCodexAppServer({ provider: 'codex', projectDirectory: dir, prompt: prompt ?? '', input, ...extra } as CodingRun,
-    (event) => { events.push(event); }, permission, controller.signal, lease, 'PREFACE');
+    (event) => { events.push(event); }, permission, controller.signal, lease, 'PREFACE', askQuestion);
   return { input, events, controller, run };
 }
 const typed = (events: SessionEvent[], type: string) => events.filter((e) => e.type === type).map((e) => e.data as Record<string, any>);
@@ -119,6 +119,78 @@ describe('a Codex run through the app-server', () => {
     const { run } = start('This legacy call needs approval', {}, async (_tool: string, args: Record<string, unknown>) => { asked.push(args); return true; });
     await run;
     expect(asked).toEqual([expect.objectContaining({ command: 'rm -rf build' })]);
+  });
+
+  it('relays tool questions with descriptions and returns answers by question id', async () => {
+    const ask = vi.fn<AskQuestion>()
+      .mockImplementationOnce(async (prompt, options) => {
+        expect(prompt).toBe('Protocol: Which limits?');
+        expect(options).toEqual([
+          expect.objectContaining({ label: 'Uncapped', description: 'No deadline' }),
+          expect.objectContaining({ label: 'Capped', description: 'Ten minutes' }),
+          expect.objectContaining({ label: 'Other', requiredParams: [{ name: 'answer', type: 'string', label: 'Your answer', required: true }] }),
+        ]);
+        return options[1].name;
+      })
+      .mockImplementationOnce(async (prompt, options) => {
+        expect(prompt).toBe('Notes: Any constraints?');
+        expect(options).toEqual([expect.objectContaining({ label: 'Reply' })]);
+        return 'Preserve the logs';
+      });
+    const { events, run } = start('This needs input', {}, undefined, ask);
+    await run;
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(typed(events, 'message_assistant').map((m) => m.content)).toContain('answers: {"answers":{"limits":{"answers":["Capped"]},"notes":{"answers":["Preserve the logs"]}}}');
+  });
+
+  it('answers no tool questions without a callback, or after dismissal', async () => {
+    const ask = vi.fn<AskQuestion>().mockResolvedValue(null);
+    const { events, run } = start('This needs input', {}, undefined, ask);
+    await run;
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(typed(events, 'message_assistant').map((m) => m.content)).toContain('answers: {"answers":{}}');
+    const noCallback = start('This needs input');
+    await noCallback.run;
+    expect(typed(noCallback.events, 'message_assistant').map((m) => m.content)).toContain('answers: {"answers":{}}');
+  });
+
+  it('steers an async answer into the running turn, and asks only once per item', async () => {
+    vi.stubEnv('FAKE_TURN_MS', '300');
+    const ask = vi.fn<AskQuestion>().mockImplementation(async (_prompt, options) => options[1].name);
+    const { events, run } = start('Codex asks asynchronously duplicate', {}, undefined, ask);
+    await run;
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(requests().find((r) => r.method === 'turn/steer')?.params.input).toEqual([{ type: 'text', text: 'User answered "Which limits?":\nCapped', text_elements: [] }]);
+    expect(typed(events, 'message_user')).toEqual([{ content: 'User answered "Which limits?":\nCapped' }]);
+  });
+
+  it('keeps an unanswered async question after the turn, and starts a new turn with the reply', async () => {
+    let answer!: (value: string) => void;
+    const ask = vi.fn<AskQuestion>().mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    const { events, input, run } = start('Codex asks asynchronously freeform', {}, undefined, ask);
+    let finished = false;
+    void run.then(() => { finished = true; });
+    await vi.waitFor(() => expect(typed(events, 'coding_result')).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    expect(finished).toBe(false);
+    expect(input.codex).toBeDefined();
+    answer('Use a 15-minute deadline');
+    await run;
+    expect(requests().filter((r) => r.method === 'turn/start')).toHaveLength(2);
+    expect(typed(events, 'message_user')).toEqual([{ content: 'User answered "Which limits?":\nUse a 15-minute deadline' }]);
+  });
+
+  it('does not send an async answer after the user stops the run', async () => {
+    let answer!: (value: string) => void;
+    const ask: AskQuestion = () => new Promise((resolve) => { answer = resolve; });
+    const { events, controller, run } = start('Codex asks asynchronously', {}, undefined, ask);
+    await vi.waitFor(() => expect(answer).toBeDefined());
+    controller.abort();
+    await run;
+    answer('Capped');
+    await Promise.resolve();
+    expect(typed(events, 'message_user')).toEqual([]);
+    expect(requests().filter((r) => r.method === 'turn/start')).toHaveLength(1);
   });
 
   it('a working directory that is gone fails the run, not the server', async () => {

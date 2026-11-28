@@ -21,8 +21,10 @@ export interface PendingInputHost {
   onAnswered?(): void;
 }
 
+export type InputAnswer = (option: string, params?: Record<string, unknown>) => string | undefined;
+
 export class PendingInput {
-  private current?: { event: SessionEvent; settle: (option: string | null) => void; valid: Set<string> };
+  private current?: { event: SessionEvent; settle: (option: string | null) => void; valid: Set<string>; answer?: InputAnswer };
 
   constructor(private readonly host: PendingInputHost) {}
 
@@ -32,7 +34,7 @@ export class PendingInput {
   }
 
   /** Ask and wait: the chosen option's name, or null when withdrawn (`cancel`, or `signal` aborted). */
-  ask(prompt: string, options: HumanInputOption[], signal?: AbortSignal): Promise<string | null> {
+  ask(prompt: string, options: HumanInputOption[], signal?: AbortSignal, answer?: InputAnswer): Promise<string | null> {
     if (signal?.aborted) return Promise.resolve(null);
     return new Promise((resolve) => {
       let done = false;
@@ -48,7 +50,7 @@ export class PendingInput {
       };
       const abort = () => settle(null);
       const event: SessionEvent = { type: 'human_input_required', data: { executionId: this.host.id, prompt, options } };
-      this.current = { event, settle, valid: new Set(options.map((o) => o.name)) };
+      this.current = { event, settle, valid: new Set(options.map((o) => o.name)), answer };
       signal?.addEventListener('abort', abort, { once: true });
       this.host.touch('waiting-input');
       this.host.emit(event);
@@ -57,10 +59,12 @@ export class PendingInput {
   }
 
   /** Answer the open question; false when none is open or `option` is not one of its choices. */
-  provide(option: string): boolean {
+  provide(option: string, params?: Record<string, unknown>): boolean {
     const current = this.current;
     if (!current || !current.valid.has(option)) return false;
-    current.settle(option);
+    const answer = current.answer ? current.answer(option, params) : option;
+    if (answer === undefined) return false;
+    current.settle(answer);
     return true;
   }
 

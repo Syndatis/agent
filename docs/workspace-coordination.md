@@ -129,6 +129,12 @@ Model selection defaults to Sol (`gpt-6.2-sol`); an explicit session model overr
   Its decisions and the configured sandbox still apply. Under `app-server`, a
   command or file-change approval Codex asks for goes to the user as
   **Allow once / Deny**, like Claude's.
+- Codex questions use the session's question form, with choices and a text reply.
+  Async questions let Codex keep working; the answer steers the running turn or
+  starts the next one. An unanswered question keeps the run open after its turn
+  ends. Tool input requests return answers keyed by question id. Stopping the run
+  withdraws its questions. This requires the default `app-server` transport;
+  the `exec` fallback has no interactive question channel.
 - Every initial and resumed prompt explains how to request `require_escalated`
   for authorized SSH/network operations. A sandbox network failure is not proof
   that the remote host is down. On Linux, sandbox ownership mapping can also

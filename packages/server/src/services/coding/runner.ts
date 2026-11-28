@@ -181,12 +181,11 @@ export class CodingInput implements AsyncIterable<string> {
 export type CodingEmitter = (event: SessionEvent) => void;
 export type PermissionRequest = (tool: string, input: Record<string, unknown>) => Promise<boolean>;
 /**
- * Ask the user one multiple-choice question and resolve with the chosen
- * option's `name`, or `null` if the turn was aborted/dismissed. Used to relay
- * Claude Code's `AskUserQuestion` tool as a real question instead of a bare
- * allow/deny permission prompt.
+ * Ask one question and resolve with the chosen option's name or typed answer,
+ * or `null` if the turn was aborted/dismissed. Used to relay
+ * questions from either CLI through the session's input form.
  */
-type AskQuestion = (prompt: string, options: HumanInputOption[]) => Promise<string | null>;
+export type AskQuestion = (prompt: string, options: HumanInputOption[]) => Promise<string | null>;
 export type CodingRunner = (
   run: CodingRun,
   emit: CodingEmitter,
@@ -322,7 +321,7 @@ export function createCodingRunner(providers: Partial<Record<CodingRun['provider
         if (process.env.SYNDATIS_CODEX_TRANSPORT === 'exec') return await runCodex(run, emit, signal, lease);
         const input = run.input ?? new CodingInput();
         if (!run.input && run.prompt) input.push(run.prompt);
-        return await runCodexAppServer({ ...run, input }, emit, permission, signal, lease, codexPreface(lease));
+        return await runCodexAppServer({ ...run, input }, emit, permission, signal, lease, codexPreface(lease), askQuestion);
       }
       return await runClaude(run, emit, permission, signal, lease, askQuestion);
     } finally { await knowledge.close(); }

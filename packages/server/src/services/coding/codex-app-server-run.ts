@@ -18,8 +18,10 @@
  * starts the next turn when the running one ends, as Codex's TUI does.
  */
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 
 import { reapChild, withParentDeathSignal } from '@syndatis-agent/core/lib/child-reaper';
+import type { HumanInputOption } from '@syndatis-agent/session-view';
 
 import type { CodexGoalMethod, CodexThreadGoal } from '../../sessions/coding-goal.js';
 import { CodexRpcPeer } from '../agent/codex-app-server.js';
@@ -28,7 +30,7 @@ import { KNOWLEDGE_MCP_NAME, KNOWLEDGE_MCP_TOKEN_ENV } from '../KnowledgeMcpBrid
 import { DEFAULT_CODING_MODELS } from './defaults.js';
 import { CODING_AGENT_CALL_TIMEOUT_MS } from './delegation.js';
 import { codexSkillOverrides } from './repo-skills.js';
-import type { CodingEmitter, CodingInputItem, CodingLease, CodingRun, PermissionRequest } from './runner.js';
+import type { AskQuestion, CodingEmitter, CodingInputItem, CodingLease, CodingRun, PermissionRequest } from './runner.js';
 import { CODEX_PLAN_OFF, CodexPlanWatch } from './todo.js';
 
 interface CodexGoalAnswer { goal?: CodexThreadGoal | null; cleared?: boolean }
@@ -91,6 +93,30 @@ function toolName(type: string): string {
 
 const text = (value: string) => [{ type: 'text', text: value, text_elements: [] }];
 
+interface CodexQuestion {
+  id?: string;
+  header?: string;
+  question?: string;
+  title?: string;
+  isOther?: boolean;
+  options?: Array<string | { label: string; description?: string }> | null;
+}
+
+async function answerQuestion(question: CodexQuestion, ask: AskQuestion): Promise<string | null> {
+  const prefix = randomUUID();
+  const options: HumanInputOption[] = (question.options ?? []).map((option, i) => ({
+    name: `${prefix}:${i}`,
+    ...(typeof option === 'string' ? { label: option } : option),
+  }));
+  if (question.isOther !== false || options.length === 0) options.push({
+    name: `${prefix}:other`, label: options.length ? 'Other' : 'Reply',
+    requiredParams: [{ name: 'answer', type: 'string', label: 'Your answer', required: true }],
+  });
+  const prompt = [question.header, question.question ?? question.title].filter(Boolean).join(': ');
+  const chosen = await ask(prompt, options);
+  return options.find((option) => option.name === chosen)?.label ?? chosen;
+}
+
 /**
  * Run Codex through its app-server until nothing is left to do: the turn the
  * run was started with, the messages queued meanwhile, and the turns Codex
@@ -103,6 +129,7 @@ export async function runCodexAppServer(
   signal: AbortSignal,
   knowledge: CodingLease,
   preface: string,
+  askQuestion?: AskQuestion,
 ): Promise<void> {
   if (signal.aborted) return;
   const input = run.input;
@@ -124,6 +151,8 @@ export async function runCodexAppServer(
   /** Turns we asked for that have not reported their start yet. */
   let startsRequested = 0;
   let turnsStarted = 0;
+  let pendingQuestions = 0;
+  const askedItems = new Set<string>();
   let lastText = '';
   let failure: Error | undefined;
   /** The first turn of the run carries the preface (the knowledge protocol and the machine's rules). */
@@ -205,7 +234,7 @@ export async function runCodexAppServer(
     if (turnId || ended) return;
     const item = waiting.shift();
     if (item) { await startTurn(item); return; }
-    if (startsRequested > 0) return;
+    if (startsRequested > 0 || pendingQuestions > 0) return;
     armGrace();
   };
 
@@ -213,12 +242,32 @@ export async function runCodexAppServer(
   const armGrace = () => {
     clearGrace();
     graceTimer = setTimeout(() => {
-      if (turnId || startsRequested > 0) return;
+      if (turnId || startsRequested > 0 || pendingQuestions > 0) return;
       // A message that failed to start a turn once gets its second try now.
       if (waiting.length) { void next(); return; }
       end();
     }, continuationGraceMs());
     graceTimer.unref?.();
+  };
+
+  const askAsyncQuestions = async (questions: CodexQuestion[], ask: AskQuestion) => {
+    pendingQuestions += 1;
+    clearGrace();
+    try {
+      for (const question of questions) {
+        if (ended || signal.aborted) return;
+        const answer = await answerQuestion(question, ask);
+        if (answer === null || ended || signal.aborted) return;
+        const content = `User answered "${question.title ?? question.question}":\n${answer}`;
+        emit({ type: 'message_user', data: { content } });
+        await steer({ text: content, query: true });
+      }
+    } catch (error) {
+      end(error instanceof Error ? error : new Error(String(error)));
+    } finally {
+      pendingQuestions -= 1;
+      if (!ended) void next();
+    }
   };
 
   const notification = (method: string, params: any) => {
@@ -276,6 +325,10 @@ export async function runCodexAppServer(
           if (method === 'item/completed') {
             lastText = item.text ?? '';
             emit({ type: 'message_assistant', data: { content: item.text ?? '' } });
+            if (askQuestion && Array.isArray(item.questions) && item.questions.length && !askedItems.has(item.id)) {
+              askedItems.add(item.id);
+              void askAsyncQuestions(item.questions, askQuestion);
+            }
           }
           return;
         }
@@ -295,8 +348,25 @@ export async function runCodexAppServer(
     }
   };
 
-  /** What Codex asks of us: approvals go to the user's permission handler; questions are declined. */
+  /** Approvals and tool questions use the session's input form. */
   const serverRequest = async (method: string, params: any): Promise<unknown> => {
+    if (method === 'item/tool/requestUserInput') {
+      pendingQuestions += 1;
+      clearGrace();
+      try {
+        const answers: Record<string, { answers: string[] }> = {};
+        for (const question of (params.questions ?? []) as CodexQuestion[]) {
+          if (!askQuestion || ended || signal.aborted) break;
+          const answer = await answerQuestion(question, askQuestion);
+          if (answer === null || ended || signal.aborted) break;
+          if (typeof question.id === 'string') answers[question.id] = { answers: [answer] };
+        }
+        return { answers };
+      } finally {
+        pendingQuestions -= 1;
+        if (!ended) void next();
+      }
+    }
     if (method === 'item/commandExecution/requestApproval' || method === 'execCommandApproval') {
       // The legacy execCommandApproval sends the command as an argv array.
       const command = Array.isArray(params.command) ? params.command.join(' ') : params.command;

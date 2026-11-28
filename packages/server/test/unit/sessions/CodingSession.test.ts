@@ -1,13 +1,13 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import { RoundRobinHardwareQueue, setHardwareQueueProvider } from '@syndatis-agent/core/services';
 import type { CodingSessionParams, SessionMessage } from '@syndatis-agent/session-view';
 
 
 import { ChatHistoryStore } from '../../../src/services/ChatHistoryStore.js';
-import type { CodingRunner } from '../../../src/services/coding/runner.js';
+import { runCodingAgent, type CodingRunner } from '../../../src/services/coding/runner.js';
 import { CodingSession } from '../../../src/sessions/CodingSession.js';
 
 let dir: string;
@@ -103,6 +103,45 @@ test('relays a multiple-choice question and returns the chosen option to the run
   await turn;
   expect(answer).toBe('b');
   expect(session.status).toBe('completed');
+});
+
+test.each(['Codex asks asynchronously freeform', 'Codex needs input'])('relays %s through the real runner and session input', async (prompt) => {
+  vi.stubEnv('SYNDATIS_CODEX_BIN', resolve(__dirname, '../../fixtures/fake-codex-app-server.mjs'));
+  vi.stubEnv('SYNDATIS_CODEX_GRACE_MS', '20');
+  const session = make('codex-question', runCodingAgent);
+  const turn = session.sendMessage(prompt);
+  await vi.waitFor(() => expect(session.getPendingInput()).toBeDefined());
+  const first = session.getPendingInput()!.data as { prompt: string; options: Array<{ name: string; label: string }> };
+  expect(first.prompt).toContain('Which limits?');
+  if (prompt.includes('needs input')) {
+    expect(session.provideInput(first.options[1].name)).toBe(true);
+    await vi.waitFor(() => expect((session.getPendingInput()?.data as { prompt?: string } | undefined)?.prompt).toBe('Notes: Any constraints?'));
+  }
+  const pending = session.getPendingInput()!.data as { options: Array<{ name: string; label: string }> };
+  const reply = pending.options.find((o) => o.label === 'Reply')!;
+  expect(reply).toBeDefined();
+  expect(session.provideInput(reply.name)).toBe(false);
+  expect(session.provideInput(reply.name, { answer: '   ' })).toBe(false);
+  expect(session.provideInput(reply.name, { answer: 'Preserve the logs' })).toBe(true);
+  await turn;
+  expect(session.getPendingInput()).toBeUndefined();
+  expect(session.status, session.getSnapshot().error).toBe('completed');
+  const saved = await store.getHistory(session.id);
+  if (prompt.includes('asynchronously')) {
+    expect(saved.messages.some((m) => m.role === 'user' && String(m.content).includes('Preserve the logs'))).toBe(true);
+  }
+});
+
+test.each(['stop', 'exit'])('withdraws an async Codex question on %s and preserves the final status', async (action) => {
+  vi.stubEnv('SYNDATIS_CODEX_BIN', resolve(__dirname, '../../fixtures/fake-codex-app-server.mjs'));
+  vi.stubEnv('FAKE_TURN_MS', '200');
+  const session = make('codex-question-ended', runCodingAgent);
+  const turn = session.sendMessage(`Codex asks asynchronously${action === 'exit' ? ' and exits' : ''}`);
+  await vi.waitFor(() => expect(session.getPendingInput()).toBeDefined());
+  if (action === 'stop') session.interrupt();
+  await turn;
+  expect(session.getPendingInput()).toBeUndefined();
+  expect(session.status).toBe(action === 'stop' ? 'interrupted' : 'error');
 });
 
 test('rejects a second turn in the same session, but lets another session share the directory with a notice', async () => {

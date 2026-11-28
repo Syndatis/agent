@@ -34,6 +34,24 @@ function startTurn(threadId, text) {
     // The app-server's own continuation while the goal is active.
     if (goal && goal.status === 'active') startTurn(threadId, '');
   };
+  if (/asks asynchronously/.test(text) && seq === 1) {
+    const item = { type: 'agentMessage', id: `ask-${id}`, text: 'Which limits?\n- Uncapped\n- Capped', delivery: 'async', questions: [
+      { title: 'Which limits?', options: /freeform/.test(text) ? null : ['Uncapped', 'Capped'] },
+    ] };
+    note('item/started', { threadId, turnId: id, item });
+    note('item/completed', { threadId, turnId: id, item });
+    if (/duplicate/.test(text)) note('item/completed', { threadId, turnId: id, item });
+    if (/Codex asks asynchronously and exits/.test(text)) { setTimeout(() => process.exit(2), turnMs); return; }
+  }
+  if (/needs input/.test(text)) {
+    const reqId = ++serverReq;
+    pendingServer.set(reqId, (result) => { note('item/completed', { threadId, turnId: id, item: { type: 'agentMessage', id: `answer-${id}`, text: `answers: ${JSON.stringify(result)}` } }); setTimeout(finish, turnMs); });
+    out({ id: reqId, method: 'item/tool/requestUserInput', params: { threadId, turnId: id, itemId: `input-${id}`, isBlocking: true, autoResolutionMs: null, questions: [
+      { id: 'limits', header: 'Protocol', question: 'Which limits?', isOther: true, isSecret: false, options: [{ label: 'Uncapped', description: 'No deadline' }, { label: 'Capped', description: 'Ten minutes' }] },
+      { id: 'notes', header: 'Notes', question: 'Any constraints?', isOther: true, isSecret: false, options: null },
+    ] } });
+    return;
+  }
   if (/needs approval/.test(text)) {
     const reqId = ++serverReq;
     pendingServer.set(reqId, (result) => { note('item/completed', { threadId, turnId: id, item: { type: 'agentMessage', id: `ap-${id}`, text: `approval: ${result.decision}` } }); setTimeout(finish, turnMs); });

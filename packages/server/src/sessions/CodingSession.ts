@@ -26,7 +26,7 @@ import {
 } from './coding-goal.js';
 import { deliveredMessage, deliveryMarks, DeliveryQueue, deliveryRequestOf, REFLECTION_NOTE, type DeliveryRequest, type PendingDelivery, type QueuedMessage } from './delivery-queue.js';
 import { EventJournal, SESSION_MEMORY_BYTES, SESSION_MEMORY_EVENTS } from './event-journal.js';
-import { PendingInput } from './pending-input.js';
+import { PendingInput, type InputAnswer } from './pending-input.js';
 import { RepoSkillReviewer } from './repo-skill-review.js';
 import { Session, SessionConflictError, type ShutdownOptions } from './Session.js';
 import type { SessionEvent, SessionMessage, SessionSnapshot, SessionStatus } from './types.js';
@@ -555,7 +555,9 @@ export class CodingSession extends Session {
       releaseSessionHardware(this.id);
       if (this.checkpoint) clearTimeout(this.checkpoint);
       this.checkpoint = undefined;
+      const status = this.status;
       this.question.cancel();
+      this.touch(status);
       this.emit({ type: 'human_input_received', data: {} });
       this.emit({ type: 'done', data: { status: this.status } });
       await this.persist();
@@ -621,6 +623,8 @@ export class CodingSession extends Session {
     if (event.type === 'provider_session') {
       if (typeof data.id !== 'string' || this.providerSessionId === data.id) return;
       this.providerSessionId = data.id;
+    } else if (event.type === 'message_user') {
+      this.addMessage('user', String(data.content ?? ''));
     } else if (event.type === 'message_assistant') {
       this.addMessage('assistant', String(data.content ?? ''));
       if (String(data.content ?? '').trim()) void this.maybeAutoTitle();
@@ -703,11 +707,11 @@ export class CodingSession extends Session {
    * `null` on abort/dismiss). Serialised through `permissionQueue` so a run
    * that fires several prompts asks them one at a time.
    */
-  private requestInput(signal: AbortSignal, build: (id: string) => { prompt: string; options: HumanInputOption[] }): Promise<string | null> {
+  private requestInput(signal: AbortSignal, build: (id: string) => { prompt: string; options: HumanInputOption[] }, answer?: InputAnswer): Promise<string | null> {
     const request = this.permissionQueue.then(() => {
       if (signal.aborted) return null;
       const { prompt, options } = build(randomUUID());
-      return this.question.ask(prompt, options, signal);
+      return this.question.ask(prompt, options, signal, answer);
     });
     this.permissionQueue = request;
     return request;
@@ -722,7 +726,10 @@ export class CodingSession extends Session {
   }
 
   private askQuestion(prompt: string, options: HumanInputOption[], signal: AbortSignal): Promise<string | null> {
-    return this.requestInput(signal, () => ({ prompt, options }));
+    return this.requestInput(signal, () => ({ prompt, options }), (option, params) => {
+      if (!options.find((o) => o.name === option)?.requiredParams?.some((p) => p.name === 'answer')) return option;
+      return typeof params?.answer === 'string' && params.answer.trim() ? params.answer : undefined;
+    });
   }
 
   /**
@@ -734,8 +741,8 @@ export class CodingSession extends Session {
 
   getPendingInput(): SessionEvent | undefined { return this.question.event; }
 
-  provideInput(option: string): boolean {
-    return this.question.provide(option);
+  provideInput(option: string, params?: Record<string, unknown>): boolean {
+    return this.question.provide(option, params);
   }
 
   interrupt(): void {
