@@ -35,7 +35,7 @@ import { HttpError } from '../server/http-error.js';
 import type { Session } from '../sessions/Session.js';
 import type { CreateChatSessionParams, SessionSnapshot } from '../sessions/types.js';
 
-import { ACTIVITY_BUCKET_MS, type ChatHistoryStore, type SessionHead } from './ChatHistoryStore.js';
+import { ACTIVITY_BUCKET_MS, type ChatHistoryStore, type ReflectionTarget, type SessionHead } from './ChatHistoryStore.js';
 import { digestLine, fromBuffered, fromWire, timeline } from './event-lines.js';
 import { gitCommonDir, readPushes } from './git-pushes.js';
 import { RESTART_STATE_KEY } from './restart-resume.js';
@@ -68,6 +68,7 @@ interface Node {
   taskId: string;
   status: string;
   parentId?: string;
+  reflectionOf?: ReflectionTarget;
   projectDirectory?: string;
   createdAt?: number;
   updatedAt: number;
@@ -145,10 +146,11 @@ function messageCount(session: Session): number | undefined {
 }
 
 /** The topmost session above `id` that is not a coordinator: the task it belongs to. */
-function rootOf(nodes: Map<string, Node>, id: string): Node | undefined {
+function rootOf(nodes: Map<string, Node>, id: string, separateReflections = false): Node | undefined {
   let node = nodes.get(id);
   const seen = new Set<string>();
   while (node?.parentId && !seen.has(node.id)) {
+    if (separateReflections && node.reflectionOf) break;
     seen.add(node.id);
     const parent = nodes.get(node.parentId);
     if (!parent || parent.kind === 'coordinator') break;
@@ -214,6 +216,9 @@ export class TaskDashboard {
     const nodes = new Map<string, Node>();
     for (const snapshot of this.sessions.listSessions()) {
       const meta = snapshot.metadata ?? {};
+      const target = meta.reflectionOf as { id?: unknown; title?: unknown } | undefined;
+      const targetId = str(target?.id);
+      const reflectionOf = targetId ? { id: targetId, title: str(target?.title) ?? '' } : undefined;
       const live = this.sessions.getSession(snapshot.id);
       const lastEvent = live?.sseInstrumentation.getRecentEvents(1)[0]?.timestamp;
       nodes.set(snapshot.id, {
@@ -223,7 +228,8 @@ export class TaskDashboard {
         ...registry.resolveScope({ projectId: str(meta.projectId), taskId: str(meta.taskId) }),
         status: snapshot.status,
         // A reflection chat belongs to the task of the session it reflects on.
-        parentId: str(meta.parentSessionId) ?? str((meta.reflectionOf as { id?: unknown } | undefined)?.id),
+        parentId: str(meta.parentSessionId) ?? reflectionOf?.id,
+        reflectionOf,
         projectDirectory: str(meta.projectDirectory),
         createdAt: ms(snapshot.createdAt),
         updatedAt: Math.max(ms(snapshot.updatedAt), ms(lastEvent)),
@@ -248,6 +254,7 @@ export class TaskDashboard {
       // Stored as running but not loaded: a restart cut it off.
       status: BUSY.has(head.status) ? 'interrupted' : head.status,
       parentId: head.parentSessionId ?? head.reflectionOf?.id,
+      reflectionOf: head.reflectionOf,
       projectDirectory: head.projectDirectory,
       createdAt: ms(head.createdAt),
       updatedAt: ms(head.updatedAt),
@@ -312,11 +319,11 @@ export class TaskDashboard {
     }
   }
 
-  private static trees(nodes: Map<string, Node>): Map<string, Tree> {
+  private static trees(nodes: Map<string, Node>, separateReflections = false): Map<string, Tree> {
     const trees = new Map<string, Tree>();
     for (const node of nodes.values()) {
       if (node.kind === 'coordinator') continue;
-      const root = rootOf(nodes, node.id);
+      const root = rootOf(nodes, node.id, separateReflections);
       if (!root) continue;
       const tree = trees.get(root.id) ?? { root, members: [] };
       tree.members.push(node);
@@ -397,7 +404,8 @@ export class TaskDashboard {
       name: project.name,
       tasks: registry.listTasks(project.id, { includeArchived: true }).map((task) => ({ id: task.id, name: task.name })),
     }));
-    const timeline = await this.timeline(trees, activity, pauses, from, now);
+    // Reflections get their own activity rows while pause/resume keeps the whole task together.
+    const timeline = await this.timeline(TaskDashboard.trees(nodes, true), activity, pauses, from, now);
     return { generatedAt: new Date(now).toISOString(), projects, running, paused, timeline };
   }
 
@@ -447,6 +455,7 @@ export class TaskDashboard {
         spans,
         lastActivityAt: spans[spans.length - 1][1],
         ...(root.workflow && MAINTENANCE_WORKFLOWS.has(root.workflow) ? { maintenance: true } : {}),
+        ...(root.reflectionOf ? { reflectionOf: root.reflectionOf } : {}),
       });
       rowDirs.set(root.id, new Set(members.map((m) => m.projectDirectory).filter((d): d is string => !!d)));
     }
@@ -464,8 +473,8 @@ export class TaskDashboard {
     }
     const rowsOfRepo = new Map<string, TimelineRow[]>();
     for (const row of rows) {
-      // Upkeep pushes nothing; credited with a push made meanwhile, it would hide it.
-      if (row.maintenance) continue;
+      // Upkeep and reflection chats must not take credit for another session's push.
+      if (row.maintenance || row.reflectionOf) continue;
       for (const dir of rowDirs.get(row.id) ?? []) {
         const repo = repoOfDir.get(dir);
         if (!repo) continue;

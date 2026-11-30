@@ -2,6 +2,7 @@ import type { DashboardTimeline as Timeline, TimelinePush, TimelineRow } from '@
 import React, { useRef, useState } from 'react';
 
 import styles from './DashboardTimeline.module.css';
+import { ReflectIcon, SessionLink } from './Reflection';
 
 /** The ranges the timeline offers, in hours. */
 export const TIMELINE_RANGES: Array<{ hours: number; label: string }> = [
@@ -226,6 +227,8 @@ export default function DashboardTimeline({ timeline, hours, onHoursChange, onOp
           </div>
           {lanes.map((lane) => {
             const open = expanded.has(lane.projectId);
+            const reflections = lane.rows.filter((r) => r.reflectionOf).length;
+            const tasks = lane.rows.length - reflections;
             const rows = open ? lane.rows : lane.rows.slice(0, ROWS_SHOWN);
             const shown = new Set(rows.map((r) => r.id));
             const pushesOf = (id: string) => lane.pushes.filter((p) => p.taskId === id);
@@ -236,7 +239,8 @@ export default function DashboardTimeline({ timeline, hours, onHoursChange, onOp
                   <div className={styles.label}>
                     <strong title={lane.name}>{lane.name}</strong>
                     <small>
-                      {lane.rows.length} task{lane.rows.length === 1 ? '' : 's'}
+                      {tasks} task{tasks === 1 ? '' : 's'}
+                      {reflections > 0 && ` · ${reflections} reflection${reflections === 1 ? '' : 's'}`}
                       {lane.pushes.length > 0 && ` · ${lane.pushes.length} push${lane.pushes.length === 1 ? '' : 'es'}`}
                     </small>
                   </div>
@@ -244,10 +248,26 @@ export default function DashboardTimeline({ timeline, hours, onHoursChange, onOp
                 </div>
                 {rows.map((row) => (
                   <div key={row.id} className={styles.row}>
-                    <button type="button" className={styles.label} onClick={() => onOpenSession(row.id)} title={`${row.title} — ${STATE_LABELS[row.state] ?? row.state}`}>
-                      <i className={styles.state} data-state={row.state} aria-hidden="true" />
-                      <span>{row.title}</span>
-                    </button>
+                    <div className={styles.rowLabel}>
+                      <button type="button" className={styles.label} onClick={() => onOpenSession(row.id)} title={`${row.title} — ${STATE_LABELS[row.state] ?? row.state}`}>
+                        <i className={styles.state} data-state={row.state} aria-hidden="true" />
+                        {row.reflectionOf && <ReflectIcon size={12} />}
+                        <span>{row.title}</span>
+                      </button>
+                      {row.reflectionOf && (
+                        <div className={styles.reflectionTarget}>
+                          <span>Reflection on</span>
+                          <SessionLink
+                            sessionId={row.reflectionOf.id}
+                            onOpenSession={onOpenSession}
+                            className={styles.reflectionLink}
+                            title={`Open ${row.reflectionOf.title || row.reflectionOf.id}`}
+                          >
+                            {row.reflectionOf.title || row.reflectionOf.id}
+                          </SessionLink>
+                        </div>
+                      )}
+                    </div>
                     <div className={styles.track}>{grid}{spanMarks(row)}{pushesOf(row.id).map(pushMark)}</div>
                   </div>
                 ))}

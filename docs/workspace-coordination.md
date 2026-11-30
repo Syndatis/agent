@@ -32,7 +32,9 @@ working location; choosing one does not create or identify a project.
    records where each delegate stood; **Resume** (optionally with a note) sends the
    task that record. A server that stops with tasks running records them the same
    way, so they wait under Paused. The **timeline** shows when each task was active,
-   by project, with the git pushes made from the checkouts it worked in. The
+   by project, with the git pushes made from the checkouts it worked in. Reflection
+   chats have separate activity rows with links to the sessions they reflect on.
+   They remain part of the source task for pause and resume. The
    dashboard's own chat is a coordinator filed under General, outside any project's
    directory; it can list, pause and resume tasks as well as launch work
    (`?view=dashboard` reopens the dashboard).

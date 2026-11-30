@@ -134,6 +134,8 @@ export interface TimelineRow {
   lastActivityAt: number;
   /** Upkeep the server started on its own (knowledge consolidation): out of the timeline unless asked for. */
   maintenance?: boolean;
+  /** The session this reflection chat is about. */
+  reflectionOf?: { id: string; title: string };
 }
 
 export interface TimelinePush {

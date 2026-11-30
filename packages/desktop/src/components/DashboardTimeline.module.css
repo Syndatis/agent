@@ -31,6 +31,12 @@
 
 .chart { display: flex; flex-direction: column; }
 .row { display: grid; grid-template-columns: var(--tl-label) minmax(0, 1fr); align-items: center; min-height: 22px; }
+.rowLabel { min-width: 0; }
+.rowLabel .label { width: 100%; }
+.reflectionTarget { display: flex; align-items: baseline; gap: 4px; min-width: 0; padding: 2px 10px 3px 15px; font-size: 11px; color: var(--text-secondary); }
+.reflectionTarget > span { flex: 0 0 auto; }
+.reflectionLink { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--primary-dark); }
+.reflectionLink:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .label {
   display: flex; align-items: center; gap: 7px; min-width: 0; padding: 0 10px 0 0;
   border: 0; background: none; font: inherit; font-size: 12px; color: var(--text-primary); text-align: left;

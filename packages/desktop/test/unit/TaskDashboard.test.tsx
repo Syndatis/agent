@@ -69,7 +69,7 @@ vi.mock('../../src/components/AgentSessionView', () => ({
 }));
 
 // Imported after vi.mock above so the components pick up the mocks.
-import { timelineTicks } from '../../src/components/DashboardTimeline';
+import DashboardTimeline, { timelineTicks } from '../../src/components/DashboardTimeline';
 import Sidebar from '../../src/components/Sidebar';
 import TaskDashboard from '../../src/components/TaskDashboard';
 import { plainSummary, relativeTime } from '../../src/lib/dashboard-format';
@@ -227,6 +227,35 @@ describe('TaskDashboard', () => {
     expect(within(timeline).getAllByText(/Knowledge consolidation/)).toHaveLength(2);
     expect(within(timeline).getByText('Research')).toBeTruthy();
     expect(localStorage.getItem('syndatis.timeline.showMaintenance')).toBe('1');
+  });
+});
+
+describe('reflection timeline rows', () => {
+  test.each(['columns', 'stacked'] as const)('opens the reflection and its source separately in %s', (variant) => {
+    const data = dashboard();
+    data.timeline.lanes[0].rows.push({
+      id: 'reflection', title: 'Discuss the profile', kind: 'chat', projectId: 'llama', taskId: 'llama:mtp',
+      state: 'idle', spans: [[NOW - 1_800_000, NOW - 1_500_000]], lastActivityAt: NOW - 1_500_000,
+      reflectionOf: { id: 'run-1', title: 'GLM profiling' },
+    });
+    const open = vi.fn();
+    render(<DashboardTimeline timeline={data.timeline} hours={24} onHoursChange={vi.fn()} onOpenSession={open} variant={variant} />);
+    expect(screen.getByText('1 task · 1 reflection · 1 push')).toBeTruthy();
+    expect(screen.getByText('Reflection on')).toBeTruthy();
+    const source = screen.getByRole('link', { name: 'GLM profiling' });
+    expect(source.getAttribute('href')).toContain('session=run-1');
+    fireEvent.click(source);
+    expect(open.mock.calls).toEqual([['run-1']]);
+    fireEvent.click(screen.getByRole('button', { name: 'Discuss the profile' }));
+    expect(open).toHaveBeenLastCalledWith('reflection');
+    open.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: /Discuss the profile: active/ }));
+    if (variant === 'stacked') {
+      expect(open).not.toHaveBeenCalled();
+      expect(screen.getByRole('tooltip').textContent).toContain('Discuss the profile');
+    } else {
+      expect(open).toHaveBeenCalledWith('reflection');
+    }
   });
 });
 

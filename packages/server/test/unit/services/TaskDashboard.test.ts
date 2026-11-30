@@ -45,6 +45,7 @@ interface Fake {
   status: string;
   title?: string;
   parent?: string;
+  reflectionOf?: { id: string; title: string };
   coordinator?: boolean;
   provider?: string;
   directory?: string;
@@ -80,6 +81,7 @@ function manager(fakes: Fake[]) {
         updatedAt: fake.updatedAt ?? at(5),
         metadata: {
           ...(fake.parent ? { parentSessionId: fake.parent } : {}),
+          ...(fake.reflectionOf ? { reflectionOf: fake.reflectionOf } : {}),
           ...(fake.coordinator ? { coordinator: true } : {}),
           ...(fake.provider ? { externalProvider: fake.provider } : {}),
           ...(fake.directory ? { projectDirectory: fake.directory } : {}),
@@ -324,6 +326,43 @@ describe('pause and resume', () => {
 });
 
 describe('timeline', () => {
+  it('shows live reflections separately, linking their exact target, while pause still covers the whole task', async () => {
+    const reflectionOf = { id: 'delegate', title: 'Review the parser' };
+    const m = manager([
+      { id: 'task', status: 'idle' },
+      { id: 'delegate', parent: 'task', status: 'idle' },
+      { id: 'reflection', reflectionOf, status: 'running', title: 'Discuss the review' },
+      { id: 'reflection-child', parent: 'reflection', status: 'waiting-input' },
+    ]);
+    const event = (minutesAgo: number) => ({ type: 'message_user', data: {}, timestamp: at(minutesAgo) });
+    await store.appendEvents('task', [{ seq: 1, event: event(120) }]);
+    await store.appendEvents('reflection', [{ seq: 1, event: event(30) }]);
+    await store.appendEvents('reflection-child', [{ seq: 1, event: event(2) }]);
+    const dashboard = new TaskDashboard(m as never, store);
+    const data = await dashboard.get(24, NOW);
+    const rows = data.timeline.lanes.flatMap((l) => l.rows);
+    expect(rows.map((r) => r.id)).toEqual(['reflection', 'task']);
+    expect(rows[0]).toMatchObject({ title: 'Discuss the review', reflectionOf, state: 'needs-input' });
+    expect(rows[0].spans).toEqual([[NOW - 30 * 60_000, NOW - 25 * 60_000], [NOW - 5 * 60_000, NOW]]);
+    expect(rows[1]).toMatchObject({ state: 'idle', spans: [[NOW - 120 * 60_000, NOW - 115 * 60_000]] });
+    expect(rows[1]).not.toHaveProperty('reflectionOf');
+    expect(data.running.map((t) => t.id)).toEqual(['task']);
+    await dashboard.pause('task', NOW);
+    expect(m.order).toEqual(['reflection', 'reflection-child']);
+    expect((await dashboard.get(24, NOW)).paused.map((t) => t.id)).toEqual(['task']);
+  });
+
+  it.each([true, false])('shows stored reflections when the source exists: %s, even without source activity', async (sourceExists) => {
+    const reflectionOf = { id: 'stored-source', title: 'Original conversation' };
+    if (sourceExists) await store.write({ sessionId: reflectionOf.id, agentConfig: {}, messages: [] });
+    await store.write({ sessionId: 'stored-reflection', title: 'Follow-up thoughts', agentConfig: { reflectionOf }, messages: [] });
+    await store.appendEvents('stored-reflection', [{ seq: 1, event: { type: 'message_user', data: {}, timestamp: at(30) } }]);
+    const { timeline } = await new TaskDashboard(manager([]) as never, store).get(24, NOW);
+    expect(timeline.lanes.flatMap((l) => l.rows)).toEqual([
+      expect.objectContaining({ id: 'stored-reflection', title: 'Follow-up thoughts', reflectionOf, spans: [[NOW - 30 * 60_000, NOW - 25 * 60_000]] }),
+    ]);
+  });
+
   it('merges nearby buckets into spans', () => {
     expect(bucketSpans([10, 11, 13, 20, 13], 1)).toEqual([[10, 14], [20, 21]]);
     expect(bucketSpans([])).toEqual([]);
@@ -347,18 +386,20 @@ describe('timeline', () => {
 
     await store.write({ sessionId: 'task', agentConfig: { projectDirectory: worktree }, projectId: project.id, title: 'MMQ tuning', messages: [] });
     await store.write({ sessionId: 'sub', agentConfig: { parentSessionId: 'task', projectDirectory: worktree }, projectId: project.id, title: 'Bench', messages: [] });
+    await store.write({ sessionId: 'reflection', agentConfig: { reflectionOf: { id: 'sub', title: 'Bench' }, projectDirectory: worktree }, projectId: project.id, title: 'Discuss Bench', messages: [] });
     const event = (minutesAgo: number) => ({ type: 'tool_call', data: {}, timestamp: at(minutesAgo) });
     await store.appendEvents('task', [{ seq: 1, event: event(60) }, { seq: 2, event: event(52) }]);
     await store.appendEvents('sub', [{ seq: 1, event: event(45) }, { seq: 2, event: event(180) }]);
+    await store.appendEvents('reflection', [{ seq: 1, event: event(40) }]);
 
     const { timeline } = await new TaskDashboard(manager([]) as never, store).get(24, NOW);
     expect(timeline).toMatchObject({ from: NOW - 24 * 3_600_000, to: NOW, bucketMs: ACTIVITY_BUCKET_MS });
     expect(timeline.lanes).toHaveLength(1);
     const lane = timeline.lanes[0];
     expect(lane).toMatchObject({ projectId: project.id, name: 'Llama' });
-    expect(lane.rows.map((r) => r.id)).toEqual(['task']);
+    expect(lane.rows.map((r) => r.id)).toEqual(['reflection', 'task']);
     const bucket = (minutesAgo: number) => Math.floor((NOW - minutesAgo * 60_000) / ACTIVITY_BUCKET_MS) * ACTIVITY_BUCKET_MS;
-    expect(lane.rows[0].spans).toEqual([[bucket(180), bucket(180) + ACTIVITY_BUCKET_MS], [bucket(60), bucket(45) + ACTIVITY_BUCKET_MS]]);
+    expect(lane.rows[1].spans).toEqual([[bucket(180), bucket(180) + ACTIVITY_BUCKET_MS], [bucket(60), bucket(45) + ACTIVITY_BUCKET_MS]]);
     expect(lane.pushes).toEqual([expect.objectContaining({
       at: pushedAt * 1000, repo: 'llama', remote: 'origin', branch: 'feature/mmq', sha: 'b'.repeat(40), deleted: false, taskId: 'task', taskTitle: 'MMQ tuning',
     })]);
