@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -12,6 +12,19 @@ import { ChatSession } from '../../../src/sessions/ChatSession.js';
 import { endedMidTurn } from '../../../src/sessions/SessionManager.js';
 
 let testSynagentDir: string;
+const projectDirs: string[] = [];
+
+/** A project boundary keeps the enclosing checkout's guidance out of prompt fixtures. */
+function projectDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  projectDirs.push(dir);
+  mkdirSync(join(dir, '.git'));
+  return dir;
+}
+
+afterEach(() => {
+  for (const dir of projectDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 
 beforeAll(() => {
   testSynagentDir = mkdtempSync(join(tmpdir(), 'chat-session-synagent-'));
@@ -374,9 +387,8 @@ describe('ChatSession', () => {
 describe('ChatSession — AGENTS.md injection', () => {
   test('AGENTS.md in the project directory is appended to the system prompt', async () => {
     const fs = await import('fs');
-    const os = await import('os');
     const path = await import('path');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-agents-'));
+    const dir = projectDir('chat-agents-');
     fs.writeFileSync(
       path.join(dir, 'AGENTS.md'),
       '# Project Guidance\n\n## Commands\n- run `pnpm build` to build\n',
@@ -402,10 +414,7 @@ describe('ChatSession — AGENTS.md injection', () => {
   });
 
   test('no AGENTS.md and no notes file → base prompt untouched', async () => {
-    const fs = await import('fs');
-    const os = await import('os');
-    const path = await import('path');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-neither-'));
+    const dir = projectDir('chat-neither-');
     const executor = fakeExecutor();
     (executor as any).getSystemPrompt = vi.fn(() => 'BASE');
     (executor as any).setSystemPrompt = vi.fn();
@@ -548,9 +557,8 @@ describe('ChatSession — the notes tools', () => {
 describe('ChatSession — persistent notes injection', () => {
   test('project notes ride the system prompt each turn (condensation-proof)', async () => {
     const fs = await import('fs');
-    const os = await import('os');
     const path = await import('path');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-notes-'));
+    const dir = projectDir('chat-notes-');
     fs.mkdirSync(path.join(dir, '.synagent'), { recursive: true });
     fs.writeFileSync(
       path.join(dir, '.synagent', 'notes.md'),
@@ -583,10 +591,7 @@ describe('ChatSession — persistent notes injection', () => {
   });
 
   test('no notes file → base prompt untouched', async () => {
-    const fs = await import('fs');
-    const os = await import('os');
-    const path = await import('path');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-nonotes-'));
+    const dir = projectDir('chat-nonotes-');
     const executor = fakeExecutor();
     (executor as any).getSystemPrompt = vi.fn(() => 'BASE');
     (executor as any).setSystemPrompt = vi.fn();
@@ -1197,9 +1202,8 @@ describe('ChatSession — mid-turn durability', () => {
 describe('ChatSession — notes and AGENTS.md together', () => {
   test('both are injected, once each, without stacking across turns', async () => {
     const fs = await import('fs');
-    const os = await import('os');
     const path = await import('path');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-both-'));
+    const dir = projectDir('chat-both-');
     fs.mkdirSync(path.join(dir, '.synagent'), { recursive: true });
     fs.writeFileSync(path.join(dir, '.synagent', 'notes.md'), '## Constraints\n- never force push\n');
     fs.writeFileSync(path.join(dir, 'AGENTS.md'), '# Guidance\n- use pnpm\n');
@@ -1227,9 +1231,8 @@ describe('ChatSession — notes and AGENTS.md together', () => {
 
   test('deleting AGENTS.md mid-session drops its block but keeps the notes', async () => {
     const fs = await import('fs');
-    const os = await import('os');
     const path = await import('path');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-drop-'));
+    const dir = projectDir('chat-drop-');
     fs.mkdirSync(path.join(dir, '.synagent'), { recursive: true });
     fs.writeFileSync(path.join(dir, '.synagent', 'notes.md'), '## Constraints\n- keep me\n');
     fs.writeFileSync(path.join(dir, 'AGENTS.md'), '# Guidance\n- transient\n');
@@ -1255,9 +1258,8 @@ describe('ChatSession — notes and AGENTS.md together', () => {
 describe('ChatSession — AGENTS.md size cap', () => {
   test('an oversized AGENTS.md is truncated in the prompt, with a pointer to the file', async () => {
     const fs = await import('fs');
-    const os = await import('os');
     const path = await import('path');
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-big-'));
+    const dir = projectDir('chat-big-');
     // The project writes this file, not us, so its size is not ours to control
     // — and it is re-charged to the context window on every single turn.
     fs.writeFileSync(path.join(dir, 'AGENTS.md'), `# Guidance\n${'x'.repeat(40_000)}`);

@@ -10,6 +10,7 @@ const dirs: string[] = [];
 function project(files: Record<string, string>): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coding-guidance-'));
   dirs.push(dir);
+  fs.mkdirSync(path.join(dir, '.git'));
   for (const [name, text] of Object.entries(files)) {
     fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
     fs.writeFileSync(path.join(dir, name), text);
