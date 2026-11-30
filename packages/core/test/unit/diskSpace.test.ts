@@ -102,6 +102,15 @@ afterEach(async () => {
 });
 
 describe('what may be reclaimed', () => {
+  test('an enclosing scratch tree does not make a watched workspace source disposable', async () => {
+    const nested = path.join(base, '.synagent', 'scratch', 'nested-workspace');
+    const source = await file(path.join(nested, 'src', 'main.ts'));
+    const scratch = await file(path.join(nested, '.synagent', 'scratch', 'run', 'data.bin'));
+    const ctx = { ...context(), roots: [base, nested] };
+    expect(await classifyReclaim(source, ctx)).toMatchObject({ ok: false, reason: expect.stringMatching(/not a build tree/) });
+    expect(await classifyReclaim(scratch, ctx)).toMatchObject({ ok: true, kind: 'scratch-logs' });
+  });
+
   test.each([
     ['.synagent/scratch/old-run', 'scratch-logs'],
     ['.synagent/artifacts/loom/panels-v1', 'work-artifacts'],

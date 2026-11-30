@@ -558,7 +558,9 @@ async function kindOf(real: string, isDirectory: boolean, ctx: ReclaimContext): 
     if (area === 'logs') return { ok: true, path: real, kind: 'scratch-logs', prune: rest.length === 0 };
     return no("Only ~/.synagent/logs is recoverable there; the rest of ~/.synagent is the harness's own state.");
   }
-  const parts = real.split(path.sep);
+  // Only classify scratch within a watched root, not an enclosing workspace's scratch tree.
+  const root = ctx.roots.filter((candidate) => isWithin(candidate, real)).sort((a, b) => b.length - a.length)[0];
+  const parts = path.relative(root, real).split(path.sep);
   const at = parts.lastIndexOf('.synagent');
   if (at >= 0) {
     const area = parts[at + 1];
