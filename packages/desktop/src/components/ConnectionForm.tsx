@@ -294,14 +294,16 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
   /**
    * `forTest`: a test with no new key typed sends the server's placeholder,
    * which it reads as the saved key. A save sends no key unless one was typed.
+   * Cleared fields are omitted from tests; only saves take null as "remove".
    */
   const buildTextConfig = (forTest: boolean): ConnectionConfig => {
     const info = providerInfo(formData.provider);
-    const positive = (n: number | undefined, min = 0) => (typeof n === 'number' && n > min ? n : unset);
+    const cleared = forTest ? undefined : unset;
+    const positive = (n: number | undefined, min = 0) => (typeof n === 'number' && n > min ? n : cleared);
     // A Base URL the form does not show is left out (an edit keeps the stored
     // one), except after a provider change, when the old provider's is removed.
     const providerChanged = !!connection && connection.provider !== formData.provider;
-    const baseUrl = info?.baseUrl ? formData.baseUrl : providerChanged ? unset : undefined;
+    const baseUrl = info?.baseUrl ? formData.baseUrl : providerChanged ? cleared : undefined;
     return withoutUndefined({
       id: connection ? formData.id || '' : '',
       name: formData.name || '',
@@ -314,8 +316,8 @@ const ConnectionForm: React.FC<ConnectionFormProps> = ({
       maxCompletionTokens: positive(formData.maxCompletionTokens),
       // 1 is sequential, the default.
       maxParallel: positive(formData.maxParallel, 1),
-      wireApi: formData.wireApi && info?.openaiFamily ? formData.wireApi : unset,
-      reasoningEffort: effort ?? unset,
+      wireApi: formData.wireApi && info?.openaiFamily ? formData.wireApi : cleared,
+      reasoningEffort: effort ?? cleared,
       retryPolicy: formData.retryPolicy,
       metadata: formData.metadata,
     });
