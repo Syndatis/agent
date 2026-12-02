@@ -34,7 +34,7 @@ const SystemPromptGenerator: React.FC<SystemPromptGeneratorProps> = ({
     error: null,
   });
 
-  // Generating runs an executor: Claude Code, Codex and deactivated
+  // Generating runs an executor: the coding agents and deactivated
   // connections cannot. The default native connection is picked first.
   const usable = useMemo(
     () => usableTextConnections(connections),

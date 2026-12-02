@@ -247,7 +247,7 @@ export class ServerClient {
 
   /**
    * Test a connection as configured: a model connection is sent a request; a
-   * Claude Code / Codex one is asked whether its CLI is signed in.
+   * coding-agent one is asked whether its agent is ready.
    */
   async testConnection(config: ConnectionConfig): Promise<ConnectionTestResult> {
     return this.api.testConnection(config);
@@ -534,7 +534,7 @@ export class ServerClient {
 
   /**
    * Move a chat to another connection, or change only its model and effort
-   * (no `connectionId`: the one change a Claude Code / Codex chat takes).
+   * (no `connectionId`: the one change a coding-agent chat takes).
    * `null` for model or effort puts it back to the default; a key left out is unchanged.
    */
   async switchConnection(
@@ -589,7 +589,7 @@ export class ServerClient {
     return this.api.getSessionEvent(id, seq);
   }
 
-  /** The models and efforts an executor offers (Claude Code, Codex), as the server's catalog has them. */
+  /** The models and efforts an executor offers (a coding agent), as the server's catalog has them. */
   async getExecutorModels(executor: TaskExecutor, connectionId?: string): Promise<ExecutorModelCatalog> {
     return this.api.getExecutorModels(executor, connectionId);
   }
@@ -715,7 +715,7 @@ export class ServerClient {
     return this.api.setDefaultNativeConnectionId(id);
   }
 
-  /** Whether a Claude Code / Codex connection is signed in, and its plan usage with `usage`. */
+  /** Whether a coding-agent connection is ready, and its plan usage with `usage` (Claude Code and Codex only). */
   async getAgentStatus(id: string, options: { usage?: boolean } = {}): Promise<AgentStatusReport> {
     return this.api.getAgentStatus(id, options);
   }

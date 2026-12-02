@@ -1,13 +1,15 @@
 /**
- * A Claude Code or Codex connection's sign-in: whether the CLI is found and
- * signed in, its plan usage, and signing it in from the editor.
+ * A coding-agent connection's status: whether the agent is found and ready,
+ * its plan usage and a sign-in from the editor, where the agent has them
+ * (Claude Code and Codex; Antigravity signs in with `agy` in a terminal, and
+ * Mistral Agents takes an API key).
  *
  * Signing in runs on the server (the CLI lives there). It hands back a link
  * to open and often a code to enter; this opens the link, shows the code and
  * waits for the login to leave `waiting`, cancelling it on the server when
  * the user cancels here.
  */
-import { agentName, type AgentLogin, type AgentStatusReport } from '@syndatis-agent/session-view';
+import { agentName, agentReportsUsage, agentSignsInHere, type AgentLogin, type AgentStatusReport } from '@syndatis-agent/session-view';
 import * as vscode from 'vscode';
 
 import type { ConnectionConfig } from '../api/types';
@@ -24,17 +26,20 @@ const LOGIN_TIMEOUT_MS = 10 * 60_000;
 export function describeAgentStatus(report: AgentStatusReport): string[] {
   const { auth, usage } = report;
   const lines: string[] = [];
+  // Mistral Agents runs in a Python helper (uv) and takes a key, not a sign-in.
+  const helper = auth.provider === 'mistral-agents';
   lines.push(
     auth.binary.found
-      ? `CLI: ${auth.binary.version ?? 'found'}${auth.binary.path ? ` (${auth.binary.path})` : ''}`
-      : `CLI not found${auth.binary.error ? `: ${auth.binary.error}` : ''}`,
+      ? `${helper ? 'Helper' : 'CLI'}: ${auth.binary.version ?? 'found'}${auth.binary.path ? ` (${auth.binary.path})` : ''}`
+      : `${helper ? 'Helper' : 'CLI'} not found${auth.binary.error ? `: ${auth.binary.error}` : ''}`,
   );
   if (auth.authenticated) {
     const account = auth.account;
     const who = [account?.email, account?.organization].filter(Boolean).join(', ');
-    lines.push(`Signed in${who ? ` as ${who}` : ''}${account?.plan ? ` · ${account.plan}` : ''}${account?.apiKeySource ? ` · key from ${account.apiKeySource}` : ''}`);
+    lines.push(`${helper ? 'API key available' : `Signed in${who ? ` as ${who}` : ''}`}${account?.plan ? ` · ${account.plan}` : ''}${account?.apiKeySource ? ` · key from ${account.apiKeySource}` : ''}`);
   } else {
-    lines.push(`Not signed in${auth.error ? `: ${auth.error}` : ''}`);
+    const why = auth.error ?? (auth.provider === 'antigravity' ? 'sign in with agy in a terminal on the server' : undefined);
+    lines.push(`${helper ? 'No API key' : 'Not signed in'}${why ? `: ${why}` : ''}`);
   }
   if (usage) {
     if (!usage.available) lines.push(`Usage: unavailable${usage.error ? ` (${usage.error})` : ''}`);
@@ -50,25 +55,28 @@ export async function showAgentStatus(link: ServerLink, connection: ConnectionCo
   const client = await link.requireClient();
   if (!client || !connection) return;
   if (!isCodingProvider(connection.provider)) {
-    vscode.window.showInformationMessage(`“${connection.name}” is not a Claude Code or Codex connection.`);
+    vscode.window.showInformationMessage(`“${connection.name}” is not a coding-agent connection.`);
     return;
   }
   const name = agentName(connection.provider);
   let report: AgentStatusReport;
   try {
     report = await vscode.window.withProgress(
-      { location: vscode.ProgressLocation.Notification, title: `Asking ${name} for its sign-in and usage…` },
-      () => client.getAgentStatus(connection.id, { usage: true }),
+      { location: vscode.ProgressLocation.Notification, title: `Asking ${name} for its status…` },
+      () => client.getAgentStatus(connection.id, { usage: agentReportsUsage(connection.provider) }),
     );
   } catch (err) {
     showError(`read the ${name} status`, err);
     return;
   }
-  const actions = report.login?.state === 'waiting'
-    ? ['Continue Signing In', 'Cancel Sign-in']
-    : report.auth.authenticated
-      ? ['Sign In Again']
-      : ['Sign In'];
+  // The server starts a sign-in for Claude Code and Codex only; the others have their own, said in the detail above.
+  const actions = !agentSignsInHere(connection.provider)
+    ? []
+    : report.login?.state === 'waiting'
+      ? ['Continue Signing In', 'Cancel Sign-in']
+      : report.auth.authenticated
+        ? ['Sign In Again']
+        : ['Sign In'];
   const pick = await vscode.window.showInformationMessage(
     `${name} · ${connection.name}`,
     { modal: true, detail: describeAgentStatus(report).join('\n') },

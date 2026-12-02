@@ -496,7 +496,7 @@ export const getDefaultNativeConnection = () => sharedClient.getDefaultNativeCon
 /** Choose a text connection as the native default, or pass null to clear it. */
 export const setDefaultNativeConnectionId = (id: string | null) => sharedClient.setDefaultNativeConnectionId(id);
 
-// ---- CLI connections (Claude Code, Codex): sign-in state, plan usage, login ----
+// ---- Agent connections (Claude Code, Codex, Antigravity, Mistral Agents): sign-in state, plan usage, login ----
 
 /** Whether a CLI connection is signed in, and its plan usage when `usage` is asked for. */
 export const getAgentStatus = (id: string, opts: { usage?: boolean } = {}) => sharedClient.getAgentStatus(id, opts);
@@ -626,7 +626,7 @@ export async function compactSession(id: string): Promise<{ ok: boolean; message
  *
  * Without a `connectionId` only the model and effort change, on the
  * connection the chat already has. That is the one change a chat on a CLI
- * connection (Claude Code, Codex) takes: it applies from its next turn.
+ * connection (a coding agent) takes: it applies from its next turn.
  */
 export const switchSessionConnection = (
   id: string,

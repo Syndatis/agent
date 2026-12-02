@@ -14,3 +14,17 @@ export type AgentLoginState = 'waiting' | 'succeeded' | 'failed' | 'cancelled';
 export interface AgentLogin { id: string; provider: CodingProvider; state: AgentLoginState;
   url?: string; code?: string; message?: string; startedAt: string; finishedAt?: string; error?: string }
 export interface AgentStatusReport { auth: AgentAuthStatus; usage?: AgentUsage; login?: AgentLogin }
+
+/**
+ * Whether the server can start this agent's sign-in from a client. Claude Code
+ * and Codex can; Antigravity keeps its own sign-in (run in a terminal on the
+ * server), and Mistral Agents takes an API key instead of a sign-in.
+ */
+export function agentSignsInHere(provider: string | undefined): boolean {
+  return provider === 'claude-code' || provider === 'codex';
+}
+
+/** Whether the agent reports plan usage: Claude Code and Codex do, the other two do not. */
+export function agentReportsUsage(provider: string | undefined): boolean {
+  return provider === 'claude-code' || provider === 'codex';
+}

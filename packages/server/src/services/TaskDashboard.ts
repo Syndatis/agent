@@ -17,17 +17,19 @@ import path from 'node:path';
 
 import type { LLMExecutor } from '@syndatis-agent/core/classes/LLMExecutor';
 import { ConnectionService, FileService, getWorkspaceRegistry } from '@syndatis-agent/core/services';
-import type {
-  ChatGoal,
-  DashboardData,
-  DashboardSessionRef,
-  DashboardTask,
-  DashboardTimeline,
-  TaskPauseRecord,
-  TaskStatusReport,
-  TimelineLane,
-  TimelinePush,
-  TimelineRow,
+import {
+  agentName,
+  isCodingProvider,
+  type ChatGoal,
+  type DashboardData,
+  type DashboardSessionRef,
+  type DashboardTask,
+  type DashboardTimeline,
+  type TaskPauseRecord,
+  type TaskStatusReport,
+  type TimelineLane,
+  type TimelinePush,
+  type TimelineRow,
 } from '@syndatis-agent/session-view';
 
 import { bootIdentity } from '../server/boot.js';
@@ -127,13 +129,13 @@ const stamp = (value: string | number | undefined): string =>
 
 function kindOf(snapshot: SessionSnapshot): string {
   const meta = snapshot.metadata ?? {};
-  if (meta.externalProvider === 'codex' || meta.externalProvider === 'claude-code') return meta.externalProvider;
+  if (isCodingProvider(meta.externalProvider)) return meta.externalProvider;
   if (meta.coordinator === true) return 'coordinator';
   return snapshot.type;
 }
 
-const KIND_LABELS: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', chat: 'chat', workflow: 'workflow' };
-const kindLabel = (kind: string): string => KIND_LABELS[kind] ?? kind;
+const KIND_LABELS: Record<string, string> = { chat: 'chat', workflow: 'workflow' };
+const kindLabel = (kind: string): string => KIND_LABELS[kind] ?? (isCodingProvider(kind) ? agentName(kind) : kind);
 
 function lastAssistant(text: string | undefined): string {
   return text ? clip(text, 1200) : '';

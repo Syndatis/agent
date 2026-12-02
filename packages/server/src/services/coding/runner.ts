@@ -14,10 +14,12 @@ import { STOP_FEEDBACK_PREFIX } from '../../sessions/coding-goal.js';
 import { CODING_SKILL_INSTRUCTIONS, knowledgeMcpBridge, KNOWLEDGE_MCP_NAME, KNOWLEDGE_MCP_TOKEN_ENV, type KnowledgeMcpLease } from '../KnowledgeMcpBridge.js';
 import { todoWiderListsLine } from '../TodoService.js';
 
+import { runAntigravityAcp } from './antigravity-acp-run.js';
 import { codexConfigOverrides, runCodexAppServer, type CodexGoalStart, type CodexRunControl } from './codex-app-server-run.js';
 import { nextCronFire } from './cron.js';
 import { DEFAULT_CODING_MODELS } from './defaults.js';
 import { withClaudeKnowledge } from './knowledge.js';
+import { runMistralAgents } from './mistral-agents-run.js';
 import { withClaudeRepoSkillGate } from './repo-skills.js';
 import { CLAUDE_AGENT_TOOLS, defaultConnectionModel, isRecord, SUBAGENT_TODO_LINE, SubagentBriefing, withClaudeSubagents } from './subagents.js';
 import { CODEX_TODO_LINE, CodexPlanWatch, withClaudeTodo } from './todo.js';
@@ -262,8 +264,9 @@ export const CLAUDE_READ_ONLY_TOOLS: readonly string[] = ['Read', 'Glob', 'Grep'
  */
 export function codingGuidance(run: Pick<CodingRun, 'provider' | 'projectDirectory' | 'access'>): string {
   if (!run.projectDirectory) return '';
+  // Antigravity and Mistral Agents are sent every file: whether `agy` reads any of them itself is unverified, and a repeat costs less than a missing rule.
   const loadedNatively = run.provider === 'codex' ? ['AGENTS.md']
-    : run.access === 'workspace-write' ? CLAUDE_CODE_GUIDANCE_FILES : [];
+    : run.provider === 'claude-code' && run.access === 'workspace-write' ? CLAUDE_CODE_GUIDANCE_FILES : [];
   return renderProjectGuidance(run.projectDirectory, { loadedNatively }).text;
 }
 
@@ -276,6 +279,16 @@ export type CodingProviderRunner = (
   lease: CodingLease,
   askQuestion?: AskQuestion,
 ) => Promise<void>;
+
+/**
+ * The providers that run through a module of their own. Claude Code and Codex
+ * are handled inline in `createCodingRunner`; these two never fall through to
+ * it, so a new provider can never be run as Claude Code by mistake.
+ */
+const BUILTIN_PROVIDER_RUNNERS: Partial<Record<CodingRun['provider'], CodingProviderRunner>> = {
+  antigravity: runAntigravityAcp,
+  'mistral-agents': runMistralAgents,
+};
 
 /**
  * The runner: it issues the run's lease on the knowledge bridge, puts the
@@ -311,8 +324,9 @@ export function createCodingRunner(providers: Partial<Record<CodingRun['provider
     const subagentInstructions = [rules, guidance, knowledge.instructions, ...(run.todo ? [SUBAGENT_TODO_LINE] : [])].filter(Boolean).join('\n\n');
     const lease: CodingLease = { ...knowledge, instructions, subagentInstructions, ...(developerInstructions ? { developerInstructions } : {}) };
     try {
-      const provider = providers[run.provider];
+      const provider = providers[run.provider] ?? BUILTIN_PROVIDER_RUNNERS[run.provider];
       if (provider) return await provider(run, emit, permission, signal, lease, askQuestion);
+      if (run.provider !== 'codex' && run.provider !== 'claude-code') throw new Error(`No runner for the ${run.provider} provider.`);
       if (run.provider === 'codex') {
         // The app-server unless told otherwise: it is what lets a goal be
         // changed mid-run and a message steer the running turn

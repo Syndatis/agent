@@ -15,7 +15,7 @@ import { isAgentProvider, isConnectionActive } from '@syndatis-agent/core/types/
 import type { ExecutionSettings, TaskExecutor } from '@syndatis-agent/session-view';
 import React, { useEffect, useRef, useState } from 'react';
 
-import { agentName, isAbsolutePath } from '../lib/agent-labels';
+import { agentRuns, isAbsolutePath } from '../lib/agent-labels';
 import type {
   ConnectionConfig,
   McpServerConfig,
@@ -210,8 +210,8 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
         loadedOnce.current = true;
         // The project and task the user picked survive a reload, if they still exist.
         setScope((current) => resolveScopeSelection(projs, reload ? current : initialScope ?? readRememberedScope()));
-        // The starred connection first; a starred Claude Code or Codex
-        // connection makes a new chat run that CLI. After a reload the chosen
+        // The starred connection first; a starred agent connection
+        // makes a new chat run that agent. After a reload the chosen
         // connection stays, unless it was deactivated or removed meanwhile.
         const keep = reload ? !connectionId || active.some((c) => c.id === connectionId) : !!connectionId;
         const first = keep ? undefined : active.find((c) => c.id === starred) ?? active[0] ?? (reload ? undefined : cs[0]);
@@ -243,7 +243,7 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialScope]);
 
-  /** The chosen connection when it is a Claude Code or Codex connection of the chosen executor. */
+  /** The chosen connection when it is an agent connection of the chosen executor. */
   const agentConnection = connections.find(
     (c) => c.id === connectionId && isAgentProvider(c.provider) && c.provider === executor,
   );
@@ -923,7 +923,7 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
           </span>
         </div>
         <p className={styles.typeHint}>
-          This chat runs the {agentName(agentConnection.provider)} CLI, which brings its own tools, so there is no persona,
+          This chat runs {agentRuns(agentConnection.provider)}, which brings its own tools, so there is no persona,
           MCP server, plugin or workflow to pick. It {agentConnection.metadata?.access === 'read-only' ? 'is read-only' : 'may change files in its working directory'};
           that is set on the connection. Shared knowledge is connected automatically.
         </p>

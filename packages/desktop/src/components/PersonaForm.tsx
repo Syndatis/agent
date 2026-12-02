@@ -296,7 +296,7 @@ const PersonaForm: React.FC<PersonaFormProps> = ({
               id="connectionId"
               value={formData.connectionId || ''}
               onChange={(v) => handleInputChange('connectionId', v)}
-              // A persona needs an executor: CLI connections (Claude Code, Codex) are not offered.
+              // A persona needs an executor: agent connections (Claude Code, Codex, Antigravity, Mistral Agents) are not offered.
               // One already pinned stays listed, so the form shows what is saved.
               options={connections.filter((c) => isTextConnection(c) || c.id === formData.connectionId).map((c) => ({ value: c.id, label: `${c.name} (${c.provider})${isTextConnection(c) ? '' : ' — CLI, cannot run a persona'}${isConnectionActive(c) ? '' : ' — inactive'}` }))}
               placeholder="Select a connection"

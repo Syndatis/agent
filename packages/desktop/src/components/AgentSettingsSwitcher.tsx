@@ -1,12 +1,12 @@
 /**
- * Change the model and effort of a chat that runs a CLI (Claude Code, Codex).
- * The chat keeps its CLI session and its connection; the server applies the
- * change from the chat's next turn.
+ * Change the model and effort of a chat that runs a coding agent (Claude Code,
+ * Codex, Antigravity, Mistral Agents). The chat keeps its session and its
+ * connection; the server applies the change from the chat's next turn.
  */
 import type { ExecutorModelCatalog } from '@syndatis-agent/session-view';
 import React, { useState } from 'react';
 
-import { agentName, effortLabel } from '../lib/agent-labels';
+import { agentDefaultLabel, agentName, effortLabel } from '../lib/agent-labels';
 import { switchSessionConnection } from '../lib/api';
 import { errorText } from '../lib/error-text';
 
@@ -25,7 +25,7 @@ interface Props {
   /** What the chat runs on now. */
   model?: string;
   effort?: string;
-  /** The CLI's own models and efforts; null while they load. */
+  /** The agent's own models and efforts; null while they load. */
   catalog: ExecutorModelCatalog | null;
   running: boolean;
   onChanged: (settings: AgentSettings) => void;
@@ -84,7 +84,7 @@ export default function AgentSettingsSwitcher({ sessionId, provider, model, effo
       <label>
         Model
         <select value={isCustom ? CUSTOM_MODEL : nextModel} onChange={(e) => pickModel(e.target.value)} disabled={busy}>
-          <option value="">{catalog ? 'CLI default' : 'Loading models…'}</option>
+          <option value="">{catalog ? agentDefaultLabel(provider) : 'Loading models…'}</option>
           {model && !listed(model) && <option value={model}>{model} (current)</option>}
           {catalog?.models.map((m) => (
             <option key={m.id} value={m.id}>{m.name}{m.id === model ? ' (current)' : ''}</option>

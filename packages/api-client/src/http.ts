@@ -281,7 +281,7 @@ export class SyndatisClient<R extends ClientRecords = WireRecords> {
     return this.request('/api/connections/default-native', { method: 'PUT', body: json({ id }) });
   }
 
-  /** Whether a CLI connection (Claude Code, Codex) is signed in, and its plan usage when `usage` is asked for. */
+  /** Whether a coding-agent connection is ready (signed in, or has its key), and its plan usage when `usage` is asked for (Claude Code and Codex report it). */
   async getAgentStatus(id: string, options: { usage?: boolean } = {}): Promise<AgentStatusReport> {
     return this.request(`/api/connections/${segment(id)}/agent${options.usage ? '?usage=1' : ''}`);
   }
@@ -417,7 +417,7 @@ export class SyndatisClient<R extends ClientRecords = WireRecords> {
     return (await this.request<{ plugins: NativePluginManifest[] }>('/api/plugins')).plugins;
   }
 
-  /** The models and efforts a CLI offers (Claude Code, Codex), or the native executor's. */
+  /** The models and efforts a coding agent offers (Claude Code, Codex, Antigravity, Mistral Agents), or the native executor's. */
   async getExecutorModels(executor: TaskExecutor, connectionId?: string): Promise<ExecutorModelCatalog> {
     return this.request(`/api/executors/${segment(executor)}/models${query({ connectionId })}`);
   }
@@ -581,7 +581,7 @@ export class SyndatisClient<R extends ClientRecords = WireRecords> {
    *
    * Without a `connectionId` only the model and effort change, on the
    * connection the chat already has: the one change a chat on a CLI
-   * connection (Claude Code, Codex) takes, from its next turn.
+   * connection (a coding agent) takes, from its next turn.
    */
   async switchSessionConnection(
     id: string,

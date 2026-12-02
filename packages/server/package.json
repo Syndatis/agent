@@ -80,6 +80,8 @@
   "files": [
     "dist",
     "public",
+    "python",
+    "!**/__pycache__",
     "!**/*.map",
     "!**/*.tsbuildinfo"
   ]

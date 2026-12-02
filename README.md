@@ -5,7 +5,8 @@ holds your chats, workflows and agent sessions; a web and desktop app, an
 Android app, a VS Code extension and a terminal CLI all work against it. It runs
 with hosted models (OpenAI, Anthropic, Gemini, Mistral, OpenRouter) and local
 ones (llama.cpp, LM Studio, Ollama, any OpenAI-compatible endpoint), and it can
-drive Claude Code and Codex through their own CLIs.
+drive Claude Code, Codex, Antigravity and Mistral's Agents SDK through their own
+CLIs and SDKs.
 
 It is for developers who want agents that work in their own checkouts, on their
 own models, with transcripts, knowledge and plans kept on their own machine.
@@ -26,9 +27,11 @@ Website: [website/index.html](website/index.html)
 - **Personas and subagents.** Coder, reviewer, researcher, planner,
   orchestrator and more, each a JSON file plus a prompt. A chat can delegate to
   one persona or run several read-only assignments at once.
-- **Claude Code and Codex.** A chat can be a Claude Code or Codex session, or
-  hand work to one; the two can also start each other. They share the same
-  knowledge base, TODO lists and files as native agents.
+- **Claude Code, Codex, Antigravity and Mistral Agents.** A chat can be a session of
+  any of them. A chat can also hand work to Claude Code or Codex, and those two can
+  start each other. All four share the knowledge base and TODO lists of native
+  agents. Antigravity (the `agy` CLI) and Mistral Agents run under their vendors'
+  terms: see [docs/workspace-coordination.md](docs/workspace-coordination.md).
 - **Projects, tasks and a dashboard.** File sessions under projects and tasks,
   see every running task in one place, pause and resume them, ask for a status
   report, and talk to a coordinator chat that can launch and steer sessions.
@@ -60,7 +63,8 @@ Website: [website/index.html](website/index.html)
   Android targets. See `CLAUDE.md` and [docs/mobile-release.md](docs/mobile-release.md).
 - Optional: [Grizabella](docs/knowledge-base.md#installing-the-engine) for the
   knowledge base, the `codex` CLI for Codex sessions, a Claude subscription
-  for Claude Code sessions, Docker for the Python sandbox.
+  for Claude Code sessions, the `agy` CLI (signed in) for Antigravity sessions,
+  `uv` for Mistral Agents sessions, Docker for the Python sandbox.
 
 ## Quick start
 
@@ -132,7 +136,7 @@ when none answers.
 | Package | Purpose |
 | --- | --- |
 | [`packages/core`](packages/core) | Executors for each provider, agents, the workflow engine, personas, native tool plugins, the MCP client, knowledge base, TODO store and rules |
-| [`packages/server`](packages/server) | Express server: the REST + SSE API, sessions, Claude Code / Codex runners, hosting of the web app |
+| [`packages/server`](packages/server) | Express server: the REST + SSE API, sessions, coding-agent runners (Claude Code, Codex, Antigravity, Mistral Agents), hosting of the web app |
 | [`packages/api-client`](packages/api-client) | HTTP and SSE primitives and wire types shared by every client |
 | [`packages/session-view`](packages/session-view) | The transcript projection every client renders |
 | [`packages/permissions`](packages/permissions) | Tool permission packs, rule matching and decision review |
@@ -224,7 +228,8 @@ shows a notice saying so.
 - **Tool permissions.** Permission packs can deny shell, delegation or file
   writes, and a decision model can hold risky calls for your approval. Rules
   match tool calls, not their effects on the system: they are a guard, not a
-  sandbox. Claude Code and Codex keep their own permission systems.
+  sandbox. Claude Code and Codex keep their own permission systems; Antigravity and
+  Mistral Agents ask through the session's approval form.
 - **Agent-written pages are sandboxed.** Deliverables and artifacts are served
   with `Content-Security-Policy: sandbox`, so their scripts cannot reach the
   API. Their links carry a token: anyone holding a link can open it.

@@ -9,7 +9,7 @@ working location; choosing one does not create or identify a project.
 
 1. Select a project under **Projects** in the sidebar (or **All projects**), inspect its tasks,
    and open any session to read the original transcript. The activity list combines
-   native chats, native workflows, Claude Code, and Codex.
+   native chats, native workflows, and the Claude Code, Codex, Antigravity, and Mistral Agents sessions.
    Every session header has a **Project dashboard** link back to its project's
    status, tasks, and activity. Project URLs (`?project=<id>`) preserve the
    selection on reload and when opened in another tab, including the mobile UI.
@@ -17,7 +17,7 @@ working location; choosing one does not create or identify a project.
    `blocked`, or `done`, a status note, and a next step. Older entries without a
    recorded status display **Not set**. Run completion never automatically changes
    task or project status.
-3. **New task** selects an executor (Syndatis, Claude Code, or Codex), project/task, absolute working
+3. **New task** selects an executor (Syndatis, Claude Code, Codex, Antigravity, or Mistral Agents), project/task, absolute working
    directory on the server, access policy for external executors, model, effort, and assignment.
    The session continues when the browser disconnects. Reopen it to see progress,
    stop execution, answer Claude permission requests, or send a follow-up.
@@ -161,11 +161,123 @@ References: [Codex non-interactive mode](https://developers.openai.com/codex/non
 [Codex Auto-review](https://developers.openai.com/codex/auto-review),
 [Claude permission modes](https://code.claude.com/docs/en/agent-sdk/permissions).
 
+### Antigravity
+
+An Antigravity chat drives Google's `agy` CLI through the Agent Client Protocol
+(`agy acp --process-per-session`, one process per run). Install `agy`, sign in once
+as the user the server runs as (`agy acp --login`, or start `agy` and sign in), and
+add an **Antigravity (subscription)** connection. The binary comes from `PATH`;
+`SYNDATIS_AGY_BIN` names another. Checked against `agy` 1.5.22.
+
+**Terms of use.** Clause 6 of Google's Antigravity Additional Terms (read
+2 December 2026; the page shows no effective date) allows third-party software to
+run the unmodified `agy` through its supported interfaces, ACP included. It bans
+using Antigravity credentials such as OAuth tokens in third-party software, using the
+harness as a raw model proxy for another agent loop, and sharing, pooling or reselling
+an entitlement across users. A violation can suspend Antigravity access (Google says
+it warns first and leaves the rest of the Google account alone). The integration is
+built to stay inside that:
+
+- The server only starts `agy`. It never reads what `agy` stores for its sign-in and
+  never handles a Google token. Signing in is done in `agy`.
+- The connection runs coding chats only. Personas, workflows, one-shot requests,
+  titles and delegations (`run_coding_agent`, the coordinator's launch tool) never
+  route through it.
+- It uses the signed-in account of the server's own user. Do not let other people
+  use that connection, and do not rotate accounts or fail over between them.
+- Tool permissions go to the session's approval form. `--dangerously-skip-permissions`
+  is never passed, and the agent's mode stays `default`. A read-only run refuses edits
+  and commands without asking.
+- A quota error ends the run with the message. Nothing retries it.
+
+Behaviour, as seen on the live CLI:
+
+- **Models.** The model and the thinking level are separate options (`low`, `medium`,
+  `high`, `xhigh`; there is no `max`). An id as `agy models` prints it, such as
+  `gemini-4-neon-high`, is split into the two. A value the CLI does not list is
+  reported in a notice and the CLI's default stays.
+- **Instructions.** Rules, knowledge instructions and the TODO protocol go in through
+  `_meta.antigravity.systemPrompt.append`. The standard `systemPrompt` field is
+  accepted but has no effect on `agy`. Without the `_meta` path they go ahead of the
+  first prompt.
+- **Knowledge tools.** The knowledge bridge is attached as an HTTP MCP server with a
+  bearer header, which `agy` supports only with `--process-per-session`.
+- **Queue and steer.** A steer is sent at once as a second prompt into the running
+  turn. `agy` answers the first prompt `end_turn` straight away and the steer at the
+  turn's real end, so the run waits for both and shows one result. A queued message
+  waits for the turn to end.
+- **Resume.** A later message resumes the CLI's own session (`session/resume`, else
+  `session/load` with the replay dropped). `session/close` does not destroy a session.
+- **Not offered.** Goals, plan-usage numbers and sign-in from the app. The status
+  panel shows the plan name `agy` reports about itself (for example Google AI Pro).
+
+`SYNDATIS_LIVE_AGY=1` turns on `antigravityLive.test.ts`, which runs a few real turns
+against the installed `agy` in a scratch directory. The normal suite never needs `agy`.
+
+### Mistral Agents
+
+A Mistral Agents chat runs Mistral's `mistralai-agents` SDK, which is Python only,
+through a small bridge of ours (`packages/server/python/mistral_agents_bridge.py`,
+a line-delimited JSON protocol documented at the top of that file). Put `uv` on the
+server's `PATH`: the first run has it fetch Python 3.12 and the SDK (about 90
+packages) into its cache, so that run needs the network and starts slowly. Add a
+**Mistral Agents (Studio)** connection with an API key (the server's
+`MISTRAL_API_KEY` is the fallback) and a model; the default is `mistral-large-4`.
+
+**Which allowance a run uses is not known.** The SDK signs in with an API key.
+Mistral's billing page says usage through third-party coding tools and harnesses
+counts toward the API allowance, and no page says what the Agents SDK draws. The
+status panel shows which key a run uses and claims nothing more. After a first run,
+check the usage page in the Mistral console.
+
+- **Tools.** The SDK gives an agent no file or shell tools without a sandbox, and its
+  cloud sandbox keeps files away from the project. The bridge declares core's
+  `fs_read`, `fs_search`, `fs_glob`, `fs_write`, `fs_edit` and `shell_exec` as SDK
+  client tools instead. The server runs each call in the project directory behind the
+  session's approval form: writes and commands ask, reads do not, and mutating calls
+  run one at a time. A read-only run gets the three reading tools. No Mistral sandbox
+  is used and `ALLOW_DANGEROUS_LOCAL_HOST` is never set.
+- **Knowledge tools.** The knowledge bridge is attached as a remote MCP server named
+  `syndatis_knowledge`; its header value reaches the SDK through an environment
+  variable, never an argument.
+- **Resume.** SDK sessions live in memory only, so the runner keeps its own
+  conversation id and saves the SDK's completed entries to
+  `~/.synagent/mistral-agents/conversations/<id>.jsonl` (`SYNDATIS_MISTRAL_AGENTS_DIR`
+  moves it). A later run replays them, up to 600,000 characters, starting at a user
+  message. Nothing deletes old conversation files yet.
+- **Between turns.** An interactive run keeps its bridge open for five minutes
+  (`SYNDATIS_MISTRAL_AGENTS_IDLE_MS`), about 200 MB while idle, because each new
+  start spends around five seconds importing the SDK. An unattended run ends three
+  seconds after its turn (`SYNDATIS_MISTRAL_AGENTS_GRACE_MS`). Stop sends the SDK an
+  interrupt and ends running commands. A turn is capped at 500 model calls.
+- **Environment.** `SYNDATIS_MISTRAL_AGENTS_CMD` replaces the whole bridge command
+  (a virtualenv you manage, with shell-style quoting) and `SYNDATIS_UV_BIN` names
+  another `uv`. The server's own secrets are removed from the bridge's environment,
+  and the SDK's usage telemetry and tracing stay off unless you set them.
+- **Network.** At session start the SDK makes an unauthenticated
+  `GET https://api.mistral.ai/v1/models` for its model catalogue.
+- **Not offered.** Goals, plan-usage numbers, sign-in from the app, and delegation
+  (`run_coding_agent` and the coordinator's launch tool offer Claude Code and Codex
+  only). Reasoning is saved with the conversation and not shown. The SDK reports no
+  token usage.
+
+`SYNDATIS_MISTRAL_BRIDGE_PYTHON=<python with mistralai-agents==1.1.0>` or
+`SYNDATIS_MISTRAL_BRIDGE_UV=1` turns on `mistralAgentsBridge.test.ts`, which runs the
+real bridge and SDK against a scripted model with no Mistral request.
+`SYNDATIS_LIVE_MISTRAL=1 MISTRAL_API_KEY=<key>` turns on `mistralAgentsLive.test.ts`,
+which runs five short real turns on `mistral-large-4` (a read-only read, a write the
+gate allows, a write it refuses, a knowledge-bridge tool call, and a resume that has to
+answer from the replayed conversation); it spends a few model calls on that key's
+account, and `SYNDATIS_LIVE_MISTRAL_DEBUG=<file>` appends each event with its time. It
+passed on 2 December 2026. The first start after a cold `uv` cache takes a minute or
+more while `uv` builds the environment; later starts take about five to twelve seconds.
+The normal suite needs neither Python, `uv` nor a key.
+
 ## Executor, model, and effort
 
 A shared selector appears in the workspace task dialog, regular session launcher,
-and mobile launcher. Choose **Syndatis**, **Claude Code (CC)**, or **Codex** before
-starting. Syndatis also selects a saved connection. Model and effort are optional
+and mobile launcher. Choose **Syndatis**, **Claude Code (CC)**, **Codex**, **Antigravity**,
+or **Mistral Agents** before starting. Syndatis also selects a saved connection. Model and effort are optional
 session overrides. New Codex tasks default to Sol (`gpt-6.2-sol`), and Claude Code
 tasks default to the catalog's Opus alias (`opus`, Opus 5.5). The server resolves and
 persists the model when creating the session, and returns `defaultModel` in the

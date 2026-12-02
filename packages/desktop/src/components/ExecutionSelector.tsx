@@ -1,5 +1,5 @@
 import { isAgentProvider } from '@syndatis-agent/core/types/connection';
-import type { ExecutionSettings, ExecutorModelCatalog, TaskExecutor } from '@syndatis-agent/session-view';
+import { CODING_PROVIDERS, type ExecutionSettings, type ExecutorModelCatalog, type TaskExecutor } from '@syndatis-agent/session-view';
 import React, { useEffect, useId, useState } from 'react';
 
 import { agentName, effortLabel } from '../lib/agent-labels';
@@ -27,9 +27,10 @@ function agentConnectionModelId(connections: ConnectionConfig[], connectionId: s
 
 /**
  * Executor, connection, model and effort for a new session. Executor and
- * connection are two views of one choice: a Claude Code or Codex connection
- * belongs to that executor, so the caller keeps them in step (choosing such a
- * connection switches the executor, and the other way round).
+ * connection are two views of one choice: a connection to a coding agent
+ * (Claude Code, Codex, Antigravity, Mistral Agents) belongs to that executor,
+ * so the caller keeps them in step (choosing such a connection switches the
+ * executor, and the other way round).
  */
 export default function ExecutionSelector({ executor, onExecutorChange, connections, connectionId, onConnectionChange, settings, onChange, disabled, nativeReason }: Props) {
   const id = useId();
@@ -62,7 +63,7 @@ export default function ExecutionSelector({ executor, onExecutorChange, connecti
   return <div className={styles.container}>
     <div className={styles.grid}>
       <label htmlFor={`${id}-executor`}>Executor<select id={`${id}-executor`} value={executor} disabled={disabled || !onExecutorChange} onChange={(e) => { reset(); onExecutorChange?.(e.target.value as TaskExecutor); }}>
-        <option value="syndatis">Syndatis</option><option value="claude-code">Claude Code (CC)</option><option value="codex">Codex</option>
+        <option value="syndatis">Syndatis</option>{CODING_PROVIDERS.map((provider) => <option key={provider} value={provider}>{provider === 'claude-code' ? 'Claude Code (CC)' : agentName(provider)}</option>)}
       </select></label>
       {(executor === 'syndatis' || agentConnections.length > 0) && <label htmlFor={`${id}-connection`}>Connection<select id={`${id}-connection`} value={executor === 'syndatis' || agentConnection ? connectionId : ''} disabled={disabled} onChange={(e) => { reset(); onConnectionChange(e.target.value); }}>
         {executor === 'syndatis'

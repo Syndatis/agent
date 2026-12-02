@@ -62,7 +62,7 @@ also carries:
   list has an element (as a drawer on a narrow pane, only when asked);
 - **Hide/Show reasoning** for every reasoning block at once;
 - **Actions…**: change the connection (a running turn is stopped and carries
-  on there), the model and effort of a Claude Code / Codex chat, the working
+  on there), the model and effort of a coding-agent chat, the working
   directory, browse the session's files, its deliverables, compact, rename,
   generate a title (chats only), move, delete.
 
@@ -133,8 +133,12 @@ listing for providers that support it, and connection / MCP test buttons.
 An `openai-compatible` connection's base URL field suggests LM Studio, Ollama,
 OpenRouter and Chutes, or takes the address of any server that speaks the
 OpenAI API.
-A Claude Code or Codex connection's menu has **Sign-in and Usage…**: whether
-the CLI is found and signed in, its plan usage, and signing it in.
+A coding-agent connection's menu (Claude Code, Codex, Antigravity, Mistral
+Agents) has **Sign-in and Usage…**: whether the agent is found and ready, and for
+Claude Code and Codex its plan usage and a sign-in. Antigravity signs in with
+`agy` in a terminal on the server; Mistral Agents takes an API key set on the
+connection (in the desktop app) or `MISTRAL_API_KEY` on the server.
+A chat's goal pill is there for native, Claude Code and Codex chats only.
 The server never sends saved secrets back: a connection's key field stays empty
 with "Saved key kept. Type a new key to replace it.", and an MCP server's saved
 environment and header values show as `(saved value, unchanged)`. Both are kept

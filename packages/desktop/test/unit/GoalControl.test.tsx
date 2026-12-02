@@ -82,4 +82,13 @@ describe('GoalControl', () => {
     expect(screen.queryByRole('button', { name: 'Abort' })).toBeNull();
     expect(screen.getByText(/Codex's own thread goal/)).toBeTruthy();
   });
+
+  test('shows nothing for Antigravity or Mistral Agents, which have no goal', () => {
+    for (const agent of ['antigravity', 'mistral-agents'] as const) {
+      const { container, unmount } = render(<GoalControl sessionId="s1" goal={null} onChange={vi.fn()} agent={agent} />);
+      expect(container.innerHTML).toBe('');
+      expect(screen.queryByRole('button')).toBeNull();
+      unmount();
+    }
+  });
 });

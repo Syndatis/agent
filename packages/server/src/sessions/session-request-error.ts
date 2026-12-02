@@ -1,5 +1,7 @@
 import { realpath, stat } from 'node:fs/promises';
 
+import { CODING_PROVIDERS, isCodingProvider } from '@syndatis-agent/session-view';
+
 /**
  * A request to start a session that the caller has to fix: a working
  * directory that is not there, an unknown project, a bad setting. Routes
@@ -63,10 +65,10 @@ const CODING_STRING_FIELDS = ['projectId', 'taskId', 'model', 'title'] as const;
  */
 export function codingRequestProblem(params: Record<string, unknown>): string | null {
   const { provider, projectDirectory, access } = params;
-  if (provider !== 'claude-code' && provider !== 'codex') {
+  if (!isCodingProvider(provider)) {
     return provider === undefined
-      ? 'A coding provider is required: claude-code or codex.'
-      : `Unknown coding provider '${String(provider)}': use claude-code or codex.`;
+      ? `A coding provider is required: ${CODING_PROVIDERS.join(', ')}.`
+      : `Unknown coding provider '${String(provider)}': use ${CODING_PROVIDERS.join(', ')}.`;
   }
   if (typeof projectDirectory !== 'string' || !projectDirectory.trim()) {
     return 'A working directory on the server is required (projectDirectory).';

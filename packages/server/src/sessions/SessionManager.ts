@@ -19,8 +19,8 @@ import { createRulesTools } from '@syndatis-agent/core/plugins/builtin/rules/ind
 import { getWorkspaceRegistry, ConnectionInactiveError, ConnectionService, PersonaService, settleWithin, WorkflowService  } from '@syndatis-agent/core/services';
 import { getHardwareQueueProvider } from '@syndatis-agent/core/services/hardware-queue';
 import { assignDelegate, createHostedTodoTools, getTodoHost, getTodoRun, releaseDelegateWork } from '@syndatis-agent/core/services/todo/index';
-import { isAgentProvider, isConnectionActive, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
-import type { CodingSessionParams } from '@syndatis-agent/session-view';
+import { describeAgentProvider, isAgentProvider, isConnectionActive, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
+import { CODING_PROVIDERS, isCodingProvider, type CodingSessionParams } from '@syndatis-agent/session-view';
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
@@ -180,15 +180,15 @@ export class SessionManager {
     let agentFallback: string | undefined;
     if (isAgentProvider(savedConnection.provider) && needsExecutorChat(params)) {
       const cli = savedConnection;
-      const cliName = cli.provider === 'codex' ? 'Codex' : 'Claude Code';
+      const cliName = isAgentProvider(cli.provider) ? describeAgentProvider(cli.provider) : 'a coding agent';
       const textId = await ConnectionService.getDefaultExecutorConnectionId();
       const text = textId ? await ConnectionService.getConnection(textId) : null;
       if (!textId || !text) {
         throw Object.assign(new Error(
-          `“${cli.name}” runs the ${cliName} CLI, which cannot run ${executorChatNeed(params)}, and there is no text connection to use instead. Add a text connection and star it.`,
+          `“${cli.name}” runs ${cliName}, which cannot run ${executorChatNeed(params)}, and there is no text connection to use instead. Add a text connection and star it.`,
         ), { status: 400 });
       }
-      agentFallback = `“${cli.name}” runs the ${cliName} CLI, which cannot run ${executorChatNeed(params)}. This chat runs on “${text.name}” instead.`;
+      agentFallback = `“${cli.name}” runs ${cliName}, which cannot run ${executorChatNeed(params)}. This chat runs on “${text.name}” instead.`;
       connectionId = textId;
       savedConnection = text;
     }
@@ -512,7 +512,7 @@ export class SessionManager {
     if (!history || !history.agentConfig) return null;
 
     const cfg = (history.agentConfig ?? {}) as Record<string, unknown>;
-    if (cfg.externalProvider === 'codex' || cfg.externalProvider === 'claude-code' || cfg.selfImprovement) return null;
+    if (isCodingProvider(cfg.externalProvider) || cfg.selfImprovement) return null;
     const connectionId = typeof cfg.connectionId === 'string' ? cfg.connectionId : undefined;
     if (!connectionId) return null;
 
@@ -1551,7 +1551,7 @@ export class SessionManager {
     if (!this.chatHistoryStore) throw new Error('Coding sessions require a history store.');
     // What the caller sent wrong is a SessionRequestError (400, the message
     // names the problem); a failure of ours stays a plain Error (500).
-    if (!['codex', 'claude-code'].includes(params.provider)) throw new SessionRequestError(`Unknown coding provider '${String(params.provider)}': use claude-code or codex.`);
+    if (!isCodingProvider(params.provider)) throw new SessionRequestError(`Unknown coding provider '${String(params.provider)}': use ${CODING_PROVIDERS.join(', ')}.`);
     if (!params.projectDirectory?.trim()) throw new SessionRequestError('A working directory on the server is required.');
     if (!path.isAbsolute(params.projectDirectory)) throw new SessionRequestError(`The working directory must be an absolute path on the server, not ${params.projectDirectory}.`);
     if (params.access !== undefined && !['read-only', 'workspace-write'].includes(params.access)) throw new SessionRequestError(`Invalid access '${String(params.access)}': use read-only or workspace-write.`);
@@ -1843,6 +1843,8 @@ export class SessionManager {
         await new Promise((resolve) => setTimeout(resolve, Math.min(2_000, Math.max(0, deadline - Date.now()))));
       }
       const { provider, access } = session.params;
+      // Delegation starts Claude Code and Codex only; a child of another provider is not one of its own.
+      if (provider !== 'claude-code' && provider !== 'codex') return { state: 'unknown' };
       if (session.status === 'running' || session.status === 'waiting-input') {
         return { state: 'running', provider, access, lastMessage: session.lastAssistantText() };
       }
@@ -1869,7 +1871,7 @@ export class SessionManager {
     if (!this.chatHistoryStore) return null;
     const history = await this.chatHistoryStore.getHistory(id);
     const config = history.agentConfig;
-    if (!config || !['codex', 'claude-code'].includes(String(config.externalProvider))) return null;
+    if (!config || !isCodingProvider(config.externalProvider)) return null;
     const session = new CodingSession(id, {
       ...(config as unknown as StoredCodingParams), title: history.title,
       provider: config.externalProvider as CodingSessionParams['provider'],

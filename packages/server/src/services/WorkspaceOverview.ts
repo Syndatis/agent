@@ -1,5 +1,5 @@
 import { getWorkspaceRegistry } from '@syndatis-agent/core/services';
-import type { WorkspaceActivity } from '@syndatis-agent/session-view';
+import { isCodingProvider, type WorkspaceActivity } from '@syndatis-agent/session-view';
 
 import type { SessionManager } from '../sessions/SessionManager.js';
 import type { SessionSnapshot } from '../sessions/types.js';
@@ -27,7 +27,7 @@ export function liveActivity(session: SessionSnapshot, lastText: string | undefi
   });
   return {
     id: session.id,
-    kind: meta.externalProvider === 'codex' || meta.externalProvider === 'claude-code' ? meta.externalProvider
+    kind: isCodingProvider(meta.externalProvider) ? meta.externalProvider
       : meta.coordinator ? 'coordinator' : session.type,
     title: session.title ?? previous?.title ?? session.id,
     ...scope, status: session.status, updatedAt: session.updatedAt,

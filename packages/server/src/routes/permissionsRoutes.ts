@@ -1,4 +1,5 @@
 import { ConnectionService } from '@syndatis-agent/core/services';
+import { isAgentProvider } from '@syndatis-agent/core/types/connection';
 import { permissionAssistantPrompt, validatePack, validateSettings } from '@syndatis-agent/permissions';
 import { Router } from 'express';
 
@@ -38,7 +39,7 @@ export function createPermissionsRouter(manager: Pick<SessionManager, 'createCha
     const connectionId = typeof req.body?.connectionId === 'string' ? req.body.connectionId : await ConnectionService.getDefaultExecutorConnectionId();
     if (!connectionId) { res.status(400).json({ error: 'Configure a native text connection for the permission assistant.' }); return; }
     const connection = await ConnectionService.getConnection(connectionId);
-    if (!connection || ['codex', 'claude-code'].includes(connection.provider)) { res.status(400).json({ error: 'The permission assistant needs a native text connection.' }); return; }
+    if (!connection || isAgentProvider(connection.provider)) { res.status(400).json({ error: 'The permission assistant needs a native text connection.' }); return; }
     const id = await manager.createChatSession({ connectionId, title: 'Permission assistant', systemPrompt: permissionAssistantPrompt(pack), nativePlugins: [], mcpServers: [], workflows: [] });
     res.status(201).json({ id });
   });

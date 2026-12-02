@@ -19,7 +19,7 @@ export interface SessionMeta {
 export type GoalView = NonNullable<ViewState['goal']>;
 
 export interface HeaderFacts {
-  /** A top-level chat: it can carry a goal (on Claude Code or Codex, the CLI's own /goal). */
+  /** A top-level chat: it can carry a goal (on Claude Code or Codex, the CLI's own /goal; never on Antigravity or Mistral Agents). */
   showGoal: boolean;
   /** The goal as the stream last reported it, else as the snapshot had it. */
   goal: GoalView | null;

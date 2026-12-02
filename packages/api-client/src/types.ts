@@ -389,7 +389,7 @@ export interface ConnectionModalities {
 
 /**
  * `POST /api/connections/test`: a model connection is sent a request; a
- * Claude Code or Codex connection is asked whether its CLI is signed in.
+ * coding-agent connection is asked whether its agent is ready.
  */
 export interface ConnectionTestResult {
   success: boolean;

@@ -56,6 +56,19 @@ test('launches with the selected task, provider, directory and read-only default
   expect(api.sendSessionMessage).toHaveBeenCalledWith('created', 'Review the parser');
 });
 
+test('launches Antigravity and Mistral Agents like the other agents, with a caption on each', async () => {
+  render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'New task' }));
+  fireEvent.change(screen.getByLabelText('Executor'), { target: { value: 'antigravity' } });
+  await screen.findByText(/Google's own Antigravity terms/);
+  fireEvent.change(screen.getByLabelText('Executor'), { target: { value: 'mistral-agents' } });
+  await screen.findByText(/Mistral's own terms/);
+  fireEvent.change(screen.getByLabelText('Working directory on server'), { target: { value: '/work/x' } });
+  fireEvent.change(screen.getByLabelText('Assignment'), { target: { value: 'Read the parser' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Launch task' }));
+  await waitFor(() => expect(api.createAgentSession).toHaveBeenCalledWith(expect.objectContaining({ type: 'coding', provider: 'mistral-agents', access: 'read-only' })));
+});
+
 test('the task launcher offers text connections only: a CLI one would start a CLI chat with the Syndatis tools ignored', async () => {
   vi.mocked(api.getConnections).mockResolvedValue([{ id: 'text', name: 'Text', provider: 'openai' }, { id: 'cc', name: 'My Claude', provider: 'claude-code' }] as never);
   render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" />);

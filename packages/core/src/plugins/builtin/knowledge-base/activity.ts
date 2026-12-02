@@ -37,7 +37,7 @@ const OUTCOMES = ['done', 'partial', 'failed', 'in-progress'];
 const ACTIVITY_DETAILS_MAX = 2_000;
 /** Entries one activity_query reads from the store: as many as a query with every scope returns. */
 const ACTIVITY_SCAN_LIMIT = 500;
-const SESSION_KINDS = ['chat', 'workflow', 'claude-code', 'codex', 'coordinator'];
+const SESSION_KINDS = ['chat', 'workflow', 'claude-code', 'codex', 'antigravity', 'mistral-agents', 'coordinator'];
 
 /** The project and task this session is filed under; General / Default outside one. */
 function whereAmI(): WorkspaceScope {

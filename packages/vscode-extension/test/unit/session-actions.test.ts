@@ -1,5 +1,6 @@
 /**
- * What a session offers: goal only on a top-level chat (on a CLI, its own /goal),
+ * What a session offers: goal only on a top-level chat (on Claude Code or Codex,
+ * its own /goal; never on Antigravity or Mistral Agents),
  * connection moves only off a CLI, model/effort only on one, resume only on a
  * workflow run that stopped short; and what a model change sends.
  */
@@ -35,6 +36,16 @@ describe('sessionCapabilities', () => {
     const caps = sessionCapabilities(sessionFacts(snap({}, { externalProvider: 'codex' })));
     expect(caps).toMatchObject({ goal: true, changeConnection: false, changeModel: true, workingDirectory: false, compact: false });
     expect(sessionCapabilities(sessionFacts(snap({}, { externalProvider: 'claude-code', parentSessionId: 'p' }))).goal).toBe(false);
+  });
+
+  it.each(['antigravity', 'mistral-agents'])('a %s chat changes model and effort, and has no goal', (externalProvider) => {
+    const facts = sessionFacts(snap({}, { externalProvider, projectDirectory: '/w' }));
+    expect(sessionCapabilities(facts)).toMatchObject({ goal: false, changeConnection: false, changeModel: true, workingDirectory: false, compact: false, browseFiles: true });
+    const commands = sessionActionItems(facts).map((i) => i.command);
+    expect(commands).not.toContain('syndatis.session.goal');
+    expect(commands).toContain('syndatis.session.changeModel');
+    const model = sessionActionItems(facts).find((i) => i.command === 'syndatis.session.changeModel');
+    expect(model?.description).toContain(externalProvider === 'antigravity' ? 'Antigravity' : 'Mistral Agents');
   });
 
   it('a workflow run is resumable unless it is going or completed', () => {
@@ -89,9 +100,18 @@ describe('goals', () => {
     expect(goalMoves({ state: 'on' }, 'codex')).toEqual(['edit', 'paused', 'realized', 'off']);
   });
 
-  it('tells a CLI provider from any other', () => {
+  it('offers an agent with no goal no move at all', () => {
+    for (const agent of ['antigravity', 'mistral-agents'] as const) {
+      expect(goalMoves(null, agent)).toEqual([]);
+      expect(goalMoves({ state: 'on' }, agent)).toEqual([]);
+    }
+  });
+
+  it('tells a coding provider from any other', () => {
     expect(isCodingProvider('claude-code')).toBe(true);
     expect(isCodingProvider('codex')).toBe(true);
+    expect(isCodingProvider('antigravity')).toBe(true);
+    expect(isCodingProvider('mistral-agents')).toBe(true);
     expect(isCodingProvider('openai')).toBe(false);
     expect(isCodingProvider(undefined)).toBe(false);
   });

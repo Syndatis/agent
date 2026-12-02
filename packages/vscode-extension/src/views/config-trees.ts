@@ -136,7 +136,7 @@ export function createConnectionsTree(link: ServerLink): ConfigTreeProvider<Conn
         isDefault ? 'connection.default' : 'connection.notdefault',
         active ? 'active' : 'inactive',
         text ? (isNative ? 'native' : 'notnative') : undefined,
-        // Claude Code / Codex: their sign-in and usage are on the menu.
+        // A coding-agent connection: its status (sign-in, usage where it has them) is on the menu.
         isCodingProvider(conn.provider) ? 'agent' : undefined,
       ].filter(Boolean).join(' ');
       item.command = {

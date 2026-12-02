@@ -374,7 +374,7 @@ function createConnectionsTestCommand(): Command {
       });
 
       if (result.auth) {
-        // A Claude Code / Codex connection: the server asked its CLI whether it is signed in.
+        // A coding-agent connection: the server asked the agent whether it is ready.
         testSpinner.stop();
         print(formatAgentStatus(id, { auth: result.auth }));
         if (!result.success) process.exitCode = 1;
@@ -494,7 +494,7 @@ async function resolveOnServer(client: ServerClient, ref: string): Promise<strin
 function createConnectionsDefaultCommand(): Command {
   return withServerOptions(
     new Command('default')
-      .description('Show or set the starred default: where new chats start (may be a Claude Code / Codex connection)')
+      .description('Show or set the starred default: where new chats start (may be a coding-agent connection)')
       .argument('[id]', 'connection id or name to star')
       .option('--clear', 'remove the star'),
   ).action(async (ref: string | undefined, options: ServerOptions & { clear?: boolean }) => {
@@ -544,7 +544,7 @@ function createConnectionsDefaultNativeCommand(): Command {
 }
 
 // ===============================================================================================
-// CLAUDE CODE / CODEX SIGN-IN (held by the server)
+// CODING-AGENT STATUS AND SIGN-IN (held by the server)
 // ===============================================================================================
 
 async function printAgentStatus(client: ServerClient, id: string, usage: boolean): Promise<void> {
@@ -554,7 +554,7 @@ async function printAgentStatus(client: ServerClient, id: string, usage: boolean
 function createConnectionsAgentStatusCommand(): Command {
   return withServerOptions(
     new Command('status')
-      .description('Whether a Claude Code / Codex connection is signed in, and its plan usage with --usage')
+      .description('Whether a coding-agent connection (Claude Code, Codex, Antigravity, Mistral Agents) is ready, and the plan usage of Claude Code / Codex with --usage')
       .argument('<id>', 'Connection ID')
       .option('-u, --usage', 'also read the plan usage'),
   ).action(async (id: string, options: ServerOptions & { usage?: boolean }) => {
@@ -565,7 +565,7 @@ function createConnectionsAgentStatusCommand(): Command {
 function createConnectionsLoginCommand(): Command {
   return withServerOptions(
     new Command('login')
-      .description('Sign a Claude Code / Codex connection in: prints the link (and code) to open, then waits')
+      .description('Sign a Claude Code / Codex connection in: prints the link (and code) to open, then waits (Antigravity signs in with agy in a terminal; Mistral Agents takes an API key)')
       .argument('<id>', 'Connection ID')
       .option('--timeout <seconds>', 'give up after this long', '600'),
   ).action(async (id: string, options: ServerOptions & { timeout?: string }) => {

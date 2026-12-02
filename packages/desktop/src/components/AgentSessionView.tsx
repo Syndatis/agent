@@ -37,6 +37,7 @@ import {
   type SessionAttachment,
   type TokenUsage,
   type ViewState as SharedViewState,
+  chatHasGoal,
   goalAgentOf,
   isCodingProvider,
   sessionKindLabel,
@@ -594,7 +595,7 @@ const QueuedStrip: React.FC<{ queued: QueuedMessage[]; onCancel: (id: string) =>
             ×
           </button>
         ) : (
-          <span className={styles.queuedLocked} title="Claude Code already has this message: it can no longer be taken back.">sent</span>
+          <span className={styles.queuedLocked} title="The agent already has this message: it can no longer be taken back.">sent</span>
         )}
       </div>
     ))}
@@ -1106,12 +1107,12 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   const [switchingConnection, setSwitchingConnection] = useState(false);
   // Where it was moved to, until the reloaded session says so itself.
   const [movedTo, setMovedTo] = useState<SwitchedConnection | null>(null);
-  // A chat that runs a CLI (Claude Code, Codex): its model and effort, changed from the bar.
+  // A chat that runs a coding agent (Claude Code, Codex, Antigravity, Mistral Agents): its model and effort, changed from the bar.
   const [changingAgentSettings, setChangingAgentSettings] = useState(false);
   const [agentSettings, setAgentSettings] = useState<AgentSettings | null>(null);
   const externalProvider = session?.metadata?.externalProvider;
   const agentProvider = typeof externalProvider === 'string' ? externalProvider : undefined;
-  // The CLI's own catalogue: it names the model in the bar and fills the pickers.
+  // The agent's own catalogue: it names the model in the bar and fills the pickers.
   const agentCatalog = useExecutorModels(agentProvider);
   useEffect(() => { setAgentSettings(null); setChangingAgentSettings(false); }, [sessionId]);
   const [showReasoning, setShowReasoning] = useShowReasoning();
@@ -1618,8 +1619,8 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
         {(session.type !== 'chat' || !!session.metadata?.externalProvider) && (
           <span className={`${styles.statusBadge} ${statusBadgeClass}`}>{effectiveStatus}</span>
         )}
-        {/* A top-level chat: native, or on Claude Code / Codex, whose goal is the CLI's own /goal. */}
-        {!dashboardChat && session.type === 'chat' && !session.metadata?.parentSessionId && (!session.metadata?.externalProvider || goalAgentOf(session.metadata)) && (
+        {/* A top-level chat: native, or on Claude Code / Codex, whose goal is the CLI's own /goal. Antigravity and Mistral Agents have none. */}
+        {!dashboardChat && session.type === 'chat' && !session.metadata?.parentSessionId && chatHasGoal(session.metadata) && (
           <GoalControl sessionId={session.id} goal={effectiveGoal} onChange={setGoalSet} agent={goalAgentOf(session.metadata)} />
         )}
         {/* Any session can be reflected on; a run cannot be nudged, but it can be read. */}

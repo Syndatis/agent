@@ -1,4 +1,4 @@
-import type { TaskExecutor } from '@syndatis-agent/session-view';
+import { isCodingProvider, type TaskExecutor } from '@syndatis-agent/session-view';
 import { Router } from 'express';
 
 import { getExecutorModels } from '../services/ExecutorModels.js';
@@ -10,7 +10,7 @@ export function createExecutorRouter(): Router {
   router.use(requireAuth);
   router.get('/:executor/models', async (req, res) => {
     const executor = req.params.executor as TaskExecutor;
-    if (!['syndatis', 'claude-code', 'codex'].includes(executor)) { res.status(400).json({ error: 'Unknown executor.' }); return; }
+    if (executor !== 'syndatis' && !isCodingProvider(executor)) { res.status(400).json({ error: 'Unknown executor.' }); return; }
     res.json(await getExecutorModels(executor, typeof req.query.connectionId === 'string' ? req.query.connectionId : undefined));
   });
   return router;

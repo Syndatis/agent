@@ -1,4 +1,4 @@
-import { goalDescription, goalMoves, type ChatGoal, type CodingProvider, type GoalMove, type GoalState } from '@syndatis-agent/session-view';
+import { codingAgentHasGoal, goalDescription, goalMoves, type ChatGoal, type CodingProvider, type GoalAgent, type GoalMove, type GoalState } from '@syndatis-agent/session-view';
 import React, { useEffect, useState } from 'react';
 
 import { setSessionGoal } from '../lib/api';
@@ -10,20 +10,27 @@ interface Props {
   goal: ChatGoal | null;
   /** The goal as the server now has it (the stream also reports it). */
   onChange: (goal: ChatGoal | null) => void;
-  /** A Claude Code or Codex chat: the goal is the CLI's own `/goal`. */
+  /** A Claude Code or Codex chat: the goal is the CLI's own `/goal`. Antigravity and Mistral Agents have no goal, so the control shows nothing for them. */
   agent?: CodingProvider;
 }
 
 const LABELS: Record<GoalState, string> = { on: 'on', paused: 'paused', aborted: 'aborted', realized: 'realized' };
 
-const PLACEHOLDERS: Record<CodingProvider | 'native', string> = {
+const PLACEHOLDERS: Record<GoalAgent | 'native', string> = {
   native: 'What this chat should achieve, and how you will know it has…',
   'claude-code': 'A condition a check can confirm from the transcript, such as "pnpm test passes"…',
   codex: 'What Codex should achieve, and how it will know it has…',
 };
 
 /** The goal pill in a top-level chat's header, and the panel that sets it. */
-export default function GoalControl({ sessionId, goal, onChange, agent }: Props) {
+export default function GoalControl(props: Props) {
+  // A chat on an agent with no goal gets no control at all; the panel's hooks stay below this early return.
+  const { agent } = props;
+  if (agent && !codingAgentHasGoal(agent)) return null;
+  return <GoalPanel {...props} agent={agent} />;
+}
+
+function GoalPanel({ sessionId, goal, onChange, agent }: Props & { agent?: GoalAgent }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState(goal?.text ?? '');
   const [saving, setSaving] = useState(false);

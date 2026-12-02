@@ -1,5 +1,5 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
-import type { AgentUsage, AgentUsageWindow, CodingProvider } from '@syndatis-agent/session-view';
+import { agentName, type AgentUsage, type AgentUsageWindow, type CodingProvider } from '@syndatis-agent/session-view';
 
 import { CodexAppServer } from './codex-app-server.js';
 
@@ -50,6 +50,10 @@ async function claudeUsage(): Promise<AgentUsage> {
 export function getAgentUsage(provider: CodingProvider): Promise<AgentUsage> {
   const hit = cache.get(provider);
   if (hit && hit.expires > Date.now()) return hit.result;
+  // Neither new agent reports plan usage to a client; asking Codex would be the wrong answer, not a fallback.
+  if (provider !== 'claude-code' && provider !== 'codex') {
+    return Promise.resolve({ provider, available: false, windows: [], error: `${agentName(provider)} does not report plan usage here.`, fetchedAt: new Date().toISOString() });
+  }
   const entry = { expires: Date.now() + 60_000, result: null as unknown as Promise<AgentUsage> };
   entry.result = (async () => {
     try {

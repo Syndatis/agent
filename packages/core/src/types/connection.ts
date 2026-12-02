@@ -47,7 +47,13 @@ export type ConnectionStrategy =
   /** Distribute requests across multiple connections for load balancing */
   | 'load-balance';
 
-export type AgentProvider = 'claude-code' | 'codex';
+/**
+ * Connections that drive a vendor's own agent (a subscription) rather than an
+ * executor of ours. Never an inference backend: `isTextConnection` leaves them
+ * out, so no persona, workflow or one-shot request can route through them.
+ * The same ids as session-view's `CODING_PROVIDERS`.
+ */
+export type AgentProvider = 'claude-code' | 'codex' | 'antigravity' | 'mistral-agents';
 export type LLMProvider = AgentProvider | 'openai' | 'mistral' | 'gemini' | 'anthropic' | 'openai-compatible';
 export type SpeechProvider = 'openai-stt' | 'openai-tts' | 'google-stt' | 'google-tts' | 'gemini-stt' | 'gemini-tts' | 'faster-whisper';
 export type Provider = LLMProvider | SpeechProvider;
@@ -56,7 +62,7 @@ export type Provider = LLMProvider | SpeechProvider;
 export type WireApi = 'chat' | 'responses';
 
 export function isLLMProvider(provider: Provider) {
-  return new Set(['claude-code', 'codex', 'openai', 'mistral', 'gemini', 'anthropic', 'openai-compatible']).has(provider);
+  return new Set(['claude-code', 'codex', 'antigravity', 'mistral-agents', 'openai', 'mistral', 'gemini', 'anthropic', 'openai-compatible']).has(provider);
 }
 
 /**
@@ -187,8 +193,26 @@ export function isConnectionActive(connection: Pick<ConnectionConfig, 'active'> 
   return !!connection && connection.active !== false;
 }
 
+/** How the user knows each agent, and what it is ("the Codex CLI", "the Mistral Agents SDK"). */
+const AGENT_PROVIDER_NAMES: Record<AgentProvider, { label: string; what: string }> = {
+  'claude-code': { label: 'Claude Code', what: 'the Claude Code CLI' },
+  codex: { label: 'Codex', what: 'the Codex CLI' },
+  antigravity: { label: 'Antigravity', what: 'the Antigravity CLI' },
+  'mistral-agents': { label: 'Mistral Agents', what: 'the Mistral Agents SDK' },
+};
+
+/** "Codex", "Antigravity": the agent a connection drives, for messages. */
+export function agentProviderLabel(provider: AgentProvider): string {
+  return AGENT_PROVIDER_NAMES[provider].label;
+}
+
+/** "the Codex CLI", "the Mistral Agents SDK": what a connection runs, for messages. */
+export function describeAgentProvider(provider: AgentProvider): string {
+  return AGENT_PROVIDER_NAMES[provider].what;
+}
+
 export function isAgentProvider(provider: Provider | string | undefined): provider is AgentProvider {
-  return provider === 'claude-code' || provider === 'codex';
+  return provider === 'claude-code' || provider === 'codex' || provider === 'antigravity' || provider === 'mistral-agents';
 }
 
 /**

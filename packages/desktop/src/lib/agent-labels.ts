@@ -1,6 +1,12 @@
-import { agentName, effortLabel, type ExecutorModelCatalog } from '@syndatis-agent/session-view';
+import { describeAgentProvider, isAgentProvider } from '@syndatis-agent/core/types/connection';
+import { agentDefaultLabel, agentName, effortLabel, type ExecutorModelCatalog } from '@syndatis-agent/session-view';
 
-export { agentName, effortLabel };
+export { agentDefaultLabel, agentName, effortLabel };
+
+/** "the Codex CLI", "the Mistral Agents SDK": what a connection runs, for a sentence. */
+export function agentRuns(provider: string | undefined): string {
+  return isAgentProvider(provider) ? describeAgentProvider(provider) : 'a coding agent';
+}
 
 /** A model's name from the CLI's catalogue, else its id. */
 export function modelLabel(catalog: ExecutorModelCatalog | null | undefined, model: string | undefined): string | undefined {

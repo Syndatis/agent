@@ -82,7 +82,7 @@ test('a directory the server may not open is refused, not a server error', async
 
 test('an unknown provider, a bad access, an unknown project and a task of another project answer 400', async () => {
   registry.createProject({ name: 'Alpha' });
-  expect((await post({ provider: 'gemini' }).expect(400)).body.error).toBe("Unknown coding provider 'gemini': use claude-code or codex.");
+  expect((await post({ provider: 'gemini' }).expect(400)).body.error).toBe("Unknown coding provider 'gemini': use claude-code, codex, antigravity, mistral-agents.");
   expect((await post({ access: 'root' }).expect(400)).body.error).toBe("Invalid access 'root': use read-only or workspace-write.");
   expect((await post({ title: 7 }).expect(400)).body.error).toBe('title must be a string.');
   expect((await post({ projectId: 'no-such-project' }).expect(400)).body.error).toBe("No project 'no-such-project'.");
@@ -107,7 +107,7 @@ test('createCodingSession raises the refusals as SessionRequestError for its oth
 });
 
 test('codingRequestProblem names the field', () => {
-  expect(codingRequestProblem({ projectDirectory: '/x' })).toBe('A coding provider is required: claude-code or codex.');
+  expect(codingRequestProblem({ projectDirectory: '/x' })).toBe('A coding provider is required: claude-code, codex, antigravity, mistral-agents.');
   expect(codingRequestProblem({ provider: 'codex' })).toBe('A working directory on the server is required (projectDirectory).');
   expect(codingRequestProblem({ provider: 'claude-code', projectDirectory: '/x', model: 3 })).toBe('model must be a string.');
   expect(codingRequestProblem({ provider: 'claude-code', projectDirectory: '/x', access: 'read-only' })).toBeNull();

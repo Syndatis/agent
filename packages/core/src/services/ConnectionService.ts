@@ -11,7 +11,7 @@ import type {
   ConnectionModalities,
   RetryPolicy
 } from '../types/connection.js';
-import { isAgentProvider, isConnectionActive, isLLMProvider, isTextConnection, withCurrentProvider } from '../types/connection.js';
+import { describeAgentProvider, isAgentProvider, isConnectionActive, isLLMProvider, isTextConnection, withCurrentProvider } from '../types/connection.js';
 
 import { conflictError, invalidInput, notFoundError, withErrorContext } from './client-error.js';
 import {
@@ -57,7 +57,7 @@ export async function inactiveConnectionError(connectionId: string | undefined):
 export class AgentConnectionError extends Error {
   readonly status = 409;
   constructor(connection: ConnectionConfig) {
-    super(`“${connection.name}” runs the ${connection.provider === 'codex' ? 'Codex' : 'Claude Code'} CLI, so it cannot back a workflow state, a persona or a one-shot request. Pick a text connection for those.`);
+    super(`“${connection.name}” runs ${isAgentProvider(connection.provider) ? describeAgentProvider(connection.provider) : 'a coding agent'}, so it cannot back a workflow state, a persona or a one-shot request. Pick a text connection for those.`);
     this.name = 'AgentConnectionError';
   }
 }
@@ -830,7 +830,7 @@ export class ConnectionService {
       if (!isTextConnection(existing)) {
         throw new DefaultConnectionError(
           isAgentProvider(existing.provider)
-            ? `“${existing.name}” runs the ${existing.provider === 'codex' ? 'Codex' : 'Claude Code'} CLI, which cannot answer one-shot requests; pick a text connection as the native default.`
+            ? `“${existing.name}” runs ${describeAgentProvider(existing.provider)}, which cannot answer one-shot requests; pick a text connection as the native default.`
             : `“${existing.name}” is not a text connection; pick a text connection as the native default.`,
         );
       }

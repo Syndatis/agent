@@ -9,7 +9,7 @@
  * for one project when the page opens, and takes live states from the
  * dashboard the shell already polls.
  */
-import { shortPath, type DashboardData, type WorkStatus, type WorkspaceActivity } from '@syndatis-agent/session-view';
+import { CODING_PROVIDERS, shortPath, type DashboardData, type WorkStatus, type WorkspaceActivity } from '@syndatis-agent/session-view';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 
 import RecentArtifacts from '../components/RecentArtifacts';
@@ -147,7 +147,7 @@ const STATUS_LABELS: Record<string, string> = {
 /** A project's own status, as the desktop overview records it, and the pill colour that fits it. */
 const WORK_STATUS_LABELS: Record<WorkStatus, string> = { planned: 'Planned', active: 'Active', blocked: 'Blocked', done: 'Done' };
 const WORK_STATUS_PILL: Record<WorkStatus, string | undefined> = { planned: undefined, active: 'running', blocked: 'error', done: 'completed' };
-const KIND_ICONS: Record<string, string> ={ chat: '💬', coordinator: '🧭', workflow: '⚙', 'claude-code': '⌨', codex: '⌨' };
+const KIND_ICONS: Record<string, string> = { chat: '💬', coordinator: '🧭', workflow: '⚙', ...Object.fromEntries(CODING_PROVIDERS.map((provider) => [provider, '⌨'])) };
 const KIND_NAMES: Record<string, string> = { ...KIND_LABELS, coordinator: 'Coordinator' };
 /** Sessions a task shows before "Show more". */
 const FIRST_ROWS = 5;

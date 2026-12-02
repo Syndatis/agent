@@ -12,7 +12,7 @@ import { ConnectionConfig, isAgentProvider, isConnectionActive, isLLMProvider, i
 import React, { useState } from 'react';
 
 import { useBusyIds } from '../hooks/useBusyIds';
-import { agentName } from '../lib/agent-labels';
+import { agentDefaultLabel, agentName, agentRuns } from '../lib/agent-labels';
 import type { NativeDefault } from '../lib/api';
 
 import AgentConnectionStatus from './AgentConnectionStatus';
@@ -114,10 +114,8 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
   };
 
   const getProviderColor = (provider: string) => {
+    if (isAgentProvider(provider)) return styles.providerAgent;
     switch (provider.toLowerCase()) {
-      case 'claude-code':
-      case 'codex':
-        return styles.providerAgent;
       case 'openai':
         return styles.providerOpenAI;
       case 'anthropic':
@@ -179,7 +177,7 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
                       {(connection.model || isAgentProvider(connection.provider)) && (
                         <span className={styles.modelInfo}>
                           {isAgentProvider(connection.provider)
-                            ? [connection.model ?? 'CLI default model', connection.reasoningEffort].filter(Boolean).join(' · ')
+                            ? [connection.model ?? `${agentDefaultLabel(connection.provider)} model`, connection.reasoningEffort].filter(Boolean).join(' · ')
                             : connection.model}
                         </span>
                       )}
@@ -212,8 +210,8 @@ const ConnectionList: React.FC<ConnectionListProps> = ({
                       title={
                         isAgentProvider(connection.provider)
                           ? defaultConnectionId === connection.id
-                            ? `Default for new chats: they run the ${agentName(connection.provider)} CLI. Titles and progress updates use the default native connection (pin). Click to unset.`
-                            : `Set as the default for new chats, which then run the ${agentName(connection.provider)} CLI`
+                            ? `Default for new chats: they run ${agentRuns(connection.provider)}. Titles and progress updates use the default native connection (pin). Click to unset.`
+                            : `Set as the default for new chats, which then run ${agentRuns(connection.provider)}`
                           : defaultConnectionId === connection.id
                             ? 'Default for new chats (also used for titles & progress updates when no native default is pinned). Click to unset.'
                             : 'Set as the default for new chats'

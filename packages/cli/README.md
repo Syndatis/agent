@@ -38,7 +38,7 @@ gives an overview.
 | `deliverables [session\|recent]` | Files runs published, with their links. |
 | `artifacts` | Folders runs keep up to date: `list`, `files <id>`, `delete <id>`. |
 | `disk` | Disk space: status, `check`, `config`, `cleanup [device]`. |
-| `connections` | List, add, edit, test, duplicate, show, delete, `activate` / `deactivate`, `export` / `import`; `default`, `default-native`; `status` and `login` (Claude Code / Codex sign-in). |
+| `connections` | List, add, edit, test, duplicate, show, delete, `activate` / `deactivate`, `export` / `import`; `default`, `default-native`; `status` (any coding-agent connection) and `login` (Claude Code / Codex sign-in). |
 | `personas` | List, add, edit, duplicate, show, delete, `export` / `import`. |
 | `mcp` | MCP servers through the server: `list`, `show`, `add`, `edit`, `duplicate`, `delete`, `test`. |
 | `projects` | Projects and tasks: `list`, `add [--directory]`, `task add`, `archive`, `unarchive`, `dir` (default directory), `delete`. |

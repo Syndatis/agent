@@ -1336,6 +1336,16 @@ describe("AgentSessionView: the session's state comes from the shared model", ()
     expect(screen.getByRole('button', { name: /Goal · paused/ })).toBeTruthy();
   });
 
+  it.each([['claude-code', true], ['codex', true], ['antigravity', false], ['mistral-agents', false]] as const)('a %s chat offers a goal: %s', async (externalProvider, offered) => {
+    render(<AgentSessionView sessionId="sess-s" session={chat({ metadata: { externalProvider } })} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(!!screen.queryByRole('button', { name: /Set goal/ })).toBe(offered);
+    // The badge names the agent itself, never Claude Code by default.
+    const names = { 'claude-code': 'Claude Code', codex: 'Codex', antigravity: 'Antigravity', 'mistral-agents': 'Mistral Agents' };
+    expect(screen.getAllByText(names[externalProvider]).length).toBeGreaterThan(0);
+    if (externalProvider !== 'claude-code') expect(screen.queryByText('Claude Code')).toBeNull();
+  });
+
   it('shows the token count the shared model holds, in the header and the inspector', async () => {
     render(<AgentSessionView sessionId="sess-s" session={chat({ type: 'workflow', status: 'running' })} />);
     await act(async () => { await Promise.resolve(); });

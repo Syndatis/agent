@@ -14,7 +14,13 @@ export interface WorkStatusFields {
   nextStep?: string;
 }
 
-export type CodingProvider = 'claude-code' | 'codex';
+/**
+ * The coding agents a chat can drive instead of an executor. Core's
+ * `AgentProvider` (types/connection.ts) must list the same ids; a unit test
+ * compares them.
+ */
+export const CODING_PROVIDERS = ['claude-code', 'codex', 'antigravity', 'mistral-agents'] as const;
+export type CodingProvider = (typeof CODING_PROVIDERS)[number];
 export type TaskExecutor = 'syndatis' | CodingProvider;
 export interface ExecutionSettings {
   model?: string;
@@ -201,6 +207,19 @@ export interface ChatGoal {
   agent?: CodingProvider;
 }
 
+/** The coding agents with a goal of their own: Claude Code's `/goal` and Codex's thread goal. */
+export const GOAL_AGENTS = ['claude-code', 'codex'] as const;
+export type GoalAgent = (typeof GOAL_AGENTS)[number];
+
+/**
+ * Whether a coding agent has a goal. Antigravity and Mistral Agents have none,
+ * and a reminder loop of ours would be a second driver on a vendor's agent, so
+ * their chats offer no goal at all.
+ */
+export function codingAgentHasGoal(agent: unknown): agent is GoalAgent {
+  return typeof agent === 'string' && (GOAL_AGENTS as readonly string[]).includes(agent);
+}
+
 /** A change to a goal: `start` and `edit` ask for its text, `off` clears it. */
 export type GoalMove = 'start' | 'edit' | GoalState | 'off';
 
@@ -213,6 +232,7 @@ export type GoalMove = 'start' | 'edit' | GoalState | 'off';
  * cleared.
  */
 export function goalMoves(goal: Pick<ChatGoal, 'state'> | null, agent?: CodingProvider): GoalMove[] {
+  if (agent && !codingAgentHasGoal(agent)) return [];
   if (!goal) return ['start'];
   if (agent === 'claude-code') return goal.state === 'on' ? ['edit', 'off'] : ['on', 'off'];
   const abort: GoalMove[] = agent === 'codex' ? [] : ['aborted'];
@@ -228,6 +248,7 @@ export function goalMoves(goal: Pick<ChatGoal, 'state'> | null, agent?: CodingPr
 
 /** What a goal does on this kind of chat, in one sentence for a goal panel. */
 export function goalDescription(agent?: CodingProvider): string {
+  if (agent && !codingAgentHasGoal(agent)) return `${agentName(agent)} has no goal to set.`;
   if (agent === 'claude-code') {
     return 'Sent to Claude Code as /goal: after each turn a check of the condition decides whether it may stop, and the goal ends itself once the check passes. Clear sends /goal clear.';
   }
@@ -242,20 +263,41 @@ export function goalStateLabel(goal: Pick<ChatGoal, 'state' | 'stoppedAt'>): str
   return goal.state === 'on' && goal.stoppedAt ? 'on hold' : goal.state;
 }
 
-/** Whether a provider name is one of the coding CLIs (Claude Code, Codex). */
+/** Whether a provider name is one of the coding agents (Claude Code, Codex, Antigravity, Mistral Agents). */
 export function isCodingProvider(provider: unknown): provider is CodingProvider {
-  return provider === 'claude-code' || provider === 'codex';
+  return typeof provider === 'string' && (CODING_PROVIDERS as readonly string[]).includes(provider);
 }
 
-/** The CLI whose `/goal` a chat's goal goes through, from its snapshot metadata; undefined for a native chat. */
-export function goalAgentOf(metadata: Record<string, unknown> | undefined): CodingProvider | undefined {
+/**
+ * The CLI whose `/goal` a chat's goal goes through, from its snapshot metadata;
+ * undefined for a native chat and for an agent with no goal (use
+ * `isCodingProvider` on `externalProvider` to find the agent itself).
+ */
+export function goalAgentOf(metadata: Record<string, unknown> | undefined): GoalAgent | undefined {
   const provider = metadata?.externalProvider;
-  return isCodingProvider(provider) ? provider : undefined;
+  return codingAgentHasGoal(provider) ? provider : undefined;
+}
+
+/** Whether a chat can carry a goal: a native chat (no external provider) or an agent that has one. */
+export function chatHasGoal(metadata: Record<string, unknown> | undefined): boolean {
+  const provider = metadata?.externalProvider;
+  return !provider || codingAgentHasGoal(provider);
 }
 
 /** The CLI behind an agent connection, as the user knows it. */
 export function agentName(provider: string | undefined): string {
-  return provider === 'claude-code' ? 'Claude Code' : provider === 'codex' ? 'Codex' : provider ?? '';
+  switch (provider) {
+    case 'claude-code': return 'Claude Code';
+    case 'codex': return 'Codex';
+    case 'antigravity': return 'Antigravity';
+    case 'mistral-agents': return 'Mistral Agents';
+    default: return provider ?? '';
+  }
+}
+
+/** What a model picker calls the agent's own choice: a CLI picks its model itself, the Mistral Agents SDK has a default. */
+export function agentDefaultLabel(provider: string | undefined): string {
+  return provider === 'mistral-agents' ? 'Agent default' : 'CLI default';
 }
 
 /** An effort level as the pickers name it. */

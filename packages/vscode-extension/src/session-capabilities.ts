@@ -5,7 +5,7 @@
  *
  * No `vscode` or DOM import: the webview bundle imports this too.
  */
-import { isCodingProvider, type ChatGoal } from '@syndatis-agent/session-view';
+import { codingAgentHasGoal, isCodingProvider, type ChatGoal } from '@syndatis-agent/session-view';
 
 import type { SessionSnapshot } from './api/types';
 
@@ -37,7 +37,7 @@ export interface SessionFacts {
   type: SessionSnapshot['type'];
   status: string;
   title: string;
-  /** `claude-code` or `codex` for a chat that drives a CLI. */
+  /** The coding agent a chat drives (`claude-code`, `codex`, `antigravity`, `mistral-agents`). */
   external?: string;
   /** No session started it. Only a top-level chat can carry a goal. */
   topLevel: boolean;
@@ -96,9 +96,9 @@ export function sessionCapabilities(facts: SessionFacts): SessionCapabilities {
   const chat = facts.type === 'chat';
   const native = chat && !facts.external;
   return {
-    // On a Claude Code or Codex chat the goal is the CLI's own /goal.
-    goal: chat && facts.topLevel && (native || isCodingProvider(facts.external)),
-    // A chat with history of its own cannot move onto a CLI, nor off one.
+    // On a Claude Code or Codex chat the goal is the CLI's own /goal; Antigravity and Mistral Agents have none.
+    goal: chat && facts.topLevel && (native || codingAgentHasGoal(facts.external)),
+    // A chat with history of its own cannot move onto an agent, nor off one.
     changeConnection: native,
     changeModel: chat && isCodingProvider(facts.external),
     workingDirectory: native,

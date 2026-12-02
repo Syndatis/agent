@@ -6,6 +6,11 @@ export const DEFAULT_CODING_MODELS: Readonly<Record<CodingProvider, string>> = {
   // 5.2. The SDK runs the CLI it bundles, not the installed one: on 0.3.199 this
   // alias was opus[1m], Opus 4.8, while the installed CLI already offered Opus 5.5.
   'claude-code': 'opus',
+  // Empty: `agy` runs the model the account's own default names; a runner treats
+  // an empty model as unset and sends none.
+  antigravity: '',
+  // The model every example in the Agents SDK docs uses.
+  'mistral-agents': 'mistral-large-4',
 };
 
 /**

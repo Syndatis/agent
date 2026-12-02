@@ -1,10 +1,11 @@
 /**
- * What a CLI connection (Claude Code, Codex) shows in the connections list:
- * whether the CLI is signed in, its plan usage, and a way to sign in again.
+ * What an agent connection (Claude Code, Codex, Antigravity, Mistral Agents)
+ * shows in the connections list: whether the agent is ready, its plan usage
+ * and a way to sign in again, where the agent has them.
  * The status is read when the row mounts, on its own, so the list never
  * waits on a CLI.
  */
-import type { AgentAuthStatus, AgentLogin, AgentUsage, AgentUsageWindow } from '@syndatis-agent/session-view';
+import { agentReportsUsage, agentSignsInHere, type AgentAuthStatus, type AgentLogin, type AgentUsage, type AgentUsageWindow } from '@syndatis-agent/session-view';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import { agentName } from '../lib/agent-labels';
@@ -36,6 +37,11 @@ function severityOf(window: AgentUsageWindow): 'normal' | 'warning' | 'critical'
 }
 
 function authLine(auth: AgentAuthStatus): string {
+  // Mistral Agents runs in a Python helper and takes a key, not a sign-in.
+  if (auth.provider === 'mistral-agents') {
+    if (!auth.binary.found) return 'Mistral Agents helper not available';
+    return auth.authenticated ? 'API key available' : 'No API key';
+  }
   if (!auth.binary.found) return `${agentName(auth.provider)} CLI not found`;
   if (!auth.authenticated) return 'Not signed in';
   const account = auth.account ?? {};
@@ -46,7 +52,7 @@ function authLine(auth: AgentAuthStatus): string {
 
 function authDetail(auth: AgentAuthStatus): string | undefined {
   if (!auth.binary.found) return auth.binary.error ?? auth.error;
-  if (!auth.authenticated) return auth.error;
+  if (!auth.authenticated) return auth.error ?? (auth.provider === 'antigravity' ? 'Sign in with agy in a terminal on the server.' : undefined);
   return undefined;
 }
 
@@ -193,6 +199,7 @@ const AgentConnectionStatus: React.FC<Props> = ({ connectionId, provider }) => {
   const waiting = login?.state === 'waiting';
   const detail = auth ? authDetail(auth) : undefined;
   const name = agentName(provider);
+  const canSignIn = agentSignsInHere(provider);
 
   return (
     <div className={styles.agentStatus} data-testid="agent-status">
@@ -207,12 +214,16 @@ const AgentConnectionStatus: React.FC<Props> = ({ connectionId, provider }) => {
           <button type="button" className={styles.agentButton} onClick={() => void load(usageLoaded.current)} disabled={loading !== null} title="Read the sign-in state again, and the usage if it is shown">
             {loading === 'status' ? 'Refreshing…' : 'Refresh'}
           </button>
-          <button type="button" className={styles.agentButton} onClick={() => void signIn()} disabled={loading === 'login' || waiting} title={`Sign the ${name} CLI in, or sign in again with another account`}>
-            {loading === 'login' ? 'Starting…' : 'Sign in'}
-          </button>
-          <button type="button" className={styles.agentButton} onClick={() => void load(true)} disabled={loading !== null} title="Read the plan usage">
-            {loading === 'usage' ? 'Loading…' : 'Usage'}
-          </button>
+          {canSignIn && (
+            <button type="button" className={styles.agentButton} onClick={() => void signIn()} disabled={loading === 'login' || waiting} title={`Sign the ${name} CLI in, or sign in again with another account`}>
+              {loading === 'login' ? 'Starting…' : 'Sign in'}
+            </button>
+          )}
+          {agentReportsUsage(provider) && (
+            <button type="button" className={styles.agentButton} onClick={() => void load(true)} disabled={loading !== null} title="Read the plan usage">
+              {loading === 'usage' ? 'Loading…' : 'Usage'}
+            </button>
+          )}
         </span>
       </div>
       {detail && <div className={styles.agentNote}>{detail}</div>}

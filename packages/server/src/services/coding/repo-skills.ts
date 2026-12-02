@@ -22,6 +22,8 @@ const CODEX_SKILLS = path.join('.agents', 'skills') as RepoSkillDir;
 /** The folders a run's CLI lists itself, which the shared skill context leaves out. */
 export function nativeRepoSkillKinds(provider: CodingRun['provider'], access: CodingRun['access']): RepoSkillDir[] {
   if (provider === 'codex') return [CODEX_SKILLS];
+  // Antigravity and Mistral Agents list no repository skills themselves: the shared skill context offers the approved ones.
+  if (provider !== 'claude-code') return [];
   return access === 'workspace-write' ? [CLAUDE_SKILLS] : [];
 }
 

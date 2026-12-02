@@ -21,7 +21,7 @@ shell, the Android app and the tray manager use Tauri 2 (Rust).
 | Package | Directory | What it holds |
 | --- | --- | --- |
 | `@syndatis-agent/core` | `packages/core` | Executors, agents, workflows, personas, native tool plugins, MCP client, knowledge base, TODO store, rules, shipped personas and workflows |
-| `@syndatis-agent/server` | `packages/server` | Express server: REST + SSE API, sessions, Claude Code / Codex runners, the knowledge MCP bridge, static hosting of the web bundle |
+| `@syndatis-agent/server` | `packages/server` | Express server: REST + SSE API, sessions, coding-agent runners (Claude Code, Codex, Antigravity, Mistral Agents), the knowledge MCP bridge, static hosting of the web bundle |
 | `@syndatis-agent/api-client` | `packages/api-client` | Environment-neutral HTTP/SSE primitives and shared wire types for every client |
 | `@syndatis-agent/session-view` | `packages/session-view` | The shared transcript projection: folds a session's event stream into UI-neutral entries |
 | `@syndatis-agent/permissions` | `packages/permissions` | Native tool permission packs, rule matching, risk thresholds, decision-review clients |
@@ -258,14 +258,23 @@ and read `/api/agent-sessions/:id/stream` (SSE).
 
 ### Claude Code and Codex sessions
 
-A chat on a `claude-code` or `codex` connection drives that CLI instead of an
-executor (`sessions/CodingSession.ts`, `services/coding/`). Claude Code runs
+A chat on a `claude-code`, `codex`, `antigravity` or `mistral-agents` connection
+drives that agent instead of an executor (`sessions/CodingSession.ts`, `services/coding/`). Claude Code runs
 through the Agent SDK (`@anthropic-ai/claude-agent-sdk`, which bundles its own
 CLI build); Codex runs through `codex app-server` over JSON-RPC. Both reach the
 knowledge base, TODO, deliverables, artifacts, the hardware queue and each other
 through the server's knowledge MCP bridge. `run_coding_agent` lets a chat
 delegate to either; read-only Claude Code runs get `Read`, `Glob` and `Grep`
 only.
+
+Antigravity runs the stock `agy acp` over the Agent Client Protocol
+(`services/coding/antigravity-acp-run.ts`); Mistral Agents runs Mistral's Python
+SDK through a bridge process (`python/mistral_agents_bridge.py`,
+`services/coding/mistral-agents-run.ts`). Both are chat-only: never an executor, a
+delegate or a coordinator launch. Google's Antigravity terms bar using its
+credentials in third-party software, using the harness as a model proxy, and pooling
+an account across users, so the server never reads `agy`'s sign-in files and passes
+no `--dangerously-skip-permissions` (`docs/workspace-coordination.md`).
 
 ### Knowledge base, skills and guidelines
 

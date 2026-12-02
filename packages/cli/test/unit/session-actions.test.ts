@@ -80,6 +80,16 @@ describe('parseGoalArgs', () => {
     const none = fakeClient();
     await expect(goalAction(none, 's1', 'pause')).rejects.toThrow('no goal to pause');
   });
+
+  it.each([['antigravity', 'Antigravity'], ['mistral-agents', 'Mistral Agents']])('says a %s chat has no goal, for every /goal form, and asks the server nothing', async (externalProvider, name) => {
+    const client = fakeClient({
+      getSession: vi.fn(async () => ({ id: 's1', type: 'chat', status: 'idle', metadata: { externalProvider } })),
+    });
+    for (const raw of ['', 'ship it', 'set ship it', 'pause', 'off']) {
+      await expect(goalAction(client, 's1', raw), raw).rejects.toThrow(`${name} chats have no goal.`);
+    }
+    expect(client.setGoal).not.toHaveBeenCalled();
+  });
 });
 
 describe('parseTodoArgs and splitArgs', () => {
@@ -155,6 +165,14 @@ describe('model and working directory', () => {
     expect(client.switchConnection).toHaveBeenCalledWith('s1', { model: null, effort: 'low' });
   });
 
+  it.each(['antigravity', 'mistral-agents'] as const)('shows the catalog of a %s chat, not the native model line', async (externalProvider) => {
+    const client = fakeClient({
+      getSession: vi.fn(async () => ({ id: 's1', type: 'chat', status: 'idle', metadata: { externalProvider, connectionId: 'c1', model: 'opus' } })),
+    });
+    await modelAction(client, 's1', '');
+    expect(client.getExecutorModels).toHaveBeenCalledWith(externalProvider, 'c1');
+  });
+
   it('resolves a relative directory against the shell\'s', async () => {
     const client = fakeClient();
     expect(await cwdAction(client, 's1', 'sub/dir', '/work')).toContain('/work/sub/dir');
@@ -175,6 +193,9 @@ describe('sessionMeta and statusText', () => {
     };
     expect(sessionMeta(snapshot).executor).toBe('codex');
     expect(sessionMeta({ metadata: { executor: 'syndatis' } }).executor).toBe('syndatis');
+    // A chat on an agent with no goal still runs on that agent.
+    expect(sessionMeta({ metadata: { externalProvider: 'antigravity' } }).executor).toBe('antigravity');
+    expect(sessionMeta({ metadata: { externalProvider: 'mistral-agents' } }).executor).toBe('mistral-agents');
     const text = statusText(snapshot, { status: 'idle', title: 'Work', usage: { totalTokens: 1200, usagePercent: 12.4 } }, '2 open of 3');
     expect(text).toContain('connection: codex-astra (codex) · model gpt-6.1-sol');
     expect(text).toContain('filed under: p / p:t');

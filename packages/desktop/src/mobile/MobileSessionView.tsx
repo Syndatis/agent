@@ -6,7 +6,7 @@
  * what the desktop's session bar offers: goal, connection, model, working
  * directory, title, files, deliverables, artifacts, compaction, deletion.
  */
-import { goalAgentOf, goalStateLabel, isCodingProvider, todoTitlesByList, type ChatGoal, type DeliveryMode, type HumanInputOption, type HumanInputRequest, type QueuedMessage, type SessionAttachment } from '@syndatis-agent/session-view';
+import { chatHasGoal, goalAgentOf, goalStateLabel, isCodingProvider, todoTitlesByList, type ChatGoal, type DeliveryMode, type HumanInputOption, type HumanInputRequest, type QueuedMessage, type SessionAttachment } from '@syndatis-agent/session-view';
 import { todoCallFinished } from '@syndatis-agent/session-view';
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -738,9 +738,9 @@ const InfoPanel: React.FC<{
   const meta = (snapshot?.metadata ?? {}) as Record<string, unknown>;
   const reflectionTarget = reflectionTargetOf(meta);
   const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
-  // A goal belongs to a top-level chat: native, or on Claude Code / Codex (the CLI's own /goal).
+  // A goal belongs to a top-level chat: native, or on Claude Code / Codex (the CLI's own /goal). Antigravity and Mistral Agents have none.
   const agent = goalAgentOf(meta);
-  const goalable = snapshot?.type === 'chat' && (!meta.externalProvider || !!agent) && !meta.parentSessionId;
+  const goalable = snapshot?.type === 'chat' && chatHasGoal(meta) && !meta.parentSessionId;
   // What the user just set, until the stream reports the change itself.
   const [setGoal, setSetGoal] = useState<ChatGoal | null | undefined>(undefined);
   useEffect(() => setSetGoal(undefined), [state.goal]);
@@ -752,7 +752,7 @@ const InfoPanel: React.FC<{
   const connectionId = movedTo?.connectionId ?? str(meta.connectionId);
   const model = movedTo ? movedTo.model : str(meta.model);
   const busy = state.status === 'running' || state.status === 'waiting-input';
-  // A chat on Claude Code or Codex: its model and effort change, not its connection.
+  // A chat on a coding agent: its model and effort change, not its connection.
   const agentProvider = snapshot?.type === 'chat' && isCodingProvider(meta.externalProvider) ? meta.externalProvider : undefined;
   const projectId = str(meta.projectId) ?? 'general';
   // Names for "Filed under": the registry, read once (ids stand in until it answers).

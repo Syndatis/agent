@@ -74,7 +74,7 @@ export function queuedStripHtml(queued: readonly QueuedMessage[]): string {
       const from = q.from === 'reflection' ? '<span class="delivery-badge">from reflection</span>' : '';
       const files = q.attachments ? `<span class="queued-note">+${q.attachments} file${q.attachments === 1 ? '' : 's'}</span>` : '';
       const take = q.cancellable === false
-        ? '<span class="queued-note" title="Claude Code already has this message: it can no longer be taken back.">sent</span>'
+        ? '<span class="queued-note" title="The agent already has this message: it can no longer be taken back.">sent</span>'
         : `<button class="chip-remove" data-queued-cancel="${escapeHtml(q.id)}" title="Take this message back" aria-label="Take back: ${escapeHtml(q.content.slice(0, 60))}">✕</button>`;
       return (
         `<div class="queued-item">` +

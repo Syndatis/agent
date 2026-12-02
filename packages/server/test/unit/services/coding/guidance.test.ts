@@ -39,6 +39,18 @@ describe('codingGuidance: what each CLI is given of AGENTS.md / CLAUDE.md', () =
     expect(text).not.toContain('agents rule');
   });
 
+  test('Antigravity and Mistral Agents get every file, whatever the access', () => {
+    const dir = project({ 'AGENTS.md': '- agents rule\n', 'CLAUDE.md': '- claude rule\n', 'CLAUDE.local.md': '- local rule\n' });
+    for (const provider of ['antigravity', 'mistral-agents'] as const) {
+      for (const access of ['workspace-write', 'read-only'] as const) {
+        const text = codingGuidance({ provider, projectDirectory: dir, access });
+        expect(text, `${provider} ${access}`).toContain('agents rule');
+        expect(text, `${provider} ${access}`).toContain('claude rule');
+        expect(text, `${provider} ${access}`).toContain('local rule');
+      }
+    }
+  });
+
   test('a file the CLI already loads through an import or a copy is not given again', () => {
     const imported = project({ 'AGENTS.md': '- agents rule\n', 'CLAUDE.md': '@AGENTS.md\n' });
     expect(codingGuidance({ provider: 'claude-code', projectDirectory: imported, access: 'workspace-write' })).toBe('');

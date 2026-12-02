@@ -72,6 +72,37 @@ describe('a message to a busy CLI chat', () => {
     expect(events.filter((e) => e.type === 'message_unqueued').map((e) => (e.data as Record<string, unknown>).reason)).toEqual(['stopped']);
   });
 
+  it.each([['antigravity', 1], ['mistral-agents', 1], ['claude-code', 2], ['codex', 2]] as const)(
+    '%s: after a run that failed, the queued message starts another run only for Claude Code and Codex (%i run(s))',
+    async (provider, runs) => {
+      let started = 0;
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      const runner: CodingRunner = async (run) => {
+        started += 1;
+        // The first run takes the queued message into its input, then the agent refuses (quota, sign-in).
+        if (started === 1) { await gate; throw new Error('Quota exhausted'); }
+        for await (const item of run.input!.items()) void item;
+      };
+      const { session, events } = await make(provider, runner);
+      const first = session.sendMessage('first');
+      await vi.waitFor(() => expect(started).toBe(1));
+      await session.sendMessage('second', undefined, { delivery: 'queue' });
+      release();
+      await first;
+      await vi.waitFor(() => expect(started).toBe(runs));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(started).toBe(runs);
+      const reasons = events.filter((e) => e.type === 'message_unqueued').map((e) => (e.data as Record<string, unknown>).reason);
+      if (runs === 1) {
+        expect(reasons).toEqual(['failed']);
+        expect(session.queuedMessages()).toEqual([]);
+      } else {
+        session.interrupt();
+      }
+    },
+  );
+
   it("messages sent while the run is still starting reach the CLI after the run's own prompt", async () => {
     const seen: CodingInputItem[] = [];
     const { session } = await make('claude-code', cliRunner(seen));

@@ -1,6 +1,6 @@
 import type { ConnectionConfig } from '@syndatis-agent/core/types';
 import { usableTextConnections } from '@syndatis-agent/core/types/connection';
-import type { ExecutionSettings, TaskExecutor, WorkStatus, WorkspaceActivity } from '@syndatis-agent/session-view';
+import type { CodingProvider, ExecutionSettings, TaskExecutor, WorkStatus, WorkspaceActivity } from '@syndatis-agent/session-view';
 import { serverDate, serverTimeMs } from '@syndatis-agent/session-view';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
@@ -9,6 +9,7 @@ import {
   sendSessionMessage, setProjectDirectory, updateWorkStatus,
   type Project, type Task, type WorkspaceOverviewData, type WorkspaceScope,
 } from '../lib/api';
+import { KIND_LABELS } from '../lib/dashboard-format';
 import {
   buildSessionTree,
   countDescendants,
@@ -32,7 +33,14 @@ const statusLabels: Record<string, string> = {
   untracked: 'Not set', planned: 'Planned', active: 'Active', blocked: 'Blocked', done: 'Done', idle: 'Idle',
   running: 'Running', 'waiting-input': 'Needs input', completed: 'Run finished', interrupted: 'Interrupted', error: 'Failed',
 };
-const providerLabels: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', chat: 'Chat', workflow: 'Workflow', coordinator: 'Coordinator' };
+const providerLabels: Record<string, string> = { ...KIND_LABELS, coordinator: 'Coordinator' };
+/** What the launch form tells the user about each coding agent's approvals and read-only mode. */
+const CODING_CAPTIONS: Record<CodingProvider, string> = {
+  'claude-code': 'Claude uses Auto approval mode. Requests that still need your decision appear in the conversation. Read-only tasks expose Read, Glob, and Grep.',
+  codex: 'Codex uses automatic approval review with the selected sandbox.',
+  antigravity: "Requests to edit files or run commands appear in the conversation for you to allow or deny. Read-only tasks turn them down. Antigravity runs under Google's own Antigravity terms.",
+  'mistral-agents': "File and shell tools ask in the conversation before they change anything; read-only tasks get the reading tools only. It uses the Mistral API key the server holds and runs under Mistral's own terms.",
+};
 const busy = (session: WorkspaceActivity) => session.status === 'running' || session.status === 'waiting-input';
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -313,7 +321,7 @@ function CodingLaunch({ projects, projectId: initialProject, taskId: initialTask
     <label htmlFor="coding-directory">Working directory on server</label><DirectoryPicker id="coding-directory" value={directory} onChange={setDirectory} />
     </fieldset>
     <label>Assignment<textarea required rows={5} value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="Describe the task, success criteria, and constraints…" /></label>
-    <p className={styles.caption}>{executor === 'syndatis' ? 'Syndatis uses its native knowledge, file, and shell tools in the selected working directory.' : executor === 'claude-code' ? 'Claude uses Auto approval mode. Requests that still need your decision appear in the conversation. Read-only tasks expose Read, Glob, and Grep.' : 'Codex uses automatic approval review with the selected sandbox.'}</p>
+    <p className={styles.caption}>{executor === 'syndatis' ? 'Syndatis uses its native knowledge, file, and shell tools in the selected working directory.' : CODING_CAPTIONS[executor]}</p>
     <p className={styles.caption}>Shared knowledge is connected automatically. The agent can consult global knowledge and this project’s and task’s findings, and record what it learns.</p>
     {error && <p role="alert" className={styles.error}>{error}{createdId && <button type="button" onClick={() => onCreated(createdId)}>Open created session</button>}</p>}
     <button className={styles.primary} disabled={starting || !directory.trim() || !prompt.trim()}>{starting ? 'Starting…' : createdId ? 'Retry assignment' : 'Launch task'}</button>

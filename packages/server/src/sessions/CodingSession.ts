@@ -6,7 +6,7 @@ import { SkillContext, type SkillContextOptions } from '@syndatis-agent/core/plu
 import { ConnectionService, inactiveConnectionError } from '@syndatis-agent/core/services';
 import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
 import { todoDigestFor, withTodoDigest, type TodoRun } from '@syndatis-agent/core/services/todo/index';
-import type { ChatGoal, CodingSessionParams, HumanInputOption } from '@syndatis-agent/session-view';
+import { agentName, CODING_PROVIDERS, type ChatGoal, type CodingSessionParams, type HumanInputOption } from '@syndatis-agent/session-view';
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
@@ -67,12 +67,22 @@ interface RunExtras {
 
 /** What a CLI chat is called until it is given a title. */
 function untitledCodingChat(provider: CodingSessionParams['provider']): string {
-  return provider === 'codex' ? 'Codex chat' : 'Claude Code chat';
+  return `${agentName(provider)} chat`;
+}
+
+/** Claude Code and Codex start the next queued message after a failed run; the newer agents are not asked again at once. */
+function resumesQueueAfterFailure(provider: CodingSessionParams['provider']): boolean {
+  return provider === 'claude-code' || provider === 'codex';
+}
+
+/** The agents with a goal of the CLI's own (`/goal` in Claude Code, the thread goal in Codex); the others have none. */
+function hasCliGoal(provider: CodingSessionParams['provider']): boolean {
+  return provider === 'claude-code' || provider === 'codex';
 }
 
 /** Whether `title` is a real name rather than the placeholder stored for an untitled CLI chat. */
 function isCodingChatTitled(title: string | undefined | null): title is string {
-  return !!title?.trim() && title !== untitledCodingChat('codex') && title !== untitledCodingChat('claude-code');
+  return !!title?.trim() && !CODING_PROVIDERS.some((provider) => title === untitledCodingChat(provider));
 }
 
 /** Names a CLI chat from its messages; null when it cannot. */
@@ -436,7 +446,12 @@ export class CodingSession extends Session {
       // Once the chat is free again, so a reply sent meanwhile is not refused.
       // The queue moves on after the goal's bookkeeping: a write it makes from
       // a short-lived app-server is refused while a new run holds the thread.
-      void this.goalAfterRun().finally(() => this.drainQueue());
+      void this.goalAfterRun().finally(() => {
+        // An agent that has just refused a run (quota, sign-in) is not sent the queue behind it: each message
+        // would be one more request against the same refusal. They are handed back as not sent.
+        if (this.status === 'error' && !resumesQueueAfterFailure(this.params.provider)) this.deliveries.clear('failed');
+        else this.drainQueue();
+      });
     });
     return this.active;
   }
@@ -492,7 +507,7 @@ export class CodingSession extends Session {
    * the session and so still true after a restart), when it may write nothing.
    */
   todoRun(): Promise<TodoRun | undefined> {
-    return codingTodoRun(this.id, this.params.provider === 'codex' ? 'Codex' : 'Claude Code', this.params.todoDelegate === true,
+    return codingTodoRun(this.id, agentName(this.params.provider), this.params.todoDelegate === true,
       this.params.parentSessionId, { projectId: this.params.projectId, taskId: this.params.taskId });
   }
 
@@ -792,6 +807,7 @@ export class CodingSession extends Session {
    */
   async setGoal(change: GoalChange, by: 'user' | 'system' = 'user'): Promise<ChatGoal | null> {
     if (this.params.parentSessionId) throw new Error('Only a top-level chat can have a goal.');
+    if (!hasCliGoal(this.params.provider)) throw new SessionConflictError(`${agentName(this.params.provider)} has no goal of its own to set.`);
     this.goalRevision += 1;
     return this.params.provider === 'claude-code' ? this.setClaudeGoal(change, by) : this.setCodexGoal(change, by);
   }
@@ -871,7 +887,7 @@ export class CodingSession extends Session {
    * change overtook (`goalRevision`) is dropped: it predates that change.
    */
   private async syncGoal(): Promise<void> {
-    if (this.params.parentSessionId || (!this._goal && !this.goalCommandSent) || !this.providerSessionId) return;
+    if (this.params.parentSessionId || !hasCliGoal(this.params.provider) || (!this._goal && !this.goalCommandSent) || !this.providerSessionId) return;
     this.goalCommandSent = false;
     const revision = this.goalRevision;
     if (this.params.provider === 'claude-code') {
@@ -946,7 +962,7 @@ export class CodingSession extends Session {
       void this.startMessage(content).catch((err) => console.warn(`[CodingSession ${this.id}] "${content.slice(0, 40)}" failed:`, err));
     } catch (err) {
       if (err instanceof SessionConflictError && isGoalCommand(content) && !this.closed) {
-        throw new SessionConflictError(`${this.params.provider === 'codex' ? 'Codex' : 'Claude Code'} takes /goal between turns: wait for this turn to end, or stop the chat, then try again.`);
+        throw new SessionConflictError(`${agentName(this.params.provider)} takes /goal between turns: wait for this turn to end, or stop the chat, then try again.`);
       }
       throw err;
     }

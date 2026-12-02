@@ -1,5 +1,5 @@
 /**
- * Starting a session from a phone: a persona chat or a Claude Code / Codex
+ * Starting a session from a phone: a persona chat or a coding-agent
  * session in a directory, or a workflow with its parameters typed in: a run,
  * or an iterative workflow driven from the composer a request at a time. The
  * long-form launcher's custom prompt, MCP and plugin pickers are desktop

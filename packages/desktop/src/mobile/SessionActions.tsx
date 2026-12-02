@@ -1,7 +1,7 @@
 /**
  * What the Info tab can change about a session besides its goal and its
  * connection: the title, the working directory, the model and effort a
- * Claude Code or Codex chat runs on, and the session itself (delete).
+ * coding-agent chat runs on, and the session itself (delete).
  */
 import type { TaskExecutor } from '@syndatis-agent/session-view';
 import React, { useEffect, useState } from 'react';
@@ -158,7 +158,7 @@ export const DirectoryEditor: React.FC<{
   );
 };
 
-/** The model and effort a Claude Code or Codex chat runs on, changeable from its next turn. */
+/** The model and effort a coding-agent chat runs on, changeable from its next turn. */
 export const AgentModelEditor: React.FC<{
   sessionId: string;
   provider: Exclude<TaskExecutor, 'syndatis'>;

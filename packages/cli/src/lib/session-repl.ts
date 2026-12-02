@@ -192,10 +192,11 @@ export const REPL_HELP = `Commands:
                                the TODO list (the session's own by default); notes folded unless --notes
   /goal [text]                 show the goal, or set it (/goal set <text> for a goal that is one word)
   /goal pause|resume|off|done|abort
-                               (Claude Code: its own /goal, set and off only; Codex: its thread goal, no abort)
+                               (Claude Code: its own /goal, set and off only; Codex: its thread goal, no abort;
+                                Antigravity and Mistral Agents: no goal)
   /compact                    compact the chat's context now
   /connection [id|name [note]] list connections, or move the chat to one
-  /model [id|default [effort]] the model (Claude Code / Codex: the catalog)
+  /model [id|default [effort]] the model (a coding agent: its catalog)
   /effort [effort|default]     the reasoning effort
   /attach <file…>              attach images or audio to the next message (/attach lists, /attach --clear empties)
   /interrupt                   stop the running turn

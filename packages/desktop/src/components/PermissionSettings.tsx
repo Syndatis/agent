@@ -68,7 +68,7 @@ export default function PermissionSettings({ onClose }: { onClose?: () => void }
   if (!settings) return <div role="status">Loading permission settings…</div>;
   return <div className={styles.settings}>
     <h2>Native chat permissions</h2>
-    <p>Rules apply to native chats and the native tool calls they delegate. Unmatched calls are allowed. A matching deny always wins. Claude Code and Codex use their own permission systems.</p>
+    <p>Rules apply to native chats and the native tool calls they delegate. Unmatched calls are allowed. A matching deny always wins. Claude Code and Codex use their own permission systems; Antigravity and Mistral Agents ask for approval in the conversation.</p>
     <label className={styles.field}>Mode
       <select aria-label="Permission mode" value={settings.mode} onChange={e => update({ mode: e.target.value as Settings['mode'] })}>
         <option value="rules">Rule-based only</option><option value="rules-and-decision">Rule-based + decision model</option>

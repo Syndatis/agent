@@ -27,6 +27,10 @@ describe('headerFacts', () => {
     expect(headerFacts({ sessionType: 'chat', status: 'idle' }, { externalProvider: 'claude-code' })).toMatchObject({ showGoal: true, showCompact: false });
     expect(headerFacts({ sessionType: 'chat', status: 'idle' }, { externalProvider: 'codex', parentSessionId: 'p' }).showGoal).toBe(false);
     expect(headerFacts({ sessionType: 'chat', status: 'idle' }, { parentSessionId: 'p' }).showGoal).toBe(false);
+    // Antigravity and Mistral Agents have no goal: the pill is not shown, even for a top-level chat.
+    for (const externalProvider of ['antigravity', 'mistral-agents']) {
+      expect(headerFacts({ sessionType: 'chat', status: 'idle' }, { externalProvider })).toMatchObject({ showGoal: false, showCompact: false });
+    }
   });
 
   it('offers Resume on a workflow run that stopped short of completing', () => {

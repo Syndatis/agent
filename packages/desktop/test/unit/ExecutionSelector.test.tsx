@@ -1,5 +1,5 @@
 /** @vitest-environment jsdom */
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { afterEach, expect, test, vi } from 'vitest';
 
@@ -27,6 +27,14 @@ test('shows the configured default and its effort choices, and permits a model o
   expect((screen.getByLabelText('Model') as HTMLSelectElement).value).toBe('sonnet');
   expect(screen.queryByRole('option', { name: 'High' })).toBeNull();
   expect(screen.getByRole('option', { name: 'Medium' })).toBeTruthy();
+});
+
+test('offers every coding agent as an executor, by its own name', async () => {
+  vi.mocked(getExecutorModels).mockResolvedValue({ efforts: [], models: [] });
+  render(<ExecutionSelector executor="antigravity" connections={[]} connectionId="" onConnectionChange={() => {}} settings={{}} onChange={() => {}} onExecutorChange={() => {}} />);
+  const executors = [...(screen.getByLabelText('Executor') as HTMLSelectElement).options].map((o) => [o.value, o.textContent]);
+  expect(executors).toEqual([['syndatis', 'Syndatis'], ['claude-code', 'Claude Code (CC)'], ['codex', 'Codex'], ['antigravity', 'Antigravity'], ['mistral-agents', 'Mistral Agents']]);
+  await waitFor(() => expect(getExecutorModels).toHaveBeenCalledWith('antigravity', undefined));
 });
 
 test('shows Sol as the Codex default with its reported default effort', async () => {

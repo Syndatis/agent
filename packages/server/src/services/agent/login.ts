@@ -9,6 +9,11 @@ import { claudeAuthJson, invalidateAgentAuth } from './status.js';
 import { invalidateAgentUsage } from './usage.js';
 
 interface LoginRun { login: AgentLogin; close: () => Promise<void>; timer?: NodeJS.Timeout; poll?: NodeJS.Timeout; hint?: NodeJS.Timeout; closing?: Promise<void> }
+/** Where the user signs in to an agent whose sign-in this server does not drive. */
+const OWN_SIGN_IN: Partial<Record<CodingProvider, string>> = {
+  antigravity: 'Sign in to Antigravity in a terminal: run agy acp --login (or start agy once). This page checks again on its own.',
+  'mistral-agents': 'Mistral Agents use an API key: add it to the connection, or set MISTRAL_API_KEY on the server.',
+};
 const runs = new Map<string, LoginRun>();
 const active = new Map<CodingProvider, string>();
 
@@ -56,6 +61,12 @@ async function startLogin(provider: CodingProvider): Promise<AgentLogin> {
   const run: LoginRun = { login: { id: randomUUID(), provider, state: 'waiting', startedAt: new Date().toISOString() }, close: async () => {} };
   runs.set(run.login.id, run); active.set(provider, run.login.id);
   run.timer = setTimeout(() => { void finish(run, 'failed', 'Sign-in timed out. Start again.'); }, 5 * 60_000);
+  // These agents hold their own sign-in: ours never starts one for them or reads what it stores.
+  const own = OWN_SIGN_IN[provider];
+  if (own) {
+    await finish(run, 'failed', own);
+    return { ...run.login };
+  }
   if (provider === 'codex') {
     const client = new CodexAppServer(undefined, 5 * 60_000);
     run.close = () => client.close();

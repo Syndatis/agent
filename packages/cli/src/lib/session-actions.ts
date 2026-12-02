@@ -6,7 +6,7 @@
  */
 import { resolve } from 'node:path';
 
-import { goalAgentOf, goalMoves, type GoalMove, type GoalState, type SessionSnapshot, type TaskExecutor, type ViewState } from '@syndatis-agent/session-view';
+import { agentName, codingAgentHasGoal, goalAgentOf, goalMoves, isCodingProvider, type GoalMove, type GoalState, type SessionSnapshot, type TaskExecutor, type ViewState } from '@syndatis-agent/session-view';
 import chalk from 'chalk';
 
 import type { ServerClient } from './server-client.js';
@@ -48,8 +48,8 @@ export interface SessionMeta {
 export function sessionMeta(snapshot: Pick<SessionSnapshot, 'metadata'> | undefined): SessionMeta {
   const m = (snapshot?.metadata ?? {}) as Record<string, unknown>;
   const text = (key: string) => (typeof m[key] === 'string' && m[key] ? (m[key] as string) : undefined);
-  // The coding CLI behind the chat, read as every client reads it.
-  const executor: TaskExecutor = goalAgentOf(m) ?? 'syndatis';
+  // The coding agent behind the chat, read as every client reads it (not through its goal: two of them have none).
+  const executor: TaskExecutor = isCodingProvider(m.externalProvider) ? m.externalProvider : 'syndatis';
   return {
     connectionId: text('connectionId'),
     model: text('model'),
@@ -123,6 +123,10 @@ export async function goalAction(client: SessionActionClient, sessionId: string,
   const command = parseGoalArgs(raw);
   const snapshot = await client.getSession(sessionId);
   const meta = sessionMeta(snapshot);
+  // Antigravity and Mistral Agents have no goal: say so for every /goal form.
+  if (meta.executor !== 'syndatis' && !codingAgentHasGoal(meta.executor)) {
+    throw new Error(`${agentName(meta.executor)} chats have no goal.`);
+  }
   if (command.kind === 'show') return formatGoal(meta.goal);
   // Refused here, as the other clients refuse it: a move the chat's goal does
   // not have (Claude Code's has no pause, Codex's no abort, none yet has no state).
@@ -131,7 +135,7 @@ export async function goalAction(client: SessionActionClient, sessionId: string,
   const move = goalMoveOf(command.change, meta.goal);
   // Clearing is always open, a goal or none.
   if (move !== 'off' && !allowed.includes(move)) {
-    const where = agent === 'claude-code' ? 'A Claude Code' : agent === 'codex' ? 'A Codex' : 'This';
+    const where = agent ? `A ${agentName(agent)}` : 'This';
     const words = [...new Set(allowed.map((m) => MOVE_WORDS[m]))].join(', ');
     throw new Error(
       meta.goal
@@ -235,7 +239,7 @@ export async function connectionAction(client: SessionActionClient, sessionId: s
 }
 
 /**
- * `/model` shows the executor's catalog (Claude Code, Codex) or the chat's
+ * `/model` shows the executor's catalog (a coding agent) or the chat's
  * model; `/model <id> [effort]` changes it; `/model default` goes back to the
  * default.
  */

@@ -3,7 +3,9 @@ import { reasoningEfforts } from '@syndatis-agent/core/lib/reasoning-effort';
 import { ConnectionService } from '@syndatis-agent/core/services';
 import type { ExecutorModel, ExecutorModelCatalog, TaskExecutor } from '@syndatis-agent/session-view';
 
+import { antigravityModels } from './agent/antigravity.js';
 import { CodexAppServer } from './agent/codex-app-server.js';
+import { mistralAgentsModels } from './agent/mistral-agents.js';
 import { DEFAULT_CODING_MODELS } from './coding/defaults.js';
 import { ModelService } from './ModelService.js';
 
@@ -20,6 +22,8 @@ export function getExecutorModels(executor: TaskExecutor, connectionId?: string)
 }
 
 async function discoverModels(executor: TaskExecutor, connectionId?: string): Promise<ExecutorModelCatalog> {
+  if (executor === 'antigravity') return antigravityModels();
+  if (executor === 'mistral-agents') return mistralAgentsModels(connectionId);
   if (executor === 'codex') return { models: await codexModels(), efforts: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] };
   if (executor === 'claude-code') return { models: await claudeModels(), efforts: reasoningEfforts('anthropic') };
   const id = connectionId || (await ConnectionService.getDefaultExecutorConnectionId());

@@ -3,7 +3,9 @@ import { spawn } from 'node:child_process';
 import { reapChild, withParentDeathSignal } from '@syndatis-agent/core/lib/child-reaper';
 import type { AgentAuthStatus, CodingProvider } from '@syndatis-agent/session-view';
 
+import { antigravityAuth } from './antigravity.js';
 import { CodexAppServer } from './codex-app-server.js';
+import { mistralAgentsAuth } from './mistral-agents.js';
 
 const cache = new Map<CodingProvider, { expires: number; result: Promise<AgentAuthStatus> }>();
 export function invalidateAgentAuth(provider: CodingProvider): void { cache.delete(provider); }
@@ -46,6 +48,8 @@ export function getAgentAuth(provider: CodingProvider): Promise<AgentAuthStatus>
   const hit = cache.get(provider);
   if (hit && hit.expires > Date.now()) return hit.result;
   const result = (async (): Promise<AgentAuthStatus> => {
+    if (provider === 'antigravity') return antigravityAuth();
+    if (provider === 'mistral-agents') return mistralAgentsAuth();
     const checkedAt = new Date().toISOString();
     const path = provider === 'codex' ? process.env.SYNDATIS_CODEX_BIN || 'codex' : process.env.SYNDATIS_CLAUDE_BIN || 'claude';
     try {

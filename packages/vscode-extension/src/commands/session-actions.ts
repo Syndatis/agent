@@ -1,6 +1,6 @@
 /**
  * What can be done to one session beyond sending it a message: its goal, its
- * connection, the model and effort of a Claude Code / Codex chat, its working
+ * connection, the model and effort of a coding-agent chat, its working
  * directory, its files, its deliverables, resuming a workflow run.
  *
  * Each action is a command taking the session's id (or its Sessions row), so
@@ -13,6 +13,7 @@
  * functions below the commands, for testing.
  */
 import {
+  agentDefaultLabel,
   agentName,
   effortLabel,
   goalDescription,
@@ -223,7 +224,7 @@ export async function changeConnection(deps: SessionActionDeps, arg: SessionArg)
   if (!s.caps.changeConnection) {
     vscode.window.showInformationMessage(
       s.caps.changeModel
-        ? 'This chat runs a CLI: change its model and effort instead.'
+        ? 'This chat runs a coding agent: change its model and effort instead.'
         : 'Only a chat on a model connection can be moved to another connection.',
     );
     return;
@@ -286,7 +287,7 @@ export async function changeModel(deps: SessionActionDeps, arg: SessionArg): Pro
   const s = await resolve(deps, arg);
   if (!s) return;
   if (!s.caps.changeModel || !isCodingProvider(s.facts.external)) {
-    vscode.window.showInformationMessage('Only a Claude Code or Codex chat has a model and effort to change here.');
+    vscode.window.showInformationMessage('Only a chat on a coding agent (Claude Code, Codex, Antigravity, Mistral Agents) has a model and effort to change here.');
     return;
   }
   const provider = s.facts.external;
@@ -298,7 +299,7 @@ export async function changeModel(deps: SessionActionDeps, arg: SessionArg): Pro
   const listed = (id: string | undefined) => !!id && !!catalog?.models.some((m) => m.id === id);
   const modelPick = await vscode.window.showQuickPick(
     [
-      { label: 'CLI default', description: catalog?.defaultModel, value: '' },
+      { label: agentDefaultLabel(provider), description: catalog?.defaultModel, value: '' },
       ...(current.model && !listed(current.model) ? [{ label: current.model, description: 'current', value: current.model }] : []),
       ...(catalog?.models ?? []).map((m) => ({ label: m.name, description: [m.id !== m.name ? m.id : undefined, m.id === current.model ? 'current' : undefined].filter(Boolean).join(' · '), value: m.id })),
       { label: '$(edit) Custom model ID…', description: undefined, value: CUSTOM_MODEL },

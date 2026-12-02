@@ -1,9 +1,14 @@
 /** How the dashboard words times, task kinds and summaries, on the desktop and the phone. */
-import type { DashboardTask } from '@syndatis-agent/session-view';
+import { agentName, CODING_PROVIDERS, type DashboardTask } from '@syndatis-agent/session-view';
 
 export { relativeTime } from '@syndatis-agent/session-view';
 
-export const KIND_LABELS: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', chat: 'Chat', workflow: 'Workflow' };
+/** A task's kind as the dashboard words it: each coding agent by name, then chat and workflow. */
+export const KIND_LABELS: Record<string, string> = {
+  ...Object.fromEntries(CODING_PROVIDERS.map((provider) => [provider, agentName(provider)])),
+  chat: 'Chat',
+  workflow: 'Workflow',
+};
 export const STATE_LABELS: Record<DashboardTask['state'], string> = { running: 'Running', 'needs-input': 'Needs input', paused: 'Paused' };
 
 /** A message's Markdown as one line of plain text, for a two-line summary (identifiers keep their underscores). */

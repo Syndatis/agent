@@ -6,7 +6,7 @@
  * Without one (the CLI, tests) the tools say history is unavailable.
  */
 
-export type SessionKind = 'chat' | 'workflow' | 'claude-code' | 'codex' | 'coordinator';
+export type SessionKind = 'chat' | 'workflow' | 'claude-code' | 'codex' | 'antigravity' | 'mistral-agents' | 'coordinator';
 
 export interface SessionSummary {
   id: string;
