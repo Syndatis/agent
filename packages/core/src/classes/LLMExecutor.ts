@@ -211,6 +211,9 @@ export type ToolFilterResponse = {
     response?: string;
 };
 
+/** Why the loop guard ended a turn; see {@link Response.loopGuardReason}. */
+export type LoopGuardReason = 'repeat' | 'no_progress' | 'failures';
+
 export type Response = {
     thinking?: string,
     /** See NormalMessage.thinkingSignature. */
@@ -247,6 +250,12 @@ export type Response = {
      * with the same arguments after it had been refused and let through again.
      */
     loopGuardStopped?: string;
+    /**
+     * Why it ended the turn: the call repeated after refusals (`repeat`), the
+     * turn kept making calls it had already made with the same result
+     * (`no_progress`), or its calls kept failing (`failures`).
+     */
+    loopGuardReason?: LoopGuardReason;
 }
 
 export type StreamingChunk = {

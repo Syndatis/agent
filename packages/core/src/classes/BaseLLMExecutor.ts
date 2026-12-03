@@ -32,7 +32,7 @@ import {
     DEFAULT_MERGE_CONFIG
 } from "../types/tokenUsage.js";
 
-import type { AlternateToolProvider, AutoToolRoundState, LLMExecutor, LLMParams, Message, MessageAttachments, MessageImage, NormalMessage, Response, SteeredMessage, Tool, ToolCall, ToolExecutionResult, ToolFilterResponse, StreamingChunk } from "./LLMExecutor.js";
+import type { AlternateToolProvider, AutoToolRoundState, LLMExecutor, LLMParams, LoopGuardReason, Message, MessageAttachments, MessageImage, NormalMessage, Response, SteeredMessage, Tool, ToolCall, ToolExecutionResult, ToolFilterResponse, StreamingChunk } from "./LLMExecutor.js";
 import { steeredMessageText } from "./LLMExecutor.js";
 
 /** The retry policy an executor uses until its connection sets one. */
@@ -127,6 +127,23 @@ export function chunkTranscript(lines: string[], maxChars: number): string[] {
 }
 
 /** Per-turn bookkeeping that must not leak from one prompt into the next. */
+/**
+ * The no-progress watchdog's memory for one turn. A turn may run any number of
+ * tool rounds; what ends it is a lack of new information, not a count.
+ */
+interface ProgressState {
+    /** (call, result) pairs already seen, hashed. */
+    seen: Set<string>;
+    /** How often each seen pair has come back since something last was new. */
+    revisits: Map<string, number>;
+    /** The last call's count in `revisits`; 0 when it was new. */
+    lastRevisits: number;
+    /** Consecutive calls that threw, were refused or were denied. */
+    failures: number;
+    /** Tool rounds this turn has run. */
+    rounds: number;
+}
+
 interface TurnState {
     /**
      * Name of the tool whose success ended the turn (see
@@ -136,6 +153,10 @@ interface TurnState {
     endRequestedBy: string | null;
     /** The tool whose repeats made the loop guard end the turn. */
     loopStoppedBy: string | null;
+    /** Why the loop guard ended the turn, for the caller's follow-up. */
+    loopStopReason: LoopGuardReason | null;
+    /** What the no-progress watchdog has seen this turn. */
+    progress: ProgressState;
     /** Consecutive dispatches of one tool that each returned only a short result. */
     streak: { name: string; count: number };
     /** Set when a follow-up compaction could not get under the trigger. */
@@ -178,7 +199,14 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
     private turnState: TurnState = BaseLLMExecutor.freshTurnState();
 
     private static freshTurnState(): TurnState {
-        return { endRequestedBy: null, loopStoppedBy: null, streak: { name: '', count: 0 }, followUpCompactionStuck: false };
+        return {
+            endRequestedBy: null,
+            loopStoppedBy: null,
+            loopStopReason: null,
+            progress: { seen: new Set(), revisits: new Map(), lastRevisits: 0, failures: 0, rounds: 0 },
+            streak: { name: '', count: 0 },
+            followUpCompactionStuck: false,
+        };
     }
     protected systemPrompt: string | null = `The current date is ${new Date().toDateString()}. You are an LLM agent that will be tasked with performing a variety of coding, analysis, classification and other tasks.
        You will be given a set of instructions to follow. Respond to all queries as precisely as possible and follow all instructions given.
@@ -1302,11 +1330,14 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
                 this.notice('loop_guard', `Ended the turn: \`${toolCall.name}\` kept being called with the same arguments after it had been refused.`);
                 this.turnState.endRequestedBy = toolCall.name;
                 this.turnState.loopStoppedBy = toolCall.name;
+                this.turnState.loopStopReason = 'repeat';
                 this.instrumentation?.emit({ type: InstrumentationEventType.ToolCallFinished, data: { toolCall: eventToolCall, result: stop }, emitter: this.getName() });
                 return stop;
             }
             if (verdict === 'refuse') {
-                const refusal = this.withSteers(this.repeatRefusal(toolCall), toolCall.name, false);
+                this.noteBlocked();
+                const stalled = this.stallStop(toolCall);
+                const refusal = stalled ?? this.withSteers(this.repeatRefusal(toolCall), toolCall.name, false);
                 this.notice('loop_guard', `Refused to run \`${toolCall.name}\` again: it had been called with the same arguments ${BaseLLMExecutor.REPEAT_REFUSE_AT} times, with the same result each time.`);
                 this.instrumentation?.emit({ type: InstrumentationEventType.ToolCallFinished, data: { toolCall: eventToolCall, result: refusal }, emitter: this.getName() });
                 return refusal;
@@ -1323,7 +1354,8 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             if ('denied' in dispatch) {
                 const denial = `[permissions] ${dispatch.denied}`;
                 const repeats = this.noteRepeat(toolCall, denial);
-                const result = this.withSteers(denial + this.loopNudge(toolCall, repeats), toolCall.name, false);
+                this.noteBlocked();
+                const result = this.stallStop(toolCall) ?? this.withSteers(denial + this.loopNudge(toolCall, repeats), toolCall.name, false);
                 this.instrumentation?.emit({ type: InstrumentationEventType.ToolCallFinished, data: { toolCall: eventToolCall, result }, emitter: this.getName() });
                 return result;
             }
@@ -1348,7 +1380,15 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             const repeats = this.noteRepeat(toolCall, BaseLLMExecutor.comparableResult(tool, rawText));
             const repeatNudge = this.loopNudge(toolCall, repeats);
             const streakNudge = this.noteStreak(toolCall, rawText);
-            const nudges = repeatNudge + streakNudge;
+            this.noteProgress(toolCall, key, BaseLLMExecutor.comparableResult(tool, rawText));
+            // The call ran, but it brought nothing new, so its result is no loss.
+            const stalled = this.stallStop(toolCall);
+            if (stalled) {
+                this.instrumentation?.emit({ type: InstrumentationEventType.ToolCallFinished, data: { toolCall: eventToolCall, result: stalled }, emitter: this.getName() });
+                return stalled;
+            }
+            const idleNudge = this.idleNudge(toolCall);
+            const nudges = repeatNudge + streakNudge + idleNudge;
             if (repeatNudge) {
                 this.notice('loop_guard', `Warned the agent: \`${toolCall.name}\` was called ${repeats} times in a row with the same arguments and the same result.`);
             }
@@ -1389,6 +1429,12 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             // all the transcript showed of a call to a tool that does not exist.
             const message = error instanceof Error ? error.message : String(error);
             this.instrumentation?.emit({ type: InstrumentationEventType.ToolCallFinished, data: { toolCall: eventToolCall, error: message }, emitter: this.getName() });
+            // A stop or interrupt is not the tool failing. The thrown text
+            // cannot carry the stop, so the turn ends once its batch is answered.
+            if (!this.isInterrupted) {
+                this.turnState.progress.failures += 1;
+                this.stallStop(toolCall);
+            }
             throw error;
         }
     }
@@ -1467,9 +1513,14 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
      */
     protected turnEndedResponse(parsedResponse: Response, endedBy: string): Response {
         const loopGuardStopped = this.turnState.loopStoppedBy ?? undefined;
+        const loopGuardReason = this.turnState.loopStopReason ?? 'repeat';
         this.turnState.loopStoppedBy = null;
+        this.turnState.loopStopReason = null;
+        // The turn is over: what it had seen does not count against the next.
+        this.forgetProgress();
+        this.turnState.progress.failures = 0;
         return {
-            ...(loopGuardStopped ? { loopGuardStopped } : {}),
+            ...(loopGuardStopped ? { loopGuardStopped, loopGuardReason } : {}),
             content: parsedResponse.content ?? '',
             thinking: parsedResponse.thinking,
             thinkingSignature: parsedResponse.thinkingSignature,
@@ -1478,6 +1529,120 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             rawApiResponse: parsedResponse.rawApiResponse,
             turnEndedBy: endedBy,
         };
+    }
+
+    /**
+     * The no-progress watchdog. A turn may run as many tool rounds as it needs,
+     * so there is no count to hit; what ends one is going round in circles. A
+     * call is new when this turn has not yet seen that call with that result.
+     * Anything new wipes the slate. While nothing is, each pair that comes
+     * back is counted, and one that has come back many times ends the turn.
+     * That sees a cycle of any length (A,B,C,D,E,A,B,C,D,E…), which the
+     * exact-repeat guard's short window cannot, and leaves alone a planner
+     * that goes back over twenty blocks of a file two or three times: each
+     * block has returned only twice.
+     *
+     * Failures are counted on their own: a model calling a tool that does not
+     * exist, or one that keeps failing, with different arguments each time,
+     * brings nothing for the first count to compare.
+     */
+    private static readonly REVISIT_NUDGE_AT = 6;
+    private static readonly REVISIT_NUDGE_EVERY = 3;
+    private static readonly REVISIT_STOP_AT = 12;
+    private static readonly FAILURE_STOP_AT = 25;
+    /** Tool rounds between the notices that a long turn is still going. */
+    private static readonly LONG_TURN_NOTICE_EVERY = 100;
+    /** Bound on remembered pairs; the memory starts over past it. */
+    private static readonly PROGRESS_SEEN_CAP = 20_000;
+
+    /** Record a call that ran and returned: a new pair wipes the slate, a seen one is counted. */
+    private noteProgress(toolCall: ToolCall, key: string, comparable: string): void {
+        const progress = this.turnState.progress;
+        progress.failures = 0;
+        if (BaseLLMExecutor.isRepeatExempt(toolCall.name)) return;
+        const pair = `${BaseLLMExecutor.hashResult(key)}|${BaseLLMExecutor.hashResult(comparable)}`;
+        if (progress.seen.has(pair)) {
+            progress.lastRevisits = (progress.revisits.get(pair) ?? 0) + 1;
+            progress.revisits.set(pair, progress.lastRevisits);
+            return;
+        }
+        if (progress.seen.size >= BaseLLMExecutor.PROGRESS_SEEN_CAP) progress.seen.clear();
+        progress.seen.add(pair);
+        progress.revisits.clear();
+        progress.lastRevisits = 0;
+    }
+
+    /** Record a call that was refused or denied: it ran nothing and brought nothing. */
+    private noteBlocked(): void {
+        this.turnState.progress.failures += 1;
+    }
+
+    /** Drop what the turn has seen; after a compaction the agent has lost it too. */
+    private forgetProgress(): void {
+        const progress = this.turnState.progress;
+        progress.seen.clear();
+        progress.revisits.clear();
+        progress.lastRevisits = 0;
+    }
+
+    private noteToolRound(): void {
+        const progress = this.turnState.progress;
+        progress.rounds += 1;
+        if (progress.rounds % BaseLLMExecutor.LONG_TURN_NOTICE_EVERY === 0) {
+            this.notice('long_turn', `This turn has run ${progress.rounds} tool rounds so far.`);
+        }
+    }
+
+    /**
+     * When the turn has gone round in circles long enough, ask for it to end
+     * and return what the agent is told instead of the call's result. Null
+     * while there is no cause to stop. A throwing call has no result to
+     * replace: its turn ends once the batch is answered.
+     */
+    private stallStop(toolCall: ToolCall): string | null {
+        const { lastRevisits, failures } = this.turnState.progress;
+        let reason: LoopGuardReason;
+        let told: string;
+        let shown: string;
+        if (lastRevisits >= BaseLLMExecutor.REVISIT_STOP_AT) {
+            const times = lastRevisits + 1;
+            reason = 'no_progress';
+            told =
+                `[loop guard] Ending this turn. \`${toolCall.name}\` has now returned the same result for the same ` +
+                `arguments ${times} times, with nothing new in between: you are going round in circles. ` +
+                'Do not repeat these calls: use the results you already have, or report what you could not do.';
+            shown = `Ended the turn: \`${toolCall.name}\` returned the same result ${times} times with nothing new in between.`;
+        } else if (failures >= BaseLLMExecutor.FAILURE_STOP_AT) {
+            reason = 'failures';
+            told =
+                `[loop guard] Ending this turn. The last ${failures} tool calls all failed or were refused. ` +
+                'Do not retry them: use what you already have, or report what you could not do.';
+            shown = `Ended the turn: the last ${failures} tool calls all failed or were refused.`;
+        } else {
+            return null;
+        }
+        this.notice('loop_guard', shown);
+        this.turnState.endRequestedBy = toolCall.name;
+        this.turnState.loopStoppedBy = toolCall.name;
+        this.turnState.loopStopReason = reason;
+        this.forgetProgress();
+        this.turnState.progress.failures = 0;
+        return told;
+    }
+
+    /** The warning to append while the turn is going round in circles, or ''. */
+    private idleNudge(toolCall: ToolCall): string {
+        const { lastRevisits } = this.turnState.progress;
+        const at = BaseLLMExecutor.REVISIT_NUDGE_AT;
+        if (lastRevisits < at || (lastRevisits - at) % BaseLLMExecutor.REVISIT_NUDGE_EVERY !== 0) return '';
+        const times = lastRevisits + 1;
+        this.notice('loop_guard', `Warned the agent: \`${toolCall.name}\` returned the same result ${times} times with nothing new in between.`);
+        return (
+            `\n\n[loop guard] You have now made this \`${toolCall.name}\` call ${times} times with the same ` +
+            'result, and nothing new has come in since the first. Re-running calls cannot produce anything ' +
+            'new: use what you already have, try something genuinely different, or finish and report what is ' +
+            `missing. This turn ends if it goes on to ${BaseLLMExecutor.REVISIT_STOP_AT + 1} times.`
+        );
     }
 
     /**
@@ -1550,6 +1715,7 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         if (!calls || calls.length === 0) return response;
         const limited = this.beginAutoToolRound(calls);
         if (limited) return limited;
+        this.noteToolRound();
 
         const stopped = () => `[INTERRUPTED] ${this.interruptReason ?? 'Execution interrupted by user'}`;
         if (this.isInterrupted) {
@@ -2330,6 +2496,8 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         }
         this.keepTurnStart(this.messages, scrubbed);
         this.messages = scrubbed;
+        // The agent no longer remembers what it read, so reading it again is not a loop.
+        this.forgetProgress();
 
         // Measure the result the SAME way `checkContextLimit` measured the
         // input — calibrated. Reporting a calibrated `originalTokens`

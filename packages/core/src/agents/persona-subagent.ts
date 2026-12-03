@@ -22,7 +22,7 @@
 import { randomUUID } from 'node:crypto';
 
 import type BaseLLMExecutor from '../classes/BaseLLMExecutor.js';
-import type { LLMExecutor, Tool } from '../classes/LLMExecutor.js';
+import type { LLMExecutor, LoopGuardReason, Tool } from '../classes/LLMExecutor.js';
 import { MCPClientWrapper } from '../classes/MCPClientWrapper.js';
 import { getCallDescription } from '../lib/call-description.js';
 import {
@@ -494,6 +494,7 @@ export async function runPersonaSubagent(
         while (maxTurns === null || turns < maxTurns) {
           turns++;
           let loopGuardStopped: string | undefined;
+          let loopGuardReason: LoopGuardReason = 'repeat';
           // Restore the subagent's own event sink: a workflow tool run in the
           // previous turn leaves the executor pointed at the workflow's
           // instrumentation (see `bridge` above).
@@ -517,6 +518,7 @@ export async function runPersonaSubagent(
             });
             lastContent = response.content ?? lastContent;
             loopGuardStopped = response.loopGuardStopped;
+            loopGuardReason = response.loopGuardReason ?? 'repeat';
             // A plain executor turn emits no AgentMessage (only the workflow
             // state machine does), so the bridge never sees the subagent's OWN
             // message or reasoning. Forward it explicitly — this is what makes
@@ -581,12 +583,12 @@ export async function runPersonaSubagent(
               return {
                 ok: false,
                 persona: personaId,
-                error: `Stopped: it kept calling \`${loopGuardStopped}\` with the same arguments after the loop guard ended its turn.`,
+                error: loopStopError(loopGuardStopped, loopGuardReason),
                 partial: lastContent,
                 turns,
               };
             }
-            prompt = loopStopNudge(loopGuardStopped);
+            prompt = loopStopNudge(loopGuardStopped, loopGuardReason);
             continue;
           }
           // We are this agent's user: nudge rather than answer, so it keeps
@@ -1088,12 +1090,23 @@ const CONTINUE_NUDGE =
   'Continue the assignment. If it is complete, call `finalize` with your report now; ' +
   'if you are blocked and cannot proceed, call `give_up`.';
 
-function loopStopNudge(tool: string): string {
+function loopStopNudge(tool: string, reason: LoopGuardReason): string {
+  const cause =
+    reason === 'no_progress'
+      ? 'your recent tool calls kept repeating calls you had already made, with the same results, so nothing new was coming in'
+      : reason === 'failures'
+        ? 'your recent tool calls kept failing or being refused'
+        : `you kept calling \`${tool}\` with the same arguments`;
   return (
-    `Your last turn was stopped because you kept calling \`${tool}\` with the same arguments. ` +
-    'Do not call it with those arguments again. Call `finalize` now with what you have found, ' +
-    'saying what you could not check, or `give_up` if you have nothing.'
+    `Your last turn was stopped because ${cause}. Do not repeat those calls. ` +
+    'Call `finalize` now with what you have found, saying what you could not check, or `give_up` if you have nothing.'
   );
+}
+
+function loopStopError(tool: string, reason: LoopGuardReason): string {
+  if (reason === 'no_progress') return 'Stopped: its tool calls kept repeating earlier calls with the same results after the loop guard ended its turn.';
+  if (reason === 'failures') return 'Stopped: its tool calls kept failing after the loop guard ended its turn.';
+  return `Stopped: it kept calling \`${tool}\` with the same arguments after the loop guard ended its turn.`;
 }
 
 

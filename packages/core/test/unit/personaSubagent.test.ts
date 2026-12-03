@@ -610,6 +610,25 @@ describe('runPersonaSubagent', () => {
     expect(currentExecutor.prompts[1]).toMatch(/stopped because you kept calling `fs_read`.*Call `finalize` now/s);
   });
 
+  test.each([
+    ['no_progress', /stopped because your recent tool calls kept repeating calls you had already made.*Call `finalize` now/s, /kept repeating earlier calls with the same results/],
+    ['failures', /stopped because your recent tool calls kept failing or being refused.*Call `finalize` now/s, /tool calls kept failing/],
+  ] as const)('a turn stopped for lack of progress (%s) is told why, and a second stop ends the run', async (reason, nudge, error) => {
+    definePersona('p', { connectionId: 'c1' });
+    currentExecutor = new FakeExecutor([
+      async () => ({ content: 'reading', loopGuardStopped: 'fs_read', loopGuardReason: reason }),
+      async () => ({ content: 'reading again', loopGuardStopped: 'fs_read', loopGuardReason: reason }),
+      async () => 'never reached',
+    ]);
+
+    const { runPersonaSubagent } = await importRunner();
+    const result = await runPersonaSubagent({ personaId: 'p', instruction: 'go' });
+
+    expect(result).toMatchObject({ ok: false, turns: 2, partial: 'reading again' });
+    expect((result as { error: string }).error).toMatch(error);
+    expect(currentExecutor.prompts[1]).toMatch(nudge);
+  });
+
   test('a turn the loop guard ended can still finish with finalize', async () => {
     definePersona('p', { connectionId: 'c1' });
     currentExecutor = new FakeExecutor([
