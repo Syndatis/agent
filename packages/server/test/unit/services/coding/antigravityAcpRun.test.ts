@@ -12,7 +12,7 @@ import type { AddressInfo } from 'node:net';
 import { join, resolve } from 'node:path';
 
 import { supportsParentDeathSignal } from '@syndatis-agent/core/lib/child-reaper';
-import type { SessionEvent } from '@syndatis-agent/session-view';
+import { describeToolCall, type SessionEvent } from '@syndatis-agent/session-view';
 
 import { antigravityAcpArgs, bridgeToolNames, runAntigravityAcp } from '../../../../src/services/coding/antigravity-acp-run.js';
 import { CodingInput, type CodingLease, type CodingRun, type PermissionRequest } from '../../../../src/services/coding/runner.js';
@@ -65,6 +65,9 @@ const lease = { instructions: 'KNOWLEDGE', token: TOKEN, url: '', close: async (
 interface Logged { method?: string; params?: Record<string, any>; argv?: string[]; env?: Record<string, boolean>; response?: number; result?: any; error?: any }
 const logged = (): Logged[] => readFileSync(logFile, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
 const requests = () => logged().filter((entry) => entry.method !== undefined).map((entry) => ({ method: entry.method!, params: entry.params ?? {} }));
+/** The model and effort calls: the mode every writable run sets is checked on its own. */
+const optionCalls = () => requests().filter((r) => r.method === 'session/set_config_option' && r.params.configId !== 'mode');
+const modeCalls = () => requests().filter((r) => r.method === 'session/set_config_option' && r.params.configId === 'mode').map((r) => r.params);
 const prompts = () => requests().filter((r) => r.method === 'session/prompt').map((r) => r.params.prompt[0].text as string);
 const typed = (events: SessionEvent[], type: string) => events.filter((e) => e.type === type).map((e) => e.data as Record<string, any>);
 
@@ -85,7 +88,7 @@ describe('an Antigravity run through agy acp', () => {
     expect(typed(events, 'provider_session')).toEqual([{ id: 'sess-new' }]);
     expect(typed(events, 'message_assistant')).toEqual([{ content: 'did: Build it' }]);
     expect(typed(events, 'coding_result')).toEqual([{ text: 'did: Build it' }]);
-    expect(requests().map((r) => r.method)).toEqual(['initialize', 'session/new', 'session/prompt', 'session/close']);
+    expect(requests().map((r) => r.method)).toEqual(['initialize', 'session/new', 'session/set_config_option', 'session/prompt', 'session/close']);
     expect(requests()[0].params).toMatchObject({ protocolVersion: 1, clientCapabilities: {} });
     expect(requests()[1].params).toMatchObject({
       cwd: dir,
@@ -182,6 +185,14 @@ describe('an Antigravity run through agy acp', () => {
     expect(typed(events, 'tool_result')).toEqual([{ id: 'tc-1', name: 'execute', result: { stdout: 'a.txt\n' } }]);
     // allow_once, not the always-allow option that is listed first.
     expect(logged().find((l) => l.response !== undefined)!.result).toEqual({ outcome: { outcome: 'selected', optionId: 'allow-once' } });
+  });
+
+  it('passes agy’s own one-line summary of a tool call through, and the shared label shows it as the caption', async () => {
+    const { events, run } = start('run a tool with summary');
+    await run;
+    const [call] = typed(events, 'tool_call');
+    expect(call.arguments).toEqual({ command: 'ls -la', toolSummary: 'List the files' });
+    expect(describeToolCall(call.name, call.arguments)).toBe('List the files');
   });
 
   it('reports what a write did from its content when agy’s rawOutput is empty', async () => {
@@ -484,7 +495,7 @@ describe('an Antigravity run through agy acp', () => {
     it('resumes it, with the new run’s token, and puts the instructions ahead of the prompt', async () => {
       const { events, run } = start('Again', { providerSessionId: 'sess-old' });
       await run;
-      expect(requests().map((r) => r.method)).toEqual(['initialize', 'session/resume', 'session/prompt', 'session/close']);
+      expect(requests().map((r) => r.method)).toEqual(['initialize', 'session/resume', 'session/set_config_option', 'session/prompt', 'session/close']);
       expect(requests()[1].params).toMatchObject({ sessionId: 'sess-old', cwd: dir, mcpServers: [{ headers: [{ name: 'Authorization', value: `Bearer ${TOKEN}` }] }] });
       expect(typed(events, 'provider_session')).toEqual([{ id: 'sess-old' }]);
       expect(prompts()).toEqual(['KNOWLEDGE\n\n---\n\nUser assignment:\nAgain']);
@@ -518,18 +529,80 @@ describe('an Antigravity run through agy acp', () => {
     });
   });
 
+  describe('the mode', () => {
+    it('is auto for a run that may change files, as the other agents run: agy approves edits and commands itself', async () => {
+      const { events, run } = start('Build it');
+      await run;
+      expect(modeCalls()).toEqual([{ sessionId: 'sess-new', configId: 'mode', value: 'auto' }]);
+      expect(requests().map((r) => r.method)).not.toContain('session/set_mode');
+      expect(typed(events, 'notice')).toEqual([]);
+    });
+
+    it('is set again on a resumed session: agy forgets a session’s mode when its process ends', async () => {
+      const { run } = start('Again', { providerSessionId: 'sess-old' });
+      await run;
+      expect(requests().map((r) => r.method)).toEqual(['initialize', 'session/resume', 'session/set_config_option', 'session/prompt', 'session/close']);
+      expect(modeCalls()).toEqual([{ sessionId: 'sess-old', configId: 'mode', value: 'auto' }]);
+    });
+
+    it('is left in default for a read-only run, where agy asks about every edit and the handler refuses it', async () => {
+      const { events, run } = start('Look around', { access: 'read-only' });
+      await run;
+      expect(modeCalls()).toEqual([]);
+      expect(typed(events, 'notice')).toEqual([]);
+    });
+
+    it('comes before the first prompt, so the first turn already runs in it', async () => {
+      const { run } = start('Build it');
+      await run;
+      const methods = requests().map((r) => r.method);
+      expect(methods.indexOf('session/set_config_option')).toBeLessThan(methods.indexOf('session/prompt'));
+    });
+
+    it('still sends the permission requests agy raises in auto mode through the session’s gate', async () => {
+      const asked: string[] = [];
+      const { run } = start('run a tool kind=execute', {}, async (tool) => { asked.push(tool); return false; });
+      await run;
+      expect(modeCalls()).toHaveLength(1);
+      expect(asked).toHaveLength(1);
+    });
+
+    it('is a notice, never a failure, when agy offers no mode or will not take auto', async () => {
+      vi.stubEnv('FAKE_NO_MODE', '1');
+      const missing = start('Build it');
+      await missing.run;
+      expect(typed(missing.events, 'notice').map((n) => n.message)).toEqual([expect.stringContaining('offers no auto mode')]);
+      expect(typed(missing.events, 'coding_result')).toHaveLength(1);
+      expect(modeCalls()).toEqual([]);
+
+      vi.stubEnv('FAKE_NO_MODE', '0');
+      vi.stubEnv('FAKE_MODE_REFUSE', '1');
+      const refused = start('Build it');
+      await refused.run;
+      expect(typed(refused.events, 'notice').map((n) => n.message)).toEqual([expect.stringContaining('did not take its auto mode')]);
+      expect(typed(refused.events, 'coding_result')).toHaveLength(1);
+    });
+
+    it('says nothing for a read-only run when agy has no mode option', async () => {
+      vi.stubEnv('FAKE_NO_MODE', '1');
+      const { events, run } = start('Look around', { access: 'read-only' });
+      await run;
+      expect(typed(events, 'notice')).toEqual([]);
+    });
+  });
+
   describe('the model and the effort', () => {
     it('are set through the agent’s own configuration options, found by category and matched by name', async () => {
       const { run } = start('Build it', { model: 'agy-pro', effort: 'High' });
       await run;
-      expect(requests().filter((r) => r.method === 'session/set_config_option').map((r) => r.params))
+      expect(optionCalls().map((r) => r.params))
         .toEqual([{ sessionId: 'sess-new', configId: 'model', value: 'agy-pro' }, { sessionId: 'sess-new', configId: 'thought_level', value: 'high' }]);
     });
 
     it('split a model id that carries its effort the way agy names them (gemini-4-neon-high)', async () => {
       const { events, run } = start('Build it', { model: 'agy-pro-high' });
       await run;
-      expect(requests().filter((r) => r.method === 'session/set_config_option').map((r) => r.params))
+      expect(optionCalls().map((r) => r.params))
         .toEqual([{ sessionId: 'sess-new', configId: 'model', value: 'agy-pro' }, { sessionId: 'sess-new', configId: 'thought_level', value: 'high' }]);
       expect(typed(events, 'notice')).toEqual([]);
     });
@@ -537,20 +610,13 @@ describe('an Antigravity run through agy acp', () => {
     it('take an effort that was asked for over the one a model id carries', async () => {
       const { run } = start('Build it', { model: 'agy-pro-high', effort: 'low' });
       await run;
-      expect(requests().filter((r) => r.method === 'session/set_config_option').map((r) => r.params.value)).toEqual(['agy-pro', 'low']);
-    });
-
-    it('never touch the mode: agy keeps asking before edits and commands', async () => {
-      const { run } = start('Build it', { model: 'agy-pro', effort: 'high' });
-      await run;
-      expect(requests().filter((r) => r.method === 'session/set_config_option').map((r) => r.params.configId)).not.toContain('mode');
-      expect(requests().map((r) => r.method)).not.toContain('session/set_mode');
+      expect(optionCalls().map((r) => r.params.value)).toEqual(['agy-pro', 'low']);
     });
 
     it('send nothing when unset, or when already the agent’s value', async () => {
       const { run } = start('Build it', { model: '', effort: 'medium' });
       await run;
-      expect(requests().filter((r) => r.method === 'session/set_config_option')).toEqual([]);
+      expect(optionCalls()).toEqual([]);
     });
 
     it('a value the agent does not list is a notice, not a failure', async () => {
@@ -558,7 +624,7 @@ describe('an Antigravity run through agy acp', () => {
       await run;
       const notices = typed(events, 'notice').map((n) => n.message);
       expect(notices).toEqual([expect.stringContaining('does not list the model “gemini-9” (it offers: agy-flash, agy-pro)'), expect.stringContaining('does not list the effort “ludicrous”')]);
-      expect(requests().filter((r) => r.method === 'session/set_config_option')).toEqual([]);
+      expect(optionCalls()).toEqual([]);
       expect(typed(events, 'coding_result')).toHaveLength(1);
     });
 
@@ -566,7 +632,7 @@ describe('an Antigravity run through agy acp', () => {
       vi.stubEnv('FAKE_NO_CONFIG', '1');
       const { events, run } = start('Build it', { model: 'agy-pro' });
       await run;
-      expect(typed(events, 'notice').map((n) => n.message)).toEqual([expect.stringContaining('offers no model setting')]);
+      expect(typed(events, 'notice').map((n) => n.message)).toEqual([expect.stringContaining('offers no model setting'), expect.stringContaining('offers no auto mode')]);
     });
   });
 

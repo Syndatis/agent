@@ -135,8 +135,9 @@ OpenRouter and Chutes, or takes the address of any server that speaks the
 OpenAI API.
 A coding-agent connection's menu (Claude Code, Codex, Antigravity, Mistral
 Agents) has **Sign-in and Usage…**: whether the agent is found and ready, and for
-Claude Code and Codex its plan usage and a sign-in. Antigravity signs in with
-`agy` in a terminal on the server; Mistral Agents takes an API key set on the
+Claude Code, Codex and Antigravity its plan usage (Antigravity's 5-hour and weekly
+quota per model group, read through `agy`'s own `/usage`), and for Claude Code and
+Codex a sign-in. Antigravity signs in with `agy` in a terminal on the server; Mistral Agents takes an API key set on the
 connection (in the desktop app) or `MISTRAL_API_KEY` on the server.
 A chat's goal pill is there for native, Claude Code and Codex chats only.
 The server never sends saved secrets back: a connection's key field stays empty

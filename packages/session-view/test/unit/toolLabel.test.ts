@@ -132,6 +132,16 @@ describe('describeToolCall', () => {
       .toBe('Map shipped weight-delivery in builder');
   });
 
+  it("uses the one-line summary an Antigravity tool carries, after the model's own narration", () => {
+    expect(describeToolCall('run_command', { CommandLine: 'ls', toolSummary: 'List directory contents' })).toBe('List directory contents');
+    expect(describeToolCall('write_file', { Path: '/p/a.txt', Content: 'x', toolSummary: '  Create a.txt  ' })).toBe('Create a.txt');
+    expect(describeToolCall('run_command', { CommandLine: 'ls', toolSummary: 'List directory contents', wfDescription: 'Check the folder' })).toBe('Check the folder');
+    // Nothing usable in it: the call is left to the rules below, and to its name.
+    expect(describeToolCall('run_command', { CommandLine: 'ls', toolSummary: '   ' })).toBeUndefined();
+    expect(describeToolCall('run_command', { CommandLine: 'ls', toolSummary: 42 })).toBeUndefined();
+    expect(describeToolCall('run_command', { toolSummary: 'x'.repeat(300) })!.length).toBeLessThanOrEqual(140);
+  });
+
   it('says what a Claude Code call touches when it carries no description', () => {
     expect(describeToolCall('Read', { file_path: '/work/repo/.claude/notes/findings-v3.md' })).toBe('Read …/notes/findings-v3.md');
     expect(describeToolCall('Edit', { file_path: '/work/repo/src/backend/kernels/build_layer.py', old_string: 'a', new_string: 'b' }))

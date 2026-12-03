@@ -17,12 +17,12 @@ import { DEFAULT_CODING_MODELS } from '../../../src/services/coding/defaults.js'
 import { createCodingAgentTools, setCodingDelegator } from '../../../src/services/coding/delegation.js';
 import type { CodingRunner } from '../../../src/services/coding/runner.js';
 import { CodingSession } from '../../../src/sessions/CodingSession.js';
-import { MAX_CODING_DEPTH, MAX_RUNNING_CODING_AGENTS, SessionManager } from '../../../src/sessions/SessionManager.js';
+import { codingDelegateLabel, MAX_CODING_DEPTH, MAX_RUNNING_CODING_AGENTS, SessionManager } from '../../../src/sessions/SessionManager.js';
 
 // The catalogue a machine without either CLI reports: model discovery would
 // otherwise start `codex app-server` or the Agent SDK's bundled CLI.
 vi.mock('../../../src/services/ExecutorModels.js', () => ({
-  getExecutorModels: async (executor: 'claude-code' | 'codex') => ({
+  getExecutorModels: async (executor: 'claude-code' | 'codex' | 'antigravity' | 'mistral-agents') => ({
     models: [],
     efforts: executor === 'claude-code' ? ['low', 'medium', 'high', 'xhigh', 'max'] : [],
     warning: 'Model discovery is unavailable. Use the default or enter a model ID.',
@@ -106,6 +106,108 @@ describe('the session manager', () => {
     // Asked again, the stored session answers; another session is told nothing.
     expect(await manager.codingDelegator.wait(caller.id, child.id, 10)).toMatchObject({ state: 'finished', result: { ok: true, report: 'REPORT from codex' } });
     expect(await manager.codingDelegator.wait('sess_someone_else', child.id, 10)).toEqual({ state: 'unknown' });
+  });
+
+  test('delegates to Antigravity as to the other agents, and labels its box', async () => {
+    const caller = await parent();
+    const started = await manager.codingDelegator.start(caller.id, { provider: 'antigravity', instruction: 'Review the parser.', access: 'read-only' });
+    if (!started.ok) throw new Error(started.error);
+    const child = manager.getSession(started.sessionId) as CodingSession;
+    expect(child.params).toMatchObject({ provider: 'antigravity', parentSessionId: caller.id, codingDepth: 1, access: 'read-only' });
+    expect(child.params).not.toHaveProperty('connectionId');
+    await vi.waitFor(() => expect(gates.has(child.id)).toBe(true));
+    gates.get(child.id)!();
+    expect(await manager.codingDelegator.wait(caller.id, child.id, 5_000)).toMatchObject({ state: 'finished', provider: 'antigravity', result: { ok: true, report: 'REPORT from antigravity' } });
+    const box = caller.sseInstrumentation.exportLog().map((e) => e.event).filter((e) => (e.data as { runId?: string })?.runId === child.id);
+    expect(box[0]).toMatchObject({ type: 'subagent_started', data: { personaId: 'antigravity', personaName: 'Antigravity · read-only' } });
+  });
+
+  describe('Antigravity takes one assignment at a time', () => {
+    const start = (callerId: string, provider: 'antigravity' | 'codex' | 'mistral-agents' = 'antigravity') =>
+      manager.codingDelegator.start(callerId, { provider, instruction: 'Review the parser.', access: 'read-only' });
+
+    test('a second delegate is refused while one runs, other agents are not, and finishing frees the slot', async () => {
+      vi.stubEnv('MISTRAL_API_KEY', 'sk-env-0004');
+      const caller = await parent();
+      const first = await start(caller.id);
+      if (!first.ok) throw new Error(first.error);
+      await vi.waitFor(() => expect(gates.has(first.sessionId)).toBe(true));
+
+      expect(await start(caller.id)).toMatchObject({ ok: false, error: expect.stringMatching(/Another Antigravity session is running.*one at a time/s) });
+      // Nothing was started for the refused one, and the other agents carry on in parallel.
+      expect([...gates.keys()]).toEqual([first.sessionId]);
+      const codex = await start(caller.id, 'codex');
+      const mistral = await start(caller.id, 'mistral-agents');
+      expect(codex.ok && mistral.ok).toBe(true);
+
+      gates.get(first.sessionId)!();
+      expect(await manager.codingDelegator.wait(caller.id, first.sessionId, 5_000)).toMatchObject({ state: 'finished' });
+      const next = await start(caller.id);
+      expect(next.ok).toBe(true);
+      vi.unstubAllEnvs();
+    });
+
+    test('starts made at once let one through', async () => {
+      const caller = await parent();
+      const results = await Promise.all([start(caller.id), start(caller.id), start(caller.id)]);
+      expect(results.filter((r) => r.ok)).toHaveLength(1);
+      expect(results.filter((r) => !r.ok).map((r) => (r as { error: string }).error)).toEqual(expect.arrayContaining([expect.stringContaining('Another Antigravity session')]));
+    });
+
+    test('a start that fails gives the slot back', async () => {
+      const caller = await parent();
+      vi.spyOn(manager, 'createCodingSession').mockRejectedValueOnce(new Error('agy is not installed'));
+      expect(await start(caller.id)).toMatchObject({ ok: false, error: 'agy is not installed' });
+      expect((await start(caller.id)).ok).toBe(true);
+    });
+
+    test('an Antigravity chat that is running holds the slot too, and a quiet one does not', async () => {
+      const caller = await parent();
+      const chatId = await manager.createCodingSession({ provider: 'antigravity', projectDirectory: dir, access: 'workspace-write' });
+      const chat = manager.getSession(chatId) as CodingSession;
+      const send = chat.sendMessage('Look around.');
+      await vi.waitFor(() => expect(gates.has(chatId)).toBe(true));
+      expect(await start(caller.id)).toMatchObject({ ok: false, error: expect.stringContaining('Another Antigravity session is running') });
+      gates.get(chatId)!();
+      await send;
+      expect((await start(caller.id)).ok).toBe(true);
+    });
+  });
+
+  test('a Mistral Agents delegate runs on the first connection that holds a key, and refuses to start without any key', async () => {
+    vi.stubEnv('MISTRAL_API_KEY', '');
+    const listed = vi.spyOn(ConnectionService, 'listConnections').mockResolvedValue([
+      { id: 'idle', provider: 'mistral-agents', active: false, apiKey: 'sk-idle-0001' },
+      { id: 'text', provider: 'mistral', apiKey: 'sk-text-0002' },
+      { id: 'studio', provider: 'mistral-agents', apiKey: 'sk-studio-0003' },
+    ] as never);
+    const caller = await parent();
+    const started = await manager.codingDelegator.start(caller.id, { provider: 'mistral-agents', instruction: 'Summarise the README.', access: 'read-only' });
+    if (!started.ok) throw new Error(started.error);
+    const child = manager.getSession(started.sessionId) as CodingSession;
+    expect(child.params).toMatchObject({ provider: 'mistral-agents', connectionId: 'studio' });
+    await vi.waitFor(() => expect(gates.has(child.id)).toBe(true));
+    gates.get(child.id)!();
+    await manager.codingDelegator.wait(caller.id, child.id, 5_000);
+
+    listed.mockResolvedValue([]);
+    expect(await manager.codingDelegator.start(caller.id, { provider: 'mistral-agents', instruction: 'x', access: 'read-only' }))
+      .toMatchObject({ ok: false, error: expect.stringContaining('No Mistral API key') });
+    // The server's own key serves when no connection has one, and then no connection is named.
+    vi.stubEnv('MISTRAL_API_KEY', 'sk-env-0004');
+    const withEnv = await manager.codingDelegator.start(caller.id, { provider: 'mistral-agents', instruction: 'x', access: 'read-only' });
+    if (!withEnv.ok) throw new Error(withEnv.error);
+    expect((manager.getSession(withEnv.sessionId) as CodingSession).params).not.toHaveProperty('connectionId');
+    await vi.waitFor(() => expect(gates.has(withEnv.sessionId)).toBe(true));
+    gates.get(withEnv.sessionId)!();
+    vi.unstubAllEnvs();
+  });
+
+  test('names each agent on its box, and says which have no shell when read-only', () => {
+    expect(codingDelegateLabel('codex', 'gpt-6.2-sol', 'high', 'read-only')).toBe('Codex · gpt-6.2-sol · high · read-only');
+    expect(codingDelegateLabel('claude-code', undefined, undefined, 'read-only')).toBe('Claude Code · read-only, no shell');
+    expect(codingDelegateLabel('mistral-agents', 'mistral-large-4', undefined, 'read-only')).toBe('Mistral Agents · mistral-large-4 · read-only, no shell');
+    expect(codingDelegateLabel('antigravity', undefined, undefined, 'workspace-write')).toBe('Antigravity');
   });
 
   test('stopping the caller stops what it started; coding_agent_stop stops one', async () => {
@@ -218,6 +320,26 @@ describe('the bridge tools', () => {
     const done = await call('coding_agent_wait', { session_id: started.sessionId }, caller.id);
     // A read-only Claude Code run had no shell, and its report says so.
     expect(done).toMatchObject({ ok: true, status: 'completed', report: 'REPORT from claude-code', accessNote: expect.stringContaining('no shell') });
+  });
+
+  test('start offers Antigravity and Mistral Agents, and the report of a read-only run says what it could not do', async () => {
+    expect(tools().coding_agent_start.parameters.find((p) => p.name === 'provider')!.enum).toEqual(['codex', 'claude-code', 'antigravity', 'mistral-agents']);
+    expect(tools().list_coding_models.parameters.find((p) => p.name === 'provider')!.enum).toEqual(['codex', 'claude-code', 'antigravity', 'mistral-agents']);
+    const caller = await parent();
+    const started = await call('coding_agent_start', { provider: 'antigravity', instruction: 'Read the README and summarise it.' }, caller.id);
+    expect(started).toMatchObject({ ok: true, provider: 'antigravity', access: 'read-only', status: 'running' });
+    await vi.waitFor(() => expect(gates.has(started.sessionId)).toBe(true));
+    gates.get(started.sessionId)!();
+    expect(await call('coding_agent_wait', { session_id: started.sessionId }, caller.id))
+      .toMatchObject({ ok: true, status: 'completed', report: 'REPORT from antigravity', accessNote: expect.stringContaining('refused') });
+  });
+
+  test('list_coding_models answers for all four agents, or the one asked for', async () => {
+    const caller = await parent();
+    const all = await call('list_coding_models', {}, caller.id);
+    expect(Object.keys(all)).toEqual(expect.arrayContaining(['codex', 'claude-code', 'antigravity', 'mistral-agents']));
+    expect(await call('list_coding_models', { provider: 'mistral-agents' }, caller.id)).toMatchObject({ ok: true, 'mistral-agents': { defaultModel: 'mistral-large-4' } });
+    expect(await call('list_coding_models', { provider: 'gemini' }, caller.id)).toMatchObject({ ok: false, error: expect.stringContaining('mistral-agents') });
   });
 
   test('refuses what it cannot do, and says why', async () => {

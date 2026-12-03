@@ -4,7 +4,7 @@
  * The model's own one-line `wfDescription` (descriptive mode) comes first. A
  * Claude Code or Codex call never has one: those CLIs are not ours to narrate.
  * So for them, the description their tool carries (Claude Code's Bash, Agent
- * and Monitor take one), else a short account of what the call touches — the
+ * and Monitor take one; Antigravity's tools carry a `toolSummary`), else a short account of what the call touches — the
  * file read, the command run, the question asked. A transcript of a delegate
  * read as a column of `Bash`, `Read`, `command_execution`, and following an
  * agent meant opening every call.
@@ -317,6 +317,9 @@ export function describeToolCall(name: string | undefined, args: unknown, contex
   const a = args as Record<string, unknown>;
   const narrated = text(a.wfDescription);
   if (narrated) return narrated;
+  // Antigravity's tools carry their own one-line account of the call ("List directory contents"), whatever the tool.
+  const summarised = text(a.toolSummary);
+  if (summarised) return clip(summarised, 140);
   if (DESCRIBED.has(tool)) {
     const own = text(a.description);
     if (own) return clip(own, 140);

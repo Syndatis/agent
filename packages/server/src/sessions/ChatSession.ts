@@ -12,6 +12,7 @@ import {
 import { runWithSessionContext } from '@syndatis-agent/core/lib/session-context';
 import {
   runWithSubagentHost,
+  type CodingAgentProvider,
   type SubagentEvent,
   type SubagentHost,
   type SubagentNotice,
@@ -29,6 +30,7 @@ import {
 import { ConnectionService, FileService, inactiveConnectionError } from '@syndatis-agent/core/services';
 import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
 import { appendRules } from '@syndatis-agent/core/services/rules';
+import { appendStorageGuidance } from '@syndatis-agent/core/services/storage-guidance';
 import { appendTodoProtocol, getTodoHost, runWithTodoRun, todoDigestFor, withTodoDigest, type TodoRun } from '@syndatis-agent/core/services/todo/index';
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
@@ -61,7 +63,7 @@ function optionalString(value: unknown): string | undefined {
  * directory, scope, event sink and cancel registration.
  */
 export type ChatCodingDelegate = (req: {
-  provider: 'claude-code' | 'codex';
+  provider: CodingAgentProvider;
   instruction: string;
   access: 'read-only' | 'workspace-write';
   title?: string;
@@ -1214,7 +1216,8 @@ export class ChatSession extends Session {
     try {
       const base = this.baseSystemPrompt ?? '';
       const rules = appendRules(base, this._scope?.projectId);
-      let prompt = rules.prompt;
+      // Where files survive, right after the user's rules: the cleanup relies on every session knowing it.
+      let prompt = appendStorageGuidance(rules.prompt);
       let hasNotes = false;
       let hasAgentsMd = false;
       if (this.workingDirectory) {

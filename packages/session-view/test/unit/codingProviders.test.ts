@@ -69,13 +69,14 @@ describe('coding providers', () => {
 });
 
 describe('what a connection row offers per agent', () => {
-  it('starts a sign-in and reads plan usage for Claude Code and Codex only', () => {
-    for (const provider of CODING_PROVIDERS) {
-      const full = provider === 'claude-code' || provider === 'codex';
-      expect(agentSignsInHere(provider), provider).toBe(full);
-      expect(agentReportsUsage(provider), provider).toBe(full);
-    }
+  it('starts a sign-in only for Claude Code and Codex, which have one the server can drive', () => {
+    for (const provider of CODING_PROVIDERS) expect(agentSignsInHere(provider), provider).toBe(provider === 'claude-code' || provider === 'codex');
     expect(agentSignsInHere(undefined)).toBe(false);
+  });
+
+  it('reads plan usage for Claude Code, Codex and Antigravity (through agy’s own /usage), not for Mistral Agents', () => {
+    for (const provider of CODING_PROVIDERS) expect(agentReportsUsage(provider), provider).toBe(provider !== 'mistral-agents');
+    expect(agentReportsUsage(undefined)).toBe(false);
   });
 });
 

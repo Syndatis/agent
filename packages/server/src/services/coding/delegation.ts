@@ -5,13 +5,13 @@ import type { Tool } from '@syndatis-agent/core/classes/LLMExecutor';
 import { getSessionContext } from '@syndatis-agent/core/lib/session-context';
 import type { SubagentHost, SubagentNotice } from '@syndatis-agent/core/lib/subagent-host';
 import { getToolAbortSignal } from '@syndatis-agent/core/lib/tool-abort';
-import { CLAUDE_READ_ONLY_NOTE, codingReport, guidelinesAdded } from '@syndatis-agent/core/plugins/builtin/subagents/index';
+import { codingReport, guidelinesAdded, readOnlyAccessNote } from '@syndatis-agent/core/plugins/builtin/subagents/index';
 import { toolFailure, toolSuccess } from '@syndatis-agent/core/plugins/builtin/tool-response';
-import type { ExecutorModelCatalog } from '@syndatis-agent/session-view';
+import type { CodingProvider, ExecutorModelCatalog } from '@syndatis-agent/session-view';
 
 import { defaultConnectionModel } from './model.js';
 
-type Provider = 'claude-code' | 'codex';
+type Provider = CodingProvider;
 type Access = 'read-only' | 'workspace-write';
 
 interface CodingAgentStart {
@@ -63,7 +63,7 @@ const CODING_AGENT_STOP_TOOL_NAME = 'coding_agent_stop';
 
 /** The lines of the run's instructions that point at the tools. */
 export function codingAgentInstructions(provider: string, readOnly: boolean): string {
-  return `To have Codex or a separate Claude Code session do a piece of work, start it with ${CODING_AGENT_START_TOOL_NAME} `
+  return `To have Codex, Claude Code, Antigravity or Mistral Agents do a piece of work as a separate session, start it with ${CODING_AGENT_START_TOOL_NAME} `
     + `and collect its report with ${CODING_AGENT_WAIT_TOOL_NAME}, calling it again while it answers "running" `
     + `(each call waits up to ${CODING_AGENT_WAIT_MAX_SECONDS / 60} minutes). It runs as a session of its own under this one `
     + `and stops if this one is stopped. Wait for what you started before you finish, unless you were told otherwise.`
@@ -71,7 +71,9 @@ export function codingAgentInstructions(provider: string, readOnly: boolean): st
     + (readOnly ? ' This run is read-only, so whatever it starts is read-only too.' : '');
 }
 
-const PROVIDERS: readonly Provider[] = ['claude-code', 'codex'];
+/** The default one first: what list_coding_models without a provider names in this order. */
+const PROVIDERS: readonly Provider[] = ['codex', 'claude-code', 'antigravity', 'mistral-agents'];
+const BAD_PROVIDER = "`provider` must be 'claude-code', 'codex', 'antigravity' or 'mistral-agents'.";
 
 function caller(): string | undefined {
   return getSessionContext()?.sessionId;
@@ -91,14 +93,14 @@ function seconds(value: unknown): number {
   return Math.min(CODING_AGENT_WAIT_MAX_SECONDS, Math.max(1, Math.round(asked)));
 }
 
-/** A read-only Claude Code run has no shell; the caller is told with its report, as run_coding_agent does. */
+/** A read-only run of an agent that cannot run commands then: the caller is told with its report, as run_coding_agent does. */
 function accessNote(provider: Provider, access: Access | undefined): Record<string, unknown> {
-  return provider === 'claude-code' && access === 'read-only' ? { accessNote: CLAUDE_READ_ONLY_NOTE } : {};
+  return readOnlyAccessNote(provider, access);
 }
 
 /**
- * The tools a Claude Code or Codex session uses to start another coding
- * agent, either CLI, as a delegate of its own: run_coding_agent's
+ * The tools a Claude Code, Codex, Antigravity or Mistral Agents session uses
+ * to start another coding agent, any of the four, as a delegate of its own: run_coding_agent's
  * counterpart for sessions that are not native chats. Served by the
  * knowledge bridge, which names the caller (the session context).
  */
@@ -106,17 +108,18 @@ export function createCodingAgentTools(options: { readOnly?: boolean } = {}): To
   const start: Tool = {
     name: CODING_AGENT_START_TOOL_NAME,
     description:
-      'Start Claude Code or Codex on a self-contained assignment, as a session of its own under this one, and '
+      'Start Claude Code, Codex, Antigravity or Mistral Agents on a self-contained assignment, as a session of its own under this one, and '
       + `return its session_id at once. Collect the report with ${CODING_AGENT_WAIT_TOOL_NAME}. The agent cannot `
       + 'ask you anything: say what to do, where, how to check it and what to report. It gets the guidelines '
       + 'and knowledge-base entries that fit the assignment, and an element in your TODO.',
     parameters: [
-      { name: 'provider', type: 'string', enum: [...PROVIDERS], description: "'codex' or 'claude-code'.", required: true },
+      { name: 'provider', type: 'string', enum: [...PROVIDERS], description: "'codex' or 'claude-code'; 'antigravity' or 'mistral-agents' only when the user asked for that agent by name (they spend the user's own Google allowance or Mistral key; Antigravity takes one assignment at a time, so a second start is refused while one runs).", required: true },
       { name: 'instruction', type: 'string', description: `The whole assignment. ${ASSIGNMENT_CHECKLIST}`, required: true },
       {
         name: 'access', type: 'string', enum: ['read-only', 'workspace-write'], required: false,
         description: "'read-only' (default) or 'workspace-write'. Read-only Claude Code has no shell (Read, Glob and "
-          + "Grep only): an assignment that must run a command needs 'workspace-write', with \"do not change files\" "
+          + "Grep only), read-only Mistral Agents has file reading and search tools only, and read-only Antigravity has edits "
+          + "and commands refused: an assignment that must run a command needs 'workspace-write', with \"do not change files\" "
           + 'in the instruction if that applies.',
       },
       { name: 'title', type: 'string', description: 'Short label for the session, for the transcript.', required: false },
@@ -133,8 +136,9 @@ export function createCodingAgentTools(options: { readOnly?: boolean } = {}): To
       try {
         const parent = caller();
         if (!delegator || !parent) return unavailable();
-        const provider = text(args.provider);
-        if (provider !== 'claude-code' && provider !== 'codex') return toolFailure("`provider` must be 'claude-code' or 'codex'.");
+        const raw = text(args.provider);
+        if (!raw || !(PROVIDERS as readonly string[]).includes(raw)) return toolFailure(BAD_PROVIDER);
+        const provider = raw as Provider;
         const instruction = text(args.instruction);
         if (!instruction) return toolFailure('`instruction` is required: the agent cannot ask you what you meant.');
         const access = text(args.access) ?? 'read-only';
@@ -230,13 +234,13 @@ export function createCodingAgentTools(options: { readOnly?: boolean } = {}): To
 
   const models: Tool = {
     name: 'list_coding_models',
-    description: `The models Claude Code and Codex can run on, with each model's reasoning efforts and the CLI's default, for ${CODING_AGENT_START_TOOL_NAME}'s \`model\` and \`effort\`.`,
-    parameters: [{ name: 'provider', type: 'string', enum: [...PROVIDERS], description: 'Only this CLI; both when omitted.', required: false }],
+    description: `The models Claude Code, Codex, Antigravity and Mistral Agents can run on, with each model's reasoning efforts and the agent's default, for ${CODING_AGENT_START_TOOL_NAME}'s \`model\` and \`effort\`.`,
+    parameters: [{ name: 'provider', type: 'string', enum: [...PROVIDERS], description: 'Only this agent; all four when omitted.', required: false }],
     executor: async (args) => {
       try {
         if (!delegator) return unavailable();
         const asked = text(args.provider);
-        if (asked !== undefined && asked !== 'claude-code' && asked !== 'codex') return toolFailure("`provider` must be 'claude-code' or 'codex'.");
+        if (asked !== undefined && !(PROVIDERS as readonly string[]).includes(asked)) return toolFailure(BAD_PROVIDER);
         const catalogs: Record<string, unknown> = {};
         for (const provider of asked ? [asked as Provider] : PROVIDERS) catalogs[provider] = await delegator.models(provider);
         return toolSuccess(catalogs);

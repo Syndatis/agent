@@ -20,10 +20,11 @@ import { getWorkspaceRegistry, ConnectionInactiveError, ConnectionService, Perso
 import { getHardwareQueueProvider } from '@syndatis-agent/core/services/hardware-queue';
 import { assignDelegate, createHostedTodoTools, getTodoHost, getTodoRun, releaseDelegateWork } from '@syndatis-agent/core/services/todo/index';
 import { describeAgentProvider, isAgentProvider, isConnectionActive, type ConnectionConfig } from '@syndatis-agent/core/types/connection';
-import { CODING_PROVIDERS, isCodingProvider, type CodingSessionParams } from '@syndatis-agent/session-view';
+import { CODING_PROVIDERS, isCodingProvider, type CodingProvider, type CodingSessionParams } from '@syndatis-agent/session-view';
 
 import type { BufferedEvent } from '../instrumentation/event-log.js';
 import { SSEStreamInstrumentation } from '../instrumentation/SSEStreamInstrumentation.js';
+import { findMistralAgentsConnectionId, MISSING_KEY_MESSAGE, resolveMistralAgentsKey } from '../services/agent/mistral-agents.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
 import type { CodingDelegator } from '../services/coding/delegation.js';
@@ -1438,9 +1439,8 @@ export class SessionManager {
       if (removed) await this.dropTodoList(id);
       return removed;
     }
-    // A deleted session must not pin a hardware-queue resource: what it holds
-    // is freed at once, not after its turn has unwound, and again afterwards
-    // in case that turn took a slot on its way out.
+    // Request release before interrupting the turn. Protected workloads keep
+    // their slots until empty; repeat afterwards for grants taken during exit.
     const releaseHardware = () => {
       try {
         getHardwareQueueProvider()?.releaseSession(id);
@@ -1638,6 +1638,40 @@ export class SessionManager {
    * failure to start comes back as the result itself.
    */
   private async startCodingDelegateRun(req: CodingDelegateRequest): Promise<CodingDelegateResult | StartedCodingDelegate> {
+    // Antigravity takes one assignment at a time. The slot is taken here, before anything awaits, so two starts at once cannot both pass.
+    const antigravityRefusal = req.provider === 'antigravity' ? this.takeAntigravitySlot() : undefined;
+    if (antigravityRefusal) return { ok: false, error: antigravityRefusal };
+    const result = await this.startCodingDelegateRunInSlot(req);
+    if (req.provider === 'antigravity') {
+      // A start that failed has nothing left to hold the slot; a started one gives it back when its run ends.
+      if (!('completion' in result)) this.antigravitySlotTaken = false;
+      else { const release = () => { this.antigravitySlotTaken = false; }; void result.completion.then(release, release); }
+    }
+    return result;
+  }
+
+  /** Set while a delegate to Antigravity is starting or running: Antigravity takes one assignment at a time. */
+  private antigravitySlotTaken = false;
+
+  /**
+   * Take the one Antigravity slot, or say why not. Google's staff advise one
+   * `agy` task at a time, and every run draws on the same account's quota, so a
+   * delegate waits while another delegate or an Antigravity chat is running.
+   * The user's own chats are never refused.
+   */
+  private takeAntigravitySlot(): string | undefined {
+    const running = this.antigravitySlotTaken || [...this.sessions.values()].some((session) =>
+      session instanceof CodingSession && session.params.provider === 'antigravity'
+      && (session.status === 'running' || session.status === 'waiting-input'));
+    if (running) {
+      return 'Another Antigravity session is running, and Antigravity takes one at a time (every run draws on the same account, '
+        + "and Google's staff advise one agy task at a time). Wait for it to finish, or give this assignment to Codex or Claude Code.";
+    }
+    this.antigravitySlotTaken = true;
+    return undefined;
+  }
+
+  private async startCodingDelegateRunInSlot(req: CodingDelegateRequest): Promise<CodingDelegateResult | StartedCodingDelegate> {
     const projectDirectory = codingDelegateDirectory(req);
     if (!projectDirectory) {
       return { ok: false, error: `This chat has no working directory, and project '${req.scope?.projectId ?? 'general'}' `
@@ -1647,11 +1681,18 @@ export class SessionManager {
     // refused with the choices. No effort named means the delegate default.
     const chosen = await resolveDelegateModel(req.provider, req.model, req.effort);
     if (!chosen.ok) return { ok: false, error: `${chosen.error} (list_coding_models shows the choices)` };
+    // A delegate names no connection, so Mistral Agents takes the key of the first connection that holds one, else the server's environment.
+    let connectionId: string | undefined;
+    if (req.provider === 'mistral-agents') {
+      connectionId = await findMistralAgentsConnectionId();
+      if (!connectionId && !(await resolveMistralAgentsKey())) return { ok: false, error: MISSING_KEY_MESSAGE };
+    }
     const todoCaller = getTodoHost() ? getTodoRun() : undefined;
     let id: string;
     try {
       id = await this.createCodingSession({
         provider: req.provider,
+        ...(connectionId ? { connectionId } : {}),
         projectDirectory,
         ...(chosen.model ? { model: chosen.model } : {}),
         ...(chosen.effort ? { effort: chosen.effort } : {}),
@@ -1681,7 +1722,7 @@ export class SessionManager {
     let todoNotice: string | undefined;
     if (todoCaller) {
       const assigned = await assignDelegate({
-        caller: todoCaller, runId: id, actorId: id, label: req.provider === 'codex' ? 'Codex' : 'Claude Code',
+        caller: todoCaller, runId: id, actorId: id, label: codingAgentLabel(req.provider),
         titles: [req.title, getCallDescription(), req.instruction], details: req.instruction, element: req.todo,
       });
       if (req.todo && !assigned.element) {
@@ -1750,7 +1791,7 @@ export class SessionManager {
         unregister();
         // What the delegate left in progress goes back to planned with a note,
         // so the caller can settle it (the store lets no other agent do so).
-        if (todoCaller) await releaseDelegateWork(await session.todoRun(), `${req.provider === 'codex' ? 'Codex' : 'Claude Code'} ended with this still in progress.`);
+        if (todoCaller) await releaseDelegateWork(await session.todoRun(), `${codingAgentLabel(req.provider)} ended with this still in progress.`);
       }
     })();
     return { sessionId: id, completion, ...choice };
@@ -2004,8 +2045,7 @@ export class SessionManager {
       await session.shutdown();
     }));
     for (const id of [...this.editorSessions.keys()]) await this.deleteEditorSession(id);
-    // Drain the shared hardware queue: every waiter is rejected and every
-    // grant freed, so nothing outlives the process holding it.
+    // Reject waiters and stop registered workloads before releasing their slots.
     try {
       getHardwareQueueProvider()?.drain();
     } catch {
@@ -2183,7 +2223,7 @@ type CodingDelegateResult = Awaited<ReturnType<ChatCodingDelegate>>;
 interface StartedCodingDelegate { sessionId: string; completion: Promise<CodingDelegateResult>; model?: string; effort?: string }
 interface CodingDelegation {
   parentId: string;
-  provider: 'claude-code' | 'codex';
+  provider: CodingProvider;
   access: 'read-only' | 'workspace-write';
   startedAt: number;
   completion: Promise<CodingDelegateResult>;
@@ -2209,7 +2249,14 @@ export function codingDelegateDirectory(req: { directory?: string; projectDirect
  * xhigh" is visible rather than assumed, and that a read-only Claude Code run
  * has no shell (its delegates kept being sent to run tests that way).
  */
-export function codingDelegateLabel(provider: 'claude-code' | 'codex', model?: string, effort?: string, access?: string): string {
-  const readOnly = access === 'workspace-write' ? undefined : provider === 'claude-code' ? 'read-only, no shell' : 'read-only';
-  return [provider === 'claude-code' ? 'Claude Code' : 'Codex', model, effort, readOnly].filter(Boolean).join(' · ');
+export function codingDelegateLabel(provider: CodingProvider, model?: string, effort?: string, access?: string): string {
+  // Claude Code and Mistral Agents have no shell when read-only; Codex still runs commands in its sandbox, Antigravity's are refused.
+  const noShell = provider === 'claude-code' || provider === 'mistral-agents';
+  const readOnly = access === 'workspace-write' ? undefined : noShell ? 'read-only, no shell' : 'read-only';
+  return [codingAgentLabel(provider), model, effort, readOnly].filter(Boolean).join(' · ');
+}
+
+/** The agent as its box and TODO notes name it. */
+function codingAgentLabel(provider: CodingProvider): string {
+  return provider === 'codex' ? 'Codex' : provider === 'claude-code' ? 'Claude Code' : provider === 'antigravity' ? 'Antigravity' : 'Mistral Agents';
 }

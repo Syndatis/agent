@@ -24,7 +24,7 @@ export function agentSignsInHere(provider: string | undefined): boolean {
   return provider === 'claude-code' || provider === 'codex';
 }
 
-/** Whether the agent reports plan usage: Claude Code and Codex do, the other two do not. */
+/** Whether the agent reports plan usage: Claude Code and Codex do, and Antigravity through its own `/usage`; Mistral Agents does not. */
 export function agentReportsUsage(provider: string | undefined): boolean {
-  return provider === 'claude-code' || provider === 'codex';
+  return provider === 'claude-code' || provider === 'codex' || provider === 'antigravity';
 }

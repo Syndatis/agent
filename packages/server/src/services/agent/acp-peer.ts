@@ -246,12 +246,12 @@ export function configChoices(option: AcpConfigOption): AcpConfigChoice[] {
  * The agent's setting for a model or a reasoning effort: by `category`, else
  * by an id or name that says so (agy's ids are not confirmed, so both are tried).
  */
-export function findConfigOption(options: unknown, category: 'model' | 'thought_level'): AcpConfigOption | undefined {
+export function findConfigOption(options: unknown, category: 'model' | 'thought_level' | 'mode'): AcpConfigOption | undefined {
   if (!Array.isArray(options)) return undefined;
   const selects = options.filter((option): option is AcpConfigOption => !!option && typeof option.id === 'string'
     && (option.type === undefined || option.type === 'select'));
   const byCategory = selects.find((option) => option.category === category);
   if (byCategory) return byCategory;
-  const pattern = category === 'model' ? /model/i : /thought|effort|reason|think/i;
+  const pattern = category === 'model' ? /model/i : category === 'mode' ? /mode/i : /thought|effort|reason|think/i;
   return selects.find((option) => !option.category && (pattern.test(option.id) || pattern.test(option.name ?? '')));
 }

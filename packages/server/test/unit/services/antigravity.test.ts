@@ -10,7 +10,8 @@ import { join, resolve } from 'node:path';
 import { supportsParentDeathSignal } from '@syndatis-agent/core/lib/child-reaper';
 
 import { configChoices, findConfigOption, redact } from '../../../src/services/agent/acp-peer.js';
-import { antigravityAuth, antigravityBinary, antigravityModels, parseAgyModels, resetAntigravityProbe } from '../../../src/services/agent/antigravity.js';
+import { antigravityAuth, antigravityBinary, antigravityModels, antigravityUsage, mapAntigravityUsage, parseAgyModels, resetAntigravityProbe } from '../../../src/services/agent/antigravity.js';
+import { getAgentUsage, invalidateAgentUsage } from '../../../src/services/agent/usage.js';
 
 const FAKE = resolve(__dirname, '../../fixtures/fake-acp-agent.mjs');
 const SCRATCH = resolve(__dirname, '../../../../../.synagent/scratch/coding-providers/antigravity');
@@ -174,5 +175,90 @@ describe('redact', () => {
     expect(redact('sent Bearer abc.def-123 and secret-token-value', ['secret-token-value'])).toBe('sent Bearer [hidden] and [hidden]');
     expect(redact('key AIzaSyA1234567890abcdef and ya29.a0AfH6SMB-xyz')).toBe('key [hidden] and [hidden]');
     expect(redact('plain text')).toBe('plain text');
+  });
+});
+
+// What `agy -p /usage --output-format json` and `/credits` printed on agy 1.5.22 (Google AI Pro), trimmed of prose.
+const USAGE_JSON = JSON.stringify({ conversation_id: '', status: 'SUCCESS', response: 'Gemini Models\tWeekly Limit Remaining\t81%\t2026-12-09T10:47:15Z\n', num_turns: 0,
+  usage: { input_tokens: 0, output_tokens: 0, thinking_tokens: 0, cache_read_tokens: 0, total_tokens: 0 },
+  command: { name: 'usage', data: { description: 'Within each group, models share a weekly limit and a 5-hour limit.', groups: [
+    { name: 'Gemini Models', buckets: [
+      { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.8116661310195923, reset_time: '2026-12-09T10:47:15Z' },
+      { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 0.34132087230682373, reset_time: '2026-12-02T20:47:15Z' }] },
+    { name: 'Claude and GPT models', buckets: [
+      { id: '3p-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' },
+      { id: '3p-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' }] }] } } });
+const CREDITS_JSON = JSON.stringify({ status: 'SUCCESS', num_turns: 0, command: { name: 'credits', data: { remaining_credits: 0, upgrade_uri: 'https://antigravity.google/g1-upgrade' } } });
+
+describe('antigravityUsage: the plan quota, read through agy’s own headless /usage and /credits', () => {
+  it('shows what is used (not what is left) per model group and window, and leaves out a reset time that is the epoch', () => {
+    const usage = mapAntigravityUsage(JSON.parse(USAGE_JSON), JSON.parse(CREDITS_JSON), 'Google AI Pro');
+    expect(usage).toMatchObject({ provider: 'antigravity', available: true, plan: 'Google AI Pro', credits: { balance: '0', unlimited: false } });
+    expect(usage.windows).toEqual([
+      { label: 'Weekly window', percent: 19, resetsAt: '2026-12-09T10:47:15.000Z', scope: 'Gemini Models' },
+      { label: '5-hour window', percent: 66, resetsAt: '2026-12-02T20:47:15.000Z', scope: 'Gemini Models' },
+      { label: 'Weekly window', percent: 0, scope: 'Claude and GPT models' },
+      { label: '5-hour window', percent: 0, scope: 'Claude and GPT models' },
+    ]);
+  });
+
+  it('runs the unmodified agy headless, twice, with nothing else: no ACP session and no model turn', async () => {
+    vi.stubEnv('FAKE_USAGE_OUTPUT', USAGE_JSON);
+    vi.stubEnv('FAKE_CREDITS_OUTPUT', CREDITS_JSON);
+    const usage = await antigravityUsage();
+    expect(usage.available).toBe(true);
+    expect(usage.windows).toHaveLength(4);
+    expect(usage.credits).toEqual({ balance: '0', unlimited: false });
+    const argvs = logged().filter((entry) => entry.argv).map((entry) => entry.argv);
+    expect(argvs).toEqual([['-p', '/usage', '--output-format', 'json'], ['-p', '/credits', '--output-format', 'json']]);
+    expect(methods()).toEqual([]);
+  });
+
+  it('takes the plan from the last status probe when there is one, and none otherwise', async () => {
+    vi.stubEnv('FAKE_USAGE_OUTPUT', USAGE_JSON);
+    expect((await antigravityUsage()).plan).toBeUndefined();
+    await antigravityAuth();
+    expect((await antigravityUsage()).plan).toBe('Fake Pro');
+  });
+
+  it('is still a quota report when the credits report fails', async () => {
+    vi.stubEnv('FAKE_USAGE_OUTPUT', USAGE_JSON);
+    vi.stubEnv('FAKE_CREDITS_OUTPUT', 'not json');
+    const usage = await antigravityUsage();
+    expect(usage.available).toBe(true);
+    expect(usage.credits).toBeUndefined();
+  });
+
+  it('says why when agy gives no report (not signed in), reports an error status, or has no quota to show', async () => {
+    vi.stubEnv('FAKE_USAGE_OUTPUT', '');
+    expect(await antigravityUsage()).toMatchObject({ available: false, windows: [], error: expect.stringContaining('signed in') });
+    vi.stubEnv('FAKE_USAGE_OUTPUT', JSON.stringify({ status: 'ERROR', response: 'boom' }));
+    expect(await antigravityUsage()).toMatchObject({ available: false, error: expect.stringContaining('error') });
+    vi.stubEnv('FAKE_USAGE_OUTPUT', JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [] } } }));
+    expect(await antigravityUsage()).toMatchObject({ available: false, error: expect.stringContaining('no plan quota') });
+  });
+
+  it('is an unavailable report, never a throw, when the binary is missing', async () => {
+    vi.stubEnv('SYNDATIS_AGY_BIN', join(dir, 'no-such-agy'));
+    expect(await antigravityUsage()).toMatchObject({ available: false, error: expect.stringContaining('was not found') });
+  });
+
+  it('is what the usage service answers for an Antigravity connection, kept five minutes and not asked again on every read', async () => {
+    vi.stubEnv('FAKE_USAGE_OUTPUT', USAGE_JSON);
+    invalidateAgentUsage('antigravity');
+    const first = await getAgentUsage('antigravity');
+    expect(first).toMatchObject({ provider: 'antigravity', available: true });
+    await getAgentUsage('antigravity');
+    expect(logged().filter((entry) => entry.argv?.[1] === '/usage')).toHaveLength(1);
+    invalidateAgentUsage('antigravity');
+  });
+
+  it('keeps a failed read only briefly, so a signed-out agy is not asked on every request', async () => {
+    vi.stubEnv('FAKE_USAGE_OUTPUT', '');
+    invalidateAgentUsage('antigravity');
+    expect(await getAgentUsage('antigravity')).toMatchObject({ available: false });
+    await getAgentUsage('antigravity');
+    expect(logged().filter((entry) => entry.argv?.[1] === '/usage')).toHaveLength(1);
+    invalidateAgentUsage('antigravity');
   });
 });

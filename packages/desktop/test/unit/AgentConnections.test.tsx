@@ -227,14 +227,31 @@ describe('AgentConnectionStatus', () => {
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
   });
 
-  it('shows Antigravity as signed out with the terminal hint, and offers neither sign-in nor usage', async () => {
+  it('shows Antigravity as signed out with the terminal hint, and offers no sign-in (the CLI holds it) but a Usage button', async () => {
     api.getAgentStatus.mockResolvedValue({ auth: { ...signedOut, provider: 'antigravity', error: undefined } });
     render(<AgentConnectionStatus connectionId="ag" provider="antigravity" />);
     await screen.findByText('Not signed in');
     expect(screen.getByText('Sign in with agy in a terminal on the server.')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Sign in' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Usage' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Usage' })).toBeTruthy();
+  });
+
+  it('shows Antigravity’s quota per model group: used percent, reset time for a window that has started, plan and credits', async () => {
+    const quota = { provider: 'antigravity', available: true, plan: 'Google AI Pro', credits: { balance: '0', unlimited: false }, fetchedAt: '2026-12-02T18:00:00Z', windows: [
+      { label: '5-hour window', percent: 66, resetsAt: '2026-12-02T20:47:15.000Z', scope: 'Gemini Models' },
+      { label: 'Weekly window', percent: 0, scope: 'Claude and GPT models' }] };
+    api.getAgentStatus.mockImplementation(async (_id: string, opts?: { usage?: boolean }) => (opts?.usage ? { auth: { ...signedIn, provider: 'antigravity' }, usage: quota } : { auth: { ...signedIn, provider: 'antigravity' } }));
+    render(<AgentConnectionStatus connectionId="ag" provider="antigravity" />);
+    await screen.findByText(/Signed in/);
+    fireEvent.click(screen.getByRole('button', { name: 'Usage' }));
+    const shown = await screen.findByTestId('agent-usage');
+    expect(api.getAgentStatus).toHaveBeenLastCalledWith('ag', { usage: true });
+    expect(shown.textContent).toContain('Plan: Google AI Pro · Credits: 0');
+    expect(shown.textContent).toContain(`5-hour window · Gemini Models`);
+    expect(shown.textContent).toContain(`66% · resets ${formatReset(quota.windows[0].resetsAt)}`);
+    expect(shown.textContent).toContain('Weekly window · Claude and GPT models');
+    expect(screen.getAllByRole('progressbar').map((b) => b.getAttribute('aria-valuenow'))).toEqual(['66', '0']);
   });
 
   it('words Mistral Agents by its key and its helper, not by a CLI or a sign-in', async () => {

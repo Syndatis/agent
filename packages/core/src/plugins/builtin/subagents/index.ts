@@ -24,7 +24,7 @@ import {
 } from '../../../agents/persona-subagent.js';
 import type { Tool, ToolParameter } from '../../../classes/LLMExecutor.js';
 import { saveReportFiles } from '../../../lib/report-files.js';
-import { getSubagentHost } from '../../../lib/subagent-host.js';
+import { CODING_AGENT_PROVIDERS, getSubagentHost, type CodingAgentProvider } from '../../../lib/subagent-host.js';
 import { getExplicitWorkingDirectory } from '../../../lib/working-directory.js';
 import type { NativePlugin } from '../../types.js';
 import { toolFailure, toolSuccess } from '../tool-response.js';
@@ -35,15 +35,26 @@ const SUBAGENT_ABILITY = 'skill:subagent';
 const MAX_PARALLEL_TASKS = 8;
 const MAX_PARALLEL_WIDTH = 3;
 
-/** The external coding CLIs run_coding_agent can start. */
-const CODING_PROVIDERS = ['claude-code', 'codex'] as const;
-type CodingProvider = typeof CODING_PROVIDERS[number];
+/** The external coding agents run_coding_agent can start. */
+const CODING_PROVIDERS = CODING_AGENT_PROVIDERS;
+type CodingProvider = CodingAgentProvider;
 
 function isCodingProvider(value: unknown): value is CodingProvider {
   return (CODING_PROVIDERS as readonly unknown[]).includes(value);
 }
 
-const BAD_PROVIDER = "`provider` must be 'claude-code' or 'codex'.";
+/** The order the catalogue and list_coding_models name them in: the default one first. */
+const CATALOGUE_ORDER: readonly CodingProvider[] = ['codex', 'claude-code', 'antigravity', 'mistral-agents'];
+
+const BAD_PROVIDER = "`provider` must be 'claude-code', 'codex', 'antigravity' or 'mistral-agents'.";
+
+/** How each agent is named for the user and the catalogue. */
+const PROVIDER_LABELS: Readonly<Record<CodingProvider, string>> = {
+  codex: 'Codex',
+  'claude-code': 'Claude Code',
+  antigravity: 'Antigravity',
+  'mistral-agents': 'Mistral Agents',
+};
 
 /** The `todo` parameter of every delegation tool. */
 const TODO_PARAM: ToolParameter = {
@@ -64,7 +75,8 @@ const TODO_PARAM: ToolParameter = {
 async function describeCodingAgents(host: ReturnType<typeof getSubagentHost>): Promise<string> {
   if (!host?.runCodingAgent) return '';
   const lines = ['External coding agents (run_coding_agent, not personas; pick model/effort from list_coding_models):'];
-  for (const [provider, label] of [['codex', 'Codex'], ['claude-code', 'Claude Code']] as const) {
+  for (const provider of CATALOGUE_ORDER) {
+    const label = PROVIDER_LABELS[provider];
     let models = '';
     try {
       const catalog = host.codingModels ? await host.codingModels(provider) : undefined;
@@ -86,6 +98,30 @@ export const CLAUDE_READ_ONLY_NOTE =
   'This run had no shell (read-only Claude Code: Read, Glob and Grep only). Anything the ' +
   'report says it could not run was not run; if the assignment needed commands, run it again ' +
   'with access="workspace-write" and tell it not to change files.';
+
+/** The same for a read-only Mistral Agents run: its reading tools only. */
+export const MISTRAL_READ_ONLY_NOTE =
+  'This run had no shell (read-only Mistral Agents: file reading and search tools only). Anything the ' +
+  'report says it could not run was not run; if the assignment needed commands, run it again ' +
+  'with access="workspace-write" and tell it not to change files.';
+
+/** And for a read-only Antigravity run: its sandbox refuses edits and commands. */
+export const ANTIGRAVITY_READ_ONLY_NOTE =
+  'This run was read-only Antigravity: edits and commands were refused. Anything the report says it ' +
+  'could not run was not run; if the assignment needed commands, run it again with ' +
+  'access="workspace-write" and tell it not to change files.';
+
+/**
+ * What a caller must be told about a read-only run: all of these agents,
+ * Codex excepted, cannot run commands then. Codex runs them in a read-only sandbox.
+ */
+export function readOnlyAccessNote(provider: string, access: string | undefined): { accessNote: string } | Record<string, never> {
+  if (access !== 'read-only') return {};
+  if (provider === 'claude-code') return { accessNote: CLAUDE_READ_ONLY_NOTE };
+  if (provider === 'mistral-agents') return { accessNote: MISTRAL_READ_ONLY_NOTE };
+  if (provider === 'antigravity') return { accessNote: ANTIGRAVITY_READ_ONLY_NOTE };
+  return {};
+}
 
 /** A coding agent's report longer than this comes back as its head plus the saved file. */
 const REPORT_INLINE_MAX_CHARS = 30_000;
@@ -375,15 +411,17 @@ export function createSubagentsPlugin(): NativePlugin {
     name: 'run_coding_agent',
     description:
       'Delegate a self-contained coding assignment to an EXTERNAL coding agent — Claude Code ' +
-      '(`claude-code`) or Codex (`codex`) — running in this chat\'s working directory, and get ' +
-      'back its report. Use this instead of run_subagent when you want a real coding CLI (its ' +
+      '(`claude-code`), Codex (`codex`), Antigravity (`antigravity`, the agy CLI) or Mistral Agents ' +
+      '(`mistral-agents`, Mistral\'s Agents SDK) — running in this chat\'s working directory, and get ' +
+      'back its report. Use this instead of run_subagent when you want a real coding agent (its ' +
       'own editing/shell/search stack), not a native persona. It runs autonomously and cannot ' +
       'ask you questions, so the instruction must carry everything. The delegate is told to ' +
       "consult the shared knowledge base for this project's architectural goals and conventions " +
       'before it works AND to record what it learns back into it, so name any relevant KB topics ' +
       'you already know of in the instruction. ' +
-      'Defaults to read-only, which on claude-code means NO shell (see `access`); pass ' +
-      'access="workspace-write" when editing files, or when claude-code must run commands. Remote SSH/network assignments are supported through Codex sandbox escalation ' +
+      'Defaults to read-only, which on claude-code and mistral-agents means NO shell and on antigravity ' +
+      'refuses edits and commands (see `access`); pass ' +
+      'access="workspace-write" when editing files, or when any of those must run commands. Remote SSH/network assignments are supported through Codex sandbox escalation ' +
       'and automatic review. Carry the user-authorized host, operations, and constraints into the ' +
       'instruction. Do not add a stop-on-sandbox-failure gate or replace required remote execution ' +
       'with an offline handoff unless the user requested that restriction or fallback. ' +
@@ -394,7 +432,11 @@ export function createSubagentsPlugin(): NativePlugin {
         name: 'provider',
         type: 'string',
         enum: [...CODING_PROVIDERS],
-        description: 'Which coding CLI to run the assignment on.',
+        description:
+          'Which coding agent to run the assignment on. Codex is the usual choice for coding work. ' +
+          'Pick antigravity or mistral-agents only when the user asked for that agent by name: ' +
+          'Antigravity spends the user\'s own Google account allowance and takes one assignment at a time ' +
+          '(a second one is refused while another Antigravity session runs), and Mistral Agents their Mistral API key.',
         required: true,
       },
       {
@@ -414,9 +456,10 @@ export function createSubagentsPlugin(): NativePlugin {
         description:
           'read-only (default): the agent may read and report but not change files. On claude-code ' +
           'it gets Read, Glob and Grep only — no shell, so it cannot run git, tests, builds, gh, curl ' +
-          'or any other command; on codex it runs commands in a read-only sandbox. ' +
+          'or any other command; mistral-agents gets file reading and search tools only, also with no shell; ' +
+          'antigravity runs in its sandbox and its edits and commands are refused; on codex it runs commands in a read-only sandbox. ' +
           'workspace-write: the agent may edit files and run commands. Request it for edits, or whenever a ' +
-          'Claude Code assignment must run a command (verify with tests or a build, probe a tool, read git or CI ' +
+          'Claude Code, Mistral Agents or Antigravity assignment must run a command (verify with tests or a build, probe a tool, read git or CI ' +
           'state), and say in the instruction if it must not change files. ' +
           'These constraints apply to remote work too. Neither option itself enables ' +
           'Codex sandbox networking: authorized network commands request escalation through automatic ' +
@@ -445,7 +488,7 @@ export function createSubagentsPlugin(): NativePlugin {
         description:
           'The model to run on: an id or short name from list_coding_models (a name the user ' +
           "used, like 'astra' or 'opus', is resolved against that list). Omit for the " +
-          "executor's default (Codex defaults to Sol 6.2 / gpt-6.2-sol; 'astra' resolves to " +
+          "agent's default (Codex defaults to Sol 6.2 / gpt-6.2-sol; 'astra' resolves to " +
           "gpt-6.2-astra). Do NOT reach for an " +
           "expensive model such as 'astra' on your own initiative — pass it only when the user " +
           'explicitly asked for that model by name; its cost is prohibitive.',
@@ -456,7 +499,7 @@ export function createSubagentsPlugin(): NativePlugin {
         type: 'string',
         description:
           "Reasoning effort, from the model's list in list_coding_models (e.g. low, medium, " +
-          "high, xhigh, max). Omit for the default: high on Codex, the model's own on Claude Code.",
+          "high, xhigh, max). Omit for the default: high on Codex, the model's own on the others.",
         required: false,
       },
     ],
@@ -467,7 +510,7 @@ export function createSubagentsPlugin(): NativePlugin {
         if (!host?.runCodingAgent) {
           return toolFailure(
             "Coding-agent delegation isn't available in this session (only a top-level chat can " +
-              'spawn Claude Code / Codex agents).',
+              'spawn Claude Code, Codex, Antigravity or Mistral Agents sessions).',
           );
         }
         const providerRaw = String(args.provider ?? '').trim();
@@ -517,9 +560,7 @@ export function createSubagentsPlugin(): NativePlugin {
           provider: providerRaw,
           ...(result.sessionId ? { sessionId: result.sessionId } : {}),
           access: accessRaw,
-          ...(accessRaw === 'read-only' && providerRaw === 'claude-code'
-            ? { accessNote: CLAUDE_READ_ONLY_NOTE }
-            : {}),
+          ...readOnlyAccessNote(providerRaw, accessRaw),
           ...guidelinesAdded(guided),
           ...(result.model ? { model: result.model } : {}),
           ...(result.effort ? { effort: result.effort } : {}),
@@ -535,7 +576,7 @@ export function createSubagentsPlugin(): NativePlugin {
     name: 'list_coding_models',
     readOnly: true,
     description:
-      'List the models an external coding agent (Claude Code / Codex) can run on, with each ' +
+      'List the models an external coding agent (Claude Code, Codex, Antigravity or Mistral Agents) can run on, with each ' +
       "model's reasoning efforts and the executor's default — as the CLIs report them. Use it " +
       'to pick run_coding_agent\'s `model` and `effort`, e.g. when the user names a model.',
     parameters: [
@@ -543,7 +584,7 @@ export function createSubagentsPlugin(): NativePlugin {
         name: 'provider',
         type: 'string',
         enum: [...CODING_PROVIDERS],
-        description: 'Only this executor; both when omitted.',
+        description: 'Only this agent; all four when omitted.',
         required: false,
       },
     ],
@@ -555,7 +596,7 @@ export function createSubagentsPlugin(): NativePlugin {
         }
         const asked = args.provider === undefined ? undefined : String(args.provider);
         if (asked !== undefined && !isCodingProvider(asked)) return toolFailure(BAD_PROVIDER);
-        const providers: readonly CodingProvider[] = asked ? [asked] : ['codex', 'claude-code'];
+        const providers: readonly CodingProvider[] = asked ? [asked] : CATALOGUE_ORDER;
         const catalogs: Record<string, unknown> = {};
         for (const provider of providers) catalogs[provider] = await host.codingModels(provider);
         return toolSuccess(catalogs);
@@ -571,7 +612,7 @@ export function createSubagentsPlugin(): NativePlugin {
     description:
       'Delegate assignments to other personas and receive their reports. Tools: run_subagent, ' +
       'run_subagents (several independent read-only assignments at once), list_subagents, and ' +
-      'run_coding_agent (delegate to an external Claude Code / Codex coding CLI, on a model ' +
+      'run_coding_agent (delegate to an external Claude Code / Codex / Antigravity / Mistral Agents coding agent, on a model ' +
       'from list_coding_models). The ' +
       'subagent runs autonomously and reports back via its `finalize` tool.',
     abilities: {

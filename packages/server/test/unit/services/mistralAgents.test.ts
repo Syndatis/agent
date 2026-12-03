@@ -151,6 +151,45 @@ describe('status', () => {
     vi.stubEnv('SYNDATIS_UV_BIN', join(dir, 'no-such-uv'));
     expect(await getAgentAuth('mistral-agents')).toMatchObject({ provider: 'mistral-agents', authenticated: false });
   });
+
+  describe('a key typed into the form and not saved yet', () => {
+    const bridge = () => {
+      const script = join(dir, 'bridge.sh');
+      writeFileSync(script, '#!/bin/sh\n', { mode: 0o755 });
+      vi.stubEnv('SYNDATIS_MISTRAL_AGENTS_CMD', script);
+    };
+
+    it('counts, although nothing is on file', async () => {
+      bridge();
+      const auth = await mistralAgentsAuth('sk-typed-0009');
+      expect(auth).toMatchObject({ authenticated: true, account: { apiKeySource: 'connection' } });
+      expect(auth.error).toBeUndefined();
+      expect(JSON.stringify(auth)).not.toContain('sk-typed');
+    });
+
+    it('is refused with its own reason when it holds a space or a line break, even when another key is on file', async () => {
+      bridge();
+      vi.spyOn(ConnectionService, 'listConnections').mockResolvedValue([connection('sk-agents-0005')]);
+      expect(await mistralAgentsAuth('sk-typed\n0009')).toMatchObject({ authenticated: false, error: expect.stringContaining('Paste it again') });
+    });
+
+    it('is checked on its own through the status service, never from the last answer for the provider', async () => {
+      bridge();
+      expect(await getAgentAuth('mistral-agents')).toMatchObject({ authenticated: false });
+      expect(await getAgentAuth('mistral-agents', { apiKey: 'sk-typed-0009' })).toMatchObject({ authenticated: true });
+      // What the typed key said is about that key: the provider's own answer stays what it was.
+      expect(await getAgentAuth('mistral-agents')).toMatchObject({ authenticated: false });
+    });
+
+    it('a fresh check reads the connections again instead of the answer from before they were saved', async () => {
+      bridge();
+      const before = await getAgentAuth('mistral-agents');
+      expect(before.authenticated).toBe(false);
+      vi.spyOn(ConnectionService, 'listConnections').mockResolvedValue([connection('sk-agents-0005')]);
+      expect(await getAgentAuth('mistral-agents')).toBe(before);
+      expect(await getAgentAuth('mistral-agents', { fresh: true })).toMatchObject({ authenticated: true });
+    });
+  });
 });
 
 describe('models', () => {

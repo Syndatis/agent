@@ -10,7 +10,7 @@
  *
  * Flow (checked live against agy 1.5.22 unless said otherwise): `initialize`, then
  * `session/resume` or `session/load` for a chat that has a session of its own,
- * else `session/new`; model and effort through `session/set_config_option`; then
+ * else `session/new`; model, effort and mode through `session/set_config_option`; then
  * one `session/prompt` per turn. A prompt sent while a turn runs steers it: agy
  * answers the running prompt `end_turn` at once and the new one at the turn's
  * real end, so a turn lasts until every prompt in flight has answered. ACP has
@@ -496,6 +496,31 @@ export const runAntigravityAcp: CodingProviderRunner = async (run, emit, permiss
     }
   };
 
+  /**
+   * A run that may change files asks agy for its `auto` mode, as Claude Code and Codex run in their own: agy then
+   * approves edits and commands itself and still asks before anything it judges irreversible (those requests reach
+   * the permission handler below). A read-only run stays in `default`, where agy asks about every edit and command
+   * and the handler refuses them: in `auto` agy approves a write without asking, so the read-only rule could not
+   * hold. agy forgets a session's mode when its process ends (checked live on 1.5.22: a session set to `auto` was
+   * `default` again when resumed), so this runs for every run, resumed ones included.
+   */
+  const applyMode = async () => {
+    const wanted = readOnly ? 'default' : 'auto';
+    const option = findConfigOption(configOptions, 'mode');
+    const choice = option && configChoices(option).find((entry) => entry.value === wanted);
+    if (!option || !choice) {
+      if (!readOnly) notice('Antigravity offers no auto mode here, so it asks before each edit and command.');
+      return;
+    }
+    if (option.currentValue === wanted) return;
+    try {
+      const answer = await peer.request('session/set_config_option', { sessionId, configId: option.id, value: choice.value }, 15_000);
+      if (Array.isArray(answer?.configOptions)) configOptions = answer.configOptions;
+    } catch (error) {
+      if (!readOnly) notice(`Antigravity did not take its auto mode (${describe(error)}), so it asks before each edit and command.`);
+    }
+  };
+
   const setup = async () => {
     const init = await peer.request('initialize', acpInitializeParams(), 20_000);
     // An agent answering a protocol version we do not speak cannot be driven.
@@ -555,6 +580,7 @@ export const runAntigravityAcp: CodingProviderRunner = async (run, emit, permiss
     if (model && suffixed && listed(suffixed[1])) { model = suffixed[1]; effort ??= suffixed[2].toLowerCase(); }
     await applyChoice('model', model, 'model');
     await applyChoice('thought_level', effort, 'effort');
+    await applyMode();
     ready = true;
     // The messages that arrived while the session was opening: the first starts the turn.
     next();

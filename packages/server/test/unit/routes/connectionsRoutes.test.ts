@@ -1,9 +1,14 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { ConnectionService } from '@syndatis-agent/core/services';
 import express, { type RequestHandler } from 'express';
 import request from 'supertest';
 
 
 import { createConnectionsRouter } from '../../../src/routes/connectionsRoutes.js';
+import { invalidateAgentAuth } from '../../../src/services/agent/status.js';
 import { storedKeyPlaceholder } from '../../../src/services/connection-keys.js';
 
 vi.mock('@syndatis-agent/core/services', () => ({
@@ -20,6 +25,7 @@ vi.mock('@syndatis-agent/core/services', () => ({
     setConnectionActive: vi.fn(),
     resolveDefaultNative: vi.fn(),
     setDefaultNativeConnectionId: vi.fn(),
+    probeModalities: vi.fn(),
   },
 }));
 
@@ -183,6 +189,50 @@ describe('connectionsRoutes', () => {
       expect(res.body).toEqual({ success: true });
       expect(Mocked.testConnection).toHaveBeenCalledWith({ id: 'a', name: 'A', provider: 'openai' });
     });
+    describe('a Mistral Agents connection', () => {
+      let dir: string;
+      beforeEach(() => {
+        dir = mkdtempSync(join(tmpdir(), 'connections-test-route-'));
+        const bridge = join(dir, 'bridge.sh');
+        writeFileSync(bridge, '#!/bin/sh\n', { mode: 0o755 });
+        vi.stubEnv('SYNDATIS_MISTRAL_AGENTS_CMD', bridge);
+        vi.stubEnv('MISTRAL_API_KEY', '');
+        Mocked.listConnections.mockResolvedValue([]);
+        Mocked.probeModalities.mockResolvedValue({ image: false, audio: false });
+        invalidateAgentAuth('mistral-agents');
+      });
+      afterEach(() => {
+        vi.unstubAllEnvs();
+        invalidateAgentAuth('mistral-agents');
+        rmSync(dir, { recursive: true, force: true });
+      });
+
+      test('the first check of a new connection reads the key typed in the form, which is not on file yet', async () => {
+        const res = await request(buildApp()).post('/api/connections/test').send({ id: '', name: 'Studio', provider: 'mistral-agents', apiKey: 'sk-typed-0009' });
+        expect(res.status).toBe(200);
+        expect(res.body).toMatchObject({ success: true, response: expect.stringContaining('key is set'), auth: { authenticated: true } });
+        expect(JSON.stringify(res.body)).not.toContain('sk-typed');
+      });
+
+      test('says why there is no key, and is not answered from an earlier check', async () => {
+        const body = { id: '', name: 'Studio', provider: 'mistral-agents' };
+        const none = await request(buildApp()).post('/api/connections/test').send(body);
+        expect(none.body).toMatchObject({ success: false, response: expect.stringContaining('No Mistral API key') });
+        Mocked.listConnections.mockResolvedValue([{ id: 'saved', provider: 'mistral-agents', apiKey: 'sk-saved-0001' }]);
+        const saved = await request(buildApp()).post('/api/connections/test').send(body);
+        expect(saved.body).toMatchObject({ success: true });
+      });
+
+      test('saving a connection drops the status page\'s remembered answer', async () => {
+        const { getAgentAuth } = await import('../../../src/services/agent/status.js');
+        expect(await getAgentAuth('mistral-agents')).toMatchObject({ authenticated: false });
+        Mocked.listConnections.mockResolvedValue([{ id: 'saved', provider: 'mistral-agents', apiKey: 'sk-saved-0001' }]);
+        Mocked.createConnection.mockResolvedValue({ id: 'saved', provider: 'mistral-agents' });
+        expect((await request(buildApp()).post('/api/connections').send({ name: 'Studio', provider: 'mistral-agents', apiKey: 'sk-saved-0001' })).status).toBe(201);
+        expect(await getAgentAuth('mistral-agents')).toMatchObject({ authenticated: true });
+      });
+    });
+
     test('route resolves before /:id/* — test is not treated as an id', async () => {
       Mocked.testConnection.mockResolvedValue({ success: true });
       const res = await request(buildApp()).post('/api/connections/test').send({ id: 'a' });

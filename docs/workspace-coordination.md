@@ -171,7 +171,9 @@ add an **Antigravity (subscription)** connection. The binary comes from `PATH`;
 
 **Terms of use.** Clause 6 of Google's Antigravity Additional Terms (read
 2 December 2026; the page shows no effective date) allows third-party software to
-run the unmodified `agy` through its supported interfaces, ACP included. It bans
+run the unmodified `agy` through its supported interfaces: wrapped by a third-party UI
+over ACP, called as a tool or subagent from another harness, or run headless (`agy -p`).
+It bans
 using Antigravity credentials such as OAuth tokens in third-party software, using the
 harness as a raw model proxy for another agent loop, and sharing, pooling or reselling
 an entitlement across users. A violation can suspend Antigravity access (Google says
@@ -180,14 +182,31 @@ built to stay inside that:
 
 - The server only starts `agy`. It never reads what `agy` stores for its sign-in and
   never handles a Google token. Signing in is done in `agy`.
-- The connection runs coding chats only. Personas, workflows, one-shot requests,
-  titles and delegations (`run_coding_agent`, the coordinator's launch tool) never
-  route through it.
+- The connection runs coding chats, and a chat may hand an assignment to it with
+  `run_coding_agent` (or a Claude Code / Codex session with `coding_agent_start`) when
+  the user names Antigravity. Personas, workflows, one-shot requests, titles and the
+  coordinator's launch tool never route through it. A delegated run is still the stock
+  `agy` over ACP on the server user's one account, unattended; nothing retries against
+  quota errors. Delegation was added at the maintainer's request on 2026-12-02, after
+  this section was written for chats alone. Clause 6 and the FAQ name "calling it as a
+  tool or subagent from another harness" as permitted, as long as `agy` does its own
+  agent work and is not used as a raw model proxy for another agent loop. Forum replies
+  from accounts that look like Google staff, written between September and 12 November
+  2026 (before the clause was rewritten, and with no badge to verify them), said the
+  opposite for sub-agent use in third-party loops and for unattended ACP use, and advised
+  one `agy` task at a time, which the server enforces for delegates: a start is refused
+  while another delegate or an Antigravity chat is running (`takeAntigravitySlot` in
+  `SessionManager`; the user's own chats are never refused). If Google objects, drop `antigravity` from
+  `CODING_AGENT_PROVIDERS` (core `lib/subagent-host.ts`) and `PROVIDERS` (server
+  `services/coding/delegation.ts`).
 - It uses the signed-in account of the server's own user. Do not let other people
   use that connection, and do not rotate accounts or fail over between them.
-- Tool permissions go to the session's approval form. `--dangerously-skip-permissions`
-  is never passed, and the agent's mode stays `default`. A read-only run refuses edits
-  and commands without asking.
+- `--dangerously-skip-permissions` is never passed. A run that may change files
+  sets agy's own `auto` mode, as Claude Code and Codex run in theirs: agy approves
+  edits and commands itself and asks about what it judges irreversible, and those
+  requests go to the session's approval form. A read-only run stays in `default`,
+  where agy asks about every edit and command and the server refuses them without
+  asking; in `auto` agy would approve a write before the server saw it.
 - A quota error ends the run with the message. Nothing retries it.
 
 Behaviour, as seen on the live CLI:
@@ -196,6 +215,13 @@ Behaviour, as seen on the live CLI:
   `high`, `xhigh`; there is no `max`). An id as `agy models` prints it, such as
   `gemini-4-neon-high`, is split into the two. A value the CLI does not list is
   reported in a notice and the CLI's default stays.
+- **Mode.** agy forgets a session's mode when its process ends (a session set to
+  `auto` read `default` again once resumed), so the runner sets it on every run,
+  before the first prompt, resumed runs included. If agy offers no `auto` or will not
+  take it, the run goes on in `default` with a notice.
+- **Captions.** A tool call's own one-line summary (`toolSummary`: "List directory
+  contents", "Delete hello.txt") is the caption every client shows for it. `run_command`
+  and MCP calls carry one; `read_file` and `write_file` do not, and show their tool name.
 - **Instructions.** Rules, knowledge instructions and the TODO protocol go in through
   `_meta.antigravity.systemPrompt.append`. The standard `systemPrompt` field is
   accepted but has no effect on `agy`. Without the `_meta` path they go ahead of the
@@ -208,8 +234,17 @@ Behaviour, as seen on the live CLI:
   waits for the turn to end.
 - **Resume.** A later message resumes the CLI's own session (`session/resume`, else
   `session/load` with the replay dropped). `session/close` does not destroy a session.
-- **Not offered.** Goals, plan-usage numbers and sign-in from the app. The status
-  panel shows the plan name `agy` reports about itself (for example Google AI Pro).
+- **Plan usage.** The status panel's Usage shows the 5-hour and weekly quota left per
+  model group (Gemini models; Claude and GPT models) and the credit balance. It comes
+  from `agy -p /usage` and `agy -p /credits --output-format json`, the CLI's own headless
+  reports: about two seconds each, no model turn (`num_turns: 0`), and `agy` asks Google's
+  backend itself, so the server holds no token and calls no Google endpoint. ACP carries
+  no quota (only the plan name, per-turn token counts and context-window use). The
+  answer is kept five minutes (a failed read, thirty seconds), and nothing polls it. A
+  window that has not started reads 0% used with no reset time; a Gemini API key has no
+  plan quota (its usage is in AI Studio) and shows "no plan quota".
+- **Not offered.** Goals and sign-in from the app. The status panel shows the plan name
+  `agy` reports about itself (for example Google AI Pro).
 
 `SYNDATIS_LIVE_AGY=1` turns on `antigravityLive.test.ts`, which runs a few real turns
 against the installed `agy` in a scratch directory. The normal suite never needs `agy`.
@@ -256,10 +291,11 @@ check the usage page in the Mistral console.
   and the SDK's usage telemetry and tracing stay off unless you set them.
 - **Network.** At session start the SDK makes an unauthenticated
   `GET https://api.mistral.ai/v1/models` for its model catalogue.
-- **Not offered.** Goals, plan-usage numbers, sign-in from the app, and delegation
-  (`run_coding_agent` and the coordinator's launch tool offer Claude Code and Codex
-  only). Reasoning is saved with the conversation and not shown. The SDK reports no
-  token usage.
+- **Not offered.** Goals, plan-usage numbers, sign-in from the app, and the
+  coordinator's launch tool (`run_coding_agent` and `coding_agent_start` do offer it:
+  a delegate takes the key of the first active Mistral Agents connection that holds
+  one, else `MISTRAL_API_KEY`). Reasoning is saved with the conversation and not
+  shown. The SDK reports no token usage.
 
 `SYNDATIS_MISTRAL_BRIDGE_PYTHON=<python with mistralai-agents==1.1.0>` or
 `SYNDATIS_MISTRAL_BRIDGE_UV=1` turns on `mistralAgentsBridge.test.ts`, which runs the

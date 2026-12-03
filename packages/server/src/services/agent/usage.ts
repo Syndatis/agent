@@ -1,6 +1,7 @@
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import { agentName, type AgentUsage, type AgentUsageWindow, type CodingProvider } from '@syndatis-agent/session-view';
 
+import { antigravityUsage } from './antigravity.js';
 import { CodexAppServer } from './codex-app-server.js';
 
 const cache = new Map<CodingProvider, { expires: number; result: Promise<AgentUsage> }>();
@@ -47,17 +48,26 @@ async function claudeUsage(): Promise<AgentUsage> {
   } finally { clearTimeout(timer); release(); source?.close(); }
 }
 
+const ANTIGRAVITY_USAGE_TTL_MS = 5 * 60_000;
+
 export function getAgentUsage(provider: CodingProvider): Promise<AgentUsage> {
   const hit = cache.get(provider);
   if (hit && hit.expires > Date.now()) return hit.result;
-  // Neither new agent reports plan usage to a client; asking Codex would be the wrong answer, not a fallback.
-  if (provider !== 'claude-code' && provider !== 'codex') {
+  // Mistral Agents reports no plan usage, and asking Codex would be the wrong answer, not a fallback.
+  if (provider !== 'claude-code' && provider !== 'codex' && provider !== 'antigravity') {
     return Promise.resolve({ provider, available: false, windows: [], error: `${agentName(provider)} does not report plan usage here.`, fetchedAt: new Date().toISOString() });
   }
-  const entry = { expires: Date.now() + 60_000, result: null as unknown as Promise<AgentUsage> };
+  // agy's report is a call to Google's backend, and quota moves slowly: asked for at most every five minutes.
+  const entry = { expires: Date.now() + (provider === 'antigravity' ? ANTIGRAVITY_USAGE_TTL_MS : 60_000), result: null as unknown as Promise<AgentUsage> };
   entry.result = (async () => {
     try {
       if (provider === 'claude-code') return await claudeUsage();
+      if (provider === 'antigravity') {
+        const usage = await antigravityUsage();
+        // A failure is asked again soon, not on every request, and never in a loop.
+        if (!usage.available) entry.expires = Date.now() + 30_000;
+        return usage;
+      }
       const client = new CodexAppServer();
       try { return mapCodexUsage(await client.request('account/rateLimits/read')); } finally { await client.close(); }
     } catch {

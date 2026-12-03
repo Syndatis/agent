@@ -674,6 +674,15 @@ describe('a delegation to a coding agent', () => {
     expect(suitsProvider({ appliesTo: ['delegation', 'coding-agent'] }, 'codex')).toBe(true);
     expect(suitsProvider({ appliesTo: ['claude code'] }, undefined)).toBe(true);
   });
+
+  it('keeps a guideline written for one agent from the other three, Antigravity and Mistral Agents included', () => {
+    expect(suitsProvider({ appliesTo: ['agy'] }, 'antigravity')).toBe(true);
+    expect(suitsProvider({ appliesTo: ['antigravity', 'sandbox'] }, 'codex')).toBe(false);
+    expect(suitsProvider({ appliesTo: ['mistral agents'] }, 'mistral-agents')).toBe(true);
+    expect(suitsProvider({ appliesTo: ['mistral-agent'] }, 'claude-code')).toBe(false);
+    expect(suitsProvider({ appliesTo: ['codex', 'antigravity'] }, 'antigravity')).toBe(true);
+    expect(suitsProvider({ appliesTo: ['mistral', 'api'] }, 'antigravity')).toBe(true);
+  });
 });
 
 describe('the knowledge briefing', () => {

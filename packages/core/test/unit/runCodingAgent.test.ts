@@ -80,6 +80,33 @@ describe('run_coding_agent', () => {
     expect((await run(host, { provider: 'codex', instruction: '   ' })).ok).toBe(false);
   });
 
+  it.each(['antigravity', 'mistral-agents'])('delegates to %s like to the other two, with its model and effort', async (provider) => {
+    let seen: Record<string, unknown> | undefined;
+    const host: SubagentHost = { emit: () => {}, runCodingAgent: async (req) => { seen = req; return { ok: true, report: 'done', model: 'm1', effort: 'high' }; } };
+    const out = await run(host, { provider, instruction: 'review the diff', model: 'm1', effort: 'high' });
+    expect(seen).toMatchObject({ provider, access: 'read-only', model: 'm1', effort: 'high' });
+    expect(out).toMatchObject({ ok: true, provider, model: 'm1', effort: 'high' });
+  });
+
+  it('names all four agents in the provider choice, and in the refusal of another', async () => {
+    const providers = tool().parameters.find((p) => p.name === 'provider');
+    expect(providers?.enum).toEqual(['claude-code', 'codex', 'antigravity', 'mistral-agents']);
+    const host: SubagentHost = { emit: () => {}, runCodingAgent: async () => ({ ok: true }) };
+    expect(await run(host, { provider: 'gpt', instruction: 'x' })).toMatchObject({ ok: false, error: expect.stringMatching(/antigravity.*mistral-agents/) });
+  });
+
+  it('tells the caller what a read-only Mistral Agents or Antigravity run could not do, and nothing for a writer', async () => {
+    const host: SubagentHost = { emit: () => {}, runCodingAgent: async () => ({ ok: true, report: 'done' }) };
+    const mistral = await run(host, { provider: 'mistral-agents', instruction: 'run the tests' });
+    expect(mistral.accessNote).toContain('Mistral Agents');
+    expect(mistral.accessNote).toContain('no shell');
+    const agy = await run(host, { provider: 'antigravity', instruction: 'run the tests' });
+    expect(agy.accessNote).toContain('Antigravity');
+    expect(agy.accessNote).toContain('refused');
+    const writer = await run(host, { provider: 'mistral-agents', instruction: 'fix it', access: 'workspace-write' });
+    expect(writer.accessNote).toBeUndefined();
+  });
+
   it('says what access the run had, and that read-only Claude Code had no shell', async () => {
     const host: SubagentHost = { emit: () => {}, runCodingAgent: async () => ({ ok: true, report: 'done' }) };
     const claude = await run(host, { provider: 'claude-code', instruction: 'run the tests' });

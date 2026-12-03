@@ -13,6 +13,7 @@
 //   FAKE_HTTP_MCP=0   no mcpCapabilities.http
 //   FAKE_CLOSE=0      no sessionCapabilities.close
 //   FAKE_NO_CONFIG=1  no configOptions
+//   FAKE_NO_MODE=1    no `mode` option; FAKE_MODE_REFUSE=1 refuses to set it
 //   FAKE_STEER=end    a steering prompt is answered when the turn ends (default: at once)
 //   FAKE_STEER=supersede  as agy 1.5.22 does: the running prompt is answered end_turn at once and the
 //                     steering prompt carries the turn to its real end
@@ -38,6 +39,9 @@ const ENV_KEYS = ['SESSION_SECRET', 'SIDECAR_AUTH_TOKEN', 'SYNDATIS_KB_MCP_TOKEN
 record({ argv, env: Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key] !== undefined])) });
 if (argv[0] === '--version') { console.log(process.env.FAKE_VERSION_OUTPUT ?? 'agy 1.2.3 (fake)'); process.exit(0); }
 if (argv[0] === 'models') { console.log(process.env.FAKE_MODELS_OUTPUT ?? ''); process.exit(0); }
+// `agy -p /usage --output-format json` and `/credits`: the report is whatever FAKE_USAGE_OUTPUT / FAKE_CREDITS_OUTPUT holds.
+if (argv[0] === '-p' && argv[1] === '/usage') { process.stdout.write(process.env.FAKE_USAGE_OUTPUT ?? ''); process.exit(Number(process.env.FAKE_USAGE_EXIT || 0)); }
+if (argv[0] === '-p' && argv[1] === '/credits') { process.stdout.write(process.env.FAKE_CREDITS_OUTPUT ?? ''); process.exit(Number(process.env.FAKE_CREDITS_EXIT || 0)); }
 
 const turnMs = Number(process.env.FAKE_TURN_MS || 50);
 const out = (m) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\n');
@@ -48,12 +52,16 @@ const flag = (name, fallback = '1') => (process.env[name] ?? fallback) !== '0';
 let current;
 let serverReq = 1000;
 const waiters = new Map();
-const config = { model: 'agy-flash', thought: 'medium' };
+// A process starts in `default` whether the session is new or resumed: agy forgets a session's mode between processes (checked live).
+const config = { model: 'agy-flash', thought: 'medium', mode: 'default' };
 const configOptions = () => process.env.FAKE_NO_CONFIG === '1' ? undefined : [
   { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: config.model, options: [
     { value: 'agy-flash', name: 'Flash' }, { value: 'agy-pro', name: 'Pro' }] },
   { id: 'thought_level', name: 'Thinking', category: 'thought_level', type: 'select', currentValue: config.thought, options: [
     { value: 'low', name: 'Low' }, { value: 'medium', name: 'Medium' }, { value: 'high', name: 'High' }] },
+  ...(process.env.FAKE_NO_MODE === '1' ? [] : [
+    { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: config.mode, options: [
+      { value: 'default', name: 'Default' }, { value: 'accept-edits', name: 'Accept edits' }, { value: 'auto', name: 'Auto' }, { value: 'plan', name: 'Plan' }] }]),
 ];
 const sleep = (ms) => new Promise((resolve) => {
   const timer = setTimeout(resolve, ms);
@@ -78,7 +86,7 @@ async function runTurn(id, sessionId, text) {
     update(sessionId, { sessionUpdate: 'agent_message_chunk', messageId: 'pre', content: { type: 'text', text: 'Running it. ' } });
     const toolName = /name=(\S+)/.exec(text)?.[1] ?? (/own tool/.test(text) ? 'mcp_syndatis_knowledge_kb_query' : undefined);
     const at = [...text.matchAll(/at=(\S+)/g)].map((match) => ({ path: match[1] }));
-    update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: `Run ${kind}`, kind, status: 'pending', ...(toolName ? { name: toolName } : {}), rawInput: { command: 'ls -la' }, ...(at.length ? { locations: at } : {}) });
+    update(sessionId, { sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: `Run ${kind}`, kind, status: 'pending', ...(toolName ? { name: toolName } : {}), rawInput: { command: 'ls -la', ...(/with summary/.test(text) ? { toolSummary: 'List the files' } : {}) }, ...(at.length ? { locations: at } : {}) });
     let allowed = true;
     if (!free) {
       const reqId = ++serverReq;
@@ -142,7 +150,8 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       }
       return reply({ configOptions: configOptions() });
     case 'session/set_config_option': {
-      if (p.configId === 'model') config.model = p.value; else config.thought = p.value;
+      if (p.configId === 'mode' && process.env.FAKE_MODE_REFUSE === '1') return fail(-32602, 'mode not settable');
+      if (p.configId === 'model') config.model = p.value; else if (p.configId === 'mode') config.mode = p.value; else config.thought = p.value;
       return reply({ configOptions: configOptions() });
     }
     case 'session/prompt': {

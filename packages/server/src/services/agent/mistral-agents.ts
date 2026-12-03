@@ -154,7 +154,22 @@ export async function findMistralAgentsKey(): Promise<MistralAgentsKey | undefin
   return environmentKey();
 }
 
+/**
+ * The first active Mistral Agents connection that holds a usable key: what a
+ * delegation from a chat uses, since a delegate names no connection. Without
+ * one the environment's MISTRAL_API_KEY still serves.
+ */
+export async function findMistralAgentsConnectionId(): Promise<string | undefined> {
+  try {
+    for (const connection of await ConnectionService.listConnections()) {
+      if (connectionKey(connection)) return connection.id;
+    }
+  } catch { /* an unreadable connection file falls through to the environment */ }
+  return undefined;
+}
+
 export const MISSING_KEY_MESSAGE = 'No Mistral API key. Add one to a Mistral Agents connection, or set MISTRAL_API_KEY for the server.';
+const UNUSABLE_KEY_MESSAGE = 'The key holds characters an API key does not contain (a space or a line break). Paste it again.';
 
 function executableOn(name: string): string | undefined {
   const candidates = name.includes('/') ? [name] : (process.env.PATH ?? '').split(':').filter(Boolean).map((dir) => join(dir, name));
@@ -180,8 +195,13 @@ function runVersion(binary: string): Promise<string> {
   }).finally(() => reapChild(child));
 }
 
-/** Whether the bridge's Python environment can start and a Mistral API key is on hand; never prints the key. */
-export async function mistralAgentsAuth(): Promise<AgentAuthStatus> {
+/**
+ * Whether the bridge's Python environment can start and a Mistral API key is on
+ * hand; never prints the key. `typedKey` is a key a form holds that is not saved
+ * yet: a check of it must not depend on what is on file, or the first check of a
+ * new connection would always say there is no key.
+ */
+export async function mistralAgentsAuth(typedKey?: string): Promise<AgentAuthStatus> {
   const checkedAt = new Date().toISOString();
   const command = mistralAgentsCommand();
   const binary: AgentAuthStatus['binary'] = { found: false, path: command.command };
@@ -196,8 +216,10 @@ export async function mistralAgentsAuth(): Promise<AgentAuthStatus> {
       binary.error = (error as NodeJS.ErrnoException).code === 'ENOENT' ? mistralAgentsMissingMessage(command) : `uv could not be run: ${(error as Error).message}`;
     }
   }
-  const key = await findMistralAgentsKey();
-  const error = binary.error ?? (key ? undefined : MISSING_KEY_MESSAGE);
+  const typed = typedKey?.trim();
+  const typedUnusable = !!typed && !usable(typed);
+  const key: MistralAgentsKey | undefined = typedUnusable ? undefined : usable(typed) ? { key: typed, source: 'connection' } : await findMistralAgentsKey();
+  const error = binary.error ?? (typedUnusable ? UNUSABLE_KEY_MESSAGE : key ? undefined : MISSING_KEY_MESSAGE);
   return {
     provider: 'mistral-agents', binary, authenticated: !!key,
     ...(key ? { account: { apiKeySource: key.source } } : {}),

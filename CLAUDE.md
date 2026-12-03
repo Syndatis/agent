@@ -264,14 +264,15 @@ through the Agent SDK (`@anthropic-ai/claude-agent-sdk`, which bundles its own
 CLI build); Codex runs through `codex app-server` over JSON-RPC. Both reach the
 knowledge base, TODO, deliverables, artifacts, the hardware queue and each other
 through the server's knowledge MCP bridge. `run_coding_agent` lets a chat
-delegate to either; read-only Claude Code runs get `Read`, `Glob` and `Grep`
-only.
+delegate to any of the four (Antigravity and Mistral Agents when the user
+names them); read-only Claude Code runs get `Read`, `Glob` and `Grep` only.
 
 Antigravity runs the stock `agy acp` over the Agent Client Protocol
 (`services/coding/antigravity-acp-run.ts`); Mistral Agents runs Mistral's Python
 SDK through a bridge process (`python/mistral_agents_bridge.py`,
-`services/coding/mistral-agents-run.ts`). Both are chat-only: never an executor, a
-delegate or a coordinator launch. Google's Antigravity terms bar using its
+`services/coding/mistral-agents-run.ts`). Neither is an executor or a coordinator
+launch; a chat can delegate to them with `run_coding_agent` (and `list_coding_models`
+lists their models), when the user names them. Google's Antigravity terms bar using its
 credentials in third-party software, using the harness as a model proxy, and pooling
 an account across users, so the server never reads `agy`'s sign-in files and passes
 no `--dangerously-skip-permissions` (`docs/workspace-coordination.md`).

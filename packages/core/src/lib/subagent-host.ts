@@ -100,6 +100,10 @@ export type SubagentEvent =
     }
   | { kind: 'finished'; runId: string; personaId: string; ok: boolean; report?: string; error?: string };
 
+/** The external coding agents a chat can delegate to: the same four a coding chat can drive. */
+export const CODING_AGENT_PROVIDERS = ['claude-code', 'codex', 'antigravity', 'mistral-agents'] as const;
+export type CodingAgentProvider = typeof CODING_AGENT_PROVIDERS[number];
+
 export interface SubagentHost {
   /**
    * Forward a child's progress to the surrounding session. Must never
@@ -148,7 +152,7 @@ export interface SubagentHost {
 
   /**
    * Delegate a self-contained assignment to an EXTERNAL coding agent
-   * (Claude Code or Codex), run it to completion in this session's working
+   * (Claude Code, Codex, Antigravity or Mistral Agents), run it to completion in this session's working
    * directory, and return its final report. Distinct from persona delegation:
    * a coding agent is a CLI-driven session, not an LLMExecutor, so it lives on
    * the server and this capability is injected by the host rather than built
@@ -156,7 +160,7 @@ export interface SubagentHost {
    * tests), in which case the tool reports the capability is unavailable.
    */
   runCodingAgent?(req: {
-    provider: 'claude-code' | 'codex';
+    provider: CodingAgentProvider;
     instruction: string;
     access?: 'read-only' | 'workspace-write';
     title?: string;
@@ -176,7 +180,7 @@ export interface SubagentHost {
    * run on, as that CLI reports them. Lives on the host for the same reason
    * `runCodingAgent` does; absent where coding agents cannot be spawned.
    */
-  codingModels?(provider: 'claude-code' | 'codex'): Promise<CodingModelCatalog>;
+  codingModels?(provider: CodingAgentProvider): Promise<CodingModelCatalog>;
   /**
    * Ask the delegating agent's own model a small question on the side: one
    * isolated request, its conversation untouched. Picks the guidelines that

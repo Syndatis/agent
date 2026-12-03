@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process';
 import os from 'node:os';
 
 import { reapChild, withParentDeathSignal } from '@syndatis-agent/core/lib/child-reaper';
-import type { AgentAuthStatus, ExecutorModel, ExecutorModelCatalog } from '@syndatis-agent/session-view';
+import type { AgentAuthStatus, AgentUsage, AgentUsageWindow, ExecutorModel, ExecutorModelCatalog } from '@syndatis-agent/session-view';
 
 import { acpInitializeParams, AcpError, configChoices, findConfigOption, spawnAcpAgent, type AcpConfigOption } from './acp-peer.js';
 
@@ -42,9 +42,9 @@ export function antigravityEnv(): NodeJS.ProcessEnv {
 interface AgyOutput { stdout: string; code: number | null }
 
 /** Run `agy <args>` once, bounded in time, and collect its output. */
-async function runAgy(args: string[], timeoutMs: number): Promise<AgyOutput> {
+async function runAgy(args: string[], timeoutMs: number, cwd?: string): Promise<AgyOutput> {
   const command = withParentDeathSignal(antigravityBinary(), args);
-  const child = spawn(command.command, command.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: antigravityEnv() });
+  const child = spawn(command.command, command.args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env: antigravityEnv(), ...(cwd ? { cwd } : {}) });
   let timer: NodeJS.Timeout | undefined;
   try {
     return await new Promise<AgyOutput>((resolve, reject) => {
@@ -119,6 +119,75 @@ function probeAgy(): Promise<AgyProbe> {
     return result;
   }).finally(() => { probeInFlight = undefined; });
   return probeInFlight;
+}
+
+// --- plan usage ------------------------------------------------------------------
+
+/** The JSON object in `agy`'s output, whatever text surrounds it. */
+function parseJsonObject(text: string): any | undefined {
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return undefined;
+  try { return JSON.parse(text.slice(start, end + 1)); } catch { return undefined; }
+}
+
+const WINDOW_LABELS: Record<string, string> = { '5h': '5-hour window', weekly: 'Weekly window' };
+
+/** agy fills a window that has not started with the epoch: there is no reset time to show. */
+function resetTime(value: unknown): string | undefined {
+  const time = typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(time) && time > Date.UTC(2000, 0, 1) ? new Date(time).toISOString() : undefined;
+}
+
+/**
+ * agy's own `/usage` and `/credits` reports (`agy -p /usage --output-format json`, checked on 1.5.22) as the
+ * panel shows them. `/usage` lists model groups, each with a 5-hour and a weekly bucket that carry
+ * `remaining_fraction` and `reset_time`; the panel's `percent` is what is used, so it is one minus that.
+ */
+export function mapAntigravityUsage(usage: any, credits?: any, plan?: string): AgentUsage {
+  const windows: AgentUsageWindow[] = [];
+  for (const group of Array.isArray(usage?.command?.data?.groups) ? usage.command.data.groups : []) {
+    for (const bucket of Array.isArray(group?.buckets) ? group.buckets : []) {
+      const remaining = Number(bucket?.remaining_fraction);
+      if (!Number.isFinite(remaining)) continue;
+      const resetsAt = resetTime(bucket.reset_time);
+      windows.push({
+        label: WINDOW_LABELS[String(bucket.window)] ?? String(bucket.name ?? bucket.window ?? 'Window'),
+        percent: Math.max(0, Math.min(100, Math.round((1 - remaining) * 100))),
+        ...(resetsAt ? { resetsAt } : {}),
+        ...(typeof group.name === 'string' && group.name ? { scope: group.name } : {}),
+      });
+    }
+  }
+  const balance = credits?.command?.data?.remaining_credits;
+  return {
+    provider: 'antigravity', available: windows.length > 0, ...(plan ? { plan } : {}), windows,
+    ...(typeof balance === 'number' ? { credits: { balance: String(balance), unlimited: false } } : {}),
+    ...(windows.length === 0 ? { error: 'agy reports no plan quota for this sign-in. (A Gemini API key has none: its usage is in AI Studio.)' } : {}),
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
+/**
+ * The plan quota, read the one way Google's terms allow: the unmodified `agy` run headless with its own `/usage`
+ * and `/credits` slash commands (checked live: about 2 s each, `num_turns: 0`, no model call). `agy` asks Google's
+ * backend itself; this server holds no token and calls no Google endpoint. The caller keeps the answer for minutes.
+ * Never throws: a failure is an unavailable report that says why.
+ */
+export async function antigravityUsage(): Promise<AgentUsage> {
+  const unavailable = (error: string): AgentUsage => ({ provider: 'antigravity', available: false, windows: [], error, fetchedAt: new Date().toISOString() });
+  const home = os.homedir();
+  let usage: any;
+  try {
+    usage = parseJsonObject((await runAgy(['-p', '/usage', '--output-format', 'json'], 30_000, home)).stdout);
+  } catch (error) {
+    return unavailable(error instanceof Error ? error.message : 'Antigravity usage could not be read.');
+  }
+  if (!usage) return unavailable('agy gave no usage report. Check that it is signed in.');
+  if (typeof usage.status === 'string' && usage.status !== 'SUCCESS') return unavailable(`agy could not read the usage (${usage.status.toLowerCase()}).`);
+  let credits: any;
+  try { credits = parseJsonObject((await runAgy(['-p', '/credits', '--output-format', 'json'], 30_000, home)).stdout); } catch { /* the balance is an extra; the quota stands without it */ }
+  return mapAntigravityUsage(usage, credits, probeCache?.result.plan);
 }
 
 /** For tests: forget the last probe. */

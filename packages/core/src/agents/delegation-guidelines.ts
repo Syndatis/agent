@@ -31,7 +31,7 @@
  */
 import { createHash } from 'node:crypto';
 
-import type { SubagentHost, SubagentNotice } from '../lib/subagent-host.js';
+import type { CodingAgentProvider, SubagentHost, SubagentNotice } from '../lib/subagent-host.js';
 import {
   findGuidelines,
   guidelineVisibility,
@@ -67,7 +67,7 @@ export function guidelineNotice(guided: GuidedInstruction): SubagentNotice | und
 }
 
 /** The external coding agents a delegation can go to. */
-export type DelegateProvider = 'claude-code' | 'codex';
+export type DelegateProvider = CodingAgentProvider;
 
 export interface DelegationOptions {
   /**
@@ -268,6 +268,8 @@ function decisionKey(
 const PROVIDER_KEYWORDS: Array<[DelegateProvider, RegExp]> = [
   ['claude-code', /\bclaude[\s_-]?code\b/],
   ['codex', /\bcodex\b/],
+  ['antigravity', /\b(?:antigravity|agy)\b/],
+  ['mistral-agents', /\bmistral[\s_-]?agents?\b/],
 ];
 
 /**

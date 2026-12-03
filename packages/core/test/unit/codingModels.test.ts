@@ -61,13 +61,23 @@ describe('list_coding_models', () => {
     expect(await run(host, 'list_coding_models', { provider: 'codex' })).toMatchObject({ ok: true, codex: catalog });
     expect(asked).toEqual(['codex']);
     const both = await run(host, 'list_coding_models', {});
-    expect(Object.keys(both)).toEqual(expect.arrayContaining(['codex', 'claude-code']));
+    expect(Object.keys(both)).toEqual(expect.arrayContaining(['codex', 'claude-code', 'antigravity', 'mistral-agents']));
+  });
+
+  it('asks for Antigravity and Mistral Agents too, one at a time or with the rest', async () => {
+    const asked: string[] = [];
+    const host: SubagentHost = { emit: () => {}, codingModels: async (p) => { asked.push(p); return { models: [{ id: `${p}-model` }] }; } };
+    expect(await run(host, 'list_coding_models', { provider: 'antigravity' })).toMatchObject({ ok: true, antigravity: { models: [{ id: 'antigravity-model' }] } });
+    expect(await run(host, 'list_coding_models', { provider: 'mistral-agents' })).toMatchObject({ ok: true, 'mistral-agents': { models: [{ id: 'mistral-agents-model' }] } });
+    asked.length = 0;
+    await run(host, 'list_coding_models', {});
+    expect(asked).toEqual(['codex', 'claude-code', 'antigravity', 'mistral-agents']);
   });
 
   it('is a clean failure where coding agents cannot run, or for an unknown executor', async () => {
     expect(await run({ emit: () => {} }, 'list_coding_models', {})).toMatchObject({ ok: false });
     const host: SubagentHost = { emit: () => {}, codingModels: async () => catalog };
-    expect(await run(host, 'list_coding_models', { provider: 'gpt' })).toMatchObject({ ok: false });
+    expect(await run(host, 'list_coding_models', { provider: 'gpt' })).toMatchObject({ ok: false, error: expect.stringContaining('antigravity') });
   });
 });
 
@@ -78,7 +88,9 @@ describe('list_subagents', () => {
       runCodingAgent: async () => ({ ok: true }),
       codingModels: async (p) => (p === 'codex'
         ? { defaultModel: 'gpt-6-sol', models: [{ id: 'gpt-6-astra', name: 'GPT-6-Astra' }, { id: 'gpt-6-sol', name: 'GPT-6-Sol' }] }
-        : { models: [{ id: 'opus[1m]', name: 'Opus' }] }),
+        : p === 'claude-code' ? { models: [{ id: 'opus[1m]', name: 'Opus' }] }
+        : p === 'antigravity' ? { models: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }] }
+        : { defaultModel: 'mistral-large-4', models: [{ id: 'mistral-large-4' }] }),
       listPersonas: async () => [],
     } as SubagentHost;
     const tool = createSubagentsPlugin().tools.find((t) => t.name === 'list_subagents')!;
@@ -87,6 +99,8 @@ describe('list_subagents', () => {
     expect(text).toContain('gpt-6-astra (GPT-6-Astra)');
     expect(text).toContain('gpt-6-sol (GPT-6-Sol) [default]');
     expect(text).toContain('opus[1m] (Opus)');
+    expect(text).toContain('- antigravity (Antigravity) — models: gemini-4-neon (Gemini 4 Neon)');
+    expect(text).toContain('- mistral-agents (Mistral Agents) — models: mistral-large-4 [default]');
   });
 
   it('adds nothing where coding agents cannot run', async () => {

@@ -44,9 +44,17 @@ export function mapCodexAuth(data: Record<string, any>): Pick<AgentAuthStatus, '
   return { authenticated: account?.type === 'chatgpt' || account?.type === 'apiKey', ...(account ? { account: { email: account.email, organization: account.workspaceName, plan: account.planType, apiKeySource: account.apiKeySource } } : {}) };
 }
 
-export function getAgentAuth(provider: CodingProvider): Promise<AgentAuthStatus> {
+export interface AgentAuthOptions {
+  /** Check now instead of reading the last answer (a check the user asked for). */
+  fresh?: boolean;
+  /** A key typed into a form and not saved yet (Mistral Agents). Its answer is never cached: it is about that key, not the provider. */
+  apiKey?: string;
+}
+
+export function getAgentAuth(provider: CodingProvider, options: AgentAuthOptions = {}): Promise<AgentAuthStatus> {
+  if (provider === 'mistral-agents' && options.apiKey?.trim()) return mistralAgentsAuth(options.apiKey);
   const hit = cache.get(provider);
-  if (hit && hit.expires > Date.now()) return hit.result;
+  if (!options.fresh && hit && hit.expires > Date.now()) return hit.result;
   const result = (async (): Promise<AgentAuthStatus> => {
     if (provider === 'antigravity') return antigravityAuth();
     if (provider === 'mistral-agents') return mistralAgentsAuth();
