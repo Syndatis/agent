@@ -142,13 +142,6 @@ export type AnswerAsHuman = (request: HumanAnswerRequest) => Promise<HumanAnswer
  */
 export const MAX_ANSWERED_PROMPTS = 20;
 export const MAX_SPAWNED_WORKFLOW_TOOL_ROUNDS = 256;
-/**
- * Automatic tool rounds one state visit of a workflow spawned by an
- * UNLIMITED caller (a persona subagent) may use. The caller's own turn stays
- * unbounded — a reviewer can legitimately need hundreds of calls — but a
- * single workflow state that will not stop must be, or nothing ends it.
- */
-export const SPAWNED_WORKFLOW_STATE_TOOL_ROUNDS = 150;
 
 export interface ExecutorStateSnapshot {
   tools: Tool[];
@@ -332,11 +325,12 @@ export async function spawnWorkflowOnExecutor(
 
   // The workflow shares the caller's executor but not its consumed counter.
   // The ceiling is per state visit (StateMachineAgent restarts the count on
-  // entering a state). An unlimited subagent gets the fixed per-state
-  // backstop; bounded non-subagent callers retain a workflow-derived one.
+  // entering a state). An unlimited caller (a persona subagent) stays
+  // unlimited inside the workflow; a bounded caller gets a workflow-derived
+  // ceiling.
   const childAutoToolRoundLimit = scopesAutoToolBudget
     ? savedAutoToolState.limit === null
-      ? SPAWNED_WORKFLOW_STATE_TOOL_ROUNDS
+      ? null
       : Math.max(1, Math.min(childConfig.maxIterations ?? 100, MAX_SPAWNED_WORKFLOW_TOOL_ROUNDS))
     : undefined;
 

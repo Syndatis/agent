@@ -78,13 +78,6 @@ export class WorkflowConnectionError extends Error {
     }
 }
 
-/**
- * Automatic tool rounds one state visit may use before the run is stopped
- * with {@link AutoToolRoundLimitError}. A backstop against a state that will
- * not stop, set well above what a legitimate state visit needs.
- */
-export const DEFAULT_STATE_TOOL_ROUND_LIMIT = 150;
-
 export class AutoToolRoundLimitError extends Error {
     constructor(state: string, reason?: string) {
         super(
@@ -443,9 +436,10 @@ export default class StateMachineAgent extends LLMAgent {
         this.currentState = initialState;
         this.stateParams = new Map();
         this.maxIterations = maxIterations;
-        this.autoToolRoundLimit = autoToolRoundLimit === undefined
-            ? DEFAULT_STATE_TOOL_ROUND_LIMIT
-            : autoToolRoundLimit;
+        // No default ceiling: a long state visit is normal work, and the
+        // executor's repeat and streak guards cover a state that loops. A
+        // caller that wants a bound passes one.
+        this.autoToolRoundLimit = autoToolRoundLimit ?? null;
         executor.setAutoToolRoundLimit?.(this.autoToolRoundLimit);
         this.iterationCount = 0;
         this.inherentTools = tools;

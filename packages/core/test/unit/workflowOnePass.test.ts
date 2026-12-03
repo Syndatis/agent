@@ -10,7 +10,6 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_SPAWNED_WORKFLOW_TOOL_ROUNDS,
   MAX_ANSWERED_PROMPTS,
-  SPAWNED_WORKFLOW_STATE_TOOL_ROUNDS,
   makeOnePassInputHandler,
   renderTranscript,
   spawnWorkflowOnExecutor,
@@ -135,9 +134,9 @@ describe('answerAsHuman via spawnWorkflowOnExecutor', () => {
     expect(executor.getAutoToolRoundState()).toEqual({ limit: 40, count: 17 });
   });
 
-  it('gives a subagent-owned workflow the per-state backstop and restores the unlimited parent', async () => {
-    // The subagent's own turn stays unlimited, but a workflow state that
-    // never stops calling tools must be cut off — nothing else ends it.
+  it('leaves a subagent-owned workflow unlimited and restores the unlimited parent', async () => {
+    // A complex session can need hundreds of tool rounds in one state; the
+    // repeat and streak guards, not a count, end a state that loops.
     const executor = await noopExecutor();
     executor.restoreAutoToolRoundState({ limit: null, count: 37 });
     let childBudget: { limit: number | null; count: number } | undefined;
@@ -150,7 +149,7 @@ describe('answerAsHuman via spawnWorkflowOnExecutor', () => {
     });
 
     expect(result.ok).toBe(true);
-    expect(childBudget).toEqual({ limit: SPAWNED_WORKFLOW_STATE_TOOL_ROUNDS, count: 0 });
+    expect(childBudget).toEqual({ limit: null, count: 0 });
     expect(executor.getAutoToolRoundState()).toEqual({ limit: null, count: 37 });
   });
 

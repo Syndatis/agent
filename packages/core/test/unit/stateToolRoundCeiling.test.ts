@@ -1,9 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import StateMachineAgent, {
-  AgentState,
-  DEFAULT_STATE_TOOL_ROUND_LIMIT,
-} from '../../src/agents/StateMachineAgent.js';
+import StateMachineAgent, { AgentState } from '../../src/agents/StateMachineAgent.js';
 import BaseLLMExecutor from '../../src/classes/BaseLLMExecutor.js';
 import type { Response } from '../../src/classes/LLMExecutor.js';
 import { InstrumentationEventType, type InstrumentationEvent } from '../../src/lib/instrumentation.js';
@@ -61,10 +58,10 @@ describe('tool-round ceiling per state visit', () => {
     expect(executor.seen.map((s) => [s.prompt, s.count])).toEqual([['do A', 0], ['do B', 0]]);
   });
 
-  it('defaults to a fixed per-state backstop rather than the workflow iteration count', () => {
+  it('sets no ceiling unless the caller names one', () => {
     const executor = new ScriptedExecutor([]);
     new StateMachineAgent(states(), 'A', 10, [], executor, 'T');
-    expect(executor.getAutoToolRoundState().limit).toBe(DEFAULT_STATE_TOOL_ROUND_LIMIT);
+    expect(executor.getAutoToolRoundState().limit).toBeNull();
   });
 
   it('honours an explicit ceiling, including none at all', () => {

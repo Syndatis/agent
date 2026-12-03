@@ -156,8 +156,9 @@ prompts, streaming, tools, history, interrupts, token counting.
   answers the whole batch, and asks for a follow-up. A tool can end the turn
   (`Tool.endsTurn`, or a result with `endsTurn: true`); workflow transition
   tools do, so the next state gets its own prompt and tools.
-- **Loop guards:** an exact-repeat guard, a same-tool streak nudge and a
-  per-state round limit. Guard actions reach the transcript as notices.
+- **Loop guards:** an exact-repeat guard and a same-tool streak nudge. There
+  is no default cap on tool rounds; a caller can set one. Guard actions reach
+  the transcript as notices.
 - **Interrupts** reach running tools through an abort signal
   (`lib/tool-abort.ts`): `shell_exec` kills the command's process group, MCP
   calls are cancelled.
