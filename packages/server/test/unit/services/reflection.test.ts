@@ -3,6 +3,8 @@
  * whole stored log, paged, filtered and one event at a time — and nudges it
  * when the user asks: queued, or steered into its running turn.
  */
+import { runWithToolAbortSignal } from '@syndatis-agent/core/lib/tool-abort';
+
 import type { BufferedEvent } from '../../../src/instrumentation/event-log.js';
 import { createReflectionTools, describeEvent, reflectionPrompt, type ReflectionHost } from '../../../src/services/reflection.js';
 import type { Session } from '../../../src/sessions/Session.js';
@@ -24,24 +26,30 @@ function host(session: Partial<Session>): ReflectionHost {
   };
 }
 
-const fakeSession = (status: string, sent: Array<[string, Record<string, unknown> | undefined]> = []) => ({
-  id: 'target', type: 'chat', status,
-  getHead: () => ({ id: 'target', type: 'chat', status, title: 'Port the parser', createdAt: 'c', updatedAt: 'u', metadata: { goal: { text: 'Ship it', state: 'on' }, projectDirectory: '/w' } }),
-  queuedMessages: () => [],
-  lastAssistantText: () => 'Working on the lexer.',
-  recentMessages: () => [{ role: 'user', content: 'go', timestamp: 't' }],
-  messageRefusal: (delivery?: string) => (status === 'running' && !delivery ? 'busy' : null),
-  sendMessage: async (content: string, _a?: unknown, options?: Record<string, unknown>) => { sent.push([content, options]); },
-}) as unknown as Session;
+const fakeSession = (status: string | (() => string), sent: Array<[string, Record<string, unknown> | undefined]> = []) => {
+  const current = () => (typeof status === 'function' ? status() : status);
+  return {
+    id: 'target', type: 'chat',
+    get status() { return current(); },
+    getHead: () => ({ id: 'target', type: 'chat', status: current(), title: 'Port the parser', createdAt: 'c', updatedAt: 'u', metadata: { goal: { text: 'Ship it', state: 'on' }, projectDirectory: '/w' } }),
+    queuedMessages: () => [],
+    lastAssistantText: () => 'Working on the lexer.',
+    recentMessages: () => [{ role: 'user', content: 'go', timestamp: 't' }],
+    messageRefusal: (delivery?: string) => (current() === 'running' && !delivery ? 'busy' : null),
+    sendMessage: async (content: string, _a?: unknown, options?: Record<string, unknown>) => { sent.push([content, options]); },
+  } as unknown as Session;
+};
 
 const call = async (tools: ReturnType<typeof createReflectionTools>, name: string, input: Record<string, unknown> = {}) =>
   JSON.parse(String(await tools.find((t) => t.name === name)!.executor(input)));
 
 describe('reflection tools', () => {
-  it('the prompt names the session and the rules for nudging', () => {
+  it('the prompt names the session and the rules for nudging and waiting', () => {
     const prompt = reflectionPrompt({ id: 'target', title: 'Port the parser' });
     expect(prompt).toContain('"Port the parser" (id target)');
     expect(prompt).toMatch(/Nudge only when the user asks/);
+    expect(prompt).toContain('reflect_wait');
+    expect(prompt).toMatch(/Wait \(reflect_wait\) only to supervise/);
   });
 
   it('status: the session now, with what runs under it', async () => {
@@ -81,6 +89,44 @@ describe('reflection tools', () => {
     const tools = createReflectionTools({ ...host(fakeSession('idle')), dashboard: { clearPause } }, 'target');
     expect(await call(tools, 'reflect_nudge', { message: 'Carry on with the parser.' })).toMatchObject({ delivery: 'started a turn' });
     expect(clearPause).toHaveBeenCalledWith('target');
+  });
+
+  it('wait: returns immediately with the state when the session is already at rest', async () => {
+    const tools = createReflectionTools(host(fakeSession('idle')), 'target');
+    const result = await call(tools, 'reflect_wait', {});
+    expect(result).toMatchObject({ status: 'idle', waitedSeconds: 0 });
+    expect(result.state).toMatchObject({ id: 'target', status: 'idle' });
+  });
+
+  it('wait: holds the turn until the session comes to rest', async () => {
+    let status = 'running';
+    const tools = createReflectionTools(host(fakeSession(() => status)), 'target');
+    setTimeout(() => { status = 'completed'; }, 120);
+    const result = await call(tools, 'reflect_wait', { timeout_seconds: 30 });
+    expect(result).toMatchObject({ status: 'completed' });
+    expect(result.timedOut).toBeUndefined();
+    expect(result.state).toMatchObject({ status: 'completed' });
+  });
+
+  it('wait: times out with the current state when the session stays busy', async () => {
+    const tools = createReflectionTools(host(fakeSession('running')), 'target');
+    const result = await call(tools, 'reflect_wait', { timeout_seconds: 1 });
+    expect(result).toMatchObject({ timedOut: true, status: 'running' });
+    expect(result.state).toMatchObject({ id: 'target', status: 'running' });
+  });
+
+  it('wait: waiting-input is busy unless stop_on_waiting_input is set', async () => {
+    const tools = createReflectionTools(host(fakeSession('waiting-input')), 'target');
+    expect(await call(tools, 'reflect_wait', { stop_on_waiting_input: true })).toMatchObject({ status: 'waiting-input', waitedSeconds: 0 });
+    expect(await call(tools, 'reflect_wait', { timeout_seconds: 1 })).toMatchObject({ timedOut: true, status: 'waiting-input' });
+  });
+
+  it('wait: interrupting the reflection chat ends the wait', async () => {
+    const tools = createReflectionTools(host(fakeSession('running')), 'target');
+    const controller = new AbortController();
+    const pending = runWithToolAbortSignal(controller.signal, () => tools.find((t) => t.name === 'reflect_wait')!.executor({ timeout_seconds: 60 }));
+    setTimeout(() => controller.abort(new Error('Stopped by the user')), 100);
+    await expect(pending).resolves.toMatch(/^Error: Stopped by the user/);
   });
 
   it('describes events compactly and cuts long text', () => {
