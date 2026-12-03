@@ -1762,7 +1762,7 @@ export class SessionManager {
    * how each ended. After that, or after a restart, the stored session says.
    */
   private readonly codingDelegations = new Map<string, CodingDelegation>();
-  /** Starts under way per caller: counted against the cap before their sessions exist. */
+  /** Starts under way per caller and provider (`startsKey`): counted against the cap before their sessions exist. */
   private readonly codingStarts = new Map<string, number>();
 
   /**
@@ -1784,14 +1784,18 @@ export class SessionManager {
         return { ok: false, error: `This session is ${depth} coding agents down a chain of them, the most there may be; `
           + 'do the work yourself, or report back what needs doing.' };
       }
-      const starting = this.codingStarts.get(parentId) ?? 0;
-      const running = starting + [...this.codingDelegations.values()].filter((d) => d.parentId === parentId && !d.settled).length;
+      // The cap is per provider: three Codex sessions running leave room for Claude Code.
+      const startsKey = `${parentId}:${req.provider}`;
+      const starting = this.codingStarts.get(startsKey) ?? 0;
+      const running = starting + [...this.codingDelegations.values()]
+        .filter((d) => d.parentId === parentId && d.provider === req.provider && !d.settled).length;
       if (running >= MAX_RUNNING_CODING_AGENTS) {
-        return { ok: false, error: `${running} coding agents you started are still running, the most at once; `
-          + 'wait for one with coding_agent_wait (or stop one with coding_agent_stop) first.' };
+        return { ok: false, error: `${running} ${req.provider} sessions you started are still running, the most at once `
+          + 'for one coding agent; wait for one with coding_agent_wait (or stop one with coding_agent_stop) first, '
+          + 'or give this assignment to another coding agent.' };
       }
       // The slot is taken before the start awaits anything, so parallel starts cannot all pass the check.
-      this.codingStarts.set(parentId, starting + 1);
+      this.codingStarts.set(startsKey, starting + 1);
       let started: CodingDelegateResult | StartedCodingDelegate;
       try {
         started = await this.startCodingDelegateRun({
@@ -1804,9 +1808,9 @@ export class SessionManager {
           codingDepth: depth + 1,
         });
       } finally {
-        const left = (this.codingStarts.get(parentId) ?? 1) - 1;
-        if (left > 0) this.codingStarts.set(parentId, left);
-        else this.codingStarts.delete(parentId);
+        const left = (this.codingStarts.get(startsKey) ?? 1) - 1;
+        if (left > 0) this.codingStarts.set(startsKey, left);
+        else this.codingStarts.delete(startsKey);
       }
       if (!('completion' in started)) return { ok: false, error: started.error ?? 'The coding agent could not be started.', ...(started.sessionId ? { sessionId: started.sessionId } : {}) };
       const childId = started.sessionId;
@@ -2163,7 +2167,7 @@ const DELEGATE_IDLE_END_MS = 20 * 60_000;
 
 /** How far down a chain of coding agents (each started by the one before) the last may start another. */
 export const MAX_CODING_DEPTH = 2;
-/** How many coding agents one coding session may have running at once. */
+/** How many coding agents of one provider one coding session may have running at once. */
 export const MAX_RUNNING_CODING_AGENTS = 3;
 /** How long a finished delegation's result is kept for a caller that has not waited for it. */
 const SETTLED_DELEGATION_KEEP_MS = 30 * 60_000;

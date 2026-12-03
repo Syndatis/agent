@@ -145,6 +145,23 @@ describe('the session manager', () => {
     expect(await manager.codingDelegator.start(caller.id, { provider: 'codex', instruction: 'One more.', access: 'read-only' })).toMatchObject({ ok: true });
   });
 
+  test('the cap counts each provider on its own', async () => {
+    const caller = await parent();
+    for (let i = 0; i < MAX_RUNNING_CODING_AGENTS; i++) {
+      const started = await manager.codingDelegator.start(caller.id, { provider: 'codex', instruction: `Task ${i}`, access: 'read-only' });
+      if (!started.ok) throw new Error(started.error);
+    }
+    expect(await manager.codingDelegator.start(caller.id, { provider: 'codex', instruction: 'One more.', access: 'read-only' }))
+      .toMatchObject({ ok: false, error: expect.stringMatching(/codex sessions you started are still running/) });
+    // Codex being full leaves Claude Code its own places.
+    for (let i = 0; i < MAX_RUNNING_CODING_AGENTS; i++) {
+      expect(await manager.codingDelegator.start(caller.id, { provider: 'claude-code', instruction: `Review ${i}`, access: 'read-only' }))
+        .toMatchObject({ ok: true });
+    }
+    expect(await manager.codingDelegator.start(caller.id, { provider: 'claude-code', instruction: 'One more.', access: 'read-only' }))
+      .toMatchObject({ ok: false, error: expect.stringMatching(/claude-code sessions you started are still running/) });
+  });
+
   test('starts made at once from one caller cannot all pass the cap', async () => {
     const caller = await parent();
     const results = await Promise.all(Array.from({ length: MAX_RUNNING_CODING_AGENTS + 2 }, (_, i) =>
