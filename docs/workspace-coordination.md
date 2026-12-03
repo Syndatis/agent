@@ -403,6 +403,12 @@ A persona run is part of the calling session, not a session of its own:
   delegate to other personas, or start coding agents.
 - At most 3 runs work at once per caller, and no more on one connection than
   its `maxParallel` allows (one when it declares none).
+- `SYNDATIS_LIVE_PERSONA=<native connection id>` turns on `personaRunsLive.test.ts`,
+  which runs five real assignments (about 80 s) through the bridge's MCP wire with a
+  coding session that has a fake runner, so no Claude Code or Codex quota is spent:
+  the listing, Coder++ writing a file and running a command, a pack that denies the
+  shell, a read-only Orchestrator, and an Orchestrator delegating to a researcher.
+  The default native connection is pointed at the same one while it runs.
 - The persona may delegate to any persona it names in `allowedSubagents` (the
   caller is the orchestrator, so nothing further limits it), down to the usual
   nesting depth. It cannot start coding agents: `run_coding_agent` reports itself

@@ -29,6 +29,8 @@ interface PersonaRun {
   persona: string;
   personaName: string;
   connectionId?: string;
+  /** What the connection is called, as start and wait name it. */
+  connectionName?: string;
   access: PersonaAccess;
   startedAt: number;
   /** What the run (and any persona it started) registered to be told when the caller stops. */
@@ -137,7 +139,7 @@ export class PersonaRuns implements PersonaDelegator {
     let finish!: (result: SubagentResult) => void;
     const completion = new Promise<SubagentResult>((resolve) => { finish = resolve; });
     const run: PersonaRun = {
-      parentId, persona: persona.id, personaName: persona.name, connectionId: connection.id, access: req.access,
+      parentId, persona: persona.id, personaName: persona.name, connectionId: connection.id, connectionName: connection.name || connection.id, access: req.access,
       startedAt: Date.now(), cancels: new Set(), stopped: false, settled: false, completion,
       cancelAll: () => {
         for (const cancel of [...run.cancels]) {
@@ -194,7 +196,7 @@ export class PersonaRuns implements PersonaDelegator {
     const run = this.runs.get(runId);
     if (!run || run.parentId !== parentId) return { state: 'unknown' };
     if (!run.settled) await Promise.race([run.completion, pause(ms, signal)]);
-    const named = { persona: run.persona, personaName: run.personaName, access: run.access, ...(run.connectionId ? { connection: run.connectionId } : {}) };
+    const named = { persona: run.persona, personaName: run.personaName, access: run.access, ...(run.connectionName ? { connection: run.connectionName } : {}) };
     if (!run.settled || !run.result) {
       return { state: 'running', ...named, elapsedMs: Date.now() - run.startedAt, ...(run.lastMessage ? { lastMessage: run.lastMessage } : {}) };
     }
