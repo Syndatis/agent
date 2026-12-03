@@ -799,13 +799,22 @@ export interface WorkflowTestRun {
 
 // ---- self-improvement ----
 
+/** A worker's connection; model and effort apply to a Claude Code or Codex connection. */
+export interface SelfImprovementWorker extends ExecutionSettings {
+  connectionId: string;
+}
+
 export interface SelfImprovementRequest {
   mode: 'general' | 'targeted';
   goals?: string;
   connectionId: string;
   projectId: string;
   taskId: string;
+  /** Up to two connections that implement the plan, in order: native, Claude Code or Codex ones. */
+  workers?: SelfImprovementWorker[];
+  /** @deprecated Sent by older clients; use `workers`. */
   claude?: ExecutionSettings;
+  /** @deprecated Sent by older clients; use `workers`. */
   codex?: ExecutionSettings;
 }
 

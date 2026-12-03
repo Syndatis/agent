@@ -119,9 +119,16 @@ or capability is added.
 
 The sidebar command and Dashboard action open the same form. General mode
 reviews recent sessions; targeted mode requires goals. An active native
-connection and project/task are required. Claude and Codex are independently
-optional and default off. The existing live executor catalogs populate their
-selectors, and `resolveCodingModel()` validates/normalizes submitted choices.
+connection and project/task are required. Up to two optional **workers** can
+be chosen, each one of the user's connections: an active native text
+connection, or an active Claude Code or Codex connection (the subscription
+types). They default to none. For a Claude Code or Codex worker the existing
+live executor catalogs populate the model and effort selectors, starting from
+the connection's own model and effort, and `resolveCodingModel()`
+validates/normalizes the submitted choices. A native worker runs the model its
+connection names. Antigravity and Mistral Agents connections are refused: they
+are chat-only, and Google's terms bar driving Antigravity's sign-in from an
+automated pipeline.
 
 Authenticated `POST /api/self-improvement` creates a persisted parent session
 in the server's source workspace. It appears in history and Dashboard and uses
@@ -138,14 +145,21 @@ connection switch. (A finished run used to take the message, find no stage
 left and end at once with nothing said.) A run whose connection was deleted
 stays a run and says so.
 
-| Selected coding providers | Ordered stages |
+| Workers chosen | Ordered stages |
 | --- | --- |
 | None | Native plan, native implementation, native report |
-| Claude | Native plan, Claude implementation, native report |
-| Codex | Native plan, Codex implementation, native report |
-| Both | Native plan, Claude implementation, Codex review/fixes, native report |
+| One | Native plan, worker 1 implementation, native report |
+| Two | Native plan, worker 1 implementation, worker 2 review/fixes, native report |
 
-Each selected provider receives a real child session and assignment; stages run
+The request carries them as `workers: [{ connectionId, model?, effort? }]`
+(`model` and `effort` only for Claude Code and Codex connections); stage ids
+are `worker1` and `worker2`. A request or a stored run from before workers
+existed, with `claude` and `codex` settings, still validates and resumes with
+its old stage ids and order (`improvementWorkers` in
+`server/src/services/self-improvement.ts`), since the saved progress is a stage
+index.
+
+Each worker receives a real child session and assignment; stages run
 sequentially in the shared checkout. Reports and failures remain visible in the
 parent transcript. Native workers have file, shell, code, knowledge and hardware
 queue tools; additional delegation tools are removed. Instructions prohibit

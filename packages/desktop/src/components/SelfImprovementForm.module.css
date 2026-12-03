@@ -6,7 +6,7 @@
 .form select:focus, .form textarea:focus { border-color: var(--primary); box-shadow: 0 0 0 3px rgba(253, 125, 36, 0.15); }
 .form fieldset { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 8px 12px 12px; border: 1px solid var(--border-color); border-radius: var(--radius-md); }
 .form legend { padding: 0 4px; font-size: var(--fs-sm); font-weight: 700; color: var(--text-secondary); }
-.form .check { flex-direction: row; align-items: center; gap: 6px; font-size: var(--fs-base); font-weight: 400; color: var(--text-primary); }
+.worker { display: flex; flex-direction: column; gap: 8px; }
 .scope { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; }
 .hint { font-size: var(--fs-xs); line-height: 1.4; color: var(--text-muted); }
 .error { color: var(--error-text); background: var(--error-bg); padding: 6px 10px; border-radius: var(--radius-md); }

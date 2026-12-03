@@ -1,7 +1,8 @@
-import { usableTextConnections } from '@syndatis-agent/core/types/connection';
+import { isConnectionActive, isTextConnection, usableTextConnections } from '@syndatis-agent/core/types/connection';
 import type { ExecutionSettings } from '@syndatis-agent/session-view';
 import React, { useEffect, useState } from 'react';
 
+import { agentName } from '../lib/agent-labels';
 import { getConnections, getSelfImprovementInfo, listProjects, startSelfImprovement, type ConnectionConfig, type ProjectWithTasks, type SelfImprovementRequest } from '../lib/api';
 import { GENERAL_PROJECT_ID } from '../lib/workspace-scope';
 
@@ -9,11 +10,43 @@ import ExecutionSelector from './ExecutionSelector';
 import ModalBackdrop from './ModalBackdrop';
 import styles from './SelfImprovementForm.module.css';
 
+export const MAX_WORKERS = 2;
+
 export function improvementFormError(input: SelfImprovementRequest): string | undefined {
   if (input.mode === 'targeted' && !input.goals?.trim()) return 'Targeted mode requires improvement goals.';
   if (!input.connectionId) return 'Choose a native connection.';
   if (!input.projectId || !input.taskId) return 'Choose a project and task.';
+  if ((input.workers?.length ?? 0) > MAX_WORKERS) return `Choose at most ${MAX_WORKERS} workers.`;
+  if (input.workers?.some((worker) => !worker.connectionId)) return 'Choose a connection for every worker.';
   return undefined;
+}
+
+/**
+ * The connections that can implement the plan: active native text connections
+ * and Claude Code or Codex ones. Antigravity and Mistral Agents are chat-only,
+ * and a speech or inactive connection cannot run a stage.
+ */
+export function improvementWorkerConnections<T extends Pick<ConnectionConfig, 'provider' | 'active'>>(connections: readonly T[]): T[] {
+  return connections.filter((c) => isConnectionActive(c) && (isTextConnection(c) || c.provider === 'claude-code' || c.provider === 'codex'));
+}
+
+/** The two worker slots as the request carries them: a slot without a connection, and any slot after it, is left out. */
+export function improvementWorkers(
+  connections: readonly ConnectionConfig[],
+  choices: ReadonlyArray<{ connectionId: string; settings: ExecutionSettings }>,
+): NonNullable<SelfImprovementRequest['workers']> {
+  const workers: NonNullable<SelfImprovementRequest['workers']> = [];
+  for (const { connectionId, settings } of choices) {
+    if (!connectionId) break;
+    const coding = isCodingWorker(connections.find((c) => c.id === connectionId));
+    workers.push({ connectionId, ...(coding ? settings : {}) });
+  }
+  return workers;
+}
+
+/** A Claude Code or Codex connection: its worker takes a model and effort of its own. */
+function isCodingWorker(connection: Pick<ConnectionConfig, 'provider'> | undefined): connection is { provider: 'claude-code' | 'codex' } {
+  return connection?.provider === 'claude-code' || connection?.provider === 'codex';
 }
 
 const samePath = (a: string | undefined, b: string): boolean =>
@@ -35,8 +68,10 @@ export default function SelfImprovementForm({ onCreated, onClose }: { onCreated:
   const [projectId, setProjectId] = useState('');
   const [taskId, setTaskId] = useState('');
   const [directory, setDirectory] = useState('');
-  const [claude, setClaude] = useState<ExecutionSettings | undefined>();
-  const [codex, setCodex] = useState<ExecutionSettings | undefined>();
+  const [allConnections, setAllConnections] = useState<ConnectionConfig[]>([]);
+  const [workers, setWorkers] = useState<Array<{ connectionId: string; settings: ExecutionSettings }>>(
+    () => Array.from({ length: MAX_WORKERS }, () => ({ connectionId: '', settings: {} })),
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -44,6 +79,7 @@ export default function SelfImprovementForm({ onCreated, onClose }: { onCreated:
     Promise.all([getConnections(), listProjects(), getSelfImprovementInfo()]).then(([all, registry, info]) => {
       if (!alive) return;
       setConnections(usableTextConnections(all));
+      setAllConnections(improvementWorkerConnections(all));
       setProjects(registry);
       const project = defaultImprovementProject(registry, info.directory);
       setProjectId(project?.id ?? '');
@@ -54,7 +90,8 @@ export default function SelfImprovementForm({ onCreated, onClose }: { onCreated:
   }, []);
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
-    const input: SelfImprovementRequest = { mode, goals: goals.trim(), connectionId, projectId, taskId, ...(claude ? { claude } : {}), ...(codex ? { codex } : {}) };
+    const chosen = improvementWorkers(allConnections, workers);
+    const input: SelfImprovementRequest = { mode, goals: goals.trim(), connectionId, projectId, taskId, ...(chosen.length ? { workers: chosen } : {}) };
     const issue = improvementFormError(input);
     if (issue) { setError(issue); return; }
     setBusy(true);
@@ -85,13 +122,31 @@ export default function SelfImprovementForm({ onCreated, onClose }: { onCreated:
         </select></label>
       </div>
       <fieldset disabled={busy}>
-        <legend>Optional coding agents</legend>
-        <label className={styles.check}><input type="checkbox" checked={!!claude} onChange={(event) => setClaude(event.target.checked ? {} : undefined)} />Use Claude</label>
-        {claude && <ExecutionSelector executor="claude-code" connections={[]} connectionId="" onConnectionChange={() => {}} settings={claude} onChange={setClaude} disabled={busy} />}
-        <label className={styles.check}><input type="checkbox" checked={!!codex} onChange={(event) => setCodex(event.target.checked ? {} : undefined)} />Use Codex</label>
-        {codex && <ExecutionSelector executor="codex" connections={[]} connectionId="" onConnectionChange={() => {}} settings={codex} onChange={setCodex} disabled={busy} />}
+        <legend>Optional workers</legend>
+        {workers.map((slot, index) => {
+          const connection = allConnections.find((c) => c.id === slot.connectionId);
+          const setSlot = (next: { connectionId: string; settings: ExecutionSettings }) => setWorkers((current) => current.map((row, at) => {
+            if (at === index) return next;
+            // Without the first worker the second has nothing to review.
+            return index === 0 && !next.connectionId ? { connectionId: '', settings: {} } : row;
+          }));
+          return <div key={index} className={styles.worker}>
+            <label>Worker {index + 1} (optional)<select value={slot.connectionId} disabled={busy || (index > 0 && !workers[0].connectionId)}
+              onChange={(event) => setSlot({ connectionId: event.target.value, settings: {} })}>
+              <option value="">None</option>
+              <optgroup label="Native models">
+                {allConnections.filter((c) => isTextConnection(c)).map((c) => <option key={c.id} value={c.id}>{c.name} · {c.model}</option>)}
+              </optgroup>
+              <optgroup label="Coding agents">
+                {allConnections.filter((c) => isCodingWorker(c)).map((c) => <option key={c.id} value={c.id}>{c.name} · {agentName(c.provider)}</option>)}
+              </optgroup>
+            </select></label>
+            {connection && isCodingWorker(connection) && <ExecutionSelector executor={connection.provider} connections={[connection]} connectionId={connection.id}
+              onConnectionChange={() => {}} settings={slot.settings} onChange={(settings) => setSlot({ connectionId: slot.connectionId, settings })} disabled={busy} />}
+          </div>;
+        })}
       </fieldset>
-      <p className={styles.hint}>The native model plans and reports. Each selected coding agent receives a separate stage, run in sequence. With neither selected, the native model implements the plan.</p>
+      <p className={styles.hint}>The native model plans and reports. Each selected worker gets a separate stage, run in sequence; the second reviews the first. With none selected, the native model implements the plan.</p>
       <p className={styles.hint}>Repository: {directory || 'Loading…'}. Changes stay uncommitted. The run does not publish or restart the server.</p>
       {error && <p role="alert" className={styles.error}>{error}</p>}
       <div className={styles.actions}><button type="button" disabled={busy} onClick={onClose}>Cancel</button><button type="submit" disabled={busy || !directory}>{busy ? 'Starting…' : 'Start self-improvement'}</button></div>

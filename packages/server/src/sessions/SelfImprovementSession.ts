@@ -140,11 +140,14 @@ export class SelfImprovementSession extends Session {
           };
           this.progress.childId = stage.executor === 'native'
             ? await this.host.createChatSession({
-              ...common, connectionId: this.request.connectionId, selfImprovementWorker: true,
+              ...common, connectionId: stage.connectionId ?? this.request.connectionId, selfImprovementWorker: true,
               nativePlugins: ['file-system', 'shell-exec', 'code-structure', 'knowledge-base', 'hardware-queue', 'project-notes'],
               systemPrompt: IMPROVEMENT_RULES,
             })
-            : await this.host.createCodingSession({ ...common, provider: stage.executor, ...stage.settings, access: 'workspace-write' });
+            : await this.host.createCodingSession({
+              ...common, provider: stage.executor, ...(stage.connectionId ? { connectionId: stage.connectionId } : {}),
+              ...stage.settings, access: 'workspace-write',
+            });
           await this.flush();
         }
         const child = await this.host.getOrResumeSession(this.progress.childId);

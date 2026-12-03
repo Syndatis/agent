@@ -7,7 +7,7 @@ import type { ConnectionConfig } from '@syndatis-agent/core/types/connection';
 import { SSEStreamInstrumentation } from '../../../src/instrumentation/SSEStreamInstrumentation.js';
 import { ChatHistoryStore } from '../../../src/services/ChatHistoryStore.js';
 import { resolveCodingModel } from '../../../src/services/coding/models.js';
-import { improvementFollowUp, improvementStages, validateSelfImprovement, type SelfImprovementRequest } from '../../../src/services/self-improvement.js';
+import { improvementFollowUp, improvementStages, improvementWorkers, validateSelfImprovement, type SelfImprovementRequest } from '../../../src/services/self-improvement.js';
 import { SelfImprovementSession, type ImprovementProgress, type ImprovementHost } from '../../../src/sessions/SelfImprovementSession.js';
 import { Session } from '../../../src/sessions/Session.js';
 import type { SessionMessage, SessionSnapshot, SessionStatus } from '../../../src/sessions/types.js';
@@ -39,6 +39,94 @@ test.each([
   [{ claude: {}, codex: {} }, ['native', 'claude-code', 'codex', 'native']],
 ])('assigns every selected provider exactly one stage and no omitted provider', (selected, expected) => {
   expect(improvementStages({ ...base, ...selected }).map((stage) => stage.executor)).toEqual(expected);
+});
+
+const connections: Record<string, Partial<ConnectionConfig>> = {
+  native: { id: 'native', provider: 'openai' },
+  second: { id: 'second', name: 'Second', provider: 'openai-compatible', model: 'local' },
+  cc: { id: 'cc', name: 'My Claude', provider: 'claude-code', model: 'opus', reasoningEffort: 'high' },
+  cx: { id: 'cx', name: 'My Codex', provider: 'codex' },
+  agy: { id: 'agy', name: 'My Antigravity', provider: 'antigravity' },
+  mistral: { id: 'mistral', name: 'My Studio', provider: 'mistral-agents' },
+  off: { id: 'off', name: 'Switched off', provider: 'openai', active: false },
+  tts: { id: 'tts', name: 'Voice', provider: 'openai-tts' },
+};
+const lookup = async (id: string) => (connections[id] as ConnectionConfig | undefined) ?? null;
+/** The resolver as the live catalogue answers: the model and effort pass through. */
+const passThrough: typeof resolveCodingModel = async (_provider, model, effort) => ({ ok: true, ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
+
+describe('workers', () => {
+  test('a worker may be a native text connection, a Claude Code connection or a Codex connection', async () => {
+    const request = await validateSelfImprovement({
+      ...base, workers: [{ connectionId: 'second' }, { connectionId: 'cx', model: 'astra', effort: 'xhigh' }],
+    }, passThrough, lookup);
+    expect(request.workers).toEqual([{ connectionId: 'second' }, { connectionId: 'cx', provider: 'codex', model: 'astra', effort: 'xhigh' }]);
+    const stages = improvementStages(request);
+    expect(stages.map((stage) => [stage.id, stage.executor, stage.connectionId])).toEqual([
+      ['plan', 'native', undefined], ['worker1', 'native', 'second'], ['worker2', 'codex', 'cx'], ['report', 'native', undefined],
+    ]);
+    expect(stages[2].settings).toEqual({ model: 'astra', effort: 'xhigh' });
+  });
+
+  test('a coding worker starts from its connection\'s own model and effort unless the request names others', async () => {
+    const seen: Array<[string | undefined, string | undefined]> = [];
+    const resolve: typeof resolveCodingModel = async (provider, model, effort) => { seen.push([model, effort]); return passThrough(provider, model, effort); };
+    const request = await validateSelfImprovement({ ...base, workers: [{ connectionId: 'cc' }, { connectionId: 'cc', effort: 'low' }] }, resolve, lookup);
+    expect(seen).toEqual([['opus', 'high'], ['opus', 'low']]);
+    expect(request.workers).toEqual([
+      { connectionId: 'cc', provider: 'claude-code', model: 'opus', effort: 'high' },
+      { connectionId: 'cc', provider: 'claude-code', model: 'opus', effort: 'low' },
+    ]);
+  });
+
+  test.each([
+    ['an Antigravity connection', 'agy', 'chat-only'],
+    ['a Mistral Agents connection', 'mistral', 'chat-only'],
+    ['an inactive connection', 'off', 'inactive'],
+    ['a speech connection', 'tts', 'not a text or coding-agent'],
+    ['a connection that does not exist', 'gone', 'was not found'],
+  ])('refuses %s as a worker', async (_name, connectionId, reason) => {
+    await expect(validateSelfImprovement({ ...base, workers: [{ connectionId: 'second' }, { connectionId }] }, passThrough, lookup)).rejects.toThrow(reason);
+  });
+
+  test('refuses more than two workers, malformed ones, a model on a native worker and a mix with the legacy settings', async () => {
+    await expect(validateSelfImprovement({ ...base, workers: [{ connectionId: 'cc' }, { connectionId: 'cx' }, { connectionId: 'second' }] }, passThrough, lookup)).rejects.toThrow('At most 2');
+    await expect(validateSelfImprovement({ ...base, workers: 'cc' }, passThrough, lookup)).rejects.toThrow('list of connections');
+    await expect(validateSelfImprovement({ ...base, workers: [{}] }, passThrough, lookup)).rejects.toThrow('needs a connection');
+    await expect(validateSelfImprovement({ ...base, workers: [{ connectionId: 'second', model: 'x' }] }, passThrough, lookup)).rejects.toThrow('runs its own model');
+    await expect(validateSelfImprovement({ ...base, workers: [{ connectionId: 'cc', effort: 'tiny' }] }, async () => ({ ok: false, error: "no effort 'tiny'" }), lookup)).rejects.toThrow("no effort 'tiny'");
+    await expect(validateSelfImprovement({ ...base, workers: [{ connectionId: 'cc' }], claude: {} }, passThrough, lookup)).rejects.toThrow('not both');
+    await expect(validateSelfImprovement({ ...base, workers: [{ connectionId: 'cc' }], codex: {} }, passThrough, lookup)).rejects.toThrow('not both');
+  });
+
+  test('an empty worker list is the same as none: the native model implements the plan', async () => {
+    const request = await validateSelfImprovement({ ...base, workers: [] }, passThrough, lookup);
+    expect(improvementStages(request).map((stage) => stage.id)).toEqual(['plan', 'implement', 'report']);
+  });
+
+  test('the first worker implements and the second reviews that implementation, naming no vendor', () => {
+    const stages = improvementStages({ ...base, workers: [{ connectionId: 'second' }, { connectionId: 'cc', provider: 'claude-code' }] });
+    expect(stages[1].instruction).toMatch(/^Implement the actionable items in the native plan/);
+    expect(stages[2].instruction).toContain("previous worker's implementation");
+    expect(stages.map((stage) => stage.instruction).join('\n')).not.toMatch(/Claude|Codex/);
+  });
+
+  test('a run stored with the older claude and codex settings keeps its stage ids, order and providers', () => {
+    expect(improvementWorkers({ ...base, claude: { model: 'opus' }, codex: {} }))
+      .toEqual([{ id: 'claude', worker: { provider: 'claude-code', model: 'opus' } }, { id: 'codex', worker: { provider: 'codex' } }]);
+    const stages = improvementStages({ ...base, claude: { model: 'opus', effort: 'high' }, codex: {} });
+    expect(stages.map((stage) => [stage.id, stage.executor])).toEqual([['plan', 'native'], ['claude', 'claude-code'], ['codex', 'codex'], ['report', 'native']]);
+    expect(stages[1]).toMatchObject({ settings: { model: 'opus', effort: 'high' } });
+    expect(stages[1]).not.toHaveProperty('connectionId');
+    expect(improvementStages({ ...base, codex: {} }).map((stage) => stage.id)).toEqual(['plan', 'codex', 'report']);
+  });
+
+  test('the older claude and codex settings are still accepted from old clients and validated as before', async () => {
+    const request = await validateSelfImprovement({ ...base, claude: {}, codex: { model: 'astra', effort: 'xHigh' } }, passThrough, lookup);
+    expect(request.claude).toEqual({});
+    expect(request.codex).toEqual({ model: 'astra', effort: 'xHigh' });
+    expect(request.workers).toBeUndefined();
+  });
 });
 
 class Worker extends Session {
@@ -101,9 +189,51 @@ test('the runnable parent actually sends work to every selected provider and per
     const saved = await f.store.getHistory('root');
     expect((saved.externalState?.progress as ImprovementProgress).reports).toHaveLength(4);
     expect(await f.store.isSelfImprovement('root')).toBe(true);
-    expect([...f.workers.values()][2].prompts[0]).toContain('Claude implementation');
+    expect([...f.workers.values()][2].prompts[0]).toContain("previous worker's implementation");
     await parent.shutdown();
     expect((await f.store.getHistory('root')).activityStatus).toBe('completed');
+  } finally { await f.close(); }
+});
+
+test('each worker stage starts a child on its own connection; the plan and report use the request\'s', async () => {
+  const f = await fixture();
+  try {
+    const chats: Array<[string | undefined, string | undefined]> = [];
+    const codings: Array<Record<string, unknown>> = [];
+    const chat = f.host.createChatSession;
+    const coding = f.host.createCodingSession;
+    f.host.createChatSession = (params) => { chats.push([params.title, params.connectionId]); return chat(params); };
+    f.host.createCodingSession = (params) => { codings.push({ ...params }); return coding(params); };
+    const request: SelfImprovementRequest = {
+      ...base, workers: [{ connectionId: 'second' }, { connectionId: 'cx', provider: 'codex', model: 'astra', effort: 'high' }],
+    };
+    const parent = new SelfImprovementSession('root', request, f.dir, f.host, f.store);
+    await parent.sendMessage('Start');
+    expect(f.calls).toEqual(['native', 'native', 'codex', 'native']);
+    expect(chats).toEqual([['Self-improvement · plan', 'native'], ['Self-improvement · worker1', 'second'], ['Self-improvement · report', 'native']]);
+    expect(codings).toHaveLength(1);
+    expect(codings[0]).toMatchObject({ provider: 'codex', connectionId: 'cx', model: 'astra', effort: 'high', access: 'workspace-write' });
+    expect(parent.status).toBe('completed');
+    await parent.shutdown();
+  } finally { await f.close(); }
+});
+
+test('a stored run with the older claude and codex settings resumes into the same stage', async () => {
+  const f = await fixture();
+  try {
+    const created: Array<Record<string, unknown>> = [];
+    const coding = f.host.createCodingSession;
+    f.host.createCodingSession = (params) => { created.push({ ...params }); return coding(params); };
+    const parent = new SelfImprovementSession('root', { ...base, claude: { model: 'opus' }, codex: {} }, f.dir, f.host, f.store, {
+      progress: { next: 2, reports: [{ stage: 'plan', sessionId: 'p', report: 'plan' }, { stage: 'claude', sessionId: 'c', report: 'done' }] },
+      messages: [], status: 'interrupted', events: [],
+    });
+    await parent.sendMessage('Continue');
+    expect(f.calls).toEqual(['codex', 'native']);
+    expect(created).toHaveLength(1);
+    expect(created[0]).toMatchObject({ provider: 'codex', title: 'Self-improvement · codex' });
+    expect(created[0]).not.toHaveProperty('connectionId');
+    await parent.shutdown();
   } finally { await f.close(); }
 });
 
