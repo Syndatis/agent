@@ -624,8 +624,8 @@ export interface ArtifactFiles {
 
 // ---- disk space ----
 
-/** What a disk cleanup may remove (core `services/disk-space.ts`). */
-export type ReclaimKind = 'build-trees' | 'scratch-logs' | 'work-artifacts';
+/** What a disk cleanup may remove (core `services/disk-space.ts`). What sessions keep (`.synagent/artifacts` and the rest) is never on the list. */
+export type ReclaimKind = 'build-trees' | 'scratch-logs';
 
 /** `~/.synagent/disk.json`: when a disk counts as low, and what its cleanup may remove. */
 export interface DiskConfig {

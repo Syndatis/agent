@@ -20,7 +20,6 @@ import type { ServerLink } from '../server-link';
 const RECLAIM_KINDS: ReadonlyArray<{ kind: ReclaimKind; label: string }> = [
   { kind: 'build-trees', label: 'Build trees git ignores' },
   { kind: 'scratch-logs', label: 'Scratch and log folders' },
-  { kind: 'work-artifacts', label: 'Working-directory artifacts' },
 ];
 
 const POLL_INTERVAL_MS = 5 * 60_000;

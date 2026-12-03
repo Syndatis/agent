@@ -217,7 +217,7 @@ describe('disk_survey and disk_reclaim', () => {
     const target = path.join(parent, 'old');
     await fs.mkdir(target, { recursive: true });
     await fs.writeFile(path.join(target, 'data'), 'throwaway');
-    const old = new Date(Date.now() - 2 * 60 * 60_000);
+    const old = new Date(Date.now() - 2 * 24 * 60 * 60_000);
     await fs.utimes(path.join(target, 'data'), old, old);
     await fs.utimes(target, old, old);
     await fs.chmod(parent, 0o555);

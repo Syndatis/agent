@@ -20,6 +20,7 @@ export * from "./AdhocWorkflowService.js";
 export * from "./HitlResponseCache.js";
 export * from "./LongOutputStore.js";
 export * from "./rules.js";
+export * from "./storage-guidance.js";
 export * from "./ids.js";
 export * from "./timeouts.js";
 export * from "./client-error.js";

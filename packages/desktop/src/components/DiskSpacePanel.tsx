@@ -17,9 +17,8 @@ import styles from './DiskSpacePanel.module.css';
 import ModalBackdrop from './ModalBackdrop';
 
 const KINDS: Array<{ kind: ReclaimKind; label: string; hint: string }> = [
-  { kind: 'build-trees', label: 'Build trees', hint: 'gitignored build/dist/target folders in checkouts' },
+  { kind: 'build-trees', label: 'Build trees', hint: 'gitignored build/dist/target folders in checkouts, untouched for a week' },
   { kind: 'scratch-logs', label: 'Scratch and spilled logs', hint: '.synagent/scratch, .synagent/logs, ~/.synagent/logs' },
-  { kind: 'work-artifacts', label: 'Agent artifacts in working directories', hint: '.synagent/artifacts; never deliverables or the shared artifacts' },
 ];
 
 const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
@@ -135,7 +134,9 @@ export default function DiskSpacePanel({ onClose, onOpenSession }: { onClose: ()
       <h2 id="disk-title">Disk space</h2>
       <p className={styles.hint}>
         A disk the harness stores data on is low below {status ? percent(status.config.thresholdPercent) : '…'} free. Then a cleanup run
-        removes what can be made again, never anything modified in the last {status?.config.minAgeMinutes ?? '…'} minutes.
+        removes only what sessions are told is disposable (scratch, logs, idle build trees), never anything modified in
+        the last {status?.config.minAgeMinutes ?? '…'} minutes. Sessions keep results in <code>.synagent/artifacts</code>, which a cleanup never
+        touches, and a file named <code>.synagent-keep</code> protects any folder it sits in.
       </p>
 
       <section aria-label="Disks">

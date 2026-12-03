@@ -415,6 +415,13 @@ working data (history archives, deliverables, notes, reports, scratch).
   `.synagent/scratch/<task>/` and evidence under `.synagent/artifacts/<task>/`
   in the checkout. Both are gitignored. Do not commit local paths, session ids,
   host names or machine-specific notes.
+- **What survives the disk cleanup:** the folder decides. Under `.synagent/`,
+  `artifacts/`, `deliverables/`, `reports/`, `history/` and `notes.md` are kept,
+  and the cleanup never touches them. `scratch/`, `logs/` and git-ignored build
+  folders can be removed once idle (a build tree after a week), so never keep the
+  only copy of anything there. A file named `.synagent-keep` protects the folder
+  it sits in. Agents get this as a `<file-storage>` block in their system prompt
+  (`packages/core/src/services/storage-guidance.ts`).
 - **Atomic writes** (a temporary file, then a rename) for state that a torn
   write would break, as the workspace registry and the tray's runtime file do.
 - **Errors:** a 5xx reaching the server's last handler is answered without its

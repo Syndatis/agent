@@ -30,7 +30,7 @@ afterEach(() => {
 
 const config = {
   enabled: true, thresholdPercent: 5, checkMinutes: 5, paths: [], workingDirectories: true,
-  kinds: ['build-trees', 'scratch-logs', 'work-artifacts'], minAgeMinutes: 60, cooldownMinutes: 60,
+  kinds: ['build-trees', 'scratch-logs'], minAgeMinutes: 1440, cooldownMinutes: 60,
 };
 const disk = (freePercent: number, low: boolean) => ({
   device: '64769', mount: '/', paths: ['/home/u/.synagent'], totalBytes: 1000e9, freeBytes: freePercent * 10e9, freePercent, low,
@@ -74,7 +74,8 @@ describe('DiskSpacePanel', () => {
     expect(models).toContain('mistral'); expect(models).not.toContain('cc');
     fireEvent.change(screen.getByLabelText('Low below (% free)'), { target: { value: '8' } });
     fireEvent.change(screen.getByLabelText(/Other storage paths/), { target: { value: '/data/models\n\n /scratch ' } });
-    fireEvent.click(screen.getByLabelText('Agent artifacts in working directories'));
+    // Nothing that sessions keep is on offer: the artifacts folder is not a setting.
+    expect(screen.queryByLabelText(/artifacts/i)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
     await screen.findByText('Settings saved.');
     expect(api.saveDiskSettings).toHaveBeenCalledWith(expect.objectContaining({

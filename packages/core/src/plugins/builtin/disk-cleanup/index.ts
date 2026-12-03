@@ -1,6 +1,8 @@
 import type { Tool } from '../../../classes/LLMExecutor.js';
 import {
+  BUILD_TREE_MIN_AGE_MINUTES,
   inspectDiskPath,
+  KEEP_MARKER,
   measureDisks,
   reclaimContext,
   reclaimPath,
@@ -26,7 +28,7 @@ function createDiskTools(): Tool[] {
     description:
       'The disks the harness stores data on: for each, its mount, the watched paths on it, size, free space ' +
       'and whether it is below the low-space threshold. Also the cleanup settings: which kinds may be removed ' +
-      'and how old something must be.',
+      'and how long something must have been left alone.',
     parameters: [],
     executor: async () => {
       const ctx = await reclaimContext();
@@ -36,6 +38,8 @@ function createDiskTools(): Tool[] {
         thresholdPercent: ctx.config.thresholdPercent,
         kinds: ctx.config.kinds,
         minAgeMinutes: ctx.config.minAgeMinutes,
+        buildTreeMinAgeMinutes: Math.max(ctx.config.minAgeMinutes, BUILD_TREE_MIN_AGE_MINUTES),
+        keepFile: KEEP_MARKER,
         disks: disks.map((disk) => ({
           device: disk.device,
           mount: disk.mount,
@@ -54,10 +58,13 @@ function createDiskTools(): Tool[] {
     readOnly: true,
     description:
       'List what could be removed to free space, largest first: build trees (gitignored build/dist/target ' +
-      'folders in checkouts), scratch and spilled logs, and agent artifacts in working directories. Only ' +
-      'what the deletion policy accepts is listed. `eligible: false` means something is too recent or could not be fully checked. ' +
-      'A folder\'s size includes its listed children. `prune: true` marks a scratch, logs or artifacts ' +
-      'folder itself: reclaiming it removes only its old entries. `skipped` names paths that could not be ' +
+      'folders in checkouts) and scratch and spilled logs. Only what the deletion policy accepts is listed. ' +
+      '`eligible: false` means something is too recent or could not be fully checked. ' +
+      'A folder\'s size includes its listed children. `prune: true` marks a scratch or logs ' +
+      'folder itself: reclaiming it removes only its old entries. `protected` names the largest folders the cleanup ' +
+      'may never touch (`why: artifacts`: where sessions keep their results; `why: keep-file`: protected by a ' +
+      `${KEEP_MARKER} file): they are for the user to go through, so report them, never try to remove them. ` +
+      '`skipped` names paths that could not be ' +
       'read, with the operation and errno; `skippedTotal` counts them before the 40-entry cap. ' +
       '`blocked: true` means repeated access failures: report it for the user to fix; do not retry. Walking large folders takes a while.',
     parameters: [
@@ -68,11 +75,13 @@ function createDiskTools(): Tool[] {
       const ctx = await reclaimContext();
       const limit = typeof args.limit === 'number' && args.limit > 0 ? Math.min(Math.floor(args.limit), 500) : undefined;
       const device = typeof args.device === 'string' && args.device.trim() ? args.device.trim() : undefined;
-      const { candidates, skipped, skippedTotal } = await surveyReclaimable(ctx, { device, limit });
+      const { candidates, protectedFolders, skipped, skippedTotal } = await surveyReclaimable(ctx, { device, limit });
       return JSON.stringify({
         ok: true,
         minAgeMinutes: ctx.config.minAgeMinutes,
+        buildTreeMinAgeMinutes: Math.max(ctx.config.minAgeMinutes, BUILD_TREE_MIN_AGE_MINUTES),
         candidates: candidates.map((c) => ({ ...c, gigabytes: gigabytes(c.bytes) })),
+        protected: protectedFolders.map((f) => ({ ...f, gigabytes: gigabytes(f.bytes) })),
         skipped,
         skippedTotal,
       });
@@ -110,13 +119,15 @@ function createDiskTools(): Tool[] {
     name: DISK_RECLAIM_TOOL_NAME,
     description:
       'Remove one recoverable folder or file to free disk space, and log it with your reason. It refuses ' +
-      'anything outside the watched storage paths, anything that is not a build tree, scratch, a spilled log ' +
-      'or an agent artifact in a working directory, anything git tracks, the harness\'s own checkout, and ' +
-      'anything modified recently (a session may be using it). A scratch, logs or artifacts folder itself is ' +
-      'pruned: only its old entries go. Removal cannot be undone.',
+      'everything except scratch, spilled logs and idle build trees in the watched storage paths: never ' +
+      '`.synagent/artifacts` (where sessions keep results and evidence), deliverables, notes, reports or ' +
+      `histories, anything under or beside a ${KEEP_MARKER} file, anything git tracks, the harness's own checkout, ` +
+      'and anything modified recently (a session may be using it; a build tree waits a week). A scratch or logs ' +
+      'folder itself is pruned: only its old entries go. Your reason cannot widen this: a refusal is final. ' +
+      'Removal cannot be undone.',
     parameters: [
       { name: 'path', type: 'string', description: 'Absolute path, as `disk_survey` lists it.', required: true },
-      { name: 'reason', type: 'string', description: 'Why it is recoverable and safe to remove, for the log.', required: true },
+      { name: 'reason', type: 'string', description: 'Why it is safe to remove, for the log: name the survey entry it came from.', required: true },
     ],
     executor: async (args: Record<string, unknown>) => {
       const target = typeof args.path === 'string' ? args.path.trim() : '';
@@ -136,8 +147,8 @@ export function createDiskCleanupPlugin(): NativePlugin {
     name: 'disk-cleanup',
     version: '0.1.0',
     description:
-      'Free disk space by removing recoverable data the harness left: build trees, scratch, spilled logs and ' +
-      'agent artifacts in working directories. Tools: disk_status, disk_survey, disk_inspect, disk_reclaim.',
+      'Free disk space by removing what sessions are told is disposable: scratch, spilled logs and idle build trees. ' +
+      'Never what they are told to keep (artifacts, deliverables, notes, reports). Tools: disk_status, disk_survey, disk_inspect, disk_reclaim.',
     abilities: {
       [DISK_SURVEY_ABILITY]: [DISK_STATUS_TOOL_NAME, DISK_SURVEY_TOOL_NAME, DISK_INSPECT_TOOL_NAME],
       [DISK_RECLAIM_ABILITY]: [DISK_STATUS_TOOL_NAME, DISK_SURVEY_TOOL_NAME, DISK_INSPECT_TOOL_NAME, DISK_RECLAIM_TOOL_NAME],

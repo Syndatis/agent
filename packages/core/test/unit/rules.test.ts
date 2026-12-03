@@ -16,6 +16,7 @@ import { runWithSessionContext } from '../../src/lib/session-context.js';
 import { appendProjectContext } from '../../src/plugins/builtin/project-notes/index.js';
 import { createRulesTools } from '../../src/plugins/builtin/rules/index.js';
 import { appendRules, getRulesStore, renderRules, RulesStore, setRulesStore } from '../../src/services/rules.js';
+import { appendStorageGuidance, STORAGE_GUIDANCE_TAG } from '../../src/services/storage-guidance.js';
 import { runWithWorkspaceScope, setWorkspaceRegistry, WorkspaceRegistry } from '../../src/services/workspace/index.js';
 
 let dir: string;
@@ -211,9 +212,17 @@ describe('workflow states', () => {
   test('an executor that already carries them (shared with its chat) is left as it is', async () => {
     getRulesStore().set({ scope: 'global' }, { id: 'tmp', text: 'No scripts in /tmp.' });
     const executor = new PromptRecorder();
-    const chatPrompt = appendRules('CHAT', undefined).prompt;
+    const chatPrompt = appendStorageGuidance(appendRules('CHAT', undefined).prompt);
     executor.setSystemPrompt(chatPrompt);
     await new StateBasedAgentFactory().createAgent(graph, { executor: executor as never, initialParams: {} }).execute({});
     expect(executor.prompts[0]).toBe(chatPrompt);
+  });
+
+  test('a workflow state is told where files survive even when the user has no rules', async () => {
+    const executor = new PromptRecorder();
+    executor.setSystemPrompt('WORKFLOW BASE');
+    await new StateBasedAgentFactory().createAgent(graph, { executor: executor as never, initialParams: {} }).execute({});
+    expect(executor.prompts[0]).toMatch(/^WORKFLOW BASE\n\n<file-storage>/);
+    expect(executor.prompts[0].split(STORAGE_GUIDANCE_TAG)).toHaveLength(2);
   });
 });

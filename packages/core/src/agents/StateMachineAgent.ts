@@ -9,6 +9,7 @@ import { runWithSkillContext, SkillContext } from '../plugins/builtin/knowledge-
 import { PROJECT_GUIDANCE_MARKER, renderProjectGuidance } from '../plugins/builtin/project-notes/index.js';
 import { ConnectionService } from '../services/ConnectionService.js';
 import { appendRules } from '../services/rules.js';
+import { appendStorageGuidance } from '../services/storage-guidance.js';
 import { WorkflowMemoryStore } from '../services/WorkflowMemoryStore.js';
 import {
   getWorkspaceScope,
@@ -737,6 +738,10 @@ export default class StateMachineAgent extends LLMAgent {
             const scope = this.workspaceScope ?? getWorkspaceScope();
             const { prompt, hasRules } = appendRules(executor.getSystemPrompt() ?? '', scope?.projectId);
             if (hasRules) executor.setSystemPrompt(prompt);
+            // Every state's agent works somewhere on disk, rules or none.
+            const current = executor.getSystemPrompt() ?? '';
+            const withStorage = appendStorageGuidance(current);
+            if (withStorage !== current) executor.setSystemPrompt(withStorage);
             this.ensureProjectGuidance(executor);
         } catch {
             // A prompt section is not worth failing a run over.

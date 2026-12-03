@@ -108,6 +108,28 @@ test("the user's rules head Codex's input, before the knowledge instructions", a
     // Codex never shows the model an MCP server's instructions: this input is
     // the protocol's one way in, and it comes once.
     expect(input.split('## Knowledge base').length - 1).toBe(1);
+    // Where files survive the disk cleanup comes right after the rules, once.
+    expect(input.split('<file-storage>').length - 1).toBe(1);
+    expect(input.indexOf('<file-storage>')).toBeGreaterThan(input.indexOf('</user-rules>'));
+    expect(input.indexOf('<file-storage>')).toBeLessThan(input.indexOf('User assignment:'));
+  } finally {
+    setRulesStore(null);
+  }
+});
+
+test('a run is told where files survive the disk cleanup even when the user has no rules', async () => {
+  binary(`let prompt=''; process.stdin.on('data', b=>prompt+=b); process.stdin.on('end', ()=>{
+    process.stdout.write(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:prompt}})+'\\n');
+    process.stdout.write(JSON.stringify({type:'turn.completed'})+'\\n');
+  });`);
+  setRulesStore(new RulesStore(join(dir, 'none.json')));
+  try {
+    const events: Array<{ type: string; data: { content?: string } }> = [];
+    await runCodingAgent(run, (e) => events.push(e as never), async () => false, new AbortController().signal);
+    const input = events.find((e) => e.type === 'message_assistant')!.data.content!;
+    expect(input).not.toContain('<user-rules>');
+    expect(input.startsWith('<file-storage>')).toBe(true);
+    expect(input).toContain('.synagent/artifacts/<task>/');
   } finally {
     setRulesStore(null);
   }

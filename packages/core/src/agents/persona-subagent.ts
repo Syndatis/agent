@@ -53,6 +53,7 @@ import { getNativePluginLoader } from '../plugins/NativePluginLoader.js';
 import { AgentConnectionError, ConnectionInactiveError, ConnectionService } from '../services/ConnectionService.js';
 import { PersonaService, type PersonaConfig } from '../services/PersonaService.js';
 import { appendRules } from '../services/rules.js';
+import { appendStorageGuidance } from '../services/storage-guidance.js';
 import {
   assignDelegate, createHostedTodoTools, getTodoHost, getTodoRun, releaseDelegateWork, runWithTodoRun, todoDigestFor,
   todoProtocolSection, trackTodoRun, withTodoDigest, type TodoRun,
@@ -367,8 +368,8 @@ export async function runPersonaSubagent(
     // chat; a subagent runs in its parent's project (the inherited scope).
     // A delegate gets the short TODO protocol here; its element and the digest
     // go with the assignment (they change, and the system prompt is cached).
-    const protocolPrompt = appendRules(
-      `${basePrompt}\n\n${SUBAGENT_PROTOCOL}${todoRun ? `\n\n${todoProtocolSection(true)}` : ''}`, getWorkspaceScope()?.projectId).prompt;
+    const protocolPrompt = appendStorageGuidance(appendRules(
+      `${basePrompt}\n\n${SUBAGENT_PROTOCOL}${todoRun ? `\n\n${todoProtocolSection(true)}` : ''}`, getWorkspaceScope()?.projectId).prompt);
     const systemPrompt = options.workingDirectory
       ? appendProjectContext(protocolPrompt, options.workingDirectory).prompt
       : protocolPrompt;

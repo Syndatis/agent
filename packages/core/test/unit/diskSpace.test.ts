@@ -1,6 +1,8 @@
 /**
  * What the disk cleanup may remove, and what it must not. Its agent deletes
  * only through `reclaimPath`, so these rules are the whole of its safety.
+ * Sessions are told to keep their evidence in `.synagent/artifacts`: nothing
+ * here may remove it, whatever reason the agent gives.
  */
 import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
@@ -10,12 +12,15 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import {
+  BUILD_TREE_MIN_AGE_MINUTES,
   DEFAULT_DISK_CONFIG,
+  KEEP_MARKER,
   classifyReclaim,
   diskCleanupLogFile,
   diskCleanupFailuresFile,
   loadDiskConfig,
   measureDisks,
+  minAgeFor,
   reclaimPath,
   resolveDiskConfig,
   saveDiskConfig,
@@ -28,7 +33,9 @@ let work: string;
 let home: string;
 let harness: string;
 
-const HOUR_AGO = (Date.now() - 2 * 60 * 60_000) / 1000;
+const DAY = 24 * 60 * 60_000;
+/** Older than the longest age anything waits for: a build tree's week. */
+const LONG_AGO = (Date.now() - 8 * DAY) / 1000;
 
 async function file(p: string, bytes = 4096): Promise<string> {
   await fs.mkdir(path.dirname(p), { recursive: true });
@@ -45,7 +52,7 @@ async function entryBytes(p: string): Promise<number> {
 async function age(p: string): Promise<void> {
   const st = await fs.lstat(p);
   if (st.isDirectory()) for (const name of await fs.readdir(p)) await age(path.join(p, name));
-  await fs.utimes(p, HOUR_AGO, HOUR_AGO);
+  await fs.utimes(p, LONG_AGO, LONG_AGO);
 }
 
 function context(over: Partial<ReclaimContext['config']> = {}): ReclaimContext {
@@ -113,13 +120,16 @@ describe('what may be reclaimed', () => {
 
   test.each([
     ['.synagent/scratch/old-run', 'scratch-logs'],
-    ['.synagent/artifacts/loom/panels-v1', 'work-artifacts'],
     ['build', 'build-trees'],
   ])('%s is %s', async (rel, kind) => {
     expect(await classifyReclaim(path.join(work, rel), context())).toMatchObject({ ok: true, kind, prune: false });
   });
 
   test.each([
+    ['.synagent/artifacts', /never cleaned up/],
+    ['.synagent/artifacts/loom', /never cleaned up/],
+    ['.synagent/artifacts/loom/panels-v1', /never cleaned up/],
+    ['.synagent/artifacts/loom/panels-v1/panels.bf16', /never cleaned up/],
     ['.synagent/deliverables/report.html', /not recoverable/],
     ['.synagent/notes.md', /not recoverable/],
     ['src', /not a build tree/],
@@ -137,6 +147,34 @@ describe('what may be reclaimed', () => {
     expect(await classifyReclaim(path.join(home, 'logs/sess_1'), context())).toMatchObject({ ok: true, kind: 'scratch-logs' });
   });
 
+  test('a scratch or logs folder inside an artifact folder is still inside it', async () => {
+    const hidden = await file(path.join(work, '.synagent/artifacts/loom/.synagent/scratch/run/data.bin'));
+    await age(path.join(work, '.synagent/artifacts'));
+    for (const target of [hidden, path.dirname(hidden), path.join(work, '.synagent/artifacts/loom/.synagent/scratch')]) {
+      expect(await classifyReclaim(target, context())).toMatchObject({ ok: false, reason: expect.stringMatching(/never cleaned up/) });
+    }
+  });
+
+  test.each([
+    ['inside a scratch folder', '.synagent/scratch/old-run/sub', '.synagent/scratch/old-run/.synagent-keep'],
+    ['beside a scratch folder, on the folder above', '.synagent/scratch/old-run', '.synagent/scratch/.synagent-keep'],
+    ['in a build tree', 'build', 'build/.synagent-keep'],
+    ['at the checkout root', 'build', '.synagent-keep'],
+  ])('a keep file %s protects it', async (_where, target, marker) => {
+    await file(path.join(work, target, 'x.bin'));
+    await file(path.join(work, marker), 1);
+    await age(work);
+    const ctx = context();
+    // A file at or above the folder blocks the folder itself; one inside it blocks the removal.
+    const verdict = await classifyReclaim(path.join(work, target), ctx);
+    const result = await reclaimPath(path.join(work, target), 'old', ctx);
+    expect(KEEP_MARKER).toBe('.synagent-keep');
+    expect(result.ok).toBe(false);
+    await expect(fs.stat(path.join(work, target, 'x.bin'))).resolves.toBeTruthy();
+    if (!verdict.ok) expect(verdict.reason).toMatch(/\.synagent-keep/);
+    else expect((result as { error: string }).error).toMatch(/\.synagent-keep/);
+  });
+
   test('a path outside the watched paths, a watched path itself, a symlink and a switched-off kind are refused', async () => {
     const outside = await file(path.join(base, 'elsewhere/.synagent/scratch/x'));
     expect(await classifyReclaim(outside, context())).toMatchObject({ ok: false, reason: expect.stringMatching(/outside every watched/) });
@@ -148,25 +186,61 @@ describe('what may be reclaimed', () => {
 });
 
 describe('reclaimPath', () => {
-  test('removes an old recoverable folder, logs it, and leaves a recent one', async () => {
-    const target = path.join(work, '.synagent/artifacts/loom/panels-v1');
-    const bytes = await entryBytes(target) + await entryBytes(path.join(target, 'panels.bf16'));
-    const result = await reclaimPath(target, 'old panels, regenerated by the runner', context());
-    expect(result).toMatchObject({ ok: true, kind: 'work-artifacts', removed: 1 });
+  test('removes an old scratch folder, logs it, and leaves a recent one', async () => {
+    const target = path.join(work, '.synagent/scratch/old-run');
+    const bytes = await entryBytes(target) + await entryBytes(path.join(target, 'data.bin'));
+    const result = await reclaimPath(target, 'old run data', context());
+    expect(result).toMatchObject({ ok: true, kind: 'scratch-logs', removed: 1 });
     expect((result as { freedBytes: number }).freedBytes).toBe(bytes);
-    await expect(fs.stat(path.join(work, '.synagent/artifacts/loom/panels-v1'))).rejects.toThrow();
+    await expect(fs.stat(target)).rejects.toThrow();
     const log = (await fs.readFile(diskCleanupLogFile(), 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
-    expect(log.at(-1)).toMatchObject({ kind: 'work-artifacts', reason: 'old panels, regenerated by the runner' });
+    expect(log.at(-1)).toMatchObject({ kind: 'scratch-logs', reason: 'old run data' });
 
     const live = await reclaimPath(path.join(work, '.synagent/scratch/live-run'), 'scratch', context());
     expect(live).toMatchObject({ ok: false, error: expect.stringMatching(/a session may be using it/) });
     await expect(fs.stat(path.join(work, '.synagent/scratch/live-run'))).resolves.toBeTruthy();
   });
 
-  test('a scratch folder itself is pruned: its old entries go, the recent ones stay', async () => {
+  test.each(['.synagent/artifacts', '.synagent/artifacts/loom', '.synagent/artifacts/loom/panels-v1'])(
+    'never removes %s, however old and however good the reason',
+    async (rel) => {
+      const result = await reclaimPath(path.join(work, rel), 'regenerable renders; the final report is kept elsewhere', context());
+      expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/never cleaned up/) });
+      await expect(fs.stat(path.join(work, '.synagent/artifacts/loom/panels-v1/panels.bf16'))).resolves.toBeTruthy();
+      expect(await fs.readFile(diskCleanupLogFile(), 'utf8').catch(() => '')).toBe('');
+    },
+  );
+
+  test('every kind and age setting leaves artifacts alone', async () => {
+    const ctx = context({ minAgeMinutes: 0, kinds: ['build-trees', 'scratch-logs'] });
+    expect((await reclaimPath(path.join(work, '.synagent/artifacts/loom'), 'x', ctx)).ok).toBe(false);
+    // A settings file from before the kind was retired still names it: it is read and dropped.
+    expect(resolveDiskConfig({ kinds: ['work-artifacts', 'build-trees'] }).kinds).toEqual(['build-trees']);
+    expect(await saveDiskConfig({ kinds: ['work-artifacts', 'scratch-logs'] }, path.join(base, 'old-client.json'))).toMatchObject({ kinds: ['scratch-logs'] });
+  });
+
+  test('a build tree waits a week, whatever the age setting says', async () => {
+    expect(minAgeFor('build-trees', { ...DEFAULT_DISK_CONFIG, minAgeMinutes: 5 })).toBe(BUILD_TREE_MIN_AGE_MINUTES);
+    expect(minAgeFor('scratch-logs', { ...DEFAULT_DISK_CONFIG, minAgeMinutes: 5 })).toBe(5);
+    expect(DEFAULT_DISK_CONFIG.minAgeMinutes).toBe(24 * 60);
+    const threeDaysAgo = (Date.now() - 3 * DAY) / 1000;
+    await fs.utimes(path.join(work, 'build/libmain.a'), threeDaysAgo, threeDaysAgo);
+    expect(await reclaimPath(path.join(work, 'build'), 'rebuildable', context({ minAgeMinutes: 60 })))
+      .toMatchObject({ ok: false, error: expect.stringMatching(/within the last 10080 min/) });
+    await expect(fs.stat(path.join(work, 'build/libmain.a'))).resolves.toBeTruthy();
+    // An old tree is still removed, and so is an old scratch folder under the same short setting.
+    await fs.utimes(path.join(work, 'build/libmain.a'), LONG_AGO, LONG_AGO);
+    await fs.utimes(path.join(work, 'build'), LONG_AGO, LONG_AGO);
+    expect(await reclaimPath(path.join(work, 'build'), 'rebuildable', context({ minAgeMinutes: 60 }))).toMatchObject({ ok: true, kind: 'build-trees' });
+  });
+
+  test('a scratch folder itself is pruned: its old entries go, the recent ones and the protected ones stay', async () => {
+    await file(path.join(work, '.synagent/scratch/precious/results.json'));
+    await file(path.join(work, '.synagent/scratch/precious', KEEP_MARKER), 1);
+    await age(path.join(work, '.synagent/scratch/precious'));
     const result = await reclaimPath(path.join(work, '.synagent/scratch'), 'throwaway', context());
-    expect(result).toMatchObject({ ok: true, kind: 'scratch-logs', removed: 1, kept: 1 });
-    expect(await fs.readdir(path.join(work, '.synagent/scratch'))).toEqual(['live-run']);
+    expect(result).toMatchObject({ ok: true, kind: 'scratch-logs', removed: 1, kept: 2 });
+    expect((await fs.readdir(path.join(work, '.synagent/scratch'))).sort()).toEqual(['live-run', 'precious']);
   });
 
   test('never removes what it refuses', async () => {
@@ -180,15 +254,35 @@ describe('surveyReclaimable', () => {
     const { candidates: found } = await surveyReclaimable(context());
     const byPath = new Map(found.map((c) => [path.relative(base, c.path), c]));
     expect([...byPath.keys()]).toEqual(expect.arrayContaining([
-      'work/.synagent/scratch/old-run', 'work/.synagent/scratch/live-run', 'work/.synagent/artifacts/loom',
-      'work/.synagent/artifacts/loom/panels-v1', 'work/build', 'home/logs/sess_1',
+      'work/.synagent/scratch/old-run', 'work/.synagent/scratch/live-run', 'work/build', 'home/logs/sess_1',
     ]));
     for (const refused of ['work/dist', 'work/target', 'work/src', 'harness/packages/core/dist', 'home/artifacts/global']) {
       expect(byPath.has(refused)).toBe(false);
     }
+    for (const rel of byPath.keys()) expect(rel).not.toMatch(/\.synagent\/artifacts/);
     expect(byPath.get('work/.synagent/scratch/live-run')!.eligible).toBe(false);
     expect(byPath.get('work/build')!.eligible).toBe(true);
     expect(found.map((c) => c.bytes)).toEqual([...found.map((c) => c.bytes)].sort((a, b) => b - a));
+  });
+
+  test('a build tree touched in the last week is listed as not eligible', async () => {
+    const threeDaysAgo = (Date.now() - 3 * DAY) / 1000;
+    await fs.utimes(path.join(work, 'build/libmain.a'), threeDaysAgo, threeDaysAgo);
+    const { candidates } = await surveyReclaimable(context({ minAgeMinutes: 60 }));
+    expect(candidates.find((c) => c.path === path.join(work, 'build'))).toMatchObject({ kind: 'build-trees', eligible: false });
+  });
+
+  test('names what it may not touch, for the user: artifacts by size, and folders a session protected', async () => {
+    await file(path.join(work, '.synagent/scratch/precious/results.json'), 256 * 1024);
+    await file(path.join(work, '.synagent/scratch/precious', KEEP_MARKER), 1);
+    await age(work);
+    const { candidates, protectedFolders } = await surveyReclaimable(context());
+    expect(protectedFolders).toEqual(expect.arrayContaining([
+      expect.objectContaining({ path: path.join(work, '.synagent/artifacts/loom'), why: 'artifacts' }),
+      expect.objectContaining({ path: path.join(work, '.synagent/scratch/precious'), why: 'keep-file' }),
+    ]));
+    expect(candidates.some((c) => c.path === path.join(work, '.synagent/scratch/precious'))).toBe(false);
+    expect(protectedFolders.map((f) => f.bytes)).toEqual([...protectedFolders.map((f) => f.bytes)].sort((a, b) => b - a));
   });
 });
 

@@ -5,17 +5,20 @@
  * `reclaimPath` alone. A full disk makes every write to the chat database
  * fail (SQLITE_FULL), so it is caught before it fills.
  *
- * Recoverable means it can be made again, and it is one of three kinds:
- * - `build-trees`: a build/dist/target/cmake-build-* folder in a git checkout
- *   that git ignores and tracks nothing in (never the harness's own checkout,
- *   whose build output the running server loads);
+ * Sessions are told where to keep what must survive (`storage-guidance.ts`),
+ * and this file is the other half of that promise. Removal is an allowlist of
+ * two kinds, and nothing else is ever removed, whatever the agent says:
  * - `scratch-logs`: a working directory's `.synagent/scratch` and
  *   `.synagent/logs`, and `~/.synagent/logs`;
- * - `work-artifacts`: what agents left in a working directory's
- *   `.synagent/artifacts`.
- * Never deliverables, notes, histories, reports, the shared artifacts store or
- * anything else in `~/.synagent`, and nothing modified in the last
- * `minAgeMinutes`: a session may be writing it.
+ * - `build-trees`: a build/dist/target/cmake-build-* folder in a git checkout
+ *   that git ignores and tracks nothing in (never the harness's own checkout,
+ *   whose build output the running server loads), untouched for a week.
+ * Kept without exception: `.synagent/artifacts` (the place sessions are told to
+ * put evidence and results), deliverables, notes, histories, reports, the
+ * shared artifacts store, everything else in `~/.synagent`, anything modified
+ * in the last `minAgeMinutes` (a session may be writing it), and anything under
+ * or beside a `.synagent-keep` file, which any session can drop into a folder
+ * to protect it.
  */
 import { execFile } from 'node:child_process';
 import { constants as fsConstants, promises as fs } from 'node:fs';
@@ -32,8 +35,15 @@ import { isWithin } from './path-confinement.js';
 
 const exec = promisify(execFile);
 
-export type ReclaimKind = 'build-trees' | 'scratch-logs' | 'work-artifacts';
-export const RECLAIM_KINDS: readonly ReclaimKind[] = ['build-trees', 'scratch-logs', 'work-artifacts'];
+export type ReclaimKind = 'build-trees' | 'scratch-logs';
+export const RECLAIM_KINDS: readonly ReclaimKind[] = ['build-trees', 'scratch-logs'];
+/** A kind that used to exist. Settings files and old clients may still name it; it is read and dropped, never acted on. */
+const RETIRED_KINDS: readonly string[] = ['work-artifacts'];
+
+/** A file with this name protects the folder it sits in, everything below it, and every build tree or scratch folder it covers. */
+export const KEEP_MARKER = '.synagent-keep';
+/** A build tree can take hours to make again, so it is left alone for a week whatever `minAgeMinutes` says. */
+export const BUILD_TREE_MIN_AGE_MINUTES = 7 * 24 * 60;
 
 export interface DiskConfig {
   enabled: boolean;
@@ -45,7 +55,7 @@ export interface DiskConfig {
   /** Watch the directories sessions work in, and let a cleanup look in them. */
   workingDirectories: boolean;
   kinds: ReclaimKind[];
-  /** Nothing modified more recently than this is removed: a session may be writing it. */
+  /** Nothing modified more recently than this is removed: a session may be writing it. A build tree waits at least a week. */
   minAgeMinutes: number;
   /** A disk's next automatic cleanup starts no sooner than this after its last one. */
   cooldownMinutes: number;
@@ -60,7 +70,7 @@ export const DEFAULT_DISK_CONFIG: DiskConfig = {
   paths: [],
   workingDirectories: true,
   kinds: [...RECLAIM_KINDS],
-  minAgeMinutes: 60,
+  minAgeMinutes: 24 * 60,
   cooldownMinutes: 60,
 };
 
@@ -233,8 +243,9 @@ function readConfig(raw: unknown, base: DiskConfig, strict: boolean): DiskConfig
   }
   if (value.kinds !== undefined) {
     const kinds = Array.isArray(value.kinds) ? value.kinds : null;
-    if (kinds && kinds.every((k) => RECLAIM_KINDS.includes(k as ReclaimKind))) out.kinds = [...new Set(kinds as ReclaimKind[])];
-    else bad('kinds', `a list of ${RECLAIM_KINDS.join(', ')}`);
+    if (kinds && kinds.every((k) => RECLAIM_KINDS.includes(k as ReclaimKind) || RETIRED_KINDS.includes(k as string))) {
+      out.kinds = [...new Set(kinds.filter((k) => RECLAIM_KINDS.includes(k as ReclaimKind)) as ReclaimKind[])];
+    } else bad('kinds', `a list of ${RECLAIM_KINDS.join(', ')}`);
   }
   if (value.connectionId !== undefined) {
     if (value.connectionId === null || value.connectionId === '') delete out.connectionId;
@@ -370,11 +381,13 @@ interface TreeInfo {
   newestMs: number;
   entries: number;
   truncated: boolean;
+  /** A `.synagent-keep` file is somewhere in it. */
+  keep: boolean;
 }
 
 /** Disk use and the newest modification of everything under `target`, never following a link. */
 async function inspectTree(target: string, skipped?: ErrorCollector): Promise<TreeInfo> {
-  const info: TreeInfo = { bytes: 0, newestMs: 0, entries: 0, truncated: false };
+  const info: TreeInfo = { bytes: 0, newestMs: 0, entries: 0, truncated: false, keep: false };
   const stack = [target];
   while (stack.length > 0) {
     const current = stack.pop()!;
@@ -389,10 +402,27 @@ async function inspectTree(target: string, skipped?: ErrorCollector): Promise<Tr
     }
     if (st.isDirectory()) {
       const names = await fs.readdir(current).catch((err) => { skipped?.(pathError(current, 'readdir', err)); return [] as string[]; });
+      if (names.includes(KEEP_MARKER)) info.keep = true;
       for (const name of names) stack.push(path.join(current, name));
     }
   }
   return info;
+}
+
+/** The folder, from `from` up to `root`, that holds a keep file: it protects everything below it. */
+async function keepFileAbove(from: string, root: string): Promise<string | undefined> {
+  let dir = from;
+  for (;;) {
+    if (await fs.lstat(path.join(dir, KEEP_MARKER)).then(() => true, () => false)) return dir;
+    const parent = path.dirname(dir);
+    if (dir === root || parent === dir || !isWithin(root, parent)) return undefined;
+    dir = parent;
+  }
+}
+
+/** How long something must have been left alone before it may be removed. */
+export function minAgeFor(kind: ReclaimKind, config: DiskConfig): number {
+  return kind === 'build-trees' ? Math.max(config.minAgeMinutes, BUILD_TREE_MIN_AGE_MINUTES) : config.minAgeMinutes;
 }
 
 export interface ReclaimContext {
@@ -513,7 +543,8 @@ export async function inspectDiskPath(target: string, ctx: ReclaimContext, depth
 const BUILD_DIR = /^(?:build|builds|dist|target|out|cmake-build-[\w.-]+|build[-_.][\w.-]+)$/i;
 
 /** `prune`: a scratch, logs or artifacts folder itself, of which only the old entries go. */
-type Verdict = { ok: true; path: string; kind: ReclaimKind; prune: boolean } | { ok: false; reason: string };
+/** `keep`: the folder whose keep file refused it. */
+type Verdict = { ok: true; path: string; kind: ReclaimKind; prune: boolean } | { ok: false; reason: string; keep?: string };
 
 async function gitVerdict(dir: string): Promise<{ top: string; ignored: boolean; tracked: boolean } | null> {
   try {
@@ -560,13 +591,16 @@ async function kindOf(real: string, isDirectory: boolean, ctx: ReclaimContext): 
   }
   // Only classify scratch within a watched root, not an enclosing workspace's scratch tree.
   const root = ctx.roots.filter((candidate) => isWithin(candidate, real)).sort((a, b) => b.length - a.length)[0];
+  const kept = await keepFileAbove(real, root);
+  if (kept) return { ok: false, keep: kept, reason: `A ${KEEP_MARKER} file in ${kept} protects it. Remove the file first, if the user wants it cleaned.` };
   const parts = path.relative(root, real).split(path.sep);
-  const at = parts.lastIndexOf('.synagent');
+  // The first .synagent decides: a scratch folder inside an artifact folder is still inside the artifact folder.
+  const at = parts.indexOf('.synagent');
   if (at >= 0) {
     const area = parts[at + 1];
     const prune = parts.length === at + 2;
     if (area === 'scratch' || area === 'logs') return { ok: true, path: real, kind: 'scratch-logs', prune };
-    if (area === 'artifacts') return { ok: true, path: real, kind: 'work-artifacts', prune };
+    if (area === 'artifacts') return no('.synagent/artifacts is where sessions are told to keep their evidence and results; it is never cleaned up. If it is the space the user needs, report it for the user to go through.');
     return no(`.synagent/${area ?? ''} holds what agents and the user keep (deliverables, notes, histories, reports); it is not recoverable.`);
   }
   if (isDirectory && BUILD_DIR.test(path.basename(real))) {
@@ -579,7 +613,7 @@ async function kindOf(real: string, isDirectory: boolean, ctx: ReclaimContext): 
     if (git.tracked) return no('git tracks files in it, so it is not only build output.');
     return { ok: true, path: real, kind: 'build-trees', prune: false };
   }
-  return no('It is not a build tree, scratch, a spilled log or an agent artifact in a working directory.');
+  return no('It is not a build tree, scratch or a spilled log in a working directory.');
 }
 
 export type ReclaimResult =
@@ -625,7 +659,8 @@ export async function reclaimPath(target: string, reason: string, ctx: ReclaimCo
     return fail(pathError(target, 'inspect', err));
   }
   if (!verdict.ok) return { ok: false, path: target, error: verdict.reason };
-  const cutoff = Date.now() - ctx.config.minAgeMinutes * 60_000;
+  const minAge = minAgeFor(verdict.kind, ctx.config);
+  const cutoff = Date.now() - minAge * 60_000;
   const recent = (info: TreeInfo): boolean => info.truncated || info.newestMs > cutoff;
 
   let freedBytes = 0;
@@ -663,7 +698,8 @@ export async function reclaimPath(target: string, reason: string, ctx: ReclaimCo
       if (freedBytes > 0) await logReclaim(verdict.path, verdict.kind, reason, freedBytes, removed, failure.error);
       return failure;
     }
-    if (verdict.prune && recent(info)) { kept++; continue; }
+    if (verdict.prune && (info.keep || recent(info))) { kept++; continue; }
+    if (info.keep) return { ok: false, path: verdict.path, error: `A ${KEEP_MARKER} file inside it protects it. Leave it, and report it for the user if its size matters.` };
     if (info.truncated) {
       return { ok: false, path: verdict.path, error: `It holds more than ${WALK_LIMIT.toLocaleString()} entries, too many to check; name a part of it.` };
     }
@@ -671,7 +707,7 @@ export async function reclaimPath(target: string, reason: string, ctx: ReclaimCo
       const minutes = Math.max(1, Math.round((Date.now() - info.newestMs) / 60_000));
       return {
         ok: false, path: verdict.path,
-        error: `Something in it was modified ${minutes} min ago, within the last ${ctx.config.minAgeMinutes} min: a session may be using it.`,
+        error: `Something in it was modified ${minutes} min ago, within the last ${minAge} min: a session may be using it.`,
       };
     }
     const failure = await remove(child, info);
@@ -681,6 +717,19 @@ export async function reclaimPath(target: string, reason: string, ctx: ReclaimCo
   await logReclaim(verdict.path, verdict.kind, reason, freedBytes, removed);
   return { ok: true, path: verdict.path, kind: verdict.kind, freedBytes, removed, ...(verdict.prune ? { kept } : {}) };
 }
+
+/** What the cleanup is not allowed to touch but that holds space: for the user to go through, never for the agent to remove. */
+export interface ProtectedFolder {
+  path: string;
+  bytes: number;
+  newest: string;
+  /** `artifacts`: where sessions keep results. `keep-file`: a folder a session protected with a keep file. */
+  why: 'artifacts' | 'keep-file';
+  device: string;
+}
+
+/** How many protected folders a survey names. */
+const PROTECTED_LISTED = 12;
 
 export interface ReclaimCandidate {
   path: string;
@@ -729,7 +778,7 @@ async function children(dir: string, skipped: ErrorCollector): Promise<string[]>
 export async function surveyReclaimable(
   ctx: ReclaimContext,
   options: { device?: string; limit?: number } = {},
-): Promise<{ candidates: ReclaimCandidate[]; skipped: DiskPathError[]; skippedTotal: number }> {
+): Promise<{ candidates: ReclaimCandidate[]; protectedFolders: ProtectedFolder[]; skipped: DiskPathError[]; skippedTotal: number }> {
   const skipped: DiskPathError[] = [];
   const seen = new Set<string>();
   const collect: ErrorCollector = (error) => {
@@ -741,6 +790,7 @@ export async function surveyReclaimable(
   const stat = async (target: string) => fs.stat(target).catch((err) => { collect(pathError(target, 'stat', err)); return null; });
   const failures = await withFailures(async (store) => ({ ...store.failures }));
   const paths = new Set<string>();
+  const artifactFolders = new Set<string>();
   for (const failure of Object.values(failures)) {
     if (failure.count >= BLOCK_THRESHOLD && ctx.roots.some((root) => isWithin(root, failure.path))) paths.add(failure.path);
   }
@@ -753,22 +803,29 @@ export async function surveyReclaimable(
     const dot = path.join(root, '.synagent');
     for (const child of await children(path.join(dot, 'scratch'), collect)) paths.add(child);
     if (await stat(path.join(dot, 'logs'))) paths.add(path.join(dot, 'logs'));
-    for (const child of await children(path.join(dot, 'artifacts'), collect)) {
-      paths.add(child);
-      if ((await stat(child))?.isDirectory()) for (const grandchild of await children(child, collect)) paths.add(grandchild);
-    }
+    // Listed for the report only: what sessions keep is never a candidate.
+    for (const child of await children(path.join(dot, 'artifacts'), collect)) artifactFolders.add(child);
     for (const build of await findBuildDirs(root, 3, collect)) paths.add(build);
   }
 
-  const cutoff = Date.now() - ctx.config.minAgeMinutes * 60_000;
   const candidates: ReclaimCandidate[] = [];
+  const protectedFolders: ProtectedFolder[] = [];
   for (const candidate of paths) {
     const st = await stat(candidate);
     if (!st || (options.device && String(st.dev) !== options.device)) continue;
     const verdict = await classifyReclaim(candidate, ctx).catch((err) => { collect(pathError(candidate, 'classify', err)); return null; });
+    if (verdict && !verdict.ok && verdict.keep) {
+      const held = await inspectTree(candidate, collect);
+      protectedFolders.push({ path: candidate, bytes: held.bytes, newest: new Date(held.newestMs).toISOString(), why: 'keep-file', device: String(st.dev) });
+    }
     if (!verdict?.ok) continue;
     let unreadable = false;
     const info = await inspectTree(verdict.path, (error) => { unreadable = true; collect(error); });
+    if (info.keep && !verdict.prune) {
+      protectedFolders.push({ path: verdict.path, bytes: info.bytes, newest: new Date(info.newestMs).toISOString(), why: 'keep-file', device: String(st.dev) });
+      continue;
+    }
+    const cutoff = Date.now() - minAgeFor(verdict.kind, ctx.config) * 60_000;
     const failure = failures[verdict.path];
     candidates.push({
       path: verdict.path,
@@ -783,8 +840,19 @@ export async function surveyReclaimable(
       } : {}),
     });
   }
+  for (const folder of artifactFolders) {
+    const st = await stat(folder);
+    if (!st || (options.device && String(st.dev) !== options.device)) continue;
+    const info = await inspectTree(folder, collect);
+    protectedFolders.push({ path: folder, bytes: info.bytes, newest: new Date(info.newestMs).toISOString(), why: 'artifacts', device: String(st.dev) });
+  }
   candidates.sort((a, b) => b.bytes - a.bytes);
   const listed = new Set(candidates.slice(0, options.limit ?? 80));
   for (const candidate of candidates) if (candidate.blocked) listed.add(candidate);
-  return { candidates: [...listed].sort((a, b) => b.bytes - a.bytes), skipped, skippedTotal: seen.size };
+  protectedFolders.sort((a, b) => b.bytes - a.bytes);
+  return {
+    candidates: [...listed].sort((a, b) => b.bytes - a.bytes),
+    protectedFolders: protectedFolders.slice(0, PROTECTED_LISTED),
+    skipped, skippedTotal: seen.size,
+  };
 }
