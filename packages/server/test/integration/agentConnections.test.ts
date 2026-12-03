@@ -9,7 +9,7 @@ import { activeAgentLogin, cancelAgentLogin, getAgentLogin, startAgentLogin } fr
 import { getAgentAuth } from '../../src/services/agent/status.js';
 import { getAgentUsage } from '../../src/services/agent/usage.js';
 
-vi.mock('../../src/services/agent/status.js', () => ({ getAgentAuth: vi.fn() }));
+vi.mock('../../src/services/agent/status.js', () => ({ getAgentAuth: vi.fn(), invalidateAgentAuth: vi.fn() }));
 vi.mock('../../src/services/agent/usage.js', () => ({ getAgentUsage: vi.fn() }));
 vi.mock('../../src/services/agent/login.js', () => ({ startAgentLogin: vi.fn(), getAgentLogin: vi.fn(), cancelAgentLogin: vi.fn(), activeAgentLogin: vi.fn() }));
 const auth = { provider: 'codex' as const, binary: { found: true }, authenticated: true, checkedAt: '2026-11-15T00:00:00Z' };

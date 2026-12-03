@@ -83,7 +83,7 @@ describe('a Mistral Agents chat', () => {
     expect(starts[1].history.filter((e: { type: string; role?: string }) => e.type === 'message' && e.role === 'user')).toHaveLength(2);
     expect(session.getHead().metadata?.providerSessionId).toBe(id);
     expect(types(events).filter((t) => t === 'error')).toEqual([]);
-  });
+  }, 30_000); // three bridge runs and an idle wait: the 5 s default is too tight under load
 
   it('shows the running state while a turn runs and finished after it', async () => {
     vi.stubEnv('FAKE_TURN_MS', '300');

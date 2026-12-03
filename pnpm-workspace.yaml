@@ -83,11 +83,25 @@ overrides:
   'fast-uri@>=3.0.0 <3.1.9': 3.1.9
   # GHSA-mrwp-f3q8-3g9p (cross-realm sensitiveHeaders dropped), fixed in 1.16.2.
   'follow-redirects@<1.16.2': 1.16.2
-  # GHSA-3g3m-2fjr-6pw4 (glob <= 14.0.1) and GHSA-g3hv-75wg-m249 (minimatch
-  # < 11.0.1, through that glob): gaxios 7 lists rimraf 5 but never loads it,
-  # and no rimraf drops the vulnerable glob. glob 14 keeps the glob/globSync
-  # API rimraf 5 imports and brings minimatch 11.
-  'rimraf@5>glob': 14.0.3
+  # GHSA-3g3m-2fjr-6pw4 (glob <= 14.0.1), GHSA-qxr8-q827-836c (glob <= 14.0.5)
+  # and GHSA-g3hv-75wg-m249 (minimatch < 11.0.1, through that glob): gaxios 7
+  # lists rimraf 5 but never loads it, and no rimraf drops the vulnerable
+  # glob. glob 14 keeps the glob/globSync API rimraf 5 imports and brings
+  # minimatch 11.
+  'rimraf@5>glob': 14.0.6
+  # GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4, GHSA-hqmv-qgp3-jx75: fixed in
+  # 11.0.8; the only minimatch 11 is glob 14's.
+  'minimatch@>=11.0.0 <11.0.8': 11.0.9
+  # GHSA-ghv9-86vm-4v8m (critical: command injection on Windows when spawning
+  # batch files), fixed in 7.1.0; 7.1.1 fixes a second one (GHSA-w3gc-668g-rf8f)
+  # and 7.1.2 a regression. Through the MCP SDK and the OpenCode SDK.
+  'cross-spawn@>=7.0.0 <7.1.0': 7.1.2
+  # GHSA-37g9-w4hg-h9qr (memory exhaustion through unbounded automatic pong
+  # responses), fixed in 8.23.0.
+  'ws@>=8.0.0 <8.23.0': 8.23.0
+  # GHSA-6jpm-p5cq-9q44 (sourcemap sourcesContent leaks), fixed in 5.51.3;
+  # through vite.
+  'terser@>=5.0.0 <5.51.3': 5.51.4
   # GHSA-4m76-xfj5-7975 / h7mg-cq63-vhpq / 46wx-v44x-9hh2 /
   # 4h7h-rv7c-7m2v / 3gg2-335m-rxc6; MCP SDK and fastmcp accept 4.13.16.
   'hono@<4.13.16': 4.13.16
@@ -103,7 +117,10 @@ overrides:
   # GHSA-jqcg-44mw-7w3h (critical: IP spoofing via IPv4-mapped IPv6); express under the MCP SDK.
   'proxy-addr@<2.0.8': 2.0.8
   'source-map-js@<1.2.2': 1.2.2
-  'tar@<=7.5.20': 7.5.21
+  # Nineteen node-tar advisories (symlink containment, PAX header handling,
+  # resource exhaustion), fixed on 8.x from 8.0.2. node-gyp, which sqlite3
+  # pulls in, is patched for tar 8's API (patches/node-gyp@12.4.0.patch).
+  'tar@<8.0.5': 8.0.5
   'undici@<6.29.1': 6.29.1
   # GHSA-mrhx-c7xc-m3w5: validating an oversized constrained collection can exhaust memory.
   'zod@>=4.0.0 <4.6.7': 4.6.7
@@ -131,6 +148,11 @@ onlyBuiltDependencies:
   - utf-8-validate
 
 minimumReleaseAgeExclude:
+  # Security fixes newer than the release-age window: cross-spawn 7.1.2
+  # (GHSA-ghv9-86vm-4v8m, GHSA-w3gc-668g-rf8f) and tar 8.0.5 (the node-tar
+  # advisories, fixed from 8.0.2). Drop them once they are old enough.
+  - cross-spawn@7.1.2
+  - tar@8.0.5
   - '@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.322'
   - '@anthropic-ai/claude-agent-sdk-darwin-x64@0.3.322'
   - '@anthropic-ai/claude-agent-sdk-linux-arm64-musl@0.3.322'
@@ -141,3 +163,6 @@ minimumReleaseAgeExclude:
   - '@anthropic-ai/claude-agent-sdk-win32-x64@0.3.322'
   - '@anthropic-ai/claude-agent-sdk@0.3.322'
   - openai@7.65.0
+
+patchedDependencies:
+  node-gyp@12.4.0: patches/node-gyp@12.4.0.patch
