@@ -266,6 +266,10 @@ knowledge base, TODO, deliverables, artifacts, the hardware queue and each other
 through the server's knowledge MCP bridge. `run_coding_agent` lets a chat
 delegate to any of the four (Antigravity and Mistral Agents when the user
 names them); read-only Claude Code runs get `Read`, `Glob` and `Grep` only.
+Through the same bridge those sessions can run one of our personas (Orchestrator,
+Coder++) on a native connection (`list_personas`, `persona_start`, `persona_wait`,
+`persona_stop`; `services/coding/persona-runs.ts`). Such a run is part of the
+calling session, and its native tool calls pass the permission gate below.
 
 Antigravity runs the stock `agy acp` over the Agent Client Protocol
 (`services/coding/antigravity-acp-run.ts`); Mistral Agents runs Mistral's Python

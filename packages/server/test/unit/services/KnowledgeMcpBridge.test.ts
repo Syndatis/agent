@@ -112,11 +112,16 @@ test('Streamable HTTP exposes native tools, instructions, scoped reads and attri
   expect(client.getInstructions()).toBeUndefined();
   expect(lease.instructions.split('## Knowledge base').length - 1).toBe(1);
   const listed = (await client.listTools()).tools;
-  // 31 before Claude Code and Codex could start each other: a coding run gets start, wait, stop and the model list.
-  expect(listed).toHaveLength(35);
+  // 31 before Claude Code and Codex could start each other (start, wait, stop and the model list), 35 before they could run
+  // our personas on a native connection (list, start, wait, stop).
+  expect(listed).toHaveLength(39);
   expect(listed.map((t) => t.name)).toEqual(expect.arrayContaining(['coding_agent_start', 'coding_agent_wait', 'coding_agent_stop', 'list_coding_models']));
+  expect(listed.map((t) => t.name)).toEqual(expect.arrayContaining(['list_personas', 'persona_start', 'persona_wait', 'persona_stop']));
   expect(lease.instructions).toContain('start it with coding_agent_start and collect its report with coding_agent_wait');
+  expect(lease.instructions).toContain('start one with persona_start and collect its report with persona_wait');
   const hints = Object.fromEntries(listed.map((t) => [t.name, t.annotations]));
+  expect(hints.list_personas).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+  expect(hints.persona_start).toMatchObject({ readOnlyHint: false, destructiveHint: true });
   expect(hints.deliverable_publish).toMatchObject({ readOnlyHint: false, destructiveHint: true });
   expect(hints.deliverable_list).toMatchObject({ readOnlyHint: true, destructiveHint: false });
   expect(lease.instructions).toContain('publish it with its deliverable_publish tool');

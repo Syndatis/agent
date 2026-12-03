@@ -79,6 +79,18 @@ export interface RunPersonaSubagentOptions {
   personaId: string;
   instruction: string;
   /**
+   * The id of this run: its box in the transcript, its TODO binding. A caller
+   * that hands the id out before the run ends (persona_start) names it; the
+   * default is a fresh one.
+   */
+  runId?: string;
+  /**
+   * Run on this connection instead of the persona's own. The caller has
+   * checked that it exists, is active and is a text connection: nothing here
+   * falls back to the default for it, as it does for the persona's own.
+   */
+  connectionId?: string;
+  /**
    * What this delegation is for, in a line — the title of its box in the
    * transcript. Defaults to the description of the tool call that started it
    * (`run_subagent`'s wfDescription); '' for none.
@@ -158,6 +170,11 @@ async function connectionFor(own: string | undefined): Promise<{ id?: string; co
     if (fallback && isConnectionActive(fallback)) return { id: defaultId, connection: fallback, replaced: connection.name || connection.id, replacedWhy: isAgentProvider(connection.provider) ? 'agent' : 'inactive' };
   }
   return { id, connection };
+}
+
+/** A connection the caller named: used as it is, never swapped for the default. */
+async function explicitConnection(id: string): Promise<{ id?: string; connection: ConnectionConfig | null; replaced?: string; replacedWhy?: 'inactive' | 'agent' }> {
+  return { id, connection: ((await ConnectionService.getConnection(id).catch(() => null)) as ConnectionConfig | null) ?? null };
 }
 
 /**
@@ -254,7 +271,7 @@ export async function runPersonaSubagent(
   options: RunPersonaSubagentOptions,
 ): Promise<SubagentResult> {
   const { personaId, instruction } = options;
-  const runId = randomUUID();
+  const runId = options.runId ?? randomUUID();
   const host = options.host;
   const maxTurns = normaliseTurnLimit(options.maxTurns);
 
@@ -282,7 +299,9 @@ export async function runPersonaSubagent(
     };
   }
 
-  const resolved = await connectionFor(persona.connectionId);
+  const resolved = options.connectionId
+    ? await explicitConnection(options.connectionId)
+    : await connectionFor(persona.connectionId);
   const connectionId = resolved.id;
   if (!connectionId) {
     return {

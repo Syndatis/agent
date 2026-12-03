@@ -374,6 +374,40 @@ deliverables and artifacts (their reading tools only for a read-only run), the
 TODO tools when the run works in a list, and `coding_agent_start`,
 `coding_agent_wait`, `coding_agent_stop` and `list_coding_models`, so Claude
 Code and Codex can start each other.
+
+The same sessions can run one of our **personas** (Orchestrator, Coder++, a
+researcher or reviewer) on a native model connection, as a native chat does with
+`run_subagent`: `list_personas` names the personas and the native connections
+(a persona uses its own, else the default one), `persona_start` returns a `run_id`
+at once, `persona_wait` collects the report (up to 10 minutes a call, as for
+coding agents) and `persona_stop` ends one. `persona_start` takes `access`
+(`read-only` by default; a persona that writes code, runs commands or delegates,
+such as Coder++ or the Orchestrator, needs `workspace-write`), `connection` (an
+id or name), `directory`, `title` and `todo`.
+
+A persona run is part of the calling session, not a session of its own:
+
+- Its steps are a box in the caller's transcript, it works in the caller's TODO
+  (an assignment element, confined to it), and it stops when the caller is
+  stopped or `persona_stop` is called. It does not survive a server restart; a
+  finished run's result is kept 30 minutes.
+- Its native tool calls pass the same permission gate as a native chat's (packs,
+  then decision review, `docs/native-permissions.md`). Claude Code's and Codex's
+  own permission systems never see them, and with no gate every call would be
+  allowed. A call that needs approval shows as the caller's own question
+  (`permission:allow:<id>` / `permission:deny:<id>`, as in a native chat), and the
+  desktop and phone approval cards answer it too. The caller is not unloaded while
+  a run works for it.
+- A read-only caller starts read-only runs only. A read-only run keeps the
+  reading, search, web and knowledge tools; it cannot change files, run commands,
+  delegate to other personas, or start coding agents.
+- At most 3 runs work at once per caller, and no more on one connection than
+  its `maxParallel` allows (one when it declares none).
+- The persona may delegate to any persona it names in `allowedSubagents` (the
+  caller is the orchestrator, so nothing further limits it), down to the usual
+  nesting depth. It cannot start coding agents: `run_coding_agent` reports itself
+  unavailable there, so a chain never goes from a CLI session through a persona
+  back to a CLI.
 The provider receives the same knowledge protocol as native sessions: query first,
 record durable verified findings before reporting, choose the correct scope, and
 report an unavailable engine accurately. Claude receives it in its appended

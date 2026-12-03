@@ -54,7 +54,7 @@ export function setCodingDelegator(value: CodingDelegator | undefined): void {
  * Claude Code bounds an MCP call by the server's `timeout` (unbounded
  * without one), Codex by `tool_timeout_sec`.
  */
-const CODING_AGENT_WAIT_MAX_SECONDS = 600;
+export const CODING_AGENT_WAIT_MAX_SECONDS = 600;
 export const CODING_AGENT_CALL_TIMEOUT_MS = (CODING_AGENT_WAIT_MAX_SECONDS + 60) * 1000;
 
 const CODING_AGENT_START_TOOL_NAME = 'coding_agent_start';

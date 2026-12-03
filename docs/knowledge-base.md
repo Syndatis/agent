@@ -644,7 +644,9 @@ and the skills catalogue, which the parent reads in its system prompt and a
 subagent does not get. A Claude Code or Codex session starting another coding
 agent with `coding_agent_start` (served by the knowledge bridge) has its
 instruction put through `withGuidelines` the same way, filtered for the CLI
-it starts, and the start's result lists what was added.
+it starts, and the start's result lists what was added. `persona_start` (a CLI
+session running one of our personas) does the same as `run_subagent`: the
+guidelines are not filtered for a coding agent, and the start's result lists them.
 
 A guideline whose `applies:` keywords name a coding agent (`claude-code`,
 `codex`) goes only to delegations to that agent (`suitsProvider`); a persona

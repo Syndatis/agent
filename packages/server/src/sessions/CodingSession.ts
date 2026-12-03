@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 
 import type { SubagentEvent } from '@syndatis-agent/core/lib/subagent-host';
+import type { ToolPermissionGate } from '@syndatis-agent/core/lib/tool-permissions';
 import { SkillContext, type SkillContextOptions } from '@syndatis-agent/core/plugins/builtin/knowledge-base/skills-context';
 import { ConnectionService, inactiveConnectionError } from '@syndatis-agent/core/services';
 import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
@@ -16,6 +17,7 @@ import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
 import { codexSkipGitCheckReason } from '../services/coding/git-check.js';
 import { nativeRepoSkillKinds } from '../services/coding/repo-skills.js';
 import { CLAUDE_READ_ONLY_TOOLS, CodingInput, runCodingAgent, type CodingRunner, type CodingSettingsChange } from '../services/coding/runner.js';
+import { nativePermissions } from '../services/NativePermissions.js';
 import { storedTimeMs } from '../services/sqlite-time.js';
 import { codingTodoRun } from '../services/TodoService.js';
 
@@ -791,6 +793,74 @@ export class CodingSession extends Session {
     this.emit({ type: `subagent_${event.kind}`, data: event as unknown as Record<string, unknown> });
   }
 
+  /**
+   * The gate for the native tools a persona run uses on this session's behalf
+   * (persona_start). Claude Code's and Codex's own permission systems never see
+   * those calls, so they pass the same packs and decision review as a native
+   * chat's; without a gate every call is allowed.
+   */
+  nativeToolGate(): ToolPermissionGate {
+    return (call, tool, signal) => nativePermissions.authorize({ ...call, description: tool.description }, {
+      id: this.id, title: this.params.title ?? untitledCodingChat(this.params.provider),
+      userMessages: () => this.messages.filter((m) => m.role === 'user').map((m) => (typeof m.content === 'string' ? m.content : '')),
+      notice: (message) => this.emit({ type: 'executor_notice', data: { kind: 'permissions', message } }),
+    }, signal);
+  }
+
+  /** Persona runs working for this session: their approvals are shown here, and the session is not unloaded under them. */
+  private nativeApprovalHolds = 0;
+  private stopNativeApprovals?: () => void;
+
+  /**
+   * Show this session's pending native tool approvals as its own question
+   * ("Allow once" / "Deny") until the returned release is called. Clients other
+   * than the desktop and phone approval cards answer them as session input.
+   */
+  holdNativeApprovals(): () => void {
+    if (this.nativeApprovalHolds++ === 0) this.stopNativeApprovals = this.mirrorNativeApprovals();
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (--this.nativeApprovalHolds === 0) { this.stopNativeApprovals?.(); this.stopNativeApprovals = undefined; }
+    };
+  }
+
+  private mirrorNativeApprovals(): () => void {
+    let shown: string | undefined;
+    let open: AbortController | undefined;
+    const sync = (snapshot = nativePermissions.snapshot()) => {
+      const row = snapshot.pending.find((item) => item.sessionId === this.id);
+      if (row?.id === shown) return;
+      // Decided elsewhere (an approval card) or replaced: take the old question back.
+      open?.abort();
+      open = undefined;
+      shown = row?.id;
+      if (!row) return;
+      const mine = new AbortController();
+      open = mine;
+      let before: SessionStatus = this.status;
+      void this.requestInput(mine.signal, () => {
+        before = this.status;
+        return {
+          prompt: `${row.tool.name}\n${row.reason}\n${JSON.stringify(row.tool.arguments, null, 2)}`
+            + (row.scores ? `\nRisk scores: ${JSON.stringify(row.scores)}\nThresholds: ${JSON.stringify(row.thresholds)}` : ''),
+          options: [{ name: `permission:allow:${row.id}`, label: 'Allow once' }, { name: `permission:deny:${row.id}`, label: 'Deny' }],
+        };
+      }).then((chosen) => {
+        // Answering marks the session running, which only a turn's end would undo: between turns it goes back to what it was.
+        if (this.status === 'running' && before !== 'running' && before !== 'waiting-input' && (this.live ? this.live.idle : !this.active)) {
+          this.touch(before);
+          this.emitStatus(before);
+        }
+        if (chosen !== null) nativePermissions.decide(row.id, chosen.startsWith('permission:allow:'));
+      });
+    };
+    const unsubscribe = nativePermissions.subscribe(sync);
+    sync();
+    return () => { unsubscribe(); open?.abort(); };
+  }
+
   // ---- goal (coding-goal.ts) -------------------------------------------------
 
   get goal(): ChatGoal | null {
@@ -985,7 +1055,8 @@ export class CodingSession extends Session {
   }
 
   isQuiescent(): boolean {
-    return !this.live && !this.question.event && !this.checkpoint && this._status !== 'running' && this._status !== 'waiting-input' && this.deliveries.size === 0;
+    return !this.live && !this.question.event && !this.checkpoint && this._status !== 'running' && this._status !== 'waiting-input' && this.deliveries.size === 0
+      && this.nativeApprovalHolds === 0;
   }
 
   async flush(): Promise<void> {

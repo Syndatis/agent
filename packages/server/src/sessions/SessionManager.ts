@@ -29,6 +29,8 @@ import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
 import type { CodingDelegator } from '../services/coding/delegation.js';
 import { resolveCodingModel, resolveDelegateModel } from '../services/coding/models.js';
+import type { PersonaDelegator } from '../services/coding/persona-delegation.js';
+import { PersonaRuns } from '../services/coding/persona-runs.js';
 import { runCodingAgent, type CodingRunner, type CodingSettingsChange } from '../services/coding/runner.js';
 import { createCoordinatorTools, COORDINATOR_PROMPT } from '../services/coordinator-tools.js';
 import { applyExecutionSettings, executionSettings, validateCodingSettings } from '../services/execution-settings.js';
@@ -1805,6 +1807,19 @@ export class SessionManager {
   private readonly codingDelegations = new Map<string, CodingDelegation>();
   /** Starts under way per caller and provider (`startsKey`): counted against the cap before their sessions exist. */
   private readonly codingStarts = new Map<string, number>();
+
+  /**
+   * What the knowledge bridge's persona_* tools call: a Claude Code, Codex,
+   * Antigravity or Mistral Agents session running one of our personas on a
+   * native connection. The run is part of the caller (its box, its TODO, its
+   * stop), not a session of its own.
+   */
+  readonly personaDelegator: PersonaDelegator = new PersonaRuns({
+    parent: async (id) => {
+      const session = this.sessions.get(id) ?? await this.getOrResumeSession(id).catch(() => null);
+      return session instanceof CodingSession ? session : null;
+    },
+  });
 
   /**
    * What the knowledge bridge's coding_agent_* tools call: a Claude Code or

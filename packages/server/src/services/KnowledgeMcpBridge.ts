@@ -23,6 +23,7 @@ import { Router, type Request, type Response } from 'express';
 import { startKeepAlive } from '../server/sse.js';
 
 import { codingAgentInstructions, createCodingAgentTools } from './coding/delegation.js';
+import { createPersonaTools, LIST_PERSONAS_TOOL_NAME, personaInstructions } from './coding/persona-delegation.js';
 import { explainOutcomeRefusal } from './TodoService.js';
 
 export const KNOWLEDGE_MCP_PATH = '/api/mcp/knowledge';
@@ -34,7 +35,7 @@ export const CODING_SKILL_INSTRUCTIONS = `The ${KNOWLEDGE_MCP_NAME} MCP server o
 const READ_TOOLS = new Set([
   'kb_query', 'kb_get', 'kb_topics', 'kb_find_conflicts', 'kb_pending_conflicts',
   'activity_query', 'activity_get', 'session_list', 'session_history', 'guideline_search', 'skill_list', 'skill_read',
-  DELIVERABLE_LIST_TOOL_NAME, ...ARTIFACT_READ_TOOL_NAMES, 'todo_list',
+  DELIVERABLE_LIST_TOOL_NAME, ...ARTIFACT_READ_TOOL_NAMES, 'todo_list', LIST_PERSONAS_TOOL_NAME,
 ]);
 /** Claude Code exposes these tools even when its tool search is unavailable. */
 const ALWAYS_LOADED_TOOLS = new Set<string>([...TODO_TOOL_NAMES, 'skill_list', 'skill_read', 'skill_use']);
@@ -127,7 +128,7 @@ export function knowledgeInstructions(context: KnowledgeMcpContext): string {
     + (context.readOnly ? `Use ${DELIVERABLE_LIST_TOOL_NAME} to find files published earlier, and ${ARTIFACT_LIST_TOOL_NAME} for artifacts; this run cannot publish files or change artifacts.\n\n`
       : `To hand the user a file to look at (an HTML or markdown report, a PDF, a chart), publish it with its ${DELIVERABLE_PUBLISH_TOOL_NAME} tool and give them the link it returns, which opens in their browser. `
         + `For something you keep updating across runs (a dashboard, a status page), use an artifact instead (${ARTIFACT_CREATE_TOOL_NAME}, ${ARTIFACT_WRITE_TOOL_NAME}).\n\n`)
-    + (isAgentProvider(context.provider) ? `${codingAgentInstructions(context.provider, context.readOnly === true)}\n\n` : '')
+    + (isAgentProvider(context.provider) ? `${codingAgentInstructions(context.provider, context.readOnly === true)}\n${personaInstructions(context.readOnly === true)}\n\n` : '')
     + KNOWLEDGE_PROTOCOL;
 }
 
@@ -190,6 +191,8 @@ export class KnowledgeMcpBridge {
       ...(grant.context.todo ? createHostedTodoTools() : []),
       // A Claude Code or Codex run starts the other (or another of its own kind) as a delegate.
       ...(isAgentProvider(grant.context.provider) ? createCodingAgentTools({ readOnly: grant.context.readOnly }) : []),
+      // ...and runs one of our personas on a native connection, as a native chat does with run_subagent.
+      ...(isAgentProvider(grant.context.provider) ? createPersonaTools({ readOnly: grant.context.readOnly }) : []),
     ];
     const tools = isAgentProvider(grant.context.provider) ? withoutCliDuplicates(candidates) : candidates;
     const validator = new AjvJsonSchemaValidator();
