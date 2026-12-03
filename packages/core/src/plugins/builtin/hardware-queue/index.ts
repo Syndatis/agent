@@ -6,6 +6,7 @@ import {
   type HardwareGrant,
   type HardwareQueueStatus,
 } from '../../../services/hardware-queue.js';
+import { hardwareScopeGuard } from '../../../services/hardware-workload.js';
 import type { NativePlugin } from '../../types.js';
 import { compactFailure as fail } from '../tool-response.js';
 
@@ -55,7 +56,8 @@ export interface HardwareQueueToolOptions {
  * Offered to every chat, to persona subagents that may run commands, and to
  * Claude Code / Codex delegates through the knowledge bridge, so that two
  * sessions never measure on one GPU at once. A grant is released when the
- * turn or run that took it ends, so a forgotten release cannot pin it.
+ * turn or run that took it ends. A registered scope keeps its grants until
+ * the scope is empty, including after cancellation or session deletion.
  */
 export function createHardwareQueueTool(options: HardwareQueueToolOptions = {}): Tool {
   const maxWait = Math.max(1, Math.min(MAX_TIMEOUT_SECONDS, options.maxWaitSeconds ?? MAX_TIMEOUT_SECONDS));
@@ -74,7 +76,11 @@ export function createHardwareQueueTool(options: HardwareQueueToolOptions = {}):
     'so no session hogs a resource: if session A queues tasks 1,2,3 and session B queues 4,5, they run ' +
     '1,4,2,5,3. Actions: "acquire" (blocks until granted — do the work, then "release"), "release" ' +
     '(free a grant by id, or every grant this session holds on a resource), "status" (queue depth and ' +
-    'holders, returns immediately).',
+    'holders, returns immediately). For work that may outlive this turn, start a paused systemd user scope ' +
+    'and pass its name as scope when acquiring each resource. The scope must be named syndatis-hw-<first 16 hex ' +
+    'characters of SHA256(session ID)>-<unique-name>.scope, beside the server service with BindsTo and After ' +
+    'set to that service. Start hardware work only after acquiring every required resource. Release stops ' +
+    'a registered scope and keeps its slots reserved until its cgroup is empty.',
   parameters: [
     {
       name: 'action',
@@ -109,6 +115,12 @@ export function createHardwareQueueTool(options: HardwareQueueToolOptions = {}):
       required: false,
     },
     {
+      name: 'scope',
+      type: 'string',
+      description: 'Existing paused systemd user scope to protect for acquire. It must belong to this session and stop with the server service. Reuse the same scope on queued retries.',
+      required: false,
+    },
+    {
       name: 'grant',
       type: 'string',
       description: 'Grant id returned by a previous acquire. For "release" when freeing one specific grant.',
@@ -130,6 +142,7 @@ export function createHardwareQueueTool(options: HardwareQueueToolOptions = {}):
     try {
       if (action === 'acquire') {
         if (!resource) return fail('`resource` is required for acquire (e.g. "gpu").');
+        if (args.scope && !getSessionContext()?.sessionId) return fail('A workload scope requires a session context.');
         const slots = Math.max(1, Math.floor(Number(args.slots ?? 1) || 1));
         const timeoutSeconds = Math.min(
           maxWait,
@@ -141,6 +154,7 @@ export function createHardwareQueueTool(options: HardwareQueueToolOptions = {}):
             timeoutMs: timeoutSeconds * 1000,
             label: args.label ? String(args.label) : undefined,
             signal: getToolAbortSignal(),
+            releaseGuard: args.scope ? hardwareScopeGuard(sessionId, String(args.scope)) : undefined,
           });
           return JSON.stringify({
             ok: true,
@@ -170,14 +184,21 @@ export function createHardwareQueueTool(options: HardwareQueueToolOptions = {}):
             return fail(`Grant '${grantId}' belongs to another session; only the session that acquired it can release it.`, { released: 0 });
           }
           const ok = queue.release(grantId);
+          if (!ok && grant && queue.getGrant(grantId)?.releasePending) {
+            return JSON.stringify({ ok: true, released: 0, releasePending: true, grant: queue.getGrant(grantId) });
+          }
           return JSON.stringify({ ok, released: ok ? 1 : 0, ...(ok ? {} : { error: `No active grant '${grantId}'.` }) });
         }
         if (!resource) return fail('`release` needs either a `grant` id or a `resource` (frees every grant this session holds on it).');
         // Free every grant this session holds on the resource.
         const holders = (queue.status(resource)[0]?.holders ?? []).filter((h) => h.sessionId === sessionId);
         let released = 0;
-        for (const h of holders) if (queue.release(h.id)) released++;
-        return JSON.stringify({ ok: released > 0, released, ...(released === 0 ? { error: `This session holds no grant on '${resource}'.` } : {}) });
+        let pending = 0;
+        for (const h of holders) {
+          if (queue.release(h.id)) released++;
+          else if (queue.getGrant(h.id)?.releasePending) pending++;
+        }
+        return JSON.stringify({ ok: released + pending > 0, released, ...(pending ? { releasePending: true, pending } : {}), ...(released + pending === 0 ? { error: `This session holds no grant on '${resource}'.` } : {}) });
       }
 
       if (action === 'status') {

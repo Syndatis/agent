@@ -1,4 +1,5 @@
 import { ConnectionService } from '@syndatis-agent/core/services';
+import { RoundRobinHardwareQueue, setHardwareQueueProvider } from '@syndatis-agent/core/services/hardware-queue';
 
 import { COORDINATOR_PROMPT } from '../../../src/services/coordinator-tools.js';
 import { ChatSession } from '../../../src/sessions/ChatSession.js';
@@ -331,6 +332,32 @@ describe('SessionManager', () => {
     test('deleteSession returns false for unknown id', async () => {
       const sm = new SessionManager(fakeWorkflowManager());
       expect(await sm.deleteSession('nope')).toBe(false);
+    });
+
+    test('deleting a session retains protected hardware until its workload stops', async () => {
+      MockedConn.getConnection.mockResolvedValue({ id: 'c', provider: 'openai' });
+      MockedConn.createExecutor.mockResolvedValue(fakeExecutor());
+      const sm = new SessionManager(fakeWorkflowManager());
+      const id = await sm.createChatSession({ connectionId: 'c' });
+      const queue = new RoundRobinHardwareQueue();
+      let stopped = false;
+      const stop = vi.fn();
+      setHardwareQueueProvider(queue);
+      try {
+        const held = await queue.acquire(id, 'gpu', { releaseGuard: { identity: 'scope', create: () => ({ identity: 'scope', canRelease: () => stopped, requestStop: stop, dispose() {} }) } });
+        const waiting = queue.acquire('competitor', 'gpu');
+        expect(await sm.deleteSession(id)).toBe(true);
+        expect(sm.getSession(id)).toBeNull();
+        expect(queue.getGrant(held.id)?.releasePending).toBe(true);
+        expect(queue.status('gpu')[0].waiters[0].sessionId).toBe('competitor');
+        expect(stop).toHaveBeenCalledTimes(1);
+        stopped = true;
+        expect((await waiting).sessionId).toBe('competitor');
+      } finally {
+        stopped = true;
+        queue.drain();
+        setHardwareQueueProvider(undefined);
+      }
     });
 
     test('deleteSession of an id no store has reports false, though the workflow DELETE ran', async () => {

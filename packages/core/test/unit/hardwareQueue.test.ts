@@ -1,3 +1,6 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+
 import { describe, expect, test, vi } from 'vitest';
 
 import type { ToolExecutionResult } from '../../src/classes/LLMExecutor.js';
@@ -7,6 +10,7 @@ import { createHardwareQueuePlugin, createHardwareQueueTool } from '../../src/pl
 import {
   DEFAULT_ACQUIRE_TIMEOUT_MS,
   HardwareQueueTimeoutError,
+  type HardwareReleaseGuardFactory,
   releaseSessionHardware,
   RoundRobinHardwareQueue,
   setHardwareQueueProvider,
@@ -272,6 +276,159 @@ describe('RoundRobinHardwareQueue', () => {
 function toolText(result: string | ToolExecutionResult): string {
   return typeof result === 'string' ? result : result.content;
 }
+
+describe('protected hardware workloads', () => {
+  function workload(identity = 'owned.scope') {
+    let running = true;
+    const stop = vi.fn();
+    const dispose = vi.fn();
+    const check = vi.fn(() => !running);
+    const factory: HardwareReleaseGuardFactory = { identity, create: () => ({ identity, canRelease: check, requestStop: stop, dispose }) };
+    return { factory, stop, dispose, check, finish: () => { running = false; } };
+  }
+
+  test.each(['release', 'session', 'drain'] as const)('%s keeps slots until termination is proved', async (mode) => {
+    vi.useFakeTimers();
+    const q = new RoundRobinHardwareQueue();
+    const work = workload();
+    try {
+      const held = await q.acquire('A', 'gpu', { releaseGuard: work.factory });
+      if (mode === 'release') expect(q.release(held.id)).toBe(false);
+      if (mode === 'session') expect(q.releaseSession('A')).toBe(0);
+      if (mode === 'drain') q.drain();
+      const next = q.acquire('B', 'gpu');
+      await vi.advanceTimersByTimeAsync(500);
+      expect(q.status('gpu')[0]).toMatchObject({ inUse: 1, holders: [{ sessionId: 'A', workload: 'owned.scope', releasePending: true }], waiters: [{ sessionId: 'B' }] });
+      expect(work.stop).toHaveBeenCalledTimes(1);
+      work.finish();
+      await vi.advanceTimersByTimeAsync(100);
+      expect((await next).sessionId).toBe('B');
+      expect(work.dispose).toHaveBeenCalledTimes(1);
+    } finally { q.drain(); vi.useRealTimers(); }
+  });
+
+  test('failed termination reads and stop requests retain the grant', async () => {
+    vi.useFakeTimers();
+    const q = new RoundRobinHardwareQueue();
+    const work = workload();
+    try {
+      work.check.mockImplementation(() => { throw new Error('unreadable'); });
+      work.stop.mockImplementation(() => { throw new Error('stop failed'); });
+      const held = await q.acquire('A', 'gpu', { releaseGuard: work.factory });
+      expect(q.release(held.id)).toBe(false);
+      await vi.advanceTimersByTimeAsync(200);
+      expect(q.getGrant(held.id)?.releasePending).toBe(true);
+      work.check.mockReturnValue(true);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(q.getGrant(held.id)).toBeUndefined();
+    } finally { q.drain(); vi.useRealTimers(); }
+  });
+
+  test('a replacement queue blocks new GPU and NPU grants until recovered workloads stop', async () => {
+    vi.useFakeTimers();
+    const work = workload('previous-server.scope');
+    const q = new RoundRobinHardwareQueue({ recoveryGuards: [work.factory.create()] });
+    try {
+      expect(q.status().every(row => row.recoveryWorkloads?.[0] === 'previous-server.scope')).toBe(true);
+      const gpu = q.acquire('B', 'gpu');
+      const npu = q.acquire('B', 'npu');
+      work.check.mockImplementation(() => { throw new Error('unreadable'); });
+      await vi.advanceTimersByTimeAsync(300);
+      expect(q.status().every(row => row.holders.length === 0 && row.waiters.length === 1)).toBe(true);
+      work.check.mockReturnValue(true);
+      await vi.advanceTimersByTimeAsync(100);
+      expect((await gpu).sessionId).toBe('B');
+      expect((await npu).sessionId).toBe('B');
+      expect(q.status().every(row => !row.recoveryWorkloads)).toBe(true);
+      expect(work.dispose).toHaveBeenCalledTimes(1);
+    } finally { q.drain(); vi.useRealTimers(); }
+  });
+
+  test('a failed guard never exposes a grant or blocks the next waiter', async () => {
+    const q = new RoundRobinHardwareQueue();
+    const invalid = { identity: 'gone', create() { throw new Error('scope gone'); } };
+    await expect(q.acquire('A', 'gpu', { releaseGuard: invalid })).rejects.toThrow('scope gone');
+    const held = await q.acquire('A', 'gpu');
+    const failed = q.acquire('B', 'gpu', { releaseGuard: invalid });
+    const rejected = expect(failed).rejects.toThrow('scope gone');
+    const next = q.acquire('C', 'gpu');
+    q.release(held.id);
+    await rejected;
+    expect((await next).sessionId).toBe('C');
+    q.drain();
+  });
+
+  test('a parked reservation keeps its scope and defers expiry until termination', async () => {
+    vi.useFakeTimers();
+    const q = new RoundRobinHardwareQueue({ parkedGraceMs: 200 });
+    const work = workload();
+    try {
+      const held = await q.acquire('A', 'gpu');
+      const waiting = q.acquire('B', 'gpu', { timeoutMs: 10, releaseGuard: work.factory });
+      const timeout = expect(waiting).rejects.toBeInstanceOf(HardwareQueueTimeoutError);
+      await vi.advanceTimersByTimeAsync(10);
+      await timeout;
+      q.release(held.id);
+      const next = q.acquire('C', 'gpu');
+      await vi.advanceTimersByTimeAsync(200);
+      expect(q.status('gpu')[0].holders[0]).toMatchObject({ sessionId: 'B', workload: work.factory.identity, releasePending: true });
+      work.finish();
+      await vi.advanceTimersByTimeAsync(100);
+      expect((await next).sessionId).toBe('C');
+    } finally { q.drain(); vi.useRealTimers(); }
+  });
+
+  test('retries cannot collect a different workload reservation', async () => {
+    vi.useFakeTimers();
+    const q = new RoundRobinHardwareQueue({ parkedGraceMs: 200 });
+    const work = workload();
+    try {
+      const held = await q.acquire('A', 'gpu');
+      const first = q.acquire('B', 'gpu', { timeoutMs: 10, releaseGuard: work.factory });
+      const timeout = expect(first).rejects.toBeInstanceOf(HardwareQueueTimeoutError);
+      await vi.advanceTimersByTimeAsync(10);
+      await timeout;
+      q.release(held.id);
+      const wrong = q.acquire('B', 'gpu');
+      const rejected = expect(wrong).rejects.toThrow(/ended/);
+      expect(q.status('gpu')[0].waiters).toHaveLength(1);
+      const right = await q.acquire('B', 'gpu', { releaseGuard: work.factory });
+      expect(right.workload).toBe(work.factory.identity);
+      q.releaseSession('B');
+      await rejected;
+      work.finish();
+      await vi.advanceTimersByTimeAsync(100);
+    } finally { q.drain(); vi.useRealTimers(); }
+  });
+
+  test('turn cleanup cannot reassign GPU or NPU while a real CPU child survives', async () => {
+    const q = new RoundRobinHardwareQueue();
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    const exited = once(child, 'exit');
+    let stopped = false;
+    child.once('exit', () => { stopped = true; });
+    const factory = { identity: 'child', create: () => ({ identity: 'child', canRelease: () => stopped, requestStop() {}, dispose() {} }) };
+    setHardwareQueueProvider(q);
+    try {
+      await q.acquire('A', 'gpu', { releaseGuard: factory });
+      await q.acquire('A', 'npu', { releaseGuard: factory });
+      const gpu = q.acquire('B', 'gpu');
+      const npu = q.acquire('B', 'npu');
+      expect(releaseSessionHardware('A')).toBe(0);
+      process.kill(child.pid!, 0);
+      expect(q.status().every((row) => row.holders[0].sessionId === 'A' && row.waiters[0].sessionId === 'B')).toBe(true);
+      child.kill();
+      await exited;
+      expect((await gpu).sessionId).toBe('B');
+      expect((await npu).sessionId).toBe('B');
+    } finally {
+      child.kill();
+      await exited;
+      q.drain();
+      setHardwareQueueProvider(undefined);
+    }
+  });
+});
 
 describe('hardware_queue tool', () => {
   test('reports unavailability when no provider is registered', async () => {

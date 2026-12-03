@@ -21,6 +21,18 @@ import { randomUUID } from 'crypto';
 /** A resource name — `gpu`, `cpu`, `disk`, or anything the user queues on. */
 export type HardwareResource = string;
 
+export interface HardwareReleaseGuard {
+  identity: string;
+  canRelease(): boolean;
+  requestStop(): void;
+  dispose(): void;
+}
+
+export interface HardwareReleaseGuardFactory {
+  identity: string;
+  create(): HardwareReleaseGuard;
+}
+
 export interface HardwareQueueAcquireOptions {
   /** How many slots of the resource this grant needs (default 1). */
   slots?: number;
@@ -37,11 +49,15 @@ export interface HardwareQueueAcquireOptions {
   label?: string;
   /** Stops the wait: the waiter leaves the queue and the acquire rejects. */
   signal?: AbortSignal;
+  /** Bind before exposing the grant; release waits for this workload to stop. */
+  releaseGuard?: HardwareReleaseGuardFactory;
 }
 
 export interface RoundRobinHardwareQueueOptions {
   /** How long a timed-out waiter keeps its place (ms). Default {@link PARKED_WAITER_GRACE_MS}. */
   parkedGraceMs?: number;
+  /** Previous server workloads must stop before any new resource is granted. */
+  recoveryGuards?: HardwareReleaseGuard[];
 }
 
 export interface HardwareGrant {
@@ -52,6 +68,8 @@ export interface HardwareGrant {
   label?: string;
   /** ISO timestamp of the grant. */
   acquiredAt: string;
+  workload?: string;
+  releasePending?: boolean;
 }
 
 export interface HardwareQueueWaiter {
@@ -73,6 +91,7 @@ export interface HardwareQueueStatus {
   inUse: number;
   holders: HardwareGrant[];
   waiters: HardwareQueueWaiter[];
+  recoveryWorkloads?: string[];
 }
 
 export interface HardwareQueueProvider {
@@ -88,13 +107,13 @@ export interface HardwareQueueProvider {
     resource: HardwareResource,
     options?: HardwareQueueAcquireOptions,
   ): Promise<HardwareGrant>;
-  /** Release one grant by id. Returns false for an unknown/already-released id. */
+  /** Returns false for an unknown grant or a protected workload that is still running. */
   release(grantId: string): boolean;
   /**
    * Release everything a session holds or waits for — its waiters are
    * rejected first, so none of them is handed a slot its own session frees,
-   * then its grants are freed. Called when a turn or run ends and when a
-   * session is deleted, so a dead session cannot pin a resource forever.
+   * then its workloads are stopped and grants freed after termination.
+   * Called when a turn or run ends and when a session is deleted.
    * Returns the number of grants released.
    */
   releaseSession(sessionId: string): number;
@@ -106,7 +125,8 @@ export interface HardwareQueueProvider {
   /** Set the slot capacity of a resource (plugin config / admin action). */
   setCapacity(resource: HardwareResource, capacity: number): void;
   /**
-   * Reject every waiter and free every grant — the shutdown path. Waiters
+   * Reject every waiter and request release of every grant. Protected
+   * grants stay held until their workloads stop. Waiters
    * are rejected rather than left hanging, so a tool blocked on `acquire`
    * unwinds instead of leaking a promise.
    */
@@ -147,6 +167,7 @@ interface Waiter {
   resource: HardwareResource;
   slots: number;
   label?: string;
+  releaseGuard?: HardwareReleaseGuardFactory;
   /** Monotonic enqueue sequence — the FIFO order within a session. */
   seq: number;
   enqueuedAt: number;
@@ -183,18 +204,27 @@ interface ResourceState {
 }
 
 /**
- * The round-robin scheduler. Pure in-memory state, no I/O — the server
+ * The round-robin scheduler. Guards prove workload termination; the server
  * owns one instance per process and registers it via
  * {@link setHardwareQueueProvider}.
  */
 export class RoundRobinHardwareQueue implements HardwareQueueProvider {
   private resources = new Map<HardwareResource, ResourceState>();
   private grants = new Map<string, HardwareGrant>();
+  private guards = new Map<string, HardwareReleaseGuard>();
+  private releaseTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private recoveryGuards: Set<HardwareReleaseGuard>;
+  private recoveryTimer?: ReturnType<typeof setTimeout>;
   private seq = 0;
   private readonly parkedGraceMs: number;
 
   constructor(options: RoundRobinHardwareQueueOptions = {}) {
     this.parkedGraceMs = Math.max(0, options.parkedGraceMs ?? PARKED_WAITER_GRACE_MS);
+    this.recoveryGuards = new Set(options.recoveryGuards ?? []);
+    for (const guard of this.recoveryGuards) {
+      try { guard.requestStop(); } catch { /* Startup remains blocked until termination is proved. */ }
+    }
+    this.checkRecovery();
   }
 
   private state(resource: HardwareResource): ResourceState {
@@ -234,15 +264,20 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
 
     // The session asking again after a timeout: what was granted meanwhile is
     // handed over, and a parked waiter resumes its place.
-    const reservation = this.takeReservation(s, sessionId, slots);
+    const reservation = this.takeReservation(s, sessionId, slots, options.releaseGuard?.identity);
     if (reservation) return Promise.resolve(reservation.grant);
-    const parked = s.waiters.get(sessionId)?.find((w) => !w.pending && w.slots === slots);
+    const parked = s.waiters.get(sessionId)?.find((w) => !w.pending && w.slots === slots && w.releaseGuard?.identity === options.releaseGuard?.identity);
 
     // Fairness: when anyone is already waiting, a new request joins the back
     // of its own session's queue rather than jumping the queue.
     const hasWaiters = [...s.waiters.values()].some((list) => list.length > 0);
     if (!parked && !hasWaiters && this.freeSlots(s) >= slots) {
-      const g = this.grant(s, sessionId, resource, slots, options.label);
+      let g: HardwareGrant;
+      try {
+        g = this.grant(s, sessionId, resource, slots, options.label, options.releaseGuard);
+      } catch (error) {
+        return Promise.reject(error);
+      }
       // The immediate grant consumes this session's turn too, so the next
       // grant skips to another session — that is what makes A(1,2,3) +
       // B(4,5) run as 1,4,2,5,3 rather than 1,2,3,4,5.
@@ -264,6 +299,7 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
           resource,
           slots,
           label: options.label,
+          releaseGuard: options.releaseGuard,
           seq: this.seq++,
           enqueuedAt: Date.now(),
         };
@@ -293,6 +329,30 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
   release(grantId: string): boolean {
     const grant = this.grants.get(grantId);
     if (!grant) return false;
+    const guard = this.guards.get(grantId);
+    if (guard) {
+      let stopped = false;
+      try { stopped = guard.canRelease(); } catch { /* Keep the slot when termination cannot be proved. */ }
+      if (!stopped) {
+        if (!grant.releasePending) {
+          grant.releasePending = true;
+          try { guard.requestStop(); } catch { /* The termination check still owns the slot. */ }
+        }
+        if (!this.releaseTimers.has(grantId)) {
+          const timer = setTimeout(() => {
+            this.releaseTimers.delete(grantId);
+            this.release(grantId);
+          }, 100);
+          timer.unref?.();
+          this.releaseTimers.set(grantId, timer);
+        }
+        return false;
+      }
+      clearTimeout(this.releaseTimers.get(grantId));
+      this.releaseTimers.delete(grantId);
+      this.guards.delete(grantId);
+      try { guard.dispose(); } catch { /* Termination is already proved. */ }
+    }
     const s = this.resources.get(grant.resource);
     this.grants.delete(grantId);
     if (s) {
@@ -327,11 +387,12 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
 
   status(resource?: HardwareResource): HardwareQueueStatus[] {
     const names = resource ? [resource] : [...this.resources.keys()];
+    if (!resource && names.length === 0 && this.recoveryGuards.size) names.push('gpu', 'npu');
     return names.map((name) => {
       // Asking about a resource nobody uses does not create it.
       const s = this.resources.get(name);
       if (!s) {
-        return { resource: name, capacity: DEFAULT_RESOURCE_CAPACITY, inUse: 0, holders: [], waiters: [] };
+        return { resource: name, capacity: DEFAULT_RESOURCE_CAPACITY, inUse: 0, holders: [], waiters: [], ...this.recoveryStatus() };
       }
       return {
         resource: name,
@@ -347,6 +408,7 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
           waitingMs: Date.now() - w.enqueuedAt,
           ...(w.pending ? {} : { parked: true }),
         })),
+        ...this.recoveryStatus(),
       };
     });
   }
@@ -355,7 +417,7 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
     return this.grants.get(grantId);
   }
 
-  /** Reject every waiter and free every grant (server shutdown). */
+  /** Reject waiters before requesting workload termination (server shutdown). */
   drain(): void {
     for (const s of this.resources.values()) {
       for (const list of s.waiters.values()) {
@@ -366,15 +428,36 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
       for (const list of s.reserved.values()) for (const r of list) clearTimeout(r.timer);
       s.waiters.clear();
       s.reserved.clear();
-      s.holders.clear();
       s.lastServed = undefined;
     }
-    this.grants.clear();
+    for (const grant of [...this.grants.values()]) this.release(grant.id);
   }
 
   // ---- internals ----
 
+  private recoveryStatus(): { recoveryWorkloads?: string[] } {
+    return this.recoveryGuards.size ? { recoveryWorkloads: [...this.recoveryGuards].map((guard) => guard.identity) } : {};
+  }
+
+  private checkRecovery(): void {
+    for (const guard of this.recoveryGuards) {
+      let stopped = false;
+      try { stopped = guard.canRelease(); } catch { /* An unreadable cgroup still blocks startup grants. */ }
+      if (!stopped) continue;
+      this.recoveryGuards.delete(guard);
+      try { guard.dispose(); } catch { /* Termination is already proved. */ }
+    }
+    if (this.recoveryGuards.size) {
+      this.recoveryTimer = setTimeout(() => this.checkRecovery(), 100);
+      this.recoveryTimer.unref?.();
+    } else {
+      this.recoveryTimer = undefined;
+      for (const state of this.resources.values()) this.grantWaiters(state);
+    }
+  }
+
   private freeSlots(s: ResourceState): number {
+    if (this.recoveryGuards.size) return 0;
     const used = [...s.holders.values()].reduce((sum, g) => sum + g.slots, 0);
     return Math.max(0, s.capacity - used);
   }
@@ -385,7 +468,9 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
     resource: HardwareResource,
     slots: number,
     label?: string,
+    factory?: HardwareReleaseGuardFactory,
   ): HardwareGrant {
+    const guard = factory?.create();
     const g: HardwareGrant = {
       id: `hq_${randomUUID()}`,
       resource,
@@ -393,7 +478,9 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
       slots,
       label,
       acquiredAt: new Date().toISOString(),
+      ...(guard ? { workload: guard.identity } : {}),
     };
+    if (guard) this.guards.set(g.id, guard);
     s.holders.set(g.id, g);
     this.grants.set(g.id, g);
     return g;
@@ -420,9 +507,15 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
       const [sid, list] = chosen;
       const waiter = list.shift()!;
       if (list.length === 0) s.waiters.delete(sid);
-      const g = this.grant(s, sid, waiter.resource, waiter.slots, waiter.label);
-      s.lastServed = sid;
       const pending = this.settleWaiter(waiter);
+      let g: HardwareGrant;
+      try {
+        g = this.grant(s, sid, waiter.resource, waiter.slots, waiter.label, waiter.releaseGuard);
+      } catch (error) {
+        pending?.reject(error instanceof Error ? error : new Error(String(error)));
+        continue;
+      }
+      s.lastServed = sid;
       if (pending) pending.resolve(g);
       else this.reserve(s, waiter, g);
     }
@@ -478,9 +571,9 @@ export class RoundRobinHardwareQueue implements HardwareQueueProvider {
     s.reserved.set(waiter.sessionId, list);
   }
 
-  private takeReservation(s: ResourceState, sessionId: string, slots: number): Reservation | undefined {
+  private takeReservation(s: ResourceState, sessionId: string, slots: number, workload?: string): Reservation | undefined {
     const list = s.reserved.get(sessionId);
-    const idx = list?.findIndex((r) => r.grant.slots === slots) ?? -1;
+    const idx = list?.findIndex((r) => r.grant.slots === slots && r.grant.workload === workload && !r.grant.releasePending) ?? -1;
     if (!list || idx < 0) return undefined;
     const [reservation] = list.splice(idx, 1);
     if (list.length === 0) s.reserved.delete(sessionId);

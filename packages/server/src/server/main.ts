@@ -6,6 +6,7 @@ import * as path from "path";
 import { MCPClientWrapper, OpenAILLMExecutor, PersonaExecutorFactory } from "@syndatis-agent/core/classes";
 import { initializeOpenTelemetry } from "@syndatis-agent/core/lib/LangfuseInstrumentation";
 import { closeKnowledgeBase, FileService, RoundRobinHardwareQueue, setArtifactLinkProvider, setDeliverableLinkProvider, setDiskRootsSource, setHardwareQueueProvider, setSessionHistoryProvider } from "@syndatis-agent/core/services";
+import { recoverHardwareScopes } from "@syndatis-agent/core/services/hardware-workload";
 import type { ConnectionConfig } from "@syndatis-agent/core/types/connection";
 import { registerHarnessProvider } from "@syndatis-agent/harness";
 import cors from "cors";
@@ -282,7 +283,7 @@ export const initializeServer = async (
   // scheduler per server process, reached by the `hardware_queue` tool from
   // every session. SessionManager releases a session's grants when it is
   // deleted, and closeServer drains the rest.
-  setHardwareQueueProvider(new RoundRobinHardwareQueue());
+  setHardwareQueueProvider(new RoundRobinHardwareQueue({ recoveryGuards: recoverHardwareScopes() }));
   // Links to the files runs publish for the user (deliverable_publish), signed
   // with the session secret so they open without a cookie.
   const deliverables = new DeliverableLinker(sessionManager, sessionSecret);
