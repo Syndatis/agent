@@ -85,7 +85,7 @@ export interface SessionStream {
   send(text: string, attachments?: SessionAttachment[], delivery?: DeliveryMode): Promise<boolean>;
   /** Take back a message the busy chat has not delivered yet. */
   cancelQueued(queueId: string): Promise<void>;
-  answer(option: string, params?: Record<string, unknown>): Promise<void>;
+  answer(option: string | string[], params?: Record<string, unknown>): Promise<void>;
   interrupt(): Promise<void>;
   compact(): Promise<void>;
   resume(): Promise<void>;
@@ -268,7 +268,7 @@ export function useSessionStream(sessionId: string, options: SessionStreamOption
   );
 
   const answer = useCallback(
-    async (option: string, params?: Record<string, unknown>) => {
+    async (option: string | string[], params?: Record<string, unknown>) => {
       await wrap('Failed to answer', () => provideSessionInput(sessionId, option, params))();
     },
     [sessionId, wrap],

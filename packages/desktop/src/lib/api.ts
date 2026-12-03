@@ -610,7 +610,7 @@ export const reflectOnSession = (id: string, params: { connectionId?: string; mo
 export const listReflections = (id: string) => sharedClient.listReflections(id);
 /** Take back a message a busy chat still holds; 404 once it was delivered or cannot be taken back. */
 export const cancelQueuedMessage = (id: string, queueId: string) => sharedClient.cancelQueuedMessage(id, queueId);
-export const provideSessionInput = (id: string, option: string, params?: Record<string, unknown>) =>
+export const provideSessionInput = (id: string, option: string | string[], params?: Record<string, unknown>) =>
   sharedClient.provideInput(id, option, params);
 
 /** Trigger an on-demand context compaction on a chat session; a refusal throws with its reason. */

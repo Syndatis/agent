@@ -189,6 +189,17 @@ export type PermissionRequest = (tool: string, input: Record<string, unknown>) =
  * questions from either CLI through the session's input form.
  */
 export type AskQuestion = (prompt: string, options: HumanInputOption[]) => Promise<string | null>;
+/**
+ * Ask a question that takes any number of the options (at least one): their
+ * names in the order listed, or `null` if it was aborted/dismissed.
+ */
+export type AskChoices = (prompt: string, options: HumanInputOption[]) => Promise<string[] | null>;
+/**
+ * An `AskQuestion` from a session that can also ask for several options
+ * (`choose`). One without it gets a several-choice question asked as a single
+ * choice; a plain function stays a valid `AskQuestion`.
+ */
+export type AskQuestionWithChoices = AskQuestion & { choose: AskChoices };
 export type CodingRunner = (
   run: CodingRun,
   emit: CodingEmitter,
@@ -352,8 +363,10 @@ export const runCodingAgent: CodingRunner = createCodingRunner();
  * questions. The SDK surfaces the tool through `canUseTool`; we ask each
  * question and hand the choices back as `updatedInput.answers` — a map of
  * question text → chosen label, the exact shape the tool expects (see the
- * Agent SDK "Handle approvals and user input" docs). Returns null if the user
- * dismissed a question, so the caller denies the tool call.
+ * Agent SDK "Handle approvals and user input" docs). A `multiSelect` question
+ * takes any number of its options, and its answer is the chosen labels joined
+ * with ", ", as Claude Code's own prompt reports them. Returns null if the
+ * user dismissed a question, so the caller denies the tool call.
  */
 async function answerQuestions(
   input: Record<string, unknown>,
@@ -372,10 +385,18 @@ async function answerQuestions(
     if (options.length === 0) continue;
     const header = typeof q.header === 'string' && q.header ? `${q.header}: ` : '';
     const questionText = typeof q.question === 'string' ? q.question : 'Choose an option';
-    const chosen = await askQuestion(`${header}${questionText}`, options);
+    const prompt = `${header}${questionText}`;
+    const labelOf = (name: string) => options.find((o) => o.name === name)?.label ?? name;
+    const choose = (askQuestion as Partial<AskQuestionWithChoices>).choose;
+    if (q.multiSelect === true && choose) {
+      const chosen = await choose(prompt, options);
+      if (chosen === null) return null;
+      answers[questionText] = chosen.map(labelOf).join(', ');
+      continue;
+    }
+    const chosen = await askQuestion(prompt, options);
     if (chosen === null) return null;
-    const picked = options.find((o) => o.name === chosen);
-    answers[questionText] = picked ? picked.label : chosen;
+    answers[questionText] = labelOf(chosen);
   }
   return { questions, answers };
 }

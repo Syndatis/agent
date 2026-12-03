@@ -660,6 +660,17 @@ pre.code:hover .copy-code {
   gap: 6px;
   align-items: flex-start;
 }
+.option-choice {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 6px;
+  align-items: baseline;
+  cursor: pointer;
+}
+.option-choice small {
+  grid-column: 2;
+  opacity: 0.75;
+}
 .option-params {
   display: flex;
   flex-direction: column;

@@ -132,6 +132,11 @@ export interface HumanInputRequest {
   options: HumanInputOption[];
   executionId: string;
   /**
+   * The question takes any number of its options (at least one), not just
+   * one: clients show checkboxes and answer with every chosen name.
+   */
+  multiple?: boolean;
+  /**
    * What is asking, when the server says: `tool-permission` is a native
    * tool call waiting for approval, which the clients' approval dialog shows
    * as well.
@@ -1001,6 +1006,7 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
         prompt: str(data.prompt),
         options: Array.isArray(data.options) ? (data.options as HumanInputOption[]) : [],
         executionId: str(data.executionId),
+        ...(data.multiple === true ? { multiple: true } : {}),
         ...(kind ? { kind } : {}),
       };
       state.status = 'waiting-input';

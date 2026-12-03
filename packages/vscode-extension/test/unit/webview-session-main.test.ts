@@ -61,6 +61,43 @@ describe('the human-input form', () => {
   });
 });
 
+describe('a question that takes several options', () => {
+  it('shows checkboxes and answers with every ticked option', async () => {
+    seed({ id: 'w3', type: 'chat', status: 'running' });
+    post({ type: 'event', event: { type: 'human_input_required', data: {
+      prompt: 'Which checks?', multiple: true, executionId: 'w3',
+      options: [{ name: 'o0', label: 'lint' }, { name: 'o1', label: 'types', description: 'tsc' }, { name: 'o2', label: 'tests' }],
+    } } });
+    await tick();
+    const form = document.getElementById('humanInput')!;
+    const boxes = [...form.querySelectorAll<HTMLInputElement>('input[type=checkbox]')];
+    expect(boxes).toHaveLength(3);
+    expect(form.querySelector('.option-choice small')?.textContent).toBe('tsc');
+    const submit = form.querySelector('.option-button') as HTMLButtonElement;
+    expect(submit.disabled).toBe(true);
+    const before = sent.length;
+
+    // A render that changes nothing must not clear what is ticked.
+    boxes[2].click();
+    boxes[0].click();
+    post({ type: 'reflections', reflections: [] });
+    await tick();
+    expect(form.querySelectorAll<HTMLInputElement>('input[type=checkbox]')[0].checked).toBe(true);
+    expect(submit.disabled).toBe(false);
+
+    submit.click();
+    await tick();
+    expect(sent.slice(before)).toEqual([{ type: 'input', options: ['o0', 'o2'] }]);
+    expect(form.hasAttribute('hidden')).toBe(true);
+
+    // The failed answer puts the form back, unticked.
+    post({ type: 'action-failed', message: 'not connected', action: 'input' });
+    await tick();
+    expect(form.hasAttribute('hidden')).toBe(false);
+    expect(form.querySelectorAll<HTMLInputElement>('input[type=checkbox]')).toHaveLength(3);
+  });
+});
+
 describe('a refused send', () => {
   it('takes the echoed message out of the transcript and puts the text back in the composer', async () => {
     seed({ id: 'c1', type: 'chat', status: 'idle' });

@@ -1329,6 +1329,44 @@ function renderHumanInput(): void {
   `;
   const options = els.humanInput.querySelector('.options')!;
 
+  // A question that takes several options: checkboxes, and one Submit with every ticked name.
+  if (request.multiple) {
+    const boxes: Array<{ name: string; box: HTMLInputElement }> = [];
+    for (const option of request.options) {
+      const label = document.createElement('label');
+      label.className = 'option-choice';
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      const text = document.createElement('span');
+      text.textContent = option.label || option.name;
+      label.append(box, text);
+      if (option.description) {
+        const hint = document.createElement('small');
+        hint.textContent = option.description;
+        label.appendChild(hint);
+      }
+      options.appendChild(label);
+      boxes.push({ name: option.name, box });
+    }
+    const submit = document.createElement('button');
+    submit.className = 'option-button';
+    submit.textContent = 'Submit';
+    submit.disabled = true;
+    for (const { box } of boxes) {
+      box.addEventListener('change', () => { submit.disabled = !boxes.some((b) => b.box.checked); });
+    }
+    submit.addEventListener('click', () => {
+      vscode.postMessage({ type: 'input', options: boxes.filter((b) => b.box.checked).map((b) => b.name) });
+      lastAnswered = request;
+      state.awaitingInput = undefined;
+      state.sending = true;
+      scheduleRender();
+    });
+    options.appendChild(submit);
+    els.humanInput.removeAttribute('hidden');
+    return;
+  }
+
   for (const option of request.options) {
     const wrap = document.createElement('div');
     wrap.className = 'option';

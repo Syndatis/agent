@@ -185,6 +185,27 @@ export interface HumanInputQuestion {
     requiredParams?: Array<{ name: string; type?: string; label?: string; required?: boolean }>;
   }>;
   defaultOption?: string;
+  /** The question takes any number of its options, not one. */
+  multiple?: boolean;
+}
+
+/** Ask which of a several-choice question's options to take (at least one): their names, in the order listed. */
+export async function askHumanChoices(question: HumanInputQuestion): Promise<string[]> {
+  if (question.options.length === 0) {
+    throw new Error(`the run asked for input without offering an option: ${question.prompt}`);
+  }
+  const { chosen } = await inquirer.prompt<{ chosen: string[] }>({
+    type: 'checkbox',
+    name: 'chosen',
+    message: question.prompt || 'The run needs your input:',
+    required: true,
+    choices: question.options.map((candidate) => ({
+      name: `${candidate.label || candidate.name}${candidate.description ? ` — ${candidate.description}` : ''}`,
+      value: candidate.name,
+      short: candidate.label || candidate.name,
+    })),
+  });
+  return question.options.map((o) => o.name).filter((name) => chosen.includes(name));
 }
 
 /**

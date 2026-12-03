@@ -78,7 +78,7 @@ vi.mock('../../src/lib/api', () => ({
   getEarlierEvents: (...args: unknown[]) => earlierSpy(...args),
   listReflections: (id: string) => listReflectionsSpy(id),
   reflectOnSession: (id: string) => reflectSpy(id),
-  provideSessionInput: (id: string, option: string, params?: Record<string, unknown>) =>
+  provideSessionInput: (id: string, option: string | string[], params?: Record<string, unknown>) =>
     provideSpy(id, option, params),
   interruptSession: (id: string, reason?: string) => interruptSpy(id, reason),
   deleteAgentSession: (id: string) => deleteSpy(id),
@@ -1067,6 +1067,45 @@ describe('AgentSessionView', () => {
     expect(provideSpy).toHaveBeenCalledWith('sess-cc', 'o0', undefined);
     expect(screen.getAllByText('Second question?').length).toBeGreaterThan(0);
     expect(screen.getAllByText('Yes').length).toBeGreaterThan(0);
+  });
+});
+
+describe('AgentSessionView: a question that takes several options', () => {
+  it('shows checkboxes, holds Submit until one is ticked and answers with every ticked option', async () => {
+    render(
+      <AgentSessionView
+        sessionId="sess-multi"
+        session={{
+          id: 'sess-multi', type: 'chat', status: 'running',
+          createdAt: '2026-12-03T00:00:00.000Z', updatedAt: '2026-12-03T00:00:00.000Z',
+          title: 'Several choices', messages: [],
+        }}
+      />,
+    );
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => {
+      pushEvent!({
+        type: 'human_input_required',
+        data: {
+          executionId: 'sess-multi', prompt: 'Which checks?', multiple: true,
+          options: [{ name: 'o0', label: 'lint' }, { name: 'o1', label: 'types' }, { name: 'o2', label: 'tests' }],
+        },
+      });
+    });
+    const box = (name: string) => screen.getAllByRole('checkbox', { name: new RegExp(name) })[0];
+    const submit = () => screen.getAllByRole('button', { name: /^Submit/ })[0] as HTMLButtonElement;
+    expect(submit().disabled).toBe(true);
+
+    // Ticked out of order and one ticked twice: the answer keeps the listed order.
+    fireEvent.click(box('tests'));
+    fireEvent.click(box('lint'));
+    fireEvent.click(box('types'));
+    fireEvent.click(box('types'));
+    expect(box('tests').getAttribute('aria-checked')).toBe('true');
+    expect(box('types').getAttribute('aria-checked')).toBe('false');
+    expect(provideSpy).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(submit()); });
+    expect(provideSpy).toHaveBeenCalledWith('sess-multi', ['o0', 'o2'], undefined);
   });
 });
 

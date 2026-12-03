@@ -196,6 +196,14 @@ export abstract class Session {
   provideInput(_option: string, _params?: Record<string, unknown>): boolean {
     return false;
   }
+
+  /**
+   * Answer a question that takes several options (`human_input_required` with
+   * `multiple`) with every chosen option's name. The default refuses.
+   */
+  provideChoices(_options: string[]): boolean {
+    return false;
+  }
 }
 
 export class SessionConflictError extends Error {}

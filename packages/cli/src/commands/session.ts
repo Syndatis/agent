@@ -25,7 +25,7 @@ import { Command } from 'commander';
 import inquirer from 'inquirer';
 
 import { loadAttachments, toWireAttachments, type LoadedAttachment } from '../lib/attachments.js';
-import { askHumanInput, parseParamValue, promptForParam, type ConnectionChoice } from '../lib/prompts.js';
+import { askHumanChoices, askHumanInput, parseParamValue, promptForParam, type ConnectionChoice } from '../lib/prompts.js';
 import {
   type ServerClient,
   type CreateSessionParams,
@@ -292,8 +292,12 @@ export async function runSession(options: SessionCommandOptions): Promise<void> 
                 `Run without --headless to answer it interactively.`,
             );
           }
-          const answer = await askHumanInput(state.awaitingInput);
-          await client.provideInput(sessionId, answer.option, answer.params);
+          if (state.awaitingInput.multiple) {
+            await client.provideInput(sessionId, await askHumanChoices(state.awaitingInput));
+          } else {
+            const answer = await askHumanInput(state.awaitingInput);
+            await client.provideInput(sessionId, answer.option, answer.params);
+          }
         }
       }
       // Chats stay open for the next turn, so only leave when we were not asked

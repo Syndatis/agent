@@ -72,7 +72,7 @@ vi.mock('../../src/lib/api', () => ({
   listArtifacts: vi.fn(async () => ({ artifacts: [] })),
   artifactUrl: vi.fn(async (href: string) => href),
   deleteArtifact: vi.fn(),
-  provideSessionInput: (id: string, option: string, params?: unknown) => answerSpy(id, option, params),
+  provideSessionInput: (id: string, option: string | string[], params?: unknown) => answerSpy(id, option, params),
   interruptSession: (id: string, reason?: string) => interruptSpy(id, reason),
   compactSession: vi.fn(async () => ({ ok: true, message: '' })),
   resumeSession: vi.fn(async () => undefined),
@@ -508,6 +508,30 @@ describe('MobileSessionView', () => {
       fireEvent.click(screen.getByLabelText('Stop the run'));
     });
     expect(interruptSpy).toHaveBeenCalledWith('sess-1', 'User interrupt');
+  });
+
+  it('answers a question that takes several options with every ticked one', async () => {
+    await mount();
+    await act(async () => {
+      push('workflow_started', {});
+      push('human_input_required', {
+        prompt: 'Which checks?', multiple: true, executionId: 'x',
+        options: [{ name: 'o0', label: 'lint' }, { name: 'o1', label: 'types' }, { name: 'o2', label: 'tests' }],
+      });
+    });
+    const question = screen.getByTestId('mobile-question');
+    const submit = () => screen.getByRole('button', { name: /^Submit/ }) as HTMLButtonElement;
+    expect(submit().disabled).toBe(true);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('checkbox', { name: /tests/ }));
+      fireEvent.click(screen.getByRole('checkbox', { name: /lint/ }));
+    });
+    expect(screen.getByRole('checkbox', { name: /lint/ }).getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByRole('checkbox', { name: /types/ }).getAttribute('aria-checked')).toBe('false');
+    expect(question.textContent).toContain('Submit (2)');
+    expect(answerSpy).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(submit()); });
+    expect(answerSpy).toHaveBeenCalledWith('sess-1', ['o0', 'o2'], undefined);
   });
 
   it('drives an iterative workflow from the composer: no form for its question, and no files', async () => {

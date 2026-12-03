@@ -210,7 +210,16 @@ export function createSessionsRouter(manager: SessionManager): Router {
 
   router.post('/:id/input', async (req, res) => {
     const session = await sessionOr404(req.params.id);
-    const { option, params } = req.body ?? {};
+    const { option, options, params } = req.body ?? {};
+    // A question that takes several options is answered with all of them.
+    if (options !== undefined) {
+      if (!Array.isArray(options) || options.length === 0 || options.some((name) => typeof name !== 'string' || !name)) {
+        throw badRequest('options must be a non-empty array of non-empty strings.');
+      }
+      if (!session.provideChoices(options)) throw conflict('Session does not currently accept these choices (not awaiting a several-choice question).');
+      res.status(200).json({ ok: true });
+      return;
+    }
     if (!option || typeof option !== 'string') throw badRequest('option must be a non-empty string.');
     if (!session.provideInput(option, params)) throw conflict('Session does not currently accept input (not awaiting input).');
     res.status(200).json({ ok: true });

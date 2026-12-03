@@ -217,6 +217,7 @@ export class SelfImprovementSession extends Session {
   }
 
   provideInput(option: string, params?: Record<string, unknown>): boolean { return this.child?.provideInput(option, params) ?? false; }
+  provideChoices(options: string[]): boolean { return this.child?.provideChoices(options) ?? false; }
   interrupt(reason?: string): void {
     this.stopped = true;
     this.child?.interrupt(reason);

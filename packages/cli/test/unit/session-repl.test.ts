@@ -6,6 +6,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { showSession } from '../../src/commands/session';
 import {
   SessionRepl,
+  parseChoices,
   reconcileStatus,
   type ReadResult,
   type ReplClient,
@@ -213,6 +214,32 @@ describe('SessionRepl', () => {
     expect(client.provideInput).toHaveBeenCalledWith('s1', 'revise', { feedback: 'tighten the tests' });
   });
 
+  it('answers a question that takes several options with the ticked ones, in the order listed', async () => {
+    const stream = new FakeStream();
+    stream.push(
+      ev('human_input_required', {
+        prompt: 'Which checks?',
+        executionId: 'exec_2',
+        multiple: true,
+        options: [{ name: 'o0', label: 'lint' }, { name: 'o1', label: 'types' }, { name: 'o2', label: 'tests' }],
+      }),
+      ev('replay_complete', { status: 'waiting-input' }),
+    );
+    const client = fakeClient(stream, {
+      getSession: vi.fn(async () => ({ id: 's1', type: 'chat', status: 'waiting-input', metadata: {} })),
+      provideInput: vi.fn(async () => {
+        stream.push(ev('human_input_received', {}), ev('workflow_completed', { result: { content: 'done' } }));
+      }),
+    });
+    const io = new ScriptIO(['', '7', '1,9', 'tests, lint']);
+    await new SessionRepl({ client, sessionId: 's1', io }).run();
+
+    expect(io.output).toContain('? Which checks?');
+    expect(io.prompts).toContain('choose any of 1-3, separated by commas: ');
+    expect(io.output.match(/Not one of the choices\./g)).toHaveLength(3);
+    expect(client.provideInput).toHaveBeenCalledWith('s1', ['o0', 'o2']);
+  });
+
   it('queues files with /attach and sends them with the next message', async () => {
     const stream = new FakeStream();
     stream.push(ev('replay_complete', { status: 'idle' }));
@@ -223,6 +250,23 @@ describe('SessionRepl', () => {
     expect(io.output).toContain('/attach: missing.png: no such file.');
     expect(io.output).toContain('No files attached.');
     expect(client.sendMessage).toHaveBeenCalledWith('s1', 'look at this', []);
+  });
+});
+
+describe('parseChoices', () => {
+  const options = [{ name: 'o0', label: 'lint' }, { name: 'o1', label: 'type check' }, { name: 'o2', label: 'tests' }];
+  it.each([
+    ['1', ['o0']],
+    ['3,1', ['o0', 'o2']],
+    ['1 3', ['o0', 'o2']],
+    ['2, 2, 2', ['o1']],
+    ['type check, tests', ['o1', 'o2']],
+    ['o2', ['o2']],
+  ])('reads %j as %j', (raw, expected) => {
+    expect(parseChoices(raw, options)).toEqual(expected);
+  });
+  it.each(['', '  ', ',', '0', '4', '1,x', 'lint tests'])('refuses %j', (raw) => {
+    expect(parseChoices(raw, options)).toBeUndefined();
   });
 });
 

@@ -16,7 +16,7 @@ import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
 import { codexSkipGitCheckReason } from '../services/coding/git-check.js';
 import { nativeRepoSkillKinds } from '../services/coding/repo-skills.js';
-import { CLAUDE_READ_ONLY_TOOLS, CodingInput, runCodingAgent, type CodingRunner, type CodingSettingsChange } from '../services/coding/runner.js';
+import { CLAUDE_READ_ONLY_TOOLS, CodingInput, runCodingAgent, type AskQuestionWithChoices, type CodingRunner, type CodingSettingsChange } from '../services/coding/runner.js';
 import { nativePermissions } from '../services/NativePermissions.js';
 import { storedTimeMs } from '../services/sqlite-time.js';
 import { codingTodoRun } from '../services/TodoService.js';
@@ -558,7 +558,10 @@ export class CodingSession extends Session {
         ...(prepared.todo ? { todo: prepared.todo } : {}),
         ...(this.idleEndMs ? { idleEndMs: this.idleEndMs } : {}) },
         (event) => this.receive(event), (tool, input) => this.askPermission(tool, input, signal), signal,
-        (prompt, options) => this.askQuestion(prompt, options, signal));
+        Object.assign(
+          (prompt: string, options: HumanInputOption[]) => this.askQuestion(prompt, options, signal),
+          { choose: (prompt: string, options: HumanInputOption[]) => this.requestChoices(signal, prompt, options) },
+        ) satisfies AskQuestionWithChoices);
       this.touch(signal.aborted ? 'interrupted' : 'completed');
     } catch (error) {
       this.touch(signal.aborted ? 'interrupted' : 'error');
@@ -734,6 +737,13 @@ export class CodingSession extends Session {
     return request;
   }
 
+  /** `requestInput` for a question that takes several options: the chosen names, or null when dismissed. */
+  private requestChoices(signal: AbortSignal, prompt: string, options: HumanInputOption[]): Promise<string[] | null> {
+    const request = this.permissionQueue.then(() => (signal.aborted ? null : this.question.askMany(prompt, options, signal)));
+    this.permissionQueue = request;
+    return request;
+  }
+
   private async askPermission(tool: string, input: Record<string, unknown>, signal: AbortSignal): Promise<boolean> {
     const chosen = await this.requestInput(signal, (id) => ({
       prompt: `${tool}\n${JSON.stringify(input, null, 2)}`,
@@ -760,6 +770,10 @@ export class CodingSession extends Session {
 
   provideInput(option: string, params?: Record<string, unknown>): boolean {
     return this.question.provide(option, params);
+  }
+
+  provideChoices(options: string[]): boolean {
+    return this.question.provideMany(options);
   }
 
   interrupt(): void {

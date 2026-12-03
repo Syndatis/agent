@@ -4,6 +4,7 @@ import { useDeliverableSort } from '../hooks/useDeliverableSort';
 import { deliverableUrl, listRecentDeliverables, type RecentDeliverable, type RecentDeliverables as RecentList } from '../lib/api';
 import { relativeTime } from '../lib/dashboard-format';
 import { arrangeDeliverables, DEFAULT_DELIVERABLE_SORT, noMatchesText } from '../lib/deliverable-sort';
+import { saveFromLink } from '../lib/download';
 import { errorText } from '../lib/error-text';
 import { formatBytes } from '../lib/format';
 import { externalLinkClick } from '../lib/open-external';
@@ -102,6 +103,14 @@ export default function RecentDeliverables({ projectId, limit = 20, title = 'Del
     }
   };
 
+  const download = async (url: string, path: string) => {
+    try {
+      await saveFromLink(url, path.split('/').pop() || path);
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
+
   const manyFolders = (list?.folders.length ?? 0) > 1;
   const whereOf = useCallback((entry: RecentDeliverable) => [
     projectName ? projectName(entry.projectId) : '',
@@ -158,6 +167,12 @@ export default function RecentDeliverables({ projectId, limit = 20, title = 'Del
                     {where && <span title={entry.directory}>{' · '}{where}</span>}
                   </span>
                 </div>
+                {/* A folder is a page with its assets: the server serves it one file at a time, so there is no single file to save. */}
+                {!entry.isDir && (
+                  <button type="button" onClick={() => void download(url, entry.path)} title={`Download ${entry.path}`}>
+                    Download
+                  </button>
+                )}
                 <button type="button" onClick={() => void copy(url)} title="Copy the link (it opens without signing in)">
                   {copied === url ? 'Copied' : 'Copy link'}
                 </button>

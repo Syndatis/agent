@@ -958,10 +958,15 @@ const ToolCallPanel: React.FC<{
 
 const HumanInputForm: React.FC<{
   request: HumanInputRequest;
-  onSubmit: (option: string, params?: Record<string, unknown>) => void;
+  onSubmit: (option: string | string[], params?: Record<string, unknown>) => void;
 }> = ({ request, onSubmit }) => {
   const [selectedOption, setSelectedOption] = useState<HumanInputOption | null>(null);
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
+  // A question that takes several options: the names ticked so far.
+  const [picked, setPicked] = useState<string[]>([]);
+  const questionKey = `${request.executionId}\0${request.prompt}\0${request.options.map((o) => o.name).join('\0')}`;
+  useEffect(() => { setPicked([]); }, [questionKey]);
+  const togglePicked = (name: string) => setPicked((prev) => (prev.includes(name) ? prev.filter((n) => n !== name) : [...prev, name]));
 
   const handleChoose = (opt: HumanInputOption) => {
     if (opt.requiredParams && opt.requiredParams.length > 0) {
@@ -994,7 +999,38 @@ const HumanInputForm: React.FC<{
   return (
     <div className={styles.humanInputForm}>
       <div className={styles.humanInputPrompt}>{request.prompt}</div>
-      {!selectedOption ? (
+      {request.multiple ? (
+        <>
+          <div className={styles.humanInputOptions} role="group" aria-label="Choose any number of the options">
+            {request.options.map((opt) => {
+              const on = picked.includes(opt.name);
+              return (
+                <button
+                  key={opt.name}
+                  type="button"
+                  role="checkbox"
+                  aria-checked={on}
+                  className={`${styles.optionButton} ${on ? styles.optionButtonOn : ''}`}
+                  onClick={() => togglePicked(opt.name)}
+                >
+                  <strong>{on ? '☑' : '☐'} {opt.label}</strong>
+                  {opt.description && <span>{opt.description}</span>}
+                </button>
+              );
+            })}
+          </div>
+          <div className={styles.paramInputActions}>
+            <button
+              type="button"
+              className={styles.paramInputSubmit}
+              disabled={picked.length === 0}
+              onClick={() => onSubmit(request.options.filter((o) => picked.includes(o.name)).map((o) => o.name))}
+            >
+              Submit{picked.length > 0 ? ` (${picked.length})` : ''}
+            </button>
+          </div>
+        </>
+      ) : !selectedOption ? (
         <div className={styles.humanInputOptions}>
           {request.options.map((opt) => (
             <button
@@ -1473,7 +1509,7 @@ const AgentSessionView: React.FC<AgentSessionViewProps> = ({
   }, [dirDraft, sessionId]);
 
   const handleHumanInputSubmit = async (
-    option: string,
+    option: string | string[],
     params?: Record<string, unknown>,
   ) => {
     const answered = shared.awaitingInput;

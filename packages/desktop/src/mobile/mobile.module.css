@@ -818,6 +818,14 @@
 .option:active {
   background: var(--primary-light);
 }
+/* A ticked choice of a question that takes several. */
+.optionOn {
+  background: var(--primary-light);
+}
+.option:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 
 /* ---- lists, forms ---- */
 .list {

@@ -19,6 +19,7 @@ import {
 } from '../lib/api';
 import { relativeTime } from '../lib/dashboard-format';
 import { arrangeDeliverables, noMatchesText } from '../lib/deliverable-sort';
+import { saveFromLink } from '../lib/download';
 import { errorText } from '../lib/error-text';
 import { layoutStorage } from '../lib/layout-storage';
 import { externalLinkClick, openExternal } from '../lib/open-external';
@@ -484,6 +485,15 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId, 
     else if (frame) window.open(frame.src, '_blank', 'noopener,noreferrer');
   }, [link, frame, allowScripts]);
 
+  const downloadFile = useCallback(async () => {
+    if (!link || !selected) return;
+    try {
+      await saveFromLink(link, selected.name);
+    } catch (err) {
+      setFileError(errorText(err));
+    }
+  }, [link, selected]);
+
   const copyLink = useCallback(async () => {
     if (!link) return;
     try {
@@ -604,6 +614,11 @@ const ProjectFolderView: React.FC<ProjectFolderViewProps> = ({ root, sessionId, 
       {(link || frame) && (
         <button type="button" className={styles.refresh} onClick={openInNewTab} title="Open in a new tab">
           ↗
+        </button>
+      )}
+      {link && (
+        <button type="button" className={styles.refresh} onClick={() => void downloadFile()} title="Download">
+          ⬇
         </button>
       )}
       {link && (

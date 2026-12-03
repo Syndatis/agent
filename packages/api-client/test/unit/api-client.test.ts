@@ -113,6 +113,12 @@ describe('SyndatisClient', () => {
     expect(sent).toEqual([{ path: '/api/agent-sessions/s1/input', method: 'POST', body: { option: 'approve', params: { note: 'go' } } }]);
   });
 
+  it('answers a several-choice question with every option chosen', async () => {
+    const { client, sent } = recording();
+    await client.provideInput('s1', ['o0', 'o2']);
+    expect(sent).toEqual([{ path: '/api/agent-sessions/s1/input', method: 'POST', body: { options: ['o0', 'o2'] } }]);
+  });
+
   it('sends an explicit null to clear a stored field', async () => {
     const { client, sent } = recording((path) => (path.startsWith('/api/connections') ? { connection: {} } : path.startsWith('/api/personas') ? { persona: {} } : { server: {} }));
     await client.updateConnection('c 1', { baseUrl: null, model: 'm' });

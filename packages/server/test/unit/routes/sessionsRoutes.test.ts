@@ -14,6 +14,7 @@ function fakeSession(overrides: Partial<{
   id: string;
   type: string;
   provideInput: ReturnType<typeof vi.fn>;
+  provideChoices: ReturnType<typeof vi.fn>;
   interrupt: ReturnType<typeof vi.fn>;
   sendMessage: ReturnType<typeof vi.fn>;
   getSnapshot: ReturnType<typeof vi.fn>;
@@ -23,6 +24,7 @@ function fakeSession(overrides: Partial<{
     id: overrides.id ?? 's1',
     type: overrides.type ?? 'chat',
     provideInput: overrides.provideInput ?? vi.fn(() => false),
+    provideChoices: overrides.provideChoices ?? vi.fn(() => false),
     interrupt: overrides.interrupt ?? vi.fn(),
     sendMessage: overrides.sendMessage ?? vi.fn().mockResolvedValue(undefined),
     messageRefusal: vi.fn(() => null),
@@ -317,6 +319,33 @@ describe('sessionsRoutes', () => {
         .post('/api/agent-sessions/s1/input')
         .send({});
       expect(res.status).toBe(400);
+    });
+
+    test('a several-choice answer goes to provideChoices with every option', async () => {
+      const session = fakeSession({ provideChoices: vi.fn(() => true) });
+      const res = await request(buildApp(fakeManager({ getSession: vi.fn(() => session) })))
+        .post('/api/agent-sessions/s1/input')
+        .send({ options: ['o0', 'o2'] });
+      expect(res.status).toBe(200);
+      expect(session.provideChoices).toHaveBeenCalledWith(['o0', 'o2']);
+      expect(session.provideInput).not.toHaveBeenCalled();
+    });
+
+    test('409 when the session takes no several-choice answer', async () => {
+      const session = fakeSession({ provideChoices: vi.fn(() => false) });
+      const res = await request(buildApp(fakeManager({ getSession: vi.fn(() => session) })))
+        .post('/api/agent-sessions/s1/input')
+        .send({ options: ['o0'] });
+      expect(res.status).toBe(409);
+    });
+
+    test.each([[[]], [['o0', 2]], [['']], ['o0']])('400 for options %j', async (options) => {
+      const session = fakeSession({ provideChoices: vi.fn(() => true) });
+      const res = await request(buildApp(fakeManager({ getSession: vi.fn(() => session) })))
+        .post('/api/agent-sessions/s1/input')
+        .send({ options });
+      expect(res.status).toBe(400);
+      expect(session.provideChoices).not.toHaveBeenCalled();
     });
   });
 

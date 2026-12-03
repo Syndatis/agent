@@ -524,10 +524,15 @@ export class SyndatisClient<R extends ClientRecords = WireRecords> {
     });
   }
 
-  /** Answer the question a session waits on: the option chosen, and the parameters the question asked for. */
-  async provideInput(id: string, option: string, params?: Record<string, unknown>): Promise<void> {
+  /**
+   * Answer the question a session waits on: the option chosen and the
+   * parameters the question asked for. A question that takes several options
+   * (`HumanInputRequest.multiple`) is answered with the list of every option
+   * chosen, and no parameters.
+   */
+  async provideInput(id: string, option: string | string[], params?: Record<string, unknown>): Promise<void> {
     await this.request(`/api/agent-sessions/${segment(id)}/input`, {
-      method: 'POST', body: json({ option, params }),
+      method: 'POST', body: json(Array.isArray(option) ? { options: option } : { option, params }),
     });
   }
 

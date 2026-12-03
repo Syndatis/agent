@@ -15,6 +15,8 @@ const api = vi.hoisted(() => ({
   deliverableUrl: vi.fn(async (href: string) => `http://srv${href}`),
 }));
 vi.mock('../../src/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../src/lib/api')>()), ...api }));
+const download = vi.hoisted(() => ({ saveFromLink: vi.fn(async () => {}) }));
+vi.mock('../../src/lib/download', () => download);
 
 import RecentDeliverables from '../../src/components/RecentDeliverables';
 
@@ -60,6 +62,23 @@ describe('RecentDeliverables', () => {
     expect(screen.getByText(/Other · other/)).toBeTruthy();
     expect(screen.getAllByText(/5 min ago/)).toHaveLength(2);
     expect(screen.getByText('The newest 2 of 7.')).toBeTruthy();
+  });
+
+  test('a file can be downloaded; a folder, served one file at a time, cannot', async () => {
+    render(<RecentDeliverables projectId="p1" />);
+    await screen.findByRole('link', { name: 'report/' });
+    const buttons = screen.getAllByRole('button', { name: 'Download' });
+    expect(buttons).toHaveLength(1);
+    fireEvent.click(buttons[0]);
+    await waitFor(() => expect(download.saveFromLink).toHaveBeenCalledWith('http://srv/api/deliverables/s2/tok/plan.pdf', 'plan.pdf'));
+  });
+
+  test('a download that fails says so', async () => {
+    download.saveFromLink.mockRejectedValueOnce(new Error('no browser to hand it to'));
+    render(<RecentDeliverables projectId="p1" />);
+    await screen.findByRole('link', { name: 'report/' });
+    fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+    expect((await screen.findByRole('alert')).textContent).toBe('no browser to hand it to');
   });
 
   test('copies a link, and says when there is nothing yet', async () => {

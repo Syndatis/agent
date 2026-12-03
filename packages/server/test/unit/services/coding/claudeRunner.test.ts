@@ -125,6 +125,51 @@ test('relays AskUserQuestion through canUseTool and returns the chosen answers',
   });
 });
 
+test('a multiSelect AskUserQuestion is asked for several options and answered with their labels joined', async () => {
+  vi.mocked(query).mockReturnValue(done() as never);
+  const choose = vi.fn().mockResolvedValue(['o0', 'o2']);
+  const askQuestion = Object.assign(vi.fn().mockResolvedValue('o1'), { choose });
+  await runCodingAgent({ provider: 'claude-code', projectDirectory: '/tmp', prompt: 'Ask', access: 'workspace-write' }, () => {}, async () => false, new AbortController().signal, askQuestion);
+  const options = vi.mocked(query).mock.calls[0][0].options! as { canUseTool: (n: string, i: unknown, c: unknown) => Promise<unknown> };
+  const questions = [
+    { question: 'Which checks?', header: 'Checks', multiSelect: true, options: [{ label: 'lint', description: 'a' }, { label: 'types', description: 'b' }, { label: 'tests', description: 'c' }] },
+    { question: 'Which lib?', header: 'Library', multiSelect: false, options: [{ label: 'date-fns', description: 'a' }, { label: 'luxon', description: 'b' }] },
+  ];
+  const result = await options.canUseTool('AskUserQuestion', { questions }, ctx);
+  expect(choose).toHaveBeenCalledWith('Checks: Which checks?', [
+    { name: 'o0', label: 'lint', description: 'a' },
+    { name: 'o1', label: 'types', description: 'b' },
+    { name: 'o2', label: 'tests', description: 'c' },
+  ]);
+  // The single-select question after it still goes through the one-answer path.
+  expect(askQuestion).toHaveBeenCalledTimes(1);
+  expect(result).toEqual({
+    behavior: 'allow',
+    updatedInput: { questions, answers: { 'Which checks?': 'lint, tests', 'Which lib?': 'luxon' } },
+  });
+});
+
+test('a multiSelect question falls back to one choice when the session cannot ask for several', async () => {
+  vi.mocked(query).mockReturnValue(done() as never);
+  const askQuestion = vi.fn().mockResolvedValue('o1');
+  await runCodingAgent({ provider: 'claude-code', projectDirectory: '/tmp', prompt: 'Ask', access: 'workspace-write' }, () => {}, async () => false, new AbortController().signal, askQuestion);
+  const options = vi.mocked(query).mock.calls[0][0].options! as { canUseTool: (n: string, i: unknown, c: unknown) => Promise<unknown> };
+  const questions = [{ question: 'Which checks?', multiSelect: true, options: [{ label: 'lint' }, { label: 'types' }] }];
+  expect(await options.canUseTool('AskUserQuestion', { questions }, ctx)).toEqual({
+    behavior: 'allow',
+    updatedInput: { questions, answers: { 'Which checks?': 'types' } },
+  });
+});
+
+test('a dismissed multiSelect AskUserQuestion denies the tool call', async () => {
+  vi.mocked(query).mockReturnValue(done() as never);
+  const askQuestion = Object.assign(vi.fn(), { choose: vi.fn().mockResolvedValue(null) });
+  await runCodingAgent({ provider: 'claude-code', projectDirectory: '/tmp', prompt: 'Ask', access: 'workspace-write' }, () => {}, async () => false, new AbortController().signal, askQuestion);
+  const options = vi.mocked(query).mock.calls[0][0].options! as { canUseTool: (n: string, i: unknown, c: unknown) => Promise<{ behavior: string }> };
+  const result = await options.canUseTool('AskUserQuestion', { questions: [{ question: 'Which?', multiSelect: true, options: [{ label: 'A' }, { label: 'B' }] }] }, ctx);
+  expect(result.behavior).toBe('deny');
+});
+
 test('a dismissed AskUserQuestion denies the tool call', async () => {
   vi.mocked(query).mockReturnValue(done() as never);
   const askQuestion = vi.fn().mockResolvedValue(null);

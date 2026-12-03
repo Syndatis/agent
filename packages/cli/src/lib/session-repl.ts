@@ -469,6 +469,16 @@ export class SessionRepl {
       const label = option.label || option.name;
       this.io.write(`  ${i + 1}) ${label}${option.description ? chalk.dim(` — ${option.description}`) : ''}\n`);
     });
+    if (request.multiple) {
+      const chosen = await this.readForInput(`choose any of 1-${request.options.length}, separated by commas: `, (raw) => parseChoices(raw, request.options));
+      if (chosen === undefined) return;
+      try {
+        await this.client.provideInput(this.sessionId, chosen);
+      } catch (error) {
+        this.io.write(chalk.red(`could not answer: ${errorText(error)}\n`));
+      }
+      return;
+    }
     const choice = await this.readForInput(`choose 1-${request.options.length}: `, (raw) => {
       const n = Number.parseInt(raw, 10);
       if (Number.isInteger(n) && n >= 1 && n <= request.options.length) return request.options[n - 1].name;
@@ -499,7 +509,7 @@ export class SessionRepl {
   }
 
   /** Read until `accept` returns a value; undefined when the question went away or the terminal closed. */
-  private async readForInput(prompt: string, accept: (raw: string) => string | undefined): Promise<string | undefined> {
+  private async readForInput<T = string>(prompt: string, accept: (raw: string) => T | undefined): Promise<T | undefined> {
     for (;;) {
       if (!this.state.awaitingInput) return undefined;
       const abort = new AbortController();
@@ -756,6 +766,27 @@ export function reconcileStatus(state: ViewState, snapshot: Pick<SessionSnapshot
 
 function isBusy(state: ViewState): boolean {
   return state.status === 'running' || state.status === 'waiting-input' || Boolean(state.awaitingInput);
+}
+
+/**
+ * The option names a reply picks from a several-choice question: numbers,
+ * names or labels separated by commas (numbers may also be separated by
+ * spaces), each once, in the order the options are listed. Undefined when the
+ * reply is empty or names anything else.
+ */
+export function parseChoices(raw: string, options: HumanInputRequest['options']): string[] | undefined {
+  const tokens = raw.split(/[,\n]+/).map((token) => token.trim()).filter(Boolean);
+  // "1 3" is two picks, but a label may hold spaces: only split on spaces when every word is a number.
+  const picks = tokens.flatMap((token) => (/^\d+(\s+\d+)+$/.test(token) ? token.split(/\s+/) : [token]));
+  if (picks.length === 0) return undefined;
+  const chosen = new Set<string>();
+  for (const pick of picks) {
+    const n = Number.parseInt(pick, 10);
+    const option = /^\d+$/.test(pick) ? options[n - 1] : options.find((o) => o.name === pick || o.label === pick);
+    if (!option) return undefined;
+    chosen.add(option.name);
+  }
+  return options.map((o) => o.name).filter((name) => chosen.has(name));
 }
 
 function inputKey(request: HumanInputRequest): string {

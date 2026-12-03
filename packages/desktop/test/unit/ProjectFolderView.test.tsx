@@ -19,6 +19,8 @@ const api = vi.hoisted(() => ({
   deliverableUrl: vi.fn(async (href: string) => `http://srv${href}`),
 }));
 vi.mock('../../src/lib/api', async (importOriginal) => ({ ...(await importOriginal<typeof import('../../src/lib/api')>()), ...api }));
+const download = vi.hoisted(() => ({ saveFromLink: vi.fn(async () => {}) }));
+vi.mock('../../src/lib/download', () => download);
 
 // react-resizable-panels v4 requires ResizeObserver, which jsdom does not implement.
 if (typeof globalThis.ResizeObserver === 'undefined') {
@@ -94,6 +96,7 @@ describe('ProjectFolderView previews', () => {
     expect(frame.getAttribute('sandbox')).toBe('allow-downloads');
     // Not a deliverable: no link to copy.
     expect(screen.queryByTitle(/Copy link/)).toBeNull();
+    expect(screen.queryByTitle('Download')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { pressed: false, name: '⚡' }));
     frame = container.querySelector('iframe')!;
@@ -206,6 +209,9 @@ describe('ProjectFolderView deliverables', () => {
 
     fireEvent.click(screen.getByTitle(/Copy link/));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(`http://srv${TOKEN_PATH}/bench/report.html`));
+    // Download saves the file by its link, whatever the scripts toggle says.
+    fireEvent.click(screen.getByTitle('Download'));
+    await waitFor(() => expect(download.saveFromLink).toHaveBeenCalledWith(`http://srv${TOKEN_PATH}/bench/report.html`, 'report.html'));
     fireEvent.click(screen.getByTitle('Open in a new tab'));
     expect(opened).toHaveBeenLastCalledWith(`http://srv${TOKEN_PATH}/bench/report.html`, '_blank', 'noopener,noreferrer');
 

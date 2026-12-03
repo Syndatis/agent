@@ -427,6 +427,16 @@ describe('human input', () => {
     expect(state.awaitingInput?.options[0].name).toBe('ask');
   });
 
+  it('says when the question takes several options', () => {
+    const ask = (extra: Record<string, unknown>) => replay(seedFromSnapshot(snapshot({ type: 'chat' })), [
+      { type: 'human_input_required', data: { prompt: 'Which?', options: [{ name: 'a', label: 'A' }, { name: 'b', label: 'B' }], executionId: 'e', ...extra } },
+    ]).awaitingInput;
+    expect(ask({ multiple: true })?.multiple).toBe(true);
+    expect(ask({})).not.toHaveProperty('multiple');
+    // Only a real `true` counts.
+    expect(ask({ multiple: 'yes' })).not.toHaveProperty('multiple');
+  });
+
   it('carries what kind of request it is', () => {
     const state = replay(seedFromSnapshot(snapshot()), [
       { type: 'human_input_required', data: { prompt: 'fs_write', options: [], executionId: 's1', kind: 'tool-permission' } },

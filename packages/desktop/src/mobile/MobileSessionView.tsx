@@ -610,13 +610,17 @@ const QueuedStrip: React.FC<{ queued: QueuedMessage[]; onCancel: (id: string) =>
 
 const Question: React.FC<{
   request: HumanInputRequest;
-  onAnswer: (option: string, params?: Record<string, unknown>) => Promise<void>;
+  onAnswer: (option: string | string[], params?: Record<string, unknown>) => Promise<void>;
 }> = ({ request, onAnswer }) => {
   const [free, setFree] = useState('');
   const [chosen, setChosen] = useState<HumanInputOption | null>(null);
   const [params, setParams] = useState<Record<string, string>>({});
   const [invalid, setInvalid] = useState('');
   const options = request.options ?? [];
+  // A question that takes several options: the names ticked so far.
+  const [picked, setPicked] = useState<string[]>([]);
+  const questionKey = `${request.executionId}\0${request.prompt}\0${options.map((o) => o.name).join('\0')}`;
+  useEffect(() => { setPicked([]); }, [questionKey]);
 
   // Typed text as the values the run asked for (numbers, flags, JSON).
   const submit = (option: HumanInputOption) => {
@@ -663,6 +667,37 @@ const Question: React.FC<{
           </div>
           {invalid && <div className={styles.hint} role="alert">{invalid}</div>}
         </>
+      ) : request.multiple && options.length > 0 ? (
+        <>
+          <div className={styles.options} role="group" aria-label="Choose any number of the options">
+            {options.map((o) => {
+              const on = picked.includes(o.name);
+              return (
+                <button
+                  key={o.name}
+                  type="button"
+                  role="checkbox"
+                  aria-checked={on}
+                  className={`${styles.option} ${on ? styles.optionOn : ''}`}
+                  onClick={() => setPicked((prev) => (on ? prev.filter((n) => n !== o.name) : [...prev, o.name]))}
+                  title={o.description}
+                >
+                  {on ? '☑' : '☐'} {o.label}
+                </button>
+              );
+            })}
+          </div>
+          <div className={styles.options}>
+            <button
+              type="button"
+              className={styles.option}
+              disabled={picked.length === 0}
+              onClick={() => void onAnswer(options.filter((o) => picked.includes(o.name)).map((o) => o.name))}
+            >
+              Submit{picked.length > 0 ? ` (${picked.length})` : ''}
+            </button>
+          </div>
+        </>
       ) : options.length > 0 ? (
         <div className={styles.options}>
           {options.map((o) => (
@@ -691,7 +726,7 @@ const Question: React.FC<{
  */
 const ApprovalQuestion: React.FC<{
   request: HumanInputRequest;
-  onAnswer: (option: string, params?: Record<string, unknown>) => Promise<void>;
+  onAnswer: (option: string | string[], params?: Record<string, unknown>) => Promise<void>;
 }> = ({ request, onAnswer }) => {
   const { pending } = usePermissionApprovals();
   const options = request.options ?? [];

@@ -477,7 +477,8 @@ export class SessionRuntime {
         try {
           await client.provideInput(
             this.sessionId,
-            String(message.option ?? ''),
+            // A question that takes several options is answered with all of them.
+            Array.isArray(message.options) ? message.options.map(String) : String(message.option ?? ''),
             (message.params ?? undefined) as Record<string, unknown> | undefined,
           );
         } catch (err) {

@@ -7,7 +7,7 @@ import type { CodingSessionParams, SessionMessage } from '@syndatis-agent/sessio
 
 
 import { ChatHistoryStore } from '../../../src/services/ChatHistoryStore.js';
-import { runCodingAgent, type CodingRunner } from '../../../src/services/coding/runner.js';
+import { runCodingAgent, type AskQuestionWithChoices, type CodingRunner } from '../../../src/services/coding/runner.js';
 import { CodingSession } from '../../../src/sessions/CodingSession.js';
 
 let dir: string;
@@ -103,6 +103,45 @@ test('relays a multiple-choice question and returns the chosen option to the run
   await turn;
   expect(answer).toBe('b');
   expect(session.status).toBe('completed');
+});
+
+test('relays a several-choice question and returns every chosen option, in the order listed', async () => {
+  let answer: string[] | null | undefined;
+  const session = make('multi-question', async (_run, _emit, _permission, _signal, askQuestion) => {
+    answer = await (askQuestion as AskQuestionWithChoices).choose('Which features?', [
+      { name: 'a', label: 'lint' }, { name: 'b', label: 'types' }, { name: 'c', label: 'tests' },
+    ]);
+  });
+  const turn = session.sendMessage('Ask me something');
+  await vi.waitFor(() => expect(session.status).toBe('waiting-input'));
+  expect((session.getPendingInput()!.data as { multiple?: boolean }).multiple).toBe(true);
+  // Nothing, an unknown name and an empty list are refused; the question stays open.
+  expect(session.provideChoices([])).toBe(false);
+  expect(session.provideChoices(['a', 'nonexistent'])).toBe(false);
+  expect(session.status).toBe('waiting-input');
+  expect(session.provideChoices(['c', 'a'])).toBe(true);
+  await turn;
+  expect(answer).toEqual(['a', 'c']);
+  expect(session.status).toBe('completed');
+});
+
+test('a single-choice question is answered by one option only, and a several-choice one takes a lone option as its only pick', async () => {
+  const answers: Array<string | string[] | null> = [];
+  const session = make('mixed', async (_run, _emit, _permission, _signal, askQuestion) => {
+    const options = [{ name: 'a', label: 'one' }, { name: 'b', label: 'two' }];
+    answers.push(await askQuestion!('Single?', options));
+    answers.push(await (askQuestion as AskQuestionWithChoices).choose('Several?', options));
+  });
+  const turn = session.sendMessage('Ask me');
+  await vi.waitFor(() => expect(session.getPendingInput()).toBeDefined());
+  expect((session.getPendingInput()!.data as { multiple?: boolean }).multiple).toBeUndefined();
+  expect(session.provideChoices(['a', 'b'])).toBe(false);
+  expect(session.provideInput('b')).toBe(true);
+  await vi.waitFor(() => expect((session.getPendingInput()?.data as { prompt?: string } | undefined)?.prompt).toBe('Several?'));
+  // A client that knows nothing of several-choice questions answers with one option.
+  expect(session.provideInput('b')).toBe(true);
+  await turn;
+  expect(answers).toEqual(['b', ['b']]);
 });
 
 test.each(['Codex asks asynchronously freeform', 'Codex needs input'])('relays %s through the real runner and session input', async (prompt) => {

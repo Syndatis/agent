@@ -1040,6 +1040,12 @@
   border-color: var(--primary);
 }
 
+/* A ticked choice of a question that takes several. */
+.optionButtonOn {
+  background-color: var(--primary-light);
+  border-color: var(--primary);
+}
+
 .optionButton strong {
   font-size: var(--fs-md);
 }
@@ -1106,6 +1112,11 @@
   background-color: var(--btn-primary-bg);
   color: var(--btn-primary-text);
   font-weight: 700;
+}
+
+.paramInputSubmit:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .paramInputCancel {

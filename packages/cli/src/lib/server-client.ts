@@ -392,8 +392,8 @@ export class ServerClient {
     await this.api.sendMessage(id, content, attachments);
   }
 
-  /** Answer the question a session waits on: the option chosen, and the parameters it asked for. */
-  async provideInput(id: string, option: string, params?: Record<string, unknown>): Promise<void> {
+  /** Answer the question a session waits on: the option chosen (all of them, for a several-choice question), and the parameters it asked for. */
+  async provideInput(id: string, option: string | string[], params?: Record<string, unknown>): Promise<void> {
     await this.api.provideInput(id, option, params);
   }
 
