@@ -68,11 +68,10 @@ export const ADHOC_WORKFLOW_TOOL_NAME = 'run_adhoc_workflow';
 /** How much of the validator's review rides along when it changed nothing. */
 const VALIDATOR_NOTE_CAP = 2_000;
 /**
- * The validator reviews one definition: it reads a little and checks that the
- * commands it names exist. Unbounded, it can re-read one file for an hour;
- * past these the run proceeds on the static checks.
+ * No tool-round cap: a review that checks every command a definition names
+ * needs 60+ varied calls, and a cap threw the whole review away. The repeat
+ * guard ends a loop on one call; a turn limit bounds the rest.
  */
-const VALIDATOR_TOOL_ROUNDS = 40;
 const VALIDATOR_TURNS = 3;
 
 /** The validator's veto: its reply opens with REFUSE (bold or not). */
@@ -315,7 +314,6 @@ export function createAdhocWorkflowTool(ctx: AdhocWorkflowToolContext = {}): Too
           ),
           workingDirectory,
           host,
-          maxToolRounds: VALIDATOR_TOOL_ROUNDS,
           maxTurns: VALIDATOR_TURNS,
           ...(guided.note ? { guidelinesNote: guidelineNotice(guided) } : {}),
         });

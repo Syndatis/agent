@@ -412,9 +412,11 @@ describe('createAdhocWorkflowTool', () => {
     expect(out.output.validatedBy).toBe('static-checks');
     expect(out.output.validatorNote).toMatch(/did not complete a review \(No persona with id\)/);
     expect(spawnMock).toHaveBeenCalledTimes(1);
-    // A review is one definition's worth of reading: one validator re-read a
-    // single file for 55 minutes when nothing bounded it.
-    expect(personaMock.mock.calls.at(-1)![0]).toMatchObject({ maxToolRounds: 40, maxTurns: 3 });
+    // The review is bounded by turns and the repeat guard, not by a round cap:
+    // a cap at 40 cut off reviews that were still making progress.
+    const validatorCall = personaMock.mock.calls.at(-1)![0];
+    expect(validatorCall).toMatchObject({ maxTurns: 3 });
+    expect(validatorCall).not.toHaveProperty('maxToolRounds');
   });
 
   test("the run reports to the caller's relay as it is when the tool runs, not when it was built", async () => {
