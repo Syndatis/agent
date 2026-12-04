@@ -19,6 +19,11 @@ function cpuMsSince(start: NodeJS.CpuUsage): number {
   return (user + system) / 1000;
 }
 
+// The 2M blob takes ~8 s of CPU on a fast machine and ~12 s on a CI runner. The
+// regression this guards against takes hours, so the bound only has to sit well
+// below that.
+const CPU_BUDGET_MS = 30_000;
+
 describe('TikTokenService — pathological inputs stay bounded', () => {
   const svc = new TikTokenService();
 
@@ -28,7 +33,7 @@ describe('TikTokenService — pathological inputs stay bounded', () => {
     const started = process.cpuUsage();
     const tokens = await svc.countTokens(blob, 'gpt-4');
     expect(tokens).toBeGreaterThan(100_000); // sane magnitude for 2M chars
-    expect(cpuMsSince(started)).toBeLessThan(10_000); // was effectively infinite
+    expect(cpuMsSince(started)).toBeLessThan(CPU_BUDGET_MS); // was effectively infinite
     // The harness budget must exceed the assertion budget above by more than
     // a loaded machine stretches it, or vitest kills the test before the
     // bound is ever evaluated.
@@ -41,7 +46,7 @@ describe('TikTokenService — pathological inputs stay bounded', () => {
     const started = process.cpuUsage();
     const tokens = await svc.countTokens(b64, 'gpt-4');
     expect(tokens).toBeGreaterThan(50_000);
-    expect(cpuMsSince(started)).toBeLessThan(10_000);
+    expect(cpuMsSince(started)).toBeLessThan(CPU_BUDGET_MS);
   }, 120_000);
 
   it('normal prose still counts accurately (chunking noise is negligible)', async () => {
