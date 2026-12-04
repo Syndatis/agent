@@ -78,6 +78,16 @@ const envMs = (name: string, fallback: number): number => {
 const graceMs = () => envMs('SYNDATIS_MISTRAL_AGENTS_GRACE_MS', 3_000);
 /** After a turn of an interactive run, how long the process stays open for the next message. */
 const idleMs = () => envMs('SYNDATIS_MISTRAL_AGENTS_IDLE_MS', 5 * 60_000);
+/** How long the bridge gets to leave on its own once it has been told to shut down. */
+const shutdownMs = () => envMs('SYNDATIS_MISTRAL_AGENTS_SHUTDOWN_MS', 2_000);
+
+/** Resolves when the child has exited, or after `ms`, whichever comes first. */
+const exitedWithin = (child: ChildProcessWithoutNullStreams, ms: number): Promise<void> => new Promise((resolve) => {
+  if (child.exitCode !== null || child.signalCode !== null) return resolve();
+  const done = () => { clearTimeout(timer); child.off('exit', done); resolve(); };
+  const timer = setTimeout(done, ms);
+  child.once('exit', done);
+});
 
 type Entry = Record<string, any>;
 type BridgeMessage = Record<string, any>;
@@ -535,6 +545,9 @@ export const runMistralAgents: CodingProviderRunner = async (run, emit, permissi
     await writing;
     child.stdout.off('data', onData);
     try { child.stdin.write(`${JSON.stringify({ type: 'shutdown' })}\n`); child.stdin.end(); } catch { /* already gone */ }
+    // SIGTERM right behind the line can kill the bridge before it has read it, and
+    // before it has closed the SDK session; it gets a moment to leave by itself.
+    await exitedWithin(child, shutdownMs());
     await reapChild(child);
   }
   if (failure && !signal.aborted) throw failure;
