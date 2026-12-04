@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+import { ConnectionService } from '@syndatis-agent/core/services';
 import type { SessionEvent } from '@syndatis-agent/session-view';
 
 import { ChatHistoryStore } from '../../../src/services/ChatHistoryStore.js';
@@ -37,11 +38,14 @@ beforeEach(async () => {
   vi.stubEnv('SYNDATIS_MISTRAL_AGENTS_IDLE_MS', '400');
   vi.stubEnv('MISTRAL_API_KEY', 'sk-test-key-0123456789');
   vi.stubEnv('FAKE_LOG', logFile);
+  // A run with no connection looks through the saved ones: keep the user's own out of the test.
+  vi.spyOn(ConnectionService, 'listConnections').mockResolvedValue([]);
 });
 afterEach(async () => {
   await Promise.all(sessions.splice(0).map((s) => s.shutdown()));
   await store.close();
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   rmSync(dir, { recursive: true, force: true });
 });
 

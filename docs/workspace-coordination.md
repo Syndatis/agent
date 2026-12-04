@@ -258,6 +258,8 @@ server's `PATH`: the first run has it fetch Python 3.12 and the SDK (about 90
 packages) into its cache, so that run needs the network and starts slowly. Add a
 **Mistral Agents (Studio)** connection with an API key (the server's
 `MISTRAL_API_KEY` is the fallback) and a model; the default is `mistral-large-4`.
+A chat started with no connection picked (the launcher's executor list) takes the
+key of the first active Mistral Agents connection that holds one, else `MISTRAL_API_KEY`.
 
 **Which allowance a run uses is not known.** The SDK signs in with an API key.
 Mistral's billing page says usage through third-party coding tools and harnesses

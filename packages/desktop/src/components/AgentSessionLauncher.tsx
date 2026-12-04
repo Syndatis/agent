@@ -113,6 +113,13 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
    */
   const [projectDirectory, setProjectDirectory] = useState<string>('');
   /**
+   * The last directory the launcher filled in itself, and the global default it
+   * falls back to. A directory the user typed stays when the project changes;
+   * one filled in follows the project.
+   */
+  const filledDirectory = useRef('');
+  const globalRoot = useRef('');
+  /**
    * The body of work the session is filed under. Independent of
    * `projectDirectory` above — several projects can share a checkout — and
    * remembered across launches because a user works on one thing for days.
@@ -222,7 +229,17 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
           setConnectionId('');
         }
         const preset = first && isAgentProvider(first.provider) ? first.metadata?.directory : undefined;
-        if (preset || root) setProjectDirectory((prev) => prev || preset || root || '');
+        globalRoot.current = root ?? '';
+        // The project the launcher opens on supplies its directory, ahead of a CLI connection's and the global default.
+        const opened = resolveScopeSelection(projs, initialScope ?? readRememberedScope());
+        const initialDirectory = projs.find((p) => p.id === opened.projectId)?.defaultDirectory || preset || root || '';
+        if (initialDirectory) {
+          setProjectDirectory((prev) => {
+            if (prev) return prev;
+            filledDirectory.current = initialDirectory;
+            return initialDirectory;
+          });
+        }
       })
       .catch((err: unknown) => {
         if (!alive) return;
@@ -239,9 +256,24 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
   // A project/task "chat" button can re-target a launcher that is already
   // mounted; resolve the requested scope against whatever projects we hold.
   useEffect(() => {
-    if (initialScope) setScope(resolveScopeSelection(projects, initialScope));
+    if (!initialScope) return;
+    const next = resolveScopeSelection(projects, initialScope);
+    setScope(next);
+    followProject(projects.find((p) => p.id === next.projectId));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialScope]);
+
+  /**
+   * Point the working directory at a project's own, else the global default,
+   * unless the user chose one by hand. A project with neither leaves it be.
+   */
+  const followProject = (project: ProjectWithTasks | undefined) => {
+    if (projectDirectory.trim() && projectDirectory !== filledDirectory.current) return;
+    const next = project?.defaultDirectory || globalRoot.current;
+    if (!next) return;
+    filledDirectory.current = next;
+    setProjectDirectory(next);
+  };
 
   /** The chosen connection when it is an agent connection of the chosen executor. */
   const agentConnection = connections.find(
@@ -264,7 +296,11 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
     if (isAgentProvider(chosen.provider)) {
       setExecutor(chosen.provider);
       setMode('chat');
-      if (chosen.metadata?.directory) setProjectDirectory(chosen.metadata.directory);
+      if (chosen.metadata?.directory) {
+        // Counts as filled in: picking a project afterwards moves the directory again.
+        filledDirectory.current = chosen.metadata.directory;
+        setProjectDirectory(chosen.metadata.directory);
+      }
     } else {
       setExecutor('syndatis');
     }
@@ -337,6 +373,7 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
       // Task ids are project-scoped, so a task chosen under the old project
       // cannot survive the switch: land on the new project's Default.
       setScope({ projectId: value, taskId: defaultTaskId(value) });
+      followProject(projects.find((p) => p.id === value));
       return;
     }
     const name = askForName('Name the new project');
@@ -345,6 +382,7 @@ const AgentSessionLauncher: React.FC<AgentSessionLauncherProps> = ({
       const created = await createProject(name);
       setProjects((prev) => [...prev.filter((p) => p.id !== created.id), created]);
       setScope(scopeForProject(created));
+      followProject(created);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to create the project');
     }

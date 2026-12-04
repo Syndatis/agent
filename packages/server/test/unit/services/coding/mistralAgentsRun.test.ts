@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+import { ConnectionService } from '@syndatis-agent/core/services';
 import type { SessionEvent } from '@syndatis-agent/session-view';
 
 import { repairHistory, runMistralAgents, shownInput, codingTools } from '../../../../src/services/coding/mistral-agents-run.js';
@@ -38,6 +39,8 @@ beforeEach(() => {
   vi.stubEnv('SESSION_SECRET', 'server-secret-that-must-not-reach-the-bridge');
   vi.stubEnv('FAKE_LOG', logFile);
   vi.stubEnv('FAKE_ENV_LOG', envFile);
+  // A run with no connection looks through the saved ones: keep the user's own out of the test.
+  vi.spyOn(ConnectionService, 'listConnections').mockResolvedValue([]);
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -388,7 +391,6 @@ describe('what starts a run', () => {
   });
 
   it("uses the connection's key before the environment's", async () => {
-    const { ConnectionService } = await import('@syndatis-agent/core/services');
     vi.spyOn(ConnectionService, 'getConnection').mockResolvedValue({ id: 'ma', provider: 'mistral-agents', apiKey: 'sk-from-the-connection-0001' } as never);
     const { run } = start('Hi', { connectionId: 'ma' });
     await run;

@@ -245,6 +245,41 @@ describe('AgentSessionLauncher — project and task', () => {
     });
   });
 
+  test("picking a project moves the working directory to the project's own, and back to the global default for one without", async () => {
+    projectListing = [general, { ...rpg, defaultDirectory: '/work/rpg' }];
+    render(<AgentSessionLauncher onCreated={() => {}} />);
+    await screen.findByText('General');
+    const directory = () => (document.getElementById('chat-project-dir') as HTMLInputElement).value;
+    expect(directory()).toBe('/work/checkout');
+
+    await choose('project-picker', 'My RPG Engine');
+    expect(directory()).toBe('/work/rpg');
+    fireEvent.click(screen.getByText('Create session'));
+    await waitFor(() => expect(createSessionSpy).toHaveBeenCalled());
+    expect(createSessionSpy.mock.calls[0][0]).toMatchObject({ projectId: 'my-rpg-engine', projectDirectory: '/work/rpg' });
+
+    await choose('project-picker', 'General');
+    expect(directory()).toBe('/work/checkout');
+  });
+
+  test('a directory the user typed stays when the project changes', async () => {
+    projectListing = [general, { ...rpg, defaultDirectory: '/work/rpg' }];
+    render(<AgentSessionLauncher onCreated={() => {}} />);
+    await screen.findByText('General');
+    const input = document.getElementById('chat-project-dir') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: '/somewhere/else' } });
+
+    await choose('project-picker', 'My RPG Engine');
+    expect(input.value).toBe('/somewhere/else');
+  });
+
+  test('a launcher opened on a project starts in that project\'s directory', async () => {
+    projectListing = [general, { ...rpg, defaultDirectory: '/work/rpg' }];
+    render(<AgentSessionLauncher onCreated={() => {}} initialScope={{ projectId: 'my-rpg-engine', taskId: 'my-rpg-engine:default' }} />);
+    await screen.findByText('My RPG Engine');
+    await waitFor(() => expect((document.getElementById('chat-project-dir') as HTMLInputElement).value).toBe('/work/rpg'));
+  });
+
   test('archived projects are not offered', async () => {
     projectListing = [general, { ...rpg, archived: true }];
     render(<AgentSessionLauncher onCreated={() => {}} />);

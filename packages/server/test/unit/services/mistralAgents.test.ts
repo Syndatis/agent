@@ -97,6 +97,16 @@ describe('the API key', () => {
     expect(await resolveMistralAgentsKey('ma')).toEqual({ key: 'sk-environment-key-0002', source: 'environment' });
   });
 
+  it("serves a run that names no connection (a one-off chat) from the first active Mistral Agents connection, then the environment", async () => {
+    vi.spyOn(ConnectionService, 'listConnections').mockResolvedValue([
+      connection('sk-openai-0099', { provider: 'openai' }), connection('sk-inactive-0004', { active: false }), connection('sk-agents-0005'),
+    ]);
+    vi.stubEnv('MISTRAL_API_KEY', 'sk-environment-key-0002');
+    expect(await resolveMistralAgentsKey()).toEqual({ key: 'sk-agents-0005', source: 'connection' });
+    vi.spyOn(ConnectionService, 'listConnections').mockResolvedValue([]);
+    expect(await resolveMistralAgentsKey()).toEqual({ key: 'sk-environment-key-0002', source: 'environment' });
+  });
+
   it('refuses a key a header cannot carry', async () => {
     vi.stubEnv('MISTRAL_API_KEY', 'sk-with a space');
     expect(await resolveMistralAgentsKey()).toBeUndefined();

@@ -130,7 +130,9 @@ function connectionKey(connection: { provider?: string; active?: boolean; apiKey
  * The API key a run uses: its connection's when that is a Mistral Agents
  * connection, else the first active one's, else MISTRAL_API_KEY. Whatever
  * connection id is named, another provider's connection never supplies the key.
- * Without an id only the environment is asked.
+ * A run with no connection (a one-off chat started from the launcher's executor
+ * list) takes the same fallback: the status page already reports that key as
+ * usable, so the run must find it too.
  */
 export async function resolveMistralAgentsKey(connectionId?: string): Promise<MistralAgentsKey | undefined> {
   if (connectionId) {
@@ -138,9 +140,8 @@ export async function resolveMistralAgentsKey(connectionId?: string): Promise<Mi
       const key = connectionKey(await ConnectionService.getConnection(connectionId));
       if (key) return { key, source: 'connection' };
     } catch { /* an unreadable connection file falls through */ }
-    return findMistralAgentsKey();
   }
-  return environmentKey();
+  return findMistralAgentsKey();
 }
 
 /** A key the status page and the model list can use when no run names its connection: the first active Mistral Agents connection that holds one, else MISTRAL_API_KEY. */
