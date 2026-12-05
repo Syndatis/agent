@@ -23,7 +23,6 @@ import {
   type SessionMessagingProvider,
 } from '@syndatis-agent/core/services';
 
-import type { Session } from '../sessions/Session.js';
 
 /** How many session-to-session sends one message may travel. */
 export const SESSION_MESSAGE_MAX_HOPS = 4;

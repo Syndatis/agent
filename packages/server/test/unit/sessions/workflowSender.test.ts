@@ -3,8 +3,9 @@
  * server knows the session by its own id: a message from a workflow must name
  * the session the receiver can answer, not the execution.
  */
-import { clearSessionMessageLedger, createSessionMessagingService, type MessagingSession } from '../../../src/services/SessionMessagingService.js';
 import { runWithSessionContext } from '@syndatis-agent/core/lib/session-context';
+
+import { clearSessionMessageLedger, createSessionMessagingService, type MessagingSession } from '../../../src/services/SessionMessagingService.js';
 
 function fakeSession(id: string, projectId?: string, over: Partial<MessagingSession> = {}): MessagingSession & { sent: Array<{ content: string; options?: Record<string, unknown> }> } {
   const sent: Array<{ content: string; options?: Record<string, unknown> }> = [];

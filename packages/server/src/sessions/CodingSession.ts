@@ -18,6 +18,7 @@ import { codexSkipGitCheckReason } from '../services/coding/git-check.js';
 import { nativeRepoSkillKinds } from '../services/coding/repo-skills.js';
 import { CLAUDE_READ_ONLY_TOOLS, CodingInput, runCodingAgent, type AskQuestionWithChoices, type CodingRunner, type CodingSettingsChange, type PermissionCall } from '../services/coding/runner.js';
 import { nativePermissions } from '../services/NativePermissions.js';
+import { resetSessionMessageHops } from '../services/SessionMessagingService.js';
 import { storedTimeMs } from '../services/sqlite-time.js';
 import { codingTodoRun } from '../services/TodoService.js';
 
@@ -26,7 +27,6 @@ import {
   CLAUDE_GOAL_CLEAR, claudeGoalFromStatus, claudeTranscriptPath, CODEX_GOAL_STATUS, codexGoalFromThread,
   codexGoalRequest, goalCheckReason, goalCommand, isGoalCommand, parseGoalCommand, readClaudeGoalStatus, type CodexThreadGoal,
 } from './coding-goal.js';
-import { resetSessionMessageHops } from '../services/SessionMessagingService.js';
 import { deliveredMessage, deliveryMarks, DeliveryQueue, deliveryRequestOf, REFLECTION_NOTE, sessionMessageNote, type DeliveryRequest, type PendingDelivery, type QueuedMessage } from './delivery-queue.js';
 import { EventJournal, SESSION_MEMORY_BYTES, SESSION_MEMORY_EVENTS } from './event-journal.js';
 import { PendingInput, type InputAnswer } from './pending-input.js';

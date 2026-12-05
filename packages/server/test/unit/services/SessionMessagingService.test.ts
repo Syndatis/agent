@@ -13,7 +13,6 @@ import { runWithSessionContext } from '@syndatis-agent/core/lib/session-context'
 import { FileService, getSessionMessagingProvider } from '@syndatis-agent/core/services';
 
 import { SSEStreamInstrumentation } from '../../../src/instrumentation/SSEStreamInstrumentation.js';
-import { ChatSession } from '../../../src/sessions/ChatSession.js';
 import {
   clearSessionMessageLedger,
   createSessionMessagingService,
@@ -23,6 +22,7 @@ import {
   type MessagingSession,
   type SessionMessagingDeps,
 } from '../../../src/services/SessionMessagingService.js';
+import { ChatSession } from '../../../src/sessions/ChatSession.js';
 
 interface FakeSession extends MessagingSession {
   sent: Array<{ content: string; options?: Record<string, unknown> }>;

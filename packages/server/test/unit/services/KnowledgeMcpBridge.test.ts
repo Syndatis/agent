@@ -9,7 +9,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import * as knowledgePlugin from '@syndatis-agent/core/plugins/builtin/knowledge-base/index';
-import { setDeliverableLinkProvider } from '@syndatis-agent/core/services';
+import { setDeliverableLinkProvider, setSessionMessagingProvider  } from '@syndatis-agent/core/services';
 import { configureKnowledgeBase, resolveKnowledgeConfig, setKnowledgeStoreForTests, openKnowledgeBase, closeKnowledgeBase, KNOWLEDGE_OBJECT_TYPE } from '@syndatis-agent/core/services/knowledge/index';
 import type { KnowledgeStore, StoreObject, StoreRelation } from '@syndatis-agent/core/services/knowledge/types';
 import { applyRepoSkillReview, pendingRepoSkills, REPO_SKILL_CHOICES } from '@syndatis-agent/core/services/repo-skills/index';
@@ -26,7 +26,6 @@ import { DeliverableLinker } from '../../../src/services/DeliverableLinks.js';
 import { BRIDGE_ANSWER_MAX_CHARS, capAnswer, KnowledgeMcpBridge, knowledgeMcpBridge, KNOWLEDGE_MCP_PATH, resolveKnowledgeMcpUrl, type KnowledgeMcpLease } from '../../../src/services/KnowledgeMcpBridge.js';
 import { nativePermissions } from '../../../src/services/NativePermissions.js';
 import { registerSessionMessaging } from '../../../src/services/SessionMessagingService.js';
-import { setSessionMessagingProvider } from '@syndatis-agent/core/services';
 import { CodingSession } from '../../../src/sessions/CodingSession.js';
 
 let directory: string;

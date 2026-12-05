@@ -39,12 +39,12 @@ import { generateChatTitle } from '../services/chat-title.js';
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { applyExecutionSettings } from '../services/execution-settings.js';
 import { nativePermissions } from '../services/NativePermissions.js';
+import { resetSessionMessageHops } from '../services/SessionMessagingService.js';
 import { storedTimeMs } from '../services/sqlite-time.js';
 import { sessionTodoRun, todoWiderListsLine } from '../services/TodoService.js';
 
 import { afterTurn, changeGoal, GOAL_TOOL_NAMES, goalPromptBlock, goalReminder, goalTools, goalUpdatedEvent, withoutStop, type GoalChange } from './chat-goal.js';
 import { applyCodingToolProfile, CODING_GUIDANCE, enableParallelToolCalls, PARALLEL_READ_GUIDANCE } from './coding-profile.js';
-import { resetSessionMessageHops } from '../services/SessionMessagingService.js';
 import { deliveredMessage, deliveryMarks, DeliveryQueue, deliveryRequestOf, REFLECTION_NOTE, sessionMessageNote, type DeliveryRequest, type QueuedMessage } from './delivery-queue.js';
 import { EventJournal } from './event-journal.js';
 import type { McpConnection } from './mcp-attach.js';
