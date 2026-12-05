@@ -44,6 +44,7 @@ import { sessionTodoRun, todoWiderListsLine } from '../services/TodoService.js';
 
 import { afterTurn, changeGoal, GOAL_TOOL_NAMES, goalPromptBlock, goalReminder, goalTools, goalUpdatedEvent, withoutStop, type GoalChange } from './chat-goal.js';
 import { applyCodingToolProfile, CODING_GUIDANCE, enableParallelToolCalls, PARALLEL_READ_GUIDANCE } from './coding-profile.js';
+import { resetSessionMessageHops } from '../services/SessionMessagingService.js';
 import { deliveredMessage, deliveryMarks, DeliveryQueue, deliveryRequestOf, REFLECTION_NOTE, sessionMessageNote, type DeliveryRequest, type QueuedMessage } from './delivery-queue.js';
 import { EventJournal } from './event-journal.js';
 import type { McpConnection } from './mcp-attach.js';
@@ -875,6 +876,9 @@ export class ChatSession extends Session {
       throw new Error('Message content must be a non-empty string, or carry an attachment.');
     }
     const request = deliveryRequestOf(options);
+    // The user (or a reflection chat) is speaking: whatever chain of
+    // session-to-session messages reached this chat before is over.
+    if (request?.from !== 'session') resetSessionMessageHops(this.id);
     const busy = this._status === 'running' || this._status === 'waiting-input';
     // A busy chat takes a message to queue or steer; an idle one with messages
     // still waiting queues it behind them, so they go in the order sent.

@@ -26,6 +26,7 @@ import {
   CLAUDE_GOAL_CLEAR, claudeGoalFromStatus, claudeTranscriptPath, CODEX_GOAL_STATUS, codexGoalFromThread,
   codexGoalRequest, goalCheckReason, goalCommand, isGoalCommand, parseGoalCommand, readClaudeGoalStatus, type CodexThreadGoal,
 } from './coding-goal.js';
+import { resetSessionMessageHops } from '../services/SessionMessagingService.js';
 import { deliveredMessage, deliveryMarks, DeliveryQueue, deliveryRequestOf, REFLECTION_NOTE, sessionMessageNote, type DeliveryRequest, type PendingDelivery, type QueuedMessage } from './delivery-queue.js';
 import { EventJournal, SESSION_MEMORY_BYTES, SESSION_MEMORY_EVENTS } from './event-journal.js';
 import { PendingInput, type InputAnswer } from './pending-input.js';
@@ -308,6 +309,9 @@ export class CodingSession extends Session {
       return this.setGoal(parseGoalCommand(content)).then(() => {});
     }
     const request = deliveryRequestOf(options);
+    // The user (or a reflection chat) is speaking: whatever chain of
+    // session-to-session messages reached this chat before is over.
+    if (request?.from !== 'session') resetSessionMessageHops(this.id);
     if (request && this.active && !this.live?.idle) return this.deliver(content, request);
     if (request?.from === 'reflection') {
       return this.startMessage(content, undefined, { delivered: { from: 'reflection' }, note: REFLECTION_NOTE });

@@ -5,7 +5,7 @@ import * as path from "path";
 
 import { MCPClientWrapper, OpenAILLMExecutor, PersonaExecutorFactory } from "@syndatis-agent/core/classes";
 import { initializeOpenTelemetry } from "@syndatis-agent/core/lib/LangfuseInstrumentation";
-import { closeKnowledgeBase, FileService, RoundRobinHardwareQueue, setArtifactLinkProvider, setDeliverableLinkProvider, setDiskRootsSource, setHardwareQueueProvider, setSessionHistoryProvider } from "@syndatis-agent/core/services";
+import { closeKnowledgeBase, FileService, getWorkspaceRegistry, RoundRobinHardwareQueue, setArtifactLinkProvider, setDeliverableLinkProvider, setDiskRootsSource, setHardwareQueueProvider, setSessionHistoryProvider } from "@syndatis-agent/core/services";
 import { recoverHardwareScopes } from "@syndatis-agent/core/services/hardware-workload";
 import type { ConnectionConfig } from "@syndatis-agent/core/types/connection";
 import { registerHarnessProvider } from "@syndatis-agent/harness";
@@ -32,6 +32,7 @@ import { knowledgeMcpBridge } from "../services/KnowledgeMcpBridge.js";
 import { resumeAfterRestart } from "../services/restart-resume.js";
 import { ServerRestart, adoptRestartSupervisor, adoptSystemdInvocation, awaitRestartHandoff } from "../services/ServerRestart.js";
 import { SessionHistoryService } from "../services/SessionHistoryService.js";
+import { registerSessionMessaging, type MessagingSession } from "../services/SessionMessagingService.js";
 import { SessionStore } from "../services/SessionStore.js";
 import { TodoService } from "../services/TodoService.js";
 import { WorkflowManager } from "../services/WorkflowManager.js";
@@ -279,6 +280,15 @@ export const initializeServer = async (
   // Claude Code and Codex through the knowledge MCP bridge.
   setSessionHistoryProvider(new SessionHistoryService(sessionManager, chatHistoryStore));
   // Claude Code and Codex sessions start each other through the knowledge bridge.
+  // One session writes to another (session_send_message): the delivery, the
+  // project restriction and the hop ledger all live in the service.
+  registerSessionMessaging({
+    getSession: (id) => sessionManager.getSession(id) as unknown as MessagingSession | null,
+    getOrResumeSession: async (id) => (await sessionManager.getOrResumeSession(id)) as unknown as MessagingSession | null,
+    sessionIdForExecution: (id) => sessionManager.sessionIdForExecution(id),
+    dashboard: sessionManager.dashboard,
+    project: (id) => getWorkspaceRegistry().getProject(id),
+  });
   setCodingDelegator(sessionManager.codingDelegator);
   setPersonaDelegator(sessionManager.personaDelegator);
   // The shared hardware-resource queue (gpu/cpu/disk): one round-robin

@@ -964,6 +964,21 @@ export class SessionManager {
   }
 
   /**
+   * The session a workflow execution belongs to. A workflow state's tools run
+   * under the execution id (`runWithSessionContext`), while the session the
+   * rest of the server knows is the one `/api/agent-sessions/:id` addresses.
+   */
+  sessionIdForExecution(executionId: string): string | null {
+    for (const [id, run] of this.workflowRuns) {
+      if (run.executionId === executionId) return id;
+    }
+    for (const [id, session] of this.sessions) {
+      if (session instanceof WorkflowSession && session.executionId === executionId) return id;
+    }
+    return null;
+  }
+
+  /**
    * Async variant that falls back to `resumeChatSession` or
    * `resumeWorkflowSession` when the id isn't live in this process.
    *
