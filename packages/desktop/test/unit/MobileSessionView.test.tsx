@@ -399,7 +399,7 @@ describe('MobileSessionView', () => {
       push('message_queued', { id: 'q2', content: 'Keep the old API.', mode: 'steer', at: '2026-11-24T10:00:01Z', from: 'reflection', cancellable: false });
     });
     const items = screen.getAllByTestId('m-queued-item');
-    expect(items.map((i) => i.textContent)).toEqual(['queuedAlso run the linter.×', 'steerfrom reflectionKeep the old API.sent']);
+    expect(items.map((i) => i.textContent)).toEqual(['queuedAlso run the linter.×', 'steerfrom Reflection chatKeep the old API.sent']);
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Take back: Also run the linter.' }));
     });
@@ -410,7 +410,7 @@ describe('MobileSessionView', () => {
       push('message_user', { content: 'Keep the old API.', queueId: 'q2', delivery: 'steer', from: 'reflection' });
     });
     expect(screen.queryByTestId('m-queued')).toBeNull();
-    expect(screen.getByTestId('m-user-delivery').textContent).toBe('from reflectionsteered in');
+    expect(screen.getByTestId('m-user-delivery').textContent).toBe('from Reflection chatsteered in');
   });
 
   it('opens at the last turns and loads the earlier ones above them on request', async () => {

@@ -3,12 +3,12 @@
  * the call (from the session context), never as a sender the model names, and
  * it passes a refusal back word for word.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import { runWithSessionContext } from '../../src/lib/session-context.js';
-import { createSessionMessagingPlugin, createSessionMessagingTools, SESSION_SEND_MESSAGE_TOOL_NAME } from '../../src/plugins/builtin/session-messaging/index.js';
-import { readOnlyRunTools } from '../../src/plugins/builtin/read-only.js';
 import { BUILTIN_PLUGIN_FACTORIES } from '../../src/plugins/builtin/index.js';
+import { readOnlyRunTools } from '../../src/plugins/builtin/read-only.js';
+import { createSessionMessagingPlugin, createSessionMessagingTools, SESSION_SEND_MESSAGE_TOOL_NAME } from '../../src/plugins/builtin/session-messaging/index.js';
 import {
   setSessionMessagingProvider,
   SESSION_MESSAGING_UNAVAILABLE,

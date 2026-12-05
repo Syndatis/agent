@@ -57,7 +57,7 @@ describe('queuedStripHtml', () => {
       { id: 'q2', content: 'Use the new API', mode: 'steer', at: '', from: 'reflection', attachments: 2, cancellable: false },
     ]);
     const items = [...strip.querySelectorAll('.queued-item')];
-    expect(items.map((i) => i.textContent)).toEqual(['queuedAlso check <the> tests✕', 'steerfrom reflectionUse the new API+2 filessent']);
+    expect(items.map((i) => i.textContent)).toEqual(['queuedAlso check <the> tests✕', 'steerfrom Reflection chatUse the new API+2 filessent']);
     expect(items[0].querySelector('[data-queued-cancel]')?.getAttribute('data-queued-cancel')).toBe('q1');
     // Claude Code holds what it was given: nothing to take back.
     expect(items[1].querySelector('[data-queued-cancel]')).toBeNull();
@@ -68,7 +68,11 @@ describe('deliveryBadgesHtml', () => {
   const user = (extra: Record<string, unknown>) => ({ kind: 'user' as const, id: 'u', ts: '', content: 'x', ...extra });
 
   it('marks a steered, a queued and a reflection’s message, and leaves an ordinary one alone', () => {
-    expect(deliveryBadgesHtml(user({ delivery: 'steer', from: 'reflection' }))).toContain('from reflection');
+    expect(deliveryBadgesHtml(user({ delivery: 'steer', from: 'reflection' }))).toContain('from Reflection chat');
+    // A message from another session names it, and is never called the user's.
+    const fromSession = deliveryBadgesHtml(user({ delivery: 'queue', from: 'session', fromSessionId: 'sess-abc' }));
+    expect(fromSession).toContain('sess-abc');
+    expect(fromSession).not.toMatch(/\byou\b/i);
     expect(deliveryBadgesHtml(user({ delivery: 'steer' }))).toContain('steered in');
     expect(deliveryBadgesHtml(user({ delivery: 'queue' }))).toContain('sent from queue');
     expect(deliveryBadgesHtml(user({}))).toBe('');

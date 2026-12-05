@@ -98,6 +98,10 @@
 <p>The bell beside <strong>New Chat</strong> collects chats and workflow runs that finished or failed while you were elsewhere. It leaves out subagents, coordinators and maintenance runs, and a turn that you stopped or a pause interrupted. If you allow browser notifications, it also raises one while the tab is in the background. The VS Code extension raises its own notification with an <strong>Open</strong> button.</p>
 <figure><a href="assets/img/notifications.webp"><img src="assets/img/notifications.webp" alt="The notification panel open under the bell, listing finished chats and workflow runs with their projects and times." width="760" height="560" loading="lazy" decoding="async"></a><figcaption>Finished work collects under the bell until you open or dismiss it.</figcaption></figure>
 
+<h2 id="messaging">Restricted projects</h2>
+<p>A project's panel has a <strong>Restricted</strong> switch. With it on, sessions filed under that project may message only sessions of that same project; anything else is refused with the project's name in the reason. A session elsewhere can still write into a restricted project, and its message shows there as coming from that session, so nothing arrives unseen.</p>
+<p>The switch takes effect on the next send — the flag is read each time, not cached. Nothing else about the project changes: its knowledge, tasks, TODO lists and sessions work as before. See <a href="chats.html#session-messages">Chats</a> for the tool itself.</p>
+
 <h2 id="todo">TODO plans</h2>
 <p>One TODO store serves everything that plans: native chats, personas, workflow states and, through the knowledge bridge, the coding agents. The tools are the same everywhere: <code>todo_list</code>, <code>todo_add</code> and <code>todo_update</code>. Items have a title, details, a "done when", notes, an outcome, a parent, prerequisites and a status (new, planned, in progress, postponed, finished, cancelled, rejected and a few more). Claude Code's and Codex's own planners are switched off for runs that have a list, so there is only one plan.</p>
 <ul>

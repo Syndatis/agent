@@ -6,8 +6,8 @@
 import { describe, expect, it } from 'vitest';
 
 import { getAbilityRegistry } from '../../src/abilities/AbilityRegistry.js';
-import { NativePluginLoader } from '../../src/plugins/NativePluginLoader.js';
 import { BUILTIN_PLUGIN_FACTORIES } from '../../src/plugins/builtin/index.js';
+import { NativePluginLoader } from '../../src/plugins/NativePluginLoader.js';
 
 const loader = new NativePluginLoader();
 

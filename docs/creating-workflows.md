@@ -24,7 +24,9 @@ There are eight state types:
 ### 1. SimpleTask
 The most common state: the LLM performs a task with a set of allowed tools (abilities).
 - `prompt`: Instructions for the LLM. Supports `${paramName}` substitution and `${...}` expressions.
-- `abilities`: List of tool categories (e.g., `file:read`, `shell:exec`).
+- `abilities`: List of tool categories (e.g., `file:read`, `shell:exec`, `session:message`).
+  `session:message` gives the state `session_send_message`, which writes to another
+  session by id (see [cross-session-messaging.md](cross-session-messaging.md)).
 - `transitions`: List of possible next states, visible to the LLM as tools.
 
 ### 2. Decision

@@ -139,6 +139,16 @@
 </ul>
 <p>A stopped chat takes no goal reminders until you send it a message.</p>
 
+<h2 id="session-messages">Message another session</h2>
+<p>A session can write to another one by id, in its own project or another: <code>session_send_message</code> with the target's id and the text. The message arrives as if it had been typed while that session was busy — <code>queue</code> delivers it when it comes to rest and <code>steer</code> puts it into the turn it is running now — and an idle session starts a turn with it.</p>
+<ul>
+<li><strong>The receiver knows who wrote it.</strong> Its transcript marks the message <em>from Session &lt;id&gt;</em> — never as yours — and its model reads a note naming that id, which is what it answers with.</li>
+<li><strong>The sender cannot be faked.</strong> The tool has no sender field: the server uses the session that called it, whether that is a chat, a workflow state or a coding agent reaching through the knowledge bridge.</li>
+<li><strong>Restricted projects.</strong> A project can be marked restricted (see <a href="projects.html#messaging">Projects</a>): its sessions may write only to sessions of that project.</li>
+<li><strong>No runaway conversations.</strong> A message that has been passed between four sessions is refused, the same text already waiting is not sent twice, and a session's own refusal (a workflow run, a chat waiting on a question) comes back unchanged.</li>
+</ul>
+<p>Read-only runs do not get the tool. The full rules are in <a href="reference.html">the repository's</a> <code>docs/cross-session-messaging.md</code>.</p>
+
 <h2 id="questions">Questions from the agent</h2>
 <p>Sometimes a session has to wait for you. It then shows a question with buttons, and its status reads <em>waiting for input</em> (the dashboard counts it under "need input"):</p>
 <ul>

@@ -222,7 +222,8 @@ write).
 
 - **Native plugins** (`core/src/plugins/builtin/`): file system, shell, code
   structure, web access, knowledge base, TODO, rules, deliverables, artifacts,
-  subagents, ad-hoc workflows, hardware queue, disk cleanup, project notes.
+  subagents, ad-hoc workflows, hardware queue, disk cleanup, project notes,
+  session messaging.
   Each tool says whether it is `readOnly`.
 - **MCP servers** are configured in `~/.synagent/mcp.json` (there is none in the
   repository): `stdio`, `http` (Streamable HTTP) or `sse`, with an `abilities`
@@ -236,6 +237,12 @@ write).
   to an executor.
 
 ### Sessions and the event stream
+
+Sessions can write to one another: `session_send_message` (ability
+`session:message`) delivers a message to another session by id through the same
+queue/steer machinery, marked in the receiver's transcript as coming from the
+sender's id. A project can be `restricted`, which keeps its sessions writing
+inside it; see `docs/cross-session-messaging.md`.
 
 The server keeps one `Session` per chat, workflow run, coding session,
 self-improvement run or workflow editor (`server/src/sessions/`), managed by
