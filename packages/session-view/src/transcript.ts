@@ -56,8 +56,15 @@ export type Entry =
       kind: 'user'; id: string; ts: string; content: string; pending?: boolean; images?: SessionAttachment[]; audio?: SessionAttachment[];
       /** Sent while the session was busy: delivered when it came to rest (queue) or into the running turn (steer). */
       delivery?: DeliveryMode;
-      /** Sent by a reflection chat for the user (a nudge), not typed here. */
-      from?: 'reflection';
+      /**
+       * Who the bubble really came from: a reflection chat nudging this session
+       * for the user, or another session that messaged it. Absent means the user.
+       */
+      from?: 'reflection' | 'session';
+      /** The sending session, for a message between sessions (`from: 'session'`). */
+      fromSessionId?: string;
+      /** How many session-to-session sends it took to reach this one. */
+      hops?: number;
     }
   | {
       kind: 'assistant';
@@ -163,14 +170,29 @@ export interface TokenUsage {
  */
 export type DeliveryMode = 'queue' | 'steer';
 
+/**
+ * Who a message came from, as a person reading the transcript sees it: the
+ * sending session's id, a reflection chat, or nothing at all when the user
+ * wrote it. It never says "You": renderers keep that word for the user.
+ */
+export function senderLabel(from: 'user' | 'reflection' | 'session' | undefined, fromSessionId?: string): string | undefined {
+  if (from === 'session') return fromSessionId ? `Session ${fromSessionId}` : 'Another session';
+  if (from === 'reflection') return 'Reflection chat';
+  return undefined;
+}
+
 /** A message the session accepted while busy and has not delivered yet. */
 export interface QueuedMessage {
   id: string;
   content: string;
   mode: DeliveryMode;
   at: string;
-  /** A reflection chat's nudge rather than the user's own message. */
-  from?: 'user' | 'reflection';
+  /** A reflection chat's nudge or another session's message, not the user's own. */
+  from?: 'user' | 'reflection' | 'session';
+  /** The sending session, for a message between sessions (`from: 'session'`). */
+  fromSessionId?: string;
+  /** How many session-to-session sends it took to reach this one. */
+  hops?: number;
   /** Files attached to it (a queued message only). */
   attachments?: number;
   /** False where the CLI already holds it (Claude Code): it can no longer be taken back. */
@@ -350,7 +372,15 @@ function queuedMessageOf(value: unknown): QueuedMessage | undefined {
   return {
     id: d.id, content: d.content, mode: d.mode === 'steer' ? 'steer' : 'queue',
     at: typeof d.at === 'string' ? d.at : new Date().toISOString(),
-    ...(d.from === 'reflection' || d.from === 'user' ? { from: d.from } : {}),
+    // A session-origin entry without a sender names nobody, so it is not
+    // trusted: a stored or hostile payload must not claim an unnamed origin.
+    ...(d.from === 'session' && typeof d.fromSessionId === 'string' && d.fromSessionId
+      ? {
+          from: 'session' as const,
+          fromSessionId: d.fromSessionId,
+          ...(typeof d.hops === 'number' && d.hops > 0 ? { hops: d.hops } : {}),
+        }
+      : d.from === 'reflection' || d.from === 'user' ? { from: d.from } : {}),
     ...(typeof d.attachments === 'number' && d.attachments > 0 ? { attachments: d.attachments } : {}),
     ...(d.cancellable === false ? { cancellable: false } : {}),
   };
@@ -597,7 +627,16 @@ export function applyEvent(state: ViewState, event: SessionEventLike): ViewState
       // nothing else says so (a turn started elsewhere, a queued message).
       if (state.status !== 'waiting-input') state.status = 'running';
       const delivery: DeliveryMode | undefined = data.delivery === 'queue' || data.delivery === 'steer' ? data.delivery : undefined;
-      const marks = { ...(delivery ? { delivery } : {}), ...(data.from === 'reflection' ? { from: 'reflection' as const } : {}) };
+      const fromSessionId = optStr(data.fromSessionId);
+      const marks = {
+        ...(delivery ? { delivery } : {}),
+        ...(data.from === 'session' && fromSessionId
+          ? {
+              from: 'session' as const, fromSessionId,
+              ...(typeof data.hops === 'number' && data.hops > 0 ? { hops: data.hops } : {}),
+            }
+          : data.from === 'reflection' ? { from: 'reflection' as const } : {}),
+      };
       // Settle the optimistic echo we appended when the user hit send. The
       // match includes the attachment counts: two identical captions must
       // not settle each other's echo.

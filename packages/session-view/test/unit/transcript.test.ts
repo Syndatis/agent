@@ -961,3 +961,65 @@ describe('helpers for renderers', () => {
     expect(isCodingProvider('openai')).toBe(false);
   });
 });
+
+describe('a message from another session', () => {
+  it('reads from=session and the sender id off a queued message', () => {
+    let state = seedFromSnapshot(snapshot({ status: 'running' }));
+    state = applyEvent(state, {
+      type: 'message_queued',
+      data: { id: 'q1', content: 'please check the parser', mode: 'steer', at: '2026-12-05T10:00:00Z', from: 'session', fromSessionId: 'sess-abc', hops: 1 },
+    } as SessionEventLike);
+    expect(state.queued).toHaveLength(1);
+    expect(state.queued[0]).toMatchObject({ from: 'session', fromSessionId: 'sess-abc', hops: 1 });
+  });
+
+  it('ignores a from=session queue entry that names no sender', () => {
+    let state = seedFromSnapshot(snapshot({ status: 'running' }));
+    state = applyEvent(state, {
+      type: 'message_queued',
+      data: { id: 'q1', content: 'x', mode: 'queue', at: '2026-12-05T10:00:00Z', from: 'session' },
+    } as SessionEventLike);
+    expect(state.queued[0]).not.toHaveProperty('from');
+  });
+
+  it('keeps a stored queued message with no from as the user\'s', () => {
+    let state = seedFromSnapshot(snapshot({ status: 'running' }));
+    state = applyEvent(state, {
+      type: 'message_queued',
+      data: { id: 'q1', content: 'typed by hand', mode: 'queue', at: '2026-12-05T10:00:00Z' },
+    } as SessionEventLike);
+    expect(state.queued[0]).not.toHaveProperty('from');
+  });
+
+  it('marks the delivered bubble with the sender, and its steered text is not the user\'s', () => {
+    let state = seedFromSnapshot(snapshot({ status: 'running' }));
+    state = applyEvent(state, {
+      type: 'message_user',
+      data: { content: 'please check the parser', timestamp: '2026-12-05T10:00:01Z', queueId: 'q1', delivery: 'steer', from: 'session', fromSessionId: 'sess-abc', hops: 2 },
+    } as SessionEventLike);
+    const users = visibleEntries(state).filter((entry) => entry.kind === 'user') as Array<Extract<Entry, { kind: 'user' }>>;
+    expect(users).toHaveLength(1);
+    expect(users[0]).toMatchObject({ from: 'session', fromSessionId: 'sess-abc', hops: 2, delivery: 'steer' });
+  });
+
+  it('keeps a user message with no origin exactly as it was', () => {
+    let state = seedFromSnapshot(snapshot({ status: 'idle' }));
+    state = applyEvent(state, { type: 'message_user', data: { content: 'hi', timestamp: '2026-12-05T10:00:02Z' } } as SessionEventLike);
+    const users = visibleEntries(state).filter((entry) => entry.kind === 'user');
+    expect(users[0]).not.toHaveProperty('from');
+  });
+
+  it('restores a session-sent message\'s sender across replay_window and replay_complete', () => {
+    const events: SessionEventLike[] = [
+      { type: 'message_queued', data: { id: 'q1', content: 'check the parser', mode: 'queue', at: '2026-12-05T10:00:00Z', from: 'session', fromSessionId: 'sess-abc', hops: 1 } },
+      { type: 'replay_window', data: { fromSeq: 3 } },
+      { type: 'message_user', data: { content: 'check the parser', timestamp: '2026-12-05T10:00:05Z', queueId: 'q1', delivery: 'queue', from: 'session', fromSessionId: 'sess-abc', hops: 1 } },
+      { type: 'replay_complete', data: { status: 'idle' } },
+    ];
+    const state = replay(seedFromSnapshot(snapshot({ status: 'running' })), events);
+    expect(state.queued).toHaveLength(0);
+    const users = visibleEntries(state).filter((entry) => entry.kind === 'user') as Array<Extract<Entry, { kind: 'user' }>>;
+    expect(users).toHaveLength(1);
+    expect(users[0]).toMatchObject({ content: 'check the parser', from: 'session', fromSessionId: 'sess-abc', hops: 1 });
+  });
+});
