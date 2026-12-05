@@ -90,8 +90,9 @@ overrides:
   # minimatch 11.
   'rimraf@5>glob': 14.0.6
   # GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4, GHSA-hqmv-qgp3-jx75: fixed in
-  # 11.0.8; the only minimatch 11 is glob 14's.
-  'minimatch@>=11.0.0 <11.0.8': 11.0.9
+  # 11.0.8, and GHSA-3924-r96c-gp9w (a shared matcher cache keyed by
+  # prototype) in 11.0.10. The only minimatch 11 is glob 14's.
+  'minimatch@>=11.0.0 <11.0.10': 11.0.10
   # GHSA-ghv9-86vm-4v8m (critical: command injection on Windows when spawning
   # batch files), fixed in 7.1.0; 7.1.1 fixes a second one (GHSA-w3gc-668g-rf8f)
   # and 7.1.2 a regression. Through the MCP SDK and the OpenCode SDK.
@@ -149,10 +150,12 @@ onlyBuiltDependencies:
 
 minimumReleaseAgeExclude:
   # Security fixes newer than the release-age window: cross-spawn 7.1.2
-  # (GHSA-ghv9-86vm-4v8m, GHSA-w3gc-668g-rf8f) and tar 8.0.5 (the node-tar
-  # advisories, fixed from 8.0.2). Drop them once they are old enough.
+  # (GHSA-ghv9-86vm-4v8m, GHSA-w3gc-668g-rf8f), tar 8.0.5 (the node-tar
+  # advisories, fixed from 8.0.2) and minimatch 11.0.10
+  # (GHSA-3924-r96c-gp9w). Drop them once they are old enough.
   - cross-spawn@7.1.2
   - tar@8.0.5
+  - minimatch@11.0.10
   - '@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.322'
   - '@anthropic-ai/claude-agent-sdk-darwin-x64@0.3.322'
   - '@anthropic-ai/claude-agent-sdk-linux-arm64-musl@0.3.322'
