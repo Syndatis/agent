@@ -393,7 +393,7 @@ id or name), `directory`, `title` and `todo`.
 A persona run is part of the calling session, not a session of its own:
 
 - Its steps are a box in the caller's transcript, it works in the caller's TODO
-  (an assignment element, confined to it), and it stops when the caller is
+  (an assignment element, which its own new work nests under), and it stops when the caller is
   stopped or `persona_stop` is called. It does not survive a server restart; a
   finished run's result is kept 30 minutes.
 - Its native tool calls pass the same permission gate as a native chat's (packs,

@@ -3,11 +3,12 @@
  * the tool belongs to the session, not to a checkout, so a plain chat has it
  * without anyone ticking a box. The permission packs still govern the call.
  */
-import { ConnectionService } from '@syndatis-agent/core/services';
 
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+import { ConnectionService } from '@syndatis-agent/core/services';
 
 import { ChatHistoryStore } from '../../../src/services/ChatHistoryStore.js';
 import { SessionManager } from '../../../src/sessions/SessionManager.js';

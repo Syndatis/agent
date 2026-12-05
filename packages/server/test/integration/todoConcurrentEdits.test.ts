@@ -1,16 +1,17 @@
 /**
  * Concurrent edits and what clients see of them.
  *
- * Three delegates, each confined to its own element of one list, write at the
- * same time through the three doors the tools have: in process (as a persona
- * subagent does), and twice over the MCP bridge (as Claude Code and Codex
- * do). Two clients follow the list over REST and the invalidation stream.
+ * Three delegates, each working in its own element of one shared list and free
+ * to note the rest of it, write at the same time through the three doors the
+ * tools have: in process (as a persona subagent does), and twice over the MCP
+ * bridge (as Claude Code and Codex do). Two clients follow the list over REST
+ * and the invalidation stream.
  * Then everything that holds state in memory is stopped and started again on
  * the same files.
  *
- * Asserted: no write lands in another delegate's element or another list, no
- * acknowledged write is lost, and REST equals what both clients hold, before
- * and after the restart.
+ * Asserted: nothing a delegate adds lands outside its own element, nothing it
+ * writes reaches another list, no acknowledged write is lost, and REST equals
+ * what both clients hold, before and after the restart.
  */
 import {
   assignDelegate, createHostedTodoTools, runWithTodoRun, topLevelTodoRun, type TodoElement, type TodoRun,
@@ -81,9 +82,10 @@ async function work(worker: Worker, others: Worker[], phase: string): Promise<vo
     await write('todo_update', { receipt: `${tag}-note-${i}`, changes: [{ ref: title, status: 'in_progress', note: `Looking at ${title}.` }] });
     if (i % 4 === 0) {
       const other = others[i % others.length];
-      // Another delegate's element, the caller's own element, a root of its own, another list: all refused.
-      await write('todo_update', { receipt: `${tag}-trespass-${i}`, changes: [{ ref: `Rework the ${other.name}`, note: `${worker.name} was here.` }] }, true);
-      await write('todo_update', { receipt: `${tag}-shared-${i}`, changes: [{ ref: 'Keep the release notes', status: 'finished' }] }, true);
+      // The caller's plan is the work: another delegate's element and the
+      // caller's own take a note. A root of its own and another list do not.
+      await write('todo_update', { receipt: `${tag}-trespass-${i}`, changes: [{ ref: `Rework the ${other.name}`, note: `${worker.name} was here.` }] });
+      await write('todo_update', { receipt: `${tag}-shared-${i}`, changes: [{ ref: 'Keep the release notes', note: `${worker.name} added what the notes need (${phase}).` }] });
       await write('todo_add', { receipt: `${tag}-root-${i}`, items: [{ title: `A root for ${worker.name} ${phase} ${i}`, parent: null }] }, true);
       await write('todo_add', { list: 'session:another-root', receipt: `${tag}-list-${i}`, items: [{ title: `Elsewhere for ${worker.name} ${i}` }] }, true);
     }
@@ -165,34 +167,39 @@ test('three delegates write at once, each inside its own element; two clients an
     // Every element a write was acknowledged for is on file.
     const ids = new Set(list.elements.map((e) => e.id));
     for (const ack of acknowledged) for (const id of [...ack.added, ...ack.changed]) expect(ids.has(id), `${ack.worker} rev ${ack.rev}: ${id}`).toBe(true);
-    // Confinement: what a delegate wrote is inside its own element, and nothing of it is anywhere else.
+    // What a delegate added is inside its own element; what it noted may be any
+    // element of its caller's list, which is what the wider rule allows.
     for (const worker of team) {
       const own = subtree(list.elements, worker.element);
       const ownIds = new Set(own.map((e) => e.id));
       for (const element of list.elements) {
-        const mine = element.createdBy.runId === worker.run.actor.runId || element.notes.some((n) => n.by.runId === worker.run.actor.runId);
-        if (mine) expect(ownIds.has(element.id), `${worker.name} wrote "${element.title}"`).toBe(true);
+        const created = element.createdBy.runId === worker.run.actor.runId;
+        if (created) expect(ownIds.has(element.id), `${worker.name} created "${element.title}"`).toBe(true);
       }
       expect(own.filter((e) => e.id !== worker.element).every((e) => e.createdBy.runId === worker.run.actor.runId)).toBe(true);
       expect(own.filter((e) => e.id !== worker.element && e.status === 'finished').length).toBeGreaterThanOrEqual(ROUNDS);
     }
+    // The caller's own element took every delegate's note, and no delegate may
+    // finish it: its status is still the caller's to set.
     const shared = list.elements.find((e) => e.title === 'Keep the release notes')!;
-    expect(shared).toMatchObject({ status: 'new', notes: [] });
+    expect(shared.status).toBe('new');
+    expect(shared.notes.length).toBeGreaterThan(0);
     expect(list.elements.filter((e) => e.parent === null).map((e) => e.title).sort()).toEqual(['Keep the release notes', ...NAMES.map((n) => `Rework the ${n}`)].sort());
     // Nothing reached another list.
     expect((await store.read('session:another-root')).rev).toBe(0);
     return list;
   };
 
-  // Per delegate and phase: 1 start + ROUNDS × (add, note, finish) acknowledged; 4 refusals on every 4th round.
-  const acksPerPhase = NAMES.length * (1 + ROUNDS * 3);
-  const refusalsPerPhase = NAMES.length * Math.ceil(ROUNDS / 4) * 4;
+  // Per delegate and phase: 1 start + ROUNDS × (add, note, finish), plus the
+  // trespass note and the caller's own element on every 4th round; of the four
+  // writes there, the root add and the other list are refused.
+  const blocksPerPhase = Math.ceil(ROUNDS / 4);
+  const acksPerPhase = NAMES.length * (1 + ROUNDS * 3 + blocksPerPhase * 2);
+  const refusalsPerPhase = NAMES.length * blocksPerPhase * 2;
   await check(acksPerPhase);
   expect(refused).toHaveLength(refusalsPerPhase);
-  expect(refused.filter((r) => /Outside delegate subtree: "Rework the/.test(r.error))).toHaveLength(refusalsPerPhase / 4);
-  expect(refused.filter((r) => /Outside delegate subtree: "Keep the release notes"/.test(r.error))).toHaveLength(refusalsPerPhase / 4);
-  expect(refused.filter((r) => /cannot add a root/.test(r.error))).toHaveLength(refusalsPerPhase / 4);
-  expect(refused.filter((r) => /outside the writable scope/.test(r.error))).toHaveLength(refusalsPerPhase / 4);
+  expect(refused.filter((r) => /cannot add a root/.test(r.error))).toHaveLength(refusalsPerPhase / 2);
+  expect(refused.filter((r) => /outside the writable scope/.test(r.error))).toHaveLength(refusalsPerPhase / 2);
 
   // Each delegate retried one write exactly; none of the retries wrote.
   expect(retries).toHaveLength(NAMES.length);

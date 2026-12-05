@@ -101,7 +101,8 @@ describe('a native chat delegating to a persona', () => {
     expect(lastResult(persona[1]).outline).toContain('blocked: waits for Build the panel');
     expect(lastResult(persona[3])).toMatchObject({ ok: true });
     expect(errorsOf(lastResult(persona[4]))).toMatch(/"Check the hide button" is blocked by Add the hide button/);
-    expect(errorsOf(lastResult(persona[5]))).toMatch(/Outside delegate subtree: "Review the panel"/);
+    // Outside its own element, and writable: the caller's plan is the work.
+    expect(lastResult(persona[5])).toMatchObject({ ok: true });
     expect(lastResult(persona[6])).toMatchObject({ ok: true });
 
     // What is on file.
@@ -117,7 +118,8 @@ describe('a native chat delegating to a persona', () => {
     const personaActor = (await byTitle('Add the hide button')).createdBy;
     expect(personaActor).toMatchObject({ kind: 'agent', id: 'persona:builder', label: 'Builder' });
     expect(personaActor.runId).toBeTruthy();
-    expect((await byTitle('Review the panel')).notes.every((n) => n.by.runId !== personaActor.runId)).toBe(true);
+    // The persona noted the sibling work it did not own — which it may now do.
+    expect((await byTitle('Review the panel')).notes.some((n) => n.by.runId === personaActor.runId)).toBe(true);
     expect((await byTitle('Review the panel')).owner).toMatchObject({ id: chat, label: 'Chat' });
     // Its binding: one run, one assignment, written before it started.
     const binding = await (await fx.todos.store()).binding(personaActor.runId!);
@@ -136,7 +138,7 @@ describe('a native chat delegating to a persona', () => {
 });
 
 describe('a Claude Code run', () => {
-  test('gets the tools always loaded, the short protocol and its element, and is confined to it', async () => {
+  test('gets the tools always loaded, the short protocol and its element, and writes the whole list', async () => {
     const seen: Record<string, any> = {};
     fx.claude = async (_run, _lease, client) => {
       seen.list = await client.call('todo_list', {});
@@ -144,7 +146,9 @@ describe('a Claude Code run', () => {
       seen.add = await client.call('todo_add', { receipt: 'cc-add', items: [{ title: 'Map the old entry points' }, { title: 'Switch the callers over', requires: ['Map the old entry points'] }] });
       seen.early = await client.call('todo_update', { receipt: 'cc-early', changes: [{ ref: 'Switch the callers over', status: 'in_progress' }] });
       seen.note = await client.call('todo_update', { receipt: 'cc-note', changes: [{ ref: 'Map the old entry points', note: 'Three entry points; one is unused.' }] });
-      seen.outside = await client.call('todo_update', { receipt: 'cc-outside', changes: [{ ref: 'Review the panel', status: 'finished' }] });
+      // Another element of the caller's plan: a note is its to write, the status is Chat's while it holds it.
+      seen.outside = await client.call('todo_update', { receipt: 'cc-outside', changes: [{ ref: 'Review the panel', note: 'The decoder is ported; the review can start.' }] });
+      seen.owned = await client.call('todo_update', { receipt: 'cc-owned', changes: [{ ref: 'Review the panel', status: 'finished' }] });
       seen.root = await client.call('todo_add', { receipt: 'cc-root', items: [{ title: 'Slip in a root element', parent: null }] });
       seen.otherList = await client.call('todo_add', { list: 'session:someone-else', receipt: 'cc-list', items: [{ title: 'Write to another list' }] });
       seen.done = await client.call('todo_update', { receipt: 'cc-done', changes: [
@@ -191,8 +195,11 @@ describe('a Claude Code run', () => {
     for (const ok of ['start', 'add', 'note', 'done']) expect(seen[ok], ok).toMatchObject({ isError: false, json: { ok: true } });
     expect(seen.early.isError).toBe(true);
     expect(errorsOf(seen.early.json)).toMatch(/"Switch the callers over" is blocked by Map the old entry points/);
-    expect(errorsOf(seen.outside.json)).toMatch(/Outside delegate subtree: "Review the panel"/);
-    expect(errorsOf(seen.root.json)).toMatch(/Outside delegate subtree: cannot add a root/);
+    // A parent element outside its own is writable; a root of its own is not.
+    expect(seen.outside).toMatchObject({ isError: false, json: { ok: true } });
+    // An element another agent holds keeps its authority: the status is refused.
+    expect(errorsOf(seen.owned.json)).toMatch(/"Review the panel" is owned by Chat/);
+    expect(errorsOf(seen.root.json)).toMatch(/cannot add a root/);
     expect(errorsOf(seen.otherList.json)).toMatch(/outside the writable scope/);
 
     const port = await byTitle('Port the decoder');
@@ -260,7 +267,8 @@ describe('a Codex run', () => {
     for (const ok of [start, add, note, done]) expect(ok).toMatchObject({ isError: false, json: { ok: true } });
     expect(early.isError).toBe(true);
     expect(errorsOf(early.json)).toMatch(/"Compare against the baseline" is blocked by Record a baseline/);
-    expect(errorsOf(outside.json)).toMatch(/Outside delegate subtree: "Port the decoder"/);
+    // Outside its own element, and writable: the caller's plan is the work.
+    expect(outside).toMatchObject({ isError: false, json: { ok: true } });
 
     // No element was named for it, so one was added, titled from the delegation, and it is its own.
     const measure = await byTitle('Measure the cold start');
@@ -445,7 +453,7 @@ describe('pause and resume', () => {
     expect(developerInstructions(resumed.args)).toContain(`## TODO\n${TODO_DELEGATE_PROTOCOL}`);
     expect(resumed.stdin).not.toContain('## TODO');
     expect(resumed.results[0]).toMatchObject({ isError: false, json: { ok: true } });
-    expect(errorsOf(resumed.results[1].json)).toMatch(/Outside delegate subtree: "Tune the scheduler"/);
+    expect(resumed.results[1]).toMatchObject({ isError: false, json: { ok: true } });
     expect(resumed.results[2]).toMatchObject({ isError: false, json: { ok: true } });
     expect(await (await fx.todos.store()).binding(delegate)).toMatchObject({ list: paused, elementId: bench.id });
 

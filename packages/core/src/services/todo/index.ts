@@ -6,3 +6,4 @@ export { openTodoStore, type TodoStore, type TodoRemovalOptions, type TodoRemova
 export { createTodoTools } from './tools.js';
 export { TODO_PROTOCOL, TODO_DELEGATE_PROTOCOL, renderTodoDigest } from './prompt.js';
 export * from './host.js';
+export * from './ops.js';

@@ -22,8 +22,8 @@ export const CLAUDE_AGENT_TOOLS: ReadonlySet<string> = new Set(['Agent', 'Task']
  * Said to a subagent of a run that has the TODO. It reaches the tools through
  * its parent's lease, so whatever it writes is written as the parent.
  */
-export const SUBAGENT_TODO_LINE = `## TODO\nThe todo_* tools of the ${KNOWLEDGE_MCP_NAME} server hold the plan of the agent that started you, `
-  + 'not a plan of your own. Read it if it helps; change it only where your assignment tells you to.';
+export const SUBAGENT_TODO_LINE = `## TODO\nThe todo_* tools of the ${KNOWLEDGE_MCP_NAME} server hold the plan of the agent that started you. `
+  + 'Read it before you start, and change it as you go: you may change any element of that plan — what your work settles, what you found, what should happen next. Your own new elements go under your assignment.';
 
 /**
  * How long one assignment's guidelines, knowledge and skills may take before

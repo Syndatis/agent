@@ -17,8 +17,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Tool } from '../../classes/LLMExecutor.js';
 
 import { applyCommands, resolveElement } from './commands.js';
-import { inSubtree } from './graph.js';
 import { isClosed, validateTitle } from './model.js';
+import { DELEGATE_OPERATIONS } from './ops.js';
 import { renderTodoDigest, TODO_DELEGATE_PROTOCOL, TODO_PROTOCOL } from './prompt.js';
 import type { TodoStore } from './store.js';
 import { createTodoTools } from './tools.js';
@@ -41,7 +41,7 @@ export interface TodoHost {
 
 export const TODO_TOOL_NAMES = ['todo_list', 'todo_add', 'todo_update'] as const;
 /** Every operation a delegate may perform inside its assignment. */
-export const DELEGATE_OPERATIONS: TodoOperation[] = ['add', 'update', 'status', 'note', 'outcome', 'move', 'prerequisite'];
+
 
 let host: TodoHost | undefined;
 const runs = new AsyncLocalStorage<TodoRun>();
@@ -63,8 +63,10 @@ export function topLevelTodoRun(sessionId: string, label: string): TodoRun {
 }
 
 /**
- * A delegate's run: confined to its binding, and refused every write when it
- * has none (`requireBinding`). `assignment` is the binding's element.
+ * A delegate's run: it writes the one list it was handed — with the operations
+ * its binding holds, or the standard delegate set when it has none
+ * (`requireBinding`). `assignment` is the binding's element, which its own new
+ * work nests under.
  */
 export function delegateTodoRun(list: string, actor: { id: string; label: string; runId: string }, assignment?: string, readable?: readonly string[]): TodoRun {
     return {
@@ -75,6 +77,19 @@ export function delegateTodoRun(list: string, actor: { id: string; label: string
 }
 
 export const sessionTodoList = (sessionId: string): string => `session:${sessionId}`;
+
+/**
+ * A delegate run that reads the list it was handed and writes nothing. Used
+ * where the list is derived rather than known — a rebuilt run whose caller
+ * list was never recorded — so a broken read cannot mint a writable list
+ * nobody owns.
+ */
+export function readOnlyTodoRun(list: string, actor: { id: string; label: string; runId: string }, readable?: readonly string[]): TodoRun {
+    return {
+        scope: { defaultList: list, writableLists: [], ...(readable ? { readableLists: readable } : {}), requireBinding: true },
+        actor: { kind: 'agent', ...actor },
+    };
+}
 
 /** Mark a run alive until the returned function is called (persona subagents; sessions are the host's to report). */
 export function trackTodoRun(runId: string): () => void {
@@ -174,9 +189,6 @@ export async function assignDelegate(options: {
     const { caller, runId, label } = options;
     const list = caller.scope.defaultList;
     const run = (assignment?: string): TodoRun => delegateTodoRun(list, { id: options.actorId, label, runId }, assignment, caller.scope.readableLists);
-    if (caller.scope.requireBinding && !caller.assignment) {
-        return { run: run(), error: 'No assignment binding for the caller; cannot delegate outside an assigned subtree.' };
-    }
     if (!host) return { run: run(), error: 'No TODO store is registered.' };
     try {
         const store = await host.store();
@@ -187,13 +199,16 @@ export async function assignDelegate(options: {
             return { run: delegateTodoRun(bound.list, { id: options.actorId, label, runId }, bound.elementId, caller.scope.readableLists), ...(element ? { element: { id: element.id, title: element.title } } : {}) };
         }
         // A sub-delegate may do no more than its caller: a caller bound before an
-        // operation existed passes that narrower grant on.
-        let ops = DELEGATE_OPERATIONS;
+        // operation existed passes that narrower grant on. A caller that writes
+        // its list without a binding passes on the standard delegate set.
+        let ops: TodoOperation[] = [...DELEGATE_OPERATIONS];
         if (caller.scope.requireBinding) {
             const own = caller.actor.runId ? await store.binding(caller.actor.runId) : undefined;
-            if (!own || own.list !== list) return { run: run(), error: 'No assignment binding for the caller; cannot delegate outside an assigned subtree.' };
-            ops = DELEGATE_OPERATIONS.filter((op) => own.ops.includes(op));
-            if (!ops.length) return { run: run(), error: 'The caller\'s own binding grants no operation to pass on.' };
+            if (own && own.list !== list) return { run: run(), error: 'The caller\'s binding is for another list; it cannot delegate here.' };
+            if (own) {
+                ops = DELEGATE_OPERATIONS.filter((op) => own.ops.includes(op));
+                if (!ops.length) return { run: run(), error: 'The caller\'s own binding grants no operation to pass on.' };
+            }
         }
         const by: TodoActor = { kind: 'system', id: 'delegation', label: `${caller.actor.label} (delegation)` };
         const scope: TodoScope = { defaultList: list, writableLists: [list], requireBinding: false };
@@ -202,9 +217,8 @@ export async function assignDelegate(options: {
             let target;
             try { target = resolveElement(current.elements, options.element); }
             catch (error) { return { run: run(), error: error instanceof Error ? error.message : String(error) }; }
-            if (caller.assignment && !inSubtree(current.elements, target.id, caller.assignment)) {
-                return { run: run(), error: `"${target.title}" is outside your own assignment; delegate an element inside it.` };
-            }
+            // A caller writes its whole list, so it may bind any element of that
+            // list — the subtree rule here went with the write rule.
             if (isClosed(target.status)) return { run: run(), error: `"${target.title}" is ${target.status}; reopen it or name an open element.` };
             const result = await applyHostTodoCommands(scope, by, { list, receipt: `delegate:${runId}`, items: [{ type: 'bind', runId, ref: target.id, ops }] });
             return result.ok ? { run: run(target.id), element: { id: target.id, title: target.title } } : { run: run(), error: describe(result) };

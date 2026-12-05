@@ -1779,7 +1779,7 @@ export class SessionManager {
         await this.deleteSession(id).catch(() => {});
         return { ok: false, error: `todo: ${assigned.error ?? 'that element could not be assigned.'}` };
       }
-      if (!assigned.element) todoNotice = `No TODO element could be assigned to this run (${assigned.error ?? 'unknown reason'}): it can read the TODO, not write it.`;
+      if (!assigned.element) todoNotice = `No TODO element could be assigned to this run (${assigned.error ?? 'unknown reason'}): it works in the caller's TODO list without an element of its own, and may change the list.`;
     }
     // Unattended: its caller waits for the run to end, so a run left waiting on
     // nothing but a persistent Monitor must end rather than block it for ever.

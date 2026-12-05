@@ -132,7 +132,8 @@ export interface RunPersonaSubagentOptions {
   /**
    * The existing TODO element (id or exact title) this assignment carries
    * out. It becomes the run's assignment element; without it one is added
-   * for the run. Either way the run may write only inside that element.
+   * for the run. Either way the run writes the calling session's list: the
+   * whole plan, not only its own element.
    */
   todo?: string;
 }
@@ -343,7 +344,7 @@ export async function runPersonaSubagent(
       return { ok: false, persona: personaId, error: `todo: ${assigned.error ?? 'that element could not be assigned.'}`, turns: 0 };
     }
     todoRun = assigned.run;
-    if (!assigned.element) todoNotice = `No TODO element could be assigned to this run (${assigned.error ?? 'unknown reason'}): it can read the TODO, not write it.`;
+    if (!assigned.element) todoNotice = `No TODO element could be assigned to this run (${assigned.error ?? 'unknown reason'}): it works in the caller's TODO list without an element of its own, and may change the list.`;
   }
 
   // Built inside the try below: a connection that cannot give an executor fails

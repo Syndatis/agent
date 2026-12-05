@@ -6,7 +6,7 @@ import { writeFileAtomicSync } from '@syndatis-agent/core/lib/atomic-write';
 import { getWorkspaceRegistry, type DeletionResult, type WorkspaceScope } from '@syndatis-agent/core/services';
 import { createGraphIndex } from '@syndatis-agent/core/services/todo/graph';
 import {
-  delegateTodoRun, derive, getTodoRun, isClosed, openTodoStore, sessionTodoList, setTodoHost, getTodoHost, topLevelTodoRun, trackedTodoRuns,
+  delegateTodoRun, derive, getTodoRun, isClosed, openTodoStore, readOnlyTodoRun, sessionTodoList, setTodoHost, getTodoHost, topLevelTodoRun, trackedTodoRuns,
   type TodoBinding, type TodoDerived, type TodoElement, type TodoHost, type TodoList, type TodoOperation, type TodoRun, type TodoScope, type TodoStore,
 } from '@syndatis-agent/core/services/todo/index';
 
@@ -243,7 +243,7 @@ export function todoWiderListsLine(run: TodoRun | undefined): string | undefined
     return `${head} Read one with todo_list and its \`list\`. Write to one only by naming \`list\`, and only for work that belongs to the whole task or project. There you may add elements and put a note on any element. The status, outcome, title, details, position, parent and prerequisites of an element another session added are that session's: a change to them is refused. What you added there yourself is yours to change. A parent or a prerequisite must be in the same list as its element: links and moves between lists are not supported.`;
   }
   return run.scope.requireBinding === true
-    ? `${head} You can read one with todo_list and its \`list\`. You write only inside your assignment.`
+    ? `${head} You can read one with todo_list and its \`list\`. They are read-only for this run: the list you write is your caller's, and you may change any element of it.`
     : `${head} Read one with todo_list and its \`list\`. They are read-only for this run: keep your own work in your own list.`;
 }
 
@@ -391,15 +391,24 @@ export class TodoService implements TodoHost {
    * bound into that list is let through: the list was kept for it. The
    * binding is read from the store, behind any removal already queued there,
    * so a delegate whose list has just gone finds no binding and is refused.
+   *
+   * A delegate also writes only a list that is there: one that was purged (or
+   * never created) has no row, and writing it would bring it back. A binding
+   * on the list is proof enough that it exists.
    */
   private async admit(run: TodoRun | undefined, store: TodoStore): Promise<void> {
     const list = run?.scope.defaultList;
-    if (!run || !list || !this.closed.has(list)) return;
-    if (run.scope.requireBinding === true && run.actor.runId) {
-      const binding = await store.binding(run.actor.runId);
-      if (binding?.list === list) return;
+    if (!run || !list) return;
+    const delegate = run.scope.requireBinding === true;
+    if (this.closed.has(list)) {
+      // A delegate still bound into the kept list is let through: the list was
+      // kept for it.
+      if (delegate && run.actor.runId) {
+        const binding = await store.binding(run.actor.runId);
+        if (binding?.list === list) return;
+      }
+      throw new Error(`${list} was removed with its session; nothing was read or written`);
     }
-    throw new Error(`${list} was removed with its session; nothing was read or written`);
   }
 
   /** Make this the store every `todo_*` tool in the process uses. */
@@ -923,9 +932,21 @@ export async function codingTodoRun(sessionId: string, label: string, delegated:
   try {
     binding = await (host instanceof TodoService ? host.bindingOf(sessionId) : (await host.store()).binding(sessionId));
   } catch {
-    return confined(sessionTodoList(delegated ? parentSessionId ?? sessionId : sessionId));
+    // The binding cannot be read. The parent's list is the run's to write; a
+    // list derived from the run's own id is not, or a failed read would mint
+    // one nobody owns.
+    const parent = delegated ? parentSessionId : undefined;
+    return parent
+      ? confined(sessionTodoList(parent))
+      : readOnlyTodoRun(sessionTodoList(sessionId), { id: sessionId, label, runId: sessionId }, readable(sessionTodoList(sessionId)));
   }
   if (binding) return confined(binding.list, binding.elementId);
-  if (delegated) return confined(sessionTodoList(parentSessionId ?? sessionId));
+  // A delegated run without an element of its own works in its caller's list:
+  // that list is the plan it was started for.
+  if (delegated) {
+    return parentSessionId
+      ? confined(sessionTodoList(parentSessionId))
+      : readOnlyTodoRun(sessionTodoList(sessionId), { id: sessionId, label, runId: sessionId }, readable(sessionTodoList(sessionId)));
+  }
   return sessionTodoRun(sessionId, label, scope);
 }

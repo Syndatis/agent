@@ -90,9 +90,9 @@ describe('deleting a project whose list a live run is bound into', () => {
     expect(await fx.snapshot(OLD)).toEqual(before);
     expect(await fx.todos.bindingOf('run-live')).toMatchObject({ list: OLD, elementId: held.id });
     expect(fx.todos.detachedLists()).toEqual([{ list: OLD, at: expect.any(String), neededBy: ['run-live'] }]);
-    // The run still works inside its binding, and nowhere else in the list.
+    // The run still works in that list — its own element and its caller's plan.
     expect(await call(live, 'todo_update', { receipt: 'live-1', changes: [{ ref: held.id, status: 'in_progress', note: 'Still here after the project went.' }] })).toMatchObject({ ok: true, rev: before.rev + 1 });
-    expect(errorsOf(await call(live, 'todo_update', { receipt: 'live-2', changes: [{ ref: 'Count the cost', note: 'Not mine.' }] }))).toMatch(/Outside delegate subtree/);
+    expect(await call(live, 'todo_update', { receipt: 'live-2', changes: [{ ref: 'Count the cost', note: 'Seen from the delegated work.' }] })).toMatchObject({ ok: true });
     // The grant of the run minted before the deletion is gone: the list is outside its scope now.
     expect(stale.scope.readableLists).not.toContain(OLD);
     expect(stale.scope.writableLists).toEqual([`session:${filed}`]);
@@ -100,7 +100,9 @@ describe('deleting a project whose list a live run is bound into', () => {
     // The list is still on file, kept for the live run, and the stale grant adds nothing to it.
     expect(errorsOf(await call(stale, 'todo_add', { list: OLD, receipt: 'k2', items: [{ title: 'Added through a stale grant' }] }))).toMatch(/outside the writable scope/);
     expect(errorsOf(await call(stale, 'todo_update', { list: OLD, receipt: 'k3', changes: [{ ref: 'Count the cost', note: 'Noted through a stale grant.' }] }))).toMatch(/outside the writable scope/);
-    expect((await fx.snapshot(OLD)).rev).toBe(before.rev + 1);
+    // Two writes of the live run landed (its own element's status, then the note
+    // on the caller's plan); the stale grant changed nothing.
+    expect((await fx.snapshot(OLD)).rev).toBe(before.rev + 2);
 
     // A project created under the same name: same id, a list of its own, nothing inherited.
     expect(registry.createProject({ name: 'Kept work' }).id).toBe('kept-work');
@@ -124,7 +126,7 @@ describe('deleting a project whose list a live run is bound into', () => {
     expect((await fx.snapshot(NEXT)).elements.map((e) => e.title)).toEqual(['Start again']);
     // The explicit purge passes the reference check only once the run is gone.
     expect(await fx.todos.retireDetached()).toEqual([]);
-    expect((await fx.snapshot(OLD)).rev).toBe(before.rev + 1);
+    expect((await fx.snapshot(OLD)).rev).toBe(before.rev + 2);
     release();
     expect(await fx.todos.retireDetached()).toEqual([OLD]);
     expect(await fx.snapshot(OLD)).toMatchObject({ rev: 0, elements: [] });
@@ -174,9 +176,9 @@ describe('a workflow run launched from a chat', () => {
     const assignment = (await fx.snapshot(LIST)).elements.find((e) => e.id === run.assignment)!;
     expect(assignment).toMatchObject({ title: 'Run the Research council workflow', parent: null });
     expect(await fx.todos.bindingOf('exec-zeta')).toMatchObject({ list: LIST, elementId: assignment.id });
-    // It writes inside its element, as itself, and not the chat's other work.
+    // It writes as itself: its own element, and the rest of the chat's plan.
     expect(await call(run, 'todo_update', { receipt: 'w1', changes: [{ ref: assignment.id, status: 'in_progress', note: 'Council convened.' }] })).toMatchObject({ ok: true });
-    expect(errorsOf(await call(run, 'todo_update', { receipt: 'w2', changes: [{ ref: 'Survey the field', status: 'finished' }] }))).toMatch(/Outside delegate subtree/);
+    expect((await call(run, 'todo_update', { receipt: 'w2', changes: [{ ref: 'Survey the field', status: 'finished' }] })).ok).toBe(true);
     expect(errorsOf(await call(run, 'todo_add', { receipt: 'w3', items: [{ title: 'A root of its own', parent: null }] }))).toMatch(/cannot add a root/);
 
     // The run is interrupted and stored (paused work), and the chat is deleted.
@@ -199,7 +201,8 @@ describe('a workflow run launched from a chat', () => {
     expect(resumed.scope).toMatchObject({ defaultList: LIST, writableLists: [LIST], requireBinding: true });
     expect(resumed.assignment).toBe(assignment.id);
     expect(await call(resumed, 'todo_update', { receipt: 'w5', changes: [{ ref: assignment.id, status: 'finished', outcome: 'The council agreed.' }] })).toMatchObject({ ok: true });
-    expect(errorsOf(await call(resumed, 'todo_update', { receipt: 'w6', changes: [{ ref: 'Survey the field', note: 'Not mine.' }] }))).toMatch(/Outside delegate subtree/);
+    // Another element of the chat's plan: writable, and noted as this run.
+    expect(await call(resumed, 'todo_update', { receipt: 'w6', changes: [{ ref: 'Survey the field', note: 'Covered by the council.' }] })).toMatchObject({ ok: true });
     expect((await fx.snapshot(LIST)).elements.find((e) => e.id === assignment.id)).toMatchObject({ status: 'finished', outcome: 'The council agreed.' });
     // Still needed while it is stored unfinished; let go once it has finished.
     expect(await fx.todos.retireDetached()).toEqual([]);
@@ -253,7 +256,7 @@ describe('a workflow run launched from a chat', () => {
     const again = await todoRunFor(workflows, rebuilt);
     expect(again.scope).toEqual({ defaultList: `session:${eta}`, writableLists: [`session:${eta}`], requireBinding: true });
     expect(again.assignment).toBeUndefined();
-    expect(rebuilt.sseInstrumentation.emitToAll).toHaveBeenCalledWith({ type: 'notice', data: { level: 'warning', message: expect.stringMatching(/has no TODO assignment/) } });
+    // No notice: the run still writes the list it was started for.
     expect((await call(again, 'todo_add', { receipt: 'e1', items: [{ title: 'After the chat went' }] })).ok).toBe(false);
     expect((await call(again, 'todo_add', { list: 'session:exec-eta', receipt: 'e2', items: [{ title: 'A list of its own' }] })).ok).toBe(false);
     for (const list of [`session:${eta}`, 'session:exec-eta']) expect((await fx.snapshot(list)).rev, list).toBe(0);
@@ -269,7 +272,7 @@ describe('a workflow run launched from a chat', () => {
 });
 
 describe('a coding delegate restored after a restart', () => {
-  test('is still a delegate: with its binding it is confined to it, without one it writes nothing', async () => {
+  test('is still a delegate: with its binding it writes that list, and a purged list does not come back', async () => {
     const THETA = 'FIXTURE-CHAT-THETA';
     const theta = await fx.chat(THETA);
     const LIST = `session:${theta}`;
@@ -316,7 +319,9 @@ describe('a coding delegate restored after a restart', () => {
       return 'Nothing to write to.';
     };
     await fx.send(delegate, 'Carry on with the port.');
-    expect(errorsOf(attempts.caller.json)).toMatch(/No assignment binding/);
+    // The caller's list was removed under it: a delegate writes a list that is
+    // there, and writing a purged one would bring it back.
+    expect(errorsOf(attempts.caller.json)).toMatch(/is not on file|was removed with its session/);
     expect(errorsOf(attempts.own.json)).toMatch(/outside the writable scope/);
     expect(errorsOf(attempts.project.json)).toMatch(/outside the writable scope/);
     expect(attempts.read.json).toMatchObject({ ok: true, list: LIST, counts: { total: 0 } });
@@ -367,7 +372,8 @@ describe('a delegate bound before `outcome` became an operation of its own', () 
       calls.snapshot = { isError: false, json: (await fx.snapshot(LIST)).elements.find((e) => e.title === mine) };
       // What the refusal tells it to do instead.
       calls.note = await update('o-note', { status: 'finished', note: 'Ported and tested.' });
-      calls.outside = await client.call('todo_update', { receipt: 'o-outside', changes: [{ ref: mine === 'Port the lexer' ? 'Port the printer' : 'Port the lexer', note: 'Not mine.' }] });
+      // One receipt per run: both now write, so the same receipt would be a retry of the other's batch.
+      calls.outside = await client.call('todo_update', { receipt: `o-outside-${run.sessionId}`, changes: [{ ref: mine === 'Port the lexer' ? 'Port the printer' : 'Port the lexer', note: 'Seen from the other port.' }] });
       seen[run.sessionId!] = calls;
       return 'Done.';
     };
@@ -385,12 +391,13 @@ describe('a delegate bound before `outcome` became an operation of its own', () 
     expect(old.snapshot.json).toMatchObject({ status: 'in_progress' });
     expect(old.snapshot.json.outcome).toBeUndefined();
     expect(old.note).toMatchObject({ isError: false, json: { ok: true } });
-    // A refusal that is not about an outcome is as core worded it.
-    expect(errorsOf(old.outside.json)).toBe('Outside delegate subtree: "Port the printer"');
+    // A write outside its own element is allowed now, and is not about an outcome.
+    expect(old.outside).toMatchObject({ isError: false, json: { ok: true } });
     const lexer = (await fx.snapshot(LIST)).elements.find((e) => e.title === 'Port the lexer')!;
     expect(lexer).toMatchObject({ status: 'finished' });
     expect(lexer.outcome).toBeUndefined();
-    expect(lexer.notes.at(-1)).toMatchObject({ kind: 'status', text: 'Ported and tested.', to: 'finished', by: { runId: older } });
+    // The closing note is there; the other run's note on this element came after it.
+    expect(lexer.notes.find((n) => n.kind === 'status' && n.to === 'finished')).toMatchObject({ text: 'Ported and tested.', by: { runId: older } });
     // The stored binding was not widened by any of it.
     expect((await fx.todos.bindingOf(older))!.ops).toEqual([...OPERATIONS_BEFORE]);
 
@@ -398,7 +405,8 @@ describe('a delegate bound before `outcome` became an operation of its own', () 
     const now = seen[newer];
     expect(now.close).toMatchObject({ isError: false, json: { ok: true } });
     expect((await fx.snapshot(LIST)).elements.find((e) => e.title === 'Port the printer')).toMatchObject({ status: 'finished', outcome: 'Ported and tested.' });
-    expect(errorsOf(now.outside.json)).toBe('Outside delegate subtree: "Port the lexer"');
+    // A write outside its own element is allowed for a fresh assignment too.
+    expect(now.outside).toMatchObject({ isError: false, json: { ok: true } });
   }, 60_000);
 
   test('only a delegate\'s refused outcome under such a binding is explained', async () => {
@@ -419,7 +427,7 @@ describe('a delegate bound before `outcome` became an operation of its own', () 
     for (const answer of [
       refusal('Unauthorized operation on "Old work": status, note'),
       refusal('Unauthorized operation on "Old work": outcome. Chat added it; in this list you may only add and note on work you did not add'),
-      refusal('Outside delegate subtree: "New work"'),
+      refusal('Unauthorized operation on "New work": note'),
       JSON.stringify({ ok: true, list: LIST, rev: 3, replayed: false, added: [], changed: [{ id: 'x', title: 'Unauthorized operation on "Old work": outcome' }], warnings: [] }),
       'Unauthorized operation on "Old work": outcome',
     ]) expect(await explainOutcomeRefusal(old, answer)).toBe(answer);

@@ -19,7 +19,7 @@ import {
 } from '@syndatis-agent/core/services';
 import { releaseSessionHardware } from '@syndatis-agent/core/services/hardware-queue';
 import {
-  assignDelegate, delegateTodoRun, getTodoHost, getTodoRun, releaseDelegateWork, runWithTodoRun, sessionTodoList, topLevelTodoRun, trackTodoRun,
+  assignDelegate, delegateTodoRun, getTodoHost, getTodoRun, readOnlyTodoRun, releaseDelegateWork, runWithTodoRun, sessionTodoList, topLevelTodoRun, trackTodoRun,
   type TodoRun,
 } from '@syndatis-agent/core/services/todo/index';
 import type { ConnectionConfig as CoreConnectionConfig } from '@syndatis-agent/core/types/connection';
@@ -95,7 +95,8 @@ export interface WorkflowExecution {
    * The TODO list of the run that launched this one from inside its turn.
    * Set at the start and stored with the run (`todo_delegate`), so a run
    * rebuilt after a restart is still a delegate: with its binding it is
-   * confined to it, and without one it writes nothing. A run with no such
+   * confined to it, and without one it writes the caller's list without an
+   * element of its own. A run with no such
    * mark (started through the API or `workspace_launch`) owns its own list.
    */
   todoDelegate?: string;
@@ -633,7 +634,12 @@ export class WorkflowManager {
     try {
       bound = await (await host.store()).binding(id);
     } catch {
-      return delegateTodoRun(callerList ?? sessionTodoList(id), actor, undefined, caller?.scope.readableLists);
+      // The binding cannot be read. A caller list on file is still the run's to
+      // write; a list derived from the run's own id is not, or a failed read
+      // would mint one nobody owns.
+      return callerList
+        ? delegateTodoRun(callerList, actor, undefined, caller?.scope.readableLists)
+        : readOnlyTodoRun(sessionTodoList(id), actor, caller?.scope.readableLists);
     }
     if (bound) {
       // A binding keeps the operations it was stored with; the run's own tool calls never pass through here, so the user is told.
@@ -646,9 +652,9 @@ export class WorkflowManager {
     }
     if (!caller) {
       if (!callerList) return topLevelTodoRun(id, 'Workflow');
-      // Rebuilt, and a delegate by its stored mark, with no binding: nothing to write.
-      execution.sseInstrumentation.emitToAll({ type: 'notice', data: { level: 'warning',
-        message: 'This run was started from a chat\'s turn and has no TODO assignment (none could be made, or its list was removed): it can read the TODO, not write it.' } } as any);
+      // Rebuilt, and a delegate by its stored mark, with no binding: it writes
+      // the caller's list without an element of its own, which is what it did
+      // before the restart.
       return delegateTodoRun(callerList, actor);
     }
     const assigned = await assignDelegate({
@@ -657,7 +663,7 @@ export class WorkflowManager {
     });
     if (!assigned.element) {
       execution.sseInstrumentation.emitToAll({ type: 'notice', data: { level: 'warning',
-        message: `No TODO element could be assigned to this run (${assigned.error ?? 'unknown reason'}): it can read the TODO, not write it.` } } as any);
+        message: `No TODO element could be assigned to this run (${assigned.error ?? 'unknown reason'}): it works in the caller's TODO list without an element of its own, and may change the list.` } } as any);
     }
     return assigned.run;
   }

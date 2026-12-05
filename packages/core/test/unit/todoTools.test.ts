@@ -42,17 +42,22 @@ it('names every failing item and writes none', async () => {
     expect(schema.errors.map((e: {item: number}) => e.item)).toEqual([0, 1]);
 });
 
-it('confines delegates by persisted run, including notes, moves, bindings and operation grants', async () => {
+it('gives a delegate its whole list, bounded by the operations its binding holds', async () => {
     success(await f.apply([{ type: 'add', title: 'Root work' }, { type: 'add', title: 'Assignment work', parent: { item: 0 } }, { type: 'add', title: 'Sibling work', parent: { item: 0 } }, { type: 'bind', runId: 'delegate', ref: 'Assignment work', ops: ['add', 'note', 'status', 'move', 'prerequisite', 'update'] }], user));
     const delegate: TodoActor = { kind: 'agent', id: 'worker', label: 'Worker', runId: 'delegate' };
     expect((await call('todo_list', {}, delegate, true)).outline).toContain('Sibling work');
-    for (const change of [{ ref: 'Sibling work', note: 'Finding' }, { ref: 'Root work', status: 'finished' }, { ref: 'Assignment work', parent: null }]) {
-        expect((await call('todo_update', { receipt: JSON.stringify(change), changes: [change] }, delegate, true)).ok).toBe(false);
-    }
+    // Its caller's plan is the work: elements outside its own assignment are
+    // writable with the operations it holds.
+    expect((await call('todo_update', { receipt: 'sibling-note', changes: [{ ref: 'Sibling work', note: 'Finding' }] }, delegate, true)).ok).toBe(true);
+    // Its own assignment cannot be moved out of the list.
+    expect((await call('todo_update', { receipt: 'move-assignment', changes: [{ ref: 'Assignment work', parent: null }] }, delegate, true)).ok).toBe(false);
     expect((await call('todo_add', { receipt: 'delegate-child', items: [{ title: 'Own child' }] }, delegate, true)).ok).toBe(true);
     const own = (await f.store.read(scope.defaultList)).elements.find(e => e.title === 'Own child')!;
-    expect((await call('todo_update', { receipt: 'escape', changes: [{ ref: own.id, parent: 'Sibling work' }] }, delegate, true)).ok).toBe(false);
-    expect((await call('todo_update', { receipt: 'missing-binding', changes: [{ ref: own.id, note: 'Finding' }] }, { ...delegate, runId: 'unknown' }, true)).ok).toBe(false);
+    // Moving an element it added anywhere in the list is fine now; another list is not.
+    expect((await call('todo_update', { receipt: 'reparent', changes: [{ ref: own.id, parent: 'Sibling work' }] }, delegate, true)).ok).toBe(true);
+    // A delegate run with no binding gets the standard delegate set, so a note
+    // is allowed; the binding's own ops bound it again once it has one.
+    expect((await call('todo_update', { receipt: 'missing-binding', changes: [{ ref: own.id, note: 'Finding' }] }, { ...delegate, runId: 'unknown' }, true)).ok).toBe(true);
     expect((await call('todo_add', { list: 'project:test', receipt: 'other-list', items: [{ title: 'Other work' }] }, delegate)).ok).toBe(false);
     expect((await f.apply([{ type: 'bind', runId: 'new-run', ref: own.id, ops: ['note'] }], delegate)).ok).toBe(false);
     success(await f.apply([{ type: 'bind', runId: 'notes-only', ref: own.id, ops: ['note'] }], user));
@@ -138,7 +143,8 @@ it('pages outlines, folds closed subtrees and caps digest and protocol text', as
     const list = await f.store.read(scope.defaultList);
     expect(renderTodoDigest(list).length).toBeLessThanOrEqual(1200);
     expect(TODO_PROTOCOL.length).toBeLessThanOrEqual(1300);
-    expect(TODO_DELEGATE_PROTOCOL).toContain('inside your assignment');
+    expect(TODO_DELEGATE_PROTOCOL).toContain('you may change any element of this list');
+    expect(TODO_DELEGATE_PROTOCOL).toContain('go under your assignment');
     const page = await call('todo_list', { lineCap: 2 });
     expect(page.outline.split('\n')).toHaveLength(2);
     expect(page.nextOffset).toBe(2);
@@ -173,19 +179,20 @@ it('accepts the design status aliases and stores only canonical statuses', async
     expect((await f.store.read(scope.defaultList)).elements.map(e => e.status)).toEqual(['scoped', 'scoped', 'in_progress']);
 });
 
-it('refuses position-only assignment moves and confined adds outside the assignment', async () => {
+it('refuses position-only assignment moves and root adds, and allows a child under a sibling', async () => {
     success(await f.apply([{ type: 'add', title: 'Root work' }, { type: 'add', title: 'Sibling alpha', parent: { item: 0 } }, { type: 'add', title: 'Assignment work', parent: { item: 0 } }, { type: 'add', title: 'Sibling beta', parent: { item: 0 } }, { type: 'bind', runId: 'confined', ref: 'Assignment work', ops: ['add', 'move', 'note', 'status'] }], user));
     const delegate = { ...actor, runId: 'confined' };
     const before = await f.store.read(scope.defaultList);
     for (const command of [
         { type: 'update' as const, ref: 'Assignment work', position: 0 },
         { type: 'add' as const, title: 'Escaped root', parent: null },
-        { type: 'add' as const, title: 'Escaped sibling child', parent: 'Sibling beta' },
     ]) {
         const result = await f.apply([command], delegate);
         expect(result.ok).toBe(false);
         expect(await f.store.read(scope.defaultList)).toEqual(before);
     }
+    // A child under a sibling element is the caller's plan too: allowed.
+    success(await f.apply([{ type: 'add', title: 'Sibling child', parent: 'Sibling beta' }], delegate));
     success(await f.apply([{ type: 'add', title: 'Own first child' }, { type: 'add', title: 'Own second child', parent: 'Assignment work', position: 0 }], delegate));
     const after = await f.store.read(scope.defaultList);
     expect(after.elements.filter(e => before.elements.some(old => old.id === e.id))).toEqual(before.elements);
@@ -422,14 +429,15 @@ it('limits an unbound run, per list, to the granted operations on elements it di
     success(await applyCommands(f.store, { ...scope, operations: { 'session:test': ['note'] } }, delegate, { receipt: 'd1', items: [{ type: 'update', ref: 'Assignment', status: 'in_progress' }] }));
 });
 
-it('a delegate starting work rolls up inside its assignment only', async () => {
+it('a delegate starting work rolls its ancestors up, outside its assignment too', async () => {
     success(await f.apply([{ type: 'add', title: 'Caller plan' }, { type: 'add', title: 'Delegated part', parent: { item: 0 } }], user));
     success(await f.apply([{ type: 'bind', runId: 'run-roll', ref: 'Delegated part', ops: ['add', 'status', 'note'] }], user));
     const delegate: TodoActor = { kind: 'agent', id: 'roll', label: 'Delegate', runId: 'run-roll' };
     success(await applyCommands(f.store, scope, delegate, { receipt: 'roll-1', items: [{ type: 'add', title: 'First step', status: 'in_progress' }] }));
     const list = await f.store.read(scope.defaultList);
     expect(list.elements.find(e => e.title === 'Delegated part')?.status).toBe('in_progress');
-    expect(list.elements.find(e => e.title === 'Caller plan')?.status).toBe('new');
+    // The caller's plan is the work: the element it started work under moves too.
+    expect(list.elements.find(e => e.title === 'Caller plan')?.status).toBe('in_progress');
 });
 
 it('checks add grants at the list boundary, including roots and children of its own elements', async () => {

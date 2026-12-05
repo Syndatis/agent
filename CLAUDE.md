@@ -308,8 +308,9 @@ The base also stores **skills** (reusable procedures with optional files),
 - **TODO** (`core/src/services/todo/`, server `services/TodoService.ts`): one
   SQLite store (`~/.synagent/todos.sqlite`) and three tools (`todo_list`,
   `todo_add`, `todo_update`) shared by chats, personas, workflow states and the
-  coding CLIs. A delegate works in its caller's list, confined to its
-  assignment. Lists exist per session, task and project.
+  coding CLIs. A delegate works in its caller's list and may change any
+  element of it; its own new elements go under its assignment. Lists exist per
+  session, task and project.
 - **Rules** (`core/src/services/rules.ts`, `~/.synagent/rules.json`): the
   user's standing instructions, global or per project, added to every system
   prompt ahead of the project's guidance files.

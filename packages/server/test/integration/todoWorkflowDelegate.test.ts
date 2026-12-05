@@ -85,24 +85,26 @@ afterAll(async () => { await fx.stop(); }, 60_000);
 afterEach(() => { expect(fx.model.unanswered).toEqual([]); });
 
 describe('a workflow run launched from a turn, rebuilt after a restart', () => {
-  test('whose assignment was refused stays a delegate with nothing to write', async () => {
+  test('whose caller had no assignment gets an element of its own, and writes the list', async () => {
     const PI = 'FIXTURE-CHAT-PI';
     const pi = await fx.chat(PI);
     const LIST = `session:${pi}`;
     expect(await call(chatRun(pi), 'todo_add', { receipt: 'p1', items: [{ title: 'Review the patch' }] })).toMatchObject({ ok: true, rev: 1 });
-    // The caller is itself a delegate with no assignment: it cannot delegate, so the run gets no binding.
+    // The caller is itself a delegate with no element of its own. It writes the
+    // list, so it may hand out work in it: the run gets an assignment.
     const caller = delegateTodoRun(LIST, { id: 'persona:reviewer', label: 'Reviewer', runId: 'run-unassigned' });
     const first = workflowManager();
     const id = await launch(first, caller);
 
-    // What makes it a delegate is on the row, written at the start.
+    // What makes it a delegate is on the row, written at the start, and it has a binding.
     expect((await rows.getWorkflow(id))!.todoDelegate).toBe(LIST);
-    expect(await fx.todos.bindingOf(id)).toBeUndefined();
-    // While it ran: confined to the caller's list, and refused.
+    const bound = (await fx.todos.bindingOf(id))!;
+    expect(bound).toMatchObject({ list: LIST });
+    // While it ran: in the caller's list, on its own element, and able to work.
     const original = await runWithTodoRun(caller, () => todoRunFor(first, live(first, id)));
     expect(original.scope).toMatchObject({ defaultList: LIST, writableLists: [LIST], requireBinding: true });
-    expect(original.assignment).toBeUndefined();
-    expect(errorsOf(await call(original, 'todo_add', { receipt: 'w1', items: [{ title: 'Unassigned workflow work' }] }))).toMatch(/No assignment binding/);
+    expect(original.assignment).toBe(bound.elementId);
+    expect(await call(original, 'todo_add', { receipt: 'w1', items: [{ title: 'Unassigned workflow work' }] })).toMatchObject({ ok: true });
 
     // The server restarts. Nothing in memory names the caller.
     const { manager, execution, notices } = await rebuilt(id);
@@ -111,19 +113,21 @@ describe('a workflow run launched from a turn, rebuilt after a restart', () => {
     // Still a delegate of that list, not the owner of a list of its own.
     expect(restored.scope).toEqual({ defaultList: LIST, writableLists: [LIST], requireBinding: true });
     expect(restored.actor).toMatchObject({ id, runId: id });
-    expect(restored.assignment).toBeUndefined();
-    expect(notices).toEqual([expect.stringMatching(/has no TODO assignment.*it can read the TODO, not write it/)]);
-    // Its writes are refused, in the caller's list and in the list a top-level run of its id would own.
-    expect(errorsOf(await call(restored, 'todo_add', { receipt: 'w2', items: [{ title: 'Unassigned workflow work' }] }))).toMatch(/No assignment binding/);
-    expect(errorsOf(await call(restored, 'todo_add', { list: `session:${id}`, receipt: 'w3', items: [{ title: 'Unassigned workflow work' }] }))).toMatch(/outside the writable scope/);
-    expect(errorsOf(await call(restored, 'todo_update', { receipt: 'w4', changes: [{ ref: 'Review the patch', status: 'finished' }] }))).toMatch(/No assignment binding/);
+    expect(restored.assignment).toBe(bound.elementId);
+    expect(notices).toEqual([]);
+    // It writes the caller's plan, and not the list a top-level run of its id would own.
+    expect(await call(restored, 'todo_add', { receipt: 'w2', items: [{ title: 'Still working after the restart' }] })).toMatchObject({ ok: true });
+    expect(errorsOf(await call(restored, 'todo_add', { list: `session:${id}`, receipt: 'w3', items: [{ title: 'A list of its own' }] }))).toMatch(/outside the writable scope/);
+    expect(await call(restored, 'todo_update', { receipt: 'w4', changes: [{ ref: 'Review the patch', status: 'finished' }] })).toMatchObject({ ok: true });
     // It still reads what it was started to work on.
-    expect(await call(restored, 'todo_list', {})).toMatchObject({ ok: true, list: LIST, counts: { total: 1 } });
-    expect(await fx.snapshot(LIST)).toMatchObject({ rev: 1, elements: [{ title: 'Review the patch', status: 'new' }] });
+    // The chat's element, the run's assignment, the child it added and the child
+    // it added again after the restart.
+    expect(await call(restored, 'todo_list', {})).toMatchObject({ ok: true, list: LIST, counts: { total: 4 } });
+    expect((await fx.snapshot(LIST)).elements.find((e) => e.title === 'Review the patch')).toMatchObject({ status: 'finished' });
     expect(await fx.snapshot(`session:${id}`)).toMatchObject({ rev: 0, elements: [] });
   }, 60_000);
 
-  test('whose assignment could not be written (the store failed) is refused as well', async () => {
+  test('whose assignment could not be written (the store failed) writes nothing, the list having no row', async () => {
     const RHO = 'FIXTURE-CHAT-RHO';
     const rho = await fx.chat(RHO);
     const LIST = `session:${rho}`;
@@ -140,7 +144,9 @@ describe('a workflow run launched from a turn, rebuilt after a restart', () => {
     const { manager, execution } = await rebuilt(id);
     const restored = await todoRunFor(manager, execution);
     expect(restored.scope).toEqual({ defaultList: LIST, writableLists: [LIST], requireBinding: true });
-    expect(errorsOf(await call(restored, 'todo_add', { receipt: 'r1', items: [{ title: 'Written after the restart' }] }))).toMatch(/No assignment binding/);
+    // No binding, and the caller's list was never written: a delegate writes a
+    // list that is there, so writing it now would create it from nothing.
+    expect(errorsOf(await call(restored, 'todo_add', { receipt: 'r1', items: [{ title: 'Written after the restart' }] }))).toMatch(/is not on file/);
     expect(errorsOf(await call(restored, 'todo_add', { list: `session:${id}`, receipt: 'r2', items: [{ title: 'Written after the restart' }] }))).toMatch(/outside the writable scope/);
     for (const list of [LIST, `session:${id}`]) expect((await fx.snapshot(list)).rev, list).toBe(0);
   }, 60_000);

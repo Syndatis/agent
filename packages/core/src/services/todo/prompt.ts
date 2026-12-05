@@ -1,4 +1,4 @@
-import { ancestors, createGraphIndex, inSubtree } from './graph.js';
+import { ancestors, createGraphIndex } from './graph.js';
 import { derive, isClosed } from './model.js';
 import type { TodoList } from './types.js';
 
@@ -6,12 +6,14 @@ export const TODO_PROTOCOL = `This session's work plan is the TODO tree, read an
 Add flat items before starting; name parents by title or an earlier item's zero-based position. Use prerequisites for work that must finish first. Start an element when work begins; finish it with the outcome, or postpone, reject or cancel with a reason. Record findings and decisions as notes with todo_update. Parents never finish themselves: confirm the outcome when their children close.
 Name work by title in prose, not ids or codes. Use an explicit list when writing outside the session list. Each write needs a receipt; reuse it only to retry the exact same batch. Re-read the list after resume or compaction. Do not keep a second plan in a built-in planner, replies or files.`;
 
-export const TODO_DELEGATE_PROTOCOL = `Read your assigned TODO element, set it in progress, and record findings as notes. Close it with the outcome. Add children only for work your caller must see. Write only inside your assignment; put sibling findings in your own notes and name the sibling. Re-read after resume or compaction. Use todo_update and keep the same receipt for an exact retry.`;
+export const TODO_DELEGATE_PROTOCOL = `Read your assigned TODO element, set it in progress, and record findings as notes. Close it with the outcome. This is your caller's plan and you may change any element of this list: mark what your work settles, note what you found, and say what should happen next. Your own new elements go under your assignment. An element another agent has claimed keeps that agent's status until it hands it back. Re-read after resume or compaction. Use todo_update and keep the same receipt for an exact retry.`;
 
 // Render this digest for delivery with an input, never for a system prompt.
 export function renderTodoDigest(list: TodoList, options: { assignmentId?: string; now?: number; runningRunIds?: ReadonlySet<string>; otherLists?: TodoList[] } = {}): string {
     const graph = createGraphIndex(list.elements);
-    const elements = options.assignmentId ? list.elements.filter(e => inSubtree(list.elements, e.id, options.assignmentId!, graph)) : list.elements;
+    // A delegate reads the whole list: it may change any element of it, so the
+    // digest that drives its first step has to show more than its own subtree.
+    const elements = list.elements;
     if (!elements.length) return 'TODO: empty.';
     const assignment = graph.byId.get(options.assignmentId ?? '');
     const flags = new Map(elements.map(e => [e.id, derive(list.elements, e, options.now, options.runningRunIds, graph)]));

@@ -49,7 +49,7 @@ describe('TODO host', () => {
     expect(other.errors[0].error).toMatch(/outside the writable scope/);
   });
 
-  test('a delegate gets its element and binding in one transaction, and is confined to it', async () => {
+  test('a delegate gets its element and binding in one transaction, and may write its whole list', async () => {
     const chat = topLevelTodoRun('chat-3', 'Chat');
     await call(chat, 'todo_add', { receipt: receipt(), items: [{ title: 'Ship the panel' }, { title: 'Write the release notes' }] });
     const before = (await todo.store.read('session:chat-3')).rev;
@@ -68,9 +68,15 @@ describe('TODO host', () => {
     const child = await call(assigned.run, 'todo_add', { receipt: receipt(), items: [{ title: 'Check the hide button' }] });
     expect(child.ok).toBe(true);
     expect((await todo.store.read('session:chat-3')).elements.find((e) => e.title === 'Check the hide button')?.parent).toBe(assigned.element!.id);
-    const sibling = await call(assigned.run, 'todo_update', { receipt: receipt(), changes: [{ ref: 'Write the release notes', note: 'Not mine.' }] });
-    expect(sibling.ok).toBe(false);
-    expect(sibling.errors[0].error).toMatch(/Outside delegate subtree/);
+    // The caller's plan is the work: an element outside its own assignment is
+    // writable, whatever the assignment element holds.
+    const sibling = await call(assigned.run, 'todo_update', { receipt: receipt(), changes: [{ ref: 'Write the release notes', note: 'Seen from the review.' }] });
+    expect(sibling.ok).toBe(true);
+    expect((await todo.store.read('session:chat-3')).elements.find((e) => e.title === 'Write the release notes')?.notes.at(-1)?.text).toBe('Seen from the review.');
+    // A root element stays out of reach: its own work nests under its assignment.
+    const root = await call(assigned.run, 'todo_add', { receipt: receipt(), items: [{ title: 'A root of its own', parent: null }] });
+    expect(root.ok).toBe(false);
+    expect(root.errors[0].error).toMatch(/cannot add a root/);
     // Reads are not confined.
     expect((await call(assigned.run, 'todo_list', {})).outline).toContain('Write the release notes');
     // Asking again for the same run returns the same binding: it is immutable.
@@ -78,31 +84,29 @@ describe('TODO host', () => {
     expect(again.element?.id).toBe(assigned.element!.id);
   });
 
-  test('a delegate without a binding is refused every write', async () => {
+  test('a delegate without a binding writes the one list it was handed, adding at the root', async () => {
     const unbound = delegateTodoRun('session:chat-3', { id: 'persona:coder', label: 'Coder', runId: 'run-unbound' });
-    const answer = await call(unbound, 'todo_add', { receipt: receipt(), items: [{ title: 'Slip in a root' }] });
-    expect(answer.ok).toBe(false);
-    expect(answer.errors[0].error).toMatch(/No assignment binding/);
+    const answer = await call(unbound, 'todo_add', { receipt: receipt(), items: [{ title: 'Carried on after a restart' }] });
+    expect(answer).toMatchObject({ ok: true, list: 'session:chat-3' });
+    const element = (await todo.store.read('session:chat-3')).elements.find((e) => e.title === 'Carried on after a restart');
+    expect(element?.parent).toBeNull();
+    expect(element?.createdBy).toMatchObject({ runId: 'run-unbound' });
+    // Still one list only: another session's is refused.
+    expect(await call(unbound, 'todo_add', { list: 'session:chat-2', receipt: receipt(), items: [{ title: 'Trespass' }] }))
+      .toMatchObject({ ok: false, errors: [expect.objectContaining({ error: expect.stringMatching(/outside the writable scope/) })] });
   });
 
-  test('a delegate without an assignment cannot create or claim a sub-delegate assignment', async () => {
+  test('a delegate without an assignment may delegate inside its own list', async () => {
     const chat = topLevelTodoRun('chat-unassigned', 'Chat');
     await call(chat, 'todo_add', { receipt: receipt(), items: [{ title: 'Existing caller work' }] });
     const caller = delegateTodoRun(chat.scope.defaultList, { id: 'persona:coder', label: 'Coder', runId: 'no-assignment' });
-    const before = await todo.store.read(chat.scope.defaultList);
-    changes.length = 0;
-    for (const element of [undefined, 'Existing caller work']) {
-      const runId = element ? 'claim-without-assignment' : 'create-without-assignment';
-      const assigned = await assignDelegate({ caller, runId, actorId: 'codex', label: 'Codex', titles: ['Unconfined work'], element });
-      expect(assigned.error).toMatch(/No assignment binding for the caller/);
-      expect(assigned.element).toBeUndefined();
-      expect(assigned.run.assignment).toBeUndefined();
-      expect(assigned.run.scope.requireBinding).toBe(true);
-      expect(await todo.store.binding(runId)).toBeUndefined();
-      expect(await call(assigned.run, 'todo_add', { receipt: receipt(), items: [{ title: 'Still unbound' }] })).toMatchObject({ ok: false });
-    }
-    expect(await todo.store.read(chat.scope.defaultList)).toEqual(before);
-    expect(changes).toEqual([]);
+    // It writes its list, so it may bind an element of that list — and only there.
+    const claimed = await assignDelegate({ caller, runId: 'claim-without-assignment', actorId: 'codex', label: 'Codex', titles: ['Unconfined work'], element: 'Existing caller work' });
+    expect(claimed.element?.title).toBe('Existing caller work');
+    expect(await todo.store.binding('claim-without-assignment')).toMatchObject({ list: 'session:chat-unassigned' });
+    // A list it does not write is still refused.
+    const elsewhere = await assignDelegate({ caller: delegateTodoRun('session:other', { id: 'persona:coder', label: 'Coder', runId: 'r2' }), runId: 'wrong-list', actorId: 'codex', label: 'Codex', titles: ['x'], element: 'Existing caller work' });
+    expect(elsewhere.element).toBeUndefined();
   });
 
   test('a newly assigned delegate can record its outcome', async () => {
@@ -142,7 +146,7 @@ describe('TODO host', () => {
     expect(outcome.ok).toBe(false);
   });
 
-  test('an existing element can be the assignment, when it is open and inside the caller\'s own', async () => {
+  test('an existing element can be the assignment, when it is open and in the caller\'s list', async () => {
     const chat = topLevelTodoRun('chat-5', 'Chat');
     await call(chat, 'todo_add', { receipt: receipt(), items: [{ title: 'Measure the cold start' }, { title: 'Closed already', status: 'new' }] });
     await call(chat, 'todo_update', { receipt: receipt(), changes: [{ ref: 'Closed already', status: 'finished' }] });
@@ -151,9 +155,12 @@ describe('TODO host', () => {
     expect((await todo.store.read('session:chat-5')).elements).toHaveLength(2);
     expect((await assignDelegate({ caller: chat, runId: 'run-closed', actorId: 'codex', label: 'Codex', titles: [], element: 'Closed already' })).error).toMatch(/finished/);
     expect((await assignDelegate({ caller: chat, runId: 'run-missing', actorId: 'codex', label: 'Codex', titles: [], element: 'No such element' })).error).toMatch(/Unknown element/);
-    // A confined caller cannot hand out an element outside its own assignment.
-    expect((await assignDelegate({ caller: bound.run, runId: 'run-outside', actorId: 'codex', label: 'Codex', titles: [], element: 'Closed already' })).error).toMatch(/outside your own assignment/);
-    expect(await todo.store.binding('run-outside')).toBeUndefined();
+    // A delegate writes its whole list, so it may hand out any open element of
+    // it — including one outside its own assignment, once it is open again.
+    await call(chat, 'todo_update', { receipt: receipt(), changes: [{ ref: 'Closed already', status: 'planned' }] });
+    const handed = await assignDelegate({ caller: bound.run, runId: 'run-outside', actorId: 'codex', label: 'Codex', titles: [], element: 'Closed already' });
+    expect(handed.element?.title).toBe('Closed already');
+    expect(await todo.store.binding('run-outside')).toMatchObject({ list: 'session:chat-5' });
   });
 
   test('what an ended delegate left in progress goes back to planned, and its caller can then settle it', async () => {

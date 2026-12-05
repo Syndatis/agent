@@ -4,6 +4,7 @@ import { z } from 'zod';
 
 import { ancestors, blockers, createGraphIndex, inSubtree, validateGraph } from './graph.js';
 import { hasWorkHistory, isClosed, sameActor, transition, validateTitle } from './model.js';
+import { DELEGATE_OPERATIONS } from './ops.js';
 import { transactTodo, type TodoStore } from './store.js';
 import { TODO_STATUSES, type TodoActor, type TodoBatch, type TodoCommand, type TodoElement, type TodoFailure, type TodoNote, type TodoOperation, type TodoResult, type TodoScope } from './types.js';
 
@@ -59,24 +60,45 @@ export async function applyCommands(store: TodoStore, scope: TodoScope, actor: T
     try {
         return await transactTodo(store, listId, actor, { ...batch, items: commands.map((c, i) => c ?? batch.items[i]) }, async tx => {
             const { list, binding } = tx;
-            if (((scope.requireBinding ?? Boolean(actor.runId)) && !binding) || (binding && binding.list !== listId)) {
+            if (binding && binding.list !== listId) {
                 return { ok: false, errors: [{ item: -1, title: listId, error: 'No assignment binding for this run and list' }] };
             }
+            // A delegate (`requireBinding`) writes the one list it was handed,
+            // bound to an element or not: with a binding its binding's
+            // operations govern, without one the standard delegate set. Any
+            // other run keeps the rule it had.
+            const delegate = scope.requireBinding === true;
+            if (!binding && !delegate && scope.requireBinding === undefined && actor.runId) {
+                return { ok: false, errors: [{ item: -1, title: listId, error: 'No assignment binding for this run and list' }] };
+            }
+            const confined = Boolean(binding) || delegate;
+            // A delegate writes a list that is there. A purged (or never
+            // created) list has no row at revision 0, and writing it would
+            // bring it back under a run that has no caller plan left.
+            if (delegate && !binding && list.rev === 0) {
+                return { ok: false, errors: [{ item: -1, title: listId, error: `${listId} is not on file; a delegate writes a list its caller has` }] };
+            }
+            const granted: readonly TodoOperation[] | undefined = binding
+                ? binding.ops
+                : delegate ? DELEGATE_OPERATIONS : scope.operations?.[listId];
             let graph = createGraphIndex(list.elements);
             const added: {id: string; title: string}[] = [];
             const positions = new Map<number, string>();
             const changed = new Set<string>();
             const warnings: string[] = [];
-            const granted = binding ? undefined : scope.operations?.[listId];
             const authorize = (e: TodoElement, ops: TodoOperation[]) => {
-                if (!binding) {
+                // A delegate writes the whole list it was handed, whatever
+                // element the work sits on: its caller's plan is the work. What
+                // it cannot do is go beyond the operations it holds, reach
+                // another list, or move its own assignment.
+                if (!confined) {
                     if (!granted || sameActor(e.createdBy, actor)) return;
                     const refused = ops.filter(op => !granted.includes(op));
                     if (refused.length) throw new Error(`Unauthorized operation on "${e.title}": ${refused.join(', ')}. ${e.createdBy.label} added it; in this list you may only ${granted.join(' and ')} on work you did not add`);
                     return;
                 }
-                if (!inSubtree(list.elements, e.id, binding.elementId, graph)) throw new Error(`Outside delegate subtree: "${e.title}"`);
-                if (ops.some(op => !binding.ops.includes(op))) throw new Error(`Unauthorized operation on "${e.title}": ${ops.join(', ')}`);
+                if (!granted) throw new Error('No TODO list is bound to this run');
+                if (ops.some(op => !granted.includes(op))) throw new Error(`Unauthorized operation on "${e.title}": ${ops.join(', ')}`);
             };
             const mayChange = (e: TodoElement, ops: TodoOperation[]) => {
                 try { authorize(e, ops); return true; } catch { return false; }
@@ -112,7 +134,7 @@ export async function applyCommands(store: TodoStore, scope: TodoScope, actor: T
                             if (!previous || c.parent.item >= i) throw new Error('Parent item must name an earlier successful add (zero-based position)');
                             parent = previous;
                         } else if (c.parent !== undefined) parent = c.parent === null ? null : resolveElement(list.elements, c.parent).id;
-                        if (binding && !parent) throw new Error('Outside delegate subtree: cannot add a root');
+                        if (binding && !parent) throw new Error("A delegate's new element goes under its assignment: cannot add a root");
                         if (parent) authorize(resolveElement(list.elements, parent), ['add']);
                         const at = new Date().toISOString();
                         e = { id: await tx.newId(), title: c.title, parent, position: c.position ?? list.elements.filter(e => e.parent === parent).length, status: 'new', details: c.details, doneWhen: c.doneWhen, requires: [], notes: [], committed: false, origin: actor.kind, createdBy: actor, createdAt: at, updatedAt: at, statusSince: at };
@@ -133,7 +155,7 @@ export async function applyCommands(store: TodoStore, scope: TodoScope, actor: T
                         if (binding && e.id === binding.elementId && (c.parent !== undefined || c.position !== undefined)) throw new Error('Cannot move the assignment');
                         if (c.parent !== undefined) {
                             const parent = c.parent === null ? null : resolveElement(list.elements, c.parent).id;
-                            if (binding && (e.id === binding.elementId || !parent || !inSubtree(list.elements, parent, binding.elementId))) throw new Error('Cannot move the assignment or move outside the delegate subtree');
+                            if (binding && e.id === binding.elementId) throw new Error('Cannot move the assignment');
                             if (parent === e.id) throw new Error(`Hierarchy cycle involving "${e.title}"`);
                             reorder ||= e.parent !== parent;
                             e.parent = parent;
