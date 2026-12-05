@@ -355,6 +355,7 @@ export function changes(body: unknown): ProjectChanges {
     // Empty string is meaningful here: it clears the project's default directory.
     ...(typeof raw.defaultDirectory === 'string' ? { defaultDirectory: raw.defaultDirectory } : {}),
     ...(typeof raw.archived === 'boolean' ? { archived: raw.archived } : {}),
+    ...(typeof raw.restricted === 'boolean' ? { restricted: raw.restricted } : {}),
     ...(raw.status !== undefined ? { status: raw.status as ProjectChanges['status'] } : {}),
     ...(typeof raw.statusNote === 'string' ? { statusNote: raw.statusNote } : {}),
     ...(typeof raw.nextStep === 'string' ? { nextStep: raw.nextStep } : {}),

@@ -11,7 +11,7 @@
  * accordion, folded by default, so a council with three hundred steps is a
  * screen of headings with counts and a pulsing dot on whatever is running.
  */
-import {
+import { senderLabel,
   describeToolCall,
   groupLabel,
   isGroupVisible,
@@ -49,7 +49,7 @@ export const EntryRow: React.FC<{ entry: Entry; options: TranscriptOptions }> = 
           {(entry.delivery || entry.from) && (
             // How a message sent while the agent worked reached it, and whether a reflection chat sent it.
             <div className={styles.userMarks} data-testid="m-user-delivery">
-              {entry.from === 'reflection' && <span className={styles.userMark}>from reflection</span>}
+              {senderLabel(entry.from, entry.fromSessionId) && <span className={styles.userMark}>from {senderLabel(entry.from, entry.fromSessionId)}</span>}
               {entry.delivery && (
                 <span className={styles.userMark} data-mode={entry.delivery}>{entry.delivery === 'steer' ? 'steered in' : 'sent from queue'}</span>
               )}

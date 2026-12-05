@@ -6,7 +6,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
   createAgentSession, createTask, getConnections, getWorkspaceOverview,
-  sendSessionMessage, setProjectDirectory, updateWorkStatus,
+  sendSessionMessage, setProjectDirectory, setProjectRestricted, updateWorkStatus,
   type Project, type Task, type WorkspaceOverviewData, type WorkspaceScope,
 } from '../lib/api';
 import { KIND_LABELS } from '../lib/dashboard-format';
@@ -70,6 +70,8 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
   const [dirDraft, setDirDraft] = useState('');
   const [savingDir, setSavingDir] = useState(false);
   const [dirError, setDirError] = useState('');
+  const [savingRestricted, setSavingRestricted] = useState(false);
+  const [restrictedError, setRestrictedError] = useState('');
   // Drop the directory editor when the focused project changes.
   useEffect(() => { setEditingDir(false); setDirError(''); }, [projectId]);
   const alive = useRef(true);
@@ -117,6 +119,16 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
       await refresh();
     } catch (err) { setDirError(message(err)); }
     finally { setSavingDir(false); }
+  };
+
+  const saveRestricted = async (restricted: boolean) => {
+    if (!project) return;
+    setSavingRestricted(true); setRestrictedError('');
+    try {
+      await setProjectRestricted(project.id, restricted);
+      await refresh();
+    } catch (err) { setRestrictedError(message(err)); }
+    finally { setSavingRestricted(false); }
   };
 
   const toggleSession = (id: string) => setExpandedSessions((prev) => {
@@ -213,6 +225,24 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
             </div>
           : <p>{project.defaultDirectory ? <code>{project.defaultDirectory}</code> : 'No default directory — chats for this project open in the global project root.'}</p>}
         <small>Chats started for this project open here. Each session can still be repointed individually.</small>
+      </section>}
+      {project && <section className={styles.statusPanel}>
+        <div className={styles.sectionHeading}><h3>Session messaging</h3>
+          <label>
+            <input
+              type="checkbox"
+              checked={project.restricted === true}
+              disabled={savingRestricted}
+              onChange={(event) => void saveRestricted(event.target.checked)}
+            />
+            {' '}Restricted
+          </label>
+        </div>
+        <p>{project.restricted
+          ? 'Sessions filed here may message only sessions of this project. A session elsewhere can still write to one of these.'
+          : 'Sessions filed here may message any session. Mark the project restricted to keep its sessions inside it.'}</p>
+        {restrictedError && <p role="alert" className={styles.error}>{restrictedError}</p>}
+        <small>Applies to session_send_message, from a chat, a workflow or a coding agent.</small>
       </section>}
       {project && <section>
         <div className={styles.sectionHeading}><h3>Tasks</h3><div><button onClick={() => setTaskId('')} disabled={!taskId}>Show all sessions</button><button onClick={() => setCreatingTask(true)}>+ New task</button></div></div>

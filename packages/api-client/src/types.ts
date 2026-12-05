@@ -173,6 +173,8 @@ export interface Project extends WorkStatusFields {
   defaultDirectory?: string;
   /** Hidden from the default view; its knowledge stays readable. */
   archived: boolean;
+  /** Sessions filed here may message only sessions of this project. */
+  restricted?: boolean;
   /** The General project and each project's Default task cannot be removed. */
   builtin: boolean;
   createdAt: string;
@@ -231,6 +233,8 @@ export interface ScopeChanges extends WorkStatusFields {
   name?: string;
   description?: string;
   archived?: boolean;
+  /** Projects only: sessions filed here may message only sessions of this project. */
+  restricted?: boolean;
 }
 
 export interface WorkflowRegistryEntry<W = StateGraphConfig> {

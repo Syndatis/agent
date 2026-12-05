@@ -964,6 +964,7 @@ export const createProject = (name: string, description?: string, defaultDirecto
  * updated project.
  */
 export const setProjectDirectory = (projectId: string, directory: string) => sharedClient.setProjectDirectory(projectId, directory);
+export const setProjectRestricted = (projectId: string, restricted: boolean) => sharedClient.setProjectRestricted(projectId, restricted);
 
 export const createTask = (projectId: string, name: string, description?: string) => sharedClient.createTask(projectId, name, description);
 

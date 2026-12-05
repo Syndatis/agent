@@ -44,7 +44,7 @@ import {
   todoCallList,
   todoTitlesByList,
 } from '@syndatis-agent/session-view';
-import { todoCallFinished } from '@syndatis-agent/session-view';
+import { senderLabel, todoCallFinished } from '@syndatis-agent/session-view';
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels';
 
@@ -581,7 +581,11 @@ const QueuedStrip: React.FC<{ queued: QueuedMessage[]; onCancel: (id: string) =>
         <span className={`${styles.queuedMode} ${q.mode === 'steer' ? styles.queuedModeSteer : ''}`}>
           {q.mode === 'steer' ? 'steer' : 'queued'}
         </span>
-        {q.from === 'reflection' && <span className={styles.deliveryBadge}>from reflection</span>}
+        {senderLabel(q.from, q.fromSessionId) && (
+          <span className={styles.deliveryBadge} title={q.from === 'session' ? 'Another session wrote this; you did not' : undefined}>
+            from {senderLabel(q.from, q.fromSessionId)}
+          </span>
+        )}
         <span className={styles.queuedText} title={q.content}>{q.content}</span>
         {q.attachments ? <span className={styles.queuedFiles}>+{q.attachments} file{q.attachments === 1 ? '' : 's'}</span> : null}
         {q.cancellable !== false ? (
@@ -602,12 +606,17 @@ const QueuedStrip: React.FC<{ queued: QueuedMessage[]; onCancel: (id: string) =>
   </div>
 );
 
-/** How a delivered message reached a busy session, and whether a reflection chat sent it. */
-const DeliveryMarks: React.FC<{ delivery?: DeliveryMode; from?: 'reflection' }> = ({ delivery, from }) => {
+/**
+ * How a delivered message reached a busy session, and who it came from: a
+ * reflection chat, or another session (named by its id, which is what to
+ * answer with).
+ */
+const DeliveryMarks: React.FC<{ delivery?: DeliveryMode; from?: 'reflection' | 'session'; fromSessionId?: string }> = ({ delivery, from, fromSessionId }) => {
   if (!delivery && !from) return null;
+  const sender = senderLabel(from, fromSessionId);
   return (
     <div className={styles.deliveryMarks} data-testid="msg-delivery">
-      {from === 'reflection' && <span className={styles.deliveryBadge}>from reflection</span>}
+      {sender && <span className={styles.deliveryBadge}>from {sender}</span>}
       {delivery && (
         <span
           className={`${styles.deliveryBadge} ${delivery === 'steer' ? styles.deliveryBadgeSteer : ''}`}
@@ -770,7 +779,7 @@ const SharedEntryRow: React.FC<{
     const audio = entry.audio ?? [];
     return (
       <div data-testid="msg-user">
-        <DeliveryMarks delivery={entry.delivery} from={entry.from} />
+        <DeliveryMarks delivery={entry.delivery} from={entry.from} fromSessionId={entry.fromSessionId} />
         {images.length > 0 && (
           <div className={styles.attachmentThumbs}>
             {images.map((img, i) => (

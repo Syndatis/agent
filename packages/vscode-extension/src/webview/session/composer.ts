@@ -5,6 +5,7 @@
  * running turn. Also the strip of messages waiting to be delivered, and the
  * marks a delivered message carries in the transcript.
  */
+import { senderLabel } from '@syndatis-agent/session-view';
 import type { DeliveryMode, Entry, QueuedMessage, ViewState } from '@syndatis-agent/session-view';
 
 import { escapeHtml } from '../markdown';
@@ -71,7 +72,8 @@ export function queuedStripHtml(queued: readonly QueuedMessage[]): string {
   return queued
     .map((q) => {
       const mode = q.mode === 'steer' ? 'steer' : 'queued';
-      const from = q.from === 'reflection' ? '<span class="delivery-badge">from reflection</span>' : '';
+      const from = senderLabel(q.from, q.fromSessionId)
+        ? `<span class="delivery-badge">from ${escapeHtml(String(senderLabel(q.from, q.fromSessionId)))}</span>` : '';
       const files = q.attachments ? `<span class="queued-note">+${q.attachments} file${q.attachments === 1 ? '' : 's'}</span>` : '';
       const take = q.cancellable === false
         ? '<span class="queued-note" title="The agent already has this message: it can no longer be taken back.">sent</span>'
@@ -89,7 +91,8 @@ export function queuedStripHtml(queued: readonly QueuedMessage[]): string {
 /** How a delivered message reached a busy session, and whether a reflection chat sent it. */
 export function deliveryBadgesHtml(entry: Extract<Entry, { kind: 'user' }>): string {
   const badges: string[] = [];
-  if (entry.from === 'reflection') badges.push('<span class="delivery-badge">from reflection</span>');
+  const sender = senderLabel(entry.from, entry.fromSessionId);
+  if (sender) badges.push(`<span class="delivery-badge">from ${escapeHtml(sender)}</span>`);
   if (entry.delivery === 'steer') badges.push('<span class="delivery-badge steer" title="Sent while the agent worked, into its running turn">steered in</span>');
   else if (entry.delivery === 'queue') badges.push('<span class="delivery-badge" title="Sent while the agent worked, delivered when it came to rest">sent from queue</span>');
   return badges.join('');

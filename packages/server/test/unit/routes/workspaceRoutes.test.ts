@@ -135,6 +135,15 @@ describe('workspaceRoutes', () => {
       expect((await request(buildApp()).patch('/api/tasks/ghost:task').send({ name: 'x' })).status).toBe(404);
     });
 
+    test('sets and clears the restricted flag', async () => {
+      const project = registry.createProject({ name: 'Client' });
+      const restricted = await request(buildApp()).patch(`/api/projects/${project.id}`).send({ restricted: true });
+      expect(restricted.body.project.restricted).toBe(true);
+      // `false` clears it: an `if (changes.restricted)` bug would leave it on.
+      const cleared = await request(buildApp()).patch(`/api/projects/${project.id}`).send({ restricted: false });
+      expect(cleared.body.project.restricted).toBeFalsy();
+    });
+
     test('sets and clears a project default directory', async () => {
       const project = registry.createProject({ name: 'Repo' });
       const set = await request(buildApp())

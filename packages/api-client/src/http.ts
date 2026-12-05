@@ -763,6 +763,11 @@ export class SyndatisClient<R extends ClientRecords = WireRecords> {
     return this.updateProject(projectId, { defaultDirectory: directory });
   }
 
+  /** Close or open a project to session-to-session messages from outside it. */
+  async setProjectRestricted(projectId: string, restricted: boolean): Promise<Project> {
+    return this.updateProject(projectId, { restricted });
+  }
+
   /** Set a project's or a task's work status fields. */
   async updateWorkStatus(kind: 'projects' | 'tasks', id: string, fields: WorkStatusFields): Promise<void> {
     await this.request(`/api/${kind}/${segment(id)}`, { method: 'PATCH', body: json(fields) });

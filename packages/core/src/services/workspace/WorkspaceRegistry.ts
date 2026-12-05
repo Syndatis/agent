@@ -119,6 +119,7 @@ export class WorkspaceRegistry {
       name,
       description: optionalText(input.description, MAX_DESCRIPTION),
       defaultDirectory: optionalText(input.defaultDirectory, MAX_PATH),
+      ...(input.restricted === true ? { restricted: true } : {}),
       archived: false,
       builtin: false,
       createdAt: now,
@@ -142,6 +143,12 @@ export class WorkspaceRegistry {
     if (changes.description !== undefined) project.description = optionalText(changes.description, MAX_DESCRIPTION);
     if (changes.defaultDirectory !== undefined) project.defaultDirectory = optionalText(changes.defaultDirectory, MAX_PATH);
     if (changes.archived !== undefined) project.archived = changes.archived;
+    // `false` clears it: an `if (changes.restricted)` here would make the flag
+    // impossible to turn off again.
+    if (changes.restricted !== undefined) {
+      if (changes.restricted) project.restricted = true;
+      else delete project.restricted;
+    }
     project.updatedAt = new Date().toISOString();
     this.save(state);
     return project;
@@ -345,6 +352,7 @@ function normalise(parsed: unknown): WorkspaceSnapshot {
               ? r.defaultDirectory.trim()
               : undefined,
           ...normaliseStatus(r),
+          ...(r.restricted === true ? { restricted: true } : {}),
           archived: r.archived === true,
           builtin: r.builtin === true || r.id === GENERAL_PROJECT_ID,
           createdAt: typeof r.createdAt === 'string' ? r.createdAt : now,

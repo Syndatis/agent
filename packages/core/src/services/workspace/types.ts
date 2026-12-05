@@ -38,6 +38,12 @@ export interface Project extends WorkStatusFields {
   defaultDirectory?: string;
   /** Hidden from the default view; its knowledge stays readable. */
   archived: boolean;
+  /**
+   * Sessions filed here may message only sessions of this project
+   * (session_send_message). Off by default: a project is open unless the user
+   * closes it.
+   */
+  restricted?: boolean;
   /** The General project and each project's Default task cannot be removed. */
   builtin: boolean;
   createdAt: string;
@@ -71,6 +77,7 @@ export interface ProjectInput {
   name: string;
   description?: string;
   defaultDirectory?: string;
+  restricted?: boolean;
 }
 
 export interface ProjectChanges extends WorkStatusFields {
@@ -79,6 +86,7 @@ export interface ProjectChanges extends WorkStatusFields {
   /** Empty string clears the default directory. */
   defaultDirectory?: string;
   archived?: boolean;
+  restricted?: boolean;
 }
 
 export interface TaskInput extends ProjectInput {

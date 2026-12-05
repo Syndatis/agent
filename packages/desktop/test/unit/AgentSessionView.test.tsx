@@ -1154,7 +1154,7 @@ describe('AgentSessionView: messages to a busy chat', () => {
     const items = screen.getAllByTestId('queued-item');
     expect(items.map((i) => i.textContent)).toEqual([
       expect.stringContaining('queuedalso check the tests'),
-      expect.stringContaining('steerfrom reflectionuse the new API'),
+      expect.stringContaining('steerfrom Reflection chatuse the new API'),
     ]);
     // Claude Code holds a message it was given: nothing to take back.
     expect(items[1].querySelector('button')).toBeNull();
@@ -1169,7 +1169,25 @@ describe('AgentSessionView: messages to a busy chat', () => {
     expect(screen.queryByTestId('queued-strip')).toBeNull();
     const delivered = screen.getByTestId('msg-user');
     expect(delivered.textContent).toContain('use the new API');
-    expect(within(delivered).getByTestId('msg-delivery').textContent).toBe('from reflectionsteered in');
+    expect(within(delivered).getByTestId('msg-delivery').textContent).toBe('from Reflection chatsteered in');
+  });
+
+  it('names the sending session on a queued and a delivered message, and never says You', async () => {
+    render(<AgentSessionView sessionId="sess-q" session={runningChat} />);
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => {
+      pushEvent!({ type: 'message_queued', data: { id: 'q7', content: 'the parser fix landed', mode: 'queue', at: '2026-11-24T00:00:01Z', from: 'session', fromSessionId: 'sess-sender', hops: 1 }, seq: 1 });
+    });
+    const item = screen.getByTestId('queued-item');
+    expect(item.textContent).toContain('sess-sender');
+    expect(item.textContent).not.toMatch(/\byou\b/i);
+
+    await act(async () => {
+      pushEvent!({ type: 'message_user', data: { content: 'the parser fix landed', queueId: 'q7', delivery: 'queue', from: 'session', fromSessionId: 'sess-sender', hops: 1 }, timestamp: '2026-11-24T00:00:03Z', seq: 2 });
+    });
+    const delivered = screen.getByTestId('msg-user');
+    expect(within(delivered).getByTestId('msg-delivery').textContent).toContain('sess-sender');
+    expect(within(delivered).getByTestId('msg-delivery').textContent).not.toMatch(/\byou\b/i);
   });
 
   it('marks a message delivered from the queue', async () => {

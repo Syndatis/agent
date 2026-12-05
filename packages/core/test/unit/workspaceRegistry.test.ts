@@ -271,3 +271,21 @@ describe('findProject', () => {
     expect(registry.findProject('nothing-like-it')).toBeUndefined();
   });
 });
+
+describe('the restricted flag', () => {
+  it('keeps restricted:true through normalise, create and update', () => {
+    const created = registry.createProject({ name: 'Client', restricted: true });
+    expect(created.restricted).toBe(true);
+    // A hand-edited file keeps the flag when it is read back.
+    const raw = JSON.parse(readFileSync(file, 'utf8'));
+    raw.projects.find((p: { id: string }) => p.id === created.id).restricted = true;
+    writeFileSync(file, JSON.stringify(raw));
+    expect(new WorkspaceRegistry(file).getProject(created.id)?.restricted).toBe(true);
+    // And an update can set it on a project that did not start restricted.
+    const plain = registry.createProject({ name: 'Plain' });
+    expect(plain.restricted).toBeUndefined();
+    expect(registry.updateProject(plain.id, { restricted: true }).restricted).toBe(true);
+    // `false` clears it: an `if (changes.restricted)` bug would leave it on.
+    expect(registry.updateProject(plain.id, { restricted: false }).restricted).toBeUndefined();
+  });
+});

@@ -6,7 +6,7 @@
  * what the desktop's session bar offers: goal, connection, model, working
  * directory, title, files, deliverables, artifacts, compaction, deletion.
  */
-import { chatHasGoal, goalAgentOf, goalStateLabel, isCodingProvider, todoTitlesByList, type ChatGoal, type DeliveryMode, type HumanInputOption, type HumanInputRequest, type QueuedMessage, type SessionAttachment } from '@syndatis-agent/session-view';
+import { chatHasGoal, goalAgentOf, goalStateLabel, isCodingProvider, senderLabel, todoTitlesByList, type ChatGoal, type DeliveryMode, type HumanInputOption, type HumanInputRequest, type QueuedMessage, type SessionAttachment } from '@syndatis-agent/session-view';
 import { todoCallFinished } from '@syndatis-agent/session-view';
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -591,7 +591,7 @@ const QueuedStrip: React.FC<{ queued: QueuedMessage[]; onCancel: (id: string) =>
     {queued.map((q) => (
       <div key={q.id} className={styles.queuedItem} data-testid="m-queued-item">
         <span className={styles.queuedMode} data-mode={q.mode}>{q.mode === 'steer' ? 'steer' : 'queued'}</span>
-        {q.from === 'reflection' && <span className={styles.userMark}>from reflection</span>}
+        {senderLabel(q.from, q.fromSessionId) && <span className={styles.userMark}>from {senderLabel(q.from, q.fromSessionId)}</span>}
         <span className={styles.queuedText}>{q.content}</span>
         {q.attachments ? <span className={styles.queuedNote}>+{q.attachments}</span> : null}
         {q.cancellable !== false ? (
