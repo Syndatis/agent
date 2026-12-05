@@ -271,8 +271,10 @@ check the usage page in the Mistral console.
   cloud sandbox keeps files away from the project. The bridge declares core's
   `fs_read`, `fs_search`, `fs_glob`, `fs_write`, `fs_edit` and `shell_exec` as SDK
   client tools instead. The server runs each call in the project directory behind the
-  session's approval form: writes and commands ask, reads do not, and mutating calls
-  run one at a time. A read-only run gets the three reading tools. No Mistral sandbox
+  session's permission gate: they pass the native permission packs and decision review
+  (`docs/native-permissions.md`), so with the default settings they run without asking,
+  and only a call a rule denies or the review flags reaches the user as an approval
+  (the cards, or the chat's own Allow once / Deny). Mutating calls run one at a time. A read-only run gets the three reading tools. No Mistral sandbox
   is used and `ALLOW_DANGEROUS_LOCAL_HOST` is never set.
 - **Knowledge tools.** The knowledge bridge is attached as a remote MCP server named
   `syndatis_knowledge`; its header value reaches the SDK through an environment

@@ -39,7 +39,7 @@ const CODING_CAPTIONS: Record<CodingProvider, string> = {
   'claude-code': 'Claude uses Auto approval mode. Requests that still need your decision appear in the conversation. Read-only tasks expose Read, Glob, and Grep.',
   codex: 'Codex uses automatic approval review with the selected sandbox.',
   antigravity: "Requests to edit files or run commands appear in the conversation for you to allow or deny. Read-only tasks turn them down. Antigravity runs under Google's own Antigravity terms.",
-  'mistral-agents': "File and shell tools ask in the conversation before they change anything; read-only tasks get the reading tools only. It uses the Mistral API key the server holds and runs under Mistral's own terms.",
+  'mistral-agents': "File and shell tools follow your native permission settings: they run on their own unless a rule denies them or the decision review flags them, and only those wait for you in the conversation. Read-only tasks get the reading tools only. It uses the Mistral API key the server holds and runs under Mistral's own terms.",
 };
 const busy = (session: WorkspaceActivity) => session.status === 'running' || session.status === 'waiting-input';
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);

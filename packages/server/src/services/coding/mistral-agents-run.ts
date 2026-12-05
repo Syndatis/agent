@@ -174,7 +174,7 @@ function instructionsFor(run: CodingRun, lease: CodingLease, readOnly: boolean, 
   return [
     `You work in the user's project directory ${run.projectDirectory}. Your tools (${names}) run there, and a relative path starts there.`,
     readOnly ? 'This run is read-only: you can read and search files, and you cannot change files or run commands.'
-      : 'Each change to a file and each command is shown to the user, who allows or refuses it; a refusal comes back as the tool result.',
+      : 'File changes and commands follow the user\'s permission settings: most run at once, and only one that a rule denies or the review holds is put to the user, whose refusal comes back as the tool result.',
     lease.instructions,
   ].filter(Boolean).join('\n\n');
 }
@@ -359,7 +359,9 @@ export const runMistralAgents: CodingProviderRunner = async (run, emit, permissi
 
   // ---- calls the SDK hands back ----
   const ask = async (name: string, args: Record<string, unknown>): Promise<boolean> => {
-    try { return await permission(name, shownInput(args)); } catch { return false; }
+    // The shown copy is cut for the eye; a gate that grades the call needs the arguments as they will run.
+    const description = tools.get(name)?.description;
+    try { return await permission(name, shownInput(args), { arguments: args, ...(description ? { description } : {}) }); } catch { return false; }
   };
 
   const approval = async (message: BridgeMessage) => {

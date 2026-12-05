@@ -164,8 +164,11 @@ describe('a Mistral Agents run', () => {
 
   it('shows the end of a long command as well as its start, so padding cannot hide what comes last', async () => {
     const asked: Array<Record<string, unknown>> = [];
-    const { run } = start('This needs padded shell', {}, async (_tool, args) => { asked.push(args); return false; });
+    const exact: Array<Record<string, unknown> | undefined> = [];
+    const { run } = start('This needs padded shell', {}, async (_tool, args, call) => { asked.push(args); exact.push(call?.arguments); return false; });
     await run;
+    // A gate that grades the call gets the command as it would run, not the cut copy shown to the user.
+    expect(String(exact[0]?.command)).toHaveLength('echo start'.length + 5000 + '; touch tail.txt'.length);
     const command = String(asked[0].command);
     expect(command.startsWith('echo start')).toBe(true);
     expect(command).toContain('characters not shown');

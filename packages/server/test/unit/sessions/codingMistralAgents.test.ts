@@ -15,6 +15,7 @@ import type { SessionEvent } from '@syndatis-agent/session-view';
 import { ChatHistoryStore } from '../../../src/services/ChatHistoryStore.js';
 import { runMistralAgents } from '../../../src/services/coding/mistral-agents-run.js';
 import { createCodingRunner } from '../../../src/services/coding/runner.js';
+import { nativePermissions } from '../../../src/services/NativePermissions.js';
 import { CodingSession } from '../../../src/sessions/CodingSession.js';
 
 const FAKE = resolve(__dirname, '../../fixtures/fake-mistral-agents-bridge.mjs');
@@ -129,6 +130,25 @@ describe('a Mistral Agents chat', () => {
     await running;
     await vi.waitFor(() => expect(status(session)).toBe('interrupted'), { timeout: 10_000 });
     expect(events.filter((e) => e.type === 'message_unqueued').map((e) => (e.data as Record<string, unknown>).reason)).toEqual(['stopped']);
+  });
+
+  it('runs its file and shell tools under the native permission settings, without asking the user, when they allow the call', async () => {
+    const authorize = vi.spyOn(nativePermissions, 'authorize');
+    const { session, events } = await make();
+    void session.sendMessage('This needs shell');
+    await vi.waitFor(() => expect(status(session)).toBe('completed'), { timeout: 10_000 });
+    expect(session.lastAssistantText()).toContain('hi-from-shell');
+    expect(authorize).toHaveBeenCalledWith(expect.objectContaining({ name: 'shell_exec', arguments: { command: 'echo hi-from-shell' }, description: expect.any(String) }), expect.anything(), expect.anything());
+    expect(types(events)).not.toContain('human_input_required');
+  });
+
+  it('refuses a call the permission settings deny, with no question to the user', async () => {
+    vi.spyOn(nativePermissions, 'authorize').mockResolvedValue({ allowed: false, reason: 'No shell in this pack.' });
+    const { session, events } = await make();
+    void session.sendMessage('This needs shell');
+    await vi.waitFor(() => expect(status(session)).toBe('completed'), { timeout: 10_000 });
+    expect(session.lastAssistantText()).toContain('The user refused this call.');
+    expect(types(events)).not.toContain('human_input_required');
   });
 
   it('a missing key is the chat\'s error, in plain words', async () => {

@@ -182,7 +182,9 @@ export class CodingInput implements AsyncIterable<string> {
   }
 }
 export type CodingEmitter = (event: SessionEvent) => void;
-export type PermissionRequest = (tool: string, input: Record<string, unknown>) => Promise<boolean>;
+/** What a run knows of a call beyond the text it shows the user: its exact arguments and what the tool does. */
+export interface PermissionCall { arguments: Record<string, unknown>; description?: string }
+export type PermissionRequest = (tool: string, input: Record<string, unknown>, call?: PermissionCall) => Promise<boolean>;
 /**
  * Ask one question and resolve with the chosen option's name or typed answer,
  * or `null` if the turn was aborted/dismissed. Used to relay

@@ -16,7 +16,7 @@ import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
 import { codexSkipGitCheckReason } from '../services/coding/git-check.js';
 import { nativeRepoSkillKinds } from '../services/coding/repo-skills.js';
-import { CLAUDE_READ_ONLY_TOOLS, CodingInput, runCodingAgent, type AskQuestionWithChoices, type CodingRunner, type CodingSettingsChange } from '../services/coding/runner.js';
+import { CLAUDE_READ_ONLY_TOOLS, CodingInput, runCodingAgent, type AskQuestionWithChoices, type CodingRunner, type CodingSettingsChange, type PermissionCall } from '../services/coding/runner.js';
 import { nativePermissions } from '../services/NativePermissions.js';
 import { storedTimeMs } from '../services/sqlite-time.js';
 import { codingTodoRun } from '../services/TodoService.js';
@@ -434,6 +434,8 @@ export class CodingSession extends Session {
       .map(([id]) => id);
     activeDirectories.set(this.id, { directory, write });
     this.controller = new AbortController();
+    // A new turn lifts the stop that cancelled the children of the last one.
+    this.stopRequested = false;
     this.touch('running');
     this.error = undefined;
     if (sharing.length) {
@@ -557,7 +559,7 @@ export class CodingSession extends Session {
         sessionId: this.id, prompt, providerSessionId: this.providerSessionId, input, ...(extras.goal ? { goal: extras.goal } : {}),
         ...(prepared.todo ? { todo: prepared.todo } : {}),
         ...(this.idleEndMs ? { idleEndMs: this.idleEndMs } : {}) },
-        (event) => this.receive(event), (tool, input) => this.askPermission(tool, input, signal), signal,
+        (event) => this.receive(event), (tool, input, call) => this.permissionFor(tool, input, call, signal), signal,
         Object.assign(
           (prompt: string, options: HumanInputOption[]) => this.askQuestion(prompt, options, signal),
           { choose: (prompt: string, options: HumanInputOption[]) => this.requestChoices(signal, prompt, options) },
@@ -744,6 +746,26 @@ export class CodingSession extends Session {
     return request;
   }
 
+  /**
+   * A Mistral Agents run's file and shell tools are core's native tools, so
+   * they pass the packs and decision review of a native chat and only a call
+   * that needs a decision reaches the user (the CLIs' own auto approval, from
+   * our settings). The other agents ask the user, or decide for themselves.
+   */
+  private permissionFor(tool: string, input: Record<string, unknown>, call: PermissionCall | undefined, signal: AbortSignal): Promise<boolean> {
+    return this.params.provider === 'mistral-agents' ? this.authorizeNativeCall(tool, call, input, signal) : this.askPermission(tool, input, signal);
+  }
+
+  private async authorizeNativeCall(tool: string, call: PermissionCall | undefined, shown: Record<string, unknown>, signal: AbortSignal): Promise<boolean> {
+    const release = this.holdNativeApprovals();
+    try {
+      const verdict = await nativePermissions.authorize({
+        name: tool, arguments: call?.arguments ?? shown, ...(call?.description ? { description: call.description } : {}),
+      }, this.nativeGateSession(), signal);
+      return verdict.allowed;
+    } finally { release(); }
+  }
+
   private async askPermission(tool: string, input: Record<string, unknown>, signal: AbortSignal): Promise<boolean> {
     const chosen = await this.requestInput(signal, (id) => ({
       prompt: `${tool}\n${JSON.stringify(input, null, 2)}`,
@@ -777,6 +799,7 @@ export class CodingSession extends Session {
   }
 
   interrupt(): void {
+    this.stopRequested = true;
     // What is still waiting goes back to the user: stopping is taking control.
     for (const item of this.deliveries.list()) this.live?.input.cancel(item.id);
     this.deliveries.clear('stopped');
@@ -792,6 +815,8 @@ export class CodingSession extends Session {
   }
 
   private readonly interruptListeners = new Set<() => void>();
+  /** A stop reached this turn: a child whose start is still in flight must not outlive it. */
+  private stopRequested = false;
 
   /**
    * Called when this session is stopped: the coding agents it started with
@@ -799,6 +824,11 @@ export class CodingSession extends Session {
    */
   onInterrupt(listener: () => void): () => void {
     this.interruptListeners.add(listener);
+    // The stop may already have walked the listeners while this child was
+    // still starting; then nothing would ever stop it.
+    if (this.stopRequested) {
+      try { listener(); } catch { /* best-effort */ }
+    }
     return () => { this.interruptListeners.delete(listener); };
   }
 
@@ -814,11 +844,15 @@ export class CodingSession extends Session {
    * chat's; without a gate every call is allowed.
    */
   nativeToolGate(): ToolPermissionGate {
-    return (call, tool, signal) => nativePermissions.authorize({ ...call, description: tool.description }, {
+    return (call, tool, signal) => nativePermissions.authorize({ ...call, description: tool.description }, this.nativeGateSession(), signal);
+  }
+
+  private nativeGateSession() {
+    return {
       id: this.id, title: this.params.title ?? untitledCodingChat(this.params.provider),
       userMessages: () => this.messages.filter((m) => m.role === 'user').map((m) => (typeof m.content === 'string' ? m.content : '')),
-      notice: (message) => this.emit({ type: 'executor_notice', data: { kind: 'permissions', message } }),
-    }, signal);
+      notice: (message: string) => this.emit({ type: 'executor_notice', data: { kind: 'permissions', message } }),
+    };
   }
 
   /** Persona runs working for this session: their approvals are shown here, and the session is not unloaded under them. */
