@@ -254,6 +254,10 @@ export class SessionManager {
     const executor = await ConnectionService.createExecutor(connection);
     applyExecutionSettings(executor, connection.provider, selected);
     const id = this.generateId();
+    // Every chat can write to another session, whatever plugins it names: the
+    // tool belongs to the session, not to a checkout, so it is not something a
+    // user has to remember to tick. The permission packs still govern it.
+    const nativePlugins = [...new Set([...(params.nativePlugins ?? []), 'session-messaging'])];
     const agentConfig: Record<string, unknown> = {
       ...selected,
       selfImprovementWorker: params.selfImprovementWorker === true,
@@ -263,7 +267,7 @@ export class SessionManager {
       personaId: params.personaId,
       provider: connection.provider,
       mcpServers: params.mcpServers ?? [],
-      nativePlugins: params.nativePlugins ?? [],
+      nativePlugins,
       toolProfile: params.toolProfile,
       workflows: params.workflows ?? [],
       projectDirectory: workingDirectory,
@@ -277,7 +281,7 @@ export class SessionManager {
     const mcpClient = await this.attachToolSources(
       executor,
       params.mcpServers ?? [],
-      params.nativePlugins ?? [],
+      nativePlugins,
       params.workflows ?? [],
       workingDirectory,
       workflowRunner,
