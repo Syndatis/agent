@@ -22,7 +22,18 @@ export interface PermissionSettings {
 export interface PublicPermissionSettings extends Omit<PermissionSettings, 'decision'> {
   decision: Omit<DecisionConfig, 'apiKey'> & { hasApiKey: boolean };
 }
-export interface ToolInvocation { name: string; description?: string; arguments: Record<string, unknown> }
+export interface ToolInvocation {
+  name: string;
+  description?: string;
+  /** The arguments as the tool will run them. Rules and the review judge these. */
+  arguments: Record<string, unknown>;
+  /**
+   * The same arguments cut down for a person to read (a file body shortened),
+   * when the caller has one. Only a question shows it; nothing judges the call
+   * by it.
+   */
+  shown?: Record<string, unknown>;
+}
 export interface PendingApproval {
   id: string;
   sessionId: string;

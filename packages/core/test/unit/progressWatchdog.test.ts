@@ -210,3 +210,108 @@ describe('long turns', () => {
     ]);
   });
 });
+
+describe('the same answer coming back while the calls in between change', () => {
+  const buildError = [
+    'error: expected `;` at src/parser.c:12',
+    ...Array.from({ length: 12 }, (_, i) => `  note ${i}: the same diagnostic the compiler printed last lap`),
+  ].join('\n');
+  const edit: Tool = { name: 'fs_edit', description: '', parameters: [], executor: async (args) => `edited (${String(args.patch).length} bytes)` };
+  const build: Tool = { name: 'shell_exec', description: '', parameters: [], executor: async () => buildError };
+
+  it('ends a turn whose edits keep changing while the same failing build comes back', async () => {
+    const e = executorWith(edit, build);
+    let endedAt = -1;
+    let stopped: Response | null = null;
+    for (let i = 0; i < 40 && endedAt < 0; i++) {
+      await e.executeTool({ name: 'fs_edit', arguments: { patch: `fix number ${i}`, path: 'src/parser.c' } });
+      await e.executeTool({ name: 'shell_exec', arguments: { command: 'make' } });
+      stopped = e.ended();
+      if (stopped) endedAt = i;
+    }
+    // Twelve laps of an identical build error, with a different edit before each.
+    expect(endedAt).toBe(11);
+    expect(stopped).toMatchObject({ loopGuardStopped: 'shell_exec', loopGuardReason: 'no_progress' });
+  });
+
+  it('leaves alone a build that reports something new each lap', async () => {
+    const changing: Tool = { name: 'shell_exec', description: '', parameters: [], executor: async (args) => `${buildError}\nfirst failure: ${String(args.command)}` };
+    const e = executorWith(edit, changing);
+    for (let i = 0; i < 40; i++) {
+      await e.executeTool({ name: 'fs_edit', arguments: { patch: `fix ${i}`, path: 'src/parser.c' } });
+      await e.executeTool({ name: 'shell_exec', arguments: { command: `make -j${i}` } });
+    }
+    expect(e.ended()).toBeNull();
+  });
+
+  it('does not count short acknowledgements, however many different calls return them', async () => {
+    const ok: Tool = { name: 'todo_update', description: '', parameters: [], executor: async () => '{"ok":true}' };
+    const e = executorWith(ok);
+    for (let i = 0; i < 40; i++) await e.executeTool({ name: 'todo_update', arguments: { ref: `item-${i}`, status: 'finished' } });
+    expect(e.ended()).toBeNull();
+  });
+
+  it('counts a tool\'s own failure answer as a failure, not as progress', async () => {
+    const missing: Tool = { name: 'fs_read', description: '', parameters: [], executor: async (args) => `{"ok":false,"error":"ENOENT: no such file ${String(args.path)}"}` };
+    const e = executorWith(missing);
+    for (let i = 0; i < 24; i++) await e.executeTool({ name: 'fs_read', arguments: { path: `nope-${i}.ts` } });
+    expect(e.ended()).toBeNull();
+    await e.executeTool({ name: 'fs_read', arguments: { path: 'nope-24.ts' } });
+    expect(e.ended()).toMatchObject({ loopGuardStopped: 'fs_read', loopGuardReason: 'failures' });
+  });
+});
+
+describe('a turn that keeps compacting', () => {
+  const buildError = Array.from({ length: 16 }, (_, i) => `error: the same diagnostic as last lap (line ${i})`).join('\n');
+  const edit: Tool = { name: 'fs_edit', description: '', parameters: [], executor: async (args) => `edited ${String(args.patch).length} bytes` };
+  const build: Tool = { name: 'shell_exec', description: '', parameters: [], executor: async () => buildError };
+
+  class CompactingExecutor extends TurnExecutor {
+    constructor() {
+      super();
+      this.tokenTrackingEnabled = true;
+      this.setMaxContextSize(600);
+      this.setModel('gpt-4');
+    }
+    seed(): void {
+      const body = 'x'.repeat(600);
+      this.messages = Array.from({ length: 20 }, (_, i) => ({
+        role: i % 2 === 0 ? 'user' : 'assistant',
+        content: `[m${i}] ${body}`,
+      })) as typeof this.messages;
+    }
+    protected async summarizeMessages(): Promise<{ role: 'assistant'; content: string }> {
+      return { role: 'assistant', content: '[SUMMARY]' };
+    }
+  }
+
+  it('still counts the same long answer after a compaction, so a lap that compacts itself ends', async () => {
+    const e = new CompactingExecutor();
+    e.addTool(edit);
+    e.addTool(build);
+    const lap = async (from: number, count: number): Promise<void> => {
+      for (let i = from; i < from + count; i++) {
+        await e.executeTool({ name: 'fs_edit', arguments: { patch: `fix ${i}`, path: 'src/parser.c' } });
+        await e.executeTool({ name: 'shell_exec', arguments: { command: 'make' } });
+      }
+    };
+    await lap(0, 6);
+    e.seed();
+    await e.condenseContextIfNeeded('carry on');
+    await lap(6, 6);
+    expect(e.ended()).toMatchObject({ loopGuardStopped: 'shell_exec', loopGuardReason: 'no_progress' });
+  });
+});
+
+describe('answers given without a dispatch', () => {
+  it('counts a nameless tool call, so a provider that keeps dropping the name ends the turn', async () => {
+    const e = executorWith(read);
+    for (let i = 0; i < 24; i++) {
+      const response = await e.round({ id: `x${i}`, name: '', arguments: {} });
+      expect(response.turnEndedBy).toBeUndefined();
+    }
+    await e.round({ id: 'x24', name: '', arguments: {} });
+    expect(e.notices.filter((n) => n.kind === 'loop_guard').at(-1)?.message)
+      .toBe('Ended the turn: the last 25 tool calls all failed or were refused.');
+  });
+});

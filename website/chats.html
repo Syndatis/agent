@@ -76,7 +76,7 @@
 <li><code>fs_read</code> reads a range when asked, and says where to continue when a file is longer.</li>
 <li><code>fs_write</code> refuses to replace a file of 4 KB or more with content under half its size, unless the call sets <code>allow_shrink</code>. This stops a model from overwriting a file it read only part of.</li>
 <li>A very long tool result is saved to a file, and the model gets the start of it plus the path.</li>
-<li>Loop guards stop a model that repeats the same call with the same result, and nudge one that calls a single tool many times in a row.</li>
+<li>Loop guards stop a model that repeats the same call with the same result, one that keeps getting the same long answer back while the calls in between change (an edit followed by the same failing build, over and over), one whose calls keep failing, and nudge one that calls a single tool many times in a row.</li>
 </ul>
 <p>A session that delegated work gets an <strong>Outline</strong> pane: the tree of agents, workflows and states that ran under it, in transcript order. Click a row to open and scroll to that part of the transcript; the <strong>Outline</strong> button in the session bar hides the pane.</p>
 <p>When the server steps in like this (a result saved to a file, a compaction, a loop guard), the transcript shows a notice, so you can see what the model was told.</p>

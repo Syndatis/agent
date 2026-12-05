@@ -204,6 +204,8 @@ export default class StateMachineAgent extends LLMAgent {
     private states: Map<string, AgentState>;
     private stateParams: Map<string, any>;
     private maxIterations: number;
+    /** The state that already got its one corrective turn after the loop guard stopped it. */
+    private loopStopNudgedIn: string | null = null;
     private autoToolRoundLimit: number | null;
     private iterationCount: number;
     private inherentTools: Tool[] = [];
@@ -1777,6 +1779,24 @@ export default class StateMachineAgent extends LLMAgent {
              }
              if (result.autoToolRoundLimitReached) {
                  throw new AutoToolRoundLimitError(currentStateObj.name, result.content);
+             }
+             // The executor's watchdog ended the turn because its calls kept
+             // repeating. Re-prompting the state starts a fresh budget and sends
+             // it straight back into the same loop, so it gets one corrective
+             // turn here, and a second stop in the same state ends the run.
+             if (result.loopGuardStopped) {
+                 const tool = result.loopGuardStopped;
+                 if (this.loopStopNudgedIn === currentStateObj.name) {
+                     throw new Error(
+                         `State '${currentStateObj.name}' is going round in circles: \`${tool}\` kept returning ` +
+                         `the same result after the loop guard ended its turn (${result.loopGuardReason ?? 'no_progress'}).`,
+                     );
+                 }
+                 this.loopStopNudgedIn = currentStateObj.name;
+                 this.recoveryNudge =
+                     `Your last turn was stopped: your tool calls kept repeating \`${tool}\` calls that had already ` +
+                     'been made, with the same results, so nothing new was coming in. Do not repeat them. Call a ' +
+                     'transition tool now with what you have, or report what you could not do.';
              }
              outcomeContent = result.content || '';
              hadToolCalls = !!(result.tool_calls && result.tool_calls.length > 0);

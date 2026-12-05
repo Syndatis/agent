@@ -138,7 +138,17 @@ interface ProgressState {
     revisits: Map<string, number>;
     /** The last call's count in `revisits`; 0 when it was new. */
     lastRevisits: number;
-    /** Consecutive calls that threw, were refused or were denied. */
+    /**
+     * How often each long result text has come back this turn, whatever came in
+     * between. An edit that changes nothing visible and a rebuild that reports
+     * the same error are a loop even though every call's arguments differ, which
+     * is what a model fixing one error after another looks like until it stops
+     * making progress.
+     */
+    results: Map<string, number>;
+    /** The last call's count in `results`; 0 when its result had not come back before. */
+    lastResultRepeat: number;
+    /** Consecutive calls that threw, were refused, were denied or returned a failure. */
     failures: number;
     /** Tool rounds this turn has run. */
     rounds: number;
@@ -203,7 +213,10 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
             endRequestedBy: null,
             loopStoppedBy: null,
             loopStopReason: null,
-            progress: { seen: new Set(), revisits: new Map(), lastRevisits: 0, failures: 0, rounds: 0 },
+            progress: {
+                seen: new Set(), revisits: new Map(), lastRevisits: 0,
+                results: new Map(), lastResultRepeat: 0, failures: 0, rounds: 0,
+            },
             streak: { name: '', count: 0 },
             followUpCompactionStuck: false,
         };
@@ -945,6 +958,8 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
      * tight A,B,A,B alternation, while a revisit later in the run starts over.
      */
     private readonly repeatGuard = new Map<string, { hash: string; count: number; at: number }>();
+    /** How many guarded call keys are remembered; entries past the window are dropped first. */
+    private static readonly REPEAT_GUARD_CAP = 2_000;
     private static readonly REPEAT_NUDGE_AT = 3;
     private static readonly REPEAT_REFUSE_AT = 6;
     /** Max distance, in tool calls, for a recurrence to still count as "in a row". */
@@ -1003,6 +1018,9 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
 
     /** Calls whose identical result is an expected wait/poll contract. */
     private static isRepeatExempt(toolName: string): boolean {
+        // The hardware queue's documented retry contract is another wait: it
+        // answers "still queued at position N" and asks to be called again.
+        if (toolName === 'hardware_queue') return true;
         return /(?:^|_)(?:poll|wait|status|ready)(?:$|_)/i.test(toolName);
     }
 
@@ -1052,6 +1070,15 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
      */
     private noteRepeat(toolCall: ToolCall, comparable: string): number {
         if (BaseLLMExecutor.isRepeatExempt(toolCall.name)) return 1;
+        // The map outlives a turn, and a key carries the call's whole arguments
+        // (a file body included). Entries older than the window can never match
+        // again, so they go once there are more of them than any run needs.
+        if (this.repeatGuard.size >= BaseLLMExecutor.REPEAT_GUARD_CAP) {
+            for (const [key, entry] of this.repeatGuard) {
+                if (this.repeatClock - entry.at > BaseLLMExecutor.REPEAT_WINDOW) this.repeatGuard.delete(key);
+            }
+            if (this.repeatGuard.size >= BaseLLMExecutor.REPEAT_GUARD_CAP) this.repeatGuard.clear();
+        }
         const key = this.repeatKey(toolCall);
         const hash = BaseLLMExecutor.hashResult(comparable);
         const now = this.repeatClock;
@@ -1544,21 +1571,54 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
      *
      * Failures are counted on their own: a model calling a tool that does not
      * exist, or one that keeps failing, with different arguments each time,
-     * brings nothing for the first count to compare.
+     * brings nothing for the first count to compare. A tool that answers
+     * `{"ok":false,…}` failed too — the executor cannot throw on its behalf.
+     *
+     * A third count covers the loop the first one cannot see: an edit with
+     * different arguments every round, followed by the same build printing the
+     * same error. Every call there is new, so the pair memory wipes itself each
+     * round; the long results themselves do not change, and the same long
+     * result coming back this many times in one turn ends it. Terse answers are
+     * left out: twenty `{"ok":true}` from twenty different calls is work.
      */
     private static readonly REVISIT_NUDGE_AT = 6;
     private static readonly REVISIT_NUDGE_EVERY = 3;
     private static readonly REVISIT_STOP_AT = 12;
     private static readonly FAILURE_STOP_AT = 25;
+    /** The same long result text coming back this often in one turn ends it. */
+    private static readonly RESULT_REPEAT_STOP_AT = 12;
+    /** Results shorter than this are information or acknowledgements, not a loop signature. */
+    private static readonly RESULT_REPEAT_MIN_CHARS = 200;
     /** Tool rounds between the notices that a long turn is still going. */
     private static readonly LONG_TURN_NOTICE_EVERY = 100;
     /** Bound on remembered pairs; the memory starts over past it. */
     private static readonly PROGRESS_SEEN_CAP = 20_000;
+    /** Bound on remembered result texts, well under the pair cap: each is a whole result. */
+    private static readonly PROGRESS_RESULT_CAP = 2_000;
+
+    /** A tool's own failure answer (`toolFailure`), which is a result, not a throw. */
+    private static isFailureResult(comparable: string): boolean {
+        return comparable.length < 4_000 && /"ok"\s*:\s*false/.test(comparable);
+    }
 
     /** Record a call that ran and returned: a new pair wipes the slate, a seen one is counted. */
     private noteProgress(toolCall: ToolCall, key: string, comparable: string): void {
         const progress = this.turnState.progress;
+        // A tool that answered "this failed" brought nothing, whatever its arguments.
+        if (BaseLLMExecutor.isFailureResult(comparable)) {
+            progress.failures += 1;
+            return;
+        }
         progress.failures = 0;
+        progress.lastResultRepeat = 0;
+        // The same long answer, whatever call produced it: see RESULT_REPEAT_STOP_AT.
+        if (comparable.length >= BaseLLMExecutor.RESULT_REPEAT_MIN_CHARS) {
+            const hash = BaseLLMExecutor.hashResult(comparable);
+            const count = (progress.results.get(hash) ?? 0) + 1;
+            if (progress.results.size >= BaseLLMExecutor.PROGRESS_RESULT_CAP && !progress.results.has(hash)) progress.results.clear();
+            progress.results.set(hash, count);
+            progress.lastResultRepeat = count > 1 ? count : 0;
+        }
         if (BaseLLMExecutor.isRepeatExempt(toolCall.name)) return;
         const pair = `${BaseLLMExecutor.hashResult(key)}|${BaseLLMExecutor.hashResult(comparable)}`;
         if (progress.seen.has(pair)) {
@@ -1577,12 +1637,20 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         this.turnState.progress.failures += 1;
     }
 
-    /** Drop what the turn has seen; after a compaction the agent has lost it too. */
-    private forgetProgress(): void {
+    /**
+     * Drop what the turn has seen; after a compaction the agent has lost it too.
+     * `keepResults` keeps the count of repeated long answers: a turn that keeps
+     * compacting has lost the messages, not the evidence that nothing new is
+     * coming back (a compaction every lap made every pair look new).
+     */
+    private forgetProgress(keepResults = false): void {
         const progress = this.turnState.progress;
         progress.seen.clear();
         progress.revisits.clear();
         progress.lastRevisits = 0;
+        if (keepResults) return;
+        progress.results.clear();
+        progress.lastResultRepeat = 0;
     }
 
     private noteToolRound(): void {
@@ -1600,7 +1668,7 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
      * replace: its turn ends once the batch is answered.
      */
     private stallStop(toolCall: ToolCall): string | null {
-        const { lastRevisits, failures } = this.turnState.progress;
+        const { lastRevisits, lastResultRepeat, failures } = this.turnState.progress;
         let reason: LoopGuardReason;
         let told: string;
         let shown: string;
@@ -1612,6 +1680,14 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
                 `arguments ${times} times, with nothing new in between: you are going round in circles. ` +
                 'Do not repeat these calls: use the results you already have, or report what you could not do.';
             shown = `Ended the turn: \`${toolCall.name}\` returned the same result ${times} times with nothing new in between.`;
+        } else if (lastResultRepeat >= BaseLLMExecutor.RESULT_REPEAT_STOP_AT) {
+            reason = 'no_progress';
+            told =
+                `[loop guard] Ending this turn. The same result has come back ${lastResultRepeat} times in this ` +
+                'turn, with the calls between it changing nothing that shows: the change you keep making does ' +
+                'not affect what you keep checking. Do not make it again: read the result carefully, change ' +
+                'something that the result depends on, or report what you could not do.';
+            shown = `Ended the turn: the same result came back ${lastResultRepeat} times while the calls between it kept changing.`;
         } else if (failures >= BaseLLMExecutor.FAILURE_STOP_AT) {
             reason = 'failures';
             told =
@@ -1737,7 +1813,13 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         const runCall = async (toolCall: ToolCall): Promise<string | ToolExecutionResult> => {
             try {
                 if (!toolCall.name || toolCall.name.trim().length === 0) {
-                    return '[TOOL_ERROR] No tool name provided. Re-emit the tool call with a name field, or call a different tool.';
+                    const answer = '[TOOL_ERROR] No tool name provided. Re-emit the tool call with a name field, or call a different tool.';
+                    // Answered without dispatch, so it would otherwise bypass
+                    // every guard: a provider that drops the name every round
+                    // repeats this answer for ever.
+                    const repeats = this.noteRepeat(toolCall, answer);
+                    this.noteBlocked();
+                    return this.stallStop(toolCall) ?? answer + this.loopNudge(toolCall, repeats);
                 }
                 const allowToolUse = this.toolUseFilter(toolCall);
                 if (allowToolUse.allowUse !== true) {
@@ -1751,7 +1833,11 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
                         interruptionReason = this.interruptReason ?? interruptionReason;
                         return stopped();
                     }
-                    return `[FILTERED] ${allowToolUse.response}`;
+                    const filtered = `[FILTERED] ${allowToolUse.response}`;
+                    // A filter that keeps answering without a dispatch is a loop like any other.
+                    const repeats = this.noteRepeat(toolCall, filtered);
+                    this.noteBlocked();
+                    return this.stallStop(toolCall) ?? filtered + this.loopNudge(toolCall, repeats);
                 }
                 this.instrumentation?.emit({
                     type: InstrumentationEventType.ToolUseAllowed,
@@ -2496,8 +2582,10 @@ export default abstract class BaseLLMExecutor implements LLMExecutor {
         }
         this.keepTurnStart(this.messages, scrubbed);
         this.messages = scrubbed;
-        // The agent no longer remembers what it read, so reading it again is not a loop.
-        this.forgetProgress();
+        // The agent no longer remembers what it read, so reading it again is not
+        // a loop. The count of identical long answers survives: this turn has
+        // lost the messages, not the evidence that nothing new is coming back.
+        this.forgetProgress(true);
 
         // Measure the result the SAME way `checkContextLimit` measured the
         // input — calibrated. Reporting a calibrated `originalTokens`
