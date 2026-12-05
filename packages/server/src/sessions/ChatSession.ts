@@ -44,7 +44,7 @@ import { sessionTodoRun, todoWiderListsLine } from '../services/TodoService.js';
 
 import { afterTurn, changeGoal, GOAL_TOOL_NAMES, goalPromptBlock, goalReminder, goalTools, goalUpdatedEvent, withoutStop, type GoalChange } from './chat-goal.js';
 import { applyCodingToolProfile, CODING_GUIDANCE, enableParallelToolCalls, PARALLEL_READ_GUIDANCE } from './coding-profile.js';
-import { deliveredMessage, deliveryMarks, DeliveryQueue, deliveryRequestOf, REFLECTION_NOTE, type DeliveryRequest, type QueuedMessage } from './delivery-queue.js';
+import { deliveredMessage, deliveryMarks, DeliveryQueue, deliveryRequestOf, REFLECTION_NOTE, sessionMessageNote, type DeliveryRequest, type QueuedMessage } from './delivery-queue.js';
 import { EventJournal } from './event-journal.js';
 import type { McpConnection } from './mcp-attach.js';
 import { PendingInput } from './pending-input.js';
@@ -883,7 +883,11 @@ export class ChatSession extends Session {
       this.acceptWhileBusy(content, hasAttachments ? attachments : undefined, request ?? { mode: 'queue' });
       return;
     }
-    return this.startTurn(content, attachments, request?.from === 'reflection' ? { from: 'reflection' } : undefined);
+    return this.startTurn(content, attachments, request?.from === 'reflection'
+      ? { from: 'reflection' }
+      : request?.from === 'session'
+        ? { from: 'session', fromSessionId: request.fromSessionId, hops: request.hops }
+        : undefined);
   }
 
   /** Messages sent while a turn ran, not delivered yet. */
@@ -914,8 +918,16 @@ export class ChatSession extends Session {
    */
   private acceptWhileBusy(content: string, attachments: SessionAttachment[] | undefined, request: DeliveryRequest): void {
     const mode = request.mode === 'steer' && !attachments && this.executor.steer ? 'steer' : 'queue';
-    const item = this.deliveries.add(content, mode, { from: request.from, files: attachments });
-    if (mode === 'steer') this.executor.steer!({ id: item.id, text: content, ...(request.from ? { from: request.from } : {}) });
+    const item = this.deliveries.add(content, mode, {
+      from: request.from, fromSessionId: request.fromSessionId, hops: request.hops, files: attachments,
+    });
+    if (mode === 'steer') {
+      this.executor.steer!({
+        id: item.id, text: content,
+        ...(request.from ? { from: request.from } : {}),
+        ...(request.from === 'session' && request.fromSessionId ? { fromSessionId: request.fromSessionId } : {}),
+      });
+    }
     this.scheduleDrain();
   }
 
@@ -1048,8 +1060,11 @@ export class ChatSession extends Session {
     // user's own words. It is never part of the system prompt, which stays
     // the same from turn to turn.
     const todoRun = this.todoRun();
-    // A reflection chat's nudge says where it came from; the transcript keeps the text as sent.
-    const said = delivered?.from === 'reflection' ? `${REFLECTION_NOTE}\n${content}` : content;
+    // A reflection chat's nudge and another session's message say where they
+    // came from; the transcript keeps the text as sent.
+    const said = delivered?.from === 'reflection' ? `${REFLECTION_NOTE}\n${content}`
+      : delivered?.from === 'session' && delivered.fromSessionId ? `${sessionMessageNote(String(delivered.fromSessionId))}\n${content}`
+        : content;
     const input = withTodoDigest(said, await todoDigestFor(todoRun));
 
     try {

@@ -191,6 +191,17 @@ describe('sessionsRoutes', () => {
       expect(session.sendMessage).toHaveBeenCalledWith('hi', undefined, undefined);
     });
 
+    test('drops a client-claimed session origin, keeping only the delivery mode', async () => {
+      const session = fakeSession();
+      const manager = fakeManager({ getSession: vi.fn(() => session) });
+      const res = await request(buildApp(manager))
+        .post('/api/agent-sessions/s1/messages')
+        .send({ content: 'hi', delivery: 'queue', options: { from: 'session', fromSessionId: 'sess-x', hops: 1, note: 'kept' } });
+      expect(res.status).toBe(202);
+      await new Promise((r) => setImmediate(r));
+      expect(session.sendMessage).toHaveBeenCalledWith('hi', undefined, { note: 'kept', delivery: 'queue' });
+    });
+
     test('400 on empty content', async () => {
       const session = fakeSession();
       const manager = fakeManager({ getSession: vi.fn(() => session) });

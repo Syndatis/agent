@@ -26,7 +26,7 @@ import {
   CLAUDE_GOAL_CLEAR, claudeGoalFromStatus, claudeTranscriptPath, CODEX_GOAL_STATUS, codexGoalFromThread,
   codexGoalRequest, goalCheckReason, goalCommand, isGoalCommand, parseGoalCommand, readClaudeGoalStatus, type CodexThreadGoal,
 } from './coding-goal.js';
-import { deliveredMessage, deliveryMarks, DeliveryQueue, deliveryRequestOf, REFLECTION_NOTE, type DeliveryRequest, type PendingDelivery, type QueuedMessage } from './delivery-queue.js';
+import { deliveredMessage, deliveryMarks, DeliveryQueue, deliveryRequestOf, REFLECTION_NOTE, sessionMessageNote, type DeliveryRequest, type PendingDelivery, type QueuedMessage } from './delivery-queue.js';
 import { EventJournal, SESSION_MEMORY_BYTES, SESSION_MEMORY_EVENTS } from './event-journal.js';
 import { PendingInput, type InputAnswer } from './pending-input.js';
 import { RepoSkillReviewer } from './repo-skill-review.js';
@@ -312,6 +312,12 @@ export class CodingSession extends Session {
     if (request?.from === 'reflection') {
       return this.startMessage(content, undefined, { delivered: { from: 'reflection' }, note: REFLECTION_NOTE });
     }
+    if (request?.from === 'session' && request.fromSessionId) {
+      return this.startMessage(content, undefined, {
+        delivered: { from: 'session', fromSessionId: request.fromSessionId, hops: request.hops },
+        note: sessionMessageNote(request.fromSessionId),
+      });
+    }
     return this.startMessage(content);
   }
 
@@ -351,8 +357,12 @@ export class CodingSession extends Session {
    */
   private async deliver(content: string, request: DeliveryRequest): Promise<void> {
     const claude = this.params.provider === 'claude-code';
-    const item = this.deliveries.add(content, request.mode, { from: request.from, cancellable: !claude });
-    const text = request.from === 'reflection' ? `${REFLECTION_NOTE}\n${content}` : content;
+    const item = this.deliveries.add(content, request.mode, {
+      from: request.from, fromSessionId: request.fromSessionId, hops: request.hops, cancellable: !claude,
+    });
+    const text = request.from === 'reflection' ? `${REFLECTION_NOTE}\n${content}`
+      : request.from === 'session' && request.fromSessionId ? `${sessionMessageNote(request.fromSessionId)}\n${content}`
+        : content;
     const prompt = request.mode === 'steer' ? text : (await this.prepareInput(text)).prompt;
     // Not ahead of the run's own prompt: a run still starting (the
     // repository-skill review, preparing its input) pushes that first.
@@ -385,6 +395,7 @@ export class CodingSession extends Session {
       void this.startMessage(item.content, undefined, {
         delivered: deliveredMessage(item, 'queue'),
         ...(item.from === 'reflection' ? { note: REFLECTION_NOTE } : {}),
+        ...(item.from === 'session' && item.fromSessionId ? { note: sessionMessageNote(item.fromSessionId) } : {}),
       })
         .catch((err) => console.warn(`[CodingSession ${this.id}] queued message failed:`, err));
     } catch (err) {

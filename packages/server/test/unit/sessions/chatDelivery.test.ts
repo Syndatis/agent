@@ -193,3 +193,62 @@ describe('a message sent to a busy chat', () => {
     await turn;
   });
 });
+
+describe('a message from another session', () => {
+  it('carries from, fromSessionId and hops through the queue into the delivered record', async () => {
+    const executor = steerableExecutor();
+    const session = new ChatSession('session-origin', executor, new SSEStreamInstrumentation());
+    const events = watch(session);
+    const first = session.sendMessage('first');
+    await vi.waitFor(() => expect(executor.prompts).toHaveLength(1));
+    await session.sendMessage('the parser fix is in tools/parser.c:88', undefined, {
+      delivery: 'queue', from: 'session', fromSessionId: 'sess-a', hops: 1,
+    });
+    expect(events.find((e) => e.type === 'message_queued')?.data).toMatchObject({
+      content: 'the parser fix is in tools/parser.c:88', from: 'session', fromSessionId: 'sess-a', hops: 1,
+    });
+    executor.release();
+    await first;
+    await vi.waitFor(() => expect(executor.prompts).toHaveLength(2));
+    // The model is told who wrote it and how to answer; the transcript keeps the text as sent.
+    expect(executor.prompts[1]).toContain('sess-a');
+    expect(executor.prompts[1]).toContain('session_send_message');
+    expect(executor.prompts[1]).toContain('the parser fix is in tools/parser.c:88');
+    const delivered = events.filter((e) => e.type === 'message_user').at(-1)?.data;
+    expect(delivered).toMatchObject({ from: 'session', fromSessionId: 'sess-a', hops: 1, delivery: 'queue' });
+    executor.release();
+  });
+
+  it('steers with the sender named, and says so in the tool result', async () => {
+    const executor = steerableExecutor();
+    const session = new ChatSession('session-steer', executor, new SSEStreamInstrumentation());
+    const events = watch(session);
+    const first = session.sendMessage('first');
+    await vi.waitFor(() => expect(executor.prompts).toHaveLength(1));
+    await session.sendMessage('check the parser table', undefined, {
+      delivery: 'steer', from: 'session', fromSessionId: 'sess-b', hops: 2,
+    });
+    executor.toolResult('fs_read');
+    const delivered = events.filter((e) => e.type === 'message_user').map((e) => e.data)
+      .find((data) => data.content === 'check the parser table');
+    expect(delivered).toMatchObject({ from: 'session', fromSessionId: 'sess-b', delivery: 'steer' });
+    executor.release();
+    await first;
+  });
+
+  it('reads a client-claimed session origin as no origin at all', async () => {
+    const executor = steerableExecutor();
+    const session = new ChatSession('session-spoof', executor, new SSEStreamInstrumentation());
+    const events = watch(session);
+    const first = session.sendMessage('first');
+    await vi.waitFor(() => expect(executor.prompts).toHaveLength(1));
+    // No hops: not a delivery the server itself would ever make.
+    await session.sendMessage('typed by hand', undefined, { delivery: 'queue', from: 'session', fromSessionId: 'sess-x' });
+    const queued = events.find((e) => e.type === 'message_queued')?.data;
+    expect(queued).not.toHaveProperty('from');
+    expect(queued).not.toHaveProperty('fromSessionId');
+    executor.release();
+    await first;
+    executor.release();
+  });
+});

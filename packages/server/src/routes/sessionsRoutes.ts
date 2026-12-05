@@ -134,8 +134,9 @@ export function createSessionsRouter(manager: SessionManager): Router {
     if (!attachmentCheck.ok) throw badRequest(attachmentCheck.error ?? 'Invalid attachments.');
     const refusal = session.messageRefusal(delivery);
     if (refusal) throw conflict(refusal);
-    // Never taken from the request: only a reflection chat's own nudge says it came from one.
-    const { from: _from, ...requested } = (options && typeof options === 'object' ? options : {}) as Record<string, unknown>;
+    // Never taken from the request: only a reflection chat's own nudge or the
+    // server's session-messaging service says where a message came from.
+    const { from: _from, fromSessionId: _fromSessionId, hops: _hops, ...requested } = (options && typeof options === 'object' ? options : {}) as Record<string, unknown>;
     // Run asynchronously — return 202 once we've accepted the message.
     // The actual response arrives via SSE (message_assistant / done).
     const sendOptions = { ...requested, ...(delivery ? { delivery } : {}) };
