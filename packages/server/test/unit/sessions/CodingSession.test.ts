@@ -480,3 +480,15 @@ test('the working directory moves from the next run on, except while a run is li
     rmSync(other, { recursive: true, force: true });
   }
 });
+
+test('a stop that arrives while a child is still starting still cancels it', async () => {
+  const session = make('stop-latch', async () => {});
+  session.interrupt();
+  const child = vi.fn();
+  session.onInterrupt(child);
+  expect(child).toHaveBeenCalledTimes(1);
+  // A new turn lifts the stop: a child started in it is left alone.
+  const later = vi.fn();
+  session.onInterrupt(later);
+  expect(later).toHaveBeenCalledTimes(1);
+});

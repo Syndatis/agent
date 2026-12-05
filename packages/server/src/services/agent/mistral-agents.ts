@@ -95,18 +95,44 @@ export function mistralAgentsMissingMessage(command: MistralAgentsCommand): stri
 export const KNOWLEDGE_HEADER_ENV = 'SYNDATIS_KB_MCP_AUTHORIZATION';
 
 /**
- * The bridge's environment: the server's own, without its secrets, plus what
- * the caller adds. The SDK's usage telemetry stays off unless the user turned
- * it on in the environment.
+ * Credential names the bridge never needs. It runs under a dependency tree `uv`
+ * resolves from the index the first time it starts, so what it can read is kept
+ * to the key the run is given.
+ */
+const WITHHELD_ENV = [
+  'SESSION_SECRET', 'SIDECAR_AUTH_TOKEN', 'SYNDATIS_KB_MCP_TOKEN',
+  'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN',
+  'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_APPLICATION_CREDENTIALS',
+  'OPENROUTER_API_KEY', 'COHERE_API_KEY', 'AZURE_OPENAI_API_KEY',
+  'GITHUB_TOKEN', 'GH_TOKEN', 'HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN',
+  'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN',
+];
+
+/** A name that holds a credential, whatever vendor it belongs to. */
+const CREDENTIAL_NAME = /(?:^|_)(?:API_?KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?)$/i;
+
+/**
+ * The bridge's environment: the server's own, without its secrets or another
+ * vendor's credentials, plus what the caller adds. The SDK's usage telemetry
+ * stays off unless the user turned it on in the environment.
  */
 export function mistralAgentsEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
-  delete env.SESSION_SECRET;
-  delete env.SIDECAR_AUTH_TOKEN;
-  delete env.SYNDATIS_KB_MCP_TOKEN;
+  for (const name of Object.keys(env)) {
+    if (CREDENTIAL_NAME.test(name)) delete env[name];
+  }
+  for (const name of WITHHELD_ENV) delete env[name];
   env.PYTHONUNBUFFERED = '1';
   env.PYTHONIOENCODING = 'utf-8';
   env.AGENTS_SDK_TELEMETRY_ENABLED ??= '0';
+  // The SDK takes either name for Mistral's own key, and that key is the one
+  // this process may hand over.
+  const clientKey = process.env.MISTRAL_CLIENT_API_KEY;
+  if (clientKey && extra.MISTRAL_API_KEY === undefined && extra.MISTRAL_CLIENT_API_KEY === undefined) {
+    env.MISTRAL_CLIENT_API_KEY = clientKey;
+  }
+  // What the caller passes is what the run needs: its own key and the knowledge
+  // bridge's header value.
   return { ...env, ...extra };
 }
 

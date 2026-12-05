@@ -754,6 +754,15 @@ export class ChatSession extends Session {
     };
     const registerCancel = (cancel: () => void) => {
       this.subagentCancels.add(cancel);
+      // A stop that arrived while this subagent was still starting has already
+      // walked the set: without this the child would run with nobody watching.
+      if (this.turnStopped) {
+        try {
+          cancel();
+        } catch {
+          /* best-effort */
+        }
+      }
       return () => this.subagentCancels.delete(cancel);
     };
     const delegateCoding = this.delegateCoding;

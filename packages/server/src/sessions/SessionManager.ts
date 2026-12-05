@@ -1833,7 +1833,7 @@ export class SessionManager {
     start: async (parentId, req) => {
       const parent = this.sessions.get(parentId) ?? await this.getOrResumeSession(parentId).catch(() => null);
       if (!(parent instanceof CodingSession)) {
-        return { ok: false, error: 'Only a Claude Code or Codex session can start a coding agent with this tool.' };
+        return { ok: false, error: 'This tool starts coding agents from a coding-agent session (Claude Code, Codex, Antigravity, Mistral Agents) or a chat that delegates one; this session cannot start one.' };
       }
       const depth = parent.params.codingDepth ?? 0;
       if (depth >= MAX_CODING_DEPTH) {
@@ -1903,8 +1903,6 @@ export class SessionManager {
         await new Promise((resolve) => setTimeout(resolve, Math.min(2_000, Math.max(0, deadline - Date.now()))));
       }
       const { provider, access } = session.params;
-      // Delegation starts Claude Code and Codex only; a child of another provider is not one of its own.
-      if (provider !== 'claude-code' && provider !== 'codex') return { state: 'unknown' };
       if (session.status === 'running' || session.status === 'waiting-input') {
         return { state: 'running', provider, access, lastMessage: session.lastAssistantText() };
       }

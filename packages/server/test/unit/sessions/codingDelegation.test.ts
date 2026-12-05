@@ -122,6 +122,25 @@ describe('the session manager', () => {
     expect(box[0]).toMatchObject({ type: 'subagent_started', data: { personaId: 'antigravity', personaName: 'Antigravity · read-only' } });
   });
 
+  test('reads a stored child after a restart, whichever agent it is, instead of calling it unknown', async () => {
+    const caller = await parent();
+    const started = await manager.codingDelegator.start(caller.id, { provider: 'antigravity', instruction: 'Review the parser.', access: 'read-only' });
+    if (!started.ok) throw new Error(started.error);
+    const child = manager.getSession(started.sessionId) as CodingSession;
+    await vi.waitFor(() => expect(gates.has(child.id)).toBe(true));
+    gates.get(child.id)!();
+    await manager.codingDelegator.wait(caller.id, child.id, 5_000);
+    // A new process: the in-memory record is gone and the session is on file.
+    const restarted = new SessionManager({} as never, store);
+    restarted.codingRunner = fakeRunner();
+    try {
+      expect(await restarted.codingDelegator.wait(caller.id, child.id, 50))
+        .toMatchObject({ state: 'finished', provider: 'antigravity', result: { ok: true, report: 'REPORT from antigravity' } });
+    } finally {
+      await restarted.shutdown();
+    }
+  });
+
   describe('Antigravity takes one assignment at a time', () => {
     const start = (callerId: string, provider: 'antigravity' | 'codex' | 'mistral-agents' = 'antigravity') =>
       manager.codingDelegator.start(callerId, { provider, instruction: 'Review the parser.', access: 'read-only' });
@@ -277,7 +296,7 @@ describe('the session manager', () => {
 
   test('only a coding session may start one', async () => {
     expect(await manager.codingDelegator.start('sess_missing', { provider: 'codex', instruction: 'X', access: 'read-only' }))
-      .toMatchObject({ ok: false, error: expect.stringMatching(/Only a Claude Code or Codex session/) });
+      .toMatchObject({ ok: false, error: expect.stringMatching(/starts coding agents from a coding-agent session/) });
   });
 });
 

@@ -54,16 +54,27 @@ describe('the command that starts the bridge', () => {
     expect(parseCommandLine('x ""')).toEqual(['x', '']);
   });
 
-  it("gives the bridge the server's environment without its secrets, and the SDK's telemetry off unless the user turned it on", () => {
+  it("gives the bridge the server's environment without its secrets or another vendor's keys, and the SDK's telemetry off unless the user turned it on", () => {
     vi.stubEnv('SESSION_SECRET', 's');
     vi.stubEnv('SIDECAR_AUTH_TOKEN', 't');
     vi.stubEnv('SYNDATIS_KB_MCP_TOKEN', 'k');
     vi.stubEnv('KEEP_ME', 'yes');
-    const env = mistralAgentsEnv({ EXTRA: '1' });
-    expect(env).toMatchObject({ KEEP_ME: 'yes', EXTRA: '1', AGENTS_SDK_TELEMETRY_ENABLED: '0', PYTHONUNBUFFERED: '1' });
+    vi.stubEnv('OPENAI_API_KEY', 'sk-openai');
+    vi.stubEnv('ANTHROPIC_API_KEY', 'sk-ant');
+    vi.stubEnv('GITHUB_TOKEN', 'ghp_x');
+    vi.stubEnv('AWS_SECRET_ACCESS_KEY', 'aws');
+    // The bridge resolves its dependency tree from the index on first run, so
+    // what it can read is kept to the key the run is given.
+    expect(process.env.OPENAI_API_KEY).toBe('sk-openai');
+    const env = mistralAgentsEnv({ EXTRA: '1', MISTRAL_API_KEY: 'sk-mistral' });
+    expect(env).toMatchObject({ KEEP_ME: 'yes', EXTRA: '1', MISTRAL_API_KEY: 'sk-mistral', AGENTS_SDK_TELEMETRY_ENABLED: '0', PYTHONUNBUFFERED: '1' });
     expect(env.SESSION_SECRET).toBeUndefined();
     expect(env.SIDECAR_AUTH_TOKEN).toBeUndefined();
     expect(env.SYNDATIS_KB_MCP_TOKEN).toBeUndefined();
+    expect(env.OPENAI_API_KEY).toBeUndefined();
+    expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(env.GITHUB_TOKEN).toBeUndefined();
+    expect(env.AWS_SECRET_ACCESS_KEY).toBeUndefined();
     vi.stubEnv('AGENTS_SDK_TELEMETRY_ENABLED', '1');
     expect(mistralAgentsEnv().AGENTS_SDK_TELEMETRY_ENABLED).toBe('1');
   });
