@@ -129,9 +129,7 @@ export class ConnectionService {
    * @throws Error if validation fails or configuration already exists
    */
   static async createConnection(config: ConnectionConfig): Promise<ConnectionConfig> {
-    config = withCurrentProvider(config);
-    // A client that sends a name but no id gets one made from the name.
-    if (!config.id?.trim() && config.name?.trim()) config = { ...config, id: this.generateConnectionId(config.name) };
+    config = this.withGeneratedId(withCurrentProvider(config));
     try {
       // Validate the connection configuration
       const validation = await this.validateConnection(config);
@@ -383,6 +381,15 @@ export class ConnectionService {
     return configId(name, 'connection');
   }
 
+  private static withGeneratedId(config: ConnectionConfig): ConnectionConfig {
+    const { id, name } = config;
+    const missingId = id == null || (typeof id === 'string' && !id.trim());
+    if (missingId && typeof name === 'string' && name.trim()) {
+      return { ...config, id: this.generateConnectionId(name) };
+    }
+    return config;
+  }
+
   /**
    * Live end-to-end connection test: builds the executor exactly as a real
    * run would (same provider, base URL, model, and generation params) and
@@ -401,6 +408,8 @@ export class ConnectionService {
   ): Promise<{ success: boolean; error?: string; response?: string; modalities?: ConnectionModalities }> {
     config = withCurrentProvider(config);
     if (isAgentProvider(config.provider)) throw new AgentConnectionError(config);
+    // The form can test an unsaved connection, before it has an ID.
+    config = this.withGeneratedId(config);
     // Basic shape validation first — a malformed config can't be tested.
     const validation = await this.validateConnection(config);
     if (!validation.isValid) {
