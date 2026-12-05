@@ -48,6 +48,15 @@ describe('steering a running turn', () => {
     expect(content).toContain('Stop and re-read the spec.');
   });
 
+  it('names the sending session in the steered text and never says the user wrote it', async () => {
+    const e = executor();
+    e.steer({ id: 'q1', text: 'The parser fix is in tools/parser.c:88.', from: 'session', fromSessionId: 'sess-abc' });
+    const result = await e.executeTool({ name: 'fs_read', arguments: { path: 'a' } });
+    expect(result).toContain('sess-abc');
+    expect(result).toContain('session_send_message');
+    expect(result).not.toContain('The user sent this message');
+  });
+
   it('is left for the next prompt when the tool ends the turn', async () => {
     const e = executor();
     e.steer({ id: 'q3', text: 'Also update the docs.' });

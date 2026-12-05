@@ -10,6 +10,7 @@ import { createHardwareQueuePlugin } from './hardware-queue/index.js';
 import { createKnowledgeBasePlugin } from './knowledge-base/index.js';
 import { createProjectNotesPlugin } from './project-notes/index.js';
 import { createRulesPlugin } from './rules/index.js';
+import { createSessionMessagingPlugin } from './session-messaging/index.js';
 import { createShellExecPlugin } from './shell-exec/index.js';
 import { createSubagentsPlugin } from './subagents/index.js';
 import { createTaskListPlugin } from './task-list/index.js';
@@ -32,4 +33,5 @@ export const BUILTIN_PLUGIN_FACTORIES: NativePluginFactory[] = [
   createDeliverablesPlugin,
   createArtifactsPlugin,
   createDiskCleanupPlugin,
+  createSessionMessagingPlugin,
 ];

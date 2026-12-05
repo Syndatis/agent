@@ -297,8 +297,10 @@ export interface AlternateToolProvider {
 export type SteeredMessage = {
     id: string;
     text: string;
-    /** Who sent it: the user, or a reflection chat acting for them. */
-    from?: 'user' | 'reflection';
+    /** Who sent it: the user, a reflection chat acting for them, or another session. */
+    from?: 'user' | 'reflection' | 'session';
+    /** The sending session, when `from` is `'session'`: it is the id to answer. */
+    fromSessionId?: string;
 };
 
 /** How a steered message reaches the model, appended to a tool's result. */
@@ -306,7 +308,9 @@ export function steeredMessageText(messages: readonly SteeredMessage[]): string 
     return messages.map((m) => {
         const who = m.from === 'reflection'
             ? 'A reflection chat the user opened on this conversation sent this note'
-            : 'The user sent this message';
+            : m.from === 'session'
+                ? `Another session (id ${m.fromSessionId ?? 'unknown'}) sent this message; answer it with ${'`'}session_send_message${'`'} to "${m.fromSessionId ?? ''}" if it needs a reply`
+                : 'The user sent this message';
         return `\n\n<urgent-user-message>\n${who} while you were working. It is urgent: read it now and take it into account before your next step.\n\n${m.text}\n</urgent-user-message>`;
     }).join('');
 }

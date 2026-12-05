@@ -12,6 +12,7 @@ export * from "./WorkflowEditorPrompt.js";
 export * from "./knowledge/index.js";
 export * from "./workspace/index.js";
 export * from "./session-history.js";
+export * from "./session-messaging.js";
 export * from "./hardware-queue.js";
 export * from "./deliverables.js";
 export * from "./artifacts.js";
