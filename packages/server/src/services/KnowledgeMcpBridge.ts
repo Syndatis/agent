@@ -24,6 +24,7 @@ import { startKeepAlive } from '../server/sse.js';
 
 import { codingAgentInstructions, createCodingAgentTools } from './coding/delegation.js';
 import { createPersonaTools, LIST_PERSONAS_TOOL_NAME, personaInstructions } from './coding/persona-delegation.js';
+import { nativePermissions } from './NativePermissions.js';
 import { explainOutcomeRefusal } from './TodoService.js';
 
 export const KNOWLEDGE_MCP_PATH = '/api/mcp/knowledge';
@@ -37,6 +38,13 @@ const READ_TOOLS = new Set([
   'activity_query', 'activity_get', 'session_list', 'session_history', 'guideline_search', 'skill_list', 'skill_read',
   DELIVERABLE_LIST_TOOL_NAME, ...ARTIFACT_READ_TOOL_NAMES, 'todo_list', LIST_PERSONAS_TOOL_NAME,
 ]);
+/**
+ * The bridge's own tools that write files. They are native tools where a native
+ * chat calls them, so a permission pack and the decision review govern them
+ * here too (docs/native-permissions.md says the pack covers deliverables and
+ * artifacts).
+ */
+const NATIVE_WRITE_TOOLS = new Set([DELIVERABLE_PUBLISH_TOOL_NAME, ARTIFACT_CREATE_TOOL_NAME, ARTIFACT_WRITE_TOOL_NAME]);
 /** Claude Code exposes these tools even when its tool search is unavailable. */
 const ALWAYS_LOADED_TOOLS = new Set<string>([...TODO_TOOL_NAMES, 'skill_list', 'skill_read', 'skill_use']);
 /**
@@ -222,6 +230,21 @@ export class KnowledgeMcpBridge {
       if (index < 0) throw new McpError(ErrorCode.InvalidParams, 'Unknown knowledge tool.');
       const input = validators[index](request.params.arguments ?? {});
       if (!input.valid) throw new McpError(ErrorCode.InvalidParams, input.errorMessage);
+      // A deliverable or artifact write is a native tool as well: a pack that
+      // denies native file writes covers it, and the decision review may hold
+      // it. Without this the pack stopped a coding agent's fs_write and let the
+      // same file out through deliverable_publish.
+      if (NATIVE_WRITE_TOOLS.has(tools[index].name)) {
+        const verdict = await nativePermissions.authorize(
+          { name: tools[index].name, description: tools[index].description, arguments: input.data as Record<string, unknown> },
+          { id: grant.context.sessionId, title: 'Coding agent session', userMessages: () => [] },
+          extra.signal,
+        );
+        if (!verdict.allowed) {
+          const denied = JSON.stringify({ ok: false, error: `[permissions] ${verdict.reason ?? 'The user refused this call.'}` });
+          return { content: [{ type: 'text' as const, text: denied }], isError: true };
+        }
+      }
       const result = await runWithSessionContext({ sessionId: grant.context.sessionId, kind: grant.context.provider },
         () => runWithWorkspaceScope({ projectId, taskId }, () => runWithWorkingDirectory(projectDirectory,
           // The client's cancellation (a stopped turn) reaches a tool that waits.

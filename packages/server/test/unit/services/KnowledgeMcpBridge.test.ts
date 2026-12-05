@@ -14,6 +14,7 @@ import { configureKnowledgeBase, resolveKnowledgeConfig, setKnowledgeStoreForTes
 import type { KnowledgeStore, StoreObject, StoreRelation } from '@syndatis-agent/core/services/knowledge/types';
 import { applyRepoSkillReview, pendingRepoSkills, REPO_SKILL_CHOICES } from '@syndatis-agent/core/services/repo-skills/index';
 import { WorkspaceRegistry, setWorkspaceRegistry } from '@syndatis-agent/core/services/workspace/index';
+import { defaultSettings } from '@syndatis-agent/permissions';
 import express from 'express';
 import request from 'supertest';
 
@@ -23,6 +24,7 @@ import { ChatHistoryStore } from '../../../src/services/ChatHistoryStore.js';
 import { runCodingAgent } from '../../../src/services/coding/runner.js';
 import { DeliverableLinker } from '../../../src/services/DeliverableLinks.js';
 import { BRIDGE_ANSWER_MAX_CHARS, capAnswer, KnowledgeMcpBridge, knowledgeMcpBridge, KNOWLEDGE_MCP_PATH, resolveKnowledgeMcpUrl, type KnowledgeMcpLease } from '../../../src/services/KnowledgeMcpBridge.js';
+import { nativePermissions } from '../../../src/services/NativePermissions.js';
 import { CodingSession } from '../../../src/sessions/CodingSession.js';
 
 let directory: string;
@@ -176,6 +178,27 @@ test('read-only coding runs can list deliverables but cannot publish through MCP
   expect(lease.instructions).toContain('this run cannot publish files or change artifacts');
   await expect(call(client, 'deliverable_publish', { name: 'bad.md', content: 'bad' })).rejects.toThrow();
   expect((await call(client, 'deliverable_list')).ok).toBe(true);
+});
+
+test('a pack that denies native file writes also covers the bridge\'s own write tools', async () => {
+  // The same call a native chat loses to the pack must not get out through the bridge.
+  const strict = defaultSettings();
+  strict.activePackId = 'no-native-writes';
+  strict.packs.push({ id: 'test-strict-bridge', name: 'Strict', description: '', rules: [] });
+  await nativePermissions.saveSettings(strict);
+  try {
+    const lease = bridge.issue({ projectId: 'general', taskId: 'general:default', sessionId: 'strict', provider: 'claude-code', projectDirectory: directory });
+    grants.push(lease);
+    const client = await connect(lease);
+    const denied = await call(client, 'deliverable_publish', { name: 'blocked.md', content: 'no' });
+    expect(denied).toMatchObject({ ok: false, isError: true });
+    expect(String(denied.error)).toContain('permissions');
+    expect(await call(client, 'artifact_create', { name: 'blocked', description: 'no' })).toMatchObject({ ok: false, isError: true });
+    // A pack governs writes, not the knowledge base.
+    expect((await call(client, 'kb_query', { question: 'anything' })).ok).toBe(true);
+  } finally {
+    await nativePermissions.saveSettings(defaultSettings());
+  }
 });
 
 test.each(['codex', 'claude-code'])('%s can update and curate knowledge through a read-only workspace grant', async (provider) => {
