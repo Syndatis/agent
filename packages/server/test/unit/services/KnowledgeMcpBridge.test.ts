@@ -25,6 +25,8 @@ import { runCodingAgent } from '../../../src/services/coding/runner.js';
 import { DeliverableLinker } from '../../../src/services/DeliverableLinks.js';
 import { BRIDGE_ANSWER_MAX_CHARS, capAnswer, KnowledgeMcpBridge, knowledgeMcpBridge, KNOWLEDGE_MCP_PATH, resolveKnowledgeMcpUrl, type KnowledgeMcpLease } from '../../../src/services/KnowledgeMcpBridge.js';
 import { nativePermissions } from '../../../src/services/NativePermissions.js';
+import { registerSessionMessaging } from '../../../src/services/SessionMessagingService.js';
+import { setSessionMessagingProvider } from '@syndatis-agent/core/services';
 import { CodingSession } from '../../../src/sessions/CodingSession.js';
 
 let directory: string;
@@ -115,14 +117,16 @@ test('Streamable HTTP exposes native tools, instructions, scoped reads and attri
   expect(lease.instructions.split('## Knowledge base').length - 1).toBe(1);
   const listed = (await client.listTools()).tools;
   // 31 before Claude Code and Codex could start each other (start, wait, stop and the model list), 35 before they could run
-  // our personas on a native connection (list, start, wait, stop).
-  expect(listed).toHaveLength(39);
+  // our personas on a native connection (list, start, wait, stop), 40 with session_send_message.
+  expect(listed).toHaveLength(40);
   expect(listed.map((t) => t.name)).toEqual(expect.arrayContaining(['coding_agent_start', 'coding_agent_wait', 'coding_agent_stop', 'list_coding_models']));
   expect(listed.map((t) => t.name)).toEqual(expect.arrayContaining(['list_personas', 'persona_start', 'persona_wait', 'persona_stop']));
   expect(lease.instructions).toContain('start it with coding_agent_start and collect its report with coding_agent_wait');
   expect(lease.instructions).toContain('start one with persona_start and collect its report with persona_wait');
   const hints = Object.fromEntries(listed.map((t) => [t.name, t.annotations]));
   expect(hints.list_personas).toMatchObject({ readOnlyHint: true, destructiveHint: false });
+  // Writing to another session changes something outside this run.
+  expect(hints.session_send_message).toMatchObject({ readOnlyHint: false, destructiveHint: true });
   expect(hints.persona_start).toMatchObject({ readOnlyHint: false, destructiveHint: true });
   expect(hints.deliverable_publish).toMatchObject({ readOnlyHint: false, destructiveHint: true });
   expect(hints.deliverable_list).toMatchObject({ readOnlyHint: true, destructiveHint: false });
@@ -506,4 +510,78 @@ test('CLI grants omit duplicate tools from both listing and execution', async ()
   expect(names).not.toContain('fs_read');
   await expect(client.callTool({ name: 'fs_read', arguments: {} })).rejects.toThrow();
   expect(execute).not.toHaveBeenCalled();
+});
+
+describe('session_send_message through the bridge', () => {
+  /** What the service needs of a session; the bridge only ever sends to one. */
+  function target(id: string, projectId: string) {
+    const sent: Array<{ content: string; options?: Record<string, unknown> }> = [];
+    return {
+      sent,
+      session: {
+        id, status: 'idle',
+        getHead: () => ({ metadata: { projectId } }),
+        queuedMessages: () => [],
+        messageRefusal: () => null,
+        sendMessage: async (content: string, _attachments?: unknown, options?: Record<string, unknown>) => { sent.push({ content, options }); },
+      },
+    };
+  }
+
+  test('records the coding session\'s own id as the sender through the bridge', async () => {
+    const receiver = target('sess-other', 'general');
+    registerSessionMessaging({
+      getSession: (id) => (id === 'test-general' ? target('test-general', 'general').session : id === 'sess-other' ? receiver.session : null),
+      getOrResumeSession: async () => null,
+    });
+    try {
+      const lease = issue();
+      const client = await connect(lease);
+      const answer = await call(client, 'session_send_message', { to: 'sess-other', message: 'the parser fix is in tools/parser.c:88' });
+      expect(answer).toMatchObject({ ok: true, toSessionId: 'sess-other' });
+      expect(receiver.sent[0]?.options).toMatchObject({ fromSessionId: 'test-general' });
+    } finally {
+      setSessionMessagingProvider(undefined);
+    }
+  });
+
+  test('returns the same restriction refusal through the knowledge MCP bridge', async () => {
+    const restricted = registry.getProject('general')!;
+    registry.createProject({ name: 'Client', restricted: true });
+    const sender = target('test-other', 'client');
+    const receiver = target('sess-elsewhere', 'other');
+    registerSessionMessaging({
+      getSession: (id) => (id === 'test-other' ? sender.session : id === 'sess-elsewhere' ? receiver.session : null),
+      getOrResumeSession: async () => null,
+      project: (id) => registry.getProject(id),
+    });
+    try {
+      const lease = bridge.issue({ projectId: 'other', taskId: 'other:default', sessionId: 'test-other', provider: 'codex', projectDirectory: directory });
+      grants.push(lease);
+      const client = await connect(lease);
+      const answer = await call(client, 'session_send_message', { to: 'sess-elsewhere', message: 'hello' });
+      expect(answer).toMatchObject({ ok: false, code: 'restricted' });
+      expect(String(answer.error)).toContain('The project "Client" is restricted');
+      expect(receiver.sent).toHaveLength(0);
+    } finally {
+      setSessionMessagingProvider(undefined);
+      registry.deleteProject('client');
+      expect(restricted.restricted).toBeUndefined();
+    }
+  });
+
+  test('denies session_send_message through the bridge when the pack refuses native writes', async () => {
+    const strict = defaultSettings();
+    strict.activePackId = 'no-native-writes';
+    await nativePermissions.saveSettings(strict);
+    try {
+      const lease = issue();
+      const client = await connect(lease);
+      const answer = await call(client, 'session_send_message', { to: 'sess-other', message: 'hello' });
+      expect(answer).toMatchObject({ ok: false, isError: true });
+      expect(String(answer.error)).toContain('permissions');
+    } finally {
+      await nativePermissions.saveSettings(defaultSettings());
+    }
+  });
 });

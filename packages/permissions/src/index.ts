@@ -58,7 +58,12 @@ export const RISK_PRESETS = {
  * Native tools that run commands, start other agents or connect MCP servers (which may spawn processes).
  * `run_*` also covers the workflow harness's `run_and_report`; `build` and `lint` are harness commands too.
  */
-const SHELL_AND_DELEGATION_TOOLS = ['shell_exec', 'run_*', 'build', 'lint', 'delegate', 'workspace_launch', 'workspace_send', 'workspace_resume', 'mcp_attach'];
+const SHELL_AND_DELEGATION_TOOLS = [
+  'shell_exec', 'run_*', 'build', 'lint', 'delegate', 'workspace_launch', 'workspace_send', 'workspace_resume', 'mcp_attach',
+  // Writing to another session is delegation by another name: a pack that
+  // blocks delegation blocks it too.
+  'session_send_message',
+];
 /** Native tools that write or delete files: the working tree, project notes, deliverables, artifacts, the user's rules, disk cleanup, harness records. */
 const NATIVE_FILE_WRITE_TOOLS = ['fs_write', 'fs_edit', 'replace_symbol', 'notes_append', 'notes_set_section', 'deliverable_publish', 'artifact_create', 'artifact_write', 'global_rule_set', 'project_rule_set', 'disk_reclaim', 'record_entry', 'record_ids'];
 export const PREDEFINED_PACKS: PermissionPack[] = [

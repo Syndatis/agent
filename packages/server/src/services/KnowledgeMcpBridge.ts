@@ -14,6 +14,7 @@ import { ARTIFACT_CREATE_TOOL_NAME, ARTIFACT_LIST_TOOL_NAME, ARTIFACT_READ_TOOL_
 import { createDeliverablesTools, DELIVERABLE_LIST_TOOL_NAME, DELIVERABLE_PUBLISH_TOOL_NAME } from '@syndatis-agent/core/plugins/builtin/deliverables/index';
 import { createHardwareQueueTool, HARDWARE_QUEUE_TOOL_NAME } from '@syndatis-agent/core/plugins/builtin/hardware-queue/index';
 import { createKnowledgeBasePlugin, KNOWLEDGE_PROTOCOL } from '@syndatis-agent/core/plugins/builtin/knowledge-base/index';
+import { createSessionMessagingTools, SESSION_SEND_MESSAGE_TOOL_NAME } from '@syndatis-agent/core/plugins/builtin/session-messaging/index';
 import { getWorkspaceRegistry, runWithWorkspaceScope, type WorkspaceScope } from '@syndatis-agent/core/services';
 import { createHostedTodoTools, runWithTodoRun, TODO_TOOL_NAMES, type TodoRun } from '@syndatis-agent/core/services/todo/index';
 import { isAgentProvider } from '@syndatis-agent/core/types/connection';
@@ -44,7 +45,11 @@ const READ_TOOLS = new Set([
  * here too (docs/native-permissions.md says the pack covers deliverables and
  * artifacts).
  */
-const NATIVE_WRITE_TOOLS = new Set([DELIVERABLE_PUBLISH_TOOL_NAME, ARTIFACT_CREATE_TOOL_NAME, ARTIFACT_WRITE_TOOL_NAME]);
+const NATIVE_WRITE_TOOLS = new Set([
+  DELIVERABLE_PUBLISH_TOOL_NAME, ARTIFACT_CREATE_TOOL_NAME, ARTIFACT_WRITE_TOOL_NAME,
+  // Not a file write, but the same gate: a pack that blocks delegation blocks this too.
+  SESSION_SEND_MESSAGE_TOOL_NAME,
+]);
 /** Claude Code exposes these tools even when its tool search is unavailable. */
 const ALWAYS_LOADED_TOOLS = new Set<string>([...TODO_TOOL_NAMES, 'skill_list', 'skill_read', 'skill_use']);
 /**
@@ -201,6 +206,8 @@ export class KnowledgeMcpBridge {
       ...(isAgentProvider(grant.context.provider) ? createCodingAgentTools({ readOnly: grant.context.readOnly }) : []),
       // ...and runs one of our personas on a native connection, as a native chat does with run_subagent.
       ...(isAgentProvider(grant.context.provider) ? createPersonaTools({ readOnly: grant.context.readOnly }) : []),
+      // ...and writes to another session by id, as a native chat does with session_send_message.
+      ...(grant.context.readOnly ? [] : createSessionMessagingTools()),
     ];
     const tools = isAgentProvider(grant.context.provider) ? withoutCliDuplicates(candidates) : candidates;
     const validator = new AjvJsonSchemaValidator();
