@@ -1,0 +1,18 @@
+diff --git a/deps/extract.js b/deps/extract.js
+index 0e1fb123f4e6f28b9cd43c4a09cffd7ac571f7f0..df242b1285195e1a3bbeb44ddf8ed507f55f875b 100644
+--- a/deps/extract.js
++++ b/deps/extract.js
+@@ -4,8 +4,11 @@ const path = require("path");
+ const tarball = path.resolve(process.argv[2]);
+ const dirname = path.resolve(process.argv[3]);
+ 
+-tar.extract({
+-    sync: true,
++// tar 8 reads a `file` of its own accord and has a separate synchronous
++// form; `extract({ sync: true })` now returns a promise and extracts after
++// this script has already gone on, so the VERSION file below was never
++// removed. The override to tar 8 (GHSA advisories in tar 7) brings this here.
++tar.extractSync({
+     file: tarball,
+     cwd: dirname,
+ });

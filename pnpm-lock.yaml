@@ -36,7 +36,8 @@ overrides:
   undici@>=7.0.0 <7.30.1: 7.30.1
 
 patchedDependencies:
-  node-gyp@12.4.0: 3c588c413de6378a9cd6d64df630dfd4708207761513cfa4bddc419197176bbb
+  node-gyp@12.4.0: 9b4a75eb26f091d3c51806eb8088b2c4959f186fe122f5bed5d8480a6a00cf73
+  sqlite3@6.0.1: 2fabcfd186e16f54b1c752a24ce5f2f4d1c2895e44fef80c2e071e2231ba4bce
 
 importers:
 
@@ -238,7 +239,7 @@ importers:
         version: 0.10.0
       sqlite3:
         specifier: ^6.0.1
-        version: 6.0.1
+        version: 6.0.1(patch_hash=2fabcfd186e16f54b1c752a24ce5f2f4d1c2895e44fef80c2e071e2231ba4bce)
       tree-sitter:
         specifier: ^0.25.0
         version: 0.25.0
@@ -490,7 +491,7 @@ importers:
         version: 5.1.1
       sqlite3:
         specifier: ^6.0.1
-        version: 6.0.1
+        version: 6.0.1(patch_hash=2fabcfd186e16f54b1c752a24ce5f2f4d1c2895e44fef80c2e071e2231ba4bce)
     devDependencies:
       '@types/cors':
         specifier: ^2.8.19
@@ -13334,7 +13335,7 @@ snapshots:
 
   node-gyp-build@4.8.4: {}
 
-  node-gyp@12.4.0(patch_hash=3c588c413de6378a9cd6d64df630dfd4708207761513cfa4bddc419197176bbb):
+  node-gyp@12.4.0(patch_hash=9b4a75eb26f091d3c51806eb8088b2c4959f186fe122f5bed5d8480a6a00cf73):
     dependencies:
       env-paths: 2.2.1
       exponential-backoff: 3.1.3
@@ -14244,14 +14245,14 @@ snapshots:
 
   split-ca@1.0.1: {}
 
-  sqlite3@6.0.1:
+  sqlite3@6.0.1(patch_hash=2fabcfd186e16f54b1c752a24ce5f2f4d1c2895e44fef80c2e071e2231ba4bce):
     dependencies:
       bindings: 1.5.0
       node-addon-api: 8.9.0
       prebuild-install: 7.1.3
       tar: 8.0.5
     optionalDependencies:
-      node-gyp: 12.4.0(patch_hash=3c588c413de6378a9cd6d64df630dfd4708207761513cfa4bddc419197176bbb)
+      node-gyp: 12.4.0(patch_hash=9b4a75eb26f091d3c51806eb8088b2c4959f186fe122f5bed5d8480a6a00cf73)
 
   sqlite@5.1.1: {}
 
