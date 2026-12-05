@@ -533,7 +533,12 @@ export class SessionManager {
     const executor = await ConnectionService.createExecutor(connection, { allowInactive: true });
     applyExecutionSettings(executor, connection.provider, selected);
     const mcpServers = Array.isArray(cfg.mcpServers) ? (cfg.mcpServers as string[]) : [];
-    const nativePlugins = Array.isArray(cfg.nativePlugins) ? (cfg.nativePlugins as string[]) : [];
+    // A chat saved before the messaging plugin existed gets it too: the tool
+    // belongs to the session, and a resumed chat is the same session.
+    const nativePlugins = [...new Set([
+      ...(Array.isArray(cfg.nativePlugins) ? (cfg.nativePlugins as string[]) : []),
+      'session-messaging',
+    ])];
     const workflows = Array.isArray(cfg.workflows)
       ? (cfg.workflows as ChatWorkflowToolSpec[])
       : [];

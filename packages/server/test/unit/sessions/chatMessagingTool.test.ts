@@ -5,6 +5,11 @@
  */
 import { ConnectionService } from '@syndatis-agent/core/services';
 
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+import { ChatHistoryStore } from '../../../src/services/ChatHistoryStore.js';
 import { SessionManager } from '../../../src/sessions/SessionManager.js';
 
 vi.mock('@syndatis-agent/core/services', async (importOriginal) => {
@@ -51,6 +56,29 @@ describe('every chat can message another session', () => {
     const id = await manager.createChatSession({ connectionId: 'c', nativePlugins: ['session-messaging', 'knowledge-base'] });
     const executor = (manager.getSession(id) as any).executor;
     expect(executor.listTools().filter((tool: { name: string }) => tool.name === 'session_send_message')).toHaveLength(1);
+  });
+
+  it('gives a chat saved before the feature existed the tool when it is resumed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'chat-messaging-'));
+    const store = new ChatHistoryStore(join(dir, 'chat.db'));
+    await store.initialize();
+    await store.write({
+      sessionId: 'sess-old',
+      agentConfig: { connectionId: 'c', provider: 'openai', nativePlugins: ['knowledge-base'], mcpServers: [], workflows: [] },
+      modelName: 'm', systemPrompt: '', messageHistory: [], createdAt: new Date().toISOString(),
+    } as never);
+    const resuming = new SessionManager({
+      startWorkflow: vi.fn(), getExecutionStatus: vi.fn(), getExecution: vi.fn(),
+      hydrateExecutionFromRow: vi.fn(async () => null),
+    } as any, store);
+    try {
+      const session = await resuming.getOrResumeSession('sess-old');
+      expect((session as any)?.executor.getTool('session_send_message')).toBeTruthy();
+    } finally {
+      await resuming.shutdown();
+      await store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('records the plugin in the chat\'s own configuration, so a resumed chat keeps it', async () => {
