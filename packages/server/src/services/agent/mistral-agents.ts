@@ -56,8 +56,15 @@ export function mistralAgentsBridgePath(): string {
   return join(serverPackageDir(), 'python', 'mistral_agents_bridge.py');
 }
 
-export function mistralAgentsUv(): string {
-  return process.env.SYNDATIS_UV_BIN || 'uv';
+/**
+ * The `uv` to run, and any arguments given with it. `SYNDATIS_UV_BIN` is a
+ * command line like its neighbour `SYNDATIS_MISTRAL_AGENTS_CMD`, so a value
+ * such as `$HOME/.local/bin/uv --python 3.13` starts that binary rather than
+ * being looked up, as one path, and reported as missing from PATH.
+ */
+export function mistralAgentsUv(): { command: string; args: string[] } {
+  const [command, ...args] = parseCommandLine(process.env.SYNDATIS_UV_BIN ?? '');
+  return command ? { command, args } : { command: 'uv', args: [] };
 }
 
 export interface MistralAgentsCommand {
@@ -77,9 +84,10 @@ export function mistralAgentsCommand(): MistralAgentsCommand {
     const [command, ...args] = parseCommandLine(custom);
     if (command) return { command, args, custom: true };
   }
+  const uv = mistralAgentsUv();
   return {
-    command: mistralAgentsUv(),
-    args: ['run', '--no-project', '--python', MISTRAL_AGENTS_PYTHON, '--with', `mistralai-agents==${MISTRAL_AGENTS_SDK_PIN}`, mistralAgentsBridgePath()],
+    command: uv.command,
+    args: [...uv.args, 'run', '--no-project', '--python', MISTRAL_AGENTS_PYTHON, '--with', `mistralai-agents==${MISTRAL_AGENTS_SDK_PIN}`, mistralAgentsBridgePath()],
     custom: false,
   };
 }

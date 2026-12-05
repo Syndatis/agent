@@ -283,7 +283,8 @@ check the usage page in the Mistral console.
   conversation id and saves the SDK's completed entries to
   `~/.synagent/mistral-agents/conversations/<id>.jsonl` (`SYNDATIS_MISTRAL_AGENTS_DIR`
   moves it). A later run replays them, up to 600,000 characters, starting at a user
-  message. Nothing deletes old conversation files yet.
+  message. The file is capped: past 8 MB it is rewritten down to what a resume would replay, and
+  deleting the chat deletes its file, since it holds tool output.
 - **Between turns.** An interactive run keeps its bridge open for five minutes
   (`SYNDATIS_MISTRAL_AGENTS_IDLE_MS`), about 200 MB while idle, because each new
   start spends around five seconds importing the SDK. An unattended run ends three

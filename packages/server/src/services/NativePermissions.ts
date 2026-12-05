@@ -131,10 +131,13 @@ export class NativePermissions {
     if (settings.mode === 'rules' || rule.skipReview) return { allowed: true };
     let scores: RiskScores | undefined;
     let reason: string;
+    // The review judges the call as it will run: the shortened copy is for the
+    // person reading the question, not for the model grading the risk.
+    const graded: ToolInvocation = { name: call.name, ...(call.description ? { description: call.description } : {}), arguments: call.arguments };
     try {
-      if (JSON.stringify(call).length > 24000) throw new Error('Tool arguments exceed the decision review limit.');
+      if (JSON.stringify(graded).length > 24000) throw new Error('Tool arguments exceed the decision review limit.');
       const config = { ...settings.decision, apiKey: decisionApiKey(settings.decision) };
-      scores = await this.review(config, call, [], signal);
+      scores = await this.review(config, graded, [], signal);
       if (scores.needsMoreContext > settings.thresholds.needsMoreContext) {
         const messages = session.userMessages();
         const recent: string[] = [];
@@ -144,7 +147,7 @@ export class NativePermissions {
           recent.unshift(message);
           remaining -= message.length;
         }
-        if (recent.length) scores = await this.review(config, call, recent, signal);
+        if (recent.length) scores = await this.review(config, graded, recent, signal);
       }
       const exceeded = exceededRisks(scores, settings.thresholds);
       if (scores.needsMoreContext > settings.thresholds.needsMoreContext) reason = 'The decision model needs more context after review.';

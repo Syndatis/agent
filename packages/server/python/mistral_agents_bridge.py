@@ -40,9 +40,12 @@ Bridge -> server
               always sent once per turn: a turn the bridge cannot follow to its end is reported `failed`
   error       {message, fatal?, id?}
 
-Test seam: with SYNDATIS_MISTRAL_BRIDGE_SCRIPT=<json file> the model is a scripted one (steps
-`reply`, `call` + `args`, `delay`, `hold`, `fail`, `echo`) and the SDK is pointed at a closed loopback
-port, so no request leaves the machine and no API key is needed.
+Test seam: with SYNDATIS_MISTRAL_BRIDGE_TEST=1 and SYNDATIS_MISTRAL_BRIDGE_SCRIPT=<json file> the
+model is a scripted one (steps `reply`, `call` + `args`, `delay`, `hold`, `fail`, `echo`) and the SDK
+is pointed at a closed loopback port, so no request leaves the machine and no API key is needed. Both
+are required on purpose: the bridge inherits the server's environment, so one stray variable in a
+developer's shell must not turn a real run into a scripted one that answers "The script has no step
+left."
 """
 import asyncio
 import json
@@ -179,6 +182,17 @@ def scripted_model(path):
     return Scripted()
 
 
+def scripted_model_path():
+    """The scripted model's steps file, when a test asked for it: an explicit opt-in and a file, both."""
+    if os.environ.get('SYNDATIS_MISTRAL_BRIDGE_TEST', '').strip() != '1':
+        return None
+    path = os.environ.get('SYNDATIS_MISTRAL_BRIDGE_SCRIPT', '').strip()
+    if path:
+        sys.stderr.write('syndatis: the scripted model is in use (SYNDATIS_MISTRAL_BRIDGE_TEST=1).\n')
+        sys.stderr.flush()
+    return path or None
+
+
 class Bridge:
     def __init__(self, agents):
         self.agents = agents
@@ -214,7 +228,7 @@ class Bridge:
             model=start['model'], instructions=start.get('instructions') or None, name='syndatis-coding',
             tools=tools or None, mcps=mcps or None, builtins=agents.Builtins.none(), permission_policy=policy,
             max_iterations=int(start.get('maxIterations') or DEFAULT_MAX_ITERATIONS), **options)
-        script = os.environ.get('SYNDATIS_MISTRAL_BRIDGE_SCRIPT')
+        script = scripted_model_path()
         return agent.override(model=scripted_model(script)) if script else agent
 
     async def start(self, start):
@@ -392,7 +406,7 @@ async def main():
         fatal(f'The Mistral Agents SDK could not be loaded: {error}')
     emit({'type': 'ready', 'sdk': sdk, 'python': sys.version.split()[0]})
 
-    scripted = bool(os.environ.get('SYNDATIS_MISTRAL_BRIDGE_SCRIPT'))
+    scripted = bool(scripted_model_path())
     if scripted:
         # Nothing may leave the machine in a scripted run: the SDK's model catalogue lookup goes here.
         os.environ['MISTRAL_API_URL'] = 'http://127.0.0.1:9'

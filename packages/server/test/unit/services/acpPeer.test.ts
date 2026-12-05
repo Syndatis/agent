@@ -8,7 +8,7 @@ import { spawnAcpAgent, ACP_MAX_LINE, AcpError, type AcpPeerHandlers } from '../
 
 /** A child running `script` with node, wired as an ACP agent. */
 function agent(script: string, handlers: AcpPeerHandlers = {}) {
-  return spawnAcpAgent({ command: process.execPath, args: ['-e', script], name: 'Fake', missing: 'Fake is not on PATH.' }, handlers);
+  return spawnAcpAgent({ command: process.execPath, args: ['-e', script], name: 'Fake', missing: 'Fake is not on PATH.', secrets: [] }, handlers);
 }
 const stopping: Array<() => Promise<void>> = [];
 afterEach(async () => { await Promise.all(stopping.splice(0).map((stop) => stop())); });

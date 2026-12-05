@@ -27,7 +27,7 @@
  */
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFile, mkdir, readFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 
@@ -99,6 +99,33 @@ const SAFE_ID = /^[A-Za-z0-9_-]{8,80}$/;
 
 export function historyFile(id: string): string {
   return join(mistralAgentsDir(), 'conversations', `${id}.jsonl`);
+}
+
+/** A conversation file past this size is rewritten down to the replay budget. */
+const HISTORY_FILE_MAX_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Keep the file from growing without bound: once it passes the cap it is
+ * rewritten with what a resume would replay anyway (`repairHistory`'s budget),
+ * so a long chat costs a bounded file instead of one that only grows and is
+ * parsed whole on every resume.
+ */
+async function shrinkHistory(id: string): Promise<void> {
+  const file = historyFile(id);
+  let size = 0;
+  try { size = (await stat(file)).size; } catch { return; }
+  if (size <= HISTORY_FILE_MAX_BYTES) return;
+  const { entries } = await loadHistory(id);
+  const kept = entries.map((entry) => JSON.stringify(savedEntry(entry))).join('\n');
+  await writeFile(file, `${kept}\n`, { mode: 0o600 });
+}
+
+/**
+ * Forget a session's saved conversation. Called when the session is deleted:
+ * the file holds tool output, and nothing else ever removed it.
+ */
+export async function removeHistory(id: string): Promise<void> {
+  try { await rm(historyFile(id), { force: true }); } catch { /* best effort: an unreadable file is the store's to keep */ }
 }
 
 /**
@@ -225,6 +252,8 @@ export const runMistralAgents: CodingProviderRunner = async (run, emit, permissi
   }) as ChildProcessWithoutNullStreams;
   const secrets = [found?.key, lease.token].filter((value): value is string => !!value);
   const redact = (text: string) => secrets.reduce((out, secret) => out.split(secret).join('[secret]'), text);
+  /** Redact before anything the bridge said reaches the transcript, not only the stderr tail. */
+  const redacted = (text: string) => redact(String(text));
   let stderr = '';
   child.stderr.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString()).slice(-6000); });
 
@@ -291,6 +320,7 @@ export const runMistralAgents: CodingProviderRunner = async (run, emit, permissi
     writing = writing.then(async () => {
       await mkdir(join(mistralAgentsDir(), 'conversations'), { recursive: true, mode: 0o700 });
       await appendFile(historyFile(conversationId), `${JSON.stringify(savedEntry(entry))}\n`, { mode: 0o600 });
+      await shrinkHistory(conversationId);
     }).catch((error) => { emit({ type: 'notice', data: { level: 'warning', message: `The conversation could not be saved for a later resume (${errorText(error)}).` } }); });
   };
 
@@ -344,7 +374,7 @@ export const runMistralAgents: CodingProviderRunner = async (run, emit, permissi
     streaming.clear();
     if (failed) {
       const hint = /\b40[13]\b|unauthori[sz]ed|invalid api key|forbidden/i.test(reason) ? ' Check the API key of this connection.' : '';
-      emit({ type: 'notice', data: { level: 'error', message: `Mistral Agents turn failed: ${reason || 'no reason given'}.${hint}` } });
+      emit({ type: 'notice', data: { level: 'error', message: redacted(`Mistral Agents turn failed: ${reason || 'no reason given'}.${hint}`) } });
     } else if (message.stopReason === 'iteration_limit') {
       emit({ type: 'notice', data: { level: 'warning', message: `The agent stopped after ${MAX_ITERATIONS} model calls in one turn. Send a message to let it continue.` } });
     } else if (message.state === 'unknown') {
@@ -361,7 +391,9 @@ export const runMistralAgents: CodingProviderRunner = async (run, emit, permissi
   const ask = async (name: string, args: Record<string, unknown>): Promise<boolean> => {
     // The shown copy is cut for the eye; a gate that grades the call needs the arguments as they will run.
     const description = tools.get(name)?.description;
-    try { return await permission(name, shownInput(args), { arguments: args, ...(description ? { description } : {}) }); } catch { return false; }
+    try {
+      return await permission(name, shownInput(args), { arguments: args, shown: shownInput(args), ...(description ? { description } : {}) });
+    } catch { return false; }
   };
 
   const approval = async (message: BridgeMessage) => {
@@ -393,7 +425,7 @@ export const runMistralAgents: CodingProviderRunner = async (run, emit, permissi
         let failed = false;
         try { failed = JSON.parse(raw).ok === false; } catch { /* a text result */ }
         answer(capAnswer(raw, name), failed);
-      } catch (error) { answer(errorText(error), true); }
+      } catch (error) { answer(redacted(errorText(error)), true); }
       finally { toolRuns.delete(controller); }
     };
     if (tool.readOnly === true) { await execute(); return; }
@@ -411,13 +443,13 @@ export const runMistralAgents: CodingProviderRunner = async (run, emit, permissi
   const failTurn = (reason: string) => {
     send({ type: 'interrupt' });
     if (activeTurnId) settled.add(activeTurnId);
-    turnEnded({ type: 'turn_end', state: 'failed', error: { message: reason } });
+    turnEnded({ type: 'turn_end', state: 'failed', error: { message: redacted(reason) } });
   };
 
   /** A call this module could not handle at all is the model's error, not the server's. */
   const failedCall = (message: BridgeMessage, error: unknown) => {
     if (message.type === 'approval') send({ type: 'answer', callbackId: message.id, allow: false });
-    else send({ type: 'toolResult', id: message.id, error: errorText(error) });
+    else send({ type: 'toolResult', id: message.id, error: redacted(errorText(error)) });
   };
 
   const onBridge = (message: BridgeMessage) => {
@@ -440,7 +472,7 @@ export const runMistralAgents: CodingProviderRunner = async (run, emit, permissi
         posted.delete(message.id);
         return;
       case 'entry': if (isRecord(message.entry)) save(message.entry); return;
-      case 'notice': emit({ type: 'notice', data: { level: message.level === 'error' ? 'error' : message.level === 'warning' ? 'warning' : 'info', message: String(message.message ?? '') } }); return;
+      case 'notice': emit({ type: 'notice', data: { level: message.level === 'error' ? 'error' : message.level === 'warning' ? 'warning' : 'info', message: redacted(message.message ?? '') } }); return;
       case 'turn_end': turnEnded(message); return;
       case 'error':
         if (message.fatal) { end(new Error(`${String(message.message ?? 'The Mistral Agents bridge failed.')}${tail()}`)); return; }
@@ -448,14 +480,14 @@ export const runMistralAgents: CodingProviderRunner = async (run, emit, permissi
           const refused = posted.get(message.id)!;
           posted.delete(message.id);
           if (refused.real) emit({ type: 'coding_undelivered', data: { ids: [message.id], error: String(message.message ?? '') } });
-          else emit({ type: 'notice', data: { level: 'error', message: String(message.message ?? '') } });
+          else emit({ type: 'notice', data: { level: 'error', message: redacted(message.message ?? '') } });
           // The message that was to start the turn did not: the run waits for the next one.
           if (refused.starts) { turnActive = false; afterTurn(); }
         } else {
           const reason = String(message.message ?? 'The Mistral Agents bridge reported an error.');
           // Nothing else would end the turn it concerns, and the session would read running for ever.
           if (turnActive) failTurn(reason);
-          else emit({ type: 'notice', data: { level: 'error', message: reason } });
+          else emit({ type: 'notice', data: { level: 'error', message: redacted(reason) } });
         }
         return;
       default:

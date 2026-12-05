@@ -193,13 +193,26 @@ describe('the session manager', () => {
     });
   });
 
+  test('a coding chat refuses a connection of another agent', async () => {
+    vi.spyOn(ConnectionService, 'getConnection').mockResolvedValue({ id: 'cc', provider: 'claude-code' } as never);
+    await expect(manager.createCodingSession({ provider: 'codex', projectDirectory: dir, access: 'read-only', connectionId: 'cc' }))
+      .rejects.toThrow(/is a claude-code connection, not a codex one/);
+    vi.mocked(ConnectionService.getConnection).mockResolvedValueOnce(null as never);
+    await expect(manager.createCodingSession({ provider: 'codex', projectDirectory: dir, access: 'read-only', connectionId: 'gone' }))
+      .rejects.toThrow(/No connection 'gone'/);
+  });
+
   test('a Mistral Agents delegate runs on the first connection that holds a key, and refuses to start without any key', async () => {
     vi.stubEnv('MISTRAL_API_KEY', '');
-    const listed = vi.spyOn(ConnectionService, 'listConnections').mockResolvedValue([
+    const connections = [
       { id: 'idle', provider: 'mistral-agents', active: false, apiKey: 'sk-idle-0001' },
       { id: 'text', provider: 'mistral', apiKey: 'sk-text-0002' },
       { id: 'studio', provider: 'mistral-agents', apiKey: 'sk-studio-0003' },
-    ] as never);
+    ];
+    const listed = vi.spyOn(ConnectionService, 'listConnections').mockResolvedValue(connections as never);
+    // A chat's connection must belong to its agent, so the one the delegate picks is read back by id.
+    vi.spyOn(ConnectionService, 'getConnection').mockImplementation(async (id: string) =>
+      (connections.find((connection) => connection.id === id) ?? null) as never);
     const caller = await parent();
     const started = await manager.codingDelegator.start(caller.id, { provider: 'mistral-agents', instruction: 'Summarise the README.', access: 'read-only' });
     if (!started.ok) throw new Error(started.error);

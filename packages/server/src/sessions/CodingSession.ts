@@ -761,6 +761,7 @@ export class CodingSession extends Session {
     try {
       const verdict = await nativePermissions.authorize({
         name: tool, arguments: call?.arguments ?? shown, ...(call?.description ? { description: call.description } : {}),
+        ...(call?.shown ? { shown: call.shown } : {}),
       }, this.nativeGateSession(), signal);
       return verdict.allowed;
     } finally { release(); }
@@ -891,7 +892,8 @@ export class CodingSession extends Session {
       void this.requestInput(mine.signal, () => {
         before = this.status;
         return {
-          prompt: `${row.tool.name}\n${row.reason}\n${JSON.stringify(row.tool.arguments, null, 2)}`
+          // A long argument (a file body) is shown cut: the whole of it is in the row for the cards.
+          prompt: `${row.tool.name}\n${row.reason}\n${JSON.stringify(row.tool.shown ?? row.tool.arguments, null, 2)}`
             + (row.scores ? `\nRisk scores: ${JSON.stringify(row.scores)}\nThresholds: ${JSON.stringify(row.thresholds)}` : ''),
           options: [{ name: `permission:allow:${row.id}`, label: 'Allow once' }, { name: `permission:deny:${row.id}`, label: 'Deny' }],
         };
@@ -902,6 +904,10 @@ export class CodingSession extends Session {
           this.emitStatus(before);
         }
         if (chosen !== null) nativePermissions.decide(row.id, chosen.startsWith('permission:allow:'));
+        // A question taken back (the turn ended, the run was cancelled) is a
+        // refusal: leaving the row pending would strand the call, its run and
+        // this session's approval hold for ever.
+        else nativePermissions.decide(row.id, false);
       });
     };
     const unsubscribe = nativePermissions.subscribe(sync);

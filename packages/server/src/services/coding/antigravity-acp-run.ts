@@ -57,7 +57,15 @@ function realish(target: string): string {
   }
 }
 
-/** Whether every location of a tool call lies inside `directory` (a call with none touches no path we can see). */
+/**
+ * Whether every location a tool call reports lies inside `directory`.
+ *
+ * A call that reports none passes: ACP documents `locations` as display
+ * metadata, not a grant of access, and an agent that means to reach outside
+ * simply asks nothing — so this shapes an answer, it does not confine. A
+ * read-only run is confined by agy's own sandbox mode; what keeps an
+ * out-of-directory read out of the transcript is the agent's cooperation.
+ */
 function insideDirectory(directory: string, locations: unknown): boolean {
   if (locations === undefined || locations === null) return true;
   if (!Array.isArray(locations)) return false;
@@ -343,8 +351,11 @@ export const runAntigravityAcp: CodingProviderRunner = async (run, emit, permiss
       } catch { allowed = false; } finally { pendingPermissions.delete(release); }
     }
     if (!allowed && known) known.refusal = refusal;
-    // An outcome we cannot name an option for is a cancel: never an approval we did not give.
-    const optionId = allowed ? choose('allow_once', 'allow_always') : choose('reject_once', 'reject_always');
+    // An outcome we cannot name an option for is a cancel: never an approval we
+    // did not give. `allow_always` is refused here on purpose — ACP reads it as
+    // a remembered decision the agent then stops asking about, so answering it
+    // for "Allow once" would withdraw a veto the user kept.
+    const optionId = allowed ? choose('allow_once') : choose('reject_once', 'reject_always');
     if (!optionId) {
       if (allowed) notice(`Antigravity offered no way to allow ${String(name)}, so it was cancelled.`);
       return cancelled;

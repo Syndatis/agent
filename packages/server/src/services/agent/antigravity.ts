@@ -84,7 +84,7 @@ interface AgyProbe {
  */
 async function runProbe(): Promise<AgyProbe> {
   const home = os.homedir();
-  const agent = spawnAcpAgent({ command: antigravityBinary(), args: ['acp'], cwd: home, env: antigravityEnv(), name: 'Antigravity', missing: antigravityMissingMessage() });
+  const agent = spawnAcpAgent({ command: antigravityBinary(), args: ['acp'], cwd: home, env: antigravityEnv(), name: 'Antigravity', missing: antigravityMissingMessage(), secrets: [] });
   const timer = setTimeout(() => agent.peer.fail(new Error('Antigravity did not answer within 40 s.')), 40_000);
   try {
     const init = await agent.peer.request('initialize', acpInitializeParams(), 20_000);

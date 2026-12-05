@@ -44,6 +44,7 @@ live('the Python bridge with the Mistral Agents SDK and a scripted model', () =>
     writeFileSync(join(project, 'note.txt'), 'hello from the note\n');
     script = join(dir, 'script.json');
     vi.stubEnv('SYNDATIS_MISTRAL_AGENTS_DIR', join(dir, 'home'));
+    vi.stubEnv('SYNDATIS_MISTRAL_BRIDGE_TEST', '1');
     vi.stubEnv('SYNDATIS_MISTRAL_BRIDGE_SCRIPT', script);
     vi.stubEnv('SYNDATIS_MISTRAL_AGENTS_GRACE_MS', '100');
     vi.stubEnv('SYNDATIS_MISTRAL_AGENTS_IDLE_MS', '200');

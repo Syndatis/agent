@@ -28,6 +28,7 @@ import { findMistralAgentsConnectionId, MISSING_KEY_MESSAGE, resolveMistralAgent
 import type { ChatHistoryStore } from '../services/ChatHistoryStore.js';
 import { DEFAULT_CODING_MODELS } from '../services/coding/defaults.js';
 import type { CodingDelegator } from '../services/coding/delegation.js';
+import { removeHistory } from '../services/coding/mistral-agents-run.js';
 import { resolveCodingModel, resolveDelegateModel } from '../services/coding/models.js';
 import type { PersonaDelegator } from '../services/coding/persona-delegation.js';
 import { PersonaRuns } from '../services/coding/persona-runs.js';
@@ -1421,6 +1422,9 @@ export class SessionManager {
     // Its own TODO list is closed to it first: a turn still unwinding below
     // is refused from here on, and cannot write the list back once it is gone.
     this.todos?.revokeSession(id);
+    // A Mistral Agents chat keeps its conversation in a file of its own, which
+    // holds tool output: it goes with the chat, as the transcript does.
+    void removeHistory(id).catch(() => { /* best effort */ });
     if (!session) {
       // Not live in memory — it is shown from the DB, either as a persisted
       // chat (chat_history) or a workflow run (executions). Try both stores;
@@ -1558,6 +1562,18 @@ export class SessionManager {
     if (!path.isAbsolute(params.projectDirectory)) throw new SessionRequestError(`The working directory must be an absolute path on the server, not ${params.projectDirectory}.`);
     if (params.access !== undefined && !['read-only', 'workspace-write'].includes(params.access)) throw new SessionRequestError(`Invalid access '${String(params.access)}': use read-only or workspace-write.`);
     if (params.skipGitRepoCheck !== undefined && typeof params.skipGitRepoCheck !== 'boolean') throw new SessionRequestError('Invalid Codex repository check override: skipGitRepoCheck must be true or false.');
+    // A connection named for a chat must be one of that agent's: naming another
+    // agent's connection would gate the run on an unused connection's active
+    // flag and spend a key the caller never asked for.
+    if (params.connectionId) {
+      const connection = await ConnectionService.getConnection(params.connectionId).catch(() => null);
+      if (!connection) throw new SessionRequestError(`No connection '${params.connectionId}'.`);
+      if (connection.provider !== params.provider) {
+        throw new SessionRequestError(
+          `Connection '${params.connectionId}' is a ${connection.provider} connection, not a ${params.provider} one.`,
+        );
+      }
+    }
     const directory = await sessionDirectory(params.projectDirectory);
     const registry = getWorkspaceRegistry();
     registry.ensureDefaults();
@@ -1643,7 +1659,15 @@ export class SessionManager {
     // Antigravity takes one assignment at a time. The slot is taken here, before anything awaits, so two starts at once cannot both pass.
     const antigravityRefusal = req.provider === 'antigravity' ? this.takeAntigravitySlot() : undefined;
     if (antigravityRefusal) return { ok: false, error: antigravityRefusal };
-    const result = await this.startCodingDelegateRunInSlot(req);
+    let result: CodingDelegateResult | StartedCodingDelegate;
+    try {
+      result = await this.startCodingDelegateRunInSlot(req);
+    } catch (error) {
+      // Nothing started, so nothing holds the slot: a throw here would keep
+      // Antigravity refused for the life of the process.
+      if (req.provider === 'antigravity') this.antigravitySlotTaken = false;
+      throw error;
+    }
     if (req.provider === 'antigravity') {
       // A start that failed has nothing left to hold the slot; a started one gives it back when its run ends.
       if (!('completion' in result)) this.antigravitySlotTaken = false;
@@ -2271,5 +2295,16 @@ export function codingDelegateLabel(provider: CodingProvider, model?: string, ef
 
 /** The agent as its box and TODO notes name it. */
 function codingAgentLabel(provider: CodingProvider): string {
-  return provider === 'codex' ? 'Codex' : provider === 'claude-code' ? 'Claude Code' : provider === 'antigravity' ? 'Antigravity' : 'Mistral Agents';
+  // Exhaustive on purpose: a fifth provider added to the union fails to compile
+  // here rather than being labelled Mistral Agents on a box and in a TODO.
+  switch (provider) {
+    case 'codex': return 'Codex';
+    case 'claude-code': return 'Claude Code';
+    case 'antigravity': return 'Antigravity';
+    case 'mistral-agents': return 'Mistral Agents';
+    default: {
+      const unknown: never = provider;
+      return String(unknown);
+    }
+  }
 }

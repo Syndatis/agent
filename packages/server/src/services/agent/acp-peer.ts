@@ -154,7 +154,7 @@ export interface AcpSpawnOptions {
   /** Said when the binary cannot be found. */
   missing: string;
   /** Values that must never reach a message (a bearer token we handed over). */
-  secrets?: readonly string[];
+  secrets: readonly string[];
 }
 
 export interface AcpAgent {
@@ -169,8 +169,13 @@ export interface AcpAgent {
 /** Mask what looks like a credential in text taken from a child's output. */
 export function redact(text: string, secrets: readonly string[] = []): string {
   let out = text;
-  for (const secret of secrets) if (secret.length >= 8) out = out.split(secret).join('[hidden]');
-  return out.replace(/\bBearer\s+[\w.~+/=-]+/gi, 'Bearer [hidden]').replace(/\b(?:ya29\.|AIza)[\w-]{10,}/g, '[hidden]');
+  // Four characters, not eight: a value we handed over is ours to mask however
+  // short it is, and a short one that goes unmasked is the worse failure.
+  for (const secret of secrets) if (secret.length >= 4) out = out.split(secret).join('[hidden]');
+  return out
+    .replace(/\bBearer\s+[\w.~+/=-]+/gi, 'Bearer [hidden]')
+    .replace(/\b(?:x-api-key|api-key|authorization)\s*:\s*\S+/gi, '$1: [hidden]')
+    .replace(/\b(?:ya29\.|AIza)[\w-]{10,}/g, '[hidden]');
 }
 
 /**
