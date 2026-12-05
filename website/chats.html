@@ -47,7 +47,7 @@
 <h2 id="start">Starting a chat</h2>
 <p>Press <strong>New Chat</strong> in the sidebar. The launcher asks for:</p>
 <dl>
-<dt>Executor, connection, model and effort</dt><dd><strong>Syndatis</strong> runs a native agent on one of your connections. <strong>Claude Code</strong> and <strong>Codex</strong> drive those CLIs. Model and effort override the connection's defaults for this chat only.</dd>
+<dt>Executor, connection, model and effort</dt><dd><strong>Syndatis</strong> runs a native agent on one of your connections. <strong>Claude Code</strong>, <strong>Codex</strong>, <strong>Antigravity</strong> and <strong>Mistral Agents</strong> drive those agents instead. Model and effort override the connection's defaults for this chat only.</dd>
 <dt>Chat, Workflow or Iterative</dt><dd>A free-form chat, a <a href="workflows.html">workflow run</a>, or an iterative workflow that you drive turn by turn.</dd>
 <dt>Project and task</dt><dd>Where the chat is filed (see <a href="projects.html">Projects</a>). This is not a folder.</dd>
 <dt>Project directory</dt><dd>The folder on the server the chat works in. File and shell tools resolve paths against it.</dd>
@@ -143,8 +143,9 @@
 <p>Sometimes a session has to wait for you. It then shows a question with buttons, and its status reads <em>waiting for input</em> (the dashboard counts it under "need input"):</p>
 <ul>
 <li>an <a href="permissions.html#approvals">approval</a> for a tool call the permission system held back;</li>
-<li>Claude Code asking a multiple-choice question, or asking to use a tool its own permission system does not allow;</li>
+<li>Claude Code asking a question (one answer, or several when the CLI marks it multi-select), or asking to use a tool its own permission system does not allow;</li>
 <li>Codex asking to run a command or change a file outside what its sandbox allows;</li>
+<li>Antigravity asking to run a command or change a file, or asking something it will not decide itself;</li>
 <li>a <a href="knowledge.html#repo-skills">repository skill</a> nobody has approved yet;</li>
 <li>a <a href="workflows.html#states"><code>HumanInTheLoop</code></a> state in a workflow.</li>
 </ul>

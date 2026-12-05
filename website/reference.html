@@ -87,7 +87,7 @@
 <tr><td><code>TRUST_PROXY</code></td><td>Which fronting proxies to trust: a hop count, <code>loopback</code>, <code>linklocal</code>, <code>uniquelocal</code> or an IP/CIDR list. Production trusts one hop by default; <code>true</code> is refused.</td></tr>
 <tr><td><code>CORS_ALLOWED_ORIGINS</code></td><td>Extra trusted origins, comma-separated.</td></tr>
 <tr><td><code>SYNDATIS_PUBLIC_URL</code></td><td>The address deliverable and artifact links are built on.</td></tr>
-<tr><td><code>SYNDATIS_KB_MCP_URL</code></td><td>The knowledge bridge's address as Claude Code and Codex reach it. Must be HTTPS unless it is on loopback.</td></tr>
+<tr><td><code>SYNDATIS_KB_MCP_URL</code></td><td>The knowledge bridge's address as the coding agents reach it. Must be HTTPS unless it is on loopback.</td></tr>
 <tr><td><code>WEB_BUNDLE_DIR</code></td><td>Serve the web app from another folder than <code>packages/server/public</code>.</td></tr>
 </tbody>
 </table></div>
@@ -96,6 +96,9 @@
 <thead><tr><th>Variable</th><th>Meaning</th></tr></thead>
 <tbody>
 <tr><td><code>SYNDATIS_CODEX_BIN</code>, <code>SYNDATIS_CLAUDE_BIN</code></td><td>Absolute paths to the <code>codex</code> and <code>claude</code> executables, when the server's <code>PATH</code> lacks them.</td></tr>
+<tr><td><code>SYNDATIS_AGY_BIN</code></td><td>The <code>agy</code> executable for Antigravity sessions.</td></tr>
+<tr><td><code>SYNDATIS_UV_BIN</code></td><td>The <code>uv</code> executable that runs the Mistral Agents bridge (default <code>uv</code> on <code>PATH</code>).</td></tr>
+<tr><td><code>SYNDATIS_MISTRAL_AGENTS_CMD</code></td><td>Replaces the whole bridge command, for a virtualenv you manage: <code>/venv/bin/python /path/bridge.py</code>.</td></tr>
 <tr><td><code>SYNDATIS_CODEX_TRANSPORT=exec</code></td><td>Run Codex through <code>codex exec --json</code> instead of <code>codex app-server</code>.</td></tr>
 <tr><td><code>SYNDATIS_KB_DISABLED=1</code></td><td>Turn the knowledge base off.</td></tr>
 <tr><td><code>SYNDATIS_KB_COMMAND</code>, <code>SYNDATIS_KB_DB_PATH</code></td><td>The knowledge engine's executable and data folder.</td></tr>
@@ -139,7 +142,7 @@
 <tr><td><code>/api/todos</code>, <code>/api/knowledge</code>, <code>/api/permissions</code></td><td>TODO lists (with an SSE stream), the knowledge base (your unscoped view), permission settings and approvals.</td></tr>
 <tr><td><code>/api/deliverables</code>, <code>/api/artifacts</code></td><td>Lists (with a key) and the signed links (without one).</td></tr>
 <tr><td><code>/api/disk</code>, <code>/api/hardware-queue</code>, <code>/api/system</code></td><td>Disk watch, queue holders, restart and reload.</td></tr>
-<tr><td><code>/api/mcp/knowledge</code></td><td>The knowledge bridge for Claude Code and Codex; a per-run bearer token only.</td></tr>
+<tr><td><code>/api/mcp/knowledge</code></td><td>The knowledge bridge for the coding agents; a per-run bearer token only.</td></tr>
 </tbody>
 </table></div>
 <pre><code>curl -s -H "x-api-key: $SIDECAR_AUTH_TOKEN" http://127.0.0.1:4040/api/dashboard</code></pre>
@@ -151,7 +154,7 @@
 <li><strong>Cross-site requests are refused.</strong> A state-changing request authenticated only by the cookie gets 403 when it comes from another site or another port of the same host, unless its origin is trusted (the Tauri shells, <code>CORS_ALLOWED_ORIGINS</code>). Such clients send the key in the header instead.</li>
 <li><strong>Saved keys stay on the server.</strong> Connection reads return <code>********stored-key:&lt;id&gt;</code> in place of the key; only an explicit export includes it. MCP server reads return <code>********stored-value:</code> placeholders for <code>env</code> and <code>headers</code> values. Permission settings never return the decision key.</li>
 <li><strong>Agent-written pages are sandboxed.</strong> Deliverables and artifacts are served with <code>Content-Security-Policy: sandbox</code>, so their scripts cannot reach the API. Their links carry a signed token: <strong>anyone holding a link can open it.</strong></li>
-<li><strong>Tool permissions are a guard, not a sandbox.</strong> They match tool calls, not what a command does. Claude Code and Codex keep their own permission systems: read-only Claude Code cannot run commands; Codex runs in its sandbox and asks before escalating.</li>
+<li><strong>Tool permissions are a guard, not a sandbox.</strong> They match tool calls, not what a command does. Claude Code and Codex keep their own permission systems: read-only Claude Code cannot run commands; Codex runs in its sandbox and asks before escalating. Antigravity runs in its own approval mode. A Mistral Agents chat's file and shell tools are native tools and pass these settings.</li>
 <li><strong>The knowledge bridge</strong> takes a random bearer token per run, limited to that run's project and task, revoked when the run ends. It is not an API key, and it is never saved.</li>
 <li><strong>Repository skills</strong> are scanned and need your approval before any agent sees them.</li>
 <li><strong>Spawned processes</strong> (MCP servers, coding CLIs) die with the server, even when it is killed outright, on Linux.</li>
@@ -176,6 +179,12 @@
 <dd>Move the chat with <strong>Change Connection</strong>, and deactivate the empty connection rather than deleting it.</dd>
 <dt>A Codex session fails to start</dt>
 <dd>Check that <code>codex</code> is installed and signed in for the server's user, and set <code>SYNDATIS_CODEX_BIN</code> if the server's <code>PATH</code> lacks it. "Could not start Codex (ENOENT)" can also mean the session's working directory no longer exists.</dd>
+<dt>An Antigravity session fails to start</dt>
+<dd>Check that <code>agy</code> is installed and signed in for the server's user (<code>agy acp --login</code>), and set <code>SYNDATIS_AGY_BIN</code> if the server's <code>PATH</code> lacks it. Only one Antigravity run is allowed at a time, so a delegate waits while another runs.</dd>
+<dt>A Mistral Agents session says the key is missing, or <code>uv</code> was not found</dt>
+<dd>The key comes from the connection, another active Mistral Agents connection, or <code>MISTRAL_API_KEY</code>. Install <code>uv</code> or point <code>SYNDATIS_UV_BIN</code> at it; the first run resolves the SDK's dependency tree from the index, so it takes a minute and needs network access. To use a virtualenv you manage, set <code>SYNDATIS_MISTRAL_AGENTS_CMD</code>.</dd>
+<dt>A coding agent cannot be read from <code>coding_agent_wait</code> after a restart</dt>
+<dd>Nothing to do: <code>wait</code> reads the stored session when the in-memory record is gone.</dd>
 <dt>Claude Code does not offer a model the installed CLI has</dt>
 <dd>The server runs the CLI bundled with the Claude Agent SDK, and offers the models that copy knows. Update the SDK dependency to get newer ones.</dd>
 <dt>A read-only Claude Code delegate reports it could not run tests</dt>

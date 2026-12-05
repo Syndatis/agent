@@ -55,10 +55,10 @@
 <p>Projects live in <code>~/.synagent/workspace.json</code>, and their ids are readable slugs (<code>acme-shop</code>, <code>acme-shop:checkout-flow</code>). The sidebar lists projects; the VS Code extension shows a project, task and session tree where you can drag any session, chat or workflow run, to another task; <code>syndatis-cli projects</code> manages them from a terminal.</p>
 
 <h2 id="overview">The project overview</h2>
-<p>Click a project in the sidebar, or <strong>All projects</strong>, to see its tasks and recent activity: native chats, workflow runs, Claude Code and Codex sessions together, newest first, with an excerpt of each one's latest answer. From here you can:</p>
+<p>Click a project in the sidebar, or <strong>All projects</strong>, to see its tasks and recent activity: native chats, workflow runs, working sessions and coding-agent sessions together, newest first, with an excerpt of each one's latest answer. From here you can:</p>
 <ul>
 <li><strong>Update status</strong> on a project or task: planned, active, blocked or done, with a note and a next step. Nothing changes the status on its own when a run finishes.</li>
-<li>Start a <strong>New task</strong>: pick the executor (Syndatis, Claude Code or Codex), the project and task, a working directory, the access level for the CLIs, a model and an effort, and write the assignment. It keeps running when you close the browser.</li>
+<li>Start a <strong>New task</strong>: pick the executor (Syndatis, or any of the coding agents), the project and task, a working directory, the access level, a model and an effort, and write the assignment. It keeps running when you close the browser.</li>
 <li>See the project's recent <a href="outputs.html">deliverables and artifacts</a>.</li>
 </ul>
 <p>Every session's header has a <strong>Project dashboard</strong> link back to its project. Project URLs (<code>?project=&lt;id&gt;</code>) survive a reload and open in another tab, the phone included.</p>
@@ -86,7 +86,7 @@
 <tr><td><code>workspace_session</code></td><td>A session's status and the end of its transcript, including what a running chat is doing now.</td></tr>
 <tr><td><code>workspace_catalog</code>, <code>workspace_models</code></td><td>Personas, workflows and connections; the models and efforts each executor offers.</td></tr>
 <tr><td><code>workspace_create</code>, <code>workspace_update</code></td><td>Create a project or task; record a status, a note and a next step.</td></tr>
-<tr><td><code>workspace_launch</code></td><td>Start Claude Code, Codex, a persona chat or a registered workflow. The transcript shows a <strong>Session started</strong> card with an <strong>Open session</strong> link.</td></tr>
+<tr><td><code>workspace_launch</code></td><td>Start a coding agent, a persona chat or a registered workflow. The transcript shows a <strong>Session started</strong> card with an <strong>Open session</strong> link.</td></tr>
 <tr><td><code>workspace_send</code>, <code>workspace_stop</code></td><td>Send a follow-up to a session at rest; stop a live one.</td></tr>
 <tr><td><code>workspace_pause</code>, <code>workspace_resume</code>, <code>workspace_goal</code></td><td>Pause or resume a task; set, change or clear a chat's goal.</td></tr>
 <tr><td><code>workspace_knowledge</code></td><td>Query global knowledge plus one chosen project's or task's.</td></tr>
@@ -99,7 +99,7 @@
 <figure><a href="assets/img/notifications.webp"><img src="assets/img/notifications.webp" alt="The notification panel open under the bell, listing finished chats and workflow runs with their projects and times." width="760" height="560" loading="lazy" decoding="async"></a><figcaption>Finished work collects under the bell until you open or dismiss it.</figcaption></figure>
 
 <h2 id="todo">TODO plans</h2>
-<p>One TODO store serves everything that plans: native chats, personas, workflow states and, through the knowledge bridge, Claude Code and Codex. The tools are the same everywhere: <code>todo_list</code>, <code>todo_add</code> and <code>todo_update</code>. Items have a title, details, a "done when", notes, an outcome, a parent, prerequisites and a status (new, planned, in progress, postponed, finished, cancelled, rejected and a few more). Claude Code's and Codex's own planners are switched off for runs that have a list, so there is only one plan.</p>
+<p>One TODO store serves everything that plans: native chats, personas, workflow states and, through the knowledge bridge, the coding agents. The tools are the same everywhere: <code>todo_list</code>, <code>todo_add</code> and <code>todo_update</code>. Items have a title, details, a "done when", notes, an outcome, a parent, prerequisites and a status (new, planned, in progress, postponed, finished, cancelled, rejected and a few more). Claude Code's and Codex's own planners are switched off for runs that have a list, so there is only one plan.</p>
 <ul>
 <li><strong>Three lists per session.</strong> A session works in its own list. Its task and its project each have a list too. A top-level session may add items to those wider lists and put notes on any item there, but only the session that added an item may change its status, outcome or title.</li>
 <li><strong>Delegates work in their caller's list.</strong> Before a persona, a coding agent or a workflow run starts, an item for its assignment is added to the caller's list, and the delegate may change only that item and the items under it. A delegate that ends with work in progress hands the item back as planned, with a note, and the caller decides.</li>

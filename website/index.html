@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Syndatis Agent: self-hosted LLM agents</title>
-<meta name="description" content="Syndatis Agent is a self-hosted system for running LLM agents: chats, workflows and personas on any model, Claude Code and Codex as connections, and one local server behind every client.">
+<meta name="description" content="Syndatis Agent is a self-hosted system for running LLM agents: chats, workflows and personas on any model, Claude Code, Codex, Antigravity and Mistral Agents as connections, and one local server behind every client.">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/site.css">
 </head>
@@ -45,36 +45,36 @@
 <h1>Syndatis Agent</h1>
 <p class="lead">A self-hosted system for running LLM agents. One server on your machine keeps your chats, workflows and agent sessions. A web and desktop app, an Android app, a VS Code extension and a terminal client all work against that server.</p>
 <ul class="badges" aria-label="At a glance">
-<li>Self-hosted</li><li>Any model, hosted or local</li><li>Claude Code and Codex</li><li>Workflows as JSON state machines</li><li>MIT license</li>
+<li>Self-hosted</li><li>Any model, hosted or local</li><li>Claude Code, Codex, Antigravity and Mistral Agents</li><li>Workflows as JSON state machines</li><li>MIT license</li>
 </ul>
 </div>
 
 <figure><a href="assets/img/dashboard.webp"><img src="assets/img/dashboard.webp" alt="The desktop app's dashboard: a sidebar with projects and recent chats, a timeline of tasks per project, the running tasks, recent deliverables and artifacts, and a coordinator chat on the right." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The dashboard in the web app: a timeline of what ran in each project, what runs now, and a chat that can start and steer work.</figcaption></figure>
 
 <h2 id="who">Who it is for</h2>
-<p>Developers who want agents that work in their own checkouts, on models they choose, with transcripts, knowledge and plans kept on their own machine. You can run it against a hosted model, a model on your own GPU, or your Claude and ChatGPT subscriptions through Claude Code and Codex.</p>
+<p>Developers who want agents that work in their own checkouts, on models they choose, with transcripts, knowledge and plans kept on their own machine. You can run it against a hosted model, a model on your own GPU, or your Claude, ChatGPT, Google and Mistral subscriptions through Claude Code, Codex, Antigravity and Mistral Agents.</p>
 
 <h2 id="ideas">The main ideas</h2>
 <ol class="ideas">
 <li><strong>One local server.</strong> The server (<code>@syndatis-agent/server</code>) runs the agents and stores everything: sessions and their events, projects, TODO lists, knowledge, deliverables. Per-user files live in <code>~/.synagent/</code>. It listens on <code>127.0.0.1</code> unless you tell it otherwise.</li>
 <li><strong>Chats, workflows and personas on any model.</strong> A chat is a conversation with tools (files, shell, code navigation, web search). A workflow is a state machine written in JSON. A persona is a saved agent configuration (prompt, tools, connection) that a chat can hand work to. All three run on whatever connection you pick: OpenAI, Anthropic, Gemini, Mistral, OpenRouter, Chutes, LM Studio, Ollama, llama.cpp or any other OpenAI-compatible endpoint.</li>
-<li><strong>Claude Code and Codex as connections.</strong> A chat can be a Claude Code or Codex session. The server drives the CLI, and the session gets the same transcript, project filing, knowledge base, TODO list and file publishing as a native chat. Native agents can delegate to either CLI, and the two CLIs can start each other.</li>
+<li><strong>Claude Code, Codex, Antigravity and Mistral Agents as connections.</strong> A chat can be a session of any of the four. The server drives the CLI or the vendor SDK, and the session gets the same transcript, project filing, knowledge base, TODO list and file publishing as a native chat. Native agents can delegate to any of them, each can start another as a delegate, and each can run one of our personas.</li>
 <li><strong>One event stream for every client.</strong> Every session is a stream of events that the server stores and sends over Server-Sent Events. All clients build their view from the same projection code (<code>@syndatis-agent/session-view</code>), so a chat you start in VS Code is the same chat the phone shows, and you can answer it from either.</li>
 </ol>
 
 <h2 id="tour">What is in this guide</h2>
 <ul class="cards">
 <li><a href="install.html"><strong>1. Install and first run</strong><span>Requirements, build, starting the server, the web app, the tray manager and API keys.</span></a></li>
-<li><a href="connections.html"><strong>2. Connections</strong><span>Providers, local endpoints, the Responses API, Claude Code and Codex, defaults, image and audio input.</span></a></li>
+<li><a href="connections.html"><strong>2. Connections</strong><span>Providers, local endpoints, the Responses API, the coding agents, defaults, image and audio input.</span></a></li>
 <li><a href="chats.html"><strong>3. Chats</strong><span>Tools, attachments, queue and steer, goals, Reflect, switching connection, compaction, stopping a turn.</span></a></li>
 <li><a href="workflows.html"><strong>4. Workflows</strong><span>Shipped workflows, parameters, the graph editor, ad-hoc workflows, parallel loops and workflow memory.</span></a></li>
-<li><a href="agents.html"><strong>5. Personas and subagents</strong><span>Shipped personas, delegation, read-only parallel assignments, coding agents started from chats.</span></a></li>
+<li><a href="agents.html"><strong>5. Personas and subagents</strong><span>Shipped personas, delegation, read-only parallel assignments, coding agents started from chats, personas run by a coding agent.</span></a></li>
 <li><a href="projects.html"><strong>6. Projects, dashboard and TODO</strong><span>Filing work, pausing and resuming tasks, status reports, the timeline and shared plans.</span></a></li>
 <li><a href="knowledge.html"><strong>7. Knowledge, skills and rules</strong><span>A shared knowledge base, reusable procedures, delegation guidelines, your standing rules and the activity log.</span></a></li>
 <li><a href="outputs.html"><strong>8. Deliverables and artifacts</strong><span>Files agents hand over, and folders they keep up to date, opened from a link.</span></a></li>
 <li><a href="permissions.html"><strong>9. Permissions</strong><span>Rule packs, decision review by a model, approvals in the apps.</span></a></li>
 <li><a href="mcp.html"><strong>10. MCP servers</strong><span>Local and remote servers, abilities, attaching a server to a running chat.</span></a></li>
-<li><a href="upkeep.html"><strong>11. Upkeep</strong><span>The hardware queue, the disk-space watch and cleanup, restarts and self-improvement runs.</span></a></li>
+<li><a href="upkeep.html"><strong>11. Upkeep</strong><span>The hardware queue and detached workloads, the disk-space watch and cleanup, restarts and self-improvement runs.</span></a></li>
 <li><a href="clients.html"><strong>12. Clients</strong><span>Desktop and web, the Android app, the VS Code extension, the CLI and the tray manager.</span></a></li>
 <li><a href="reference.html"><strong>13. Reference</strong><span>The <code>~/.synagent</code> layout, environment variables, security notes and troubleshooting.</span></a></li>
 </ul>
@@ -93,7 +93,7 @@
 <thead><tr><th>Package</th><th>What it does</th></tr></thead>
 <tbody>
 <tr><td><code>packages/core</code></td><td>Executors for each provider, agents, the workflow engine, personas, native tool plugins, the MCP client, the knowledge base, the TODO store and rules.</td></tr>
-<tr><td><code>packages/server</code></td><td>The Express server: the REST and SSE API, sessions, the Claude Code and Codex runners, and hosting of the web app.</td></tr>
+<tr><td><code>packages/server</code></td><td>The Express server: the REST and SSE API, sessions, the coding-agent runners (Claude Code, Codex, Antigravity, Mistral Agents), and hosting of the web app.</td></tr>
 <tr><td><code>packages/api-client</code></td><td>HTTP and SSE primitives and wire types every client shares.</td></tr>
 <tr><td><code>packages/session-view</code></td><td>The transcript projection every client renders.</td></tr>
 <tr><td><code>packages/permissions</code></td><td>Tool permission packs, rule matching and decision review.</td></tr>

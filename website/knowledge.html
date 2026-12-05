@@ -45,7 +45,7 @@
 <p class="lead">Agents forget everything between sessions unless something keeps it. Syndatis Agent keeps four kinds of things: claims agents have checked (the knowledge base), procedures to follow again (skills), short instructions for delegated work (guidelines), and your own standing instructions (rules).</p>
 
 <h2 id="knowledge-base">The knowledge base</h2>
-<p>The knowledge base is a shared, persistent store of what agents have established about libraries, tools, APIs, hardware, projects and conventions. Every agent with the <code>knowledge-base</code> plugin reads it, and so do Claude Code and Codex through the knowledge bridge.</p>
+<p>The knowledge base is a shared, persistent store of what agents have established about libraries, tools, APIs, hardware, projects and conventions. Every agent with the <code>knowledge-base</code> plugin reads it, and so do the coding agents through the knowledge bridge.</p>
 <p>An entry is a <strong>claim</strong>: a title, the claim in full (what is true, for which version, with which caveats), the evidence, a confidence (verified, likely or unverified), a <code>type</code> and a <code>topic</code>. The type comes from a fixed list: <code>library</code>, <code>tool</code>, <code>api</code>, <code>hardware</code>, <code>convention</code>, <code>project</code>, <code>dataset</code> and <code>record</code>. Records are dated results (a benchmark, a run's outcome); they are kept apart from claims.</p>
 
 <h3 id="scopes">Scopes</h3>
@@ -111,7 +111,7 @@
 <ul>
 <li>They are stored in <code>~/.synagent/rules.json</code>.</li>
 <li>Agents add, change or remove them with <code>global_rule_set</code> and <code>project_rule_set</code>, and list them with <code>global_rules_list</code> and <code>project_rules_list</code>. Ask a chat "from now on, always …" and it can file the rule.</li>
-<li>They go into the system prompt of every chat (refreshed each turn), persona, workflow executor, and Claude Code and Codex run, ahead of the project's guidance files.</li>
+<li>They go into the system prompt of every chat (refreshed each turn), persona, workflow executor, and coding-agent run, ahead of the project's guidance files.</li>
 <li>Deleting a project deletes its rules. A <code>rules.json</code> that does not parse reads as no rules and refuses every write, so a broken file is never overwritten.</li>
 </ul>
 
@@ -121,7 +121,7 @@
 
 <h2 id="activity">Activity log and session history</h2>
 <p>When a piece of work ends, agents record what they did with <code>activity_log</code>: a one-line summary, the outcome and what is left. The log is filed per project and task, and kept out of claim searches. <code>activity_query</code> and <code>activity_get</code> read it.</p>
-<p><code>session_list</code> and <code>session_history</code> let an agent read other sessions: chats, workflow runs, Claude Code and Codex runs. A session in General can read the whole workspace; a session in a project reads that project's sessions. Ask a chat "what did we do on the checkout flow this week?" and it can answer from the record.</p>
+<p><code>session_list</code> and <code>session_history</code> let an agent read other sessions: chats, workflow runs, working sessions and coding-agent runs. A session in General can read the whole workspace; a session in a project reads that project's sessions. Ask a chat "what did we do on the checkout flow this week?" and it can answer from the record.</p>
     </article>
     <nav class="pager" aria-label="Previous and next page">
       <a class="prev" href="projects.html" rel="prev"><small>Previous</small>Projects, dashboard, TODO</a>

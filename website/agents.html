@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Personas and subagents · Syndatis Agent</title>
-<meta name="description" content="Personas in Syndatis Agent, delegating work to them, read-only parallel assignments, and starting Claude Code and Codex sessions from a chat or from each other.">
+<meta name="description" content="Personas in Syndatis Agent, delegating work to them, read-only parallel assignments, starting Claude Code, Codex, Antigravity and Mistral Agents sessions from a chat or from each other, and letting a coding agent run a persona.">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/site.css">
 </head>
@@ -27,7 +27,7 @@
         <li><a href="chats.html"><span class="num">3</span>Chats</a></li>
         <li><a href="workflows.html"><span class="num">4</span>Workflows</a></li>
         <li><a href="agents.html" aria-current="page"><span class="num">5</span>Personas and subagents</a>
-          <ul class="sub"><li><a href="#personas">Shipped personas</a></li><li><a href="#editor">The persona editor</a></li><li><a href="#delegation">Delegating to a persona</a></li><li><a href="#parallel">Read-only parallel assignments</a></li><li><a href="#coding-agents">Coding agents: Claude Code and Codex from a chat</a></li><li><a href="#cli-sessions">Claude Code and Codex sessions</a></li><li><a href="#each-other">Claude Code and Codex start each other</a></li></ul></li>
+          <ul class="sub"><li><a href="#personas">Shipped personas</a></li><li><a href="#editor">The persona editor</a></li><li><a href="#delegation">Delegating to a persona</a></li><li><a href="#parallel">Read-only parallel assignments</a></li><li><a href="#coding-agents">Coding agents from a chat</a></li><li><a href="#cli-sessions">Coding-agent sessions</a></li><li><a href="#each-other">Coding agents start each other</a></li><li><a href="#personas-from-coding-agents">A coding agent runs a persona</a></li></ul></li>
         <li><a href="projects.html"><span class="num">6</span>Projects, dashboard, TODO</a></li>
         <li><a href="knowledge.html"><span class="num">7</span>Knowledge, skills, rules</a></li>
         <li><a href="outputs.html"><span class="num">8</span>Deliverables and artifacts</a></li>
@@ -88,31 +88,34 @@
 <h2 id="parallel">Read-only parallel assignments</h2>
 <p><code>run_subagents</code> runs several assignments side by side: up to three, and never more than the narrowest <code>maxParallel</code> of the connections involved. They share one working directory, so each runs <strong>read-only</strong>: it keeps only tools that change nothing, plus the knowledge base, TODO and web tools, and no workflow that could write. No file writes or edits, no shell, no persona delegation; it may still start a read-only coding agent. Use it for independent reading jobs: reviews from several angles, research on several questions, looking at several modules.</p>
 
-<h2 id="coding-agents">Coding agents: Claude Code and Codex from a chat</h2>
-<p><code>run_coding_agent</code> hands an assignment to Claude Code or Codex. The coding agent runs as a session of its own, filed under the chat that started it, and its steps show in a box in the caller's transcript. The tool takes:</p>
+<h2 id="coding-agents">Coding agents from a chat</h2>
+<p><code>run_coding_agent</code> hands an assignment to Claude Code, Codex, Antigravity or Mistral Agents. The coding agent runs as a session of its own, filed under the chat that started it, and its steps show in a box in the caller's transcript. The tool takes:</p>
 <ul>
-<li><code>provider</code>: <code>claude-code</code> or <code>codex</code>;</li>
+<li><code>provider</code>: <code>claude-code</code>, <code>codex</code>, <code>antigravity</code> or <code>mistral-agents</code>;</li>
 <li><code>access</code>: <code>read-only</code> (the default) or <code>workspace-write</code>;</li>
 <li><code>directory</code>: where it works. Without one, it works in the caller's working directory, then the project's default directory; never in the server's own folder;</li>
 <li><code>model</code> and <code>effort</code>, matched against the CLI's own catalogue (<code>list_coding_models</code> lists it), so "astra" or "xHigh" resolve to the exact ids. An effort the model lacks is refused with the choices.</li>
 </ul>
-<div class="note warn"><p><strong>Read-only means no shell on Claude Code.</strong> A read-only Claude Code run gets <code>Read</code>, <code>Glob</code> and <code>Grep</code> and nothing else, so it cannot run tests, builds, git or curl. Give an assignment that must run a command <code>workspace-write</code>, and say "do not change files" in the instruction if that applies. Read-only Codex still runs commands, inside a read-only sandbox.</p></div>
-<p>A report longer than 30,000 characters is saved under the caller's <code>.synagent/reports/</code> and returned as its start plus the file's path. Two coding sessions may work in the same checkout; the second gets a notice naming the first, since both write to the same files.</p>
+<div class="note warn"><p><strong>Read-only means no shell on Claude Code.</strong> A read-only Claude Code run gets <code>Read</code>, <code>Glob</code> and <code>Grep</code> and nothing else, so it cannot run tests, builds, git or curl. Give an assignment that must run a command <code>workspace-write</code>, and say "do not change files" in the instruction if that applies. Read-only Codex still runs commands, inside a read-only sandbox; read-only Antigravity keeps agy's own approval mode, where the server refuses edits and commands; read-only Mistral Agents gets only the three reading tools.</p></div>
+<p>A report longer than 30,000 characters is saved under the caller's <code>.synagent/reports/</code> and returned as its start plus the file's path. Two coding sessions may work in the same checkout; the second gets a notice naming the first, since both write to the same files. At most three coding agents run at once per provider, and a start waits for a slot rather than failing.</p>
 <p>Coding agents can be started at any depth: an Orchestrator running as a subagent, or a coder under it, can start one too. A read-only run can start only read-only ones.</p>
 
-<h2 id="cli-sessions">Claude Code and Codex sessions</h2>
-<p>A chat on a Claude Code or Codex connection, or one started with <code>run_coding_agent</code>, is a coding session. It shares the rest of the system with native chats:</p>
+<h2 id="cli-sessions">Coding-agent sessions</h2>
+<p>A chat on a Claude Code, Codex, Antigravity or Mistral Agents connection, or one started with <code>run_coding_agent</code>, is a coding session. It shares the rest of the system with native chats:</p>
 <ul>
 <li><strong>The knowledge bridge.</strong> Every run gets an MCP server called <code>syndatis_knowledge</code> with the knowledge base, skills, guidelines, the activity log and session history, the TODO tools, the hardware queue, deliverables and artifacts. Its credential is a random token for that run, limited to the session's project and task, and revoked when the run ends.</li>
-<li><strong>Instructions.</strong> Your <a href="knowledge.html#rules">rules</a> and the knowledge instructions go into Claude Code's appended system prompt and at the head of Codex's input. Each CLI reads its own project files (Claude Code reads <code>CLAUDE.md</code>, Codex reads <code>AGENTS.md</code>); the server adds the one it does not.</li>
+<li><strong>Instructions.</strong> Your <a href="knowledge.html#rules">rules</a> and the knowledge instructions go into Claude Code's appended system prompt and at the head of Codex's, Antigravity's and Mistral Agents' input. Each agent reads its own project files (Claude Code reads <code>CLAUDE.md</code>, Codex reads <code>AGENTS.md</code>); the server adds the one it does not.</li>
 <li><strong>Claude Code's own subagents</strong> (its <code>Agent</code> tool) are briefed like native delegates: each gets the rules, the knowledge instructions and the skill catalogue, and, on runs that may write, the guidelines and knowledge that fit its prompt.</li>
 <li><strong>Background work.</strong> When Claude Code starts background work (a background agent, a background shell, a monitor), the run stays open until that work reports back, and wakeups it schedules are fired by the server. A delegated run left with nothing but watchers is ended after 20 idle minutes.</li>
 <li><strong>Goals, queue and steer</strong> work as described in <a href="chats.html">Chats</a>, using each CLI's own mechanism.</li>
 </ul>
 <figure><a href="assets/img/claude-code-chat.webp"><img src="assets/img/claude-code-chat.webp" alt="A Claude Code chat titled 'Suggest a book', with the CLI's file read shown as a tool call and its one-sentence answer." width="1440" height="400" loading="lazy" decoding="async"></a><figcaption>A Claude Code chat. The transcript looks the same as a native chat's.</figcaption></figure>
 
-<h2 id="each-other">Claude Code and Codex start each other</h2>
-<p>Through the knowledge bridge, every Claude Code and Codex run also has <code>coding_agent_start</code>, <code>coding_agent_wait</code>, <code>coding_agent_stop</code> and <code>list_coding_models</code>. The child is a delegate like one from <code>run_coding_agent</code>: a session of its own under the caller, in the caller's TODO list, with its steps in a box in the caller's transcript. <code>start</code> returns at once and <code>wait</code> blocks for up to ten minutes per call. Stopping the caller stops its children. A chain is at most two levels deep, and one caller runs at most three children at a time.</p>
+<h2 id="each-other">Coding agents start each other</h2>
+<p>Through the knowledge bridge, every coding-agent run also has <code>coding_agent_start</code>, <code>coding_agent_wait</code>, <code>coding_agent_stop</code> and <code>list_coding_models</code>. Any of the four can start any of the four. The child is a delegate like one from <code>run_coding_agent</code>: a session of its own under the caller, in the caller's TODO list, with its steps in a box in the caller's transcript. <code>start</code> returns at once and <code>wait</code> blocks for up to ten minutes per call; after the child's record is swept, or after a server restart, <code>wait</code> reads the stored session instead. Stopping the caller stops its children. A chain is at most two levels deep, and one caller runs at most three children at a time.</p>
+
+<h2 id="personas-from-coding-agents">A coding agent runs one of our personas</h2>
+<p>The same bridge gives every coding-agent run <code>persona_start</code>, <code>persona_wait</code>, <code>persona_list</code> and <code>persona_stop</code>, which is how a Claude Code, Codex, Antigravity or Mistral Agents session hands work to a persona of ours: a native agent on a native connection, with that persona's prompt and tools, in the directory it names. Its approvals are shown in the calling session, and a read-only assignment gets the reading tools only. Up to three persona runs work for one session at a time.</p>
 <figure><a href="assets/img/codex-chat.webp"><img src="assets/img/codex-chat.webp" alt="A Codex chat titled 'Explain checkout.ts' showing the commands Codex ran to read the file and its one-paragraph explanation." width="1440" height="420" loading="lazy" decoding="async"></a><figcaption>A Codex chat on the demo project.</figcaption></figure>
     </article>
     <nav class="pager" aria-label="Previous and next page">

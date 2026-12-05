@@ -45,13 +45,14 @@
 <p class="lead">A server that runs agents all day needs a few things looked after: two sessions must not benchmark on one GPU at once, disks fill up, and the server itself gets restarted. These features handle that.</p>
 
 <h2 id="hardware-queue">The hardware queue</h2>
-<p>When two agents run a benchmark on the same GPU at the same time, each measures the other. The hardware queue prevents that. Every native chat, personas that may run commands, and Claude Code and Codex (through the knowledge bridge) have the <code>hardware_queue</code> tool, whose description tells the agent to take the GPU before a benchmark, a test suite or a model run, and to release it right after.</p>
+<p>When two agents run a benchmark on the same GPU at the same time, each measures the other. The hardware queue prevents that. Every native chat, personas that may run commands, and every coding-agent session (through the knowledge bridge) has the <code>hardware_queue</code> tool, whose description tells the agent to take the GPU before a benchmark, a test suite or a model run, and to release it right after.</p>
 <ul>
 <li><code>acquire</code> waits for a slot of a named resource (<code>gpu</code>, say). <code>release</code> gives it back; <code>status</code> shows holders and waiters.</li>
 <li>Grants go round-robin across sessions: if session A queues tasks 1, 2, 3 and session B queues 4 and 5, they are granted 1, 4, 2, 5, 3. No session can hog the resource.</li>
 <li>A resource has one slot unless configured otherwise; a waiter that needs more slots than are free is skipped, not partly served.</li>
 <li>One <code>acquire</code> waits up to 15 minutes and then answers "still queued at position N", so the agent can call again. Over the knowledge bridge one call waits at most 50 seconds, because Codex abandons a tool call after 60. Stopping the session ends a wait at once and takes it out of the queue.</li>
 <li>Whatever a turn, a workflow run or a coding run holds is released when it ends, even if the agent forgot.</li>
+<li>A <strong>detached</strong> workload keeps its slot until it stops, not until the run that started it does: a scope started with the <code>scope</code> argument stays guarded after the session ends, so the next session queues behind the job rather than measuring beside it.</li>
 </ul>
 <p>See who holds what with <code>syndatis-cli server queue</code> or <code>GET /api/hardware-queue</code>.</p>
 
@@ -80,14 +81,13 @@
 </ul>
 
 <h2 id="self-improvement">Self-improvement</h2>
-<p><strong>Self-improvement</strong> in the sidebar (or on the dashboard) starts a run that works on Syndatis Agent's own source code. In <strong>general</strong> mode it reviews recent sessions for problems worth fixing; in <strong>targeted</strong> mode you give it goals. You choose a native connection, the project and task to file it under, and whether Claude Code and Codex take part.</p>
+<p><strong>Self-improvement</strong> in the sidebar (or on the dashboard) starts a run that works on Syndatis Agent's own source code. In <strong>general</strong> mode it reviews recent sessions for problems worth fixing; in <strong>targeted</strong> mode you give it goals. You choose a native connection, the project and task to file it under, and up to two <strong>workers</strong>: any of your active native, Claude Code or Codex connections. Antigravity and Mistral Agents connections are refused for a worker.</p>
 <div class="table-wrap"><table>
-<thead><tr><th>Coding agents chosen</th><th>Stages, in order</th></tr></thead>
+<thead><tr><th>Workers chosen</th><th>Stages, in order</th></tr></thead>
 <tbody>
 <tr><td>None</td><td>Native plan, native implementation, native report</td></tr>
-<tr><td>Claude Code</td><td>Native plan, Claude Code implementation, native report</td></tr>
-<tr><td>Codex</td><td>Native plan, Codex implementation, native report</td></tr>
-<tr><td>Both</td><td>Native plan, Claude Code implementation, Codex review and fixes, native report</td></tr>
+<tr><td>One</td><td>Native plan, worker 1 implementation, native report</td></tr>
+<tr><td>Two</td><td>Native plan, worker 1 implementation, worker 2 review and fixes, native report</td></tr>
 </tbody>
 </table></div>
 <p>Each stage is a real child session in the server's source checkout, and the reports stay in the parent's transcript. The workers are told not to commit, push, publish, restart the live server or start more coding agents; that is an instruction to the agents, not a sandbox. The run appears on the dashboard and can be paused and resumed. Once it has finished, sending it a message turns it into an ordinary chat that knows the goals and the stage reports.</p>

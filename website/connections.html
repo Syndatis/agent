@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Connections · Syndatis Agent</title>
-<meta name="description" content="Model connections in Syndatis Agent: hosted providers, local and OpenAI-compatible endpoints, the Responses API, Claude Code and Codex, the two defaults, deactivating, and image and audio input.">
+<meta name="description" content="Model connections in Syndatis Agent: hosted providers, local and OpenAI-compatible endpoints, the Responses API, the coding agents (Claude Code, Codex, Antigravity, Mistral Agents), the two defaults, deactivating, and image and audio input.">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/site.css">
 </head>
@@ -61,6 +61,8 @@
 <tr><td>Mistral</td><td>API key</td><td>Uses the official SDK; reads the context window and whether the model reasons from Mistral's models endpoint.</td></tr>
 <tr><td>Claude Code</td><td>A signed-in Claude Code (subscription)</td><td>See <a href="#coding">below</a>.</td></tr>
 <tr><td>Codex</td><td>A signed-in <code>codex</code> CLI (subscription)</td><td>See <a href="#coding">below</a>.</td></tr>
+<tr><td>Antigravity</td><td>A signed-in <code>agy</code> CLI (Google subscription)</td><td>See <a href="#coding">below</a>.</td></tr>
+<tr><td>Mistral Agents</td><td><code>uv</code>, and a Mistral API key (in the connection or <code>MISTRAL_API_KEY</code>)</td><td>See <a href="#coding">below</a>.</td></tr>
 </tbody>
 </table></div>
 <p>LM Studio, Ollama, OpenRouter and Chutes are OpenAI Compatible connections; there is no separate provider or SDK for them. Their addresses are <code>http://127.0.0.1:1234/v1</code> (LM Studio), <code>http://127.0.0.1:11434/v1</code> (Ollama), <code>https://openrouter.ai/api/v1</code> and <code>https://llm.chutes.ai/v1</code>; OpenRouter and Chutes need a key. A connection file from an older version that names <code>lmstudio</code>, <code>ollama</code>, <code>openrouter</code> or <code>chutes</code> as its provider still works: it is read as OpenAI Compatible at that address and saved that way. The form lists the provider's models when the provider can answer that question, and takes a typed model id otherwise.</p>
@@ -91,20 +93,22 @@
 <h2 id="effort">Reasoning effort</h2>
 <p>A connection can set a default reasoning effort, and a chat can override the model and effort for itself from the launcher or the session bar. The list of efforts depends on the model; a model that does not reason gets none. The server sends effort in each provider's own form: <code>reasoning_effort</code> for OpenAI-compatible APIs, adaptive thinking with an effort for Anthropic, a thinking level for Gemini, and <code>reasoningEffort</code> for Mistral. A provider that has no way to send it refuses an explicit effort rather than ignoring it.</p>
 
-<h2 id="coding">Claude Code and Codex</h2>
-<p>A connection whose provider is <strong>Claude Code</strong> or <strong>Codex</strong> does not call a model API. A chat on it drives the CLI itself, signed in with your subscription, under the server's user account.</p>
+<h2 id="coding">The coding agents: Claude Code, Codex, Antigravity and Mistral Agents</h2>
+<p>A connection whose provider is <strong>Claude Code</strong>, <strong>Codex</strong>, <strong>Antigravity</strong> or <strong>Mistral Agents</strong> does not call a model API in the usual way. A chat on it drives that agent itself, signed in with your subscription or on your own key, under the server's user account.</p>
 <ul>
 <li><strong>Claude Code</strong> runs through the Claude Agent SDK, which bundles its own copy of the CLI. The models on offer are the ones that copy knows.</li>
 <li><strong>Codex</strong> runs <code>codex app-server</code>, one process per run. The server finds <code>codex</code> on its <code>PATH</code>; set <code>SYNDATIS_CODEX_BIN</code> to an absolute path when the server's <code>PATH</code> differs from your shell's.</li>
+<li><strong>Antigravity</strong> drives the <code>agy</code> CLI over ACP (its own agent protocol) on one process per run, signed in with the Google account the CLI already holds. Its models and thinking level are the ones <code>agy models</code> lists. A read-only run stays in agy's <code>default</code> approval mode, where the server refuses edits and commands without asking; a run that may write uses agy's <code>auto</code> mode.</li>
+<li><strong>Mistral Agents</strong> runs Mistral's Agents SDK (Python) through <code>uv</code>, one process per run. The file and shell tools are ours, so file access stays in the project directory and the native permission settings apply. The API key comes from the connection, from another active Mistral Agents connection, or from <code>MISTRAL_API_KEY</code>; it is passed to the bridge and to nothing else. Set <code>SYNDATIS_UV_BIN</code> if <code>uv</code> is not on <code>PATH</code>, or <code>SYNDATIS_MISTRAL_AGENTS_CMD</code> to run the bridge from a virtualenv you manage.</li>
 </ul>
-<p>The form for these connections offers a model (the CLI's default, one from the CLI's own catalogue, or a custom id), an effort, an optional working directory, and the access level: <strong>May change files in the working directory</strong> or <strong>Read only</strong>. The connection list shows whether the CLI is installed and signed in; the CLI command <code>syndatis-cli connections status</code> shows the same, and <code>connections login</code> starts a sign-in.</p>
+<p>The form for these connections offers a model (the agent's default, one from its own catalogue, or a custom id), an effort, an optional working directory, and the access level: <strong>May change files in the working directory</strong> or <strong>Read only</strong>. The connection list shows whether the agent is installed and signed in; the CLI command <code>syndatis-cli connections status</code> shows the same, and <code>connections login</code> starts a sign-in. Test Connection works on a connection you have not saved yet.</p>
 <figure><a href="assets/img/connection-form-coding.webp"><img src="assets/img/connection-form-coding.webp" alt="The connection form for a Claude Code connection: model (CLI default or a model from the catalogue), effort, optional working directory, and access level." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>A Claude Code connection: model, effort, working directory and access.</figcaption></figure>
-<p>Claude Code and Codex keep their own permission systems. Read-only Claude Code gets only <code>Read</code>, <code>Glob</code> and <code>Grep</code>, so it cannot run commands at all; read-only Codex runs commands in a read-only sandbox. <a href="agents.html#coding-agents">Coding agents</a> covers what these sessions can do.</p>
+<p>Claude Code and Codex keep their own permission systems. Read-only Claude Code gets only <code>Read</code>, <code>Glob</code> and <code>Grep</code>, so it cannot run commands at all; read-only Codex runs commands in a read-only sandbox. Antigravity runs in its own approval mode, and Mistral Agents' file and shell tools are native tools, so the <a href="permissions.html">permission packs and decision review</a> apply to them. <a href="agents.html#coding-agents">Coding agents</a> covers what these sessions can do.</p>
 
 <h2 id="defaults">The two defaults</h2>
 <dl>
 <dt>The default connection (the star)</dt>
-<dd>Where new chats start. It can be a Claude Code or Codex connection.</dd>
+<dd>Where new chats start. It can be a connection of any coding agent.</dd>
 <dt>The default native connection (the pin)</dt>
 <dd>What workflows, personas and small one-shot requests (chat titles, progress updates, dashboard status reports) run on. It must be a text connection. When none is pinned, the server falls back to a starred text connection, then the <code>DEFAULT_CONNECTION_ID</code> environment variable, then the first active text connection on disk, and the Connection Editor says which one it uses and why.</dd>
 </dl>

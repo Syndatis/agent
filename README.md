@@ -28,10 +28,11 @@ Website: [website/index.html](website/index.html)
   orchestrator and more, each a JSON file plus a prompt. A chat can delegate to
   one persona or run several read-only assignments at once.
 - **Claude Code, Codex, Antigravity and Mistral Agents.** A chat can be a session of
-  any of them. A chat can also hand work to Claude Code or Codex, and those two can
-  start each other. All four share the knowledge base and TODO lists of native
-  agents. Antigravity (the `agy` CLI) and Mistral Agents run under their vendors'
-  terms: see [docs/workspace-coordination.md](docs/workspace-coordination.md).
+  any of them. Each can hand work to another as a delegate, start one from a chat,
+  and run one of our personas on a native connection. All four share the knowledge
+  base and TODO lists of native agents. Antigravity (the `agy` CLI) and Mistral
+  Agents run under their vendors' terms: see
+  [docs/workspace-coordination.md](docs/workspace-coordination.md).
 - **Projects, tasks and a dashboard.** File sessions under projects and tasks,
   see every running task in one place, pause and resume them, ask for a status
   report, and talk to a coordinator chat that can launch and steer sessions.
@@ -44,14 +45,16 @@ Website: [website/index.html](website/index.html)
   (dashboards, result tables) that open from a link.
 - **Goals, queueing and steering.** Give a chat a goal it keeps working
   toward; send a message to a busy chat to run next or to fold into the
-  current turn.
+  current turn. A question can take one answer or several.
 - **Tool permissions.** Rule packs that allow or deny native tool calls, with
   optional review of each call by a decision model and approval prompts in the
   apps.
 - **MCP servers.** Local (`stdio`) and remote (Streamable HTTP, SSE) servers,
   mapped to abilities that workflows request.
 - **Upkeep.** A disk-space watch with an agent-driven cleanup, and a hardware
-  queue so two sessions do not benchmark on one GPU at once.
+  queue so two sessions do not benchmark on one GPU at once. A detached
+  workload keeps its slot until it stops, not until the run that started it
+  does.
 
 ## Requirements
 
@@ -228,8 +231,9 @@ shows a notice saying so.
 - **Tool permissions.** Permission packs can deny shell, delegation or file
   writes, and a decision model can hold risky calls for your approval. Rules
   match tool calls, not their effects on the system: they are a guard, not a
-  sandbox. Claude Code and Codex keep their own permission systems; Antigravity and
-  Mistral Agents ask through the session's approval form.
+  sandbox. Claude Code and Codex keep their own permission systems. Antigravity
+  runs in its own approval mode. A Mistral Agents chat's file and shell tools are
+  native tools, so the same packs and decision review apply to them.
 - **Agent-written pages are sandboxed.** Deliverables and artifacts are served
   with `Content-Security-Policy: sandbox`, so their scripts cannot reach the
   API. Their links carry a token: anyone holding a link can open it.
