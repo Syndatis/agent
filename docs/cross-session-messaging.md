@@ -19,12 +19,14 @@ The tool is `session_send_message({ to, message, mode? })`:
 
 | Session kind | How it gets the tool |
 | --- | --- |
-| Native chat, persona run | the `session-messaging` native plugin |
+| Native chat | always, whatever native plugins the chat names (a chat saved before the tool existed gets it when it resumes) |
+| Persona run | the `session-messaging` native plugin, when the persona names it (no shipped persona does) |
 | Workflow state | `abilities: ["session:message"]` in the state |
 | Claude Code, Codex, Antigravity, Mistral Agents | the knowledge MCP bridge, on a run that may write |
 
-A read-only run does not get it: `run_subagent` assignments and read-only coding
-agents cannot message anybody.
+A read-only run does not get it: `run_subagents` assignments and read-only coding
+agents cannot message anybody. The permission packs still govern every call; see
+[native-permissions.md](native-permissions.md).
 
 ## The sender is never an argument
 
@@ -53,8 +55,7 @@ The rule is **sender-side**: a session elsewhere may still write into a
 restricted project, and the receiving transcript names it as the sender, so the
 message is visible as an outside one. Keeping senders in is the goal; shutting
 outsiders out as well would make the project unreachable for the coordinator
-chat and for any hand-off the user sets up. If you need that too, say so — it is
-one comparison more, and it belongs in the same place.
+chat and for any hand-off the user sets up, so inbound messages are not blocked.
 
 The flag is read on every send, so flipping it takes effect at once. `false`
 clears it. A hand-edited `workspace.json` keeps it.

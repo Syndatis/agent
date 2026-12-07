@@ -254,8 +254,8 @@ file and line, and offers *Don't load* (first, so anything that answers a
 question automatically loads nothing), *Load the N without warnings*,
 *Load all* and *Not now* (nothing recorded; asked again in the next chat).
 A goal reminder does not ask. Stop withdraws the question and records
-nothing. A Claude Code or Codex session the user started asks the same way;
-one an agent started never asks.
+nothing. A coding-agent session (Claude Code, Codex, Antigravity, Mistral
+Agents) the user started asks the same way; one an agent started never asks.
 
 Decisions are stored in `~/.synagent/repo-skills.json`
 (`SYNDATIS_REPO_SKILLS_FILE` overrides it), keyed by the skill folder's real

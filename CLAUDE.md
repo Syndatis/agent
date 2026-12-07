@@ -8,10 +8,11 @@ Code and this project's own agents load it after this file.
 ## What this is
 
 Syndatis Agent is a self-hosted system for running LLM agents: chats, multi-step
-workflows (state machines), persona subagents, and Claude Code / Codex sessions
-driven through their own CLIs. One Node server holds every session and exposes
-it over REST and Server-Sent Events. A desktop/web app, an Android app, a
-VS Code extension and a terminal CLI are clients of that server.
+workflows (state machines), persona subagents, and Claude Code, Codex,
+Antigravity and Mistral Agents sessions driven through their own CLIs and SDKs.
+One Node server holds every session and exposes it over REST and Server-Sent
+Events. A desktop/web app, an Android app, a VS Code extension and a terminal
+CLI are clients of that server.
 
 The code is TypeScript (ESM) in a pnpm workspace, built with Turbo. The desktop
 shell, the Android app and the tray manager use Tauri 2 (Rust).
@@ -127,8 +128,11 @@ On a phone-sized layout in a desktop browser, append `?surface=mobile` to the UR
     `pnpm --filter @syndatis-agent/testbench test:live`, against an
     OpenAI-compatible model at `http://127.0.0.1:1234/v1`.
   - Some suites are opt-in: the Docker sandbox tests in `core`
-    (`SYNDATIS_RUN_DOCKER_TESTS=1`) and the d1 tests in `server`
-    (`SYNDATIS_RUN_D1_TESTS=1`).
+    (`SYNDATIS_RUN_DOCKER_TESTS=1`), the d1 tests in `server`
+    (`SYNDATIS_RUN_D1_TESTS=1`), and the `server` tests that run a real
+    Antigravity, Mistral Agents or persona-bridge session
+    (`SYNDATIS_LIVE_AGY=1`, `SYNDATIS_LIVE_MISTRAL=1`,
+    `SYNDATIS_LIVE_PERSONA=<connection id>`), which spend real model calls.
 - **Isolation:** the Vitest configs point every per-user store at a temporary
   path (`SYNDATIS_RULES_FILE`, `SYNDATIS_TODO_DB`, `SYNDATIS_ARTIFACTS_DIR`,
   `SYNDATIS_HISTORY_DIR`, `SYNDATIS_DISK_CONFIG_FILE`, `SYNDATIS_KB_DB_PATH`, …)
@@ -157,10 +161,11 @@ prompts, streaming, tools, history, interrupts, token counting.
   (`Tool.endsTurn`, or a result with `endsTurn: true`); workflow transition
   tools do, so the next state gets its own prompt and tools.
 - **Loop guards:** an exact-repeat guard, a same-tool streak nudge and a
-  no-progress watchdog (a call that keeps returning the same result with
-  nothing new in between, or calls that keep failing, end the turn). There is
-  no default cap on tool rounds; a caller can set one. Guard actions reach the
-  transcript as notices.
+  no-progress watchdog. The watchdog ends a turn when calls keep returning
+  results the turn has already seen with nothing new in between, when the same
+  long result comes back 12 times whatever runs in between, or after 25 failed
+  calls in a row. There is no default cap on tool rounds; a caller can set one.
+  Guard actions, and a notice every 100 tool rounds, reach the transcript.
 - **Interrupts** reach running tools through an abort signal
   (`lib/tool-abort.ts`): `shell_exec` kills the command's process group, MCP
   calls are cancelled.
@@ -238,12 +243,6 @@ write).
 
 ### Sessions and the event stream
 
-Sessions can write to one another: `session_send_message` (ability
-`session:message`) delivers a message to another session by id through the same
-queue/steer machinery, marked in the receiver's transcript as coming from the
-sender's id. A project can be `restricted`, which keeps its sessions writing
-inside it; see `docs/cross-session-messaging.md`.
-
 The server keeps one `Session` per chat, workflow run, coding session,
 self-improvement run or workflow editor (`server/src/sessions/`), managed by
 `SessionManager`. Clients create and drive them through `/api/agent-sessions`
@@ -266,20 +265,33 @@ and read `/api/agent-sessions/:id/stream` (SSE).
 - Chats can carry a **goal** that reminds the model until it reports the goal
   met or unreachable; on Claude Code and Codex the goal is the CLI's own.
 
-### Claude Code and Codex sessions
+Sessions can write to one another: `session_send_message` (ability
+`session:message`) delivers a message to another session by id through the same
+queue/steer machinery, marked in the receiver's transcript as coming from the
+sender's id. A project can be `restricted`, which keeps its sessions writing
+inside it; see `docs/cross-session-messaging.md`. A **reflection chat**
+(`POST /api/agent-sessions/:id/reflect`, `services/reflection.ts`) is a native
+chat opened on another session: its `reflect_*` tools read that session's state
+and log, nudge it, and wait for it to come to rest (`reflect_wait`).
+
+### Coding-agent sessions: Claude Code, Codex, Antigravity, Mistral Agents
 
 A chat on a `claude-code`, `codex`, `antigravity` or `mistral-agents` connection
 drives that agent instead of an executor (`sessions/CodingSession.ts`, `services/coding/`). Claude Code runs
 through the Agent SDK (`@anthropic-ai/claude-agent-sdk`, which bundles its own
-CLI build); Codex runs through `codex app-server` over JSON-RPC. Both reach the
-knowledge base, TODO, deliverables, artifacts, the hardware queue and each other
-through the server's knowledge MCP bridge. `run_coding_agent` lets a chat
+CLI build); Codex runs through `codex app-server` over JSON-RPC. All four reach
+the knowledge base, TODO, deliverables, artifacts, the hardware queue and each
+other through the server's knowledge MCP bridge, and a run that may write also
+gets `session_send_message`. `run_coding_agent` lets a chat
 delegate to any of the four (Antigravity and Mistral Agents when the user
 names them); read-only Claude Code runs get `Read`, `Glob` and `Grep` only.
-Through the same bridge those sessions can run one of our personas (Orchestrator,
-Coder++) on a native connection (`list_personas`, `persona_start`, `persona_wait`,
-`persona_stop`; `services/coding/persona-runs.ts`). Such a run is part of the
-calling session, and its native tool calls pass the permission gate below.
+A coding session starts another with `coding_agent_start`; a chain is at most
+2 deep, and a caller may have 3 running per provider (Antigravity: one
+delegated run at a time on the whole server). Through the same bridge those
+sessions can run one of our personas (Orchestrator, Coder++) on a native
+connection (`list_personas`, `persona_start`, `persona_wait`, `persona_stop`;
+`services/coding/persona-runs.ts`). Such a run is part of the calling session,
+and its native tool calls pass the permission gate below.
 
 Antigravity runs the stock `agy acp` over the Agent Client Protocol
 (`services/coding/antigravity-acp-run.ts`); Mistral Agents runs Mistral's Python
@@ -347,7 +359,9 @@ mode an allowed call that no allow rule matched is also graded by a decision
 model, and one scored above a threshold waits for the user to allow it once or
 deny it (the desktop and mobile apps show pending approvals; other clients
 answer them as session input). Rules check tool calls, not operating-system
-effects. Claude Code and Codex keep their own permission systems. See
+effects. Claude Code and Codex keep their own permission systems, and
+Antigravity runs in `agy`'s own approval mode; a Mistral Agents chat's file and
+shell tools are native tools and pass the gate. See
 `docs/native-permissions.md`.
 
 ### Shared server, adoption and auth
@@ -455,7 +469,10 @@ working data (history archives, deliverables, notes, reports, scratch).
 - `docs/creating-workflows.md`: the workflow format
 - `docs/knowledge-base.md`, `docs/skills.md`: the knowledge base and skills
 - `docs/native-permissions.md`: permission packs and decision review
-- `docs/workspace-coordination.md`: the dashboard coordinator and coding agents
+- `docs/workspace-coordination.md`: the dashboard coordinator, coding agents
+  and reflection chats
+- `docs/cross-session-messaging.md`: sessions writing to one another
+- `docs/hardware-queue.md`: hardware grants for detached workloads
 - `docs/server.md`, `docs/server-self-improvement.md`: deployment and restarts
 - `docs/native-coding-profile.md`, `docs/speech-architecture.md`,
   `docs/mobile-release.md`

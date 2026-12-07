@@ -52,13 +52,14 @@ reported by their authors, not an independent claim that verification succeeded.
 | `WorkspaceOverview` | Read-only projection of saved chat/workflow history and current session state |
 | `SessionManager` | Creates/resumes native and coding sessions; deduplicates concurrent restore requests |
 | `CodingSession` | Provider identity, lifecycle, transcript, approvals, persistence, cancellation, directory coordination |
-| `services/coding/runner.ts` | Claude Agent SDK and Codex adapters (`codex app-server`, or `codex exec --json`) |
+| `services/coding/` | Runners: Claude Agent SDK and Codex in `runner.ts` (`codex app-server`, or `codex exec --json`), Antigravity over ACP in `antigravity-acp-run.ts`, Mistral Agents through its Python bridge in `mistral-agents-run.ts` |
 | `KnowledgeMcpBridge` | Authenticated HTTP/SSE knowledge tools, scoped credentials, and shared usage instructions for external providers |
 | `coordinator-tools.ts` | Explicit workspace tools attached only to coordinator chats |
 | `WorkspaceHub` | Shared React overview, status editor, launcher, and coordination chat |
 
 Coding sessions use the existing chat transcript contract (`type: "chat"` in a
-snapshot), with `metadata.externalProvider` identifying `claude-code` or `codex`.
+snapshot), with `metadata.externalProvider` naming the provider (`claude-code`,
+`codex`, `antigravity` or `mistral-agents`).
 Creation uses `type: "coding"`. This preserves the existing SSE endpoint, history
 sidebar, project file viewer, and message renderer. New `session_status` events
 keep a coding turn running across intermediate assistant messages.
@@ -105,6 +106,10 @@ separate from the ordinary Anthropic connection used by a native Syndatis chat.
 - Claude's tool-permission policy is not an OS workspace sandbox. Existing
   configured permissions still apply; requests that reach `canUseTool` require
   the user's answer. There is no bypass-permissions option in the launcher.
+- A question Claude asks with `AskUserQuestion` uses the session's question
+  form. One marked `multiSelect` takes several options: checkboxes in the
+  desktop, phone and VS Code views, a comma-separated list in the CLI, and
+  `POST /api/agent-sessions/:id/input` with `{ "options": [...] }` over the API.
 - SDK abort/close and the existing child reaper handle shutdown. On supported
   Linux hosts the child also receives a parent-death signal.
 
@@ -132,6 +137,7 @@ Model selection defaults to Sol (`gpt-6.2-sol`); an explicit session model overr
   command or file-change approval Codex asks for goes to the user as
   **Allow once / Deny**, like Claude's.
 - Codex questions use the session's question form, with choices and a text reply.
+  Each takes one option: Codex's request has no multi-select flag.
   Async questions let Codex keep working; the answer steers the running turn or
   starts the next one. An unanswered question keeps the run open after its turn
   ends. Tool input requests return answers keyed by question id. Stopping the run
@@ -183,7 +189,7 @@ built to stay inside that:
 - The server only starts `agy`. It never reads what `agy` stores for its sign-in and
   never handles a Google token. Signing in is done in `agy`.
 - The connection runs coding chats, and a chat may hand an assignment to it with
-  `run_coding_agent` (or a Claude Code / Codex session with `coding_agent_start`) when
+  `run_coding_agent` (or a coding-agent session with `coding_agent_start`) when
   the user names Antigravity. Personas, workflows, one-shot requests, titles and the
   coordinator's launch tool never route through it. A delegated run is still the stock
   `agy` over ACP on the server user's one account, unattended; nothing retries against
@@ -292,8 +298,11 @@ check the usage page in the Mistral console.
   interrupt and ends running commands. A turn is capped at 500 model calls.
 - **Environment.** `SYNDATIS_MISTRAL_AGENTS_CMD` replaces the whole bridge command
   (a virtualenv you manage, with shell-style quoting) and `SYNDATIS_UV_BIN` names
-  another `uv`. The server's own secrets are removed from the bridge's environment,
-  and the SDK's usage telemetry and tracing stay off unless you set them.
+  another `uv`. The bridge gets the server's environment without the server's own
+  secrets and without any variable whose name marks a credential (`*_API_KEY`,
+  `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `*_CREDENTIALS`), plus the run's own Mistral
+  key and knowledge header. The SDK's usage telemetry and tracing stay off
+  unless you set them.
 - **Network.** At session start the SDK makes an unauthenticated
   `GET https://api.mistral.ai/v1/models` for its model catalogue.
 - **Not offered.** Goals, plan-usage numbers, sign-in from the app, and the
@@ -330,6 +339,9 @@ The authenticated `GET /api/executors/:executor/models?connectionId=...` endpoin
 provides the picker catalog. Codex uses the installed CLI's `app-server model/list`,
 including pagination and model-specific effort levels. Claude uses the Agent SDK's
 `supportedModels()` with no user messages submitted and no persisted session.
+Antigravity reads the model and thinking-level options `agy` offers over ACP
+(else `agy models`). Mistral Agents lists the models its key can reach, or a
+short fixed list when there is no key or the request fails.
 Syndatis fetches model IDs through its selected connection. Catalogs are cached for
 one minute; discovery failures are shown and leave default/custom model selection
 available. Native providers without an effort adapter show a disabled effort field.
@@ -368,17 +380,28 @@ References: [Codex model discovery](https://developers.openai.com/codex/app-serv
 
 ## Shared knowledge MCP
 
-Every Syndatis-launched Claude Code and Codex turn automatically registers
-`syndatis_knowledge`. This includes resumed turns and the older Claude handler's
-streaming, non-streaming, and summary paths. No global CLI configuration is edited.
+Every Syndatis-launched Claude Code, Codex, Antigravity and Mistral Agents turn
+automatically registers `syndatis_knowledge`. This includes resumed turns and the
+older Claude handler's streaming, non-streaming, and summary paths. No global CLI
+configuration is edited.
 
 The server exposes the knowledge-base plugin's tools (queries, topic browsing,
 individual entries, versioned writes, retirement, conflict curation, the
 activity log, session history, guidelines and skills), the hardware queue,
 deliverables and artifacts (their reading tools only for a read-only run), the
-TODO tools when the run works in a list, and `coding_agent_start`,
-`coding_agent_wait`, `coding_agent_stop` and `list_coding_models`, so Claude
-Code and Codex can start each other.
+TODO tools when the run works in a list, `session_send_message` on a run that
+may write ([cross-session-messaging.md](cross-session-messaging.md)), and
+`coding_agent_start`, `coding_agent_wait`, `coding_agent_stop` and
+`list_coding_models`, so the coding agents can start each other.
+
+`coding_agent_start` returns a session id at once; `coding_agent_wait` collects
+the report, waiting up to 10 minutes a call. The child is a session of its own
+under the caller, in the caller's TODO, shown as a box in the caller's
+transcript, and stopping the caller stops it. A chain of coding agents is at
+most 2 deep. A caller may have 3 children running per provider, so three Codex
+runs still leave room for a Claude Code one. Antigravity takes one delegated run
+at a time on the whole server, and none while an Antigravity chat runs. A
+read-only caller starts read-only children only.
 
 The same sessions can run one of our **personas** (Orchestrator, Coder++, a
 researcher or reviewer) on a native model connection, as a native chat does with
@@ -419,10 +442,13 @@ A persona run is part of the calling session, not a session of its own:
   nesting depth. It cannot start coding agents: `run_coding_agent` reports itself
   unavailable there, so a chain never goes from a CLI session through a persona
   back to a CLI.
+
 The provider receives the same knowledge protocol as native sessions: query first,
 record durable verified findings before reporting, choose the correct scope, and
 report an unavailable engine accurately. Claude receives it in its appended
-system prompt; Codex at the head of its input. The MCP server declares no
+system prompt, Codex at the head of its input, Antigravity through
+`_meta.antigravity.systemPrompt.append`, and Mistral Agents in the agent's
+instructions. The MCP server declares no
 `instructions`, so the protocol is not sent twice.
 
 Each turn receives a random bearer credential restricted to that session's project
@@ -510,6 +536,30 @@ checkout. Nothing locks the directory against terminals, native workflow tools
 or other server instances. Use separate checkouts for parallel edits.
 Automatic worktree creation is not included.
 
+## Reflection chats
+
+**Reflect** in a session's bar (desktop and phone) opens a native chat about that
+session: what it is doing, whether it is on track, what to tell it. The chat is
+filed under the session's project and task, works in its directory, and runs on
+the default native connection unless the request names another
+(`POST /api/agent-sessions/:id/reflect` with optional `connectionId`, `model`,
+`effort`, `title`; `GET /api/agent-sessions/:id/reflections` lists a session's
+reflections, newest first). It does not do the session's work. Each turn it gets
+the session's current state, and it has four tools:
+
+| Tool | What it does |
+| --- | --- |
+| `reflect_status` | The session now: status, goal, queued messages, a question it waits on, what runs under it, its latest messages |
+| `reflect_history` | The session's whole stored log: with no range, its latest events; `before_seq` / `after_seq` page through it, `types` and `search` filter it, `seq` reads one event in full |
+| `reflect_nudge` | Queue a message for the session or steer it into the running turn (an idle session starts a turn; a workflow run that takes no messages refuses it); the receiver sees it came from the reflection chat |
+| `reflect_wait` | Hold the reflection's turn until the session comes to rest (no turn running, no question waiting) or `timeout_seconds` pass (default 600, at most 86,400) |
+
+With `reflect_wait` a reflection can supervise: wait for the work, read the log,
+then nudge. Its prompt tells it to nudge only when the user asks or agrees to the
+text, and to wait only when the user asked it to watch. Stopping the reflection
+ends a wait at once. A user's or reflection's message resets the session's
+[message hop count](cross-session-messaging.md#loops-duplicates-and-hops).
+
 ## REST and validation
 
 - `GET /api/agent-sessions/overview[?projectId=...&taskId=...]`
@@ -534,6 +584,6 @@ renewal and revocation, and legacy SSE session ownership. Provider SDK fixtures
 verify Claude configuration; authenticated provider inference remains a separate
 deployment smoke test.
 
-This delivery targets the desktop/web React shell. The mobile launcher shares the execution selector; the VS Code/CLI workspace views are unchanged. It does not package the
-Tauri native shell, restart a running service, or automatically execute a paid
-provider task as part of installing the code.
+The workspace home lives in the desktop/web app, and the phone's launcher shares
+its executor selector. The VS Code extension and the CLI have dashboards of their
+own (see their READMEs).

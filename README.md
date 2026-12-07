@@ -28,11 +28,16 @@ Website: [website/index.html](website/index.html)
   orchestrator and more, each a JSON file plus a prompt. A chat can delegate to
   one persona or run several read-only assignments at once.
 - **Claude Code, Codex, Antigravity and Mistral Agents.** A chat can be a session of
-  any of them. Each can hand work to another as a delegate, start one from a chat,
-  and run one of our personas on a native connection. All four share the knowledge
-  base and TODO lists of native agents. Antigravity (the `agy` CLI) and Mistral
-  Agents run under their vendors' terms: see
+  any of them, and a native chat can hand one an assignment. Each of them can start
+  another as a delegate and run one of our personas on a native connection. All four
+  share the knowledge base and TODO lists of native agents. Antigravity (the `agy`
+  CLI) and Mistral Agents run under their vendors' terms, and agents are told to
+  delegate to them only when you name them: see
   [docs/workspace-coordination.md](docs/workspace-coordination.md).
+- **Sessions that talk to each other.** A session can write to another by id; the
+  message is queued or steered into the running turn, and the receiver's transcript
+  names the sender. A reflection chat opened on a session reads its log, waits for
+  it to finish and, when you ask, nudges it.
 - **Projects, tasks and a dashboard.** File sessions under projects and tasks,
   see every running task in one place, pause and resume them, ask for a status
   report, and talk to a coordinator chat that can launch and steer sessions.
@@ -42,7 +47,8 @@ Website: [website/index.html](website/index.html)
 - **Plans every agent shares.** One TODO list per session, task and project,
   used by chats, personas, workflows and the coding CLIs alike.
 - **Deliverables and artifacts.** Agents publish files and keep live folders
-  (dashboards, result tables) that open from a link.
+  (dashboards, result tables) that open from a link. The desktop app's
+  deliverable lists have a download button.
 - **Goals, queueing and steering.** Give a chat a goal it keeps working
   toward; send a message to a busy chat to run next or to fold into the
   current turn. A question can take one answer or several.
@@ -52,9 +58,11 @@ Website: [website/index.html](website/index.html)
 - **MCP servers.** Local (`stdio`) and remote (Streamable HTTP, SSE) servers,
   mapped to abilities that workflows request.
 - **Upkeep.** A disk-space watch with an agent-driven cleanup, and a hardware
-  queue so two sessions do not benchmark on one GPU at once. A detached
-  workload keeps its slot until it stops, not until the run that started it
-  does.
+  queue so two sessions do not benchmark on one GPU at once. The cleanup removes
+  only scratch and log folders and git-ignored build trees, never
+  `.synagent/artifacts`, and a `.synagent-keep` file protects its folder. A
+  detached workload keeps its slot until it stops, not until the run that
+  started it does ([docs/hardware-queue.md](docs/hardware-queue.md)).
 
 ## Requirements
 
@@ -246,7 +254,9 @@ Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 - [Knowledge base](docs/knowledge-base.md) and [skills](docs/skills.md)
 - [Native tool permissions](docs/native-permissions.md)
 - [Workspace coordination](docs/workspace-coordination.md): the dashboard
-  coordinator and coding agents
+  coordinator, coding agents and reflection chats
+- [Sessions messaging each other](docs/cross-session-messaging.md)
+- [Hardware workload lifetime](docs/hardware-queue.md)
 - [Server deployment](docs/server.md) and [self-restart](docs/server-self-improvement.md)
 - [Native coding profile](docs/native-coding-profile.md)
 - [Speech architecture](docs/speech-architecture.md)

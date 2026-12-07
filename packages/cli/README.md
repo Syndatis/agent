@@ -91,6 +91,9 @@ Type to send a message; `/help` lists the commands:
 - `/interrupt`, `/resume` (a workflow), `/expand <n>` (a folded subagent run), `/full <seq>` (a cut tool result)
 - `/reasoning`, `/verbose`, `/quit`
 
+A question the session asks is answered by its number. One that takes
+several options takes a list (`1,3` or `1 3`).
+
 While a turn runs, Ctrl-C interrupts it and a second Ctrl-C stops waiting. When
 the session starts a turn on its own (a goal reminder, another client) the
 prompt steps aside and comes back with what you had typed. Leaving never stops

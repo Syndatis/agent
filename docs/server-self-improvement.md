@@ -127,7 +127,7 @@ live executor catalogs populate the model and effort selectors, starting from
 the connection's own model and effort, and `resolveCodingModel()`
 validates/normalizes the submitted choices. A native worker runs the model its
 connection names. Antigravity and Mistral Agents connections are refused: they
-are chat-only, and Google's terms bar driving Antigravity's sign-in from an
+run chats and the delegations a user asks for by name, never a stage of an
 automated pipeline.
 
 Authenticated `POST /api/self-improvement` creates a persisted parent session

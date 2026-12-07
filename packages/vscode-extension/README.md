@@ -44,8 +44,10 @@ transcript.
 
 Each session opens with a live transcript: streaming tokens, collapsible
 reasoning, tool calls with their results, workflow state transitions,
-delegated sub-agent and subagent attribution, human-in-the-loop prompts, and
-an interrupt button. The stream reconnects on its own, and stops on a 400, 403,
+delegated sub-agent and subagent attribution, human-in-the-loop prompts (with
+checkboxes for a question that takes several options), and an interrupt
+button. A message another session or a reflection chat sent is labelled with
+its sender. The stream reconnects on its own, and stops on a 400, 403,
 404 or 410 answer, or when the server still refuses the key after a fresh
 sign-in.
 

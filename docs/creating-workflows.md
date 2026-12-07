@@ -12,7 +12,11 @@ A workflow is a JSON file that follows `state-machine.schema.json`. It consists 
 - `version`: Semver version of the workflow.
 - `initialState`: The state where execution starts.
 - `states`: An array of state definitions.
-- `maxIterations`: Global limit on the number of steps (default: 100).
+- `maxIterations`: Global limit on the number of steps (default: 100). A state's
+  turn has no cap on tool rounds: the executor's loop guards end a turn whose
+  calls keep returning what the turn has already seen. The state then gets one
+  more turn to transition or report, and a second such stop in the same state
+  ends the run.
 - `allowTrustedExpressions`: Set to `true` to run expressions as JavaScript in the server process, with full Node.js access (use with caution). Without it, every expression runs in a sandboxed interpreter with no access to the host: conditions, expression providers, and `${...}` expressions in prompts, messages, parameter mappings and provider fields (executable, REST and harness) alike.
 
 ---

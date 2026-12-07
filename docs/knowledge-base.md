@@ -1,7 +1,8 @@
 # The knowledge base
 
-Syndatis-launched Claude Code and Codex sessions access these same tools through
-the server's authenticated [knowledge MCP bridge](workspace-coordination.md#shared-knowledge-mcp).
+Syndatis-launched coding-agent sessions (Claude Code, Codex, Antigravity,
+Mistral Agents) access these same tools through the server's authenticated
+[knowledge MCP bridge](workspace-coordination.md#shared-knowledge-mcp).
 It supplies the usage protocol automatically and enforces the session's project
 and task scope over HTTPS/Streamable HTTP or legacy SSE.
 
@@ -156,13 +157,6 @@ internal writers and migrations go through `add` and skip all of it.
 Every write answers `{ok, id, path}` plus what is particular to it (`scope`,
 `supersedes`, `related`, `hint`), never the entry.
 
-The re-filing of what was on file in October 2026 (subtypes into tags, the
-type variants mapped, confident records re-typed) is
-`migrate-taxonomy-cli.js`: `--dry-run` (or `--sqlite <file>` against a copy)
-lists what it would change, `--apply` changes properties in place — no new
-versions — with the server stopped. The old type is kept as a `was-type:<x>`
-tag.
-
 A query returns global knowledge plus the reader's own project and task, and
 nothing else: one project's knowledge never reaches another. A caller outside
 any session (a test, a direct tool call) sees global alone — it cannot say
@@ -175,12 +169,6 @@ is. Deleting a task or project **destroys** the knowledge scoped to it; the
 sessions filed under it are re-filed, never deleted. The purge runs before the
 deletion and a failure aborts it, because ids come from names and a project
 recreated under the same name would otherwise inherit the old one's entries.
-
-Entries written before scopes existed migrate in as `global` the first time
-the scoped schema opens: Grizabella cannot add a column to an existing object
-type, so the entries move to `KnowledgeEntryV2` (ids and history links
-preserved, the old rows left untouched for a rollback). The migration is
-idempotent, so one cut short finishes on the next start.
 
 Entries are never edited in place. A correction is a **new version** that
 supersedes the old one, which stays on file as history. Every entry is in one
@@ -264,16 +252,17 @@ Kuzu/LadybugDB for the graph), driven through its MCP server. The framework
 spawns `grizabella-mcp` over stdio on first use and keeps it for the life of
 the process.
 
-Schema, created on first use (the types carry a `V2` suffix since scopes
-were added):
+Schema, created on first use. The names carry a `V2` suffix: Grizabella cannot
+add a column to an existing object type, so the schema that gave entries a
+scope is a type of its own.
 
-- object type `KnowledgeEntry` with the fields above plus `search_text`
+- object type `KnowledgeEntryV2` with the fields above plus `search_text`
   (`title` + `content`, the embedding source);
-- embedding `KnowledgeEntry_search` over `search_text`, model
+- embedding `KnowledgeEntryV2_search` over `search_text`, model
   `huggingface/mixedbread-ai/mxbai-embed-large-v1` (Grizabella's default —
   changing it later invalidates every stored vector);
-- relations `SUPERSEDES` (newer → older, with a reason) and `CONFLICTS_WITH`
-  (a conflict entry → each position it holds).
+- relations `SUPERSEDES_V2` (newer → older, with a reason) and
+  `CONFLICTS_WITH_V2` (a conflict entry → each position it holds).
 
 **What is on file is kept in memory** (`MetadataCache.ts`): one row of
 metadata per entry (type, subtype, topic, scope, status, last write), read
@@ -478,12 +467,12 @@ one line per entry (id, time, summary, outcome, session, project and task),
 newest first, or most relevant first when given a `question`;
 `activity_get` reads one entry's details. The session comes from `getSessionContext()`
 (`packages/core/src/lib/session-context.ts`), which the server sets around a
-chat turn, a workflow run, and every tool call Claude Code or Codex makes
+chat turn, a workflow run, and every tool call a coding agent makes
 through the knowledge MCP bridge. The protocol asks for one entry per piece
 of work, when it ends or stops partway.
 
 Alongside the log, `session_list` and `session_history` read the sessions
-themselves — native chats, workflow runs, and the Claude Code / Codex runs
+themselves — native chats, workflow runs, and the coding-agent runs
 the server drives — from wherever the freshest copy is: a loaded session's
 buffer, the chat store's event log, or a workflow's
 `logs/<id>/transcript.jsonl`. `session_history` returns a timeline (who said
@@ -559,8 +548,9 @@ lists them. Run without `clusters` (from the Researcher persona as
 `kb_find_conflicts` instead: every type/topic with more than one current entry,
 plus look-alike pairs filed under different topics.
 
-Configuration is the `consolidation` key of `knowledge-base.json` (`nightly`,
-`weekly`, `hour`, `weekday`, `connectionId`, `threshold`, `maxProbesPerSweep`,
+Configuration is the `consolidation` key of
+`~/.synagent/plugins/knowledge-base.json` (`nightly`, `weekly`, `hour`,
+`weekday`, `connectionId`, `threshold`, `maxProbesPerSweep`,
 `maxClustersPerRun`). By hand: `POST /api/knowledge/duplicates/sweep`,
 `GET /api/knowledge/duplicates`, `POST /api/knowledge/consolidation/run`.
 
@@ -634,14 +624,14 @@ What changed after measuring 1,915 decisions (2026-11-19):
   result, what to report; standing rules reach the delegate already.
 
 A subagent that Claude Code starts with its own `Agent` tool is no delegation
-of ours, yet it gets the same briefing (`server/services/coding/subagents.ts`).
+of ours, yet it gets the same briefing (`packages/server/src/services/coding/subagents.ts`).
 A `PreToolUse` hook puts its prompt through `withGuidelines` (provider
 `claude-code`). The default text connection's model picks the guidelines,
 since the model behind the CLI cannot be asked a side question; with no such
 connection, keyword matching picks them. The skills selected for the prompt
 go with them. A `SubagentStart` hook adds the rules, the knowledge protocol
 and the skills catalogue, which the parent reads in its system prompt and a
-subagent does not get. A Claude Code or Codex session starting another coding
+subagent does not get. A coding-agent session starting another coding
 agent with `coding_agent_start` (served by the knowledge bridge) has its
 instruction put through `withGuidelines` the same way, filtered for the CLI
 it starts, and the start's result lists what was added. `persona_start` (a CLI
@@ -649,10 +639,11 @@ session running one of our personas) does the same as `run_subagent`: the
 guidelines are not filtered for a coding agent, and the start's result lists them.
 
 A guideline whose `applies:` keywords name a coding agent (`claude-code`,
-`codex`) goes only to delegations to that agent (`suitsProvider`); a persona
-subagent gets it regardless, and the decision cache is keyed by provider. In
-the week to 2026-11-01 the Claude Code absolute-paths guideline reached 15
-Codex runs and none of the 63 Claude Code runs. Both keyword and semantic
+`codex`, `antigravity` / `agy`, `mistral-agents`) goes only to delegations
+to that agent (`suitsProvider`); a persona subagent gets it regardless, and the
+decision cache is keyed by provider. In the week to 2026-11-01 the Claude
+Code absolute-paths guideline reached 15 Codex runs and none of the 63 Claude
+Code runs. Both keyword and semantic
 candidate lists must obey the provider filter: semantic matches cannot
 reintroduce a guideline excluded from the supplied candidate set.
 
@@ -713,8 +704,7 @@ look identical in a tree and call for opposite reactions.
 - `packages/core/src/services/knowledge/MetadataCache.ts` — what is on file,
   kept in memory between the base and its store.
 - `packages/core/src/services/knowledge/taxonomy.ts` — the types, the write
-  rules (records, size, topic suggestions); `migrate-taxonomy.ts` and
-  `migrate-taxonomy-cli.ts`, the October 2026 re-filing.
+  rules (records, size, topic suggestions).
 - `packages/core/src/services/knowledge/consolidation.ts` — the near-duplicate
   sweep; `packages/server/src/services/KnowledgeConsolidation.ts` — its schedule
   and the weekly pass.
@@ -729,9 +719,9 @@ look identical in a tree and call for opposite reactions.
   base, unscoped, behind `/api/knowledge`.
 - Tests: `packages/core/test/unit/knowledgeBase.test.ts` (against an
   in-memory store with the same semantics, `knowledgeStoreFake.ts`),
-  `knowledgeScopes.test.ts` (scoping, purging, the migration),
+  `knowledgeScopes.test.ts` (scoping, purging),
   `knowledgeBasePlugin.test.ts`, `knowledgeMetadataCache.test.ts`,
   `knowledgeRelevance.test.ts`, `knowledgeTaxonomy.test.ts`,
-  `knowledgeWriteRules.test.ts`, `knowledgeTaxonomyMigration.test.ts`,
+  `knowledgeWriteRules.test.ts`,
   `knowledgeConsolidation.test.ts`, `workspaceRegistry.test.ts`, and
   `packages/server/test/unit/routes/workspaceRoutes.test.ts`.
