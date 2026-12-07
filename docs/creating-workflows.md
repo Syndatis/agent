@@ -43,7 +43,7 @@ Iterates over a collection of items.
 - `collectionProvider`: Provider that returns an array of items.
 - `iteratorParam`: Name of the parameter representing the current item.
 - `repeatTransition`: State to jump to for each item.
-- `finishTransition`: State to jump to when iteration is complete.
+- `finishTransition`: State to jump to when the iteration is done.
 
 ### 4. HumanInTheLoop
 Pauses execution for human input.
@@ -69,7 +69,7 @@ Runs several agents at once and continues when all of them finish.
 - `maxChildIterations`: Per-child iteration cap (default 30).
 
 ### 8. End
-Terminal state that ends the workflow.
+The state that ends the workflow.
 - `successMessage`: Final message shown to the user.
 - `outputParams`: List of parameters to return in the final result.
 
@@ -77,7 +77,7 @@ Terminal state that ends the workflow.
 
 ## Providers
 
-`Decision` and `Foreach` states use providers to fetch or compute data.
+`Decision` and `Foreach` states get or compute data through providers.
 
 - **rest**: Makes an HTTP request. `${...}` in the URL, headers and body is evaluated in the sandbox; each value inside the URL is URL-encoded, except one that starts it (a base address).
 - **executable**: Runs a command.
@@ -129,5 +129,5 @@ Merge ids into a set, or one key→value entry into an object, in a JSON file, a
 1. **Parameter Substitution**: Use `${paramName}` in prompts and commands to insert values from the state parameters. In a harness tool's `command` (`run_and_report`, `build`, `lint`) the value is inserted unquoted and becomes shell syntax: pass values that may hold untrusted text in `args` (or lint's `target`), which reach the command as literal arguments.
 2. **Memory**: `memory_set` with `substitute: true` resolves only plain placeholders (`$memory("key")`, `${name}`, `${name || 'fallback'}`) at write time; any other `${...}` is stored as written, never evaluated.
 3. **Reliable Decisions**: In `Decision` states, prefer commands that print plain JSON (e.g., `echo '{"ready": true}'`), so a multi-line error message cannot break the parsing.
-4. **Small Steps**: Split a complex task over several states instead of one long prompt; each step is then easier to follow and more likely to succeed.
+4. **Small Steps**: Split a complex task over several states instead of one long prompt; each step is then easier to follow and more likely to work.
 5. **History Management**: Use `historyMode: "clear"` (or a `Subagent` state) for a subtask that needs a clean context, and `retain` for iterative work in the same context. `spawn` is still accepted for older definitions but behaves as `retain`.

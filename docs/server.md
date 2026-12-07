@@ -8,13 +8,13 @@ from `packages/server/src/routes/index.ts`.
 
 ## Production deployment
 
-Set a high-entropy `SESSION_SECRET` of at least 32 characters. HTTP sessions
-are stored persistently in `~/.synagent/http_sessions.sqlite` with mode `0600`;
-tests alone use the in-memory store.
+Set a high-entropy `SESSION_SECRET` of at least 32 characters. The server
+stores HTTP sessions in `~/.synagent/http_sessions.sqlite` with mode `0600`;
+only tests use the in-memory store.
 
-In production the server trusts exactly one fronting proxy by default so an
+In production the server trusts exactly one fronting proxy by default, so an
 HTTPS terminator's `X-Forwarded-Proto: https` reaches Express and the secure
-session cookie is emitted. Set `TRUST_PROXY` to a positive hop count, one of
+session cookie is sent. Set `TRUST_PROXY` to a positive hop count, one of
 `loopback`, `linklocal`, or `uniquelocal`, or an explicit comma-separated
 IP/CIDR list when the deployment topology differs. Never use `TRUST_PROXY=true`.
 

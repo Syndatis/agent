@@ -103,8 +103,8 @@ Every `mobile-v` release so far is a pre-release, not a draft.
 (otherwise `gh` would tag the default branch's tip). Upload only the one
 APK.
 
-## After
+## After the release
 
 The microphone permission dialog has not been seen on a real device since
-0.0.11 fixed the plugin's initialisation; worth a look on the phone with each
+0.0.11 fixed the plugin's initialisation; check it on the phone with each
 release.

@@ -1,30 +1,30 @@
 # Workspace overview and coordination
 
 The desktop and web client share a workspace home with an overview, a coding-task
-launcher, and a general coordination chat. The existing project/task registry
-remains the source of grouping and knowledge scope. A directory is still only a
-working location; choosing one does not create or identify a project.
+launcher, and a general coordination chat. The project/task registry still
+decides grouping and knowledge scope. A directory is still only a place to
+work; choosing one does not create or identify a project.
 
 ## User flow
 
 1. Select a project under **Projects** in the sidebar (or **All projects**), inspect its tasks,
-   and open any session to read the original transcript. The activity list combines
+   and open any session to read the original transcript. The activity list includes
    native chats, native workflows, and the Claude Code, Codex, Antigravity, and Mistral Agents sessions.
    Every session header has a **Project dashboard** link back to its project's
-   status, tasks, and activity. Project URLs (`?project=<id>`) preserve the
+   status, tasks, and activity. Project URLs (`?project=<id>`) keep the
    selection on reload and when opened in another tab, including the mobile UI.
 2. Use **Update status** on a project or task to record `planned`, `active`,
    `blocked`, or `done`, a status note, and a next step. Older entries without a
-   recorded status display **Not set**. Run completion never automatically changes
+   recorded status show **Not set**. Run completion never automatically changes
    task or project status.
 3. **New task** selects an executor (Syndatis, Claude Code, Codex, Antigravity, or Mistral Agents), project/task, absolute working
    directory on the server, access policy for external executors, model, effort, and assignment.
-   The session continues when the browser disconnects. Reopen it to see progress,
-   stop execution, answer Claude permission requests, or send a follow-up.
-4. **General chat** opens a persistent coordinator conversation using a configured
+   The session keeps running when the browser disconnects. Reopen it to see progress,
+   stop it, answer Claude permission requests, or send a follow-up.
+4. **General chat** opens a persistent coordinator conversation on a configured
    model connection. It receives a fresh overview before each user turn and can
    query knowledge, inspect sessions, create groupings, update status, and launch,
-   follow up on, or stop work. Its child sessions are independently inspectable.
+   follow up on, or stop work. Its child sessions can be inspected separately.
 5. **Dashboard** (sidebar) shows every running and paused task across the projects,
    newest activity first; a task is a top-level session with everything it started.
    **Get status** has the default connection's model summarise the task's recent
@@ -34,15 +34,15 @@ working location; choosing one does not create or identify a project.
    way, so they wait under Paused. The **timeline** shows when each task was active,
    by project, with the git pushes made from the checkouts it worked in. Reflection
    chats have separate activity rows with links to the sessions they reflect on.
-   They remain part of the source task for pause and resume. The
+   They stay part of the source task for pause and resume. The
    dashboard's own chat is a coordinator filed under General, outside any project's
    directory; it can list, pause and resume tasks as well as launch work
    (`?view=dashboard` reopens the dashboard).
 
 The coordinator returns after launching work; it does not keep a model turn busy
 polling. The overview refreshes every five seconds while visible. Ask the chat for
-an updated assessment when needed. Status notes and session responses are evidence
-reported by their authors, not an independent claim that verification succeeded.
+an updated assessment when needed. Status notes and session responses are what
+their authors report, not independent proof that verification succeeded.
 
 ## Components and boundaries
 
@@ -54,63 +54,64 @@ reported by their authors, not an independent claim that verification succeeded.
 | `CodingSession` | Provider identity, lifecycle, transcript, approvals, persistence, cancellation, directory coordination |
 | `services/coding/` | Runners: Claude Agent SDK and Codex in `runner.ts` (`codex app-server`, or `codex exec --json`), Antigravity over ACP in `antigravity-acp-run.ts`, Mistral Agents through its Python bridge in `mistral-agents-run.ts` |
 | `KnowledgeMcpBridge` | Authenticated HTTP/SSE knowledge tools, scoped credentials, and shared usage instructions for external providers |
-| `coordinator-tools.ts` | Explicit workspace tools attached only to coordinator chats |
+| `coordinator-tools.ts` | Workspace tools attached only to coordinator chats |
 | `WorkspaceHub` | Shared React overview, status editor, launcher, and coordination chat |
 
-Coding sessions use the existing chat transcript contract (`type: "chat"` in a
+Coding sessions use the chat transcript contract (`type: "chat"` in a
 snapshot), with `metadata.externalProvider` naming the provider (`claude-code`,
 `codex`, `antigravity` or `mistral-agents`).
-Creation uses `type: "coding"`. This preserves the existing SSE endpoint, history
-sidebar, project file viewer, and message renderer. New `session_status` events
+Creation uses `type: "coding"`. So they reuse the SSE endpoint, history
+sidebar, project file viewer, and message renderer. `session_status` events
 keep a coding turn running across intermediate assistant messages.
 
 `chat_history` gets two nullable columns through the normal additive migration:
 `activity_status` and `external_state`. The latter keeps the provider session id,
-status, and last failure. Messages and the ordered event log are saved together.
-Writes are serialized on the SQLite connection so concurrent coding tasks do not
-start nested transactions. Provider ids and activity are checkpointed during runs.
-After a server restart, a previously active coding run is **interrupted**. Reading
-it never re-executes its assignment; a follow-up explicitly resumes the provider's
-conversation. Provider-owned CLI/SDK session files must remain available too.
+status, and last failure. The server saves messages and the ordered event log
+together. It serializes writes on the SQLite connection so concurrent coding tasks
+do not start nested transactions, and checkpoints provider ids and activity during
+runs. After a server restart, a previously active coding run is **interrupted**.
+Reading it never re-runs its assignment; a follow-up explicitly resumes the
+provider's conversation. Provider-owned CLI/SDK session files must stay
+available too.
 
 The overview shows at most 2,000 saved chats and 200 saved workflows, plus live
-sessions, and reports when those history limits may apply. It uses the latest
-assistant response or workflow result/error as a bounded excerpt; it does not
-spend additional model calls generating summaries. Full evidence stays in the
-original session. Existing sessions from the legacy handler API are not imported
-into the unified session store by this change.
+sessions, and says when those history limits may apply. It shows a bounded
+excerpt of the latest assistant response or workflow result/error; it makes no
+extra model calls to write summaries. Full evidence stays in the original
+session. This change does not import sessions from the legacy handler API into
+the unified session store.
 
 ## Provider setup
 
-All execution happens under the **Syndatis server account**, including when the
-client is a remote web browser. Existing API authentication protects UI routes;
-the knowledge MCP endpoint uses its own run-scoped bearer credentials.
-The service account must have the provider's credentials and filesystem access.
+Everything runs under the **Syndatis server account**, also when the client is
+a remote web browser. The usual API authentication protects UI routes; the
+knowledge MCP endpoint uses its own run-scoped bearer credentials.
+The service account needs the provider's credentials and filesystem access.
 
 ### Claude Code
 
 The server already depends on `@anthropic-ai/claude-agent-sdk`. The adapter uses
-`query()`, captures `session_id`, and passes it as `resume` for subsequent turns.
+`query()`, captures `session_id`, and passes it as `resume` for later turns.
 Use the Agent SDK's supported authentication under the server account. This is
-separate from the ordinary Anthropic connection used by a native Syndatis chat.
+separate from the ordinary Anthropic connection a native Syndatis chat uses.
 
 - Read-only tasks expose `Read`, `Glob`, and `Grep` as their built-in tools and omit user/project
-  settings sources so local tool permissions or hooks cannot broaden that mode.
-  Shared knowledge tools remain available, including recording verified findings.
+  settings sources so local tool permissions or hooks cannot widen that mode.
+  Shared knowledge tools stay available, including recording verified findings.
 - All Claude Code launches use `permissionMode: "auto"`, including resumed turns
   and the external-agent handler. Workspace-change tasks load normal user/project
   settings. Claude's classifier reviews permission requests automatically;
   requests that still reach `canUseTool` appear in the session as
-  **Allow once / Deny**, showing the tool and its arguments. Approval tokens are
-  specific to the pending request; a replayed button cannot approve another call.
-- Claude's tool-permission policy is not an OS workspace sandbox. Existing
-  configured permissions still apply; requests that reach `canUseTool` require
-  the user's answer. There is no bypass-permissions option in the launcher.
+  **Allow once / Deny**, showing the tool and its arguments. Each approval token
+  belongs to one pending request; a replayed button cannot approve another call.
+- Claude's tool-permission policy is not an OS workspace sandbox. Configured
+  permissions still apply; requests that reach `canUseTool` need the user's
+  answer. There is no bypass-permissions option in the launcher.
 - A question Claude asks with `AskUserQuestion` uses the session's question
   form. One marked `multiSelect` takes several options: checkboxes in the
   desktop, phone and VS Code views, a comma-separated list in the CLI, and
   `POST /api/agent-sessions/:id/input` with `{ "options": [...] }` over the API.
-- SDK abort/close and the existing child reaper handle shutdown. On supported
+- SDK abort/close and the child reaper handle shutdown. On supported
   Linux hosts the child also receives a parent-death signal.
 
 Reference: [Claude Code programmatic usage](https://code.claude.com/docs/en/headless).
@@ -127,12 +128,12 @@ an argv array with no shell): `thread/start` or `thread/resume`, then
 `codex exec --json`, with follow-ups through `codex exec resume
 <provider-session-id>`. `approval_policy="on-request"` and
 `approvals_reviewer="auto_review"` select automatic approval review on both
-initial and resumed runs. An explicit
-`sandbox_mode` preserves the selected read-only or workspace-write access.
-Model selection defaults to Sol (`gpt-6.2-sol`); an explicit session model overrides it.
+first and resumed runs. An explicit
+`sandbox_mode` keeps the selected read-only or workspace-write access.
+The model defaults to Sol (`gpt-6.2-sol`); an explicit session model overrides it.
 
 - Read-only or workspace-write sandbox; no full-access or approval-bypass switch.
-- Eligible requests for additional permission go to Codex's automatic reviewer.
+- Eligible requests for more permission go to Codex's automatic reviewer.
   Its decisions and the configured sandbox still apply. Under `app-server`, a
   command or file-change approval Codex asks for goes to the user as
   **Allow once / Deny**, like Claude's.
@@ -141,22 +142,22 @@ Model selection defaults to Sol (`gpt-6.2-sol`); an explicit session model overr
   Async questions let Codex keep working; the answer steers the running turn or
   starts the next one. An unanswered question keeps the run open after its turn
   ends. Tool input requests return answers keyed by question id. Stopping the run
-  withdraws its questions. This requires the default `app-server` transport;
+  withdraws its questions. This needs the default `app-server` transport;
   the `exec` fallback has no interactive question channel.
-- Every initial and resumed prompt explains how to request `require_escalated`
+- Every first and resumed prompt explains how to request `require_escalated`
   for authorized SSH/network operations. A sandbox network failure is not proof
   that the remote host is down. On Linux, sandbox ownership mapping can also
   make SSH reject correctly root-owned system configuration before connecting;
-  changing the host file's permissions is not the remedy.
+  changing the host file's permissions does not fix it.
 - `run_coding_agent` asks the caller to carry the authorized remote host,
   operations, write constraints and required transport into the assignment.
   It must not invent a stop-on-sandbox-failure gate or offline fallback. Explicit
   user restrictions and automatic-review denials still apply, including the
-  prohibition on remote changes in read-only assignments.
-- The adapter starts a local CLI; desktop-managed remote connections are not
-  automatically attached. Native remote protocol work must establish its real
-  endpoint and authentication, and cannot be reported as verified by an SSH test.
-- The directory must satisfy the CLI's normal Git-repository/trust requirements.
+  ban on remote changes in read-only assignments.
+- The adapter starts a local CLI; it does not attach desktop-managed remote
+  connections automatically. Native remote protocol work must set up its real endpoint
+  and authentication, and an SSH test does not count as verifying it.
+- The directory must meet the CLI's normal Git-repository/trust requirements.
 - Stderr is bounded and reported when the process fails. Under `exec`, a zero
   exit status without a completed-turn event is an error, not a successful run.
 - Stop terminates the owned process group on Unix and escalates to SIGKILL after
@@ -187,7 +188,7 @@ it warns first and leaves the rest of the Google account alone). The integration
 built to stay inside that:
 
 - The server only starts `agy`. It never reads what `agy` stores for its sign-in and
-  never handles a Google token. Signing in is done in `agy`.
+  never handles a Google token. You sign in inside `agy`.
 - The connection runs coding chats, and a chat may hand an assignment to it with
   `run_coding_agent` (or a coding-agent session with `coding_agent_start`) when
   the user names Antigravity. Personas, workflows, one-shot requests, titles and the
@@ -200,14 +201,14 @@ built to stay inside that:
   from accounts that look like Google staff, written between September and 12 November
   2026 (before the clause was rewritten, and with no badge to verify them), said the
   opposite for sub-agent use in third-party loops and for unattended ACP use, and advised
-  one `agy` task at a time, which the server enforces for delegates: a start is refused
+  one `agy` task at a time. The server enforces that for delegates: it refuses a start
   while another delegate or an Antigravity chat is running (`takeAntigravitySlot` in
-  `SessionManager`; the user's own chats are never refused). If Google objects, drop `antigravity` from
+  `SessionManager`; it never refuses the user's own chats). If Google objects, drop `antigravity` from
   `CODING_AGENT_PROVIDERS` (core `lib/subagent-host.ts`) and `PROVIDERS` (server
   `services/coding/delegation.ts`).
 - It uses the signed-in account of the server's own user. Do not let other people
   use that connection, and do not rotate accounts or fail over between them.
-- `--dangerously-skip-permissions` is never passed. A run that may change files
+- The server never passes `--dangerously-skip-permissions`. A run that may change files
   sets agy's own `auto` mode, as Claude Code and Codex run in theirs: agy approves
   edits and commands itself and asks about what it judges irreversible, and those
   requests go to the session's approval form. A read-only run stays in `default`,
@@ -219,8 +220,8 @@ Behaviour, as seen on the live CLI:
 
 - **Models.** The model and the thinking level are separate options (`low`, `medium`,
   `high`, `xhigh`; there is no `max`). An id as `agy models` prints it, such as
-  `gemini-4-neon-high`, is split into the two. A value the CLI does not list is
-  reported in a notice and the CLI's default stays.
+  `gemini-4-neon-high`, is split into the two. A notice reports a value the
+  CLI does not list, and the CLI's default stays.
 - **Mode.** agy forgets a session's mode when its process ends (a session set to
   `auto` read `default` again once resumed), so the runner sets it on every run,
   before the first prompt, resumed runs included. If agy offers no `auto` or will not
@@ -229,8 +230,8 @@ Behaviour, as seen on the live CLI:
   contents", "Delete hello.txt") is the caption every client shows for it. `run_command`
   and MCP calls carry one; `read_file` and `write_file` do not, and show their tool name.
 - **Instructions.** Rules, knowledge instructions and the TODO protocol go in through
-  `_meta.antigravity.systemPrompt.append`. The standard `systemPrompt` field is
-  accepted but has no effect on `agy`. Without the `_meta` path they go ahead of the
+  `_meta.antigravity.systemPrompt.append`. `agy` accepts the standard
+  `systemPrompt` field but ignores it. Without the `_meta` path they go ahead of the
   first prompt.
 - **Knowledge tools.** The knowledge bridge is attached as an HTTP MCP server with a
   bearer header, which `agy` supports only with `--process-per-session`.
@@ -246,7 +247,7 @@ Behaviour, as seen on the live CLI:
   reports: about two seconds each, no model turn (`num_turns: 0`), and `agy` asks Google's
   backend itself, so the server holds no token and calls no Google endpoint. ACP carries
   no quota (only the plan name, per-turn token counts and context-window use). The
-  answer is kept five minutes (a failed read, thirty seconds), and nothing polls it. A
+  server keeps the answer five minutes (a failed read, thirty seconds), and nothing polls it. A
   window that has not started reads 0% used with no reset time; a Gemini API key has no
   plan quota (its usage is in AI Studio) and shows "no plan quota".
 - **Not offered.** Goals and sign-in from the app. The status panel shows the plan name
@@ -280,8 +281,8 @@ check the usage page in the Mistral console.
   session's permission gate: they pass the native permission packs and decision review
   (`docs/native-permissions.md`), so with the default settings they run without asking,
   and only a call a rule denies or the review flags reaches the user as an approval
-  (the cards, or the chat's own Allow once / Deny). Mutating calls run one at a time. A read-only run gets the three reading tools. No Mistral sandbox
-  is used and `ALLOW_DANGEROUS_LOCAL_HOST` is never set.
+  (the cards, or the chat's own Allow once / Deny). Mutating calls run one at a time. A read-only run gets the three reading tools. The bridge uses no
+  Mistral sandbox and never sets `ALLOW_DANGEROUS_LOCAL_HOST`.
 - **Knowledge tools.** The knowledge bridge is attached as a remote MCP server named
   `syndatis_knowledge`; its header value reaches the SDK through an environment
   variable, never an argument.
@@ -289,7 +290,7 @@ check the usage page in the Mistral console.
   conversation id and saves the SDK's completed entries to
   `~/.synagent/mistral-agents/conversations/<id>.jsonl` (`SYNDATIS_MISTRAL_AGENTS_DIR`
   moves it). A later run replays them, up to 600,000 characters, starting at a user
-  message. The file is capped: past 8 MB it is rewritten down to what a resume would replay, and
+  message. The file is capped: past 8 MB the runner rewrites it down to what a resume would replay, and
   deleting the chat deletes its file, since it holds tool output.
 - **Between turns.** An interactive run keeps its bridge open for five minutes
   (`SYNDATIS_MISTRAL_AGENTS_IDLE_MS`), about 200 MB while idle, because each new
@@ -330,31 +331,31 @@ and mobile launcher. Choose **Syndatis**, **Claude Code (CC)**, **Codex**, **Ant
 or **Mistral Agents** before starting. Syndatis also selects a saved connection. Model and effort are optional
 session overrides. New Codex tasks default to Sol (`gpt-6.2-sol`), and Claude Code
 tasks default to the catalog's Opus alias (`opus`, Opus 5.5). The server resolves and
-persists the model when creating the session, and returns `defaultModel` in the
-catalog so the selector and coordinator use the same choice. Explicit selections
-take precedence and survive resume. Effort keeps its model default when omitted.
+saves the model when it creates the session, and returns `defaultModel` in the
+catalog so the selector and coordinator use the same choice. An explicit choice
+wins and survives a resume. Left out, effort keeps the model's default.
 Switching executor, connection, or model clears incompatible prior selections.
 
 The authenticated `GET /api/executors/:executor/models?connectionId=...` endpoint
 provides the picker catalog. Codex uses the installed CLI's `app-server model/list`,
 including pagination and model-specific effort levels. Claude uses the Agent SDK's
-`supportedModels()` with no user messages submitted and no persisted session.
+`supportedModels()` without sending a user message or saving a session.
 Antigravity reads the model and thinking-level options `agy` offers over ACP
 (else `agy models`). Mistral Agents lists the models its key can reach, or a
 short fixed list when there is no key or the request fails.
 Syndatis fetches model IDs through its selected connection. Catalogs are cached for
-one minute; discovery failures are shown and leave default/custom model selection
-available. Native providers without an effort adapter show a disabled effort field.
+one minute; a failed discovery is shown, and default/custom model selection still
+works. Native providers without an effort adapter show a disabled effort field.
 For native model endpoints, provider-level effort options still require support by
 the selected model; the endpoint reports incompatible combinations.
 
 Claude receives SDK `model` and `effort` options. Codex receives `--model` and
-`model_reasoning_effort` on initial and resumed runs. Native OpenAI-compatible
+`model_reasoning_effort` on first and resumed runs. Native OpenAI-compatible
 executors send `reasoning_effort`; Anthropic sends `output_config.effort` with
-adaptive thinking; Gemini sends `thinkingConfig.thinkingLevel`. Unsupported native
-providers reject explicit effort rather than ignoring it. Selected values persist
-in chat/coding metadata and workflow execution settings without editing a saved
-connection or global CLI configuration.
+adaptive thinking; Gemini sends `thinkingConfig.thinkingLevel`. Native providers
+without effort support reject explicit effort rather than ignoring it. Selected
+values persist in chat/coding metadata and workflow execution settings without
+changing a saved connection or global CLI configuration.
 
 Workspace coordination and state-machine workflows use the Syndatis executor;
 their setup forms still offer connection, model, and effort. Workflow overrides
@@ -363,16 +364,16 @@ configuration. The workflow editor's test-run dialog uses the same selector.
 The coordinator can discover options with `workspace_models` and forward explicit
 model/effort choices through `workspace_launch`. Before launching from general
 chat, it asks for any missing executor, model, and effort choices, including
-whether to use defaults. Explicit choices for the task and standing preferences
-are honored without asking again; the coordinator's own settings do not select
-the task's runner. This consultation is part of the coordinator's prompt and
-tool instructions, including when an older conversation resumes.
+whether to use defaults. It follows explicit choices for the task and standing
+preferences without asking again; the coordinator's own settings do not select
+the task's runner. These questions are part of the coordinator's prompt and
+tool instructions, also when an older conversation resumes.
 
-A successful `workspace_launch` displays a **Session started** card directly in
-the transcript, with the task title, executor, session id, and **Open session**
-link. It appears from the persisted tool result even if the coordinator ends its
-turn without writing a final message. Reopening the chat restores the card;
-copied links open the session via `?session=...` on desktop/web and mobile.
+A successful `workspace_launch` shows a **Session started** card in the
+transcript, with the task title, executor, session id, and **Open session**
+link. It appears from the saved tool result even if the coordinator
+ends its turn without writing a final message. Reopening the chat restores the card;
+copied links open the session through `?session=...` on desktop/web and mobile.
 
 References: [Codex model discovery](https://developers.openai.com/codex/app-server),
 [Codex reasoning configuration](https://developers.openai.com/codex/config-reference),
@@ -382,8 +383,8 @@ References: [Codex model discovery](https://developers.openai.com/codex/app-serv
 
 Every Syndatis-launched Claude Code, Codex, Antigravity and Mistral Agents turn
 automatically registers `syndatis_knowledge`. This includes resumed turns and the
-older Claude handler's streaming, non-streaming, and summary paths. No global CLI
-configuration is edited.
+older Claude handler's streaming, non-streaming, and summary paths. The server
+edits no global CLI configuration.
 
 The server exposes the knowledge-base plugin's tools (queries, topic browsing,
 individual entries, versioned writes, retirement, conflict curation, the
@@ -436,7 +437,7 @@ A persona run is part of the calling session, not a session of its own:
   coding session that has a fake runner, so no Claude Code or Codex quota is spent:
   the listing, Coder++ writing a file and running a command, a pack that denies the
   shell, a read-only Orchestrator, and an Orchestrator delegating to a researcher.
-  The default native connection is pointed at the same one while it runs.
+  While it runs, the default native connection points at the same one.
 - The persona may delegate to any persona it names in `allowedSubagents` (the
   caller is the orchestrator, so nothing further limits it), down to the usual
   nesting depth. It cannot start coding agents: `run_coding_agent` reports itself
@@ -453,16 +454,16 @@ instructions. The MCP server declares no
 
 Each turn receives a random bearer credential restricted to that session's project
 and task. The credential is revoked at completion, failure, cancellation, or server
-shutdown; resume issues a new one. Codex receives it through a child-only environment
+shutdown; a resume issues a new one. Codex receives it through a child-only environment
 variable referenced by its MCP configuration. Claude receives it through the SDK's
 MCP HTTP headers. It is not the Syndatis API key and is not saved in Syndatis session
-metadata or global provider configuration. Provider processes necessarily receive
+metadata or global provider configuration. Provider processes have to receive
 the credential, and provider-owned diagnostics may have their own storage policy.
 
 Reads include global entries plus the run's project/task entries. ID lookups,
 history links, and mutations also enforce this boundary. Write provenance records
 the provider, Syndatis session id, and working directory. Filesystem read-only mode
-still permits knowledge writes. Deleting the project or task invalidates further
+still allows knowledge writes. Deleting the project or task invalidates further
 tool calls. The endpoint does not expose workspace administration or execution.
 
 | Transport | Endpoint |
@@ -474,16 +475,16 @@ Both transports require `Authorization: Bearer ...` on every request; cookies,
 Syndatis API keys, and query-string tokens do not grant access. Legacy SSE message
 channels are bound to the credential that opened them.
 
-For HTTPS deployment, set the URL reachable by the provider processes:
+For HTTPS deployment, set the URL the provider processes can reach:
 
 ```sh
 SYNDATIS_KB_MCP_URL=https://agent.example.com/api/mcp/knowledge
 ```
 
-Use the existing HTTPS reverse proxy, preserving the public Host header, forwarding
-Authorization, and disabling response buffering for these endpoints. Configure
-`TRUST_PROXY` for the actual proxy topology as described in [server.md](server.md).
-Alternatively the Node listener can serve HTTPS directly:
+Use your HTTPS reverse proxy: keep the public Host header, forward Authorization,
+and turn off response buffering for these endpoints. Set `TRUST_PROXY` for the
+real proxy topology as described in [server.md](server.md).
+Or the Node listener can serve HTTPS directly:
 
 ```sh
 SYNDATIS_TLS_CERT_FILE=/path/to/fullchain.pem
@@ -492,18 +493,18 @@ SYNDATIS_KB_MCP_URL=https://agent.example.com:4040/api/mcp/knowledge
 ```
 
 Both certificate files are required. The URL must match the certificate and use a
-CA trusted by the provider processes; certificate verification remains enabled.
+CA the provider processes trust; certificate verification stays on.
 Without TLS configuration the local desktop/sidecar default is
 `http://127.0.0.1:${PORT:-4040}/api/mcp/knowledge`. Plain HTTP is accepted only on
-loopback. Non-loopback URLs require HTTPS, and requests validate Host and Origin.
+loopback. Non-loopback URLs require HTTPS, and the server checks Host and Origin.
 
 References: [Claude Agent SDK MCP](https://code.claude.com/docs/en/agent-sdk/mcp),
 [Codex MCP configuration](https://developers.openai.com/codex/mcp).
 
 ## Coordinator tools
 
-The `coordinator: true` chat creation flag is persisted, so the tools return when
-the conversation is resumed. Ordinary chats do not receive workspace control tools.
+The `coordinator: true` chat creation flag is saved, so the tools come back
+when the conversation resumes. Ordinary chats do not receive workspace control tools.
 
 | Tool | Behavior |
 | --- | --- |
@@ -521,12 +522,12 @@ the conversation is resumed. Ordinary chats do not receive workspace control too
 | `workspace_pause` / `workspace_resume` | Pause a task (and what runs under it), or resume it with the stored record and an optional note |
 | `workspace_goal` | Set, change or clear a top-level chat's goal |
 
-Knowledge queries retain scope boundaries: the coordinator chooses one valid
-project/task for each query instead of obtaining an unfiltered dump of the base.
-An unavailable knowledge service is reported as unavailable. Launch prompts can
-carry relevant findings selected by the coordinator. External providers also query
+Knowledge queries keep to scope: the coordinator picks one valid project/task
+for each query instead of getting an unfiltered dump of the base. An
+unavailable knowledge service is reported as unavailable. Launch prompts can carry
+relevant findings the coordinator selects. External providers also query
 the knowledge bridge directly using their own scope. They do not inherit unrelated
-Syndatis MCP servers. Native persona launches preserve their configured delegation policy.
+Syndatis MCP servers. Native persona launches keep their configured delegation policy.
 
 A message sent to a busy coding session is queued (delivered when the turn
 ends) or steered into the running turn; a second run of the same session is
@@ -534,7 +535,7 @@ refused. Two coding sessions may share a checkout: the second gets a
 transcript notice naming the other, since edits from both land in the same
 checkout. Nothing locks the directory against terminals, native workflow tools
 or other server instances. Use separate checkouts for parallel edits.
-Automatic worktree creation is not included.
+Nothing creates worktrees automatically.
 
 ## Reflection chats
 
@@ -570,18 +571,18 @@ ends a wait at once. A user's or reflection's message resets the session's
 - Existing snapshot, stream, messages, interrupt, input, and deletion endpoints.
 - Existing project/task PATCH routes also accept `status`, `statusNote`, and `nextStep`.
 
-Automated coverage uses temporary SQLite/registry stores, SDK fixtures, and real
-fake-provider subprocesses. It covers resume identity and event replay, restart
+The automated tests use temporary SQLite/registry stores, SDK fixtures, and real
+fake-provider subprocesses. They cover resume identity and event replay, restart
 interruption, permissions, concurrent writes, overlapping directories, failed and
 truncated provider responses, stdin/JSONL handling, cancellation escalation,
 overview merging/scopes, launch payloads, status editing, and coordinator creation.
 No test needs paid inference or changes the user's saved workspace.
 
-Knowledge transport tests use actual MCP SDK clients over HTTP/SSE, certificate-
+Knowledge transport tests use real MCP SDK clients over HTTP/SSE, certificate-
 verified HTTPS, and a fake Codex subprocess that calls the real bridge. They cover
 scope isolation, attributed writes, malformed input, origin/host checks, token
 renewal and revocation, and legacy SSE session ownership. Provider SDK fixtures
-verify Claude configuration; authenticated provider inference remains a separate
+verify Claude configuration; authenticated provider inference stays a separate
 deployment smoke test.
 
 The workspace home lives in the desktop/web app, and the phone's launcher shares
