@@ -72,7 +72,7 @@
 <tr><td><code>disk.json</code>, <code>disk-cleanup.log</code></td><td>Disk watch settings; every removal a cleanup made.</td></tr>
 </tbody>
 </table></div>
-<p>Inside a working directory, the server keeps its working data under <code>.synagent/</code>: <code>history/</code> (compacted conversation history), <code>deliverables/</code>, <code>reports/</code> (long coding-agent reports), <code>notes.md</code>, <code>skills/</code> (materialised skill files), <code>scratch/</code> and <code>logs/</code>. Add <code>.synagent/</code> to the project's <code>.gitignore</code>.</p>
+<p>Inside a working directory, the server keeps its working data under <code>.synagent/</code>: <code>history/</code> (compacted conversation history), <code>deliverables/</code>, <code>reports/</code> (long coding-agent reports), <code>notes.md</code>, <code>artifacts/&lt;task&gt;/</code> (results and evidence agents keep), <code>skills/</code> (materialised skill files), <code>scratch/</code> and <code>logs/</code>. The <a href="upkeep.html#cleanup">disk cleanup</a> may remove <code>scratch/</code> and <code>logs/</code> and never touches the rest; a <code>.synagent-keep</code> file protects the folder it is in (see <a href="upkeep.html#survive">Where files survive</a>). Add <code>.synagent/</code> to the project's <code>.gitignore</code>.</p>
 
 <h2 id="env">Environment variables</h2>
 <p>The server reads its environment and <code>packages/server/.env</code>.</p>
@@ -180,7 +180,7 @@
 <dt>A Codex session fails to start</dt>
 <dd>Check that <code>codex</code> is installed and signed in for the server's user, and set <code>SYNDATIS_CODEX_BIN</code> if the server's <code>PATH</code> lacks it. "Could not start Codex (ENOENT)" can also mean the session's working directory no longer exists.</dd>
 <dt>An Antigravity session fails to start</dt>
-<dd>Check that <code>agy</code> is installed and signed in for the server's user (<code>agy acp --login</code>), and set <code>SYNDATIS_AGY_BIN</code> if the server's <code>PATH</code> lacks it. Only one Antigravity run is allowed at a time, so a delegate waits while another runs.</dd>
+<dd>Check that <code>agy</code> is installed and signed in for the server's user (<code>agy acp --login</code>), and set <code>SYNDATIS_AGY_BIN</code> if the server's <code>PATH</code> lacks it. Antigravity takes one delegated assignment at a time: a delegate start is refused while another Antigravity delegate or chat runs. Your own Antigravity chats are never refused.</dd>
 <dt>A Mistral Agents session says the key is missing, or <code>uv</code> was not found</dt>
 <dd>The key comes from the connection, another active Mistral Agents connection, or <code>MISTRAL_API_KEY</code>. Install <code>uv</code> or point <code>SYNDATIS_UV_BIN</code> at it; the first run resolves the SDK's dependency tree from the index, so it takes a minute and needs network access. To use a virtualenv you manage, set <code>SYNDATIS_MISTRAL_AGENTS_CMD</code>.</dd>
 <dt>A coding agent cannot be read from <code>coding_agent_wait</code> after a restart</dt>

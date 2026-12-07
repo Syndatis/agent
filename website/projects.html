@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Projects, the dashboard and TODO plans · Syndatis Agent</title>
-<meta name="description" content="Filing work in projects and tasks, the project overview, the dashboard with pause, resume, status reports and a timeline, the coordinator chat, and the TODO lists chats, personas and coding agents share.">
+<meta name="description" content="Filing work in projects and tasks, the project overview, the dashboard with pause, resume, status reports and a timeline, the coordinator chat, restricted projects, and the TODO lists chats, personas and coding agents share.">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/site.css">
 </head>
@@ -28,7 +28,7 @@
         <li><a href="workflows.html"><span class="num">4</span>Workflows</a></li>
         <li><a href="agents.html"><span class="num">5</span>Personas and subagents</a></li>
         <li><a href="projects.html" aria-current="page"><span class="num">6</span>Projects, dashboard, TODO</a>
-          <ul class="sub"><li><a href="#projects">Projects and tasks</a></li><li><a href="#overview">The project overview</a></li><li><a href="#dashboard">The dashboard</a></li><li><a href="#todo">TODO plans</a></li></ul></li>
+          <ul class="sub"><li><a href="#projects">Projects and tasks</a></li><li><a href="#overview">The project overview</a></li><li><a href="#dashboard">The dashboard</a></li><li><a href="#messaging">Restricted projects</a></li><li><a href="#todo">TODO plans</a></li></ul></li>
         <li><a href="knowledge.html"><span class="num">7</span>Knowledge, skills, rules</a></li>
         <li><a href="outputs.html"><span class="num">8</span>Deliverables and artifacts</a></li>
         <li><a href="permissions.html"><span class="num">9</span>Permissions</a></li>
@@ -75,7 +75,8 @@
 <figure><a href="assets/img/dashboard-paused.webp"><img src="assets/img/dashboard-paused.webp" alt="The dashboard with one paused task, showing its title, project, when it was paused, and Resume, Resume with a note and Status buttons." width="760" height="361" loading="lazy" decoding="async"></a><figcaption>A paused task waits on the dashboard with its record; Resume sends the task where its delegates stood.</figcaption></figure>
 
 <h3 id="timeline">The timeline</h3>
-<p>The timeline shows, per project, when each task was active, in 5-minute steps over the last 6 hours, 24 hours, 3 days or 7 days. Git pushes made from the checkouts a task worked in appear on its row, read from git's own records: a push counts for the task that was active in that repository within 30 minutes of it. Maintenance runs (knowledge consolidation, disk cleanup) stay hidden unless you switch them on.</p>
+<p>The timeline shows, per project, when each task was active, in 5-minute steps over the last 6 hours, 24 hours, 3 days or 7 days. Git pushes made from the checkouts a task worked in appear on its row, read from git's own records: a push counts for the task that was active in that repository within 30 minutes of it. A <a href="chats.html#reflect">reflection chat</a> gets a row of its own, marked with the Reflect icon and a <strong>Reflection on</strong> link to the session it watches, and the project's heading row counts tasks and reflections separately. Pause and Resume still treat it as part of the task it reflects on, and it never takes credit for a push. Maintenance runs (knowledge consolidation, disk cleanup) stay hidden unless you switch them on.</p>
+<figure><a href="assets/img/timeline-reflection.webp"><img src="assets/img/timeline-reflection.webp" alt="The dashboard timeline for the Acme Shop project, headed '2 tasks · 1 reflection': two task rows, then a reflection row marked with the Reflect icon and a 'Reflection on' link to the session it watches." width="756" height="217" loading="lazy" decoding="async"></a><figcaption>A reflection chat gets its own row on the timeline.</figcaption></figure>
 
 <h3 id="coordinator">The coordinator chat</h3>
 <p>The dashboard has its own chat, and <strong>General chat</strong> in the sidebar opens another. These are coordinator chats: they get a fresh overview of the workspace before each of your messages, and tools to act on it.</p>
@@ -99,7 +100,7 @@
 <figure><a href="assets/img/notifications.webp"><img src="assets/img/notifications.webp" alt="The notification panel open under the bell, listing finished chats and workflow runs with their projects and times." width="760" height="560" loading="lazy" decoding="async"></a><figcaption>Finished work collects under the bell until you open or dismiss it.</figcaption></figure>
 
 <h2 id="messaging">Restricted projects</h2>
-<p>A project's panel has a <strong>Restricted</strong> switch. With it on, sessions filed under that project may message only sessions of that same project; anything else is refused with the project's name in the reason. A session elsewhere can still write into a restricted project, and its message shows there as coming from that session, so nothing arrives unseen.</p>
+<p>A project's overview has a <strong>Session messaging</strong> panel with a <strong>Restricted</strong> switch. With it on, sessions filed under that project may message only sessions of that same project; anything else is refused with the project's name in the reason. A session elsewhere can still write into a restricted project, and its message shows there as coming from that session, so nothing arrives unseen.</p>
 <p>The switch takes effect on the next send — the flag is read each time, not cached. Nothing else about the project changes: its knowledge, tasks, TODO lists and sessions work as before. See <a href="chats.html#session-messages">Chats</a> for the tool itself.</p>
 
 <h2 id="todo">TODO plans</h2>

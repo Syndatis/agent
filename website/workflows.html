@@ -75,7 +75,7 @@
 <p>From a terminal: <code>syndatis-cli run &lt;workflow&gt;</code> runs one in the CLI's own process, <code>syndatis-cli session --workflow &lt;id&gt; --param name=value</code> runs one on the server, and <code>syndatis-cli iterate &lt;workflow&gt;</code> drives an iterative one. A chat can also run registered workflows as tools (the launcher's <strong>Workflow tools</strong>), and a persona can list workflows with some parameters pinned.</p>
 
 <h2 id="format">The workflow format</h2>
-<p>A workflow names its <code>initialState</code>, its <code>inputParameters</code> and its <code>states</code>. <code>maxIterations</code> (default 100) caps the number of steps. Here is a complete, valid two-state workflow:</p>
+<p>A workflow names its <code>initialState</code>, its <code>inputParameters</code> and its <code>states</code>. <code>maxIterations</code> (default 100) caps the number of steps. A state's turn has no limit on tool rounds; when the <a href="chats.html#tools">loop guards</a> end a turn that goes nowhere, the state gets one corrective turn, and a second stop in the same state ends the run. Here is a complete, valid two-state workflow:</p>
 <pre><code>{
   "name": "release-notes",
   "version": "1.0.0",
@@ -127,7 +127,7 @@
 </table></div>
 <p>Other parts of the format:</p>
 <ul>
-<li><strong>Abilities</strong> (<code>file:read</code>, <code>file:edit</code>, <code>shell:exec</code>, <code>internet:search</code>, <code>knowledge:read</code>, <code>memory:write</code>, <code>todo:write</code> and so on) decide which tools a state gets, from the server's native plugins or from MCP servers.</li>
+<li><strong>Abilities</strong> (<code>file:read</code>, <code>file:edit</code>, <code>shell:exec</code>, <code>internet:search</code>, <code>knowledge:read</code>, <code>memory:write</code>, <code>todo:write</code>, <code>session:message</code> and so on) decide which tools a state gets, from the server's native plugins or from MCP servers.</li>
 <li><strong>Providers</strong> feed <code>Decision</code> and <code>Foreach</code> states: <code>rest</code> (an HTTP request), <code>executable</code> (a command; parameter values reach the shell as variables, never as shell syntax), <code>expression</code>, and <code>harness</code> (a helper from <code>@syndatis-agent/harness</code>: <code>build</code>, <code>lint</code>, <code>run_and_report</code>, <code>find_files</code>, <code>curl</code>, <code>report_architecture</code>, <code>record_ids</code>, <code>record_entry</code>).</li>
 <li><strong>Expressions</strong> (<code>${...}</code> in prompts, conditions, parameter mappings and provider fields) run in a sandboxed interpreter with no access to the host, unless the workflow sets <code>allowTrustedExpressions</code>.</li>
 <li><strong>History modes</strong>: <code>retain</code> keeps the conversation across states; <code>clear</code> starts a state on a clean context.</li>

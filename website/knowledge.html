@@ -111,7 +111,7 @@
 <ul>
 <li>They are stored in <code>~/.synagent/rules.json</code>.</li>
 <li>Agents add, change or remove them with <code>global_rule_set</code> and <code>project_rule_set</code>, and list them with <code>global_rules_list</code> and <code>project_rules_list</code>. Ask a chat "from now on, always …" and it can file the rule.</li>
-<li>They go into the system prompt of every chat (refreshed each turn), persona, workflow executor, and coding-agent run, ahead of the project's guidance files.</li>
+<li>They go into the system prompt of every chat (refreshed each turn), persona, workflow executor, and coding-agent run, ahead of the project's guidance files. A fixed <code>&lt;file-storage&gt;</code> block follows them, telling the agent which folders the disk cleanup keeps (see <a href="upkeep.html#survive">Where files survive</a>).</li>
 <li>Deleting a project deletes its rules. A <code>rules.json</code> that does not parse reads as no rules and refuses every write, so a broken file is never overwritten.</li>
 </ul>
 

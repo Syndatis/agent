@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Upkeep · Syndatis Agent</title>
-<meta name="description" content="Keeping a Syndatis Agent server healthy: the hardware queue for the GPU, the disk-space watch and agent-driven cleanup, restarts that resume running tasks, and self-improvement runs.">
+<meta name="description" content="Keeping a Syndatis Agent server healthy: the hardware queue for the GPU, the disk-space watch, where files survive and the agent-driven cleanup, restarts that resume running tasks, and self-improvement runs.">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/site.css">
 </head>
@@ -52,24 +52,31 @@
 <li>A resource has one slot unless configured otherwise; a waiter that needs more slots than are free is skipped, not partly served.</li>
 <li>One <code>acquire</code> waits up to 15 minutes and then answers "still queued at position N", so the agent can call again. Over the knowledge bridge one call waits at most 50 seconds, because Codex abandons a tool call after 60. Stopping the session ends a wait at once and takes it out of the queue.</li>
 <li>Whatever a turn, a workflow run or a coding run holds is released when it ends, even if the agent forgot.</li>
-<li>A <strong>detached</strong> workload keeps its slot until it stops, not until the run that started it does: a scope started with the <code>scope</code> argument stays guarded after the session ends, so the next session queues behind the job rather than measuring beside it.</li>
+<li>A <strong>detached</strong> workload keeps its slot until it stops, not until the run that started it does. Start it in a paused systemd user scope and name that scope in the <code>acquire</code> call's <code>scope</code> argument: a release, the session's cleanup or a server shutdown then keeps the slot while the scope still has processes, so the next session queues behind the job rather than measuring beside it. After a restart, the queue grants nothing until the scopes a previous server left running are empty. This needs Linux with systemd.</li>
 </ul>
 <p>See who holds what with <code>syndatis-cli server queue</code> or <code>GET /api/hardware-queue</code>.</p>
 
 <h2 id="disk">Disk space</h2>
 <p>The server watches the disks it stores data on: <code>~/.synagent</code>, any paths you add, and the directories sessions work in. A disk with less than 5% free (you can change this) is low. While a disk is low or a cleanup runs, a red disk icon appears beside the bell in the sidebar, and the phone's Now screen and the VS Code status bar say so too.</p>
 <p><strong>Disk space</strong> in the sidebar's toolbar opens the panel: the disks and how full they are, past cleanups, the settings, and <strong>Clean up now</strong>.</p>
-<figure><a href="assets/img/disk-space.webp"><img src="assets/img/disk-space.webp" alt="The Disk space panel: settings for the low-space threshold, check interval, minimum age, pause between cleanups, extra paths to watch, which kinds a cleanup may remove, and the cleanup model, with Check now, Clean up now and Save settings buttons." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The Disk space panel. The demo instance does not measure its disks, so no disks are listed above the settings.</figcaption></figure>
+<figure><a href="assets/img/disk-space.webp"><img src="assets/img/disk-space.webp" alt="The Disk space panel: a note that a cleanup removes only what sessions are told is disposable, then settings for the low-space threshold, check interval, minimum age (1440 minutes), pause between cleanups, extra paths to watch, the two kinds a cleanup may remove (build trees, scratch and spilled logs), and the cleanup model, with Check now, Clean up now and Save settings buttons." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>The Disk space panel. The demo instance does not measure its disks, so no disks are listed above the settings.</figcaption></figure>
 
 <h3 id="cleanup">What a cleanup does</h3>
-<p>A cleanup is the <code>disk-cleanup</code> workflow. Its agent surveys the disk, looks inside candidate folders, and removes things only through <code>disk_reclaim</code>, until the disk has twice the threshold free. Then it reports. One cleanup runs at a time, and a disk's next automatic cleanup waits an hour after its last.</p>
-<p><code>disk_reclaim</code> accepts only things that can be made again:</p>
+<p>A cleanup is the <code>disk-cleanup</code> workflow. Its agent surveys the disk, looks inside candidate folders, and removes things only through <code>disk_reclaim</code>, until the disk has twice the threshold free. Then it reports, naming the largest folders it had to keep so you can go through them. One cleanup runs at a time, and a disk's next automatic cleanup waits an hour after its last.</p>
+<p><code>disk_reclaim</code> accepts two kinds of folder and nothing else, whatever the agent decides:</p>
 <ul>
-<li>build trees (<code>build*</code>, <code>dist</code>, <code>target</code>, <code>cmake-build-*</code> folders that git ignores and tracks nothing in), never in the server's own checkout;</li>
-<li>a working directory's <code>.synagent/scratch</code> and <code>.synagent/logs</code>, and <code>~/.synagent/logs</code>;</li>
-<li>a working directory's <code>.synagent/artifacts</code>.</li>
+<li>scratch and logs: a working directory's <code>.synagent/scratch</code> and <code>.synagent/logs</code>, and <code>~/.synagent/logs</code>;</li>
+<li>build trees: <code>build*</code>, <code>dist</code>, <code>target</code>, <code>out</code> and <code>cmake-build-*</code> folders that git ignores and tracks nothing in, untouched for a week, never in the server's own checkout.</li>
 </ul>
-<p>It never removes deliverables, notes, histories, reports, the shared artifacts store, the rest of <code>~/.synagent</code>, download caches, symlinks, or anything changed in the last hour. Each kind can be switched off in the panel. Every removal is written to <code>~/.synagent/disk-cleanup.log</code> with its reason. The panel also picks the connection the cleanup agent runs on (<strong>Cleanup model</strong>).</p>
+<p>It never removes a working directory's <code>.synagent/artifacts</code>, deliverables, notes, histories, reports, the shared artifacts store, the rest of <code>~/.synagent</code>, download caches, symlinks, anything changed within the minimum age (24 hours unless you change it), or anything in a folder that holds a <code>.synagent-keep</code> file. Each kind can be switched off in the panel. Every removal is written to <code>~/.synagent/disk-cleanup.log</code> with its reason. The panel also picks the connection the cleanup agent runs on (<strong>Cleanup model</strong>).</p>
+
+<h3 id="survive">Where files survive</h3>
+<p>Every chat, persona, workflow state and coding-agent run gets a fixed <code>&lt;file-storage&gt;</code> block in its system prompt, right after your <a href="knowledge.html#rules">rules</a>. It tells the agent the same split the cleanup follows, so the folder a file is in decides whether it survives:</p>
+<dl>
+<dt>Kept</dt><dd><code>.synagent/artifacts/&lt;task&gt;/</code> in the working directory, for results, evidence, measurements and the scripts that produce them; <code>.synagent/deliverables/</code>, <code>.synagent/reports/</code>, <code>.synagent/notes.md</code> and <code>.synagent/history/</code>; the shared <a href="outputs.html#artifacts">artifacts</a>; the repository itself and <code>~/.synagent</code>.</dd>
+<dt>Disposable</dt><dd><code>.synagent/scratch/&lt;task&gt;/</code> for scratch builds and temporary data, <code>.synagent/logs/</code>, and git-ignored build folders. Agents are told never to keep the only copy of anything there.</dd>
+</dl>
+<p>To protect a folder in a disposable place, such as a build you cannot redo cheaply, create a file named <code>.synagent-keep</code> in it.</p>
 <p>Settings live in <code>~/.synagent/disk.json</code>. A server whose disk is completely full answers requests with <code>507 STORAGE_FULL</code> and a message saying so.</p>
 
 <h2 id="restart">Restarts</h2>
@@ -91,7 +98,7 @@
 </tbody>
 </table></div>
 <p>Each stage is a real child session in the server's source checkout, and the reports stay in the parent's transcript. The workers are told not to commit, push, publish, restart the live server or start more coding agents; that is an instruction to the agents, not a sandbox. The run appears on the dashboard and can be paused and resumed. Once it has finished, sending it a message turns it into an ordinary chat that knows the goals and the stage reports.</p>
-<figure><a href="assets/img/self-improvement.webp"><img src="assets/img/self-improvement.webp" alt="The Self-improvement form: mode, improvement goals, native connection, project and task, and check boxes for Claude and Codex." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Starting a self-improvement run.</figcaption></figure>
+<figure><a href="assets/img/self-improvement.webp"><img src="assets/img/self-improvement.webp" alt="The Self-improvement form: mode, native connection, project and task, and two optional worker slots, the first set to a native connection and the second empty, with a note that the second worker reviews the first." width="1440" height="900" loading="lazy" decoding="async"></a><figcaption>Starting a self-improvement run with one worker.</figcaption></figure>
     </article>
     <nav class="pager" aria-label="Previous and next page">
       <a class="prev" href="mcp.html" rel="prev"><small>Previous</small>MCP servers</a>
