@@ -131,8 +131,8 @@ async function validateModelSettings(
 /**
  * The workers a request names. Each is an active connection that can implement
  * code: a native text connection (its stage is a chat on it) or a Claude Code
- * or Codex one. Antigravity and Mistral Agents connections are chat-only by
- * design (Google's terms bar an automated pipeline on Antigravity's sign-in).
+ * or Codex one. Antigravity and Mistral Agents take part only as a chat or as
+ * a delegate the user names, never as a pipeline stage.
  */
 async function validateWorkers(
   input: unknown,
@@ -158,7 +158,7 @@ async function validateWorkers(
       const settings = await validateModelSettings(connection.provider, { model, effort }, which.toLowerCase(), resolve, { model: connection.model, effort: connection.reasoningEffort });
       workers.push({ connectionId, provider: connection.provider, ...settings });
     } else if (isAgentProvider(connection.provider)) {
-      throw badRequest(`${which}: connection '${name}' runs ${describeAgentProvider(connection.provider)}, which is chat-only and cannot be a self-improvement worker. Use a native, Claude Code or Codex connection.`);
+      throw badRequest(`${which}: connection '${name}' runs ${describeAgentProvider(connection.provider)}, which cannot be a self-improvement worker. Use a native, Claude Code or Codex connection.`);
     } else throw badRequest(`${which}: connection '${name}' is not a text or coding-agent connection.`);
   }
   return workers;

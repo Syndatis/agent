@@ -80,8 +80,8 @@ describe('workers', () => {
   });
 
   test.each([
-    ['an Antigravity connection', 'agy', 'chat-only'],
-    ['a Mistral Agents connection', 'mistral', 'chat-only'],
+    ['an Antigravity connection', 'agy', 'cannot be a self-improvement worker'],
+    ['a Mistral Agents connection', 'mistral', 'cannot be a self-improvement worker'],
     ['an inactive connection', 'off', 'inactive'],
     ['a speech connection', 'tts', 'not a text or coding-agent'],
     ['a connection that does not exist', 'gone', 'was not found'],

@@ -23,7 +23,7 @@ export function improvementFormError(input: SelfImprovementRequest): string | un
 
 /**
  * The connections that can implement the plan: active native text connections
- * and Claude Code or Codex ones. Antigravity and Mistral Agents are chat-only,
+ * and Claude Code or Codex ones. Antigravity and Mistral Agents are not workers,
  * and a speech or inactive connection cannot run a stage.
  */
 export function improvementWorkerConnections<T extends Pick<ConnectionConfig, 'provider' | 'active'>>(connections: readonly T[]): T[] {

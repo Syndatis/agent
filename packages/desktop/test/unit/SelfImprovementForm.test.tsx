@@ -37,7 +37,7 @@ test('rejects more than two workers and a worker with no connection', () => {
   expect(improvementFormError({ ...base, workers: [{ connectionId: 'a' }, { connectionId: 'b' }] })).toBeUndefined();
 });
 
-test('workers are native, Claude Code or Codex connections that are active; chat-only and speech ones are left out', () => {
+test('workers are native, Claude Code or Codex connections that are active; Antigravity, Mistral Agents and speech ones are left out', () => {
   const rows = [
     { id: 'a', provider: 'openai' }, { id: 'b', provider: 'claude-code' }, { id: 'c', provider: 'codex' },
     { id: 'd', provider: 'antigravity' }, { id: 'e', provider: 'mistral-agents' }, { id: 'f', provider: 'openai-tts' },
@@ -56,7 +56,7 @@ test('no worker is chosen initially, and only chosen workers enter the request',
   const second = screen.getByLabelText('Worker 2 (optional)') as HTMLSelectElement;
   expect(first.value).toBe('');
   expect(second.disabled).toBe(true);
-  // A worker takes a native, Claude Code or Codex connection, and nothing chat-only, inactive or speech.
+  // A worker takes a native, Claude Code or Codex connection, and no Antigravity, Mistral Agents, inactive or speech one.
   expect([...first.options].map((o) => o.value)).toEqual(['', 'native', 'local', 'cc', 'cx']);
   fireEvent.change(screen.getByLabelText('Native connection'), { target: { value: 'native' } });
   fireEvent.click(screen.getByRole('button', { name: 'Start self-improvement' }));
