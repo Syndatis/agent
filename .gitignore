@@ -166,3 +166,6 @@ CLAUDE.local.md
 
 # Instrumentation logs written by test runs.
 packages/*/log/
+
+# Working plans the implementation-planner workflow writes; they describe work in progress.
+docs/IMPLEMENTATION_PLAN-*.md
