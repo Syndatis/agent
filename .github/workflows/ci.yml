@@ -12,7 +12,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      # v6 checks out SHA-256 repositories (the public one is); v4 cannot.
+      - uses: actions/checkout@v6
       # No `version:` here on purpose. pnpm/action-setup errors out when the
       # version is given both here and in package.json's `packageManager`.
       # `packageManager` stays the single source of truth (it also pins the
