@@ -8,7 +8,7 @@ The harness package provides common development tools for `@syndatis-agent/core`
 
 Harness tools are **not** LLM tools: do not add them to an executor's tool list. A workflow names one in a `harness` provider (see [Usage](#usage)), and the model never calls it. The model's own tools come from MCP servers and native plugins, chosen by the state's `abilities`.
 
-Every `directory` and file argument is resolved against the working directory of the run that calls the tool. A tool called without `directory` works in that directory, on the run's project rather than on the server's own checkout.
+Each tool resolves every `directory` and file argument against the working directory of the run that calls it. A tool called without `directory` works in that directory, on the run's project rather than on the server's own checkout.
 
 ## Tools
 
@@ -53,7 +53,7 @@ Runs the build command for the detected build system, or an explicit one.
 **Parameters:**
 - `command` (optional, string): Explicit build command to run instead of auto-detection, through `/bin/sh`.
 - `directory` (optional, string): Directory containing the project to build, absolute or relative to the run's working directory. Defaults to the working directory.
-- `args` (optional, array): Additional arguments to pass to the build command, each as one literal argument.
+- `args` (optional, array): Extra arguments for the build command, each as one literal argument.
 - `timeout` (optional, number): Build timeout in milliseconds. Defaults to 120000 (2 minutes).
 
 **Returns:**
@@ -73,7 +73,7 @@ Lints a project, directory or file, picking the lint command from the detected l
 **Parameters:**
 - `target` (optional, string): File or directory to lint, passed to the lint command as one literal argument. Without it, the lint command runs with no target argument.
 - `command` (optional, string): Explicit lint command to run instead of auto-detection, through `/bin/sh`.
-- `format` (optional, string): Output format to request from the linter (e.g., "json", "text", "checkstyle"): letters, digits, `-` and `_` only. Not all linters support it. JSON output from ESLint and ruff is parsed into `errors` and `warnings`.
+- `format` (optional, string): Output format to request from the linter (e.g., "json", "text", "checkstyle"): letters, digits, `-` and `_` only. Not all linters support it. The tool parses JSON output from ESLint and ruff into `errors` and `warnings`.
 - `directory` (optional, string): Working directory for the lint command, absolute or relative to the run's working directory. Defaults to the working directory.
 - `timeout` (optional, number): Lint timeout in milliseconds. Defaults to 60000 (1 minute).
 
@@ -104,7 +104,7 @@ Finds files matching a pattern with optional exclusion and content filtering.
 - `pattern` (required, string): Glob pattern to match files (e.g., `*.ts`, `src/**/*.js`, `**/*.json`).
 - `directory` (optional, string): Directory to search, absolute or relative to the run's working directory. Defaults to the working directory.
 - `excludePattern` (optional, string): Glob pattern to exclude from results (e.g., `node_modules/**`, `**/*.test.ts`).
-- `contentExpression` (optional, string): Regular expression to match file contents. Only files with a match are returned, each with at most 100 matches. The expression runs with a time budget: one that takes too long fails the search.
+- `contentExpression` (optional, string): Regular expression to match file contents. The search returns only files with a match, each with at most 100 matches. The expression runs with a time budget: one that takes too long fails the search.
 - `maxResults` (optional, number): Maximum number of files to return. Defaults to 100.
 
 **Returns:**
@@ -156,7 +156,7 @@ Sends an HTTP request, like the curl command.
 **Parameters:**
 - `url` (required, string): URL to send request to.
 - `method` (optional, string): HTTP method (GET, POST, PUT, DELETE, PATCH). Defaults to GET.
-- `headers` (optional, object): Object containing request headers.
+- `headers` (optional, object): Request headers.
 - `body` (optional, string): Request body as string. Can be JSON string for POST/PUT requests.
 - `timeout` (optional, number): Request timeout in milliseconds. Defaults to 10000 (10 seconds).
 
@@ -184,7 +184,7 @@ Keeps named, de-duplicated sets of string ids in a JSON file (`{ "<key>": ["id",
 - `op` (optional, string): `add` (default) merges `ids` into the set at `key`; `get` reads one set with its verification marks; `llm_verify` records the model's claim that a set is finished; `complete` records the human's confirmation (re-runs skip the set); `reject` records a negative human verification; `flatten` returns the de-duplicated union of every set.
 - `key` (optional, string): The set to work on. Required for every op except `flatten`.
 - `ids` (optional, string or array): The batch to merge for `op=add`: a JSON array, or a whitespace- or comma-separated list.
-- `pattern` (optional, string): A regex; reported ids that do not match are dropped and counted as invalid.
+- `pattern` (optional, string): A regex; the tool drops reported ids that do not match and counts them as invalid.
 - `excludeFile` (optional, string): For `op=flatten`, a JSON object file whose keys are left out of the union (reported as `excluded`).
 
 ### `record_entry`
@@ -232,7 +232,7 @@ Each call goes through the permission gate of the session that runs the workflow
 
 ### Individual tools
 
-The tool objects can be created on their own, for example to call one from code:
+You can create the tool objects on their own, for example to call one from code:
 
 ```typescript
 import {

@@ -45,7 +45,7 @@ Website: [website/index.html](website/index.html)
   delegation guidelines, an activity log) scoped globally, per project or per
   task, plus your own standing rules.
 - **Plans every agent shares.** One TODO list per session, task and project,
-  used by chats, personas, workflows and the coding CLIs alike.
+  used by chats, personas, workflows and the coding CLIs.
 - **Deliverables and artifacts.** Agents publish files and keep live folders
   (dashboards, result tables) that open from a link. The desktop app's
   deliverable lists have a download button.
@@ -100,10 +100,10 @@ pnpm server             # listens on http://127.0.0.1:4040
 ```
 
 You can also put `SESSION_SECRET` in `packages/server/.env`, which the server
-reads wherever it is started from. On a Linux desktop the tray manager
+reads wherever you start it from. On a Linux desktop the tray manager
 (`pnpm manager:build`, then run
 `packages/server-manager/src-tauri/target/release/syndatis-server-manager`)
-starts and supervises the server for you and issues API keys from its window.
+starts and supervises the server and issues API keys from its window.
 
 Open `http://127.0.0.1:4040`. The first screen asks for the server URL and an
 API key: enter `http://127.0.0.1:4040` and the token.
@@ -177,8 +177,8 @@ Everything per user lives in `~/.synagent/`:
 | `chat_history.db`, `todos.sqlite` | Sessions, their events, and TODO lists |
 | `artifacts/`, `knowledge/`, `logs/` | Artifacts, knowledge base data, logs |
 
-An MCP server entry is a local process or a remote endpoint. `${VAR}` in a URL
-or header is read from the server's environment, so tokens need not sit in the
+An MCP server entry is a local process or a remote endpoint. The server reads
+`${VAR}` in a URL or header from its environment, so tokens need not sit in the
 file:
 
 ```json
@@ -229,9 +229,9 @@ shows a notice saying so.
   from `api_keys.sqlite`, sent as `x-api-key` or exchanged for a session
   cookie. `GET /api/health` is open and reveals nothing secret; deliverable
   and artifact links carry their own signed token.
-- **Cross-site requests are refused.** A state-changing request authenticated
-  only by the cookie is answered 403 when it comes from another site or
-  another port of the same host.
+- **Cross-site requests are refused.** The server answers 403 when a
+  state-changing request authenticated only by the cookie comes from another
+  site or another port of the same host.
 - **Saved secrets stay on the server.** A connection read returns its key as
   a `********stored-key:<id>` placeholder, and an MCP server read returns its
   saved `env` and `headers` values as `********stored-value:…` placeholders.
@@ -242,9 +242,9 @@ shows a notice saying so.
   sandbox. Claude Code and Codex keep their own permission systems. Antigravity
   runs in its own approval mode. A Mistral Agents chat's file and shell tools are
   native tools, so the same packs and decision review apply to them.
-- **Agent-written pages are sandboxed.** Deliverables and artifacts are served
-  with `Content-Security-Policy: sandbox`, so their scripts cannot reach the
-  API. Their links carry a token: anyone holding a link can open it.
+- **Agent-written pages are sandboxed.** The server serves deliverables and
+  artifacts with `Content-Security-Policy: sandbox`, so their scripts cannot
+  reach the API. Their links carry a token: anyone holding a link can open it.
 
 Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
 

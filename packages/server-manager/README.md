@@ -2,7 +2,7 @@
 
 A tray app that owns the **shared** `@syndatis-agent/server` instance — the one
 the VS Code extension, the CLI, the web client and (when it is up) the desktop
-app all talk to. It watches that server, starts and stops it, and manages the
+app talk to. It watches that server, starts and stops it, and manages the
 API keys clients authenticate with.
 
 It is the counterpart to the desktop app's private sidecar. The desktop app
@@ -44,14 +44,14 @@ Left-click the icon to open the window; right-click to open the menu. Closing
 the window returns to the tray. Only **Quit** ends the app, because quitting
 also stops the server everything else is using.
 
-### Adopted servers are not ours to kill
+### Servers the manager did not start
 
 A server this app did not start, such as a `pnpm server:dev`, shows as
-**adopted**, and Stop and Restart are disabled for it. The manager does not
+**adopted**, and the app disables Stop and Restart for it. The manager does not
 signal a pid it does not own, and does not try to start a second server on a
 port that is already taken.
 
-### …but an orphan of our own is
+### Reclaiming its own orphaned server
 
 A manager that is SIGKILLed cannot reap its server, which keeps running with
 nobody managing it. The next manager reclaims it rather than treating it as a
@@ -61,13 +61,13 @@ Reclaiming requires all of: a handshake file naming `server-manager` as owner,
 a pid in it that `/api/health` also reports, that pid still being alive, and
 the manager that wrote the file (`managerPid`) being this one or no longer
 running. The pid match stops the manager signalling an unrelated process that
-holds the port after a stale file was written. Pids 0 and 1 are refused
-outright, since `kill(0, …)` would hit the manager's own process group. A file
-from an older build names no `managerPid`; it is reclaimed only while no other
-manager runs.
+holds the port after a stale file was written. The manager refuses pids 0 and
+1 outright, since `kill(0, …)` would hit its own process group. A file from an
+older build names no `managerPid`; it is reclaimed only while no other manager
+runs.
 
-A clean exit does not need any of this. `SIGTERM`, `SIGINT` and `SIGHUP` are
-handled (Tauri's `RunEvent::Exit` never fires for a signal), so logging out or
+A clean exit does not need any of this. The manager handles `SIGTERM`, `SIGINT`
+and `SIGHUP` (Tauri's `RunEvent::Exit` never fires for a signal), so logging out or
 `pkill`-ing the manager stops the server and clears the handshake — the same as
 choosing Quit.
 
@@ -125,8 +125,8 @@ shell mints for a sidecar it spawns itself, so the frontend's auth path is
 unchanged.
 
 The file is a *claim*, not proof (a crashed server leaves a stale one behind),
-so every reader confirms with a health probe before trusting it. It is removed
-on a clean stop.
+so every reader confirms with a health probe before trusting it. The manager
+removes it on a clean stop.
 
 `SYNDATIS_SERVER_URL` (with optional `SYNDATIS_SERVER_TOKEN`) overrides the
 whole mechanism for the desktop shell.
@@ -145,10 +145,10 @@ pnpm manager:build
 frontend and embeds it; `cargo build --release` writes a binary to the same
 path that falls back to loading `devUrl`, so its window shows "can't connect to
 127.0.0.1" with nothing in any log to explain it. `build.rs` emits a cargo
-warning when that happens, but the warning is easy to miss; use
+warning when that happens, but it is easy to miss; use
 `pnpm manager:build`.
 
-The server it launches must be built first (`pnpm build` at the repo root) —
+Build the server it launches first (`pnpm build` at the repo root) —
 the manager runs `packages/server/dist/src/server/main.js`, and says so in the
 tray when that file is missing.
 
@@ -159,7 +159,7 @@ A desktop launcher starts the app with its working directory set to `$HOME`
 therefore tries, in order: `SYNDATIS_WORKSPACE_ROOT`, then upwards from **the
 binary's own location** (which sits inside the checkout at
 `packages/server-manager/src-tauri/target/release/`), then upwards from the CWD.
-Set the workspace folder in Settings if the binary is ever installed outside the
+Set the workspace folder in Settings if you ever install the binary outside the
 checkout.
 
 ## Layout

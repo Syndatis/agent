@@ -16,9 +16,9 @@ python3 -m http.server 8000      # then open http://127.0.0.1:8000/
 
 ## Editing it
 
-Edit the HTML files directly. The header, the side navigation and the
-previous/next links are repeated in every page: when you add, rename or remove
-a page or a section heading, update the navigation in each page. Section
+Edit the HTML files directly. Every page repeats the header, the side
+navigation and the previous/next links: when you add, rename or remove a page
+or a section heading, update the navigation in each page. Section
 headings carry an `id`, which the navigation and cross-page links use.
 
 The colours, radii and shadows follow the app's design tokens in

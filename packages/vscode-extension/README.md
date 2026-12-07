@@ -12,33 +12,34 @@ round.
 
 - **New Chat** — start from a persona (its connection, system prompt and MCP
   servers are applied) or straight from a connection, and pick the project and
-  task it is filed under (the last one you used is offered first).
-- **Run Workflow** — pick a registered workflow; declared `inputParameters`
-  are collected step by step, honouring `type`, `enum`, `required`,
-  `defaultValue` and the workflow's saved `defaultParams`. `connection` and
-  `projectDirectory` params get a picker rather than a text box.
+  task it is filed under (the last one you used comes first).
+- **Run Workflow** — pick a registered workflow; the extension asks for its
+  declared `inputParameters` step by step, honouring `type`, `enum`,
+  `required`, `defaultValue` and the workflow's saved `defaultParams`.
+  `connection` and `projectDirectory` params get a picker rather than a text
+  box.
 - **Run Iterated Workflow** — the same, restricted to workflows marked
   `"iterative": true`, driven turn by turn from the chat composer.
 
 The list is a three-level tree — **project → task → session** — over every
 session the server knows of, live or persisted. A project is the user's own
-grouping and is NOT a directory, so nothing is filtered by the open folder;
-each session row shows the directory it ran in instead. Sessions from before
-projects existed appear under General / Default. Projects and tasks are
-created, renamed, archived and deleted from the row's context menu; archived
-ones are hidden until **Show or Hide Archived Projects and Tasks** is turned
-on. Deleting a project or task destroys the knowledge scoped to it and moves
-its sessions rather than deleting them, which the confirmation spells out.
+grouping and is NOT a directory, so the open folder filters nothing; each
+session row shows the directory it ran in instead. Sessions from before
+projects existed appear under General / Default. You create, rename, archive
+and delete projects and tasks from the row's context menu; archived ones stay
+hidden until you turn on **Show or Hide Archived Projects and Tasks**.
+Deleting a project or task destroys the knowledge scoped to it and moves its
+sessions rather than deleting them; the confirmation says so.
 
 An archived project or task keeps its own icon and loses its colour, rather
 than turning into a box that looks the same at both levels.
 
-Sessions, chats and workflow runs alike, can be **dragged** onto another task
-to re-file them, one or several at once (the list allows a multiple
-selection). Dropping on a project files them under its Default task, and
+You can **drag** sessions (chats and workflow runs alike) onto another task to
+re-file them, one or several at once (the list allows a multiple selection).
+Dropping on a project files them under its Default task, and
 dropping beside a session files them next to it. Groups do not drag: a task
 belongs to its project for life, so dragging one would have to mean something
-the registry cannot do. Every session can be renamed and moved; **Generate
+the registry cannot do. You can rename and move every session; **Generate
 Title from Transcript** is for chats only, since the server writes a title from a chat's
 transcript.
 
@@ -60,7 +61,7 @@ also carries:
 - **Resume** on a workflow run that stopped short;
 - **TODO**: the list the session works from, and its task's and project's,
   read-only. Each element's notes, details and done-when sit behind one
-  toggle, closed until opened. The pane opens by itself once the session's
+  toggle, closed at first. The pane opens by itself once the session's
   list has an element (as a drawer on a narrow pane, only when asked);
 - **Hide/Show reasoning** for every reasoning block at once;
 - **Actions…**: change the connection (a running turn is stopped and carries
@@ -69,8 +70,8 @@ also carries:
   generate a title (chats only), move, delete.
 
 A workflow's final output (its End state's `outputParams`) shows under the
-transcript. Persisted workflow runs are listed with the chats, so a run a
-restart cut off can be resumed from its row.
+transcript. The list shows persisted workflow runs with the chats, so you can
+resume from its row a run that a restart cut off.
 
 **Dashboard** — every task across the projects: what needs you, what runs,
 what is paused, with what runs under each. Pause, Resume, Resume with a note
@@ -93,25 +94,25 @@ An icon on the title bar switches between them, and picking a session from the
 Sessions list switches to the transcript.
 
 They are two states of one container rather than two containers because the
-side bar shows only one container at a time, so revealing the transcript in a
-container of its own hid the list it had just been picked from.
+side bar shows only one container at a time: showing the transcript in a
+container of its own hid the list you had just picked it from.
 
 The transcript shows one session at a time. **Detach** in the transcript
 header (**Open Session in Editor** on the title bar or in a session's context
 menu) moves one into its own editor tab, where several can sit side by side and can be dragged into a
 separate window. `syndatis.openSessionsIn` sets where opening a session puts
-it, and a session lives on one surface at a time: with `editor` it opens in a
-tab, and with `sidebar` (the default) opening a session that has a tab closes
+it. A session lives on one surface at a time: with `editor` it opens in a
+tab; with `sidebar` (the default), opening a session that has a tab closes
 the tab and shows the session in the side panel.
 
 **Knowledge**
 
 The knowledge base, as a three-level tree — **scope → type/subtype/topic →
 entry**. Agents read the base under the scope of the session they run in; this
-is the user's view, so every scope is shown: Global, each project and each
+is the user's view, so it shows every scope: Global, each project and each
 task, with its entry count and, when there is one, its unresolved conflict
-count. A scope whose project or task was deleted is marked *orphaned* and is
-exactly what this view exists to clean up.
+count. A scope whose project or task was deleted is marked *orphaned*; this
+view exists to clean such scopes up.
 
 Clicking an entry opens it read-only — the claim and the evidence as Markdown,
 its path, scope, confidence, status, tags, provenance, and what it superseded
@@ -121,11 +122,11 @@ evidence could not settle, waiting on a decision.
 From the view title: **Search the Knowledge Base** (a question, matched by
 meaning, results in a quick pick), **Show Unresolved Conflicts**, and **Show or
 Hide Superseded Entries** — history is off by default. From an entry's context
-menu: **Retire Entry** (it stops being handed to agents and stays on file as
+menu: **Retire Entry** (agents no longer get it, and it stays on file as
 history), **Re-file Entry into Another Scope**, and **Delete Entry
 Permanently**, which takes the version history with it and says so.
 
-When the engine is not reachable the view shows the server's own explanation as
+When the engine is unreachable the view shows the server's own explanation as
 a row, because an empty tree would claim the knowledge base is empty, which is
 a different thing.
 
@@ -144,9 +145,9 @@ connection (in the desktop app) or `MISTRAL_API_KEY` on the server.
 A chat's goal pill is there for native, Claude Code and Codex chats only.
 The server never sends saved secrets back: a connection's key field stays empty
 with "Saved key kept. Type a new key to replace it.", and an MCP server's saved
-environment and header values show as `(saved value, unchanged)`. Both are kept
-unless you type a new value. A field you clear in an edit form is removed on
-the server. Connection and persona ids must start with a letter or digit and
+environment and header values show as `(saved value, unchanged)`. The server
+keeps both unless you type a new value, and removes a field you clear in an
+edit form. Connection and persona ids must start with a letter or digit and
 contain no dots.
 
 ## Setup
@@ -156,7 +157,8 @@ contain no dots.
 2. Run **Syndatis: Configure Server Connection** and give it the base URL
    (default `http://127.0.0.1:4040`) and an API key.
 
-The API key is stored in the editor's `SecretStorage`, never in settings.
+The extension stores the API key in the editor's `SecretStorage`, never in
+settings.
 A valid key is either a row in `~/.synagent/api_keys.sqlite` or the server's
 `SIDECAR_AUTH_TOKEN`.
 
@@ -218,7 +220,7 @@ the version.
 ### Webviews on a networked Theia
 
 Theia serves webviews from `{{uuid}}.webview.{{hostname}}` by default, which
-cannot resolve when the IDE is reached at a bare IP (and would not survive a
+cannot resolve when you reach the IDE at a bare IP (and would not survive a
 reverse proxy that rewrites `Host` anyway). The session panel and the config
 forms are webviews, so a networked Theia needs same-origin webviews. Set this
 in the Theia backend's environment and restart it:

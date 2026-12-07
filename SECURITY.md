@@ -23,10 +23,10 @@ section lists the rest.
 
 ## Dependency-audit exception
 
-`GHSA-vfj7-8cjw-p6xm`, an advisory against `braces`, is ignored by the
-production dependency audit (`auditConfig.ignoreGhsas` in
-`pnpm-workspace.yaml`). GitHub has withdrawn the advisory and no `braces`
-release carries a fix, but the registry's audit data still reports it. The
+The production dependency audit ignores `GHSA-vfj7-8cjw-p6xm`, an advisory
+against `braces` (`auditConfig.ignoreGhsas` in `pnpm-workspace.yaml`). GitHub
+has withdrawn the advisory and no `braces` release carries a fix, but the
+registry's audit data still reports it. The
 installed path is `fast-glob` → `micromatch` → `braces@3.0.3`, reached through
 `@syndatis-agent/harness` and through `shelljs` in `@syndatis-agent/core`.
 

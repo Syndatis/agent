@@ -153,9 +153,9 @@ prompts, streaming, tools, history, interrupts, token counting.
 - **Per-request retries** (`sendWithRetry`): transient failures wait and retry
   on the connection's policy; a context overflow is compacted and sent again;
   a stream that has started is not retried. There is no whole-turn retry.
-- **Stall watchdog** (`readStream`): a stream that goes quiet is aborted and
-  retried. The first token gets a longer allowance on a local endpoint than on
-  a hosted one (`lib/endpoint-locality.ts`).
+- **Stall watchdog** (`readStream`): the watchdog aborts and retries a stream
+  that goes quiet. The first token gets a longer allowance on a local endpoint
+  than on a hosted one (`lib/endpoint-locality.ts`).
 - **Tool rounds** (`runToolRound`): the executor runs the model's tool calls,
   answers the whole batch, and asks for a follow-up. A tool can end the turn
   (`Tool.endsTurn`, or a result with `endsTurn: true`); workflow transition
@@ -164,13 +164,13 @@ prompts, streaming, tools, history, interrupts, token counting.
   no-progress watchdog. The watchdog ends a turn when calls keep returning
   results the turn has already seen with nothing new in between, when the same
   long result comes back 12 times whatever runs in between, or after 25 failed
-  calls in a row. There is no default cap on tool rounds; a caller can set one.
+  calls in a row. Tool rounds have no default cap; a caller can set one.
   Guard actions, and a notice every 100 tool rounds, reach the transcript.
 - **Interrupts** reach running tools through an abort signal
   (`lib/tool-abort.ts`): `shell_exec` kills the command's process group, MCP
   calls are cancelled.
 - **Compaction** keeps the opening request, summarizes the middle and keeps the
-  last few turns. The summarized part is archived to
+  last few turns. It archives the summarized part to
   `<working dir>/.synagent/history/` so the agent can read it back.
 
 Providers: `OpenAILLMExecutor` (Chat Completions; `openai` and
@@ -184,7 +184,7 @@ URL (the forms offer their addresses as presets); a file that still names
 connection. Provider quirks such as extra headers go into
 `services/ConnectionAdapters.ts`, not into executor subclasses. Connections
 record which input modalities (image, audio) their model accepts, found by
-probing, and the executor strips content a model cannot take and says so.
+probing. The executor strips content a model cannot take and says so.
 
 ### Workflows (state machines)
 
@@ -204,11 +204,11 @@ A workflow is a `StateGraphConfig` (schema: `core/src/state-machine.schema.json`
   narrowest `maxParallel` of the connections involved and the state.
 - Shipped workflows live in `packages/core/workflows/` and install into
   `~/.synagent/workflows/`.
-- `run_adhoc_workflow` lets an agent define a workflow inline. It is validated
-  statically (shape, reachability, termination, fields), reviewed by the
-  `adhoc-workflow-runner` persona, and then run. A definition that would run
-  host commands outside the permission gate is refused unless the caller may
-  run them through `shell_exec`.
+- `run_adhoc_workflow` lets an agent define a workflow inline. The tool checks
+  it statically (shape, reachability, termination, fields), has the
+  `adhoc-workflow-runner` persona review it, and then runs it. It refuses a
+  definition that would run host commands outside the permission gate unless
+  the caller may run them through `shell_exec`.
 
 See `docs/creating-workflows.md`.
 
@@ -218,8 +218,8 @@ Personas live in `packages/core/personas` as `<id>.json` plus a `<id>.txt`
 prompt. The id must match the file name (`PersonaService.getPersona` resolves
 `personas/<id>.json`), and prompts install to `~/.synagent/prompts/`.
 `test/unit/shippedPersonas.test.ts` checks both. A chat or persona delegates
-with `run_subagent`, or `run_subagents` for up to three assignments at once;
-those share one working directory, so each runs read-only (only tools marked
+with `run_subagent`, or `run_subagents` for up to three assignments at once.
+Those share one working directory, so each runs read-only (only tools marked
 `readOnly`, plus the knowledge, TODO and web tools, and no workflow that could
 write).
 
@@ -248,9 +248,9 @@ self-improvement run or workflow editor (`server/src/sessions/`), managed by
 `SessionManager`. Clients create and drive them through `/api/agent-sessions`
 and read `/api/agent-sessions/:id/stream` (SSE).
 
-- Every event is stored as it happens (`session_events` in the chat database);
-  memory keeps a recent tail. Workflow runs' events are stored under their
-  execution id.
+- The server stores every event as it happens (`session_events` in the chat
+  database); memory keeps a recent tail. It stores workflow runs' events under
+  their execution id.
 - A client opening a session gets the stored events replayed, then live ones.
   Clients ask for an **outline** (finished subagent runs collapsed, long tool
   results cut and loaded on demand) and a **window** (the last few turns, with
@@ -261,7 +261,8 @@ and read `/api/agent-sessions/:id/stream` (SSE).
 - `error` events and events marked `ephemeral` are sent live and never stored.
 - A busy chat takes a new message as `queue` (delivered when it rests) or
   `steer` (folded into the running turn).
-- Idle sessions are saved and unloaded after 30 minutes and rebuilt on next use.
+- The server saves and unloads idle sessions after 30 minutes and rebuilds them
+  on next use.
 - Chats can carry a **goal** that reminds the model until it reports the goal
   met or unreachable; on Claude Code and Codex the goal is the CLI's own.
 
@@ -297,8 +298,7 @@ Antigravity runs the stock `agy acp` over the Agent Client Protocol
 (`services/coding/antigravity-acp-run.ts`); Mistral Agents runs Mistral's Python
 SDK through a bridge process (`python/mistral_agents_bridge.py`,
 `services/coding/mistral-agents-run.ts`). Neither is an executor or a coordinator
-launch; a chat can delegate to them with `run_coding_agent` (and `list_coding_models`
-lists their models), when the user names them. Google's Antigravity terms bar using its
+launch, and `list_coding_models` lists their models. Google's Antigravity terms bar using its
 credentials in third-party software, using the harness as a model proxy, and pooling
 an account across users, so the server never reads `agy`'s sign-in files and passes
 no `--dangerously-skip-permissions` (`docs/workspace-coordination.md`).
@@ -308,8 +308,8 @@ no `--dangerously-skip-permissions` (`docs/workspace-coordination.md`).
 A shared store of claims filed by type and topic, kept in Grizabella (a memory
 engine) through its MCP server, `grizabella-mcp`. Entries are `global`,
 `project` or `task` scoped; a reader sees global entries plus its own project
-and task. Agents use `kb_query`, `kb_get`, `kb_add` and related tools; writes
-are checked (type list, duplicates, no local paths or hosts in global entries).
+and task. Agents use `kb_query`, `kb_get`, `kb_add` and related tools; the base
+checks writes (type list, duplicates, no local paths or hosts in global entries).
 The base also stores **skills** (reusable procedures with optional files),
 **guidelines** (standing instructions added to delegations) and an
 **activity log**. `SYNDATIS_KB_DISABLED=1` turns it off. See
@@ -344,10 +344,10 @@ The base also stores **skills** (reusable procedures with optional files),
   stored under `~/.synagent/artifacts/` by scope and written with
   `artifact_create` / `artifact_write`.
 
-Both are served through links that carry an HMAC token under `SESSION_SECRET`,
-so a link opens without signing in. Agent-written HTML is served under
-`Content-Security-Policy: sandbox` (an opaque origin with no access to the API);
-scripts run in the reader's browser, never on the server.
+The server serves both through links that carry an HMAC token under
+`SESSION_SECRET`, so a link opens without signing in. It serves agent-written
+HTML under `Content-Security-Policy: sandbox` (an opaque origin with no access
+to the API); scripts run in the reader's browser, never on the server.
 
 ### Permissions
 
@@ -355,10 +355,10 @@ Native tool calls pass a permission gate before they run
 (`packages/permissions`, server `services/NativePermissions.ts`, settings in
 `~/.synagent/permissions.json`). A pack holds allow/deny rules matched against
 the tool name and arguments; a deny always wins. In "rules + decision model"
-mode an allowed call that no allow rule matched is also graded by a decision
-model, and one scored above a threshold waits for the user to allow it once or
-deny it (the desktop and mobile apps show pending approvals; other clients
-answer them as session input). Rules check tool calls, not operating-system
+mode a decision model also grades an allowed call that no allow rule matched,
+and one scored above a threshold waits for the user to allow it once or deny
+it (the desktop and mobile apps show pending approvals; other clients answer
+them as session input). Rules check tool calls, not operating-system
 effects. Claude Code and Codex keep their own permission systems, and
 Antigravity runs in `agy`'s own approval mode; a Mistral Agents chat's file and
 shell tools are native tools and pass the gate. See
@@ -379,13 +379,13 @@ launch token, manager pid; mode 0600). The file is a claim, not proof: every
 reader confirms it with `GET /api/health` (pid and start time must match)
 before using the token. `/api/health` is unauthenticated on purpose and must
 expose nothing sensitive. A server that a manager did not start shows as
-adopted and is never stopped by it.
+adopted, and the manager never stops it.
 
 Requests authenticate with the session cookie from `POST /api/sessions`, an
 `x-api-key` header (the launch's `SIDECAR_AUTH_TOKEN`, or an active key from
 `~/.synagent/api_keys.sqlite`, which the tray manages), or a short-lived stream
-ticket for EventSource. A state-changing request authenticated by the cookie
-alone is refused (403) when it comes from another site or port. The server
+ticket for EventSource. The server refuses (403) a state-changing request
+authenticated by the cookie alone when it comes from another site or port. It
 binds to `127.0.0.1` unless `HOST` says otherwise. Saved secrets never leave
 the server in a read: a connection's API key comes back as a
 `********stored-key:<id>` placeholder, and an MCP server's `env` and `headers`
@@ -409,10 +409,10 @@ configuration back reads a placeholder as the value on file.
   `packages/cli/README.md`.
 - **Tray manager:** health-coloured tray icon, start/stop/restart, API keys.
 
-A transcript fix belongs in `session-view`, so every client gets it; the TODO
+A transcript fix belongs in `session-view`, so every client gets it. The TODO
 sync, the completion-notification reducer and the server-time helpers live
-there too, and the REST client (`SyndatisClient`) and SSE loop
-(`openSseStream`) in `api-client`. A UI fix to
+there too; the REST client (`SyndatisClient`) and SSE loop
+(`openSseStream`) live in `api-client`. A UI fix to
 transcript rows usually needs both the desktop components and the VS Code
 webview.
 
@@ -446,16 +446,16 @@ working data (history archives, deliverables, notes, reports, scratch).
   in the checkout. Both are gitignored. Do not commit local paths, session ids,
   host names or machine-specific notes.
 - **What survives the disk cleanup:** the folder decides. Under `.synagent/`,
-  `artifacts/`, `deliverables/`, `reports/`, `history/` and `notes.md` are kept,
-  and the cleanup never touches them. `scratch/`, `logs/` and git-ignored build
-  folders can be removed once idle (a build tree after a week), so never keep the
-  only copy of anything there. A file named `.synagent-keep` protects the folder
+  the cleanup never touches `artifacts/`, `deliverables/`, `reports/`,
+  `history/` and `notes.md`. It may remove `scratch/`, `logs/` and git-ignored
+  build folders once idle (a build tree after a week), so never keep the only
+  copy of anything there. A file named `.synagent-keep` protects the folder
   it sits in. Agents get this as a `<file-storage>` block in their system prompt
   (`packages/core/src/services/storage-guidance.ts`).
 - **Atomic writes** (a temporary file, then a rename) for state that a torn
   write would break, as the workspace registry and the tray's runtime file do.
-- **Errors:** a 5xx reaching the server's last handler is answered without its
-  message, so give a caller's mistake an HTTP status. In core, throw
+- **Errors:** the server's last handler answers a 5xx without its message, so
+  give a caller's mistake an HTTP status. In core, throw
   `invalidInput` (400), `notFoundError` (404) or `conflictError` (409) from
   `services/client-error.ts`, and wrap with `withErrorContext` to keep the
   status; the server reads `status` only.

@@ -91,13 +91,13 @@ Type to send a message; `/help` lists the commands:
 - `/interrupt`, `/resume` (a workflow), `/expand <n>` (a folded subagent run), `/full <seq>` (a cut tool result)
 - `/reasoning`, `/verbose`, `/quit`
 
-A question the session asks is answered by its number. One that takes
-several options takes a list (`1,3` or `1 3`).
+Answer the session's questions by number; one that takes several options takes
+a list (`1,3` or `1 3`).
 
 While a turn runs, Ctrl-C interrupts it and a second Ctrl-C stops waiting. When
 the session starts a turn on its own (a goal reminder, another client) the
 prompt steps aside and comes back with what you had typed. Leaving never stops
-the session. Lines piped to stdin are read as typed, so
+the session. The CLI reads lines piped to stdin as typed, so
 `echo "/todo --notes" | syndatis-cli session attach <id> --no-history` works in
 a script.
 
@@ -115,7 +115,7 @@ syndatis-cli run <workflow> [options]
 - `--log-file [path]`: append the run's transcript as JSON Lines; without a
   path, to `~/.synagent/logs/<workflow>-<timestamp>/transcript.jsonl`
 
-`<workflow>` is a registry id (`~/.synagent/workflows/<id>.json`, provisioned
+`<workflow>` is a registry id (`~/.synagent/workflows/<id>.json`, installed
 from `packages/core/workflows/` by `packages/core/scripts/install.js`) or a
 path, resolved against `./workflows` in the current directory. A run starts
 only the MCP servers whose abilities the workflow uses. A workflow read from a
@@ -144,8 +144,8 @@ name. For LM Studio, Ollama, OpenRouter, Chutes or a server of your own,
 `connections add` takes the provider `openai-compatible` and then asks which
 server: a preset fills in its address, or you type the base URL. `connections edit` and `personas edit` show the current values as
 defaults; clear one with Backspace to remove the field on the server (a base
-URL or model; a description or connection). The saved API key is never shown:
-an empty answer keeps it.
+URL or model; a description or connection). The CLI never shows the saved API
+key: an empty answer keeps it.
 
 ## Layout
 
