@@ -965,6 +965,9 @@ export const createProject = (name: string, description?: string, defaultDirecto
  */
 export const setProjectDirectory = (projectId: string, directory: string) => sharedClient.setProjectDirectory(projectId, directory);
 export const setProjectRestricted = (projectId: string, restricted: boolean) => sharedClient.setProjectRestricted(projectId, restricted);
+/** Archive or restore a project or a task: it leaves or rejoins lists and pickers, and nothing is deleted. */
+export const setProjectArchived = (projectId: string, archived: boolean) => sharedClient.updateProject(projectId, { archived });
+export const setTaskArchived = (taskId: string, archived: boolean) => sharedClient.updateTask(taskId, { archived });
 
 export const createTask = (projectId: string, name: string, description?: string) => sharedClient.createTask(projectId, name, description);
 

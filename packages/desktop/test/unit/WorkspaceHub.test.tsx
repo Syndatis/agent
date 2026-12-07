@@ -11,6 +11,7 @@ vi.mock('../../src/lib/api', () => ({
   getExecutorModels: vi.fn().mockResolvedValue({ models: [{ id: 'test-model', name: 'Test model', efforts: ['low', 'high'] }], efforts: ['low', 'high'] }),
   createAgentSession: vi.fn().mockResolvedValue('created'), sendSessionMessage: vi.fn().mockResolvedValue(undefined),
   updateWorkStatus: vi.fn().mockResolvedValue(undefined), createProject: vi.fn(), createTask: vi.fn(),
+  setProjectArchived: vi.fn().mockResolvedValue({}), setTaskArchived: vi.fn().mockResolvedValue({}),
 }));
 const now = '2026-09-27T10:00:00Z';
 const project = { id: 'demo', name: 'Demo project', archived: false, builtin: false, createdAt: now, updatedAt: now, status: 'active' as const,
@@ -35,10 +36,51 @@ test('shows session outcomes and independent task status; opens the original ses
 test('opens the requested project dashboard, including archived projects', async () => {
   vi.mocked(api.getWorkspaceOverview).mockResolvedValue({ ...overview, projects: [{ ...project, archived: true }] });
   render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" />);
-  expect(await screen.findByRole('heading', { name: 'Demo project' })).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: 'Demo project archived' })).toBeTruthy();
   expect(screen.getByRole('heading', { name: 'Project status' })).toBeTruthy();
   expect(await screen.findByRole('button', { name: /Fix the parser/ })).toBeTruthy();
   expect((screen.getByRole('checkbox', { name: 'Include archived' }) as HTMLInputElement).checked).toBe(true);
+});
+
+test('a project is archived and restored from its status panel; the sidebar is told to reload', async () => {
+  const changed = vi.fn();
+  render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" onScopesChanged={changed} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Archive project' }));
+  await waitFor(() => expect(api.setProjectArchived).toHaveBeenCalledWith('demo', true));
+  await waitFor(() => expect(changed).toHaveBeenCalledOnce());
+  expect(api.getWorkspaceOverview).toHaveBeenCalledTimes(2);
+
+  cleanup();
+  vi.mocked(api.getWorkspaceOverview).mockResolvedValue({ ...overview, projects: [{ ...project, archived: true }] });
+  render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Unarchive project' }));
+  await waitFor(() => expect(api.setProjectArchived).toHaveBeenCalledWith('demo', false));
+  expect(screen.getByText('archived')).toBeTruthy();
+});
+
+test('a task is archived from its card; the built-in Default task and General project offer no archive', async () => {
+  const extra = { ...project.tasks[0], id: 'demo:parser', name: 'Parser', builtin: false, statusNote: 'Parsing' };
+  vi.mocked(api.getWorkspaceOverview).mockResolvedValue({ ...overview, projects: [{ ...project, tasks: [...project.tasks, extra] }] });
+  render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" />);
+  await screen.findByText('Parsing');
+  // One task button: the Default task has none.
+  const buttons = screen.getAllByRole('button', { name: 'Archive' });
+  expect(buttons).toHaveLength(1);
+  fireEvent.click(buttons[0]);
+  await waitFor(() => expect(api.setTaskArchived).toHaveBeenCalledWith('demo:parser', true));
+
+  cleanup();
+  vi.mocked(api.getWorkspaceOverview).mockResolvedValue({ ...overview, projects: [{ ...project, id: 'general', name: 'General', builtin: true }] });
+  render(<WorkspaceHub onOpenSession={() => {}} projectId="general" />);
+  await screen.findByRole('heading', { name: 'Project status' });
+  expect(screen.queryByRole('button', { name: 'Archive project' })).toBeNull();
+});
+
+test('a refused archive says why', async () => {
+  vi.mocked(api.setProjectArchived).mockRejectedValueOnce(new Error('The project cannot be archived.'));
+  render(<WorkspaceHub onOpenSession={() => {}} projectId="demo" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Archive project' }));
+  expect(await screen.findByText('The project cannot be archived.')).toBeTruthy();
 });
 
 test('launches with the selected task, provider, directory and read-only default', async () => {

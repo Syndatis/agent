@@ -311,7 +311,7 @@ export function App() {
           {showSelfImprovement && <SelfImprovementForm onClose={() => setShowSelfImprovement(false)} onCreated={(id) => {
             setShowSelfImprovement(false); setChatListVersion((version) => version + 1); handleOpenSession(id);
           }} />}
-          {viewMode === 'workspace' && <WorkspaceHub onOpenSession={handleOpenSession} projectId={workspaceProjectId} onNewChat={(scope) => void startScopedChat(scope)} />}
+          {viewMode === 'workspace' && <WorkspaceHub onOpenSession={handleOpenSession} projectId={workspaceProjectId} onNewChat={(scope) => void startScopedChat(scope)} onScopesChanged={() => setChatListVersion((v) => v + 1)} />}
           {viewMode === 'launcher' && (
             <AgentSessionLauncher
               key={launcherOpenings}

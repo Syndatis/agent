@@ -6,7 +6,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 
 import {
   createAgentSession, createTask, getConnections, getWorkspaceOverview,
-  sendSessionMessage, setProjectDirectory, setProjectRestricted, updateWorkStatus,
+  sendSessionMessage, setProjectArchived, setProjectDirectory, setProjectRestricted, setTaskArchived, updateWorkStatus,
   type Project, type Task, type WorkspaceOverviewData, type WorkspaceScope,
 } from '../lib/api';
 import { KIND_LABELS } from '../lib/dashboard-format';
@@ -28,6 +28,8 @@ interface Props {
   projectId?: string;
   /** Open a new chat pre-filed under a scope — used by the per-task "chat" button. */
   onNewChat?: (scope: WorkspaceScope) => void;
+  /** After a project or task is archived or restored, so the sidebar reloads its list. */
+  onScopesChanged?: () => void;
 }
 const statusLabels: Record<string, string> = {
   untracked: 'Not set', planned: 'Planned', active: 'Active', blocked: 'Blocked', done: 'Done', idle: 'Idle',
@@ -48,7 +50,7 @@ function Badge({ status }: { status: string }) {
   return <span className={styles.badge} data-status={status}>{statusLabels[status] ?? status}</span>;
 }
 
-export default function WorkspaceHub({ onOpenSession, projectId: selectedProjectId, onNewChat }: Props) {
+export default function WorkspaceHub({ onOpenSession, projectId: selectedProjectId, onNewChat, onScopesChanged }: Props) {
   const [data, setData] = useState<WorkspaceOverviewData>();
   const [error, setError] = useState('');
   const projectId = selectedProjectId ?? '';
@@ -72,8 +74,11 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
   const [dirError, setDirError] = useState('');
   const [savingRestricted, setSavingRestricted] = useState(false);
   const [restrictedError, setRestrictedError] = useState('');
+  /** The project or task whose archived flag is being saved, and why the last save failed. */
+  const [archiving, setArchiving] = useState('');
+  const [archiveError, setArchiveError] = useState('');
   // Drop the directory editor when the focused project changes.
-  useEffect(() => { setEditingDir(false); setDirError(''); }, [projectId]);
+  useEffect(() => { setEditingDir(false); setDirError(''); setArchiveError(''); }, [projectId]);
   const alive = useRef(true);
   const pending = useRef(false);
   const refresh = useCallback(async () => {
@@ -131,6 +136,17 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
     finally { setSavingRestricted(false); }
   };
 
+  const saveArchived = async (kind: 'project' | 'task', id: string, value: boolean) => {
+    setArchiving(id); setArchiveError('');
+    try {
+      await (kind === 'project' ? setProjectArchived(id, value) : setTaskArchived(id, value));
+      await refresh();
+      onScopesChanged?.();
+    } catch (err) { setArchiveError(message(err)); }
+    finally { setArchiving(''); }
+  };
+  const archiveHint = 'Archiving hides it from lists and pickers. Its sessions, knowledge and files stay, and Include archived shows it again.';
+
   const toggleSession = (id: string) => setExpandedSessions((prev) => {
     const next = new Set(prev);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -184,7 +200,7 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
 
   return <section className={styles.hub} aria-label="Workspace">
     <header className={styles.header}>
-      <div><span className={styles.eyebrow}>SYNDATIS WORKSPACE</span><h1>{project?.name ?? 'All projects'}</h1></div>
+      <div><span className={styles.eyebrow}>SYNDATIS WORKSPACE</span><h1>{project?.name ?? 'All projects'}{project?.archived && <>{' '}<span className={styles.archivedTag}>archived</span></>}</h1></div>
       <label className={styles.archive}><input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} /> Include archived</label>
     </header>
     {error && <div role="alert" className={styles.error}>{error} <button onClick={() => void refresh()}>Retry</button></div>}
@@ -204,10 +220,14 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
         <div><strong>{sessions.length}</strong><span>Sessions in view</span></div>
       </div>
       {project && <section className={styles.statusPanel}>
-        <div className={styles.sectionHeading}><h3>Project status</h3><button onClick={() => setEditing({ kind: 'projects', item: project })}>Update status</button></div>
+        <div className={styles.sectionHeading}><h3>Project status</h3><div>
+          <button onClick={() => setEditing({ kind: 'projects', item: project })}>Update status</button>
+          {!project.builtin && <button disabled={archiving === project.id} title={archiveHint} onClick={() => void saveArchived('project', project.id, !project.archived)}>{project.archived ? 'Unarchive project' : 'Archive project'}</button>}
+        </div></div>
         <Badge status={project.status ?? 'untracked'} /><p>{project.statusNote || 'No status note yet. Record the outcome, evidence, or current blocker here.'}</p>
         {project.nextStep && <p><strong>Next step</strong> {project.nextStep}</p>}
         <small>Updated {formatTime(project.updatedAt)} · Status is recorded explicitly.</small>
+        {archiveError && <p role="alert" className={styles.error}>{archiveError}</p>}
       </section>}
       {project && <section className={styles.statusPanel}>
         <div className={styles.sectionHeading}><h3>Project directory</h3>
@@ -249,10 +269,10 @@ export default function WorkspaceHub({ onOpenSession, projectId: selectedProject
         <div className={styles.taskGrid}>{tasks.map((task) => {
           const activity = data?.sessions.filter((s) => s.taskId === task.id) ?? [];
           return <article key={task.id} className={`${styles.taskCard} ${taskId === task.id ? styles.selected : ''}`}>
-            <div className={styles.sectionHeading}><button className={styles.taskName} onClick={() => setTaskId(task.id)}>{task.name}</button><Badge status={task.status ?? 'untracked'} /></div>
+            <div className={styles.sectionHeading}><button className={styles.taskName} onClick={() => setTaskId(task.id)}>{task.name}{task.archived && <>{' '}<span className={styles.archivedTag}>archived</span></>}</button><Badge status={task.status ?? 'untracked'} /></div>
             <p>{task.statusNote || task.description || 'No status recorded yet.'}</p>
             {task.nextStep && <small>Next: {task.nextStep}</small>}
-            <footer><button onClick={() => setTaskId(task.id)}>{activity.length} sessions · {activity.filter(busy).length} active</button><div>{onNewChat && <button onClick={() => onNewChat({ projectId: task.projectId, taskId: task.id })} title={`New chat about ${task.name}`}>Chat</button>}<button onClick={() => setEditing({ kind: 'tasks', item: task })}>Update</button></div></footer>
+            <footer><button onClick={() => setTaskId(task.id)}>{activity.length} sessions · {activity.filter(busy).length} active</button><div>{onNewChat && <button onClick={() => onNewChat({ projectId: task.projectId, taskId: task.id })} title={`New chat about ${task.name}`}>Chat</button>}<button onClick={() => setEditing({ kind: 'tasks', item: task })}>Update</button>{!task.builtin && <button disabled={archiving === task.id} title={archiveHint} onClick={() => void saveArchived('task', task.id, !task.archived)}>{task.archived ? 'Unarchive' : 'Archive'}</button>}</div></footer>
           </article>;
         })}</div>
       </section>}
