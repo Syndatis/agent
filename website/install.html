@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Install and first run · Syndatis Agent</title>
-<meta name="description" content="Requirements, installing and building Syndatis Agent, starting the server and the web app, the tray manager, first-run setup and API keys.">
+<meta name="description" content="The one-line installers for Linux and Windows, requirements, installing Syndatis Agent by hand, starting the server and the web app, the tray manager, first-run setup and API keys.">
 <link rel="icon" href="assets/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="assets/site.css">
 </head>
@@ -23,7 +23,7 @@
       <ul>
         <li><a href="index.html">Overview</a></li>
         <li><a href="install.html" aria-current="page"><span class="num">1</span>Install and first run</a>
-          <ul class="sub"><li><a href="#requirements">Requirements</a></li><li><a href="#build">Install and build</a></li><li><a href="#server">Start the server</a></li><li><a href="#first-run">Open the web app</a></li><li><a href="#first-model">Connect a model and start a chat</a></li><li><a href="#tray">The tray manager and the shared server</a></li><li><a href="#api-keys">API keys</a></li><li><a href="#dev">Development mode</a></li><li><a href="#update">Updating</a></li></ul></li>
+          <ul class="sub"><li><a href="#quickstart">Quick start</a></li><li><a href="#requirements">Requirements</a></li><li><a href="#build">Install and build</a></li><li><a href="#server">Start the server</a></li><li><a href="#first-run">Open the web app</a></li><li><a href="#first-model">Connect a model and start a chat</a></li><li><a href="#tray">The tray manager and the shared server</a></li><li><a href="#api-keys">API keys</a></li><li><a href="#dev">Development mode</a></li><li><a href="#update">Updating</a></li></ul></li>
         <li><a href="connections.html"><span class="num">2</span>Connections</a></li>
         <li><a href="chats.html"><span class="num">3</span>Chats</a></li>
         <li><a href="workflows.html"><span class="num">4</span>Workflows</a></li>
@@ -42,7 +42,54 @@
   <main id="main">
     <article>
 <h1>Install and first run</h1>
-<p class="lead">Build the monorepo, start the server, open the web app, connect a model, start a chat. About ten minutes on a machine that already has Node.js.</p>
+<p class="lead">Install with one command, or build the monorepo by hand. Then open the web app, connect a model and start a chat. About ten minutes on a machine that already has Node.js.</p>
+
+<h2 id="quickstart">Quick start</h2>
+<p>On Linux, in a terminal, as your own user (not root):</p>
+<pre class="terminal"><code>curl -fsSL https://syndatis.github.io/agent/install.sh | sh</code></pre>
+<p>On Windows 10 or 11, in PowerShell (no administrator rights needed):</p>
+<pre class="terminal"><code>irm https://syndatis.github.io/agent/install.ps1 | iex</code></pre>
+<div class="note warn"><p>Native Windows support is newer and less tested than Linux. Agents run their shell commands through Git for Windows' <code>sh.exe</code>.</p></div>
+
+<h3 id="installer-needs">What the installer needs</h3>
+<p>It checks for these first, and names the packages to install when one is missing:</p>
+<ul>
+<li><strong>Linux:</strong> git 2.29 or newer (the repository uses SHA-256 object ids), Node.js 22 to 26, <code>make</code>, a C++ compiler and Python 3, which build the native modules. On Debian or Ubuntu: <code>sudo apt install git build-essential python3</code>, plus Node.js from <a href="https://nodejs.org">nodejs.org</a>.</li>
+<li><strong>Windows:</strong> Git for Windows (<code>winget install --id Git.Git -e</code>), Node.js 22 to 26 (<code>winget install --id OpenJS.NodeJS.LTS -e</code>), Python 3, and the Visual Studio C++ build tools.</li>
+<li><strong>For the desktop app</strong> (optional): a Rust toolchain from <a href="https://rustup.rs">rustup.rs</a>, and on Linux the WebKitGTK 4.1, libsoup 3 and JavaScriptCore development packages (<code>sudo apt install libwebkit2gtk-4.1-dev libsoup-3.0-dev libjavascriptcoregtk-4.1-dev librsvg2-dev pkg-config</code>). Without them the installer skips the desktop app and says what to install; the web app works without it.</li>
+</ul>
+
+<h3 id="installer-does">What it does</h3>
+<div class="table-wrap"><table>
+<thead><tr><th></th><th>Linux</th><th>Windows</th></tr></thead>
+<tbody>
+<tr><td>The checkout, installed and built</td><td><code>~/.local/share/syndatis-agent</code></td><td><code>%LOCALAPPDATA%\SyndatisAgent\app</code></td></tr>
+<tr><td>The server, on <code>http://127.0.0.1:4040</code>, started now and at login</td><td>the systemd user service <code>syndatis-agent</code></td><td>the scheduled task <strong>Syndatis Agent server</strong> (a Startup folder shortcut where tasks are not allowed)</td></tr>
+<tr><td>An API key, for the web app and the clients</td><td colspan="2">created once and saved as <code>SYNDATIS_API_KEY</code> in <code>~/.synagent/.env</code>, where <code>syndatis-cli</code> finds it; the installer prints it</td></tr>
+<tr><td>The commands</td><td><code>syndatis-cli</code> and <code>syndatis-desktop</code> in <code>~/.local/bin</code>, and a menu entry</td><td><code>syndatis-cli</code> and <code>syndatis-desktop</code> in <code>%LOCALAPPDATA%\SyndatisAgent\bin</code>, added to your PATH, and a Start menu entry</td></tr>
+</tbody>
+</table></div>
+<p>Options, passed as <code>curl -fsSL …/install.sh | sh -s -- --no-desktop</code> or <code>iex "&amp; { $(irm …/install.ps1) } -NoDesktop"</code>:</p>
+<ul>
+<li><code>--no-desktop</code> / <code>-NoDesktop</code> skips the desktop app; <code>--desktop</code> / <code>-Desktop</code> builds it and fails if it cannot.</li>
+<li><code>--no-service</code> / <code>-NoService</code> installs no service; start the server yourself.</li>
+<li><code>--port</code>, <code>--dir</code>, <code>--bin-dir</code>, <code>--ref</code> (and <code>-Port</code>, <code>-Dir</code>, <code>-BinDir</code>, <code>-Ref</code>) change the port, the checkout folder, the commands folder and the branch.</li>
+<li><code>--uninstall</code> / <code>-Uninstall</code> removes the service, the commands and the menu entry. It keeps the checkout and your data in <code>~/.synagent</code>.</li>
+</ul>
+<p>Running the installer again updates the installation: it pulls the branch, rebuilds and restarts the server, and keeps your API key.</p>
+
+<h3 id="after-install">After installation</h3>
+<ol>
+<li>Open <code>http://127.0.0.1:4040</code> and enter the API key the installer printed (it is also in <code>~/.synagent/.env</code>). Or run <code>syndatis-desktop</code>, which signs in with that key.</li>
+<li>Connect a model: <strong>Connection Editor</strong> in the sidebar, or <code>syndatis-cli connections add</code>. See <a href="#first-model">Connect a model and start a chat</a>.</li>
+<li>Start a chat: <strong>New Chat</strong> in the app, or <code>syndatis-cli session</code> in a terminal. <code>syndatis-cli --help</code> lists the other commands.</li>
+</ol>
+<p>To manage the server on Linux:</p>
+<pre><code>systemctl --user status syndatis-agent     # also restart, stop, start
+journalctl --user -u syndatis-agent -f     # its log
+loginctl enable-linger                     # keep it running after you log out</code></pre>
+<p>On Windows, the task is in Task Scheduler (<code>Start-ScheduledTask</code> / <code>Stop-ScheduledTask -TaskName 'Syndatis Agent server'</code>), and its log is in <code>%LOCALAPPDATA%\SyndatisAgent\logs</code>.</p>
+<p>The rest of this page installs Syndatis Agent by hand.</p>
 
 <h2 id="requirements">Requirements</h2>
 <ul>
@@ -63,7 +110,7 @@
 </ul>
 
 <h2 id="build">Install and build</h2>
-<pre><code>git clone &lt;this repository&gt; syndatis-agent
+<pre><code>git clone https://github.com/Syndatis/agent.git syndatis-agent
 cd syndatis-agent
 corepack enable
 pnpm install            # also installs the shipped personas and workflows into ~/.synagent

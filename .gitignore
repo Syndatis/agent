@@ -121,6 +121,8 @@ restqueries.http
 
 packages/cli/test*.sh
 *.sh
+# The Linux installer, served from GitHub Pages.
+!website/install.sh
 *.out
 *.log
 build/

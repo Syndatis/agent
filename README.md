@@ -11,7 +11,7 @@ CLIs and SDKs.
 It is for developers who want agents that work in their own checkouts, on their
 own models, with transcripts, knowledge and plans kept on their own machine.
 
-Website: [website/index.html](website/index.html)
+Website and user guide: <https://syndatis.github.io/agent/> (source in [website/](website/index.html))
 
 ## Features
 
@@ -66,8 +66,12 @@ Website: [website/index.html](website/index.html)
 
 ## Requirements
 
-- Linux (the platform it is developed and tested on), Node.js 22 to 26 and
-  pnpm 11 (`corepack enable` picks the pinned version).
+- Linux (the platform it is developed and tested on) or Windows 10/11 (newer,
+  less tested), git 2.29 or newer, Node.js 22 to 26 and pnpm 11 (`corepack
+  enable` picks the pinned version).
+- A C++ compiler, `make` and Python 3, which build the native modules (on
+  Windows: Python 3 and the Visual Studio C++ build tools). On Windows, agents
+  run shell commands through Git for Windows' `sh.exe` (or `SYNDATIS_SH`).
 - For the desktop app and the tray manager: a Rust toolchain and the Tauri 2
   system packages (WebKitGTK, GTK and friends on Linux).
 - For the Android app: JDK 17, the Android SDK with an NDK, and rustup with the
@@ -79,10 +83,60 @@ Website: [website/index.html](website/index.html)
 
 ## Quick start
 
+On Linux, as your own user (not root):
+
+```bash
+curl -fsSL https://syndatis.github.io/agent/install.sh | sh
+```
+
+On Windows, in PowerShell (no administrator rights needed):
+
+```powershell
+irm https://syndatis.github.io/agent/install.ps1 | iex
+```
+
+The installer checks the requirements above and names the packages to install
+when one is missing. Then it:
+
+- clones the repository into `~/.local/share/syndatis-agent` (Windows:
+  `%LOCALAPPDATA%\SyndatisAgent\app`), installs and builds it;
+- runs the server on `http://127.0.0.1:4040`, now and at every login, as the
+  systemd user service `syndatis-agent` (Windows: the scheduled task
+  **Syndatis Agent server**);
+- creates an API key, prints it, and saves it as `SYNDATIS_API_KEY` in
+  `~/.synagent/.env`, where `syndatis-cli` finds it;
+- puts `syndatis-cli` in `~/.local/bin` (Windows: `%LOCALAPPDATA%\SyndatisAgent\bin`,
+  added to your PATH);
+- builds the desktop app when a Rust toolchain and the WebView development
+  packages are there, and adds `syndatis-desktop` and a menu entry; otherwise it
+  says what to install.
+
+Options: `--no-desktop`, `--desktop`, `--no-service`, `--port`, `--dir`,
+`--bin-dir`, `--ref` and `--uninstall` (Windows: `-NoDesktop`, `-Desktop`,
+`-NoService`, `-Port`, `-Dir`, `-BinDir`, `-Ref`, `-Uninstall`). Pass them as
+`curl -fsSL …/install.sh | sh -s -- --no-desktop` or
+`iex "& { $(irm …/install.ps1) } -NoDesktop"`. Running the installer again
+updates the installation and keeps the API key; `--uninstall` keeps the
+checkout and `~/.synagent`.
+
+After installation:
+
+1. Open `http://127.0.0.1:4040` and enter the API key the installer printed,
+   or run `syndatis-desktop`, which signs in with it.
+2. Connect a model (below), or run `syndatis-cli connections add`.
+3. Start a chat with **New Chat**, or run `syndatis-cli session`.
+
+Manage the server with `systemctl --user status|restart|stop syndatis-agent`
+and read its log with `journalctl --user -u syndatis-agent -f`;
+`loginctl enable-linger` keeps it running after you log out. On Windows, use
+Task Scheduler; the log is in `%LOCALAPPDATA%\SyndatisAgent\logs`.
+
+### Installing by hand
+
 Install and build:
 
 ```bash
-git clone <this repository> syndatis-agent
+git clone https://github.com/Syndatis/agent.git syndatis-agent
 cd syndatis-agent
 corepack enable
 pnpm install            # also installs the shipped personas and workflows into ~/.synagent
