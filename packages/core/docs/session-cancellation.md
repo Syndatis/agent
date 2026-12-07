@@ -1,10 +1,10 @@
 # Session Cancellation for LLM Executors
 
-This document describes how a running LLM executor call is interrupted, for every executor class in the core package.
+This document describes how to interrupt a running LLM executor call, for every executor class in the core package.
 
 ## Overview
 
-An interrupt stops a running LLM operation, streaming or not, together with any tool call the turn is running. Use it for long operations, or when the user wants to change the request midway.
+An interrupt stops a running LLM operation, streaming or not, and any tool call the turn is running. Use it for long operations, or when the user wants to change the request midway.
 
 ## Implementation Details
 
@@ -30,35 +30,35 @@ An interrupt stops a running LLM operation, streaming or not, together with any 
 
 ### Tool calls
 
-Each tool call runs under an abort signal of its own, which `interrupt()` aborts. A tool reads it with `getToolAbortSignal()` (`lib/tool-abort.ts`): `shell_exec` kills the command's process group, and an MCP tool call is cancelled.
+Each tool call runs under its own abort signal, which `interrupt()` aborts. A tool reads it with `getToolAbortSignal()` (`lib/tool-abort.ts`): `shell_exec` kills the command's process group, and an MCP tool call is cancelled.
 
 ### Executor-Specific Implementations
 
 Every LLM executor class supports interruption:
 
 #### OpenAILLMExecutor
-- Supports abort for both `execute()` and `executeStreaming()` methods
-- Abort signal is passed to OpenAI API calls via the `signal` parameter
+- Supports abort in both `execute()` and `executeStreaming()`
+- Passes the abort signal to OpenAI API calls in the `signal` parameter
 - Handles `AbortError` exceptions
-- Also serves the `ollama`, `lmstudio`, `openai-compatible`, `openrouter` and `chutes` providers, which speak the OpenAI-compatible API
+- Also serves `openai-compatible` connections (LM Studio, Ollama, OpenRouter, Chutes and any other server that speaks the OpenAI API)
 
 #### OpenAIResponsesLLMExecutor
 - The OpenAI executor for connections whose `wireApi` is `responses`; interrupts work the same way
 
 #### MistralLLMExecutor
-- Supports abort for both `execute()` and `executeStreaming()` methods
-- Abort signal is passed to Mistral client API calls
-- Includes interruption checks during streaming operations
+- Supports abort in both `execute()` and `executeStreaming()`
+- Passes the abort signal to Mistral client API calls
+- Checks for interruption while streaming
 
 #### AnthropicLLMExecutor
-- Supports abort for both `execute()` and `executeStreaming()` methods
-- Abort signal is passed to Anthropic client API calls
-- Includes interruption checks during streaming operations
+- Supports abort in both `execute()` and `executeStreaming()`
+- Passes the abort signal to Anthropic client API calls
+- Checks for interruption while streaming
 
 #### GeminiLLMExecutor
-- Supports abort for both `execute()` and `executeStreaming()` methods
-- Abort signal is passed to Google GenAI client API calls
-- Includes interruption checks during streaming operations
+- Supports abort in both `execute()` and `executeStreaming()`
+- Passes the abort signal to Google GenAI client API calls
+- Checks for interruption while streaming
 
 ## Usage Examples
 
@@ -154,14 +154,14 @@ try {
 
 When an execution is aborted:
 
-1. The `interrupt()` method sets the interrupt flag and reason
-2. Any ongoing API calls and running tool calls receive an abort signal
+1. `interrupt()` sets the interrupt flag and reason
+2. API calls in flight and running tool calls receive an abort signal
 3. The executor throws an `Error` with the interrupt reason
 4. `clearInterrupt()` makes the executor usable again
 
-The error thrown during abort has the following characteristics:
+The error thrown on an abort has:
 - Type: `Error`
-- Message: The interrupt reason provided to `interrupt()`
+- Message: The reason passed to `interrupt()`
 - Name: Varies by implementation (often 'AbortError' from the underlying API)
 
 ## Instrumentation Integration
@@ -170,10 +170,10 @@ The error thrown during abort has the following characteristics:
 
 ## Best Practices
 
-1. **Handle abort errors**: Check whether an error comes from an interruption and handle it
+1. **Handle abort errors**: Check whether an error comes from an interrupt and handle it
 2. **Clear interrupt state**: Call `clearInterrupt()` before reusing an executor after an abort
 3. **Give reasons**: Pass a descriptive reason to `interrupt()`; it becomes the error message
-4. **Check interruption status**: `isExecutionInterrupted()` says whether an executor is in an interrupted state
+4. **Check interruption status**: `isExecutionInterrupted()` says whether an executor is interrupted
 
 ## Testing
 
@@ -187,9 +187,9 @@ The error thrown during abort has the following characteristics:
 
 ## Limitations
 
-1. **API Support**: The abort functionality depends on the underlying LLM provider's support for abort signals
-2. **Network Latency**: There may be a delay between calling `interrupt()` and the actual cancellation of network requests
-3. **Partial Results**: For streaming operations, some content may be received before the abort takes effect
+1. **API Support**: Abort works only as far as the LLM provider supports abort signals
+2. **Network Latency**: Network requests may stop some time after `interrupt()` is called
+3. **Partial Results**: A stream may deliver some content before the abort takes effect
 
 ## Related
 

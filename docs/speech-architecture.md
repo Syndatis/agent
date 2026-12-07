@@ -2,13 +2,13 @@
 
 ## Overview
 
-This document describes the architectural design for SpeechToText (STT) and TextToSpeech (TTS) abstraction layers that follow the same pattern as the existing LLMExecutor.ts abstraction. The design provides a unified interface for speech processing capabilities across multiple providers while maintaining consistency with the existing codebase patterns.
+This document describes the design of the SpeechToText (STT) and TextToSpeech (TTS) abstraction layers, which follow the pattern of the LLMExecutor.ts abstraction. The design gives every speech provider one interface and keeps to the codebase's existing patterns.
 
 ## 1. Core Interfaces
 
 ### 1.1 SpeechToText Interface
 
-The SpeechToText interface provides a standardized way to convert audio to text across different providers:
+The SpeechToText interface gives every provider one way to convert audio to text:
 
 ```typescript
 export interface SpeechToText {
@@ -55,7 +55,7 @@ export interface SpeechToText {
 
 ### 1.2 TextToSpeech Interface
 
-The TextToSpeech interface provides a standardized way to convert text to audio across different providers:
+The TextToSpeech interface gives every provider one way to convert text to audio:
 
 ```typescript
 export interface TextToSpeech {
@@ -136,7 +136,7 @@ export abstract class BaseTextToSpeech implements TextToSpeech {
 }
 ```
 
-### 1.3 Supporting Types
+### 1.4 Supporting Types
 
 ```typescript
 export interface STTOptions {
@@ -241,7 +241,7 @@ export interface RetryPolicy {
 
 ### 2.1 Connection Configuration Extension
 
-The speech processing providers will extend the existing connection configuration pattern. We'll add new provider types for speech processing:
+The speech providers will extend the connection configuration pattern, with new provider types for speech:
 
 ```json
 {
@@ -394,7 +394,7 @@ The speech processing providers will extend the existing connection configuratio
 
 ### 2.2 FileService Integration
 
-Speech configurations will be stored and managed using the existing FileService pattern, with a dedicated directory for speech configurations:
+Speech configurations will follow the FileService storage pattern, with a directory of their own:
 
 ```
 ~/.synagent/
@@ -413,7 +413,7 @@ Speech configurations will be stored and managed using the existing FileService 
 
 ### 2.3 Configuration Schema Definition
 
-The JSON schema for speech processing configurations extends the existing ConnectionConfig schema:
+The JSON schema for speech configurations extends the ConnectionConfig schema:
 
 ```json
 {
@@ -522,46 +522,7 @@ The JSON schema for speech processing configurations extends the existing Connec
 
 ### 3.1 Base Classes
 
-```typescript
-export abstract class BaseSpeechToText implements SpeechToText {
-  protected config: STTConfig;
-  
-  constructor(config: STTConfig) {
-    this.config = config;
-  }
-  
-  abstract getName(): string;
-  abstract transcribe(audioFilePath: string, options?: STTOptions): Promise<TranscriptionResult>;
-  abstract transcribeBuffer(audioBuffer: Buffer, mimeType: string, options?: STTOptions): Promise<TranscriptionResult>;
-  
-  setConfig(config: STTConfig): void {
-    this.config = { ...this.config, ...config };
-  }
-  
-  getConfig(): STTConfig {
-    return { ...this.config };
-  }
-}
-
-export abstract class BaseTextToSpeech implements TextToSpeech {
-  protected config: TTSConfig;
-  
-  constructor(config: TTSConfig) {
-    this.config = config;
-  }
-  
-  abstract getName(): string;
-  abstract synthesize(text: string, options?: TTSOptions): Promise<SynthesisResult>;
-  
-  setConfig(config: TTSConfig): void {
-    this.config = { ...this.config, ...config };
-  }
-  
-  getConfig(): TTSConfig {
-    return { ...this.config };
-  }
-}
-```
+The providers below extend the base classes shown in [1.3](#13-base-classes).
 
 ### 3.2 OpenAI Implementations
 
@@ -944,7 +905,7 @@ export class GeminiTextToSpeech extends BaseTextToSpeech {
 }
 ```
 
-### 3.4 Refactored Faster-Whisper Implementation
+### 3.5 Refactored Faster-Whisper Implementation
 
 #### LocalFasterWhisperSTT
 
@@ -1143,11 +1104,11 @@ export class SpeechService {
 
 ### 5.1 Current faster-whisper.ts Integration
 
-The existing `faster-whisper.ts` implementation will be refactored into the `LocalFasterWhisperSTT` provider class while maintaining backward compatibility through a wrapper.
+The `faster-whisper.ts` implementation will become the `LocalFasterWhisperSTT` provider class, with a wrapper that keeps it backward compatible.
 
 ### 5.2 Speech Tool Integration
 
-The existing `transcribeAudioTool` will be updated to use the new abstraction:
+`transcribeAudioTool` will move to the new abstraction:
 
 ```typescript
 import { SpeechService } from '../services/SpeechService';
@@ -1186,13 +1147,13 @@ export const transcribeAudioTool = {
 };
 ```
 
-## 6. Seamless Provider Switching
+## 6. Switching Providers
 
-Switching between providers works through:
+Switching providers works through:
 
-1. **Configuration-driven selection**: Providers are selected through connection configurations stored in the FileService
-2. **Unified interfaces**: All providers implement the same interfaces, ensuring consistent behavior
-3. **Factory pattern**: The SpeechProcessorFactory handles instantiation of appropriate provider implementations
+1. **Configuration-driven selection**: A connection configuration stored in the FileService picks the provider
+2. **Unified interfaces**: All providers implement the same interfaces, so they behave the same way
+3. **Factory pattern**: The SpeechProcessorFactory creates the right provider implementation
 4. **Runtime switching**: Applications can switch providers by changing the connection ID
 
 ## 7. Audio Format and Streaming Support
@@ -1217,22 +1178,22 @@ Providers that support streaming (like Google Cloud) implement optional streamin
 
 Error handling:
 1. **Provider-specific error handling**: Each provider handles errors according to its API
-2. **Retry mechanisms**: Configurable retry policies through the connection configuration
+2. **Retry mechanisms**: Retry policies set in the connection configuration
 3. **Timeout handling**: Configurable timeouts for API calls
-4. **Graceful degradation**: Fallback mechanisms where possible
+4. **Graceful degradation**: Fallbacks where possible
 
 ## 9. Security Considerations
 
-1. **API key management**: Keys are stored securely through the existing ConnectionService
-2. **Data privacy**: Audio data is processed according to provider privacy policies
-3. **Local processing**: The faster-whisper option allows for completely local processing
+1. **API key management**: The ConnectionService stores keys securely
+2. **Data privacy**: Each provider's privacy policy governs the audio it processes
+3. **Local processing**: The faster-whisper option keeps processing fully local
 
 ## 10. Performance Considerations
 
 1. **Caching**: Results can be cached for repeated requests
-2. **Connection pooling**: Reuse of provider clients where applicable
-3. **Asynchronous processing**: Non-blocking operations for better responsiveness
-4. **Resource cleanup**: Proper cleanup of temporary files and connections
+2. **Connection pooling**: Reuse provider clients where possible
+3. **Asynchronous processing**: Non-blocking operations keep the app responsive
+4. **Resource cleanup**: Clean up temporary files and connections
 
 ## 11. Implementation Roadmap
 
@@ -1240,18 +1201,18 @@ Error handling:
 2. **Phase 2**: Implement provider classes (OpenAI, Google Cloud, refactored faster-whisper)
 3. **Phase 3**: Create factory and service classes
 4. **Phase 4**: Integrate with existing tools and ConnectionService
-5. **Phase 5**: Add streaming capabilities and advanced features
+5. **Phase 5**: Add streaming and advanced features
 6. **Phase 6**: Testing and documentation
 
 ## 12. Testing Strategy
 
-1. **Unit tests**: Test each provider implementation independently
+1. **Unit tests**: Test each provider implementation on its own
 2. **Integration tests**: Test the factory and service classes
 3. **End-to-end tests**: Test with actual audio files and API calls
 4. **Performance tests**: Measure latency and resource usage
-5. **Compatibility tests**: Ensure backward compatibility with existing code
+5. **Compatibility tests**: Check backward compatibility with existing code
 
-## 13. Mermaid Diagrams
+## 13. Diagrams
 
 ### 13.1 Architecture Overview
 
